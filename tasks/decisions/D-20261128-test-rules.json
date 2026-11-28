@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-test-rules",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "AGENTS.md",
+  "brief": "owner, in conversation",
+  "tradeoff": "None.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"And finally, write tests, not too many, mostly integration tests. We want to have tests and know how our application functions. We should not write tests handling static assets, documentation, or anything of that sort. Test just the application code and focus primarily on integration.\""
+}

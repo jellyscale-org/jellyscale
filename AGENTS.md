@@ -55,7 +55,8 @@ The test scripts take a workdir, clean up after themselves and record each whole
 
 **Tests** ([docs/testing.md](docs/testing.md) has the reasons)
 
-- Test only what the server does for a viewer or operator. Never test documents, static content, generated files, CI configuration, the shape of source, lists of fixtures, or the test tools.
+- Write tests, not too many, mostly integration tests: they show how the server works.
+- Test only application code: what the server does for a viewer or operator. Never test documents, static content, generated files, CI configuration, the shape of source, lists of fixtures, or the test tools.
 - Write tests that can fail. Show that a bug's test catches the bug.
 - Never change application code to fit a test, and never weaken a test to fit the code.
 - A missing dependency fails a test; it never skips. A CI failure is never fixed with a skip, a retry or a longer timeout.
