@@ -2,22 +2,31 @@
   "id": "JS-309",
   "title": "One watch history per person, and Continue watching the same on every device",
   "phase": 1,
-  "description": "Serves PRODUCT.md: \"Their place is always one press away. Each person has one watch history, whichever device or version they watched. Continue watching, with each show's next episode, is the same on every device, and a title can be taken off it without losing the place.\" and \"Stop on the TV and carry on from the phone at the same moment.\" Octave asked for a show to come back when a new episode arrives (#101) and for taking a title off Continue watching (#233).",
+  "description": "Serves PRODUCT.md: \"Their place is always one press away. Each person has one watch history, whichever device or version they watched. Continue watching, with each show's next episode, is the same on every device, and a title can be taken off it without losing the place.\" and \"Stop on the TV and carry on from the phone at the same moment.\" Octave asked for a show to come back when a new episode arrives (#101) and for taking a title off Continue watching (#233). Octave asked for lists to say what the viewer has watched or started (#327).",
   "acceptanceCriteria": [
     "Each person has one place and one played mark per title, whichever device or version they watched; an older or late report never undoes a newer one.",
     "A place reached on one device is where another device starts within seconds.",
     "A viewer can mark a title played or not played.",
+    "Films and Shows lists, and a show's seasons and episodes, say for each title whether this viewer has played it and whether they are part-way through it, without a request per title. A season is played when every episode it holds is played, a show when every episode it holds, specials aside, is played; either is started when only some of those are played or one is part-way; a new episode makes a played show no longer played (D-20261128-octave-triage-324-328, D-20261128-architecture-questions).",
     "Continue watching lists the titles in progress and each show's next episode, newest first, the same on every device.",
-    "A show the viewer had caught up on comes back when a new episode arrives.",
-    "A viewer can take a title off Continue watching and keep its place; it comes back when they watch it again.",
+    "A show the viewer had caught up on comes back when a new episode arrives, unless they had taken it off.",
+    "A viewer can take a title or a show off Continue watching and keep its place; it stays off, also when a new episode arrives, until they watch it again (D-20261128-architecture-questions).",
+    "A special is never offered as a show's next episode, its arrival brings no show back, and watching one doesn't change which episode is next; a special part-way watched is listed as a title in progress (D-20261128-architecture-questions).",
+    "Answer times for a list that says this are measured for a viewer with a long history on a collection of 10,000 titles and stated.",
     "Nothing shows one viewer what another watched."
   ],
-  "domains": ["Place", "Finding", "Contract"],
+  "domains": [
+    "Place",
+    "Finding",
+    "Contract"
+  ],
   "ux": false,
   "core": true,
   "strong": false,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-308"],
+  "dependsOn": [
+    "JS-308"
+  ],
   "notes": "Profiles on a shared TV are stage 4; until then a person is their account's one profile."
 }

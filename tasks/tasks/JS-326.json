@@ -7,17 +7,26 @@
     "A friend joins from an invitation that gives them exactly what the operator chose.",
     "A viewer signs in with the household's own single sign-on; no identity provider's token reaches the app, and Octave Web gets its usual web sign-in from it (#296).",
     "A shared TV holds the household's profiles, each with its own history, languages and limits, and a profile can ask for a PIN.",
+    "An Octave app nobody updated keeps working as the account's first profile, the one whose history it has had, until that profile is given a PIN; from then it is refused with a reason saying the app needs updating. No app gets past a PIN or a profile's limits, and none is moved to another profile without the viewer knowing (D-20261128-architecture-questions).",
     "Each viewer sees only what the operator allows, everywhere.",
-    "The operator sets the hours a profile may watch and how many streams an account may play at once; a viewer outside them is told why, and a refusal for streams names the devices playing.",
+    "The operator sets the hours a profile may watch and how many streams an account may play at once; a viewer outside them is told why, and a refusal for streams names the devices playing and which of them are paused.",
+    "A paused film counts toward the account's streams until its playback ends. On an account with a stream limit, one left paused beyond a stated time, never less than 30 minutes, ends, and resuming it starts again from the same place, refused like any Play when the limit is full (D-20261128-architecture-questions).",
+    "A change the operator makes in configuration to access, hours or limits applies on every replica no later than the restart or rollout that carries it; that rollout costs nobody more than a moment of buffering, a viewer it shuts out is told why, and turning an account off or signing out a device acts at once without it (D-20261128-architecture-questions).",
     "A viewer sees and signs out each of their devices.",
     "A viewer can hide tracks in languages they don't use; a film is never left without sound, and one switch brings every track back."
   ],
-  "domains": ["People", "Playback", "Finding"],
+  "domains": [
+    "People",
+    "Playback",
+    "Finding"
+  ],
   "ux": false,
   "core": true,
   "strong": true,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-319"],
+  "dependsOn": [
+    "JS-319"
+  ],
   "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned."
 }

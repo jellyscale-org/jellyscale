@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261128-find-server-on-home-network",
+  "date": "2026-11-28",
+  "title": "A TV on the home network finds the server without a typed address",
+  "source": "Octave #324",
+  "description": "A viewer setting up a TV would pick the household's server from a list instead of typing its address with a remote, once per TV (Octave estimates about 77 presses). PRODUCT.md does not promise it and asks only for a stable address.",
+  "bringBack": "Viewers are seen failing or giving up at the address step when setting up a TV, together with a way to answer that works from a Kubernetes install without asking more of the network by default, and that cannot lead a viewer to approve a TV for a false server.",
+  "status": "open",
+  "notes": ""
+}

@@ -6,16 +6,23 @@
   "acceptanceCriteria": [
     "Plain manifests or a Helm chart, a Postgres and declared storage install it.",
     "The cluster grows and shrinks with demand by itself, using the hardware the operator gives it.",
+    "Graphics hardware the operator gives the cluster is used to convert films, the operator sees that it is, and which hardware is covered is stated (D-20261128-architecture-questions).",
     "Upgrades interrupt no one, and an Octave app nobody updated keeps working after one.",
     "Backups are the Postgres and the stores the operator already backs up.",
     "The operator sees who is watching what, how it is delivered and why, and follows any one playback from Play to its end; measurements don't grow with every job made."
   ],
-  "domains": ["Platform", "Playback", "Making"],
+  "domains": [
+    "Platform",
+    "Playback",
+    "Making"
+  ],
   "ux": false,
   "core": true,
   "strong": false,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-319"],
+  "dependsOn": [
+    "JS-319"
+  ],
   "notes": "Coarse placeholder: never build as it stands. Split it when stage 6 is planned."
 }

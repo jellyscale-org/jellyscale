@@ -9,16 +9,23 @@
     "A short Home, and filters by what matters to viewers, among them unwatched, language, genre, 4K and HDR, audio description and subtitles for the deaf or hard of hearing (#107, #114).",
     "A viewer's own list, and collections (a franchise in watch order, a list someone made, a saved rule) (#319, in part).",
     "More like a title, from the titles themselves, with the reason shown (#107).",
-    "Chapters, previews while seeking (#105) and intro and credits skipping (#103); a chapter picture, a preview or a poster made from a film reaches an app only through a link given to a signed-in person's app, which stops working after a stated time (D-20261128-picture-access).",
+    "Chapter pictures, previews while seeking (#105) and intro and credits skipping (#103); a chapter picture, a preview or a poster made from a film reaches an app only through a link given to a signed-in person's app, which stops working after a stated time (D-20261128-picture-access).",
     "A new episode of a followed show is marked, and a viewer who turns it on gets a notification that says only that something new is waiting.",
     "Films kept as disc images and disc folders play, after a spike on their formats."
   ],
-  "domains": ["Finding", "Collection", "Making", "Playback"],
+  "domains": [
+    "Finding",
+    "Collection",
+    "Making",
+    "Playback"
+  ],
   "ux": false,
   "core": true,
   "strong": false,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-319"],
-  "notes": "Coarse placeholder: never build as it stands. Split it when stage 5 is planned. Metadata and artwork, from files and from The Movie Database, were taken out of this stage's placeholder and ordered right after stage 1 (JS-330, JS-331). Chapter pictures carry the audit's chapter-picture findings when they come."
+  "dependsOn": [
+    "JS-319"
+  ],
+  "notes": "Coarse placeholder: never build as it stands. Split it when stage 5 is planned. Metadata and artwork, from files and from The Movie Database, were taken out of this stage's placeholder and ordered right after stage 1 (JS-330, JS-331). Chapter pictures carry the audit's chapter-picture findings when they come. The list of each version's chapters was brought to stage 1 (JS-304, JS-306; D-20261128-octave-triage-324-328). Title search stays here; Octave matches titles on the device until then (#325)."
 }

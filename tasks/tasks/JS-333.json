@@ -1,0 +1,29 @@
+{
+  "id": "JS-333",
+  "title": "A viewer on an iPhone or iPad plays every kind of film the server serves",
+  "phase": 3,
+  "description": "Serves PRODUCT.md: Octave's \"native apps run on Android TV, Android phones, the web and Apple's phones and tablets\" and \"No codec, HDR format or subtitle kind is second-class.\" Apple's player has played none of the server's streams.",
+  "acceptanceCriteria": [
+    "On a real iPhone or iPad, a film sent as it is, one with only its container or sound converted and a re-encoded one, HDR included, play with picture and sound, seek anywhere and resume after a pause.",
+    "The audio track and each text and image subtitle the viewer picks play and show at the right times.",
+    "What Apple's player can't play as the server sends it is converted for it, or refused with a reason and what the viewer can do; never a frozen picture.",
+    "The app learns that its playback has ended and why.",
+    "Proven on Apple's own player on a real device, with the time from Play to the first picture stated."
+  ],
+  "domains": [
+    "Playback",
+    "Making",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-313",
+    "JS-315",
+    "JS-316"
+  ],
+  "notes": "Before stage 3's picture steps and separate audio are designed (D-20261128-architecture-questions). Needs a real Apple device, asked of the owner; if none can be had, the product owner decides whether stage 3 goes ahead without it. What the player is seen to do goes to docs/players.md. Apple TV is not part of this."
+}
