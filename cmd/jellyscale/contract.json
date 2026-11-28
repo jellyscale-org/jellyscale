@@ -1,0 +1,45 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "jellyscale",
+    "version": "v1",
+    "description": "Capitals: path words, version names, parameter names, body field names and true/false values match in any capitals. Requests: the server ignores parameters and fields its version does not declare, so a stray parameter never changes an answer. A new request field with a new meaning needs a new version."
+  },
+  "x-reasons": {
+    "unknown-address": { "status": 404, "action": "check-address", "owner": "Contract", "meaning": "Outside /api, nothing is at this address." },
+    "not-offered": { "status": 404, "action": "ask-operator", "owner": "Contract", "meaning": "Under /api, this release doesn't offer that operation or method." },
+    "version-not-served": { "status": 404, "action": "ask-operator", "owner": "Contract", "meaning": "The version named isn't served." },
+    "unavailable": { "status": 503, "action": "retry", "owner": "Contract", "meaning": "The server hasn't passed its start-up checks." },
+    "failed": { "status": 500, "action": "retry", "owner": "Contract", "meaning": "A failure no other reason covers." }
+  },
+  "x-actions": {
+    "retry": "The same request may succeed later.",
+    "update-app": "Update the app.",
+    "ask-operator": "The operator must change the server.",
+    "check-address": "The address is wrong."
+  },
+  "paths": {
+    "/api": {
+      "get": {
+        "operationId": "identity",
+        "x-who-may-call": "anyone-with-address",
+        "x-why-open": "An app learns which versions and operations to use before anyone signs in.",
+        "responses": { "200": { "description": "identity" } }
+      }
+    },
+    "/api/{version}/contract": {
+      "get": {
+        "operationId": "contract",
+        "x-who-may-call": "anyone-with-address",
+        "x-why-open": "The contract names no person, film or operator.",
+        "responses": { "200": { "description": "contract" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Identity": { "type": "object" },
+      "Refusal": { "type": "object" }
+    }
+  }
+}

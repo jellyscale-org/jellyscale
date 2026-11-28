@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-contract-request-growth",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-301",
+  "brief": "An outside architecture review, checked by the tech lead.",
+  "tradeoff": "Identity later gains a way to say which request fields a server takes; during a rolling upgrade an older replica may ignore a new field, so answers that matter say what was applied.",
+  "serves": "PRODUCT.md, \"A version stays while a supported Octave release uses it.\"",
+  "decision": "change",
+  "entry": "A contract version may gain optional request fields; an app sends one that changes what the viewer gets only when identity says the server takes it. Replaces: a new request field with a new meaning needs a new version."
+}
