@@ -43,7 +43,11 @@ The test scripts take a workdir, clean up after themselves and record each whole
 
 **Code**
 
-- Write the simplest code that works, readable and maintainable by people. Add an abstraction only when something real needs it.
+- Write code for people, not for AI: simple, legible and maintainable.
+- A function's main body reads as its main path. Edge cases and other branches stay in their own branches, out of the way of that path.
+- Avoid hasty abstraction (AHA): prefer duplication over the wrong abstraction. Add one only when something real needs it.
+- Keep files small.
+- Prefer a functional style where possible.
 - Match the surrounding code. Comments explain why, not what.
 - Before changing the engine, read its page in `docs/engine/`. When the change makes a fact there untrue, change the page in the same change.
 - A capability is in the published contract before the server serves it. Observe the players a design depends on; don't guess ([docs/players.md](docs/players.md)).
