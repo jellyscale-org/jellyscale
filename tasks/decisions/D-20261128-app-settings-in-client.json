@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-app-settings-in-client",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "PRODUCT.md, the operator",
+  "brief": "owner, in conversation, after the lead set out web admin against configuration files",
+  "tradeoff": "Application settings no longer live only in configuration kept in version control.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"when it comes to configuring the deployment of Jelly Scale, that should be done through manifest files. [...] But I'm talking about application level things. So saving a default language or specific behaviors that you want from Jelly Scale or from the application, I think should be done from the client. So that would include naming libraries. So basically, people and access has been handled through our IDP. Everyday server settings would be handled through an admin interface. Creating profiles for children and viewing times and that kind of things would also be done through the interface. I think we should probably do some research into what would be ideal for it to be managed through an admin interface and account for that within Jelly Scale.\" And: \"What I'm advocating for is those things that would impact users, like the user experience and collections and viewing times and transcoding features\". Deployment stays in manifests. The product owner updates PRODUCT.md and plans the work after the research. Who manages accounts through the identity provider, and what stays of password accounts, is being confirmed."
+}
