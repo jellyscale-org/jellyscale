@@ -13,7 +13,7 @@
     "Nothing shows one viewer what another watched."
   ],
   "domains": ["Place", "Finding", "Contract"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

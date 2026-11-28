@@ -14,7 +14,7 @@
     "Films kept as disc images and disc folders play, after a spike on their formats."
   ],
   "domains": ["Finding", "Collection", "Making", "Playback"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

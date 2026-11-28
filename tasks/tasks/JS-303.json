@@ -15,7 +15,7 @@
     "The design states the time and database cost of scanning and rescanning a collection of 10,000 files on each kind of storage."
   ],
   "domains": ["Collection", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

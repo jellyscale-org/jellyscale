@@ -10,7 +10,7 @@
     "Octave gets an issue saying the server is ready to build against again, with what it serves so far."
   ],
   "domains": ["Contract", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": false,
   "strong": false,
   "small": false,

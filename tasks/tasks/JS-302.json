@@ -14,7 +14,7 @@
     "Store credentials come only from the environment."
   ],
   "domains": ["Platform", "Collection", "Making"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

@@ -13,7 +13,7 @@
     "The design states what reading costs per film, on each kind of storage."
   ],
   "domains": ["Collection", "Making", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

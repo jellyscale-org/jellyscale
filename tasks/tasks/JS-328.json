@@ -11,7 +11,7 @@
     "The operator sees who is watching what, how it is delivered and why, and follows any one playback from Play to its end; measurements don't grow with every job made."
   ],
   "domains": ["Platform", "Playback", "Making"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

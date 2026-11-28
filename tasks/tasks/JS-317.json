@@ -9,7 +9,7 @@
     "An upgrade of jellyscale that changes the Octave Web it ships never leaves a viewer's open page unable to sign in again."
   ],
   "domains": ["Contract", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": false,
   "strong": false,
   "small": false,
