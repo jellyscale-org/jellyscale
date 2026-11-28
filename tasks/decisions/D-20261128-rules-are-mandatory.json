@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-rules-are-mandatory",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "AGENTS.md",
+  "brief": "owner, in conversation, after giving the code and test rules",
+  "tradeoff": "None.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"This should all go in the agents.md file in short imperative statements, and they must be followed.\" As the lead applies it: the code, design and test rules are short commands in AGENTS.md, and a review reports a broken rule as a major."
+}

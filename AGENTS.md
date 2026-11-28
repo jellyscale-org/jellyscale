@@ -34,34 +34,50 @@ The test scripts take a workdir, clean up after themselves and record each whole
 
 ## Rules
 
+Follow every rule. They are mandatory. A change that breaks one is not done.
+
 **The product**
 
 - Build from the viewer's or operator's outcome. Write criteria as outcomes, never mechanisms (D-20261127-outcomes-not-mechanisms).
-- Nothing is built because another server has it (D-20261128-no-jellyfin-features). Copy no other server's code.
+- Build nothing because another server has it (D-20261128-no-jellyfin-features). Copy no other server's code.
 - Don't build on the earlier server's code, and don't treat it as a pattern. It is gone from the tree; the tag `pre-rebuild` keeps it.
 - When a build would give up something a viewer or operator has, stop and say so. The product owner decides, and decides the order of work; no one else does.
 
 **Code**
 
-- Write code for people, not for AI: simple, legible and maintainable.
-- A function's main body reads as its main path. Edge cases and other branches stay in their own branches, out of the way of that path.
-- Avoid hasty abstraction (AHA): prefer duplication over the wrong abstraction. Add one only when something real needs it.
+- Write for humans, not for AI.
+- Keep it simple, maintainable and legible.
+- Keep the main path in the main body of a function.
+- Keep edge cases and other paths in their own branches.
+- Avoid hasty abstraction. Prefer duplication over the wrong abstraction.
 - Keep files small.
 - Prefer a functional style where possible.
-- Match the surrounding code. Comments explain why, not what.
-- Before changing the engine, read its page in `docs/engine/`. When the change makes a fact there untrue, change the page in the same change.
-- A capability is in the published contract before the server serves it. Observe the players a design depends on; don't guess ([docs/players.md](docs/players.md)).
-- Call nothing working until a real player, or a real store, exercised it. Nothing fails silently.
+- Match the surrounding code.
+- Comment why, not what.
+- Read the engine's page in `docs/engine/` before changing the engine. Update it in the same change when a fact becomes untrue.
+- Put a capability in the published contract before the server serves it.
+- Observe the players a design depends on ([docs/players.md](docs/players.md)). Don't guess.
+- Call nothing working until a real player or a real store has exercised it.
+- Let nothing fail silently.
+
+**Design**
+
+- Design the API, and have the design reviewed, before building a change to the contract.
+- Do no UX design for backend work.
 
 **Tests** ([docs/testing.md](docs/testing.md) has the reasons)
 
-- Write tests, not too many, mostly integration tests: they show how the server works.
-- Test only application code: what the server does for a viewer or operator. Never test documents, static content, generated files, CI configuration, the shape of source, lists of fixtures, or the test tools.
+- Write tests, but not too many.
+- Write mostly integration tests. Show how the application works.
+- Test only application code.
+- Never test static assets, documents, generated files, CI configuration, the shape of source, lists of fixtures or test tools.
 - Write tests that can fail. Show that a bug's test catches the bug.
-- Never change application code to fit a test, and never weaken a test to fit the code.
-- A missing dependency fails a test; it never skips. A CI failure is never fixed with a skip, a retry or a longer timeout.
-- No test passes or fails on a measured duration or speed. Test concurrency with real processes or real contention, and force the interleaving.
-- Verify a change with the whole of every package it touches, never a name filter.
+- Never change application code to fit a test. Never weaken a test to fit the code.
+- Fail a test on a missing dependency. Never skip it.
+- Never fix a CI failure with a skip, a retry or a longer timeout.
+- Never pass or fail a test on a measured duration or speed.
+- Test concurrency with real processes or real contention, and force the interleaving.
+- Run the whole of every package you touch. Never use a name filter.
 - Record a failure that taught something in docs/testing.md, not as a test.
 
 **Safety**
