@@ -1,24 +1,26 @@
 {
   "id": "JS-326",
-  "title": "Stage 4, People: invitations, single sign-on, profiles, access and limits",
+  "title": "Stage 4, People: joining, profiles, access and limits",
   "phase": 4,
-  "description": "Serves PRODUCT.md's road, stage 4: \"Invitations, single sign-on, TV sign-in from a phone, profiles, per-viewer access, viewing hours and stream limits, devices and activity.\" TV sign-in is planned in stage 1 (JS-311). A placeholder for the stage, to be split into tasks of one capability each before anything in it is built.",
+  "description": "Serves PRODUCT.md's road, stage 4: \"New friends joining, profiles, per-viewer access, viewing hours and stream limits, devices and activity, all from the admin area.\" Sign-in through the identity provider is stage 1 (JS-305), TV approval JS-311, the list of accounts and devices JS-335. A placeholder for the stage, to be split into tasks of one capability each before anything in it is built.",
   "acceptanceCriteria": [
-    "A friend joins from an invitation that gives them exactly what the operator chose.",
-    "A viewer signs in with the household's own single sign-on; no identity provider's token reaches the app, and Octave Web gets its usual web sign-in from it (#296).",
-    "A shared TV holds the household's profiles, each with its own history, languages and limits, and a profile can ask for a PIN.",
+    "A person newly let in at the identity provider gets exactly what the operator chose for them, or the operator's default, from their first sign-in, and never more in the meantime.",
+    "A shared TV holds the household's profiles, each with its own history, languages and limits, and a profile can ask for a PIN; a child's profile needs no account at the identity provider.",
+    "The operator creates profiles and sets their limits, access, hours and stream limits in the admin area; no profile with limits, and no app showing one, can reach the admin area or lift its own limits, also on a TV an operator signed in.",
     "An Octave app nobody updated keeps working as the account's first profile, the one whose history it has had, until that profile is given a PIN; from then it is refused with a reason saying the app needs updating. No app gets past a PIN or a profile's limits, and none is moved to another profile without the viewer knowing (D-20261128-architecture-questions).",
+    "The operator limits what a profile sees by age rating, and allows or blocks a particular title; a profile limited by rating doesn't see a title with no rating unless the operator allows it.",
     "Each viewer sees only what the operator allows, everywhere.",
-    "The operator sets the hours a profile may watch and how many streams an account may play at once; a viewer outside them is told why, and a refusal for streams names the devices playing and which of them are paused.",
+    "The operator sets the hours a profile may watch and how many streams an account may play at once; the hours mean the household's local time, and the admin area and the refusal say which clock; a viewer outside them is told why, and a refusal for streams names the devices playing and which of them are paused.",
     "A paused film counts toward the account's streams until its playback ends. On an account with a stream limit, one left paused beyond a stated time, never less than 30 minutes, ends, and resuming it starts again from the same place, refused like any Play when the limit is full (D-20261128-architecture-questions).",
-    "A change the operator makes in configuration to access, hours or limits applies on every replica no later than the restart or rollout that carries it; that rollout costs nobody more than a moment of buffering, a viewer it shuts out is told why, and turning an account off or signing out a device acts at once without it (D-20261128-architecture-questions).",
+    "A change to access, hours or limits acts on every replica within seconds, with no restart; a viewer it shuts out is told why.",
     "A viewer sees and signs out each of their devices.",
     "A viewer can hide tracks in languages they don't use; a film is never left without sound, and one switch brings every track back."
   ],
   "domains": [
     "People",
     "Playback",
-    "Finding"
+    "Finding",
+    "Contract"
   ],
   "ux": false,
   "core": true,
@@ -26,7 +28,8 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-319"
+    "JS-319",
+    "JS-335"
   ],
-  "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned."
+  "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned. jellyscale sends no invitation, and the provider decides only who signs in and who is an operator (D-20261128-idp-and-admin-answers)."
 }

@@ -4,7 +4,7 @@
   "phase": 3,
   "description": "Serves PRODUCT.md: \"An operator who would rather spend storage than make viewers wait can have versions made ahead, for the titles and qualities they pick; it is off until they turn it on, and it never slows anything a viewer is waiting for.\" Nothing is made ahead today.",
   "acceptanceCriteria": [
-    "It is off until the operator turns it on in configuration, for the titles and qualities they pick.",
+    "It is off until the operator turns it on in the admin area, for the titles and qualities they pick.",
     "A viewer whose playback needs a version made ahead gets it without it being made again or waited for.",
     "Making ahead never slows anything a viewer is waiting for or watching.",
     "What is made ahead stays within the storage budget and is the first to go when room is needed.",
@@ -23,7 +23,8 @@
   "status": "todo",
   "dependsOn": [
     "JS-318",
-    "JS-322"
+    "JS-322",
+    "JS-334"
   ],
-  "notes": "Ordered last: it is off by default and viewers feel the other stages more. It comes forward if viewers are measured waiting, or films stalling, where a version made ahead would cure it (D-20261128-architecture-questions)."
+  "notes": "Ordered last: it is off by default and viewers feel the other stages more. It comes forward if viewers are measured waiting, or films stalling, where a version made ahead would cure it (D-20261128-architecture-questions). No choice of unwatched titles only: what was made would show which titles someone had watched."
 }

@@ -1,0 +1,30 @@
+{
+  "id": "JS-336",
+  "title": "A provider that is down, changed or misconfigured locks nobody out for good and loses nobody's history",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"The operator is never locked out\" and \"Nothing breaks the viewers' evening\" (D-20261128-identity-provider-only). With sign-in only through the provider, a broken or replaced provider could shut out the operator and orphan every history.",
+  "acceptanceCriteria": [
+    "While the provider is down or wrong, every device already signed in keeps browsing, playing and keeping its place, the operator's own included; someone signing in is told it is the provider that can't be used, not that they have no access.",
+    "The server starts and serves signed-in devices with the provider unreachable or refusing it, and tells the operator plainly which of these is wrong, without showing a secret.",
+    "Correcting the provider connection in the deployment is enough to sign in again, with every account, history and setting as it was.",
+    "When the provider stops saying who is an operator, whoever controls the deployment can name an operator there, and later sign-ins don't undo it until they remove it.",
+    "With the provider down, whoever controls the deployment can turn an account off and sign out its devices.",
+    "After the provider is replaced or rebuilt and knows people anew, the operator gives each person their old account and history back, also after the person has already signed in afresh; no one is matched by name or email without the operator saying so.",
+    "No emergency password, code or link signs anyone in without the provider.",
+    "The operator documentation says what to do for each of these."
+  ],
+  "domains": [
+    "People",
+    "Platform",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-305"
+  ],
+  "notes": "Ordered before JS-319, which uses the same way of giving a person their account. What is lost while the provider is down: new sign-ins, TV approvals, and noticing a removal made at the provider."
+}

@@ -4,11 +4,11 @@
   "phase": 6,
   "description": "Serves PRODUCT.md's road, stage 6: \"Manifests and a Helm chart, growing and shrinking with demand, upgrades without downtime, backup.\" and \"Nothing is hidden.\" A placeholder for the stage, to be split into tasks of one capability each before anything in it is built.",
   "acceptanceCriteria": [
-    "Plain manifests or a Helm chart, a Postgres and declared storage install it.",
+    "Plain manifests or a Helm chart, a Postgres, declared storage and the operator's identity provider install it.",
     "The cluster grows and shrinks with demand by itself, using the hardware the operator gives it.",
     "Graphics hardware the operator gives the cluster is used to convert films, the operator sees that it is, and which hardware is covered is stated (D-20261128-architecture-questions).",
     "Upgrades interrupt no one, and an Octave app nobody updated keeps working after one.",
-    "Backups are the Postgres and the stores the operator already backs up.",
+    "Backups are the Postgres and the stores the operator already backs up, admin area settings included.",
     "The operator sees who is watching what, how it is delivered and why, and follows any one playback from Play to its end; measurements don't grow with every job made."
   ],
   "domains": [
@@ -24,5 +24,5 @@
   "dependsOn": [
     "JS-319"
   ],
-  "notes": "Coarse placeholder: never build as it stands. Split it when stage 6 is planned."
+  "notes": "Coarse placeholder: never build as it stands. Split it when stage 6 is planned. Graphics hardware is found by itself; an override, if one proves needed, is deployment configuration, not an admin setting."
 }
