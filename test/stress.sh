@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The control-plane stress run: how many concurrent streams one Postgres primary
-# carries for jellyscale's control-plane traffic, with no video (ARCHITECTURE.md,
-# "Control-plane ceiling"). Not part of any CI tier; it takes about 8 minutes.
+# carries for jellyscale's control-plane traffic, with no video
+# (docs/engine/scale.md). Not part of any CI tier; it takes about 8 minutes.
 #   test/stress.sh <workdir>
 # It starts a disposable Postgres on a Docker-assigned port (max_connections 2000,
 # because every fake worker holds two connections of its own (liveness lock and lease keeper), as a real one does),

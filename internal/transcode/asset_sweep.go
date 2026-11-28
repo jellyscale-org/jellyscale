@@ -34,9 +34,9 @@ type assetState struct {
 
 // sweepAssets removes from each library's asset store what no version of any
 // file needs: the subtitle text, .sup copies, stored image tracks, primary image, fonts manifest and
-// chapter pictures of a file that was removed (its item deleted after
-// missingGrace) or of the previous version of a changed file, and the fonts
-// that no remaining manifest names. Each store is listed once, then Postgres is
+// chapter pictures of a file that was removed (its item deleted) or of the
+// previous version of a changed file, and the fonts that no remaining manifest
+// names. Each store is listed once, then Postgres is
 // read (a handful of queries, however many films), and only then is anything
 // removed: a sweep that cannot do both removes nothing from that store.
 func (w *Worker) sweepAssets(ctx context.Context) {

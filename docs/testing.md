@@ -55,3 +55,12 @@ A failure that taught something is recorded here, under this heading, with the d
 
 - Alone it then passed 10 of 10 on that tree, 10 of 10 on the tree before the earlier server was removed, and 3 of 3 with ffmpeg 6.1 on 4 CPUs.
 - Cause not found. Unverified: a renewal for the played job's write, committed just before a heartbeat that had read the clock earlier, would show the other two leases moving without the played job's.
+
+### 2026-11-28: on a starved machine, lease renewals run out and their jobs end
+
+The test rig renews leases every 200ms, each renewal bounded at half that, on a lease of 3s (`newRig`). A machine that cannot serve a statement in that time loses leases that no change broke. Both failures were on one 16-CPU machine that was also running other test runs, with its swap nearly or wholly full.
+
+- `TestAMidFilmRunDrawsTheCueAFilmFromZeroShowsAtItsCut`, VobSub: `jobs kept ending without the segment`. Its jobs logged `transcode heartbeat failed ... context deadline exceeded` and `lease was not renewed in time`, and so did a test in the slice's other process, with its own Postgres, in the same minute. The kernel ran out of memory about 100s later. On a quieter machine the whole test passed twice on the tree before the earlier server was removed and twice on the tree after, with no such line.
+- `TestAJobSlowedByItsSourceReadLeavesTheFigureAlone`: `no job was running to show it`. Postgres logged one cancelled lease renewal 4.7s before the check. The test passed in the next run that reached it. Cause not proven: one cancelled statement doesn't show that the lease ran out, and the test printed no worker log.
+- Before reading such a failure as a change's, look for those log lines in the whole run, and at the machine's memory and load.
+- An out-of-memory kill anywhere in the service or scope that started a run can stop the run with it, without a test failing. The system journal says whether it did.

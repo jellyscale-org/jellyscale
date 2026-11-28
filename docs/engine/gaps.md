@@ -51,7 +51,7 @@ These were proven only through the earlier server's routes, command or scanner, 
 | A chapter's picture is listed and served only while it can be: the option on, the job done, the picture of the file as it is now | The chapter-picture job and its rows | JS-327 | `chapter_images` |
 | Each play's decision and its reasons can be seen, logged and counted once, with no title or path; a slow transcode's real speed is shown, held while paused | `Decide`'s reasons; `encode_speed` is recorded | JS-328 | `decision*`, `metrics`, `transcoding_info`, `transcoding_speed` |
 | A film keeps its identity when renamed or moved; one missing is hidden, then removed after a grace; an empty or missing mount, or the loss of most of a collection, removes nothing; processes reading one collection at once make no duplicates; a film that can't be read is counted and reported | Nothing. The asset sweep keeps what rows and the scan lock tell it to | JS-303 | `internal/library` `scan`, `missing`, `identity`; `missing_integration`; `cmd/jellyscale` `libraries`, `scanfailed` |
-| A film is read once per revision; a failed read of its keyframes or cue points is tried again; a better reader reads old films again; a reader killed mid-way leaves no ffprobe (the tools do die with their parent: `internal/mediatool`) | `ReadFilm` | JS-304 | `internal/library` `scan`, `probe_version`, `kill` |
+| A film is read once per revision; a better reader reads old films again; a reader killed mid-way leaves no ffprobe (the tools do die with their parent: `internal/mediatool`) | `ReadFilm` | JS-304 | `internal/library` `scan`, `probe_version`, `kill` |
 | A real worker under a container's CPU limit starts at it, and one starved by other processes lowers its figure and ends no job | The estimator, on a kernel the test fakes | JS-328 | `cmd/jellyscale` `capacity_learning` |
 | A worker's settings reach its row (cores, ceiling, pinned CPUs, helpers off, transcode budget), and settings that can't work stop the start | The worker's fields | JS-301, JS-318, JS-328 | `cmd/jellyscale` `cores*`, `worker_capacity`, `transcode_budget*`, `pool*`, `main` |
 | With the liveness lock on a URL of its own, behind a session-mode or transaction-mode pooler, workers are told alive and dead rightly or the log names the setting | Liveness over the proxy the tests drive | JS-321, JS-328 | `cmd/jellyscale` `liveness_url*` |
@@ -89,6 +89,7 @@ These were proven only through the earlier server's routes, command or scanner, 
 ## In the tests
 
 - No test in the merge queue fails if subtitle files beside a film on S3 are refused, or if a drawn image subtitle draws nothing.
+- No test fails if `library.ReadFilm` stores a failed read of a film's keyframes or cue points as "it has none" instead of leaving it unset, and nothing tries such a read again. This gap is older than the removal: `ReadKeyframes` is tested to tell a failed read from a missing index, `ReadFilm` is not. JS-304 owes the proof, of both.
 - Tests put films' rows in the database with `internal/library/librarytest`, which reads each film with the engine and keeps none of a collection's rules. It proves nothing about reading a collection.
 - A fresh install logs an error on every asset sweep because the assets location does not exist yet.
 - [test-history.md](test-history.md) lists failures seen once and never explained.

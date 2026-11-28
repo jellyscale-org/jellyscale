@@ -17,9 +17,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Two checks are required by branch protection: lint-and-unit and integration.
-# Every job runs on ubuntu-24.04, pinned: its ffmpeg 6.1 is the
-# oldest jellyscale supports, which ubuntu-latest would stop testing silently. They report on every pull request.
+# Branch protection requires two checks, lint-and-unit and integration, and both
+# report on every pull request.
+# Every job runs on ubuntu-24.04, pinned: its ffmpeg 6.1 is the oldest jellyscale
+# supports, which ubuntu-latest would stop testing silently.
 # integration is the last job of a fan-out: its shards (the "integration shard"
 # jobs) run the video engine's tests side by side, and the job named integration
 # fails if any shard failed or was cancelled, or if the shards did not add up to
@@ -93,9 +94,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal spikes)"
       - run: go vet ./...
