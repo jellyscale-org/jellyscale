@@ -1,0 +1,12 @@
+{
+  "id": "D-20261128-names-contract-sql",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-301",
+  "brief": "Naming in the contract and the database, recorded by no decision",
+  "tradeoff": "None.",
+  "decision": "accept",
+  "serves": "PRODUCT.md: \"One API, jellyscale's own\"",
+  "entry": "camelCase keys, parameters and operation ids; hyphenated lower-case paths, reasons and actions; snake_case SQL; opaque string ids; RFC 3339 UTC times; whole milliseconds for lengths and positions; 'location' for where films are kept, 'place' only for where a person stopped.",
+  "replaces": []
+}

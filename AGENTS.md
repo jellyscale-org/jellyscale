@@ -15,6 +15,7 @@ This file is for every agent and holds only what the code can't tell you. `CLAUD
 | The carried-over video engine | [docs/engine/README.md](docs/engine/README.md), then the page for the part you touch |
 | What players were seen to do | [docs/players.md](docs/players.md) |
 | How to test | [docs/testing.md](docs/testing.md) |
+| Where your code, contract, migrations and tests go | [docs/lanes.md](docs/lanes.md) |
 | The plan and the decisions | [tasks/README.md](tasks/README.md) |
 | How a task is run: only if you are the lead, the session a person talks to | [docs/delivery.md](docs/delivery.md) |
 
