@@ -4,7 +4,6 @@
 go test ./...                               # Tests that need nothing outside Go
 test/integration.sh                         # Every Go test, with disposable Postgres, SeaweedFS, Garage and real ffmpeg
 INTEGRATION_SHARD=0/6 test/integration.sh   # One slice, as CI runs it
-test/roles.sh <workdir>                     # Each role as its own process
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
 ```
 

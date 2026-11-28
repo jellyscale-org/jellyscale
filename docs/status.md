@@ -16,4 +16,4 @@ Nothing of the new server. This section lists each capability as it lands, in th
 
 ## What is in the tree and will go
 
-Code and tests of the earlier server stay until the new server replaces them: its routes, sign-in, stored answers and web-client tests, and the recorded observations in `compat/` those tests read. None of it is a pattern to follow. CI still runs all of its tests on every code change.
+Code and tests of the earlier server stay until the new server replaces them: its routes, sign-in, stored answers and web-client tests, and the recorded observations in `compat/` those tests read. None of it is a pattern to follow. The earlier server's gates (routes, sign-in, web client, roles) are retired: a change no longer runs them. What runs on every code change is the video engine's tests, against real Postgres, both kinds of storage and real ffmpeg (lint-and-unit and integration; see docs/testing.md). The earlier server stays buildable from the tag `pre-rebuild`.
