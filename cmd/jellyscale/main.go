@@ -321,7 +321,7 @@ func main() {
 
 	// migration lock
 	fmt.Println("Waiting for another replica to finish migrating the database.")
-	_, err = conn.Exec(context.Background(), "SELECT pg_advisory_lock(7364021000000)")
+	_, err = conn.Exec(context.Background(), "SELECT pg_advisory_lock($1)", migrationLock)
 
 	if err != nil {
 		fmt.Println("Not started: an unexpected error at migration.")
@@ -381,7 +381,11 @@ func main() {
 
 	// check create right? Already migrated.
 
-	// unlock? Keep lock held until end (process lifetime). Don't unlock.
+	// The lock is only for start-up checks; holding it past them stops other replicas.
+	if _, err := conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLock); err != nil {
+		fmt.Println("Not started: an unexpected error while checking the database. Report it with its location.")
+		os.Exit(1)
+	}
 
 	setReady()
 	fmt.Printf("Ready: jellyscale api, contract versions v1.\n")
