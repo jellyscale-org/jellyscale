@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-build-lanes-approved",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-302 to JS-319",
+  "brief": "The lead proposed three build lanes after JS-301: Collection, People (sign-in) and Playback, with watch history after playback starts.",
+  "tradeoff": "The owner's Claude allowance is used faster.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"Let's create these three build lanes and run them. Just be mindful that we will use my anthropic usage a lot faster. So, where we can, we should take advantage of free models from opencode.\""
+}

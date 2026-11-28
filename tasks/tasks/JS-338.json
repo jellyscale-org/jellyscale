@@ -1,0 +1,30 @@
+{
+  "id": "JS-338",
+  "title": "An operator makes collections by hand, and viewers browse them",
+  "phase": 5,
+  "description": "Serves PRODUCT.md: \"Collections are those the operator makes by hand, such as one for a holiday or of favourites\" (D-20261128-idp-and-admin-answers). There is no way to group titles by choice.",
+  "acceptanceCriteria": [
+    "In the admin area the operator makes, names, orders and deletes collections, and puts films and shows into them in the order they want; viewers see a change within seconds.",
+    "A viewer lists the collections in the operator's order or by name, opens one, and sorts and filters it as Films and Shows, the operator's order being how it opens.",
+    "A collection shows each viewer only what they may see, counts included, and one with nothing for them doesn't appear.",
+    "A title stays in its collections when its file is renamed, moved or absent for a while.",
+    "A collection changes nothing about its titles, anyone's history or who may see what.",
+    "Collections are covered by the operator's backups.",
+    "Octave gets an issue saying what changed."
+  ],
+  "domains": [
+    "Finding",
+    "Collection",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-334",
+    "JS-337"
+  ],
+  "notes": "From stage 5 (#319, in part). After the playback stages, which come first (goal 1). Everyone's own list, franchises and saved rules stay in JS-327. Title search is also JS-327, so until then Octave helps the operator pick titles from the lists."
+}

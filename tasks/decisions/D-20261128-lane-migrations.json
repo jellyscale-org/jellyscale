@@ -1,0 +1,12 @@
+{
+  "id": "D-20261128-lane-migrations",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-301",
+  "brief": "Migrations from parallel lanes, and internal/db against JS-301's migrator",
+  "tradeoff": "A builder sometimes renumbers a migration and recreates a disposable database.",
+  "decision": "change",
+  "serves": "docs/domains/platform.md rule 5",
+  "entry": "One migrator, in internal/db, as JS-301's design says. One numbered sequence, the next free number taken at landing; a repeated or missing number stops the start. Until the new server's first release a removal need not wait a release.",
+  "replaces": []
+}

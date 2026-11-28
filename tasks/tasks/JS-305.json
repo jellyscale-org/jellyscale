@@ -1,23 +1,36 @@
 {
   "id": "JS-305",
-  "title": "A person signs in to Octave's apps with a password and stays signed in until they sign out",
+  "title": "A person signs in to Octave's apps through the operator's identity provider and stays signed in",
   "phase": 1,
-  "description": "Serves PRODUCT.md: \"A viewer signs in with a password ... A device stays signed in until the viewer or the operator signs it out.\" and \"Access is enforced everywhere.\" The new server has no accounts and no sign-in.",
+  "description": "Serves PRODUCT.md: \"A viewer signs in through the operator's identity provider; jellyscale has no passwords and makes no identities of its own\" and \"Access is enforced everywhere\" (D-20261128-identity-provider-only, D-20261128-identity-provider). The new server has no accounts and no sign-in.",
   "acceptanceCriteria": [
-    "An operator gives a person an account without an administration screen, and no password is kept in configuration.",
-    "A person signs in to a native app with their name and password; the device stays signed in until the person or the operator signs it out.",
-    "A failed sign-in says nothing about which accounts exist, and guessing is bounded without locking the real person out.",
-    "Nothing the server stores of a sign-in can be used to sign in.",
-    "A sign-in belongs to one device and travels in a header, never in a link.",
-    "Signing out, an account turned off or removed, and a changed password end that device's sign-in at once on every replica; changing one's own password signs out the person's other devices.",
-    "The operator can turn an account off and sign out all of its devices."
+    "An operator connects their identity provider in the deployment configuration, with no secret written in it; PocketID is proven for real, nothing is particular to it, and the documentation says what any provider must offer.",
+    "A person signs in to a phone app on the provider's own page and is back in the app, signed in; the app never sees what they typed or used there. No Android TV app ever opens that page or asks for a name or password (a TV signs in by JS-311).",
+    "Only people the operator lets in at the provider can sign in; anyone else is told they have no access and who can give it, and sees nothing.",
+    "An account comes into being at a person's first sign-in with nothing more for the operator to do; it stays theirs when their name or email changes at the provider, and nobody ever gets another person's account, also when a name or email is reused.",
+    "The provider says who is an operator; a viewer is never one by default.",
+    "jellyscale keeps no password and offers no other way to sign in. Nothing it stores of a sign-in, and nothing an app holds, can be used to sign in elsewhere or against the provider.",
+    "Only the app the person signed in from receives the sign-in; another app or site can't take it or put another person's in its place.",
+    "A sign-in belongs to one device and travels in a header, never in a link; the device stays signed in, without visiting the provider again, until it is signed out or the person is shut out.",
+    "A person removed or shut out at the provider loses access on every device within a stated time, no longer than a day, with nothing done in jellyscale; a provider that is unreachable or failing is never taken as that.",
+    "Signing out and an account turned off or removed end the sign-in at once on every replica; the operator can turn an account off and sign out all its devices, and an account turned off stays off however the person signs in at the provider.",
+    "A sign-in that fails says why in words the person can act on and nothing about anyone else, and attempts nobody finishes are bounded without locking a real person out.",
+    "The provider is told nothing about films or what anyone watches.",
+    "The operator documentation says what each viewer's device needs for the provider: with PocketID, one that can make or hold a passkey.",
+    "Proven with PocketID from a browser and from an Android phone emulator."
   ],
-  "domains": ["People", "Contract", "Platform"],
+  "domains": [
+    "People",
+    "Contract",
+    "Platform"
+  ],
   "ux": false,
   "core": true,
   "strong": true,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-301"],
-  "notes": "Octave Web's sign-in is JS-310 and TV approval JS-311. Invitations, single sign-on, profiles and the device list are stage 4 (JS-326)."
+  "dependsOn": [
+    "JS-301"
+  ],
+  "notes": "Octave Web's sign-in is JS-310, TV approval JS-311, outage and lock-out JS-336; Apple's apps are proven with JS-333. Profiles and the device list are stage 4. A viewer whose device can't hold a passkey can't sign in with PocketID, which the owner accepts (D-20261128-idp-and-admin-answers). Until the admin area (JS-335) the operator turns accounts off from the deployment. If a standard provider, PocketID included, can't give the removal bound, come back to the product owner before building around it."
 }

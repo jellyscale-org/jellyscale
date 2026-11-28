@@ -18,7 +18,7 @@ Hold domain logic. Leak a backend's types or credentials.
 2. Anything a replica does at startup is safe when every replica does it at the same instant.
 3. Work that must happen once uses a lease or a lock.
 4. Processes share state only through Postgres and the stores.
-5. Migrations are forward-only and an applied one is never edited. A removal ships one release after the code stops using it, so a rolling upgrade never breaks a replica still on the old code.
+5. Migrations are forward-only and an applied one is never edited. A removal ships one release after the code stops using it, so a rolling upgrade never breaks a replica still on the old code. Until the first release of the new server nothing older runs against its database, so a removal need not wait.
 6. Client input reaches SQL only as bound parameters. Sort keys come from an allowlist.
 7. Every consumer of hints also polls, so a lost hint only adds delay. A hint is never sent inside a data transaction.
 8. Local disks and object storage behave the same at the store interface. One conformance suite proves it against both kinds.

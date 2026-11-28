@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-idp-and-admin-answers",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "sign-in and the admin area",
+  "brief": "The product owner's four questions (naming libraries; jellyscale invitations; what the identity provider decides; which conversion choices to control), and whether PocketID's passkeys are acceptable.",
+  "tradeoff": "A viewer whose device can't make or hold a passkey can't sign in with PocketID.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"Pocket ID does mainly use passkeys, and I think that's fine. [...] I'm fine if we want to support other IDPs as well or single sign on applications.\" \"To question number one, by naming libraries, I meant collections. [...] I want Octave to be able to filter and sort collections. So, by genre, by like a human curated collection.\" (for example Christmas films, occasions, favourites). On invitations: \"the IDP would be responsible for Identity.\" On what the provider decides: \"I'll follow the recommendation.\" (the provider decides who may sign in and who is an operator; what each person may see is set in the app). On conversion choices: \"don't know. I think we need to do research on what would be valuable for users to have and manage within an admin for Jolly Scale. I think we should identify what those things would be helpful to provide and then include them in the product if we think they would be helpful.\""
+}
