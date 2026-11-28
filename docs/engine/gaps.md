@@ -89,7 +89,7 @@ These were proven only through the earlier server's routes, command or scanner, 
 ## In the tests
 
 - No test in the merge queue fails if subtitle files beside a film on S3 are refused, or if a drawn image subtitle draws nothing.
-- No test fails if `library.ReadFilm` stores a failed read of a film's keyframes or cue points as "it has none" instead of leaving it unset, and nothing tries such a read again. This gap is older than the removal: `ReadKeyframes` is tested to tell a failed read from a missing index, `ReadFilm` is not. JS-304 owes the proof, of both.
+- No test fails if `library.ReadFilm` stores a failed read of a film's keyframes or cue points as "it has none" instead of leaving it unset, and nothing tries such a read again. That `ReadFilm` stores a failed read as unset was never proven (`ReadKeyframes` is tested to tell a failed read from a missing index; `ReadFilm` is not). That what is left unset is read again was proven only by the earlier scanner's tests, which left with it. JS-304 owes both proofs.
 - Tests put films' rows in the database with `internal/library/librarytest`, which reads each film with the engine and keeps none of a collection's rules. It proves nothing about reading a collection.
 - A fresh install logs an error on every asset sweep because the assets location does not exist yet.
 - [test-history.md](test-history.md) lists failures seen once and never explained.

@@ -18,14 +18,12 @@ func TestSecondaryAudioTranscodesOnlyWhereTheProfileSaysSo(t *testing.T) {
 		"a condition on aac":       {condition("aac"), false},
 		"a condition on ac3 only":  {condition("ac3"), true},
 	} {
-		body := `{"AudioStreamIndex": 2}`
+		extra := ""
 		if test.profile != "" {
-			body = `{"AudioStreamIndex": 2, "DeviceProfile": {"MaxStreamingBitrate": 120000000, "DirectPlayProfiles":[{"Container":"mkv","Type":"Video","VideoCodec":"h264","AudioCodec":"aac"}],
-				"TranscodingProfiles":[{"Container":"mp4","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls"}],` + test.profile + `}}`
-		} else {
-			body = `{"AudioStreamIndex": 2, "DeviceProfile": {"MaxStreamingBitrate": 120000000, "DirectPlayProfiles":[{"Container":"mkv","Type":"Video","VideoCodec":"h264","AudioCodec":"aac"}],
-				"TranscodingProfiles":[{"Container":"mp4","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls"}]}}`
+			extra = "," + test.profile
 		}
+		body := `{"AudioStreamIndex": 2, "DeviceProfile": {"MaxStreamingBitrate": 120000000, "DirectPlayProfiles":[{"Container":"mkv","Type":"Video","VideoCodec":"h264","AudioCodec":"aac"}],
+				"TranscodingProfiles":[{"Container":"mp4","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls"}]` + extra + `}}`
 		parsed, err := ParseRequest([]byte(body))
 		if err != nil {
 			t.Fatal(err)
