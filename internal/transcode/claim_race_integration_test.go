@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/library"
 	"jellyscale/internal/playback"
 )
 
@@ -38,7 +38,7 @@ func TestSeveralFreeWorkersWokenForOneQueuedJobClaimItOnce(t *testing.T) {
 		t.Cleanup(pool.Close)
 		id := fmt.Sprintf("claimer-%d", i)
 		r.exec(t, `INSERT INTO transcode_nodes (id, roles, store, slots, locked, output_version) VALUES ($1, 'worker', '', 1, false, $2)`, id, playback.OutputVersion)
-		all = append(all, &Worker{ID: id, Pool: pool, Items: &items.Repo{Pool: pool, ServerID: "srv"}, Log: r.log})
+		all = append(all, &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Log: r.log})
 	}
 	for round := range rounds {
 		r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled' WHERE state IN ('queued', 'running')")

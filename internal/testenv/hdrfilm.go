@@ -14,8 +14,8 @@ import (
 // HDRFilm describes a synthetic HEVC (or AV1) film in HDR, for the labels a
 // server reads from it: HDR10, HDR10+, HLG or SDR, with a Dolby Vision profile
 // on top when DVProfile is not 0. There are no RPUs (no tool here makes them),
-// and a server reads the labels from the configuration box alone. Used by
-// test/fixtures/dovi, which e2e.sh calls, and by the integration tests.
+// and a server reads the labels from the configuration box alone. Used by the
+// integration tests.
 type HDRFilm struct {
 	// Base is the picture: "pq" (HDR10), "hlg", "sdr" or "av1" (10-bit PQ).
 	Base      string

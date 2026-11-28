@@ -33,7 +33,7 @@ The timings are expressions of one lease, the same for the whole cluster:
 - **Each worker opens two connections beside its pool:** the lock's, and one for the lease keeper, which a slow query of the pool's cannot block. N workers use 2N direct connections.
 - **The lock's connection must be direct and session-mode.** Behind a transaction-mode pooler the lock belongs to whichever server connection the pooler chose, so a killed worker is not noticed (observed with pgbouncer 1.26.1). A worker that finds its lock missing while its connection stands says so in its log.
 - **The main connection may sit behind a session-mode pooler, not a transaction-mode one:** hint listening and advisory locks taken in one statement and released in another need one server connection.
-- **Scans and sweeps hold their locks on a connection of their own.** Held on a pooled connection, a small pool waited for itself.
+- **Sweeps hold their locks on a connection of their own** (`db.Lock`), as anything else that holds a lock across other statements should. Held on a pooled connection, a small pool waited for itself.
 - **Postgres's TCP keepalives, if set, drop a vanished host's lock sooner.** Then a worker that is alive but cut off can't be told from a dead one: two ffmpegs can run for one job for some seconds. The write check above is what keeps the second from storing.
 
 ## What a job costs

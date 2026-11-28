@@ -13,7 +13,7 @@ import (
 
 // The pre-burn probe of an image file hides it only when ffprobe itself says
 // the file is bad. A probe that is killed by a signal, or runs past its
-// 10 seconds, says nothing about the file: the good file is still listed and
+// 10 seconds, says nothing about the file: the good file is not marked and
 // the pick is left to ffmpeg, which reads it.
 func TestFailedProbeOfAGoodImageFileDoesNotHideItOrFailThePick(t *testing.T) {
 	good := testenv.PGS(1920, 1080, testenv.Cue{Start: 6, End: 10, X: 660, Y: 100, W: 600, H: 120})
@@ -40,8 +40,8 @@ func TestFailedProbeOfAGoodImageFileDoesNotHideItOrFailThePick(t *testing.T) {
 			if err, _ := r.burn(t, j, 0); err != nil {
 				t.Fatalf("the pick failed: %v", err)
 			}
-			if listed, marked := r.subtitleState(t); marked || !listed {
-				t.Errorf("hidden (listed %v, marked %v), though the file is good", listed, marked)
+			if r.marked(t) {
+				t.Error("marked unreadable, though the file is good")
 			}
 		})
 	}

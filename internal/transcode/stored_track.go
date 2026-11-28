@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"jellyscale/internal/items"
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 )
@@ -38,7 +38,7 @@ type storedTrack struct {
 // (the object is gone), or can't be read, is the store's failure, not a track
 // without cues: a run that drew without it would store segments a run from zero
 // does not make.
-func (w *Worker) findStoredTrack(ctx context.Context, source items.Source, index int) (track storedTrack, found bool, err error) {
+func (w *Worker) findStoredTrack(ctx context.Context, source media.Source, index int) (track storedTrack, found bool, err error) {
 	assets, err := w.Media(source.AssetStoreURI)
 	if err != nil {
 		return track, false, fromStore(source.AssetStoreURI, err)

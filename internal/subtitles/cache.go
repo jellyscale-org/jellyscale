@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"time"
 
-	"jellyscale/internal/items"
 	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
@@ -27,7 +26,7 @@ const DefaultTimeout = time.Hour
 // extracted. The ETag is in the key, so a changed file reads fresh text; the
 // old object stays behind. A track that is a file beside the film also has the
 // file's fingerprint in it, so an edited file is read fresh.
-func Key(src items.Source, index int) string {
+func Key(src media.Source, index int) string {
 	file, _ := External(src, index)
 	name := strconv.Itoa(index)
 	if file.Fingerprint != "" {
@@ -38,14 +37,14 @@ func Key(src items.Source, index int) string {
 
 // PassKey names the job that extracts every text track inside src's file in one
 // read. It is a job's key, not an object's.
-func PassKey(src items.Source) string {
+func PassKey(src media.Source) string {
 	return "subtitles/" + src.ID + "/" + hashOf(src.ETag) + "/text"
 }
 
 // TextTracks lists the text subtitle tracks inside src's file, the ones a
 // single pass over it extracts. Files beside the film, and tracks found
 // unreadable, are not in it.
-func TextTracks(src items.Source) []int {
+func TextTracks(src media.Source) []int {
 	var indexes []int
 	for _, s := range src.Streams {
 		if s.Type == "Subtitle" && s.IsTextSubtitleStream && !s.IsExternal && !s.Unreadable {
@@ -105,7 +104,7 @@ func Missing(ctx context.Context, assets store.Store, key string) (bool, error) 
 // calls it, through a subtitle job, which is what keeps it to one extraction of
 // a track. A file that can't be read for good is ErrBadFile. A zero timeout is
 // DefaultTimeout.
-func Fill(ctx context.Context, src items.Source, media, assets store.Store, index int, timeout time.Duration, log *slog.Logger) error {
+func Fill(ctx context.Context, src media.Source, films, assets store.Store, index int, timeout time.Duration, log *slog.Logger) error {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
@@ -117,9 +116,9 @@ func Fill(ctx context.Context, src items.Source, media, assets store.Store, inde
 	var track Track
 	var err error
 	if file, ok := External(src, index); ok {
-		track, err = extractBeside(ctx, media, file.Path, file.Language)
+		track, err = extractBeside(ctx, films, file.Path, file.Language)
 	} else {
-		track, err = extractInside(ctx, media, src, index)
+		track, err = extractInside(ctx, films, src, index)
 	}
 	log.Info("subtitle extraction ended", "duration", time.Since(began), "error", err)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -151,8 +150,8 @@ var errLimit = errors.New("the run was ended by a limit")
 // has the whole timeout, as a track read of its own had, and the stall limit
 // DefaultStall. Only a worker calls it, through the film's pass job. A zero
 // timeout is DefaultTimeout.
-func FillText(ctx context.Context, src items.Source, media, assets store.Store, timeout time.Duration, log *slog.Logger) error {
-	return FillTextStalling(ctx, src, media, assets, timeout, DefaultStall, log)
+func FillText(ctx context.Context, src media.Source, films, assets store.Store, timeout time.Duration, log *slog.Logger) error {
+	return FillTextStalling(ctx, src, films, assets, timeout, DefaultStall, log)
 }
 
 // FillTextStalling is FillText with a stall limit of its own; zero is DefaultStall.
@@ -164,7 +163,7 @@ func FillText(ctx context.Context, src items.Source, media, assets store.Store, 
 // caller hides it, but only when some run of the fallback ran to its end: when
 // every run is ended by a limit the store or the file as a whole is stuck, and
 // no track is to blame.
-func FillTextStalling(ctx context.Context, src items.Source, media, assets store.Store, timeout, stall time.Duration, log *slog.Logger) error {
+func FillTextStalling(ctx context.Context, src media.Source, films, assets store.Store, timeout, stall time.Duration, log *slog.Logger) error {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
@@ -175,7 +174,7 @@ func FillTextStalling(ctx context.Context, src items.Source, media, assets store
 	indexes := TextTracks(src)
 	log.Info("subtitle pass started", "size", src.Size, "tracks", indexes)
 	began := time.Now()
-	tracks, err := extractRun(ctx, media, src, indexes, timeout, stall)
+	tracks, err := extractRun(ctx, films, src, indexes, timeout, stall)
 	decoders := false
 	var refused []int
 	for errors.Is(err, ErrBadFile) {
@@ -195,12 +194,12 @@ func FillTextStalling(ctx context.Context, src items.Source, media, assets store
 		}
 		log.Warn("tracks that can't be extracted are left out", "tracks", failed, "error", err)
 		indexes = slices.DeleteFunc(indexes, func(i int) bool { return slices.Contains(failed, i) })
-		tracks, err = extractRun(ctx, media, src, indexes, timeout, stall)
+		tracks, err = extractRun(ctx, films, src, indexes, timeout, stall)
 	}
 	log.Info("subtitle pass ended", "duration", time.Since(began), "error", err)
 	// A single track run alone would be the run that was just ended.
 	if errors.Is(err, errLimit) && len(indexes) > 1 {
-		err = fillEach(ctx, src, media, assets, indexes, timeout, stall, log)
+		err = fillEach(ctx, src, films, assets, indexes, timeout, stall, log)
 		return withRefused(err, refused)
 	}
 	if err != nil {
@@ -242,11 +241,11 @@ func withRefused(err error, refused []int) error {
 // track whose run ends in a limit is left unstored; any other failure that is
 // not the file's (a store, a signal, a full disk) ends the job, as it would a
 // pass. It fails with the last limit when none of the runs came to its end.
-func fillEach(ctx context.Context, src items.Source, media, assets store.Store, indexes []int, timeout, stall time.Duration, log *slog.Logger) error {
+func fillEach(ctx context.Context, src media.Source, films, assets store.Store, indexes []int, timeout, stall time.Duration, log *slog.Logger) error {
 	var limit error
 	ended := false
 	for _, index := range indexes {
-		tracks, err := extractRun(ctx, media, src, []int{index}, timeout, stall)
+		tracks, err := extractRun(ctx, films, src, []int{index}, timeout, stall)
 		switch {
 		case errors.Is(err, errLimit):
 			log.Warn("a track's own run was ended by a limit", "track", index, "error", err)
@@ -279,7 +278,7 @@ func inPass(streams, indexes []int) []int {
 // limit. A run the limits end is errLimit, unless the store is why it ended: a
 // read it cut or refused, or one that was in flight when the stall limit fell,
 // as a store that has stopped answering leaves it.
-func extractRun(ctx context.Context, media store.Store, src items.Source, indexes []int, timeout, stall time.Duration) (map[int]Track, error) {
+func extractRun(ctx context.Context, films store.Store, src media.Source, indexes []int, timeout, stall time.Duration) (map[int]Track, error) {
 	// ffmpeg with no -map has no output to write and fails; with every track
 	// left out there is nothing to read, and the caller hides the tracks.
 	if len(indexes) == 0 {
@@ -287,7 +286,7 @@ func extractRun(ctx context.Context, media store.Store, src items.Source, indexe
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	watched := &watchedStore{Store: media}
+	watched := &watchedStore{Store: films}
 	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
 	if err != nil {
 		return nil, err
@@ -334,14 +333,14 @@ func streamsIn(err error, re *regexp.Regexp) []int {
 
 // Unreadable says whether src's stream index has been found not to be
 // extractable (see library.MarkUnreadable).
-func Unreadable(src items.Source, index int) bool {
+func Unreadable(src media.Source, index int) bool {
 	return slices.ContainsFunc(src.Streams, func(s media.MediaStream) bool {
 		return s.Index == index && s.Unreadable
 	})
 }
 
-func extractInside(ctx context.Context, media store.Store, src items.Source, index int) (Track, error) {
-	watched := &watchedStore{Store: media}
+func extractInside(ctx context.Context, films store.Store, src media.Source, index int) (Track, error) {
+	watched := &watchedStore{Store: films}
 	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
 	if err != nil {
 		return Track{}, err
@@ -356,8 +355,8 @@ func extractInside(ctx context.Context, media store.Store, src items.Source, ind
 	return track, err
 }
 
-func extractBeside(ctx context.Context, media store.Store, key, language string) (Track, error) {
-	body, err := media.Open(ctx, key, 0)
+func extractBeside(ctx context.Context, films store.Store, key, language string) (Track, error) {
+	body, err := films.Open(ctx, key, 0)
 	if err != nil {
 		return Track{}, err
 	}

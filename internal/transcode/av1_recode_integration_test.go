@@ -34,7 +34,7 @@ var av1Keyframes = []int{0, 5, 11, 16, 23, 29, 36, 41, 47, 53, 60}
 
 // av1Film writes, into the shared film directory, an AV1 film at rate (a frame rate as ffmpeg writes it) with AC3
 // audio, and returns its file name. SVT-AV1 in ffmpeg 6.1 ignores -force_key_frames, so the picture is encoded in
-// pieces that each start at a keyframe time and joined (test/fixtures/e2e.sh does the same).
+// pieces that each start at a keyframe time and joined.
 func av1Film(t *testing.T, name, rate string) string {
 	t.Helper()
 	testenv.FFmpeg(t)

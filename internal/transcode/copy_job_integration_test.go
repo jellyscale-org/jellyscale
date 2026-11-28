@@ -188,8 +188,8 @@ func TestCopiedStreamWithAWrongIndexFailsAndIsReEncoded(t *testing.T) {
 	}
 	var logs logBuffer
 	r.worker(t, func(w *Worker) { w.Log = logs.logger() })
-	// What the request is answered with is JS-088's to decide (the viewer goes on as a re-encode; see
-	// internal/api/recovery_integration_test.go): this test is about what the job and the index record.
+	// What the request is answered with is the caller's to decide (docs/engine/copy.md: the viewer goes on as a
+	// re-encode): this test is about what the job and the index record.
 	r.fetch(t, r.jobs(t), psid(0), 0) //nolint:errcheck
 	waitFor(t, "the job to fail", 30*time.Second, func() bool { return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1 })
 	if reason := mustScalar(t, r, "SELECT error FROM transcode_jobs"); !strings.Contains(reason, "keyframe index is wrong") {
@@ -203,7 +203,7 @@ func TestCopiedStreamWithAWrongIndexFailsAndIsReEncoded(t *testing.T) {
 		t.Errorf("the log names neither the item nor the source:\n%s", log)
 	}
 	// What the next PlaybackInfo decides from: no longer a copy.
-	keyframes, end, err := r.items.Keyframes(context.Background(), source)
+	keyframes, end, err := r.sources.Keyframes(context.Background(), source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,13 +316,13 @@ func TestDropKeyframesLeavesARescannedFile(t *testing.T) {
 	r.copied(t, "film.mkv")
 	source := mustScalar(t, r, "SELECT id::text FROM media_sources")
 	etag := mustScalar(t, r, "SELECT object_etag FROM media_sources")
-	if dropped, err := r.items.DropKeyframes(context.Background(), source, "an-older-etag"); err != nil || dropped {
+	if dropped, err := r.sources.DropKeyframes(context.Background(), source, "an-older-etag"); err != nil || dropped {
 		t.Fatalf("a drop for another version of the file reported %v, %v", dropped, err)
 	}
 	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
 		t.Fatalf("the index has %d keyframes after a drop for another version of the file, want 9", n)
 	}
-	if dropped, err := r.items.DropKeyframes(context.Background(), source, etag); err != nil || !dropped {
+	if dropped, err := r.sources.DropKeyframes(context.Background(), source, etag); err != nil || !dropped {
 		t.Fatalf("a drop for this version reported %v, %v", dropped, err)
 	}
 	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 0 {

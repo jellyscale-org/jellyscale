@@ -10,14 +10,14 @@ import (
 	"strconv"
 	"time"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
 
 // SupKey names the raw PGS stream of a track in the asset store: a plain
 // object, so the role that serves it sends the bytes and decodes none of them.
 // The ETag is in the key, as in Key.
-func SupKey(src items.Source, index int) string {
+func SupKey(src media.Source, index int) string {
 	return "subtitles/" + src.ID + "/" + hashOf(src.ETag) + "/" + strconv.Itoa(index) + ".sup"
 }
 
@@ -25,7 +25,7 @@ func SupKey(src items.Source, index int) string {
 // a .sup file, which jellyfin-web draws itself. Like Fill it reads the whole
 // film once, because ffmpeg has to find the track's sparse packets in it, and
 // only a worker calls it. A zero timeout is DefaultTimeout.
-func FillSup(ctx context.Context, src items.Source, media, assets store.Store, index int, timeout time.Duration, log *slog.Logger) error {
+func FillSup(ctx context.Context, src media.Source, films, assets store.Store, index int, timeout time.Duration, log *slog.Logger) error {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
@@ -34,7 +34,7 @@ func FillSup(ctx context.Context, src items.Source, media, assets store.Store, i
 	log = log.With("item", src.ID, "source", src.Key, "index", index)
 	log.Info("sup extraction started", "size", src.Size)
 	began := time.Now()
-	err := fillSup(ctx, src, media, assets, index)
+	err := fillSup(ctx, src, films, assets, index)
 	log.Info("sup extraction ended", "duration", time.Since(began), "error", err)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("reading the file took longer than %s: %w", timeout, err)
@@ -42,8 +42,8 @@ func FillSup(ctx context.Context, src items.Source, media, assets store.Store, i
 	return err
 }
 
-func fillSup(ctx context.Context, src items.Source, media, assets store.Store, index int) error {
-	watched := &watchedStore{Store: media}
+func fillSup(ctx context.Context, src media.Source, films, assets store.Store, index int) error {
+	watched := &watchedStore{Store: films}
 	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
 	if err != nil {
 		return err

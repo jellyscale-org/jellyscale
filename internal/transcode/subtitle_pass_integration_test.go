@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
@@ -38,7 +39,7 @@ const (
 // textTracks makes the film (before any ffmpeg shim is in the way), points the
 // rig at it with the streams the scanner stores for it, and returns its source
 // and its asset store.
-func (r *rig) textTracks(t *testing.T) (items.Source, store.Store) {
+func (r *rig) textTracks(t *testing.T) (media.Source, store.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name, text string) string {
@@ -68,7 +69,7 @@ func (r *rig) textTracks(t *testing.T) (items.Source, store.Store) {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1", info.Size()); err != nil {
 		t.Fatal(err)
 	}
-	source, found, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, found, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}
@@ -85,7 +86,7 @@ func (r *rig) textTracks(t *testing.T) (items.Source, store.Store) {
 // (A track broken inside the file cannot be told from a broken film, since
 // ffmpeg reports a bad packet on stderr for the run and not for the track.)
 // It returns the source with the new streams.
-func (r *rig) withUnextractableTrack(t *testing.T) items.Source {
+func (r *rig) withUnextractableTrack(t *testing.T) media.Source {
 	t.Helper()
 	var streams []map[string]any
 	var raw []byte
@@ -114,7 +115,7 @@ func (r *rig) withUnextractableTrack(t *testing.T) items.Source {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET streams = $1", changed); err != nil {
 		t.Fatal(err)
 	}
-	source, _, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, _, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func shimFFmpeg(t *testing.T, extra string) (runs func() int, runFile string) {
 	}, runFile
 }
 
-func (r *rig) pick(t *testing.T, j *Jobs, assets store.Store, source items.Source, index int) (subtitles.Track, error) {
+func (r *rig) pick(t *testing.T, j *Jobs, assets store.Store, source media.Source, index int) (subtitles.Track, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -326,7 +327,7 @@ func apiProcessBody(trackEnv string) {
 	hub := &Hub{Pool: pool, Log: slog.New(slog.NewTextHandler(os.Stderr, nil))}
 	go hub.Run(ctx)
 	item := os.Getenv("JELLYSCALE_TEST_API_ITEM")
-	source, found, err := (&items.Repo{Pool: pool, ServerID: "srv"}).Source(ctx, item, "")
+	source, found, err := (&library.Sources{Pool: pool}).Source(ctx, item, "")
 	if err != nil || !found {
 		fail("source", fmt.Errorf("%v %v", found, err))
 	}

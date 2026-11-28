@@ -7,18 +7,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"jellyscale/internal/playback"
-	"jellyscale/internal/testenv"
 )
 
 // JS-030, one reaper: at every cluster size one worker at a time looks for the
@@ -449,113 +444,5 @@ exec %[2]s "$@"
 	return func() []string {
 		raw, _ := os.ReadFile(dir + "/overlap")
 		return strings.Fields(strings.ReplaceAll(string(raw), " was alive when ", "|"))
-	}
-}
-
-// releaseBefore is main as it was when JS-030 began: the release whose worker,
-// taking its lock and reaping by itself, runs beside the new ones. Its test
-// binary is built from `git archive` of it, so the worker is that release's own,
-// but for the output version: workers of another one are a pool of their own and
-// never share a job (claimIn, readCapacity), so the old worker could neither
-// claim the checks' jobs nor be replaced. It is built at today's, as the release
-// before would be had no output version been bumped since (test/release-before.sh does the same).
-const releaseBefore = "a3d5945"
-
-// oldWorkerBinary builds the transcode package's integration test binary of the
-// release before, once for the package; it runs the worker process of that
-// release when JELLYSCALE_TEST_WORKER is set.
-func oldWorkerBinary(t *testing.T) string {
-	t.Helper()
-	// test/ffmpeg61.sh's container has no git and mounts only the checkout, not the worktree's git
-	// directory, so QA's CI-shaped run gives the binary, built beforehand by test/release-before.sh
-	// (CGO off, so that a host's libc does not matter to the container's).
-	if path := os.Getenv("JELLYSCALE_TEST_RELEASE_BEFORE"); path != "" {
-		return path
-	}
-	oldBuild.Do(func() {
-		dir, err := os.MkdirTemp("", "jellyscale-release-before-")
-		if err != nil {
-			oldErr = err
-			return
-		}
-		oldDir = dir
-		archive := exec.Command("sh", "-c", fmt.Sprintf("git -C ../.. archive %s | tar -x -C %s && sed -i 's/OutputVersion  = [0-9]*/OutputVersion  = %d/' %s/internal/playback/spec.go", releaseBefore, dir, playback.OutputVersion, dir))
-		if out, err := archive.CombinedOutput(); err != nil {
-			oldErr = fmt.Errorf("git archive %s: %v\n%s", releaseBefore, err, out)
-			return
-		}
-		build := exec.Command("go", "test", "-tags", "integration", "-c", "-o", filepath.Join(dir, "old.test"), "./internal/transcode")
-		build.Dir = dir
-		if out, err := build.CombinedOutput(); err != nil {
-			oldErr = fmt.Errorf("building the release before: %v\n%s", err, out)
-		}
-	})
-	if oldErr != nil {
-		t.Fatal(oldErr)
-	}
-	t.Cleanup(func() {}) // The directory goes with the test run's TMPDIR (test/integration.sh removes it).
-	return filepath.Join(oldDir, "old.test")
-}
-
-var (
-	oldBuild sync.Once
-	oldDir   string
-	oldErr   error
-)
-
-// addOldWorker is stack.addWorker for a worker of the release before.
-func (s *stack) addOldWorker(env ...string) *outageWorker {
-	t := s.t
-	t.Helper()
-	w := &outageWorker{id: uuid.NewString(), db: testenv.NewDBProxy(t, s.r.dsn), live: testenv.NewDBProxy(t, s.r.dsn), keep: testenv.NewDBProxy(t, s.r.dsn), reaped: make(chan struct{})}
-	cmd := exec.Command(oldWorkerBinary(t))
-	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+w.id, "JELLYSCALE_TEST_SEGMENTS="+s.seg, "JELLYSCALE_TEST_SCRATCH="+s.r.scratch,
-		"JELLYSCALE_TEST_DATABASE_URL="+w.db.DSN()+"&default_query_exec_mode=exec", "JELLYSCALE_TEST_LIVENESS="+w.live.Addr(), "JELLYSCALE_TEST_KEEPER="+w.keep.Addr(),
-		"JELLYSCALE_TEST_SLOTS=1", "JELLYSCALE_TEST_NO_HELPERS=1", "JELLYSCALE_TEST_PUTLOG="+s.putlog, "JELLYSCALE_TEST_CORES=0.81")
-	cmd.Env = append(cmd.Env, env...)
-	cmd.Stderr = &w.log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	w.cmd = cmd
-	go func() { cmd.Wait(); close(w.reaped) }() //nolint:errcheck
-	t.Cleanup(func() { w.kill() })
-	s.workers = append(s.workers, w)
-	waitFor(t, "the old worker "+w.id+" to hold its lock and register", 30*time.Second, func() bool { return s.r.locked(w.id) })
-	return w
-}
-
-// A worker of the release before, with its row and its lock as today, taking no
-// part in choosing the reaper and reaping by itself, beside the new ones: it is
-// never forgotten while it holds its lock, its own reaping forgets no live new
-// worker, and it is forgotten on the same conditions when it is killed, its job
-// claimed before its lease would have run out.
-func TestAWorkerOfTheReleaseBeforeBesideTheNewOnesIsNeverForgottenWhileItLivesAndIsWhenItIsKilled(t *testing.T) {
-	slowAt(t, "0.5")
-	s := newStack(t, 2, thirtySecondLease...)
-	old := s.addOldWorker(thirtySecondLease...)
-	nodes := s.watchNodes()
-	time.Sleep(40 * liveTiming("lookPeriod")) // Many looks of every worker, the old one's among them.
-	if gone := nodes.forgotten(); len(gone) > 0 {
-		t.Fatalf("live workers were forgotten with a worker of the release before beside the new ones: %v", gone)
-	}
-
-	// It holds a job and is killed: forgotten on today's conditions, replaced before its lease.
-	spec := s.specN(0)
-	loop := s.giveAJob(t, old, spec, psid(0), without(s.workers, old)...)
-	waitFor(t, "the viewer to have a segment", 60*time.Second, func() bool { return loop.got.Load() >= 1 })
-	lease := s.leaseOf(t, spec.Hash()) // Before the kill: the reap cuts it after it.
-	killed := killAll(old)
-	if gap := s.forgottenAt(t, old.id).Sub(killed); gap < liveTiming("confirmGap") {
-		t.Errorf("the old worker was forgotten %v after its death, sooner than two looks the confirmGap apart", gap)
-	}
-	if early, who := s.replacedBefore(t, spec.Hash(), []*outageWorker{old}, lease); !early {
-		t.Errorf("worker %s took the old worker's job after the lease (%v) it had at the kill would have run out", who, lease)
-	}
-	for _, id := range nodes.forgotten() {
-		if id != old.id {
-			t.Errorf("worker %s was forgotten besides the one that was killed", id)
-		}
 	}
 }

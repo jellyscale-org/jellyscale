@@ -27,8 +27,8 @@ import (
 // A chapter picture is one frame at the chapter's start, kept in the library's
 // asset store under chapters/{source}/. One job per source (a subtitle_jobs row
 // of kind chapters, claimed by workers on slots of their own) both makes the
-// pictures and deletes the ones that are not wanted; the scan only queues it.
-// The stream role serves the stored JPEG as it is.
+// pictures and deletes the ones that are not wanted; reading a collection only
+// queues it.
 
 const (
 	// chapterWidth is the widest picture kept. jellyfin-web asks for 400 and
@@ -50,7 +50,7 @@ var readableTimeout = 30 * time.Second
 
 // wantedSQL says that the source m, of library l, is to have pictures: the
 // library's option is on and the file has chapters and a video stream to take
-// frames from. Both the scan's queueing and the job read it, so they agree.
+// frames from. Both the queueing and the job read it, so they agree.
 const wantedSQL = `(l.chapter_images AND jsonb_array_length(m.chapters) > 0 AND jsonb_path_exists(m.streams, '$[*] ? (@.Type == "Video")'))`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
@@ -67,8 +67,8 @@ func ChapterKey(dir string, n int) string {
 }
 
 // EnqueueChapterImages queues the job of each source of the library that has
-// work, which is all the scan does for chapter pictures. It runs after every
-// scan, the option on or off. A source has work when it is wanted and has no
+// work. It is run after the library's films have been read, the option on or
+// off. A source has work when it is wanted and has no
 // row, a row of another file version, or a row that is not done (the job itself
 // gives up once the attempts are used); when it is not wanted but has a row; or
 // when its row has no source any more (it was removed). A source whose row is done for its file
@@ -77,7 +77,7 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, libraryID str
 	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx)
 		SELECT 'chapters/' || id, 'chapters', id, id, 0 FROM (
 			SELECT m.id::text AS id
-			FROM media_sources m JOIN shown_items i ON i.id = m.item_id JOIN libraries l ON l.id = i.library_id
+			FROM media_sources m JOIN items i ON i.id = m.item_id JOIN libraries l ON l.id = i.library_id
 				LEFT JOIN chapter_images c ON c.source_id = m.id
 			WHERE i.library_id = $1 AND CASE WHEN `+wantedSQL+`
 				THEN c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done'

@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
@@ -32,11 +31,11 @@ import (
 // asset store what no version of any file needs: the subtitle text (inside the
 // film or a file beside it), the .sup copies, the primary image, the fonts
 // manifest and the chapter pictures of a file that was removed (its item is
-// gone, after missingGrace) and of the previous version of a changed file (a
+// gone) and of the previous version of a changed file (a
 // new ETag, or a new fingerprint of a subtitle file beside the film), and
 // the fonts no remaining manifest names. Every key below is made by the
 // functions the code uses (subtitles.Key, SupKey, FontsKey, FontKey,
-// library.ChapterDir and ChapterKey, and the scan's images/<item>/<tag>), so a
+// library.ChapterDir and ChapterKey, and images/<item>/<tag>), so a
 // change of a key's shape changes the fixture with it.
 
 type assetEnv struct {
@@ -98,8 +97,7 @@ func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) a
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.exec(`INSERT INTO items (id, library_id, type, name, sort_name, natural_key, run_time_ticks, dto)
-		VALUES ($1, $2, 'Movie', $3, $3, 'video:' || $3, 900000000, '{"MediaSources": [{}], "MediaStreams": []}')`, id, library, name)
+	e.exec("INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, 900000000)", id, library)
 	e.exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, $2, 1, $3, 'mkv', $4)`, id, name+".mkv", etag, raw)
 	return assetFilm{id, library}
 }
@@ -107,7 +105,7 @@ func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) a
 // version is every asset of one version of a film, by what it is.
 type version struct {
 	text, sup, chapters, fonts []string
-	manifest, image, tag       string
+	manifest, image            string
 }
 
 func (v version) all() []string {
@@ -125,7 +123,7 @@ func fontSum(name string) string {
 // the fonts it names (by sum; stored if not already), and an image.
 func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.MediaStream, fonts ...string) version {
 	e.t.Helper()
-	src := items.Source{ID: f.id, ETag: etag, Streams: st}
+	src := media.Source{ID: f.id, ETag: etag, Streams: st}
 	v := version{
 		text:     []string{subtitles.Key(src, 0), subtitles.Key(src, 2)},
 		sup:      []string{subtitles.SupKey(src, 1)},
@@ -134,8 +132,7 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.MediaStream, 
 	dir := library.ChapterDir(f.id, etag)
 	v.chapters = []string{library.ChapterKey(dir, 0), library.ChapterKey(dir, 1)}
 	digest := sha256.Sum256([]byte("image " + f.id + etag))
-	v.tag = hex.EncodeToString(digest[:16])
-	v.image = fmt.Sprintf("images/%s/%s", f.id, v.tag)
+	v.image = fmt.Sprintf("images/%s/%s", f.id, hex.EncodeToString(digest[:16]))
 	named := map[int]string{}
 	for i, sum := range fonts {
 		named[3+i] = sum
@@ -155,12 +152,12 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.MediaStream, 
 	return v
 }
 
-// current makes v the version the item shows, as the scan does.
+// current makes v the version whose image the item names.
 func (e *assetEnv) current(f assetFilm, v version) {
-	e.exec("UPDATE items SET primary_image_key = $2, primary_image_tag = $3 WHERE id = $1", f.id, v.image, v.tag)
+	e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", f.id, v.image)
 }
 
-// remove deletes the item, as the first scan after missingGrace does, with its source.
+// remove deletes the item of a film that is gone, with its source.
 func (e *assetEnv) remove(f assetFilm) { e.exec("DELETE FROM items WHERE id = $1", f.id) }
 
 func (e *assetEnv) expect(keys []string, present bool, why string) {
@@ -183,14 +180,14 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 		t.Run(tg.name, func(t *testing.T) {
 			tg := tg.fresh(t) // Its own prefix: no subtest sees another's leftovers.
 			e := newAssetEnv(t, tg)
-			shared, onlyK, onlyR, old, current, hidden, orphan := fontSum("shared"), fontSum("k"), fontSum("r"), fontSum("old"), fontSum("new"), fontSum("h"), fontSum("none")
+			shared, onlyK, onlyR, old, current, orphan := fontSum("shared"), fontSum("k"), fontSum("r"), fontSum("old"), fontSum("new"), fontSum("none")
 
 			// A film that stays: its current version, and a font a removed film names too.
 			kept := e.addFilm(e.lib, "kept", "k1", streams("fp"))
 			keptV := e.putVersion(kept, "k1", streams("fp"), shared, onlyK)
 			e.current(kept, keptV)
 
-			// A film whose item was removed after missingGrace.
+			// A film whose item was removed.
 			removed := e.addFilm(e.lib, "removed", "r1", streams("fp"))
 			removedV := e.putVersion(removed, "r1", streams("fp"), shared, onlyR)
 			e.remove(removed)
@@ -206,17 +203,11 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 			editedOld := e.putVersion(edited, "e1", streams("fp1"))
 			editedNew := e.putVersion(edited, "e1", streams("fp2"))
 			e.current(edited, editedNew)
-			oldText := subtitles.Key(items.Source{ID: edited.id, ETag: "e1", Streams: streams("fp1")}, 2)
-			newText := subtitles.Key(items.Source{ID: edited.id, ETag: "e1", Streams: streams("fp2")}, 2)
+			oldText := subtitles.Key(media.Source{ID: edited.id, ETag: "e1", Streams: streams("fp1")}, 2)
+			newText := subtitles.Key(media.Source{ID: edited.id, ETag: "e1", Streams: streams("fp2")}, 2)
 			if oldText == newText {
 				t.Fatal("the fingerprint is not in the key of a subtitle file beside the film")
 			}
-
-			// A file hidden as missing, inside missingGrace: everything stays for its return.
-			away := e.addFilm(e.lib, "away", "h1", streams("fp"))
-			awayV := e.putVersion(away, "h1", streams("fp"), hidden)
-			e.current(away, awayV)
-			e.exec("UPDATE items SET missing_since = now() WHERE id = $1", away.id)
 
 			// A font no manifest names.
 			putSized(t, e.st, subtitles.FontKey(orphan), 10)
@@ -230,7 +221,6 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 			e.expect(keptV.all(), true, "the current version of a film that stays")
 			e.expect(newV.all(), true, "the current version of a changed film")
 			e.expect(append(editedNew.all(), newText), true, "the current version of a film whose subtitle file was edited")
-			e.expect(awayV.all(), true, "a file hidden within missingGrace")
 
 			e.expect(removedV.text, false, "subtitle text of a removed file")
 			e.expect(removedV.sup, false, ".sup of a removed file")
@@ -290,7 +280,7 @@ func TestTwoLibrariesSharingAnAssetStoreKeepEachOthersAssetsAndEachStoreIsListed
 			privateDir := t.TempDir()
 			private, privateURI := store.NewPosix(privateDir), "file://"+privateDir
 			other, third := uuid.NewString(), uuid.NewString()
-			e.exec(`INSERT INTO libraries (id, name, kind, media_store_uri, asset_store_uri) VALUES ($1, 'second', 'movies', 'file:///x', $2), ($3, 'third', 'movies', 'file:///y', $4)`,
+			e.exec(`INSERT INTO libraries (id, media_store_uri, asset_store_uri) VALUES ($1, 'file:///x', $2), ($3, 'file:///y', $4)`,
 				other, tg.uri, third, privateURI)
 
 			a := e.addFilm(e.lib, "a", "a1", streams("fp"))
@@ -343,7 +333,7 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 	}
 	cases := []jobCase{
 		{"a pass over the film's text tracks", "track", func(f assetFilm, _ version) string {
-			return subtitles.PassKey(items.Source{ID: f.id, ETag: "o1"})
+			return subtitles.PassKey(media.Source{ID: f.id, ETag: "o1"})
 		}, func(old version, _ string) []string { return old.text[:1] }},
 		{"a subtitle file beside the film", "track", func(_ assetFilm, old version) string { return old.text[1] },
 			func(old version, _ string) []string { return old.text[1:] }},
@@ -393,72 +383,40 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 	}
 }
 
-// A scan puts an image before it commits the item's key, and the sweep that
-// runs at that moment finds an object no item names: it stays. The scan is the
-// real one, held after the put of the image. The sweep goes on once it has
-// returned, or waits on a lock the scan holds (its session, by name).
-func TestTheAssetSweepLeavesAnImageThatARunningScanHasPutAndNotYetCommitted(t *testing.T) {
+// Whoever puts an image holds the library's scan lock until it has committed
+// the item's key, and the sweep that runs meanwhile finds an object no item
+// names: it stays. Once the lock is free, an image still unnamed goes.
+func TestTheAssetSweepLeavesAnImagePutUnderTheScanLockAndNotYetCommitted(t *testing.T) {
 	for _, tg := range targets(t) {
 		t.Run(tg.name, func(t *testing.T) {
 			tg := tg.fresh(t) // Its own prefix: no subtest sees another's leftovers.
 			e := newAssetEnv(t, tg)
-			ctx := context.Background()
-			libs, err := library.Sync(ctx, e.r.pool, []library.Config{{Name: "scanned", Kind: "movies", Media: "file://" + film(t), Assets: tg.uri}})
-			if err != nil {
-				t.Fatal(err)
+			e.cache.Put(tg.uri, e.st)
+			film := e.addFilm(e.lib, "film", "f1", streams("fp"))
+			lock, held, err := db.TryLock(context.Background(), e.r.pool, "scan:"+e.lib)
+			if err != nil || !held {
+				t.Fatalf("the library's scan lock: held %v, %v", held, err)
 			}
-			lib := libs[0]
-			real := lib.Assets
-			spy := &spyStore{Store: real}
-			put, release := make(chan string, 1), make(chan struct{})
-			spy.afterPut = func(key string) {
-				if strings.HasPrefix(key, "images/") {
-					put <- key
-					<-release
+			defer func() {
+				if lock != nil {
+					lock.Release()
 				}
-			}
-			lib.Assets = spy
-			scanner := &library.Scanner{Pool: e.r.pool, Log: slog.New(slog.DiscardHandler), Grace: time.Hour, MaxLostShare: 1}
-			scanned := make(chan error, 1)
-			go func() { scanned <- scanner.Scan(ctx, lib) }()
-			var key string
-			select {
-			case key = <-put:
-			case err := <-scanned:
-				t.Fatalf("the scan ended without putting an image: %v", err)
-			case <-time.After(time.Minute):
-				t.Fatal("timed out waiting for the scan to put an image")
-			}
-
-			e.cache.Put(tg.uri, real)
-			sweeper := e.worker()
-			sweeper.Pool = openNamed(t, e.r.dsn, "asset-sweeper")
-			swept := make(chan error, 1)
-			go func() { swept <- sweeper.Sweep(ctx) }()
-			sweepDone := make(chan struct{})
-			go func() { err := <-swept; swept <- err; close(sweepDone) }()
-			e.r.untilEither(t, "the sweep to return or wait on the scan's lock", sweepDone, "asset-sweeper")
-			if _, err := real.Stat(ctx, key); err != nil {
-				t.Errorf("the sweep removed the image a scan had put and not yet committed: %v", err)
-			}
-			close(release)
-			if err := <-scanned; err != nil {
-				t.Fatal(err)
-			}
-			<-sweepDone
-			var named string
-			if err := e.r.pool.QueryRow(ctx, "SELECT primary_image_key FROM items WHERE library_id = $1 AND natural_key LIKE 'video:film.%'", lib.ID).Scan(&named); err != nil || named != key {
-				t.Fatalf("the item's image is %q (%v), the scan put %q", named, err, key)
-			}
-			if _, err := real.Stat(ctx, key); err != nil {
-				t.Errorf("the committed image is gone: %v", err)
-			}
+			}()
+			committed, abandoned := "images/"+film.id+"/committed", "images/"+uuid.NewString()+"/abandoned"
+			putSized(t, e.st, committed, 10)
+			putSized(t, e.st, abandoned, 10)
 			if err := e.sweep(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := real.Stat(ctx, key); err != nil {
-				t.Errorf("a sweep after the commit removed the item's current image: %v", err)
+			e.expect([]string{committed, abandoned}, true, "images put under a scan lock that is held")
+			e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", film.id, committed)
+			lock.Release()
+			lock = nil
+			if err := e.sweep(); err != nil {
+				t.Fatal(err)
 			}
+			e.expect([]string{committed}, true, "the image the item names")
+			e.expect([]string{abandoned}, false, "an image no item names, once no scan runs")
 		})
 	}
 }

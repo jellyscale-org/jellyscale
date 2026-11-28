@@ -13,13 +13,15 @@ Use them like this:
 
 | Part | Today's package | What it does |
 |---|---|---|
-| Segments and jobs | `internal/transcode` | Makes segments with ffmpeg, as jobs that workers claim, lease, pause, hand over and share |
+| Segments and jobs | `internal/transcode` | Makes segments with ffmpeg, as jobs that workers claim, lease, pause, hand over and share, and sends a stored one |
 | The decision and the layout | `internal/playback` | Decides between sending a film as it is, copying and re-encoding; names a spec; cuts playlists |
 | Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts files beside a film, stores fonts and image tracks |
 | Stores | `internal/store` | One interface over local disk and S3-compatible storage |
-| Reading a file | `internal/library` (probe, keyframes, cue points, chapters, chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends |
+| Reading a file | `internal/library` (`ReadFilm`: probe, keyframes, cue points, chapters; `ListSidecars`: the subtitle files beside a film; chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends |
 
-What does not come over: the HTTP routes and their answers, sign-in and sessions, the stored item answers, the scanner's naming and identity, and everything shaped for another server's clients. The engine today is entangled with some of that; untangling it is part of bringing it over ([gaps](gaps.md)).
+Beside them: `internal/media` (the description of a film's file and its tracks), `internal/db` (the pool, waiting out an outage, and the migration that makes the engine's tables), `internal/metrics`, and `internal/testenv` with `internal/library/librarytest` for the tests.
+
+The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. No program runs the engine until the new server does. The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in [gaps](gaps.md).
 
 ## Pages
 
@@ -36,7 +38,7 @@ What does not come over: the HTTP routes and their answers, sign-in and sessions
 
 ## Reading the code's comments
 
-Comments and test names in the carried-over code cite records that are no longer in the tree. The tag `pre-rebuild` keeps them all (`git show pre-rebuild:DOMAINS.md`, `git show pre-rebuild:docs/transcoding.md`).
+Comments and test names in the carried-over code cite records and code that are no longer in the tree. The tag `pre-rebuild` keeps them all (`git show pre-rebuild:DOMAINS.md`, `git show pre-rebuild:docs/transcoding.md`).
 
 | A comment says | It means |
 |---|---|
@@ -44,7 +46,9 @@ Comments and test names in the carried-over code cite records that are no longer
 | `JS-088`, `BL-245`, `D-021` | A task, backlog item or decision of the earlier plan. None is current |
 | `PlaybackInfo`, `DeviceProfile`, `TranscodingUrl`, `jellyfin-web` | The request, client statement, link and web client of the earlier API. The new API replaces each |
 | `the dogfood` | The owner's test installation |
-| `compat/captures/…` | A recorded observation of another server and its web client, kept only because tests in the tree still read it |
+| `a scan`, `a rescan` | Reading a collection's films, which the earlier server's scanner did. In the engine it is `library.ReadFilm` and `library.ListSidecars` on one film |
+| `an api replica`, `a stream replica` | The processes that ask for work and send segments. The engine's tests stand in for them with `Jobs` |
+| `compat/captures/…` | A recorded observation of another server and its web client. Only those a remaining test or comment cites are in the tree |
 
 | Earlier rule | Now in |
 |---|---|

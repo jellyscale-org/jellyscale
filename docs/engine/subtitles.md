@@ -17,25 +17,25 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 ## Subtitle files beside a film
 
-- **The scan only lists them.** It reads names from the listing it already makes, converts nothing and writes nothing to the asset store.
+- **Reading a film only lists them** (`library.ListSidecars`): from the names in a listing of the film's folder, reading only the image subtitle files, converting nothing and writing nothing to the asset store.
 - **From the name:** language, forced, default, for the deaf or hard of hearing, and a title from the remaining words.
 - **A worker converts a file when it is first asked for**, one job per version of the file.
 - **Text encoding:** UTF-16 is converted by the engine (ffmpeg reads it unreliably); UTF-8 passes; anything else goes to a detector, and the first candidate that decodes the bytes wins. The language in the file's name breaks a near-tie only. Stray control bytes are removed first: ffmpeg refuses a file that starts with one and loses the cues after one.
 - **The detector is wrong for some files**, accepted and not worked around: Central European text is read as Western, and Thai as a CJK set. The remedy is converting the file to UTF-8.
 - **A file that can never be read is remembered** against its version, so it costs one job, and is no longer offered. A failure that is not the file's (the store, a timeout, a signal, a full disk) marks nothing.
 - **Track numbers are never reused.** The film's own tracks keep theirs; a file takes the next number from a counter that only grows, and keeps it while it exists. A viewer who holds a number never finds another file's text under it.
-- **A new or changed subtitle file costs nothing from the film:** the scan re-lists the files without probing the film again.
+- **A new or changed subtitle file costs nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; noticing it is the collection's ([gaps.md](gaps.md)).
 
 ## Fonts
 
 - **Fonts attached to a film are stored once per revision of the film**, by one job whose ffmpeg reads little more than the file's header. Each font is stored under the hash of its bytes, so a season's shared fonts are one object. A font over 64 MB is left out.
-- **A font is offered only once it is stored.** Until then a player draws styled subtitles in its fallback font.
-- **A stored font that has gone missing or is cut short is answered empty and re-made**; an error answer stalled a browser's subtitle renderer.
+- **A font is to be offered only once it is stored.** Until then a player draws styled subtitles in its fallback font.
+- **A stored font that has gone missing or is cut short should be answered empty and re-made** (`transcode.StartFonts` with `lost`); an error answer stalled a browser's subtitle renderer.
 - **Drawing styled subtitles into the picture waits for the fonts**, so the picture uses the film's own. A failure that may pass fails the job, to be asked for again: the segments are stored under a hash that doesn't name the fonts, so a picture drawn without them would be what every viewer gets for a day. Only the film's own failure draws without them.
 
 ## Image tracks (PGS, VobSub, DVB)
 
-- **Listed from what the scan already probed.** A bitmap kind nothing can deliver is listed nowhere.
+- **Listed from what the probe found.** The probe marks only the bitmap kinds that can be delivered as image tracks.
 - **PGS can be sent as a file** to a player that draws it: a worker copies the track out once (`-c:s copy -f sup`), which reads the whole film.
 - **Everything else is drawn into the picture**, straight from the film as it is encoded: no extraction, file or font comes first.
 - **The overlay doesn't hold the video for a track with few packets.** Never run such an encode with ffmpeg's `-readrate`: it then waits for the track.
@@ -44,7 +44,7 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 An image cue is one packet when it appears, so a run that begins after it would not draw it.
 
-- **Cue points are read at scan time** from a Matroska file's own index: a few hundred KB of a film of any size, never the whole film. A design that listed the track's packets on the first seek read 86% of a 547 MB film before the first segment.
+- **Cue points are read when the film is read** from a Matroska file's own index: a few hundred KB of a film of any size, never the whole film. A design that listed the track's packets on the first seek read 86% of a 547 MB film before the first segment.
 - **A run reads the last point before its cut** (two ranged reads of a few hundred bytes), tells whether a picture is showing, and for a picture built by several packets reads back to the one that starts it.
 - **Inside a cue, it reads and decodes the film from the cue's first packet to the cut.** The cost grows with the cue's age and has no cap: capping it would drop a cue that is on screen. Measured: a cue 8 s old cost 13.3 MB and 1.2 s to the first segment; 50 s old, 24.4 MB and 2.8 s; no cue showing, 9.3 MB and 0.9 s.
 - **A muxer can write a packet well before the video of its time**, so each point also keeps the last video keyframe at or before it.
@@ -52,7 +52,7 @@ An image cue is one packet when it appears, so a run that begins after it would 
 
 ### The stored track
 
-- **A play that draws an image track asks, without waiting, for every image track of the film to be stored:** one job reads the film once and stores each track as a small file of its own, at the film's own times.
+- **A play that draws an image track should ask, without waiting, for every image track of the film to be stored** (`transcode.StartImageTracks`; nothing in the tree calls it for a play yet): one job reads the film once and stores each track as a small file of its own, at the film's own times.
 - **A later mid-film run feeds ffmpeg the stored track as a second input** and opens the film at its cut. A cue's age then costs kilobytes of the track and no film read: 6.2 MB and 0.8 s for a cue 8 s or 50 s old alike.
 - **The two inputs align by construction**, because the stored packets keep the film's times. ffmpeg refuses such a stream when its declared size is wrong or it holds no cluster; both are handled.
 - **Fed through a small pipe, not a read-ahead server:** a loopback server read about twice the track for each start of ffmpeg.

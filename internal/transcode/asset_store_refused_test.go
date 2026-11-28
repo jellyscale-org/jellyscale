@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
 
@@ -23,7 +23,7 @@ func (refusingAssets) Open(context.Context, string, int64) (io.ReadCloser, error
 // that store, for the track's read and for the fonts' read alike.
 func TestAnAssetStoreRefusalNamesTheStoreAndFailsTheJob(t *testing.T) {
 	const uri = "s3://assets-bucket?endpoint=http://assets.invalid"
-	src := items.Source{AssetStoreURI: uri}
+	src := media.Source{AssetStoreURI: uri}
 	reads := map[string]func() error{
 		"a subtitle track": func() error {
 			_, err := FetchSubtitle(context.Background(), nil, nil, refusingAssets{}, "item", src, 0)

@@ -39,16 +39,10 @@ func TestTheBurnInKitAsksForTheSizeOfTheFilmsItWrites(t *testing.T) {
 	if width != 640 || height != 360 {
 		t.Fatalf("the kit's film is %dx%d, not the 640x360 this check is written for", width, height)
 	}
-	t.Run("a film scanned by this release", func(t *testing.T) {
+	t.Run("a film the kit has read", func(t *testing.T) {
 		s := newScanned(t, media, t.TempDir())
 		if s.spec.Width != width || s.spec.Height != height {
 			t.Errorf("newScanned asks for %dx%d over a film of %dx%d", s.spec.Width, s.spec.Height, width, height)
-		}
-	})
-	t.Run("a film scanned by the previous release", func(t *testing.T) {
-		s := scannedByThePreviousRelease(t, media, t.TempDir())
-		if s.spec.Width != width || s.spec.Height != height {
-			t.Errorf("scannedByThePreviousRelease asks for %dx%d over a film of %dx%d", s.spec.Width, s.spec.Height, width, height)
 		}
 	})
 	t.Run("a rig outside the kit keeps its own spec", func(t *testing.T) {

@@ -7,7 +7,7 @@ INTEGRATION_SHARD=0/6 test/integration.sh   # One slice, as CI runs it
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
 ```
 
-The scripts, shards and CI of the code in the tree are described in [engine/test-history.md](engine/test-history.md), with every past failure that taught something.
+The scripts, shards and CI are described in [engine/test-history.md](engine/test-history.md), with every past failure that taught something.
 
 ## What a test is for
 
@@ -33,7 +33,7 @@ These classes of test caused most of the failures that reached the merge queue.
 - **A test that shortens a production timing says what that could hide**, and when the claim is about how soon something happens, one test runs at the production timing.
 - **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed.
 - **ffmpeg 6.1 behaves differently.** CI runs the oldest supported ffmpeg, and a newer local one hides what it does differently. Run tests of ffmpeg arguments, probing or fixtures under `test/ffmpeg61.sh` before the queue does.
-- **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole gate, not alone.
+- **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole package, not alone.
 - **Concurrency needs real processes or real contention.**
 - **A CI failure is never fixed with a skip, a retry or a longer timeout.** A test that fails beside others and passes alone is fixed at its cause.
 
@@ -41,4 +41,17 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
-Nothing recorded yet for the new server.
+### 2026-11-28: a helper test fails on a 16-CPU machine and passes on 4 CPUs
+
+`TestAHelperWithAViewerLeftKeepsStoringAndEndsWithTheLastOne/one_seeks_forward` (`internal/transcode`) failed with `the helper was ended with a viewer at its chunk left: ... State:cancelled Err:a new viewer needed its slot`.
+
+- On a 16-CPU machine with ffmpeg 9.0.2 it failed 10 runs of 10, both on the tree before the earlier server was removed and on the tree after. With ffmpeg 6.1 (`test/ffmpeg61.sh`) on the same 16 CPUs it failed 2 of 2.
+- With ffmpeg 6.1 on 4 CPUs (`JELLYSCALE_TEST_CPUS=0-3`) it passed 3 of 3, and it passed in the two merge-queue runs of the same day whose records were read.
+- Cause not found. Nothing changed: until it is, run this test as CI does before reading its failure as a change's.
+
+### 2026-11-28: the lease fence test failed once
+
+`TestAFenceRenewsOnlyTheJobThatAsked` (`internal/transcode`) failed once with `the jobs that stored nothing were renewed 1 times without the played job`, in a run of the integration tier with two slices of two processes each side by side on one 16-CPU machine (ffmpeg 9.0.2).
+
+- Alone it then passed 10 of 10 on that tree, 10 of 10 on the tree before the earlier server was removed, and 3 of 3 with ffmpeg 6.1 on 4 CPUs.
+- Cause not found. Unverified: a renewal for the played job's write, committed just before a heartbeat that had read the clock earlier, would show the other two leases moving without the played job's.

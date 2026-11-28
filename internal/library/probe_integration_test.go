@@ -379,7 +379,7 @@ func pointVideoAtTextTrack(t *testing.T, file []byte) []byte {
 }
 
 // dolbyVisionFilms are the films of compat/captures/dolby-vision-12.4.json, by
-// the name they have there (test/fixtures/e2e.sh makes the same ones).
+// the name they have there.
 var dolbyVisionFilms = map[string]testenv.HDRFilm{
 	"Plain Sdr Film (1990)":            {Base: "sdr"},
 	"Plain Pq Film (1991)":             {Base: "pq"},

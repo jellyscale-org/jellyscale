@@ -16,13 +16,13 @@ All of these must hold:
 
 Not copied: an H.264 film in HDR, and Dolby Vision profile 5 (its base layer is neither HDR10 nor HLG). Both are re-encoded.
 
-A copy is never capped: with no cap it carries the file's whole bitrate and size, 4K included. Every value that asks for a copy is checked again on every request against the film, so an edited link gets a refusal, not a broken stream.
+A copy is never capped: with no cap it carries the file's whole bitrate and size, 4K included. Every value that asks for a copy is checked against the film when a spec is made from it (`playback.ParseParams`, `playback.NewSpec`), so an edited link gets a refusal, not a broken stream.
 
 ## The keyframe index
 
-- **Read once, when a file is scanned, from the file's own index, and stored**, so every replica and worker agrees. For Matroska it is the Cues of the first video track; for MP4, the sync sample table with one edit list.
+- **Read once, when a film is read (`library.ReadFilm`), from the file's own index, and stored**, so every replica and worker agrees. For Matroska it is the Cues of the first video track; for MP4, the sync sample table with one edit list.
 - **It reads little:** bounded by tests at 2% of a small file from disk and 5% from S3. A Matroska index has one entry per keyframe. An MP4's lives in a table with an entry for every frame, so a large MP4 costs megabytes and grows with length. Listing keyframes by reading packets reads the whole file.
-- **Three states:** never read (the next scan reads it); empty, meaning the file has no usable index (Matroska without Cues, fragmented MP4, tables that disagree); or the list. An empty index is not tried again until the file changes.
+- **Three states:** never read, or the read failed (it is to be read again); empty, meaning the file has no usable index (Matroska without Cues, fragmented MP4, tables that disagree); or the list. An empty index is not to be tried again until the file changes. Deciding when to read a film again is the collection's, which nothing in the tree does yet ([gaps.md](gaps.md)).
 - **Where the video ends is read from the packets**, not from the container's duration or tags: those count from the file's first stream and can be the audio's end. The read is the last stretch from the last keyframe, at most 12 s of film read up to twice (120 MB at 40 Mbps).
 - **An open-GOP film can list entries that are not clean starts.** Tested for HEVC and AV1 in both containers; a bad entry is caught when a job runs (below).
 - **Crafted files end quickly:** tables are walked by runs, and refused unless sync samples ascend within the file's sample count.
@@ -41,8 +41,8 @@ A copy is never capped: with no cap it carries the file's whole bitrate and size
 
 A segment that doesn't start or end on a keyframe of the file means the index is wrong.
 
-- The job fails, the index is emptied (kept aside), and no new play is offered the copy.
-- **A viewer already playing goes on.** Segments already stored are the copy's own; the rest are made by an encode of the same codec (x264, x265 or SVT-AV1) cut on the same layout. Each such segment leads with its own init segment, which players take as a new init. The fallback is logged and counted once per stream.
+- The job fails, the index is emptied (kept aside), and the film is no longer copyable.
+- **A viewer already playing can go on.** Segments already stored are the copy's own; the rest are made by an encode of the same codec (x264, x265 or SVT-AV1) cut on the same layout, which the dropped index gives. Each such segment must lead with the encode's own init segment, which players take as a new init. The engine has the parts: `library.Sources.DroppedKeyframes`, `playback.Spec.Recoded` and `StoredSegment.StartWith`. Putting them together for a request was the earlier HTTP layer's work and went with it ([gaps.md](gaps.md)), as did the log line and counter for a fallback.
 - **An AV1 copy goes on as AV1.** A browser's player keeps the buffer typed AV1 and refuses an H.264 segment ([../players.md](../players.md)). SVT-AV1 in ffmpeg 6.1 ignores forced keyframes, so each segment is an ffmpeg of its own.
 - **An HDR copy's fallback keeps its range:** 10 bits, with the copy's own colour tags, not tone mapped. Lost on the way: lines above 1080, HDR10+ and Dolby Vision dynamic metadata, and on ffmpeg 6.1 the HDR10 mastering display and light level.
 - **Only that error empties an index.** A store that fails mid-read is the job's failure, even when the output it cut short looks like a wrong index. An input cut short keeps the index.

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
@@ -130,7 +130,7 @@ func (s *fallbackShim) check(t *testing.T, n, extra int) {
 }
 
 // pickFor is pick with a wait of its own, for a job that takes minutes.
-func (r *rig) pickFor(t *testing.T, j *Jobs, assets store.Store, source items.Source, index int, wait time.Duration) (subtitles.Track, error) {
+func (r *rig) pickFor(t *testing.T, j *Jobs, assets store.Store, source media.Source, index int, wait time.Duration) (subtitles.Track, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()

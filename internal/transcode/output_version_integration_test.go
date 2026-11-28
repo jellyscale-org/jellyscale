@@ -17,8 +17,8 @@ import (
 // (integer, NOT NULL, DEFAULT 4: what a replica built before the column writes
 // is version 4, the last output version before rows recorded one). A worker
 // here is of playback.OutputVersion, the only version one process can be; the
-// worker of another version is a row of version OutputVersion+1, and the
-// cross-version behaviour with two builds is in cmd/jellyscale.
+// worker of another version is a row of version OutputVersion+1. Cross-version
+// behaviour with two builds is not proven (docs/engine/gaps.md).
 
 // anotherVersion is a version the in-process worker does not make.
 const anotherVersion = playback.OutputVersion + 1
@@ -58,8 +58,7 @@ func TestAViewersJobRecordsTheOutputVersionOfTheReplicaThatQueuedIt(t *testing.T
 // A replica built before this release inserts no version: the row is accepted
 // after the migration and is version 4. A worker that makes 4 claims it, and a
 // worker of a later version does not (here: claims it exactly when the
-// in-process worker's version is 4; the later-version side with real
-// processes is in cmd/jellyscale).
+// in-process worker's version is 4).
 func TestAJobWrittenWithNoVersionCountsAsVersion4(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()

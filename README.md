@@ -8,7 +8,7 @@ jellyscale began as a server for another project's apps. It is now being rebuilt
 
 - **Nothing of the new server is released,** and there is nothing to deploy from `main` today.
 - **The earlier server** is the tag [`pre-rebuild`](https://github.com/jellyscale-org/jellyscale/tree/pre-rebuild), with its own documentation. It is not developed further.
-- **The code in the tree** is still mostly the earlier server's. It goes as the new server replaces it.
+- **The code in the tree** is the video engine and its tests. Nothing runs it yet.
 
 [docs/status.md](docs/status.md) is kept current.
 

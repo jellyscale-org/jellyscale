@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/library/librarytest"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -61,8 +62,8 @@ func encodedClip(t *testing.T, file string, encoder []string, starts ...int) {
 	}
 }
 
-// chapterFixture is a library with the option on or off and a scan of it, its
-// asset store a directory.
+// chapterFixture is a library with the option on or off, its asset store a
+// directory.
 func chapterFixture(t *testing.T, on bool) (fixture, store.Store) {
 	t.Helper()
 	return chapterFixtureAt(t, on, "file://"+t.TempDir())
@@ -75,28 +76,8 @@ func chapterFixtureAt(t *testing.T, on bool, assetsURI string) (fixture, store.S
 		t.Fatal(err)
 	}
 	media := t.TempDir()
-	// A config may not carry credentials, so an S3 store is put in the row, as
-	// the environment's credentials would be in a deployment.
-	configured := assetsURI
-	if !strings.HasPrefix(assetsURI, "file://") {
-		configured = "file://" + t.TempDir()
-	}
-	libs, err := library.Sync(context.Background(), pool, []library.Config{
-		{Name: "test", Kind: "movies", Media: "file://" + media, Assets: configured, ChapterImages: on},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if configured != assetsURI {
-		if _, err := pool.Exec(context.Background(), "UPDATE libraries SET asset_store_uri = $1", assetsURI); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assets, err := store.Open(assetsURI)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fixture{pool, &library.Scanner{Pool: pool, Log: slog.New(slog.DiscardHandler), Grace: time.Hour, MaxLostShare: 1}, libs[0], media}, assets
+	lib := librarytest.New(t, pool, "file://"+media, assetsURI, on)
+	return fixture{pool, lib, media}, lib.Assets
 }
 
 // setOption turns the library's option on or off, as a changed config would.
@@ -175,7 +156,7 @@ func queued(t *testing.T, f fixture) int {
 	return scalar[int](t, f.pool, "SELECT count(*) FROM subtitle_jobs WHERE kind = 'chapters' AND state = 'queued'")
 }
 
-// finishJobs ends every job as a worker would, so that the next scan may queue it again.
+// finishJobs ends every job as a worker would, so that the next queueing may queue it again.
 func finishJobs(t *testing.T, f fixture) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), "UPDATE subtitle_jobs SET state = 'done', ended_at = now()"); err != nil {
@@ -211,27 +192,27 @@ func fakeFfmpeg(t *testing.T, script string) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// The scan only queues the job; the job takes a frame at each chapter on the
+// Reading the films only queues the job; the job takes a frame at each chapter on the
 // file's own clock (a file whose streams start late), records them together,
 // leaves no picture for a chapter past the end, and for a changed file makes new
 // pictures and deletes the old ones. A source whose pictures are done costs the
-// next scan nothing.
+// next queueing nothing.
 func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
 	steppedClip(t, film, 0, 20, 45, 100)
 	clip(t, filepath.Join(f.media, "Plain Film (2021)", "Plain Film (2021).mkv"))
-	f.scan(t)
+	f.lib.Read(t)
 
 	id := filmID(t, f)
 	if n := queued(t, f); n != 1 {
-		t.Fatalf("%d chapter jobs after the scan, want 1 (the film with chapters)", n)
+		t.Fatalf("%d chapter jobs after the films were read, want 1 (the film with chapters)", n)
 	}
 	if job := scalar[string](t, f.pool, "SELECT key FROM subtitle_jobs WHERE kind = 'chapters'"); job != "chapters/"+id {
 		t.Errorf("the job's key is %q, want chapters/%s", job, id)
 	}
 	if found := objects(t, assets, id); len(found) != 0 {
-		t.Fatalf("the scan made %d chapter pictures", len(found))
+		t.Fatalf("reading the films made %d chapter pictures", len(found))
 	}
 	if n := scalar[int](t, f.pool, "SELECT count(*) FROM chapter_images"); n != 0 {
 		t.Fatalf("%d rows before the job ran", n)
@@ -258,16 +239,16 @@ func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 	}
 
 	finishJobs(t, f)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 0 {
 		t.Fatalf("%d jobs queued for a source whose pictures are done", n)
 	}
 
-	// The file changes: the scan queues it again, and the job leaves only the
+	// The file changes: it is queued again, and the job leaves only the
 	// new pictures.
 	time.Sleep(10 * time.Millisecond)
 	steppedClip(t, film, 0, 30)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued for a changed file, want 1", n)
 	}
@@ -287,11 +268,11 @@ func TestChapterImagesAreMadeByTheJobNotTheScan(t *testing.T) {
 
 // With the option off nothing is queued, and a job that runs anyway (the
 // option was turned off after it was queued) makes nothing and records nothing.
-// Turned on later, the next scan queues the film.
+// Turned on later, the next queueing queues the film.
 func TestChapterImagesOffMakesNothing(t *testing.T) {
 	f, assets := chapterFixture(t, false)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := scalar[int](t, f.pool, "SELECT count(*) FROM subtitle_jobs"); n != 0 {
 		t.Fatalf("%d jobs queued with the option off", n)
 	}
@@ -304,26 +285,24 @@ func TestChapterImagesOffMakesNothing(t *testing.T) {
 		t.Errorf("%d rows recorded with the option off", n)
 	}
 	setOption(t, f, true)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued after turning it on, want 1", n)
 	}
 }
 
-// A scan that probes a film again, as it does for an unchanged one whose
-// sidecars changed, deletes and writes its media source: the pictures stay.
+// A film read again, as an unchanged one whose sidecars changed is, has its
+// media source row deleted and written: the pictures stay.
 func TestChapterImagesSurviveAReprobe(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	mustSync(t, f, filmID(t, f))
 	finishJobs(t, f)
-	// Stored before chapters were read: the scan probes the film again and
-	// rewrites its media source row.
-	if _, err := f.pool.Exec(context.Background(), "UPDATE media_sources SET chapters = NULL, probe_version = 0"); err != nil {
+	if _, err := f.pool.Exec(context.Background(), "DELETE FROM media_sources"); err != nil {
 		t.Fatal(err)
 	}
-	f.scan(t)
+	f.lib.Read(t)
 	if n := scalar[int](t, f.pool, "SELECT jsonb_array_length(chapters) FROM media_sources"); n != 2 {
 		t.Fatalf("the film was not probed again: %d chapters", n)
 	}
@@ -341,7 +320,7 @@ func TestChapterImagesSurviveAReprobe(t *testing.T) {
 func TestAnUnreadableChapterFrameIsSkippedForGood(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) echo boom >&2; exit 1;; esac`)
 	mustSync(t, f, id)
@@ -353,7 +332,7 @@ func TestAnUnreadableChapterFrameIsSkippedForGood(t *testing.T) {
 		t.Errorf("%d objects, want 2", len(found))
 	}
 	finishJobs(t, f)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 0 {
 		t.Errorf("%d jobs queued for a film whose chapter can't be read, which would be read again", n)
 	}
@@ -365,7 +344,7 @@ func TestAnUnreadableChapterFrameIsSkippedForGood(t *testing.T) {
 func TestAHungFrameIsSkipped(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	defer library.SetChapterFrameTimeout(time.Second)()
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) exec sleep 60;; esac`)
 	mustSync(t, f, filmID(t, f))
@@ -380,7 +359,7 @@ func TestAHungFrameIsSkipped(t *testing.T) {
 func TestAJobCutOffIsNotASkip(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) exec sleep 60;; esac`)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -400,7 +379,7 @@ func TestAJobCutOffIsNotASkip(t *testing.T) {
 func TestAKilledFfmpegFailsTheJobAndTheNextOneResumes(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	calls := filepath.Join(t.TempDir(), "calls")
 	fakeFfmpeg(t, `echo "$*" >> `+calls+`
@@ -434,7 +413,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
 	steppedClip(t, film, 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	// The first chapter's picture is made, then ffmpeg is killed on the second.
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) kill -9 $$;; esac`)
@@ -452,7 +431,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 		if _, err := f.pool.Exec(context.Background(), "DELETE FROM subtitle_jobs"); err != nil {
 			t.Fatal(err)
 		}
-		f.scan(t)
+		f.lib.Read(t)
 	}
 	if len(objects(t, assets, id)) == 0 {
 		t.Fatal("no picture was made before the kill, so the test proves nothing")
@@ -467,7 +446,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 		t.Fatalf("after giving up: %d attempts, row %s, objects %v", attempts(t, f), rowState(t, f), objects(t, assets, id))
 	}
 	finishJobs(t, f)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 0 {
 		t.Fatalf("%d jobs queued after giving up, want none", n)
 	}
@@ -478,7 +457,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 	// A replaced file is a new version with a fresh count.
 	time.Sleep(10 * time.Millisecond)
 	steppedClip(t, film, 0, 20, 30)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued for a new file version, want 1", n)
 	}
@@ -489,7 +468,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 		if _, err := f.pool.Exec(context.Background(), "DELETE FROM subtitle_jobs"); err != nil {
 			t.Fatal(err)
 		}
-		f.scan(t)
+		f.lib.Read(t)
 		if err := syncImages(t, f, id); err == nil {
 			t.Fatal("did not fail")
 		}
@@ -497,7 +476,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 	if _, err := f.pool.Exec(context.Background(), "DELETE FROM subtitle_jobs"); err != nil {
 		t.Fatal(err)
 	}
-	f.scan(t)
+	f.lib.Read(t)
 	mustSync(t, f, id) // Gives up.
 	if rowState(t, f) != "done" {
 		t.Fatalf("row %s at the cap, want done", rowState(t, f))
@@ -506,7 +485,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 	// Off: deleting has no cap and takes the row; on again: a fresh count.
 	finishJobs(t, f)
 	setOption(t, f, false)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued to delete, want 1", n)
 	}
@@ -515,7 +494,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 		t.Fatalf("%d rows and %d objects after deleting", n, len(objects(t, assets, id)))
 	}
 	setOption(t, f, true)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued after turning it on again", n)
 	}
@@ -526,7 +505,7 @@ func TestMakingStopsAfterThreeAttemptsPerFileVersion(t *testing.T) {
 func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	etag := scalar[string](t, f.pool, "SELECT object_etag FROM media_sources WHERE id = $1", id)
 	ctx := context.Background()
@@ -598,7 +577,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 func TestAJobFailingMidwayThenTheOptionOffLeavesNothing(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) kill -9 $$;; esac`)
 	if err := syncImages(t, f, id); err == nil {
@@ -609,7 +588,7 @@ func TestAJobFailingMidwayThenTheOptionOffLeavesNothing(t *testing.T) {
 	}
 	setOption(t, f, false)
 	finishJobs(t, f)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued, want 1", n)
 	}
@@ -653,13 +632,13 @@ func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
 	steppedClip(t, film, 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	oldEtag := scalar[string](t, f.pool, "SELECT object_etag FROM media_sources WHERE id = $1", id)
 	release := gatedJob(t, f, id)
 	time.Sleep(10 * time.Millisecond)
 	steppedClip(t, film, 0, 30)
-	f.scan(t)
+	f.lib.Read(t)
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +652,7 @@ func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 		t.Fatal("the old version's pictures would be served")
 	}
 	finishJobs(t, f)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued after the replacement, want 1", n)
 	}
@@ -698,7 +677,7 @@ func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 func TestAnOldJobWritesNothingOnceTheRowMovedOn(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	release := gatedJob(t, f, id)
 	if _, err := f.pool.Exec(context.Background(), "UPDATE chapter_images SET etag = 'newer', state = 'making', attempts = 1"); err != nil {
@@ -718,7 +697,7 @@ func TestChaptersGoneLeaveNothing(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
 	steppedClip(t, film, 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	mustSync(t, f, id)
 	finishJobs(t, f)
@@ -727,7 +706,7 @@ func TestChaptersGoneLeaveNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	clip(t, film)
-	f.scan(t)
+	f.lib.Read(t)
 	if n := queued(t, f); n != 1 {
 		t.Fatalf("%d jobs queued after the chapters went, want 1", n)
 	}
@@ -740,7 +719,7 @@ func TestChaptersGoneLeaveNothing(t *testing.T) {
 	}
 }
 
-// Leak: a source is removed by a real scan. The row outlives it, the next scan
+// Leak: a film is removed. The row outlives its source, the next queueing
 // queues the job, which finds the asset store through the row's library and
 // leaves nothing. On a directory and on every S3 store.
 func TestARemovedSourceLeavesNothing(t *testing.T) {
@@ -759,10 +738,9 @@ func TestARemovedSourceLeavesNothing(t *testing.T) {
 			f, assets := chapterFixtureAt(t, true, uri)
 			film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
 			steppedClip(t, film, 0, 20)
-			// Another film, with no chapters, so the library isn't left empty,
-			// which a scan refuses to take for a removal.
+			// Another film, with no chapters, which stays.
 			steppedClip(t, filepath.Join(f.media, "Other Film (2021)", "Other Film (2021).mkv"))
-			f.scan(t)
+			f.lib.Read(t)
 			id := filmID(t, f)
 			mustSync(t, f, id)
 			if n := len(objects(t, assets, id)); n != 2 {
@@ -772,9 +750,7 @@ func TestARemovedSourceLeavesNothing(t *testing.T) {
 			if err := os.Remove(film); err != nil {
 				t.Fatal(err)
 			}
-			// The scan hides the film; the first one after the grace removes it (JS-076).
-			f.scan(t)
-			f.scanAfterGrace(t)
+			f.lib.Read(t)
 			if n := scalar[int](t, f.pool, "SELECT count(*) FROM media_sources"); n != 1 {
 				t.Fatalf("%d sources left by the scan, want the other film's", n)
 			}
@@ -811,7 +787,7 @@ func TestChapterImagesAreNotQueuedForAFileWithoutVideo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
-	f.scan(t)
+	f.lib.Read(t)
 	if n := scalar[int](t, f.pool, "SELECT count(*) FROM media_sources WHERE jsonb_array_length(chapters) = 2"); n != 1 {
 		t.Fatalf("the audio file with chapters was not scanned (%d)", n)
 	}
@@ -827,7 +803,7 @@ func TestChapterImagesOfAnHDRFilmAreToneMapped(t *testing.T) {
 		f, assets := chapterFixture(t, true)
 		encodedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), []string{
 			"-pix_fmt", "yuv420p10le", "-x264-params", "colorprim=bt2020:transfer=" + transfer + ":colormatrix=bt2020nc"}, 40)
-		f.scan(t)
+		f.lib.Read(t)
 		mustSync(t, f, filmID(t, f))
 		return brightness(t, assets, chapterKeys(t, f)[0])
 	}
@@ -866,7 +842,7 @@ func TestAMediaStoreFailureFailsTheChapterJob(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, _ := chapterFixture(t, true)
 			steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-			f.scan(t)
+			f.lib.Read(t)
 			open := func(uri string) (store.Store, error) {
 				real, err := store.Open(uri)
 				if uri == "file://"+f.media {
@@ -888,7 +864,7 @@ func TestAMediaStoreFailureFailsTheChapterJob(t *testing.T) {
 func TestAMissingFfmpegFailsTheChapterJob(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	t.Setenv("PATH", t.TempDir())
 	if err := syncImages(t, f, filmID(t, f)); err == nil {
 		t.Fatalf("the job was done without ffmpeg; keys recorded: %q", chapterKeys(t, f))
@@ -932,7 +908,7 @@ func (c cancelOnList) List(ctx context.Context, prefix string) ([]store.Object, 
 func TestJobsCutOffAfterTakingAnAttemptUseUpTheCap(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 
 	for i := 1; i <= 3; i++ {
@@ -963,7 +939,7 @@ func TestAFirstChapterWithoutAPictureIsSkippedLikeAnyOther(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, assets := chapterFixture(t, true)
 			steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-			f.scan(t)
+			f.lib.Read(t)
 			id := filmID(t, f)
 			defer library.SetChapterFrameTimeout(time.Second)()
 			fakeFfmpeg(t, script)
@@ -986,7 +962,7 @@ func (unlistableStore) List(context.Context, string) ([]store.Object, error) {
 func TestAFailureBeforeAnyPictureCountsAnAttempt(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	open := func(uri string) (store.Store, error) {
 		s, err := store.Open(uri)
@@ -1008,7 +984,7 @@ func TestAnUnreadablePosixFileFailsTheChapterJob(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
 	steppedClip(t, film, 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	if err := os.Chmod(film, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -1026,7 +1002,7 @@ func TestAnUnreadablePosixFileFailsTheChapterJob(t *testing.T) {
 func TestACutOffPictureWriteIsDeleted(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	mustSync(t, f, id)
 	dir := path.Dir(objects(t, assets, id)[0])
@@ -1049,7 +1025,7 @@ func TestACutOffPictureWriteIsDeleted(t *testing.T) {
 func TestASkipOutlivesTheAttemptThatMadeIt(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
-	f.scan(t)
+	f.lib.Read(t)
 	id := filmID(t, f)
 	dir := t.TempDir()
 	calls, kill := filepath.Join(dir, "calls"), filepath.Join(dir, "kill")
@@ -1106,7 +1082,7 @@ func (hungReader) Read([]byte) (int, error) { select {} }
 func TestAStalledStoreAfterAHungFrameFailsTheJob(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	defer library.SetChapterFrameTimeout(time.Second)()
 	defer library.SetReadableTimeout(time.Second)()
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) exec sleep 60;; esac`)
@@ -1141,51 +1117,12 @@ func TestAStalledStoreAfterAHungFrameFailsTheJob(t *testing.T) {
 	}
 }
 
-// A scan of a POSIX library whose root is gone (an unmounted volume) fails and
-// keeps its items, rather than taking it for a library with nothing in it.
-func TestAScanOfAMissingMediaRootKeepsItsItems(t *testing.T) {
-	f, _ := chapterFixture(t, false)
-	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
-	if err := os.Rename(f.media, f.media+".unmounted"); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Rename(f.media+".unmounted", f.media)
-	if err := f.scanner.Scan(context.Background(), f.lib); err == nil {
-		t.Error("a scan of a missing media root succeeded")
-	}
-	if n := scalar[int](t, f.pool, "SELECT count(*) FROM media_sources"); n != 1 {
-		t.Fatalf("%d media sources after the scan, want the 1 kept", n)
-	}
-}
-
-// An empty mount point (a volume unmounted under a directory still there)
-// lists as an empty library; the scan keeps the films rather than remove them.
-func TestAScanOfAnEmptyMountPointKeepsItsItems(t *testing.T) {
-	f, _ := chapterFixture(t, false)
-	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
-	if err := os.Rename(f.media, f.media+".unmounted"); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { os.RemoveAll(f.media); os.Rename(f.media+".unmounted", f.media) }()
-	if err := os.Mkdir(f.media, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.scanner.Scan(context.Background(), f.lib); err == nil {
-		t.Error("a scan of an empty mount point succeeded")
-	}
-	if n := scalar[int](t, f.pool, "SELECT count(*) FROM media_sources"); n != 1 {
-		t.Fatalf("%d media sources after the scan, want the 1 kept", n)
-	}
-}
-
 // A frame whose ffmpeg leaves a child holding its output open is still ended
 // by the frame's deadline: the job skips the chapter instead of waiting for it.
 func TestAFrameWithAChildHoldingItsOutputIsBounded(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20)
-	f.scan(t)
+	f.lib.Read(t)
 	defer library.SetChapterFrameTimeout(time.Second)()
 	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) sleep 30 & exec sleep 30;; esac`)
 	began := time.Now()

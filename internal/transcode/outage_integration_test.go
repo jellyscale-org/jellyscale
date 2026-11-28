@@ -14,8 +14,7 @@ import (
 	"jellyscale/internal/playback"
 )
 
-// JS-029: a Postgres failover, seen from the workers. The stream and api roles
-// have their own checks in internal/api/outage_integration_test.go.
+// JS-029: a Postgres failover, seen from the workers.
 
 // reaping runs what an api or stream replica runs while it waits, through the
 // replica's own pool (so it is away when the replica is): PlaybackInfo's

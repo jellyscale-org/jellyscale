@@ -5,8 +5,8 @@
 # A test that lacks any of them fails; none is skipped.
 # JELLYSCALE_LOG_DIR keeps the test results (tests.json) after the run.
 # INTEGRATION_SHARD=i/n runs one slice of the tests of internal/transcode and
-# internal/api and INTEGRATION_SHARD=rest every other package (test/shard.sh); CI
-# runs them side by side. Without it, or with -run arguments, the whole tier runs.
+# INTEGRATION_SHARD=rest every other package (test/shard.sh); CI runs them side
+# by side. Without it, or with -run arguments, the whole tier runs.
 # INTEGRATION_PROCS=n (n >= 2) runs the shard as n go test processes at once, each over
 # its own share of the shard's tests (test/shard.sh) and against a Postgres of its own,
 # then the tests of test/alone.txt on their own. INTEGRATION_PROC=k runs only process

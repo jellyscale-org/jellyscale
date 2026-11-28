@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/items"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -88,8 +87,8 @@ func subtitleRuns(dir string) []struct {
 	name string
 	run  func(ctx context.Context) string
 } {
-	media := store.NewPosix(dir)
-	src := items.Source{ID: "item-1", Key: "in.mkv", ETag: "etag-1", Size: 3, Streams: []mediaStream{font()}}
+	films := store.NewPosix(dir)
+	src := media.Source{ID: "item-1", Key: "in.mkv", ETag: "etag-1", Size: 3, Streams: []mediaStream{font()}}
 	return []struct {
 		name string
 		run  func(ctx context.Context) string
@@ -100,12 +99,12 @@ func subtitleRuns(dir string) []struct {
 		}},
 		{"sup", func(ctx context.Context) string {
 			var l logged
-			err := FillSup(ctx, src, media, store.NewPosix(t0(dir)), 2, 0, l.log())
+			err := FillSup(ctx, src, films, store.NewPosix(t0(dir)), 2, 0, l.log())
 			return fmt.Sprint(err) + "\n" + strings.Join(l.lines, "\n")
 		}},
 		{"fonts", func(ctx context.Context) string {
 			var l logged
-			err := FillFonts(ctx, src, media, store.NewPosix(t0(dir)), 0, l.log())
+			err := FillFonts(ctx, src, films, store.NewPosix(t0(dir)), 0, l.log())
 			return fmt.Sprint(err) + "\n" + strings.Join(l.lines, "\n")
 		}},
 	}

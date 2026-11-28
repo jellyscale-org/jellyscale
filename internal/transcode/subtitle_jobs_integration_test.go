@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"net"
 	"net/url"
 	"os"
@@ -20,7 +21,7 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 
@@ -28,10 +29,10 @@ import (
 )
 
 // subtitleRig is a rig whose film has a track, and a way to ask for it.
-func (r *rig) track(t *testing.T) (items.Source, store.Store) {
+func (r *rig) track(t *testing.T) (media.Source, store.Store) {
 	t.Helper()
 	r.useBurnFilm(t)
-	source, found, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, found, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}
@@ -335,5 +336,119 @@ func TestAWorkerCutOffFromTheDatabaseStopsBeforeItsLeaseLapses(t *testing.T) {
 	waitFor(t, "the extraction to stop", 10*time.Second, func() bool { return !extracting() })
 	if live := r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE lease_expires_at > now()"); live != 1 {
 		t.Fatal("the extraction outlived its lease")
+	}
+}
+
+// gatedExtraction holds every extraction until open is called, and says how
+// many have started.
+func gatedExtraction(t *testing.T) (started func() int, open func()) {
+	t.Helper()
+	gate := filepath.Join(t.TempDir(), "go")
+	started = countExtractions(t, fmt.Sprintf("while [ ! -e %q ]; do sleep 0.1 >/dev/null 2>&1; done", gate))
+	open = func() { os.WriteFile(gate, nil, 0o644) } //nolint:errcheck // Opened twice is fine.
+	return started, open
+}
+
+// A wait for a slow extraction holds no connection of the pool: a process whose
+// pool is used up by waits could serve nobody else.
+func TestAWaitForAnExtractionHoldsNoConnectionOfThePool(t *testing.T) {
+	testenv.FFmpeg(t)
+	r := newRig(t, nil)
+	source, assets := r.track(t)
+	started, open := gatedExtraction(t)
+	t.Cleanup(open)
+	r.worker(t, nil)
+	j := r.jobs(t)
+	one, err := db.Open(context.Background(), r.dsn, db.WithMaxConns(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(one.Close)
+
+	extracted := make(chan error, 1)
+	go func() {
+		_, err := FetchSubtitle(context.Background(), one, j.Hub, assets, r.spec.Item, source, 2)
+		extracted <- err
+	}()
+	waitFor(t, "the extraction to start", time.Minute, func() bool { return started() > 0 })
+	// The extraction ends only when the test opens its gate: the bound only stops a hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := one.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("a statement waited on the pool while the extraction was waited for: %v", err)
+	}
+	open()
+	if err := <-extracted; err != nil {
+		t.Errorf("the extraction: %v", err)
+	}
+}
+
+// An extraction that outlasts its limit fails with a reason that names the
+// limit, and stores nothing.
+func TestAnExtractionPastItsLimitSaysSoAndStoresNothing(t *testing.T) {
+	testenv.FFmpeg(t)
+	r := newRig(t, nil)
+	source, assets := r.track(t)
+	_, open := gatedExtraction(t)
+	t.Cleanup(open)
+	r.worker(t, func(w *Worker) { w.SubtitleTimeout = time.Second })
+	j := r.jobs(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := FetchSubtitle(ctx, r.pool, j.Hub, assets, r.spec.Item, source, 2); err == nil {
+		t.Fatal("an extraction past its limit succeeded")
+	}
+	if reason := mustScalar(t, r, "SELECT COALESCE(error, '') FROM subtitle_jobs"); !strings.Contains(reason, "took longer than 1s") {
+		t.Errorf("the job's reason is %q, want one that names the limit", reason)
+	}
+	if _, found, err := subtitles.Read(context.Background(), assets, subtitles.Key(source, 2)); found || err != nil {
+		t.Errorf("the track: stored %v, %v; want nothing", found, err)
+	}
+}
+
+// A burst of extractions for many films runs at most subtitleSlots at once on a
+// worker, and all of them finish.
+func TestExtractionsOfManyFilmsRunNoMoreAtOnceThanAWorkerHasSlots(t *testing.T) {
+	testenv.FFmpeg(t)
+	r := newRig(t, nil)
+	first, assets := r.track(t)
+	films := []media.Source{first}
+	for i := range 2 * subtitleSlots {
+		id := uuid.NewString()
+		r.exec(t, "INSERT INTO items (id, library_id, run_time_ticks) SELECT $1, library_id, run_time_ticks FROM items LIMIT 1", id)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams)
+			SELECT $1, $1, store_key, size, $2, container, streams FROM media_sources WHERE id = $3::uuid`, id, fmt.Sprint("copy-", i), first.ID)
+		film, found, err := r.sources.Source(context.Background(), id, "")
+		if err != nil || !found {
+			t.Fatalf("source %d: %v %v", i, found, err)
+		}
+		films = append(films, film)
+	}
+	started, open := gatedExtraction(t)
+	t.Cleanup(open)
+	r.worker(t, nil)
+	j := r.jobs(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	errs := make(chan error, len(films))
+	for _, film := range films {
+		go func() {
+			_, err := FetchSubtitle(ctx, r.pool, j.Hub, assets, db.CompactID(film.ID), film, 2)
+			errs <- err
+		}()
+	}
+	running := func() int { return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE state = 'running'") }
+	waitFor(t, "every slot to hold an extraction", time.Minute, func() bool { return started() >= subtitleSlots })
+	// No extraction ends while the gate is shut, so one that starts now has no slot.
+	time.Sleep(3 * time.Second)
+	if n, ran := running(), started(); n != subtitleSlots || ran != subtitleSlots {
+		t.Errorf("%d jobs running and %d extractions started with every slot held, want %d of each", n, ran, subtitleSlots)
+	}
+	open()
+	for range films {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
 	}
 }

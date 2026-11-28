@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/library"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -77,7 +77,7 @@ func (r *rig) proxied(t *testing.T) (*testenv.DBProxy, func(*Worker)) {
 		t.Fatal(err)
 	}
 	return proxy, func(w *Worker) {
-		w.Pool, w.Items, w.LivenessConfig, w.KeeperConfig = pool, &items.Repo{Pool: pool, ServerID: "srv"}, direct, direct
+		w.Pool, w.Sources, w.LivenessConfig, w.KeeperConfig = pool, &library.Sources{Pool: pool}, direct, direct
 	}
 }
 
@@ -328,8 +328,8 @@ func TestTheErrorOfAJobNamesTheStoreThatFailedNotTheOtherOne(t *testing.T) {
 			if !allFailedNaming(states, reasons, 4, named) || strings.Contains(strings.Join(reasons, "\n"), notNamed) {
 				t.Errorf("the jobs ended %v %q, want four failed (the first and three fresh ones) naming %s and not %s", states, reasons, named, notNamed)
 			}
-			if listed, marked := r.subtitleState(t); !listed || marked {
-				t.Errorf("a store's refusal hid the subtitle file (listed %v, marked unreadable %v): it is the store's failure, not the file's", listed, marked)
+			if r.marked(t) {
+				t.Error("a store's refusal marked the subtitle file unreadable: it is the store's failure, not the file's")
 			}
 			neverAway(t, "the worker", &workerLog, db.Of(w.Pool))
 		})
@@ -348,7 +348,7 @@ func TestPostgresGoingAwayAtAJobsOwnStatementNeverFailsIt(t *testing.T) {
 		through         int // The segment the viewer plays to.
 	}{
 		{"the read of the source row", "m.object_etag", func(*testing.T, *rig) {}, 3},
-		{"the read of a copy's keyframe index", "SELECT m.keyframes, m.video_end", func(t *testing.T, r *rig) { r.copied(t, "film.mkv") }, 3},
+		{"the read of a copy's keyframe index", "SELECT keyframes, video_end FROM media_sources", func(t *testing.T, r *rig) { r.copied(t, "film.mkv") }, 3},
 		{"the read of the image cues", "SELECT image_cues FROM media_sources", embeddedImageTrack, 3},
 		{"the check at a chunk's start", "j.start_segment <= $3", func(*testing.T, *rig) {}, 5},
 		{"the commit of a segment", "SET next_segment", func(*testing.T, *rig) {}, 4},

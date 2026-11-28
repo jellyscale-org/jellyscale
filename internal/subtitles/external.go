@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"unicode/utf8"
 
-	"jellyscale/internal/items"
 	"jellyscale/internal/media"
 )
 
@@ -19,7 +18,7 @@ const MaxFile = 16 << 20
 // External finds stream index of src if it is a subtitle file beside the film:
 // where it is (Path), and a fingerprint of the version that was listed (its
 // key, size and ETag).
-func External(src items.Source, index int) (media.MediaStream, bool) {
+func External(src media.Source, index int) (media.MediaStream, bool) {
 	for _, stream := range src.Streams {
 		if stream.IsExternal && stream.Index == index {
 			return stream, true

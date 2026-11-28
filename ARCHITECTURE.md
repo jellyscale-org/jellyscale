@@ -38,7 +38,7 @@ Postgres and the stores (local disk or S3-compatible) are the only things the ro
 - The engine knows no HTTP, account or viewer. What it is asked for arrives as a stored plan's spec, never as a request's text.
 - Nothing shaped for another server's clients crosses the line: not its device statements, link shapes, session keys, answer shapes or reason names.
 - The engine's facts ([docs/engine/](docs/engine/README.md)) stay true across the move, or the change that breaks one says so and changes the page.
-- The earlier server's code stays in the tree until the new server replaces it. It is not a pattern to follow, and nothing new is built on it.
+- The earlier server's code is gone from the tree (the tag `pre-rebuild` keeps it). It is not a pattern to follow, and nothing new is built on it. What the engine still carries of it is in [docs/engine/gaps.md](docs/engine/gaps.md).
 
 ## Open for the design
 

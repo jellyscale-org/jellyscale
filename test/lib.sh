@@ -46,8 +46,8 @@ result_tree= result_name= result_summary= result_log=
 result_start() {
   result_tree=$(cd "$repo" && bash tools/snapshot.sh 2>/dev/null) || result_tree=
 }
-# result_write <name> <exit status> <summary> <log>: for a script with several
-# results (the e2e gates). Nothing is written if the tree changed during the run.
+# result_write <name> <exit status> <summary> <log>. Nothing is written if the
+# tree changed during the run.
 result_write() {
   [[ -n $result_tree ]] || return 0
   # A tree that changed during the run was not the one tested.

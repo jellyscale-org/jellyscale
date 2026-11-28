@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"slices"
 	"strings"
@@ -21,17 +22,24 @@ import (
 	"jellyscale/internal/store"
 )
 
+// ListSidecars returns a film's tracks with the subtitle files beside it listed
+// after its own. nearby is the files of the film's folder, own the film's own
+// tracks, and old and counter what was stored before (nil and 0 for a film not
+// read before). A file listed before keeps its index. next is the counter to
+// store, and fingerprint changes when a file beside the film is added, changed
+// or removed. Only the image subtitle files, which are small, are read.
+func ListSidecars(ctx context.Context, films store.Store, video store.Object, nearby []store.Object, own, old []media.MediaStream, counter int, log *slog.Logger) (streams []media.MediaStream, next int, fingerprint string) {
+	set := describe(ctx, films, sidecarsOf(video.Key, nearby), log)
+	external, next := externalStreams(video, set, old, nextIndex(own), counter)
+	streams = append(slices.Clone(own), external...)
+	slices.SortFunc(streams, func(first, second media.MediaStream) int { return first.Index - second.Index })
+	return streams, next, set.fingerprint
+}
+
 // subtitleCodecs maps the extensions of the subtitle files read beside a film
 // to the codec name Jellyfin lists them with.
 // A .sub is not here: it is half of a VobSub track, listed by its .idx.
 var subtitleCodecs = map[string]string{".srt": "subrip", ".ass": "ass", ".ssa": "ass", ".vtt": "webvtt", ".sup": "PGSSUB", ".idx": "DVDSUB"}
-
-// IsSubtitleFile reports whether key is a subtitle file a scan reads.
-func IsSubtitleFile(key string) bool {
-	ext := strings.ToLower(path.Ext(key))
-	_, ok := subtitleCodecs[ext]
-	return ok || ext == ".sub"
-}
 
 // subtitleName is what a subtitle file's name says about it, in the way
 // Jellyfin 12.4 reads it ("Film (2024).en.forced.srt").
@@ -159,9 +167,9 @@ func (n subtitleName) displayTitle() string {
 }
 
 // sidecarSet is the subtitle files beside one video, in file name order, which
-// is the order new tracks are numbered in, and a fingerprint of all of them. A
-// scan compares the fingerprint to the last one to see that a file was added,
-// changed or removed without probing the film again.
+// is the order new tracks are numbered in, and a fingerprint of all of them,
+// which shows that a file was added, changed or removed without probing the
+// film again.
 //
 // A VobSub track is two files. It is listed as its .idx, with the .sub in
 // partners; an .idx with no .sub, or a .sub with no .idx, is not a track.
@@ -273,54 +281,11 @@ func externalStreams(video store.Object, set sidecarSet, old []media.MediaStream
 		stream.Language = name.Language
 		stream.Title = name.Title
 		// A file that can't be read for good stays hidden until it changes,
-		// and so does not cost a job at every scan.
+		// and so does not cost a job every time it is listed.
 		stream.Unreadable = unreadable
 		streams = append(streams, stream)
 	}
 	return streams, next
-}
-
-// storeStreams replaces the streams of the film's media source and rebuilds the
-// item's lists of them from the new ones. next is the media source's counter.
-// It does not touch the source's probe version: only a probe raises that.
-func storeStreams(ctx context.Context, tx pgx.Tx, itemID string, streams []media.MediaStream, next int) error {
-	var raw []byte
-	if err := tx.QueryRow(ctx, "SELECT dto FROM items WHERE id = $1 FOR UPDATE", itemID).Scan(&raw); err != nil {
-		return err
-	}
-	var dto map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &dto); err != nil {
-		return err
-	}
-	var sources []media.MediaSource
-	if err := json.Unmarshal(dto["MediaSources"], &sources); err != nil {
-		return err
-	}
-	if len(sources) != 1 {
-		return fmt.Errorf("the item has %d media sources, not 1", len(sources))
-	}
-	playable := playableStreams(streams)
-	sources[0].MediaStreams = playable
-	var err error
-	if dto["MediaStreams"], err = json.Marshal(playable); err != nil {
-		return err
-	}
-	if dto["MediaSources"], err = json.Marshal(sources); err != nil {
-		return err
-	}
-	newStreams, err := json.Marshal(streams)
-	if err != nil {
-		return err
-	}
-	newDTO, err := json.Marshal(dto)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "UPDATE media_sources SET streams = $2, next_index = $3 WHERE item_id = $1", itemID, newStreams, next); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, "UPDATE items SET dto = $2 WHERE id = $1", itemID, newDTO)
-	return err
 }
 
 // MarkUnreadable hides the subtitle that is stream index of the film's media
@@ -328,13 +293,12 @@ func storeStreams(ctx context.Context, tx pgx.Tx, itemID string, streams []media
 // inside the film) and, when etag is not empty, the version of the file with
 // that ETag, compared under the row lock the update is made in: a worker found it can't be read, and reading it again would
 // only find that again. The mark stays until the file changes, which a scan
-// sees as a new fingerprint or a new ETag.
+// shows as a new fingerprint or a new ETag.
 func MarkUnreadable(ctx context.Context, pool *pgxpool.Pool, itemID string, index int, fingerprint, etag string) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var raw []byte
-		var next int
 		var have string
-		err := tx.QueryRow(ctx, "SELECT streams, next_index, COALESCE(object_etag, '') FROM media_sources WHERE item_id = $1 FOR UPDATE", itemID).Scan(&raw, &next, &have)
+		err := tx.QueryRow(ctx, "SELECT streams, COALESCE(object_etag, '') FROM media_sources WHERE item_id = $1 FOR UPDATE", itemID).Scan(&raw, &have)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -358,7 +322,8 @@ func MarkUnreadable(ctx context.Context, pool *pgxpool.Pool, itemID string, inde
 		if !changed {
 			return nil
 		}
-		return storeStreams(ctx, tx, itemID, streams, next)
+		_, err = tx.Exec(ctx, "UPDATE media_sources SET streams = $2 WHERE item_id = $1", itemID, streams)
+		return err
 	})
 }
 

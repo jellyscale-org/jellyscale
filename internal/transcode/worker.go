@@ -25,8 +25,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
@@ -36,7 +36,7 @@ import (
 // Worker claims jobs and runs ffmpeg for them.
 type Worker struct {
 	Pool     *pgxpool.Pool
-	Items    *items.Repo
+	Sources  *library.Sources
 	Segments store.Store
 	// SegmentsURI is where Segments is, for an error to name.
 	SegmentsURI string
@@ -446,7 +446,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// Only this error says the index is wrong; a cancelled or failed run says
 	// nothing of it. The next PlaybackInfo re-encodes the film.
 	if errors.Is(err, errWrongIndex) && ctx.Err() == nil && job.Spec.Recode == "" {
-		if dropped, dropErr := w.Items.DropKeyframes(ctx, job.Spec.Source, job.Spec.ETag); dropErr != nil {
+		if dropped, dropErr := w.Sources.DropKeyframes(ctx, job.Spec.Source, job.Spec.ETag); dropErr != nil {
 			log.Error("dropping the wrong keyframe index failed", "source", job.Spec.Source, "error", dropErr)
 		} else if !dropped {
 			log.Warn("the keyframe index was wrong, but the file changed during the job; its new index stays", "source", job.Spec.Source, "error", err)
@@ -491,7 +491,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,
 // out of the media store into dir and gives the path ffmpeg opens. The pair
 // keeps one name, which is how ffmpeg finds the .sub beside the .idx.
-func fetchImageFile(ctx context.Context, media store.Store, uri, dir string, track playback.Stream) (string, error) {
+func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, track playback.Stream) (string, error) {
 	files := map[string]string{filepath.Join(dir, "track.sup"): track.Path}
 	input := filepath.Join(dir, "track.sup")
 	if track.SubPath != "" {
@@ -499,7 +499,7 @@ func fetchImageFile(ctx context.Context, media store.Store, uri, dir string, tra
 		files = map[string]string{input: track.Path, filepath.Join(dir, "track.sub"): track.SubPath}
 	}
 	for local, key := range files {
-		body, err := media.Open(ctx, key, 0)
+		body, err := films.Open(ctx, key, 0)
 		if err != nil {
 			return "", fromStore(uri, err)
 		}
@@ -574,7 +574,7 @@ var errWaiting = errors.New("waiting for Postgres")
 // the job is over for a good reason: the file ended, it caught up with stored
 // segments, or it was stopped because nobody needs it. No ffmpeg outlives it.
 func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) error {
-	source, found, err := w.Items.Source(ctx, job.Spec.Item, job.Spec.Source)
+	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)
 	}
@@ -589,9 +589,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 	fragments := job.Spec.Copy || job.Spec.Recode != ""
 	switch {
 	case job.Spec.Copy:
-		film.Keyframes, film.VideoEnd, err = w.Items.Keyframes(ctx, source.ID)
+		film.Keyframes, film.VideoEnd, err = w.Sources.Keyframes(ctx, source.ID)
 	case job.Spec.Recode != "":
-		film.Keyframes, film.VideoEnd, err = w.Items.DroppedKeyframes(ctx, source.ID)
+		film.Keyframes, film.VideoEnd, err = w.Sources.DroppedKeyframes(ctx, source.ID)
 	}
 	if err != nil {
 		return fromPool(err)
@@ -607,12 +607,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 		log.Info("transcode has nothing left to make", "start", job.Start, "segments", layout.Count())
 		return nil
 	}
-	media, err := w.Media(source.StoreURI)
+	films, err := w.Media(source.StoreURI)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
 	read := &readWatch{}
-	input, closeInput, err := store.InputWithFailure(ctx, media, source.Key, source.Size, read.fail)
+	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, read.fail)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
@@ -654,7 +654,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 	// ffmpeg reads it as a second input.
 	if image != nil && image.Fingerprint != "" {
 		local := *image
-		if local.File, err = fetchImageFile(ctx, media, source.StoreURI, dir, local); err != nil {
+		if local.File, err = fetchImageFile(ctx, films, source.StoreURI, dir, local); err != nil {
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 		image = &local
@@ -731,7 +731,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 			local := *image
 			local.OpenAt = func(t float64) (open float64, err error) {
 				err = w.awaitJob(ctx, job, log, func(ctx context.Context) (err error) {
-					open, err = track.OpenAt(ctx, media, source.Key, source.Size, t)
+					open, err = track.OpenAt(ctx, films, source.Key, source.Size, t)
 					return fromStore(source.StoreURI, err)
 				})
 				return open, err
@@ -1167,7 +1167,7 @@ func globOr(pattern string) []string {
 
 // extractSubtitle returns the job's subtitle track as ASS. Burning shares the
 // track's extraction with everyone who asks for it (see FetchSubtitle).
-func (w *Worker) extractSubtitle(ctx context.Context, job claimed, log *slog.Logger, source items.Source, assets store.Store) (string, error) {
+func (w *Worker) extractSubtitle(ctx context.Context, job claimed, log *slog.Logger, source media.Source, assets store.Store) (string, error) {
 	var track subtitles.Track
 	err := w.awaitJob(ctx, job, log, func(ctx context.Context) (err error) {
 		track, err = FetchSubtitle(ctx, w.Pool, w.Hub, assets, job.Spec.Item, source, *job.Spec.Subtitle)
@@ -1435,7 +1435,7 @@ func (t *tail) String() string { return string(bytes.TrimSpace(t.data)) }
 // burnt-in track with, as the player draws a track it renders itself. It waits
 // for the film's fonts job, which takes them out of the film once for everyone
 // (see FetchFonts); a film with none has none.
-func (w *Worker) putFonts(ctx context.Context, job claimed, log *slog.Logger, source items.Source, assets store.Store, dir string) error {
+func (w *Worker) putFonts(ctx context.Context, job claimed, log *slog.Logger, source media.Source, assets store.Store, dir string) error {
 	if len(subtitles.Fonts(source)) == 0 {
 		return nil
 	}
@@ -1519,7 +1519,7 @@ func copyFont(ctx context.Context, assets store.Store, sum, path, uri string) er
 
 // restoreFonts runs the film's fonts job again, because a font it stored is
 // gone, and waits for it like putFonts waits for the first run.
-func (w *Worker) restoreFonts(ctx context.Context, job claimed, log *slog.Logger, source items.Source, assets store.Store) error {
+func (w *Worker) restoreFonts(ctx context.Context, job claimed, log *slog.Logger, source media.Source, assets store.Store) error {
 	if err := StartFonts(ctx, w.Pool, assets, job.Spec.Item, source, true); err != nil {
 		return err
 	}

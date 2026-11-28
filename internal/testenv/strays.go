@@ -36,10 +36,9 @@ func NoStrays(t *testing.T, dsn string) {
 	guard(t, dsn, true)
 }
 
-// NoWorkersLeft is NoStrays for a package whose tests run beside others that use the same server (cmd/jellyscale:
-// tests that make and drop databases of their own, and run in parallel), where a session that runs a statement is as
-// likely another test's: it holds the test to its workers only, which a liveness lock, in a database of its own,
-// attributes.
+// NoWorkersLeft is NoStrays for a test whose database sessions outlive this check, as a proxy's do: a session that
+// runs a statement may then be one still open on purpose, so it holds the test to its workers only, which a
+// liveness lock, in a database of its own, attributes.
 func NoWorkersLeft(t *testing.T, dsn string) {
 	t.Helper()
 	guard(t, dsn, false)

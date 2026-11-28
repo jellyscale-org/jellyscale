@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"jellyscale/internal/items"
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -105,7 +105,7 @@ func ReadWorkers(ctx context.Context, pool *pgxpool.Pool) (w Workers, err error)
 // writes every such track from one read, so whoever asks for whichever track
 // waits for the same job. A track the pass did not store, one ffmpeg could not
 // extract, is ErrUnreadable. A file beside the film has a job of its own.
-func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.Store, itemID string, src items.Source, index int) (subtitles.Track, error) {
+func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.Store, itemID string, src media.Source, index int) (subtitles.Track, error) {
 	key := subtitles.Key(src, index)
 	if track, found, err := subtitles.Read(ctx, assets, key); found || err != nil {
 		return track, fromStore(src.AssetStoreURI, err)
@@ -132,7 +132,7 @@ func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets sto
 // file (see subtitles.SupKey), asking a worker to copy it out of the film if
 // not, and returns the object's key. As for a text track, one job serves
 // everyone who asks.
-func FetchSup(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.Store, itemID string, src items.Source, index int) (string, error) {
+func FetchSup(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.Store, itemID string, src media.Source, index int) (string, error) {
 	key := subtitles.SupKey(src, index)
 	if subtitles.Exists(ctx, assets, key) {
 		return key, nil
@@ -150,7 +150,7 @@ func FetchSup(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.St
 // (see subtitles.FontKey), asking a worker to take them out of the film if they
 // are not in the asset store. One job serves the whole film, however many fonts
 // it has and whoever asks.
-func FetchFonts(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.Store, itemID string, src items.Source) (map[int]string, error) {
+func FetchFonts(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.Store, itemID string, src media.Source) (map[int]string, error) {
 	if fonts, found, err := subtitles.ReadFonts(ctx, assets, src); found || err != nil {
 		return fonts, fromStore(src.AssetStoreURI, err)
 	}
@@ -168,7 +168,7 @@ func FetchFonts(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets store.
 // StartFonts asks for src's fonts to be taken out of the film, without waiting
 // for them, if they have not been (see FetchFonts). With lost, the fonts job
 // runs again even if it ended a moment ago, because a font it stored is gone.
-func StartFonts(ctx context.Context, pool *pgxpool.Pool, assets store.Store, itemID string, src items.Source, lost bool) error {
+func StartFonts(ctx context.Context, pool *pgxpool.Pool, assets store.Store, itemID string, src media.Source, lost bool) error {
 	if !lost {
 		if _, found, err := subtitles.ReadFonts(ctx, assets, src); found || err != nil {
 			return err
@@ -194,7 +194,7 @@ func StartFonts(ctx context.Context, pool *pgxpool.Pool, assets store.Store, ite
 // film cannot give (left out by an earlier job that ended, or a job that failed
 // for the film's own reason; both end with a new file), and none while a job for
 // the film is live or has just failed, as for a font.
-func StartImageTracks(ctx context.Context, pool *pgxpool.Pool, assets store.Store, itemID string, src items.Source) error {
+func StartImageTracks(ctx context.Context, pool *pgxpool.Pool, assets store.Store, itemID string, src media.Source) error {
 	missing := slices.Clone(subtitles.ImageTracks(src))
 	var err error
 	missing = slices.DeleteFunc(missing, func(index int) bool {
@@ -490,14 +490,14 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		// pictures are still to be deleted.
 		return library.SyncChapterImages(ctx, w.Pool, job.Source, w.jobAssets, log)
 	}
-	source, found, err := w.Items.Source(ctx, job.Item, job.Source)
+	source, found, err := w.Sources.Source(ctx, job.Item, job.Source)
 	if err != nil {
 		return err
 	}
 	if !found {
 		return errors.New("the source file is gone")
 	}
-	media, err := w.Media(source.StoreURI)
+	films, err := w.Media(source.StoreURI)
 	if err != nil {
 		return err
 	}
@@ -509,13 +509,13 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		if subtitles.FontsKey(source.ID, source.ETag) != job.Key {
 			return errors.New("the source file has changed or is gone")
 		}
-		return subtitles.FillFonts(ctx, source, media, assets, w.SubtitleTimeout, log)
+		return subtitles.FillFonts(ctx, source, films, assets, w.SubtitleTimeout, log)
 	}
 	if job.Kind == "images" {
 		if subtitles.ImagesKey(source) != job.Key {
 			return errors.New("the source file has changed or is gone")
 		}
-		left, err := subtitles.FillImages(ctx, source, media, assets, w.SubtitleTimeout, log)
+		left, err := subtitles.FillImages(ctx, source, films, assets, w.SubtitleTimeout, log)
 		if err != nil {
 			return err
 		}
@@ -531,10 +531,10 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		if subtitles.SupKey(source, job.Index) != job.Key {
 			return errors.New("the source file has changed or is gone")
 		}
-		return subtitles.FillSup(ctx, source, media, assets, job.Index, w.SubtitleTimeout, log)
+		return subtitles.FillSup(ctx, source, films, assets, job.Index, w.SubtitleTimeout, log)
 	}
 	if job.Key == subtitles.PassKey(source) {
-		if err := subtitles.FillTextStalling(ctx, source, media, assets, w.SubtitleTimeout, w.SubtitleStall, log); err != nil {
+		if err := subtitles.FillTextStalling(ctx, source, films, assets, w.SubtitleTimeout, w.SubtitleStall, log); err != nil {
 			// The tracks ffmpeg's decoder refused are marked although the pass
 			// failed, so no ask reads the film for them again.
 			var refused *subtitles.RefusedError
@@ -573,7 +573,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if subtitles.Key(source, job.Index) != job.Key {
 		return errors.New("the source file has changed or is gone")
 	}
-	err = subtitles.Fill(ctx, source, media, assets, job.Index, w.SubtitleTimeout, log)
+	err = subtitles.Fill(ctx, source, films, assets, job.Index, w.SubtitleTimeout, log)
 	file, beside := subtitles.External(source, job.Index)
 	if beside && errors.Is(err, subtitles.ErrBadFile) {
 		log.Warn("subtitle file not listed: it can't be read", "file", file.Path, "error", err)

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +18,7 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/library"
+	"jellyscale/internal/library/librarytest"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -300,7 +299,7 @@ func (b *meterBody) Close() error {
 type scannedFilm struct {
 	*rig
 	media, assets string
-	lib           library.Library
+	lib           *librarytest.Library
 	refTimes      [][]float64 // The frame times of each segment of the run from zero.
 	waitEnd       bool        // seek waits until the store is quiet, and keeps what the meter served by then in total.
 	total         int64
@@ -333,11 +332,7 @@ func newScannedThrough(t *testing.T, media, assets string, m *meter) *scannedFil
 	if _, err := r.pool.Exec(context.Background(), "DELETE FROM libraries"); err != nil {
 		t.Fatal(err)
 	}
-	libs, err := library.Sync(context.Background(), r.pool, []library.Config{{Name: "cues", Kind: "movies", Media: "file://" + media, Assets: "file://" + assets}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &scannedFilm{rig: r, media: media, assets: assets, lib: libs[0]}
+	s := &scannedFilm{rig: r, media: media, assets: assets, lib: librarytest.New(t, r.pool, "file://"+media, "file://"+assets, false)}
 	if m != nil {
 		s.lib.Media = m
 	}
@@ -349,10 +344,7 @@ func newScannedThrough(t *testing.T, media, assets string, m *meter) *scannedFil
 // viewer's PlaybackInfo would make for the film as it now is.
 func (s *scannedFilm) rescan(t *testing.T) {
 	t.Helper()
-	scanner := &library.Scanner{Pool: s.pool, Log: slog.New(slog.DiscardHandler)}
-	if err := scanner.Scan(context.Background(), s.lib); err != nil {
-		t.Fatal(err)
-	}
+	s.lib.Read(t)
 	var item, source, etag string
 	if err := s.pool.QueryRow(context.Background(), "SELECT item_id::text, id::text, object_etag FROM media_sources").Scan(&item, &source, &etag); err != nil {
 		t.Fatalf("the scan stored no film: %v", err)

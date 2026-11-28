@@ -30,7 +30,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 **Landing**
 
 - The merge queue is the one full gate. Locally, run what the change touches, whole.
-- Fix a queue failure at its cause on a new commit and queue again. Look at the image build after a merge.
+- Fix a queue failure at its cause on a new commit and queue again.
 - Before landing, finish every item on the run's `unfinished` list, and delete any test whose subject is not what the server does.
 - The test installation may be redeployed after a task. Any other change to the owner's servers needs the owner's approval (D-20261128-standing-instructions).
 

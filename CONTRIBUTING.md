@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. jellyscale is being rebuilt ([docs/status.md](docs/status.md)), so open an issue before starting anything: the plan is new ([tasks/](tasks/README.md)), and code in the tree may be about to go.
+Thanks for helping. jellyscale is being rebuilt ([docs/status.md](docs/status.md)), so open an issue before starting anything: the plan is new ([tasks/](tasks/README.md)).
 
 Read [PRODUCT.md](PRODUCT.md) for what is in scope, [DOMAINS.md](DOMAINS.md) for the rules a change must keep, and [AGENTS.md](AGENTS.md) for the rules of working here; they hold for people as for agents.
 
@@ -28,6 +28,6 @@ Pull requests are squash-merged, so the title becomes the commit message.
 
 ## Releases
 
-None while the rebuild is under way. CI still publishes an image of `main` for each commit, built from the earlier server's code; it is not a release of the new server.
+None while the rebuild is under way, and no image is built or published.
 
 By contributing, you agree your work is licensed under GPL-3.0-or-later.

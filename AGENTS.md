@@ -9,7 +9,7 @@ This file is for every agent and holds only what the code can't tell you. `CLAUD
 | For | Read |
 |---|---|
 | What to build | [PRODUCT.md](PRODUCT.md) |
-| What is built, and what in the tree will go | [docs/status.md](docs/status.md) |
+| What is built, and what is in the tree | [docs/status.md](docs/status.md) |
 | The rules a change must keep | [DOMAINS.md](DOMAINS.md), then `docs/domains/<domain>.md` for each domain the task names, and always `docs/domains/platform.md` |
 | The intended design | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | The carried-over video engine | [docs/engine/README.md](docs/engine/README.md), then the page for the part you touch |
@@ -38,7 +38,7 @@ The test scripts take a workdir, clean up after themselves and record each whole
 
 - Build from the viewer's or operator's outcome. Write criteria as outcomes, never mechanisms (D-20261127-outcomes-not-mechanisms).
 - Nothing is built because another server has it (D-20261128-no-jellyfin-features). Copy no other server's code.
-- Don't build on the earlier server's code, and don't treat it as a pattern. It stays only until it is replaced.
+- Don't build on the earlier server's code, and don't treat it as a pattern. It is gone from the tree; the tag `pre-rebuild` keeps it.
 - When a build would give up something a viewer or operator has, stop and say so. The product owner decides, and decides the order of work; no one else does.
 
 **Code**

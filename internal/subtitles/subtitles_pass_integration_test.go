@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -42,7 +42,7 @@ func countFFmpeg(t *testing.T) (runs func() int) {
 // threeTrackFilm makes a film whose text tracks are streams 1, 2 and 3. The
 // track at position broken (1 to 3, 0 for none) holds bytes that are not UTF-8,
 // which ffmpeg refuses to decode and names on stderr.
-func threeTrackFilm(t *testing.T, broken int) (dir string, src items.Source) {
+func threeTrackFilm(t *testing.T, broken int) (dir string, src media.Source) {
 	t.Helper()
 	testenv.FFmpeg(t)
 	dir = t.TempDir()
@@ -70,7 +70,7 @@ func threeTrackFilm(t *testing.T, broken int) (dir string, src items.Source) {
 	for i := 1; i <= 3; i++ {
 		streams += fmt.Sprintf(`, {"Index": %d, "Type": "Subtitle", "Codec": "subrip", "IsTextSubtitleStream": true}`, i)
 	}
-	return dir, items.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
+	return dir, media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
 }
 
 // A film with one text track ffmpeg refuses costs at most two reads, not one

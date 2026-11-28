@@ -131,7 +131,7 @@ func (f filmOf) make(t *testing.T) string {
 	return filepath.Base(out)
 }
 
-// fallbackOf is the spec of the fallback of the copy of source, as internal/api's goOn makes it: the copy's codec and
+// fallbackOf is the spec of the fallback of the copy of source: the copy's codec and
 // the source's tone map, through hdrFallbackSpec (hdr_fallback_args_test.go), the one place that spells it.
 func fallbackOf(copy playback.Spec, source playback.Source) playback.Spec {
 	return hdrFallbackSpec(copy, source.VideoCodec(), source.ToneMap())

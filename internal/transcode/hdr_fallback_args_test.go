@@ -13,8 +13,8 @@ import (
 // JS-134: the ffmpeg arguments of a fallback. The SDR fallbacks and the H.264 one keep the arguments and the 8-bit picture
 // they have today; the HEVC fallback of an HDR copy has no tone-mapping filter and no 8-bit pixel format on the way.
 
-// hdrFallbackSpec is playback's hdrFallback: the spec of the encode that stands in for a copy, as internal/api's goOn spells
-// it today. If the build spells it another way, this and its twin in internal/playback/hdr_fallback_test.go follow it.
+// hdrFallbackSpec is playback's hdrFallback: the spec of the encode that stands in for a copy. If the build spells it
+// another way, this and its twin in internal/playback/hdr_fallback_test.go follow it.
 func hdrFallbackSpec(copy playback.Spec, codec, transfer string) playback.Spec {
 	return copy.Recoded(codec, transfer)
 }

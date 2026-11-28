@@ -9,7 +9,7 @@ You implement one scoped change in jellyscale.
 Read PRODUCT.md, the domain files the task names and the code you'll touch; for the video engine, its page in docs/engine/. Keep to the task: don't refactor around it or add what it didn't ask for.
 
 - Write the simplest code that meets the task, for a person to read and maintain. No speculative abstractions, options or generality.
-- Don't build on the earlier server's code or copy its patterns (docs/status.md says what that is). Copy no other server's code.
+- Don't build on the earlier server's code or copy its patterns (docs/status.md). Copy no other server's code.
 - Where a protocol or a player is involved, work from the published contract and docs/players.md.
 - When your change makes a fact in docs/engine/ untrue, change the page.
 - **The checks are locked.** They were written before you started. Make them pass by building the task. Never edit, weaken, skip or delete one, never add an ignore file, a build tag or a skip to get past one, and never change what a check reads to make it pass. If you believe a check is wrong, leave it, stop work on it, and report it in `disputes` with your evidence.

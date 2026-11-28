@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 
@@ -21,11 +21,11 @@ import (
 )
 
 // useImageFilm makes the film of imageFilm the rig's, with its track as stream 2.
-func (r *rig) useImageFilm(t *testing.T, codec string) (items.Source, store.Store) {
+func (r *rig) useImageFilm(t *testing.T, codec string) (media.Source, store.Store) {
 	t.Helper()
 	imageFilm(t, film(t), "image.mkv", codec)
 	r.useFile(t, "image.mkv")
-	source, found, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, found, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}

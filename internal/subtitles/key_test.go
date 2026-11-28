@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/items"
 	"jellyscale/internal/media"
 )
 
@@ -12,7 +11,7 @@ import (
 // ETag: an edit is read fresh, and another file taking its index is not
 // mistaken for it. A track inside the film keeps the key it always had.
 func TestKeyOfAFileHasItsFingerprint(t *testing.T) {
-	src := items.Source{ID: "s", ETag: "film", Streams: []media.MediaStream{
+	src := media.Source{ID: "s", ETag: "film", Streams: []media.MediaStream{
 		{Index: 2, Type: "Subtitle"},
 		{Index: 3, Type: "Subtitle", IsExternal: true, Path: "a.srt", Fingerprint: "one"}}}
 	inside, beside := Key(src, 2), Key(src, 3)
@@ -23,7 +22,7 @@ func TestKeyOfAFileHasItsFingerprint(t *testing.T) {
 	if Key(src, 3) == beside || Key(src, 2) != inside {
 		t.Errorf("keys after the file changed: %s %s", Key(src, 3), Key(src, 2))
 	}
-	if Key(items.Source{ID: "s", ETag: "film"}, 3) == beside {
+	if Key(media.Source{ID: "s", ETag: "film"}, 3) == beside {
 		t.Error("an index with no stream behind it has the file's key")
 	}
 }

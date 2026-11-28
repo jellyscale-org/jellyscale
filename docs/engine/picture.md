@@ -41,14 +41,14 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 
 ## Chapters
 
-- **Read by the same probe that lists a file's streams**, never a second read. Stored with a marker that tells "never read" from "has none", so a film without chapters is not probed again.
+- **Read by the same probe that lists a file's streams**, never a second read. Stored so that "never read" (NULL) is told from "has none" (an empty list), so that a film without chapters need not be probed again.
 - **Times are the file's own clock and are not shifted** by when its streams start, because a transcode keeps the file's clock too. A film whose streams start 2 s late seeks to the right place either way.
 - An untitled chapter is named by its number. MP4 chapters kept in a text track are read as chapters and never listed as a subtitle.
 
 ## Chapter pictures
 
-- **Opt-in per place films are kept, and made by a worker job, never by the scan.** A library of 1000 films with 30 chapters each is 30,000 seeks.
-- **One job per film does everything:** it makes missing pictures and removes those that are no longer wanted. Its state has no link to the film's own rows, because a scan rewrites those and the job must still know what to delete after a film is gone.
+- **Opt-in per place films are kept, and made by a worker job, never while films are read.** A library of 1000 films with 30 chapters each is 30,000 seeks. Whoever reads the films only queues the jobs (`library.EnqueueChapterImages`).
+- **One job per film does everything:** it makes missing pictures and removes those that are no longer wanted. Its state has no link to the film's own rows, because reading a film again can rewrite those and the job must still know what to delete after a film is gone.
 - **Slots of their own (2):** a library's backlog must never make a viewer's subtitle wait.
 - **At most 3 attempts per revision of a file**, counted before the store is touched and kept apart from the job row, so a job taken over after a lost lease is held to it too. A job that reaches the cap deletes what it made.
 - **Failures are told apart:** a decode error skips that chapter for good; a store that can't be read, or a tool killed by a signal, fails the job without recording a skip.
