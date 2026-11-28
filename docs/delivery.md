@@ -52,7 +52,7 @@ Use a free or discounted model wherever it can do the job; the Claude allowance 
 | Spec, Check, design, blind review, UX review | `claude-agent/haiku`, max effort |
 | A `core` task | Check on `claude-agent/opus`, high; blind review on `claude-agent/sonnet`, high |
 | A `strong` task | Check, Build, Fix and blind review on `claude-agent/opus`, high |
-| Product owner, advisor | `claude-agent/opus`, high |
+| Product owner, tech lead, advisor | `claude-agent/opus`, high |
 
 - Free models, in order: `beam-free`, `hy4-flash-free`, `seaglass-alpha-free`, `deepseek-v4.1-flash-free`, `mimo-v2.6-flash-free`, `iceman-free`, `nemotron-3.5-super-vl-free`, `flint-40b-free`. Not `nemotron-3.5-lightning-free`. When one is unavailable or fails the same step twice, take the next.
 - "Free usage limit reached" is shared between the free models. When it appears, go to the paid fallback (Sonnet for a build, Haiku otherwise) and record it in the task's line.
@@ -71,11 +71,15 @@ Use a free or discounted model wherever it can do the job; the Claude allowance 
 
 ## Running it
 
-- **Roles** are files in `.claude/agents/`: `spec-writer`, `implementer`, `qa`, `adversarial-reviewer`, `designer`, `ux-reviewer`, `product-owner`, `advisor`. The workflow tells each agent to read its role file first; when you start one by hand, do the same. Keep reviewers blind.
+- **Roles** are files in `.claude/agents/`: `spec-writer`, `implementer`, `qa`, `adversarial-reviewer`, `designer`, `ux-reviewer`, `product-owner`, `tech-lead`, `advisor`. The workflow tells each agent to read its role file first; when you start one by hand, do the same. Keep reviewers blind.
 - **The workflow** is started with the Workflow tool as `build`, with `{ task, acceptance, tests, id, root, domains, ux, core, strong }`. `root` is the task's worktree, and `models` overrides a role's model for one run, as when the free models are out of allowance. It stops and returns when a check is disputed or a blocker stands; the lead settles it from evidence, corrects a wrong check, and resumes with `resolved`.
 - **Model names** above are OpenCode's (`provider/model`), the harness the lead usually runs in. `CLAUDE.md` gives the names for Claude Code alone.
 - **Skills:** tell a role to load a skill it needs by name; don't rely on it choosing one.
 - **The advisor** is for the lead alone, when stuck after two attempts on the same question, at most once per task. Send only the question, the constraints and the least evidence.
+
+## The tech lead
+
+Dependencies, software design, technical conventions and tooling go to a fresh `tech-lead` agent, never to the product owner (D-20261128-tech-lead). Batch the questions. Ask before a task adds a dependency or settles a design that later tasks build on. A choice that changes what a viewer or operator gets goes on to the product owner. Record each decision with `"by": "tech-lead"`.
 
 ## The product owner
 

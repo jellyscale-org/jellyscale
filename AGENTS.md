@@ -42,6 +42,7 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 - Build nothing because another server has it (D-20261128-no-jellyfin-features). Copy no other server's code.
 - Don't build on the earlier server's code, and don't treat it as a pattern. It is gone from the tree; the tag `pre-rebuild` keeps it.
 - When a build would give up something a viewer or operator has, stop and say so. The product owner decides, and decides the order of work; no one else does.
+- Send questions about dependencies, software design and tooling to the tech lead, not the product owner (D-20261128-tech-lead).
 
 **Code**
 
