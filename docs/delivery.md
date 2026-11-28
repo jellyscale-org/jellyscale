@@ -24,6 +24,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 **Flags on a task**
 
 - `ux`: it builds a screen or page a person looks at. Backend work (the API, its refusals, configuration, logs, documents) gets no design and no UX review (D-20261128-no-backend-ux). Before Spec, the `designer` designs it and the `ux-reviewer` reviews the design; blockers and majors go back (D-20261127-design-before-build).
+- **API design.** A task that adds or changes the contract gets its API design before Spec: the `designer` writes it and a blind reviewer, on the model that runs the task's Check, reviews it; blockers and majors go back (D-20261128-api-design).
 - `core`: it touches stored data or its migration, access, or the engine's jobs, leases or stores. Stronger models review it (below).
 - `strong`: it touches sign-in, playback or a video player, test players included. The strongest models check, build and review it (D-20261127-strong-models).
 
