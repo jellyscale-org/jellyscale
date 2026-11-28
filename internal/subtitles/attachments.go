@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 )
@@ -49,7 +49,7 @@ func FontsKey(sourceID, etag string) string {
 
 // ReadFonts returns the hash of each font of src by attachment index, if the
 // fonts have been taken out of the film.
-func ReadFonts(ctx context.Context, assets store.Store, src items.Source) (map[int]string, bool, error) {
+func ReadFonts(ctx context.Context, assets store.Store, src media.Source) (map[int]string, bool, error) {
 	body, err := assets.Open(ctx, FontsKey(src.ID, src.ETag), 0)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, false, nil
@@ -64,7 +64,7 @@ func ReadFonts(ctx context.Context, assets store.Store, src items.Source) (map[i
 }
 
 // Fonts are the fonts attached to src, by index, with their MIME types.
-func Fonts(src items.Source) map[int]string {
+func Fonts(src media.Source) map[int]string {
 	fonts := map[int]string{}
 	for _, stream := range src.Streams {
 		if stream.Type == "Attachment" && IsFont(stream.MimeType) {
@@ -79,7 +79,7 @@ func Fonts(src items.Source) map[int]string {
 // disk (it maps no frames, so it reads little more than the header), and each
 // goes to the store from its file, so no font is held whole in memory. Only a
 // worker calls it, through a fonts job. A zero timeout is DefaultTimeout.
-func FillFonts(ctx context.Context, src items.Source, media, assets store.Store, timeout time.Duration, log *slog.Logger) error {
+func FillFonts(ctx context.Context, src media.Source, films, assets store.Store, timeout time.Duration, log *slog.Logger) error {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
@@ -104,12 +104,12 @@ func FillFonts(ctx context.Context, src items.Source, media, assets store.Store,
 	}
 	// ffmpeg exits with an error for a film the store has lost as it does for one
 	// it can't parse, and only the second is the film's doing.
-	probe, err := media.Open(ctx, src.Key, 0)
+	probe, err := films.Open(ctx, src.Key, 0)
 	if err != nil {
 		return err
 	}
 	probe.Close()
-	watched := &watchedStore{Store: media}
+	watched := &watchedStore{Store: films}
 	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
 	if err != nil {
 		return err

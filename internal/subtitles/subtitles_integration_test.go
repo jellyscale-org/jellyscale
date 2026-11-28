@@ -19,8 +19,7 @@ import (
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
 
-	"jellyscale/internal/items"
-	model "jellyscale/internal/media"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -232,8 +231,8 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 		"-metadata:s:t:0", "mimetype=text/plain", "-metadata:s:t:1", "mimetype=font/ttf", "-metadata:s:t:2", "mimetype=font/otf", film).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
-	media, assets := store.NewPosix(dir), store.NewPosix(t.TempDir())
-	src := items.Source{ID: "src", Key: "film.mkv", ETag: "v1", Streams: []model.MediaStream{
+	films, assets := store.NewPosix(dir), store.NewPosix(t.TempDir())
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Streams: []media.MediaStream{
 		{Index: 0, Type: "Video"},
 		{Index: 1, Type: "Attachment", FileName: "notes.txt", MimeType: "text/plain"},
 		{Index: 2, Type: "Attachment", FileName: "Regular.ttf", MimeType: "font/ttf"},
@@ -242,7 +241,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 	if _, found, _ := ReadFonts(ctx, assets, src); found {
 		t.Fatal("done before it began")
 	}
-	if err := FillFonts(ctx, src, media, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
+	if err := FillFonts(ctx, src, films, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	read := func(key string) string {
@@ -274,7 +273,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 	// Another film, or another version of this one, with the same fonts.
 	other := src
 	other.ID = "episode2"
-	if err := FillFonts(ctx, other, media, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
+	if err := FillFonts(ctx, other, films, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	if again, found, _ := ReadFonts(ctx, assets, other); !found || again[2] != fonts[2] || objects() != 2 {
@@ -289,7 +288,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 	MaxFont = 4000
 	capped := src
 	capped.ETag = "v2"
-	if err := FillFonts(ctx, capped, media, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
+	if err := FillFonts(ctx, capped, films, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	small, _, _ := ReadFonts(ctx, assets, capped)
@@ -298,7 +297,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 	}
 	missing := src
 	missing.Key = "missing.mkv"
-	if err := FillFonts(ctx, missing, media, assets, 0, slog.New(slog.DiscardHandler)); err == nil {
+	if err := FillFonts(ctx, missing, films, assets, 0, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("a missing file gave fonts")
 	}
 }
@@ -352,7 +351,7 @@ func TestFillFontsStoreFailingMidReadIsNotRemembered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := items.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, `[
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, `[
 		{"Index": 0, "Type": "Video"},
 		{"Index": 1, "Type": "Attachment", "FileName": "Regular.ttf", "MimeType": "font/ttf"}]`)}
 	assets := store.NewPosix(t.TempDir())
@@ -393,7 +392,7 @@ func TestFillStoreFailingMidReadIsNotTheFilesFault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := items.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, `[{"Index": 0, "Type": "Video"}, {"Index": 1, "Type": "Subtitle", "Codec": "subrip"}]`)}
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, `[{"Index": 0, "Type": "Video"}, {"Index": 1, "Type": "Subtitle", "Codec": "subrip"}]`)}
 	assets := store.NewPosix(t.TempDir())
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
@@ -439,13 +438,13 @@ func TestFillFontsSkipsAFontFfmpegDidNotWrite(t *testing.T) {
 	if err := os.WriteFile(film, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	media, assets := store.NewPosix(dir), store.NewPosix(t.TempDir())
-	src := items.Source{ID: "src", Key: "film.mkv", ETag: "v1", Streams: jsonStreams(t, `[
+	films, assets := store.NewPosix(dir), store.NewPosix(t.TempDir())
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Streams: jsonStreams(t, `[
 		{"Index": 0, "Type": "Video"},
 		{"Index": 1, "Type": "Attachment", "FileName": "Regular.ttf", "MimeType": "font/ttf"},
 		{"Index": 2, "Type": "Attachment", "FileName": "Empty.ttf", "MimeType": "font/ttf"}]`)}
 	ctx := context.Background()
-	if err := FillFonts(ctx, src, media, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
+	if err := FillFonts(ctx, src, films, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("a font that was not written failed the job: %v", err)
 	}
 	fonts, found, err := ReadFonts(ctx, assets, src)
@@ -487,7 +486,7 @@ func TestFillTextLeavesOutATrackFFmpegRefuses(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		streams += fmt.Sprintf(`, {"Index": %d, "Type": "Subtitle", "Codec": "subrip", "IsTextSubtitleStream": true}`, i)
 	}
-	src := items.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
 	assets := store.NewPosix(t.TempDir())
 	ctx := context.Background()
 	if _, err := ExtractAll(ctx, filepath.Join(dir, "film.mkv"), []int{1, 2, 3}); !errors.Is(err, ErrBadFile) {
@@ -505,9 +504,9 @@ func TestFillTextLeavesOutATrackFFmpegRefuses(t *testing.T) {
 }
 
 // jsonStreams reads a list of streams written as a stored row has it.
-func jsonStreams(t *testing.T, raw string) []model.MediaStream {
+func jsonStreams(t *testing.T, raw string) []media.MediaStream {
 	t.Helper()
-	var streams []model.MediaStream
+	var streams []media.MediaStream
 	if err := json.Unmarshal([]byte(raw), &streams); err != nil {
 		t.Fatal(err)
 	}

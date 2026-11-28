@@ -15,12 +15,6 @@
 #       of more workers, the copy's multiple of real time), whether the test
 #       passed or not. `go` runs it, so the job log of a run that passed keeps them:
 #       CI uploads tests.json only for a failed job. Tests log timings, never judge them.
-#   report.sh fail <file> <line> <title> <message>
-#       One failure, from a bash check.
-#   report.sh lines <file> <title>
-#       Reads a gate's output ("ok  name" and "FAIL  name: why" lines) on stdin,
-#       passes it through, and reports each FAIL at the line of <file> that names it.
-#   report.sh totals <title> <passed> <failed>
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -51,43 +45,6 @@ for line in open(sys.argv[1]):
     if event.get("Action") == "output" and event.get("Test") and re.search(r"_test\.go:\d+: .*\d(?:ms|µs|s|x)\b", text):
         print("timing  %s: %s" % (event["Test"], text.split(": ", 1)[1]))
 ' "$2"
-  ;;
-fail)
-  _file=$2 _line=$3 _title=$4 _message=$5
-  annotate "$_file" "$_line" "$_title" "$_message"
-  [[ -n ${GITHUB_ACTIONS:-} ]] && printf -- '- **%s** `%s:%s` %s\n' "$_title" "$_file" "$_line" "$_message" | summary
-  ;;
-totals)
-  echo "$2: $3 passed, $4 failed"
-  [[ -n ${GITHUB_ACTIONS:-} ]] && printf '\n**%s**: %s passed, %s failed\n\n' "$2" "$3" "$4" | summary
-  ;;
-lines)
-  _file=$repo/$2 _title=$3 _passed=0 _failed=0
-  while IFS= read -r line; do
-    printf '%s\n' "$line"
-    case $line in
-    "ok  "*) _passed=$((_passed + 1)) ;;
-    "FAIL  "*)
-      _failed=$((_failed + 1))
-      # The reason follows the name after ": ", and names can hold ": " too, so
-      # the longest part of the line that is a quoted literal is the name. A
-      # scenario keeps what is known only at run time after ": ", so it is still
-      # found; a name with no quoted literal gets line 1.
-      _name=${line#FAIL  } _name=${_name% (*s)} _at=
-      while [[ -z $_at ]]; do
-        _at=$(grep -nF -m1 -- "\"$_name\"" "$_file" | cut -d: -f1)
-        [[ $_name == *": "* ]] || break
-        _name=${_name%: *}
-      done
-      bash "$repo/test/report.sh" fail "$2" "${_at:-1}" "$_title" "$line"
-      # One greppable line per failure, for collecting flakes across runs with gh.
-      _ledger=${line#FAIL  }
-      printf 'failed: %s.%s\n\n' "$_title" "${_ledger% (*s)}" | summary
-      ;;
-    esac
-  done
-  bash "$repo/test/report.sh" totals "$_title" "$_passed" "$_failed" >/dev/null
-  [[ -n ${GITHUB_ACTIONS:-} ]] || echo "$_title: $_passed passed, $_failed failed"
   ;;
 go)
   json=$2 title=$3 tier=${4:-} want=-1

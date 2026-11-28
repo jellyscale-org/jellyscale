@@ -533,10 +533,10 @@ func TestVideoEndFromS3ReadsLittle(t *testing.T) {
 	}
 }
 
-// A film whose only keyframe is at 0 can't be cut into segments, so the scan
-// must not read to its end to find where the video stops, which for it is the
+// A film whose only keyframe is at 0 can't be cut into segments, so reading it
+// must not go on to its end to find where the video stops, which for it is the
 // whole film, twice.
-func TestScanSkipsTheVideoEndOfAFilmItCannotCut(t *testing.T) {
+func TestReadingSkipsTheVideoEndOfAFilmItCannotCut(t *testing.T) {
 	for _, container := range []string{"mkv", "mp4"} {
 		t.Run(container, func(t *testing.T) {
 			dir := t.TempDir()
@@ -552,8 +552,8 @@ func TestScanSkipsTheVideoEndOfAFilmItCannotCut(t *testing.T) {
 			}
 			info, _ := os.Stat(file)
 			var log strings.Builder
-			s := &Scanner{Log: slog.New(slog.NewTextHandler(&log, nil))}
-			s.readIndex(context.Background(), Library{Media: store.NewPosix(dir)}, store.Object{Key: filepath.Base(file), Size: info.Size()}, file, &probe)
+			fillIndex(context.Background(), store.NewPosix(dir), store.Object{Key: filepath.Base(file), Size: info.Size()}, file, &probe,
+				slog.New(slog.NewTextHandler(&log, nil)))
 			if probe.Keyframes == nil || len(probe.Keyframes) != 0 || probe.VideoEnd != 0 {
 				t.Fatalf("keyframes %v, video end %d: want an empty index and no read of the video's end", probe.Keyframes, probe.VideoEnd)
 			}

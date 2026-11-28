@@ -16,7 +16,7 @@
     "The design states the storage, network and database cost for a collection of 10,000 titles."
   ],
   "domains": ["Collection", "Finding", "Contract", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

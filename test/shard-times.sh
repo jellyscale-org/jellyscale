@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes test/shard-times.txt, which test/shard.sh uses to deal the tests of
-# internal/transcode and internal/api to shards: for each package and top-level
+# internal/transcode to shards: for each package and top-level
 # test, the mean seconds over the tests.json files in which that test passed (a
 # failed result and a subtest are not counted). Each argument is a directory named
 # for a merge-queue run of CI, holding the shard files that
@@ -18,7 +18,7 @@ for dir in "$@"; do
   while IFS= read -r f; do files+=("$f"); done < <(find "$dir" -name tests.json | LC_ALL=C sort)
 done
 {
-  echo "# Mean seconds of each top-level test, by package, for test/shard.sh to deal internal/transcode and internal/api by."
+  echo "# Mean seconds of each top-level test, by package, for test/shard.sh to deal internal/transcode by."
   echo "# Made by test/shard-times.sh from the tests.json files of CI runs ${ids[*]} (passed tests only), on CI's runners."
   echo "# It only decides which shard a test is dealt to, never whether it passes."
   jq -R -r 'fromjson? | select(.Action == "pass" and .Test != null and (.Test | contains("/") | not)) | "\(.Package | sub("^jellyscale/"; "")) \(.Test) \(.Elapsed)"' "${files[@]}" |

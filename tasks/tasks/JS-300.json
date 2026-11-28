@@ -14,7 +14,7 @@
   "core": false,
   "strong": false,
   "small": true,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [],
   "notes": "A removal. Engine tests that depend only on the earlier server's recorded observations are kept running where they prove engine behaviour; any that prove nothing but the earlier server go with it."
 }

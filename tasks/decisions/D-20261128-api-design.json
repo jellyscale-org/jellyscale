@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-api-design",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "delivery",
+  "brief": "owner, in conversation, after saying backend work needs no UX design",
+  "tradeoff": "None.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"Sorry, API design work for sure. UX design, no.\" As the lead applies it: a task that adds or changes the contract gets an API design and an independent review of it before its tests are written. UX design and UX review run only for a screen or page a person looks at."
+}

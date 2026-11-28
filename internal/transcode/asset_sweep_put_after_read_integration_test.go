@@ -107,7 +107,7 @@ func (a *assetRace) writers() []raceWriter {
 	return []raceWriter{
 		{"an image a scan puts", func(a *assetRace) []string {
 			a.put(a.v1.image)
-			a.e.exec("UPDATE items SET primary_image_key = $2, primary_image_tag = $3 WHERE id = $1", a.f.id, a.v1.image, a.v1.tag)
+			a.e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", a.f.id, a.v1.image)
 			return []string{a.v1.image}
 		}, func(t *testing.T, a *assetRace) {
 			var key string
@@ -131,7 +131,7 @@ func (a *assetRace) writers() []raceWriter {
 			return []string{a.v1.image}
 		}, func(t *testing.T, a *assetRace) {
 			// The scan commits after the sweep went on; the image is still there for the item to name.
-			a.e.exec("UPDATE items SET primary_image_key = $2, primary_image_tag = $3 WHERE id = $1", a.f.id, a.v1.image, a.v1.tag)
+			a.e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", a.f.id, a.v1.image)
 			a.lock()
 		}},
 		{"a font and the manifest a fonts job puts", func(a *assetRace) []string {

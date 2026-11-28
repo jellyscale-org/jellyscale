@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -181,7 +181,7 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 		t.Fatal(err)
 	}
 	var media store.Cache
-	w := &Worker{ID: uuid.NewString(), Pool: pool, Items: &items.Repo{Pool: pool, ServerID: "srv"}, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{ID: uuid.NewString(), Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 1, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond, Lead: 8 * time.Second, NoHelpers: true}
 	w.Media = s.open(m)
 	for _, c := range change {

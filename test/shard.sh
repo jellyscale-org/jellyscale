@@ -9,19 +9,19 @@
 # run on their own after the shares and are the shard's `alone`. The shares and `alone` hold
 # every test of the shard once. A share's `args` are one go test run for each package, as for
 # a dealt shard; for rest, one run over all the packages of the share.
-# internal/transcode and internal/api hold most of the tier's time, so their tests
-# are dealt out together by measured time (test/shard-times.txt, made by
+# internal/transcode holds most of the tier's time, so its tests are dealt out
+# by measured time (test/shard-times.txt, made by
 # test/shard-times.sh from CI's runs): longest first, each to the shard with the
-# least so far. A shard's `args` are one go test run for each package it holds,
-# as -run '^(A|B)$' <package>, a blank line between two runs, so a test name in
-# both packages runs once in each. A test not in the file counts as its median, so a
+# least so far. A shard's `args` are one go test run for each dealt package it
+# holds, as -run '^(A|B)$' <package>, a blank line between two runs, so a test
+# name in two packages runs once in each. A test not in the file counts as its median, so a
 # new test lands somewhere on its own. The same inputs always give the same split.
 # The shard "rest" runs every other package, whole. The lists come from the compiler
 # (`go test -list`), so a new test or package lands in a shard on its own;
 # test/check-shards.sh checks that the shards add up to the whole tier.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-dealt=(internal/transcode internal/api)
+dealt=(internal/transcode)
 mode=${1:-} shard=${2:-} part=${3:-}
 [[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard =~ ^[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]] || {
   sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2

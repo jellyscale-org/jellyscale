@@ -247,49 +247,6 @@ func TestTheReadOfTheStoredTrackEndsWithItsJob(t *testing.T) {
 	}
 }
 
-// A film the previous release scanned, with no new scan, has its tracks stored
-// by a play and a mid-film run then draws the cue 56 s old and reads no more of
-// the film than a run without the track.
-func TestAFilmThePreviousReleaseScannedHasItsTrackStoredWithoutANewScan(t *testing.T) {
-	media := t.TempDir()
-	cueFilm{codec: "copy", seconds: 128, noise: "2M", dim: true, cues: []testenv.Cue{top(4, 8), bottom(56, 120)}}.write(t, media, "film")
-	s := scannedByThePreviousRelease(t, media, t.TempDir())
-	var item, source, etag string
-	if err := s.pool.QueryRow(context.Background(), "SELECT item_id::text, id::text, object_etag FROM media_sources").Scan(&item, &source, &etag); err != nil {
-		t.Fatal(err)
-	}
-	s.spec.Item, s.spec.Source, s.spec.ETag = db.CompactID(item), db.CompactID(source), etag // What a PlaybackInfo reads: no scan.
-	s.track = 2
-	s.burnt()
-	s.storeTrack(t, 1, 0)
-	const cut = 28
-	plain := []int64{s.seekStored(t, cut, 1, false, readRate).film, s.seekStored(t, cut, 1, false, readRate).film}
-	_, most, width := spread(plain...)
-	got := s.seekStored(t, cut, 2, true, readRate)
-	if got.film > most+width+readMargin {
-		t.Errorf("a run at segment %d of the film the previous release scanned read %d bytes of the film, %d more than without the track", cut, got.film, got.film-most)
-	}
-	expectPicture(t, "a run at segment 28 of the film the previous release scanned", s.halvesFrom(t, cut, cut+2), 1, "bottom")
-}
-
-// A scan starts no extraction (the first scan of a film, and the next), and
-// stores nothing: the asset store holds only what a scan has always put there.
-func TestAScanStartsNoExtraction(t *testing.T) {
-	media := t.TempDir()
-	cueFilm{codec: "copy", seconds: 40, cues: shortCues}.write(t, media, "film")
-	s := newScanned(t, media, t.TempDir())
-	stop := s.metered(t, newMeters(s, 0)) // A worker is there to take one if it were queued.
-	defer stop()
-	s.rescan(t)
-	time.Sleep(3 * time.Second)
-	if rows := s.extractionRows(t); len(rows) != 0 {
-		t.Errorf("a scan queued extractions: %v", rows)
-	}
-	if got := s.storedObjects(); len(got) != 0 {
-		t.Errorf("a scan stored %v", got)
-	}
-}
-
 // The sweep removes the stored track of the previous version of a replaced
 // file and of a removed film, and never the track of a current file: not one
 // that is stored while the sweep is listing, and not while the film's

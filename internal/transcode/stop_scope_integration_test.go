@@ -4,11 +4,15 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"jellyscale/internal/db"
 	"jellyscale/internal/playback"
 )
 
@@ -367,5 +371,51 @@ func TestAStopCancelsAtOnceWhatNobodyWatchesAnyMore(t *testing.T) {
 	}
 	if got := r.jobState(t, cHelper); got != "cancelled" {
 		t.Errorf("a helper is %s when its spec's last viewer stops, want cancelled", got)
+	}
+}
+
+// A stop that names no play session ends the device's viewing of that item and
+// nothing else: another device goes on with the same item, and the same device
+// with another item.
+func TestAStopThatNamesNoSessionEndsTheDevicesViewingOfThatItemOnly(t *testing.T) {
+	r := newRig(t, nil)
+	j := r.jobs(t)
+	ctx := context.Background()
+	anotherItem := db.CompactID(uuid.NewString())
+	viewings := []struct {
+		name, device, item string
+		stops              bool
+	}{
+		{"the device's viewing of the item", "tv", r.spec.Item, true},
+		{"another device's viewing of the item", "phone", r.spec.Item, false},
+		{"the device's viewing of another item", "tv", anotherItem, false},
+	}
+	viewers := make([]Viewer, len(viewings))
+	jobs := make([]int64, len(viewings))
+	for i, viewing := range viewings {
+		hash := fmt.Sprintf("%032x", 200+i) // A spec each, so that each has a job of its own.
+		jobs[i] = r.insertJob(t, hash, psid(i), "running", false)
+		viewers[i] = Viewer{PlaySessionID: psid(i), DeviceID: viewing.device, UserID: r.user, Item: viewing.item}
+		if err := j.Watch(ctx, viewers[i], hash, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := j.Stop(ctx, r.user, "", "tv", r.spec.Item); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, viewing := range viewings {
+		wantState, wantErr := "running", error(nil)
+		if viewing.stops {
+			wantState, wantErr = "cancelled", ErrStopped
+		}
+		if got := r.jobState(t, jobs[i]); got != wantState {
+			t.Errorf("%s: its job is %s, want %s", viewing.name, got, wantState)
+		}
+		// The viewer's next request.
+		if err := j.Watch(ctx, viewers[i], fmt.Sprintf("%032x", 200+i), -1); !errors.Is(err, wantErr) {
+			t.Errorf("%s: its next request got %v, want %v", viewing.name, err, wantErr)
+		}
 	}
 }

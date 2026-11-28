@@ -139,7 +139,7 @@ func TestASharedPlaysJobIsClaimedByOneWorkerAndItsHelperByTheOther(t *testing.T)
 // With workers of unequal speed a job goes to the worker that holds it at real time, whichever worker looks at the
 // queue first, from the start and after a seek: 10 of 10 each. This one passes today, because a job dearer than a
 // worker's cores is not claimed by it; it holds the rule that shared admission must not lift for a worker that holds
-// the job alone (the process-level check in cmd/jellyscale is the one that fails today, through the 3.2 floor).
+// the job alone.
 func TestAJobGoesToTheWorkerThatHoldsItWhicheverLooksFirst(t *testing.T) {
 	r := newRig(t, nil)
 	r.addNode(t, "big", 4, playback.OutputVersion)

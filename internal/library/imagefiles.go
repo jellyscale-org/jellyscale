@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,9 +26,9 @@ const maxIndexFile = 16 << 20
 // describe reads the image subtitle files of set, which are small, and not the
 // film. A .sup is listed whatever it holds, with a size if it is PGS; a pair
 // whose .idx is no index file is not listed, and neither is its .sub. A file the
-// store could not be asked for is left out of this scan's listing and the set's
-// fingerprint says so, so the next scan reads it again.
-func (s *Scanner) describe(ctx context.Context, media store.Store, set sidecarSet) sidecarSet {
+// store could not be asked for is left out of the listing and the set's
+// fingerprint says so, so that it is read again.
+func describe(ctx context.Context, media store.Store, set sidecarSet, log *slog.Logger) sidecarSet {
 	set.images = map[string]imageFile{}
 	for _, file := range set.files {
 		var image imageFile
@@ -42,7 +43,7 @@ func (s *Scanner) describe(ctx context.Context, media store.Store, set sidecarSe
 			continue
 		}
 		if err != nil {
-			s.Log.Warn("reading a subtitle file failed", "key", file.Key, "error", err)
+			log.Warn("reading a subtitle file failed", "key", file.Key, "error", err)
 			set.fingerprint = "unread"
 		} else if ok {
 			set.images[file.Key] = image

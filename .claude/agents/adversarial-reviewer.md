@@ -35,4 +35,6 @@ Report needless complexity too, naming the simpler alternative.
 
 An empty list is a valid answer if you tried and couldn't break it.
 
+Rules in AGENTS.md are mandatory. Report every rule the change breaks as a major, whatever the line above says about reading: name the rule and quote the `git diff` output that breaks it (evidence kind: command output).
+
 Never call the advisor tool.

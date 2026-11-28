@@ -1,0 +1,29 @@
+{
+  "id": "JS-332",
+  "title": "An operator can have versions made ahead for the titles and qualities they pick",
+  "phase": 3,
+  "description": "Serves PRODUCT.md: \"An operator who would rather spend storage than make viewers wait can have versions made ahead, for the titles and qualities they pick; it is off until they turn it on, and it never slows anything a viewer is waiting for.\" Nothing is made ahead today.",
+  "acceptanceCriteria": [
+    "It is off until the operator turns it on in configuration, for the titles and qualities they pick.",
+    "A viewer whose playback needs a version made ahead gets it without it being made again or waited for.",
+    "Making ahead never slows anything a viewer is waiting for or watching.",
+    "What is made ahead stays within the storage budget and is the first to go when room is needed.",
+    "The operator sees what has been made ahead, its size, and what is still waiting or did not fit, with the reason.",
+    "The design states the storage and CPU it costs."
+  ],
+  "domains": [
+    "Making",
+    "Playback",
+    "Platform"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-318",
+    "JS-322"
+  ],
+  "notes": "Ordered last: it is off by default and viewers feel the other stages more. It comes forward if viewers are measured waiting, or films stalling, where a version made ahead would cure it (D-20261128-architecture-questions)."
+}

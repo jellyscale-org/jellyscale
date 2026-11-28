@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
@@ -35,9 +34,9 @@ type assetState struct {
 
 // sweepAssets removes from each library's asset store what no version of any
 // file needs: the subtitle text, .sup copies, stored image tracks, primary image, fonts manifest and
-// chapter pictures of a file that was removed (its item deleted after
-// missingGrace) or of the previous version of a changed file, and the fonts
-// that no remaining manifest names. Each store is listed once, then Postgres is
+// chapter pictures of a file that was removed (its item deleted) or of the
+// previous version of a changed file, and the fonts that no remaining manifest
+// names. Each store is listed once, then Postgres is
 // read (a handful of queries, however many films), and only then is anything
 // removed: a sweep that cannot do both removes nothing from that store.
 func (w *Worker) sweepAssets(ctx context.Context) {
@@ -137,7 +136,7 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 		return state, err
 	}
 	for rows.Next() {
-		var src items.Source
+		var src media.Source
 		var uri string
 		var streams []media.MediaStream
 		if err := rows.Scan(&uri, &src.ID, &src.ETag, &streams); err != nil {
@@ -503,7 +502,7 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 			return true, nil
 		}
 	}
-	src := items.Source{ID: id}
+	src := media.Source{ID: id}
 	var streams []media.MediaStream
 	err = w.Pool.QueryRow(ctx, "SELECT object_etag, streams FROM media_sources WHERE id = $1", uid).Scan(&src.ETag, &streams)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -26,7 +26,7 @@ func TestControlPlaneLadder(t *testing.T) {
 		t.Fatal("run this through test/stress.sh: JELLYSCALE_TEST_DATABASE_URL, JELLYSCALE_STRESS_CONTAINER and JELLYSCALE_STRESS_REPORT are not all set")
 	}
 	// JELLYSCALE_STRESS_STEPS replaces the ladder, as for the rows past 1600 in
-	// ARCHITECTURE.md.
+	// docs/engine/scale.md.
 	ladder := []int{50, 100, 200, 400, 800, 1600}
 	if raw := os.Getenv("JELLYSCALE_STRESS_STEPS"); raw != "" {
 		ladder = nil

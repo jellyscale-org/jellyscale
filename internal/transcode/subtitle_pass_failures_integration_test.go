@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -58,9 +58,9 @@ func (r *rig) brokenTrackFilm(t *testing.T) store.Store {
 }
 
 // source is the film's source as an api replica reads it for each request.
-func (r *rig) source(t *testing.T) items.Source {
+func (r *rig) source(t *testing.T) media.Source {
 	t.Helper()
-	source, found, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, found, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}

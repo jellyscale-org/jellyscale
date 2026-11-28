@@ -12,7 +12,7 @@
     "The operator documentation says what address the server needs to itself and what a proxy must pass."
   ],
   "domains": ["People", "Contract"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": true,
   "small": false,

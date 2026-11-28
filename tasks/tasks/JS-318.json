@@ -12,7 +12,7 @@
     "A fresh install with nothing made yet reports no error from cleanup."
   ],
   "domains": ["Making", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

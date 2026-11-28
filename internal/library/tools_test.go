@@ -1,7 +1,7 @@
 package library
 
-// JS-112: the five runs of ffmpeg and ffprobe in this package (the probe, the
-// HDR10+ read, the video-end read, the scan's frame and the chapter frame) give
+// JS-112: the four runs of ffmpeg and ffprobe in this package (the probe, the
+// HDR10+ read, the video-end read and the chapter frame) give
 // the tools the same arguments, stdin and working directory, and fail with the
 // same error text, whoever starts them. Both are pinned to what the code did
 // before the runs went through internal/mediatool: testdata/tool_runs.golden
@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
 
@@ -29,8 +27,6 @@ func libraryRuns(dir string) []struct {
 	name, tool string
 	run        func(ctx context.Context) error
 } {
-	media := store.NewPosix(dir)
-	scanner := &Scanner{Log: slog.New(slog.DiscardHandler)}
 	return []struct {
 		name, tool string
 		run        func(ctx context.Context) error
@@ -39,9 +35,6 @@ func libraryRuns(dir string) []struct {
 		{"video end", "ffprobe", func(ctx context.Context) error {
 			_, err := ReadVideoEnd(ctx, filepath.Join(dir, "in.mkv"), 5*ticksPerSecond)
 			return err
-		}},
-		{"scan frame", "ffmpeg", func(ctx context.Context) error {
-			return scanner.extractFrame(ctx, Library{Media: media}, &record{}, store.Object{Key: "in.mkv", Size: 3}, Probe{RunTimeTicks: 100 * ticksPerSecond})
 		}},
 		{"chapter frame", "ffmpeg", func(ctx context.Context) error {
 			_, err := chapterFrame(ctx, filepath.Join(dir, "in.mkv"), 30*ticksPerSecond, "")
@@ -89,7 +82,6 @@ func TestLibraryToolRunsFailWithTheTextTheyAlwaysDid(t *testing.T) {
 	want := map[string][3]string{ // exit1, signal, context
 		"probe":         {"ffprobe: exit status 1: boom: the file is not a film", "ffprobe: signal: killed: ", "ffprobe: signal: killed: "},
 		"video end":     {"ffprobe: exit status 1: boom: the file is not a film", "ffprobe: signal: killed: ", "ffprobe: signal: killed: "},
-		"scan frame":    {"ffmpeg: exit status 1", "ffmpeg: signal: killed", "ffmpeg: signal: killed"},
 		"chapter frame": {"ffmpeg: exit status 1: boom: the file is not a film", "ffmpeg: signal: killed: ", "ffmpeg: context canceled"},
 	}
 	for _, run := range libraryRuns(mediaDir(t)) {

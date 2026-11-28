@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"jellyscale/internal/items"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
 
@@ -24,19 +24,19 @@ var ErrTooSlow = errors.New("reading the file took longer than the time limit")
 // film has them and at the film's own times (JS-089). A run that begins mid-film
 // reads the cue showing at its cut from it (library.ImageTrack.Feed) instead of
 // from the film. The ETag is in the key, as in Key.
-func ImageKey(src items.Source, index int) string {
+func ImageKey(src media.Source, index int) string {
 	return "subtitles/" + src.ID + "/" + hashOf(src.ETag) + "/" + strconv.Itoa(index) + ".mkv"
 }
 
 // ImagesKey names the job that stores every image track inside src's file in one
 // read. It is a job's key, not an object's.
-func ImagesKey(src items.Source) string {
+func ImagesKey(src media.Source) string {
 	return "subtitles/" + src.ID + "/" + hashOf(src.ETag) + "/images"
 }
 
 // ImageTracks lists the image tracks inside src's file, the ones one pass over it
 // stores. A file beside the film is not in it, and a burn reads it as it is.
-func ImageTracks(src items.Source) []int {
+func ImageTracks(src media.Source) []int {
 	var indexes []int
 	for _, s := range src.Streams {
 		if s.Type == "Subtitle" && s.IsImage() && !s.IsExternal && s.Fingerprint == "" && !s.Unreadable {
@@ -54,7 +54,7 @@ func ImageTracks(src items.Source) []int {
 // fails without naming a stream, or for a reason that is not the film's (the
 // store, a timeout, a signal), stores nothing. Only a worker calls it, through
 // the film's images job. A zero timeout is DefaultTimeout.
-func FillImages(ctx context.Context, src items.Source, media, assets store.Store, timeout time.Duration, log *slog.Logger) (left []int, err error) {
+func FillImages(ctx context.Context, src media.Source, films, assets store.Store, timeout time.Duration, log *slog.Logger) (left []int, err error) {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
@@ -67,7 +67,7 @@ func FillImages(ctx context.Context, src items.Source, media, assets store.Store
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	err = extractImages(ctx, media, src, indexes, dir, timeout)
+	err = extractImages(ctx, films, src, indexes, dir, timeout)
 	decoders := false
 	for errors.Is(err, ErrBadFile) {
 		failed := inPass(streamsIn(err, noStream), indexes)
@@ -80,7 +80,7 @@ func FillImages(ctx context.Context, src items.Source, media, assets store.Store
 		log.Warn("image tracks that can't be extracted are left out", "tracks", failed, "error", err)
 		left = append(left, failed...)
 		indexes = slices.DeleteFunc(indexes, func(i int) bool { return slices.Contains(failed, i) })
-		err = extractImages(ctx, media, src, indexes, dir, timeout)
+		err = extractImages(ctx, films, src, indexes, dir, timeout)
 	}
 	log.Info("image track extraction ended", "duration", time.Since(began), "error", err)
 	if err != nil {
@@ -108,13 +108,13 @@ func putFile(ctx context.Context, assets store.Store, key, path string) error {
 // extractImages is one read of the film, under the whole timeout. The packets
 // are copied at the film's own times (-copyts), which a run that draws them
 // with the film's video counts on.
-func extractImages(ctx context.Context, media store.Store, src items.Source, indexes []int, dir string, timeout time.Duration) error {
+func extractImages(ctx context.Context, films store.Store, src media.Source, indexes []int, dir string, timeout time.Duration) error {
 	if len(indexes) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	watched := &watchedStore{Store: media}
+	watched := &watchedStore{Store: films}
 	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
 	if err != nil {
 		return err

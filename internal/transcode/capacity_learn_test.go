@@ -8,8 +8,8 @@ import (
 
 // JS-177 (D-064, D-066, D-070): the estimator that turns a worker's samples into the capacity it keeps. These tests are
 // the pure logic: samples in with an injected clock and injected readings (the CPU the worker's ffmpeg processes wanted,
-// each job's own speed), the figure out. No process, no database. Real processes and real contention are the checks of
-// capacity_learn_integration_test.go and cmd/jellyscale/capacity_learning_integration_test.go.
+// each job's own speed), the figure out. No process, no database. The worker's own use of it is checked in
+// capacity_learn_integration_test.go.
 //
 // None of the names below exists yet; they are what the checks imply, and the build adds exactly these (capacity_learn.go):
 //

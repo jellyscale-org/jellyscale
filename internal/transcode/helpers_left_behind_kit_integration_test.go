@@ -393,7 +393,7 @@ func (r *rig) backScene(t *testing.T, c *cluster, state string, viewers ...strin
 // filmEnd is the segment after the film's last.
 const filmEnd = filmSegments
 
-// scrapeAll is /metrics as cmd/jellyscale builds it: the worker's own collector and the package's event
+// scrapeAll is /metrics as a worker process serves it: the worker's own collector and the package's event
 // metrics (Collectors), which is where jellyscale_transcode_jobs_ended_total is served. scrape(t, w) has
 // only the worker's, so a counter read through it is always empty.
 func scrapeAll(t *testing.T, w *Worker) string {

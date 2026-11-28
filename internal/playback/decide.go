@@ -941,3 +941,20 @@ func listHas(list, item string) bool {
 	}
 	return false
 }
+
+// refusesSecondaryAudio is true when the profile limits the track with an IsSecondaryAudio condition that a track which
+// is not the file's own fails (Chrome's profile: Equals false). A client with no such condition, such as an mpv-based one, plays
+// any track directly, because it picks the track itself.
+func (p DeviceProfile) refusesSecondaryAudio(codec string) bool {
+	for _, profile := range p.CodecProfiles {
+		if !strings.EqualFold(profile.Type, "VideoAudio") || (profile.Codec != "" && !listHas(profile.Codec, codec)) {
+			continue
+		}
+		for _, c := range profile.Conditions {
+			if strings.EqualFold(c.Property, "IsSecondaryAudio") && !c.holds("true") {
+				return true
+			}
+		}
+	}
+	return false
+}

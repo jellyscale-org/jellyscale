@@ -4,10 +4,10 @@ import (
 	"testing"
 )
 
-// hdrFallback is the spec of the encode that stands in for an HDR copy whose index was found wrong, spelled as
-// internal/api's goOn spells it today: Recoded(codec, the source's tone map). If the build spells it another way
-// (another argument, a field of the source), this is the one line of this file, and of its twin in internal/transcode, to
-// follow it; nothing else here depends on the spelling.
+// hdrFallback is the spec of the encode that stands in for an HDR copy whose index was found wrong:
+// Recoded(codec, the source's tone map). If the build spells it another way (another argument, a field of the source),
+// this is the one line of this file, and of its twin in internal/transcode, to follow it; nothing else here depends on
+// the spelling.
 func hdrFallback(copy Spec, codec, transfer string) Spec { return copy.Recoded(codec, transfer) }
 
 // The fallback of an HDR copy is an encode of its own: it never shares segments with the 8-bit fallbacks (SDR, or a tone

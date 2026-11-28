@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-remove-old-server",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-300",
+  "brief": "owner, in conversation",
+  "tradeoff": "Until the new server serves (JS-301 on), main builds no server that can be run; the tag pre-rebuild does.",
+  "serves": "D-20261128-start-net-new",
+  "decision": "change",
+  "entry": "The owner: \"Just throw out the trash to get rid of all the old stuff so that we can make room for the new.\" As the lead acted on it: the earlier server's code, gates and tooling are removed now, in JS-300, keeping the video engine and its tests; the earlier notes on Octave's board, two open pull requests and old branches are closed or deleted."
+}

@@ -21,7 +21,7 @@ const migrationLock = 7364021
 
 // DefaultMaxConns is the pool size when none is asked for. pgx's own default is
 // the CPU count, at least 4, which the control-plane stress run found too few
-// for a process running every role (ARCHITECTURE.md, Control-plane ceiling).
+// for a process running every role (docs/engine/scale.md).
 const DefaultMaxConns = 16
 
 // Option changes how Open sets up the pool.
@@ -111,36 +111,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// CompactID renders a Postgres uuid the way Jellyfin clients expect: no dashes.
+// CompactID writes a Postgres uuid without dashes, the form a spec names a film
+// in.
 func CompactID(id string) string {
 	return strings.ReplaceAll(id, "-", "")
-}
-
-// DashedID renders a compact ID with dashes, used by UserData.Key.
-func DashedID(id string) string {
-	id = CompactID(id)
-	if len(id) != 32 {
-		return id
-	}
-	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
-}
-
-// ValidID reports whether id is a UUID, compact or in the dashed 8-4-4-4-12 form. Stray dashes are not
-// one: Postgres refuses them, so a caller that trusted this would answer 500.
-func ValidID(id string) bool {
-	if len(id) == 36 {
-		if id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
-			return false
-		}
-		id = CompactID(id)
-	}
-	if len(id) != 32 {
-		return false
-	}
-	for _, c := range id {
-		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
-			return false
-		}
-	}
-	return true
 }

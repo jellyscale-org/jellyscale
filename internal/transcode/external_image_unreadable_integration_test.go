@@ -4,7 +4,6 @@ package transcode
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math/rand"
 	"os"
@@ -15,10 +14,10 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// A subtitle file beside the film that a burn-in can't read is hidden from the
-// film, as an unreadable text file is (docs/subtitles.md, "Limits to know"):
-// the pick that finds out fails, once, and the stream is marked Unreadable
-// in the media source, which PlaybackInfo and the details page stop listing.
+// A subtitle file beside the film that a burn-in can't read is marked, as an
+// unreadable text file is (docs/engine/subtitles.md): the pick that finds out
+// fails, once, and the stream is marked Unreadable in the media source, so
+// that it is no longer offered.
 // A .sup or .sub of random bytes is such a file, and ffmpeg gives two answers
 // to it: a .sup is refused at once (exit 183, "Invalid data found when
 // processing input") and a .sub beside a good .idx reads as nothing, so ffmpeg
@@ -34,9 +33,8 @@ func randomBytes(n int) []byte {
 	return noise
 }
 
-// useBesideImage lists files beside the film as its stream 2, the way a scan
-// does, with stream list entry json (Index 2 is added), and a dto with the one
-// media source that library.MarkUnreadable rewrites.
+// useBesideImage lists files beside the film as its stream 2, with stream list
+// entry json (Index 2 is added).
 func (r *rig) useBesideImage(t *testing.T, entry string, files map[string][]byte) {
 	t.Helper()
 	dir := film(t)
@@ -51,39 +49,16 @@ func (r *rig) useBesideImage(t *testing.T, entry string, files map[string][]byte
 	if _, err := r.pool.Exec(context.Background(), `UPDATE media_sources SET streams = streams || $1::jsonb`, "["+entry+"]"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(context.Background(), `UPDATE items SET dto = jsonb_build_object('MediaSources', jsonb_build_array(jsonb_build_object()), 'MediaStreams', jsonb_build_array($1::jsonb))`, entry); err != nil {
-		t.Fatal(err)
-	}
 }
 
-// subtitleState says whether stream 2 is still in the streams of the film
-// that PlaybackInfo and the item are made from (the dto's MediaStreams) and
-// whether the media source marks it Unreadable.
-func (r *rig) subtitleState(t *testing.T) (listed, marked bool) {
+// marked says whether the film's media source marks stream 2 Unreadable.
+func (r *rig) marked(t *testing.T) bool {
 	t.Helper()
-	var dto, streams []byte
-	if err := r.pool.QueryRow(context.Background(), `SELECT i.dto, m.streams FROM items i JOIN media_sources m ON m.item_id = i.id`).Scan(&dto, &streams); err != nil {
+	var marked bool
+	if err := r.pool.QueryRow(context.Background(), `SELECT streams @> '[{"Index": 2, "Type": "Subtitle", "Unreadable": true}]' FROM media_sources`).Scan(&marked); err != nil {
 		t.Fatal(err)
 	}
-	var item struct{ MediaStreams []map[string]any }
-	if err := json.Unmarshal(dto, &item); err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range item.MediaStreams {
-		if s["Type"] == "Subtitle" && s["Index"] == float64(2) {
-			listed = true
-		}
-	}
-	var all []map[string]any
-	if err := json.Unmarshal(streams, &all); err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range all {
-		if s["Type"] == "Subtitle" && s["Index"] == float64(2) && s["Unreadable"] == true {
-			marked = true
-		}
-	}
-	return listed, marked
+	return marked
 }
 
 const supEntry = `{"Index": 2, "Type": "Subtitle", "Codec": "PGSSUB", "IsExternal": true, "IsImageSubtitleStream": true, "IsTextSubtitleStream": false,
@@ -104,7 +79,7 @@ func (r *rig) burn(t *testing.T, j *Jobs, n int) (error, time.Duration) {
 }
 
 // The first pick of a file the burn-in can't read fails the job, and the
-// worker hides the file: PlaybackInfo and the item no longer list it. The .sub
+// worker marks the file unreadable. The .sub
 // is found out at once as well, not by the stall check (30 s by default).
 func TestDamagedExternalImageFileIsHiddenByTheBurnThatFindsItOut(t *testing.T) {
 	idx, _ := testenv.VobSub(720, 480, testenv.Cue{Start: 6, End: 10, X: 247, Y: 44, W: 225, H: 53})
@@ -132,10 +107,7 @@ func TestDamagedExternalImageFileIsHiddenByTheBurnThatFindsItOut(t *testing.T) {
 			if took > 15*time.Second {
 				t.Errorf("the pick failed after %s, which is the stall check's doing, not the file being found unreadable", took)
 			}
-			waitFor(t, "the file to be marked unreadable", 10*time.Second, func() bool { _, marked := r.subtitleState(t); return marked })
-			if listed, _ := r.subtitleState(t); listed {
-				t.Error("the film still lists the damaged file")
-			}
+			waitFor(t, "the file to be marked unreadable", 10*time.Second, func() bool { return r.marked(t) })
 			waitFor(t, "no ffmpeg to be left", 10*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
 		})
 	}
@@ -170,8 +142,8 @@ func TestReadableAndMissingExternalImageFilesAreNotHidden(t *testing.T) {
 			}
 			// The mark, if there is to be one, is made by the time the pick has failed or a second has passed.
 			time.Sleep(2 * time.Second)
-			if listed, marked := r.subtitleState(t); marked || !listed {
-				t.Errorf("hidden (listed %v, marked %v), though the file is not what failed", listed, marked)
+			if r.marked(t) {
+				t.Error("marked unreadable, though the file is not what failed")
 			}
 		})
 	}

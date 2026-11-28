@@ -206,19 +206,10 @@ func TestUnreadableLastsUntilTheFileChanges(t *testing.T) {
 	if changed[0].Unreadable || changed[0].Index != 2 || changed[0].Fingerprint == again[0].Fingerprint {
 		t.Errorf("edited file: %v", changed)
 	}
-	// It is out of the lists clients get.
-	if got := playableStreams(again); len(got) != 0 {
-		t.Errorf("an unreadable file is listed: %v", got)
-	}
-	if got := playableStreams(changed); len(got) != 1 || got[0].Fingerprint != "" {
-		t.Errorf("a changed file: %v", got)
-	}
 }
 
 // An attached font takes an ffprobe index but is listed apart, so the file
-// beside the film is numbered where the tracks end. A client reads the default
-// subtitle as a position in MediaStreams as well as an Index, and the two have
-// to agree for the file to be started with.
+// beside the film is numbered where the tracks end.
 func TestFilesAreNumberedWhereTheListedTracksEnd(t *testing.T) {
 	film := []media.MediaStream{
 		{Index: 0, Type: "Video"}, {Index: 1, Type: "Audio"},
@@ -227,11 +218,5 @@ func TestFilesAreNumberedWhereTheListedTracksEnd(t *testing.T) {
 	external, next := externalStreams(store.Object{Key: "Film/Film.mkv"}, sidecarSet{files: objects("en", "fr")}, nil, nextIndex(film), 0)
 	if got := external[0].Index; got != 2 || next != 4 {
 		t.Fatalf("first file %d, counter %d, want 2 and 4", got, next)
-	}
-	listed := playableStreams(append(film, external...))
-	for position, stream := range listed {
-		if stream.Index != position {
-			t.Errorf("stream %v is at position %d", stream, position)
-		}
 	}
 }

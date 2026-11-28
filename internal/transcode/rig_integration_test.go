@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/library"
 	"jellyscale/internal/mediatool"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
@@ -83,7 +83,7 @@ func film(t *testing.T) string {
 type rig struct {
 	dsn      string
 	pool     *pgxpool.Pool
-	items    *items.Repo
+	sources  *library.Sources
 	spec     playback.Spec
 	hash     string
 	user     string
@@ -182,7 +182,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 			}
 		}
 	})
-	r := &rig{dsn: dsn, pool: pool, items: &items.Repo{Pool: pool, ServerID: "srv"}, scratch: t.TempDir(),
+	r := &rig{dsn: dsn, pool: pool, sources: &library.Sources{Pool: pool}, scratch: t.TempDir(),
 		log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))}
 	if segments == nil {
 		segments = store.NewPosix(t.TempDir())
@@ -194,14 +194,12 @@ func newRig(t *testing.T, segments store.Store) *rig {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	exec("TRUNCATE libraries, users, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images CASCADE")
+	exec("TRUNCATE libraries, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images CASCADE")
 	library, item := uuid.NewString(), uuid.NewString()
 	r.user = uuid.NewString()
-	exec(`INSERT INTO libraries (id, name, kind, media_store_uri, asset_store_uri) VALUES ($1, 'L', 'movies', $2, $2)`, library, "file://"+dir)
-	exec(`INSERT INTO items (id, library_id, type, name, sort_name, natural_key, run_time_ticks, dto)
-		VALUES ($1, $2, 'Movie', 'Film', 'film', 'film', 900000000, '{"MediaSources": [{}], "MediaStreams": []}')`, item, library)
+	exec(`INSERT INTO libraries (id, media_store_uri, asset_store_uri) VALUES ($1, $2, $2)`, library, "file://"+dir)
+	exec(`INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, 900000000)`, item, library)
 	exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, 'film.mkv', 1, 'etag1', 'mkv', '[]')`, item)
-	exec(`INSERT INTO users (id, name, password_hash) VALUES ($1, 'viewer', 'x')`, r.user)
 	r.spec = playback.Spec{Item: db.CompactID(item), Source: db.CompactID(item), ETag: "etag1", AudioIndex: 1,
 		VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 1280, Height: 720}
 	r.hash = r.spec.Hash()
@@ -245,7 +243,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		t.Fatal(err)
 	}
 	var media store.Cache
-	w := &Worker{ID: id, Pool: pool, Items: &items.Repo{Pool: pool, ServerID: "srv"}, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
 		Lead: time.Hour,

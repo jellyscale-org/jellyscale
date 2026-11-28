@@ -7,7 +7,7 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **Local disk and S3 behave the same at the store interface.** A conformance suite runs against local disk, SeaweedFS and Garage. AWS S3 itself was not tested.
 - **Credentials come from the environment.** Store locations are stored and logged, so one that carries a user, a password or a parameter named like a key, secret, token or signature is refused at startup, with an error that names the problem and not the value. A secret hidden in a path can't be told from a path and is not caught.
 - **A path built from a key can't leave the store's root.**
-- **Listing a missing root is an error on local disk**, so an unmounted volume is never read as an empty collection. A scan that finds no video at all, where some is stored, fails without removing anything. The cost: a collection emptied on purpose keeps its last films until a video is back.
+- **Listing a missing root is an error on local disk**, so an unmounted volume is never read as an empty collection. A mount point that is there and empty lists as empty: whatever reads a collection must not take that for its films being gone (the earlier scanner refused to).
 - **`Stat` returns only a size**: nothing looks up one object together with its version (ETag) without listing. One credential pair serves every store.
 
 ## What S3 does
@@ -17,7 +17,7 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **SeaweedFS can answer a resumed ranged read with an empty success** and no range header.
 - **So the reader resumes at its offset** when a body ends before its stated length, when a ranged answer carries no range, and when a known-size object ends short; it gives up after three reopens without progress. A segment read through it that is empty or still cut is treated as not there yet.
 - **A connection reset while a job is paused** is resumed the same way.
-- **Presigned links reject HEAD** (both stores answered 403). The server answers HEAD itself and proxies media by default.
+- **Presigned links reject HEAD** (both stores answered 403), so a server that hands out such links must answer HEAD itself.
 - **ffmpeg reads S3 through a loopback input the worker serves**, never a presigned link, so no credential reaches ffmpeg's arguments. ffmpeg and mpv forward an `Authorization` header across redirects.
 - **Serving a file needs its content type set**, or the server reads the object to guess one. Matroska and WebM share a container, so only that case also reads the file name.
 
@@ -49,7 +49,7 @@ So a keyframe index matters most on object storage ([copy.md](copy.md)).
 - **A spec being watched is never removed for the budget:** one with a queued or running job, or asked for in the last 10 minutes. If the watched specs alone are over the budget, the store stays over and the log says so.
 - **Each delete checks, under the spec's lock, that the spec is still unwatched.** A viewer who asks for a spec being removed waits for one delete and is then served by a job the request starts. A sweeper killed partway leaves a spec that plays.
 - **A listing that fails removes nothing.**
-- **Made assets** (subtitle text, stored tracks, fonts, pictures) are removed when no current revision of a file names them. Kept: everything of a file that is only missing for a while, anything a queued or running job is writing, and a font any remaining film still names. Only objects of known shapes are touched, but the whole store is listed, so assets need a location of their own, not the media's.
+- **Made assets** (subtitle text, stored tracks, fonts, pictures) are removed when no current revision of a file names them. Kept: everything of a file whose rows are there, anything a queued or running job is writing, and a font any remaining film still names. A title's picture (`images/…`) is kept while `items.primary_image_key` names it; **whoever puts one must hold the advisory lock `scan:<library id>` until it has committed that name**, or a sweep may remove it in between. Nothing in the tree puts one today. Only objects of known shapes are touched, but the whole store is listed, so assets need a location of their own, not the media's.
 
 ## Wakeups through Postgres
 

@@ -200,10 +200,6 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 
 	d.clean()
 	defer d.clean()
-	if _, err := pool.Exec(ctx, `INSERT INTO users (id, name, password_hash) VALUES ($1, 'stress', '') ON CONFLICT DO NOTHING`, stressUser); err != nil {
-		return stress.Step{}, nil, err
-	}
-
 	hubCtx, stopHub := context.WithCancel(ctx)
 	hubDone := make(chan struct{})
 	go func() { defer close(hubDone); d.hub.Run(hubCtx) }()

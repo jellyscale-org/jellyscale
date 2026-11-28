@@ -380,7 +380,7 @@ func TestAssBurnFailsWhenTheFontsJobFailedTransiently(t *testing.T) {
 	testenv.FFmpeg(t)
 	r := newRig(t, nil)
 	r.useFilmWithFont(t, "ass", strings.ReplaceAll(burnTrack, "0:00:06.00,0:00:10.00,Top", "0:00:20.00,0:00:40.00,Bottom"), true)
-	source, _, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, _, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +449,7 @@ func TestFontsThatCanNeverBeReadAreNotTriedAgain(t *testing.T) {
 			t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			r := newRig(t, nil)
 			r.useFilmWithFont(t, "ass", strings.ReplaceAll(burnTrack, "0:00:06.00,0:00:10.00,Top", "0:00:20.00,0:00:40.00,Bottom"), true)
-			source, _, err := r.items.Source(context.Background(), r.spec.Item, "")
+			source, _, err := r.sources.Source(context.Background(), r.spec.Item, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -501,7 +501,7 @@ func TestAssBurnRestoresALostFont(t *testing.T) {
 	testenv.FFmpeg(t)
 	r := newRig(t, nil)
 	r.useFilmWithFont(t, "ass", strings.ReplaceAll(burnTrack, "0:00:06.00,0:00:10.00,Top", "0:00:20.00,0:00:40.00,Bottom"), true)
-	source, _, err := r.items.Source(context.Background(), r.spec.Item, "")
+	source, _, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestAssBurnRestoresACutFont(t *testing.T) {
 	t.Setenv("FONTCONFIG_FILE", conf) // After the film is made, which needs the system's fonts.
 	r.worker(t, nil)
 	ctx := context.Background()
-	source, _, err := r.items.Source(ctx, r.spec.Item, "")
+	source, _, err := r.sources.Source(ctx, r.spec.Item, "")
 	if err != nil {
 		t.Fatal(err)
 	}

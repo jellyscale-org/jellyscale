@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/items"
+	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 )
 
@@ -35,7 +35,7 @@ func leakingWorker(t *testing.T, r *rig, id string) {
 		t.Fatal(err)
 	}
 	var media store.Cache
-	w := &Worker{ID: id, Pool: pool, Items: &items.Repo{Pool: pool, ServerID: "srv"}, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond}
 	w.Hub = &Hub{Pool: pool, Log: r.log}
 	ctx := context.Background()

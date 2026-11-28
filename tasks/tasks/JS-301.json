@@ -14,7 +14,7 @@
     "Octave gets an issue describing the first contract and what each platform must do."
   ],
   "domains": ["Contract", "Platform"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": false,
   "small": false,

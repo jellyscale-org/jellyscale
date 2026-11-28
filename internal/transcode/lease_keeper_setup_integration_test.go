@@ -28,7 +28,7 @@ func TestAJobHungBeforeItsLoopFirstTurnsIsGivenUp(t *testing.T) {
 	r, w := s.r, s.workers[0]
 	claimed := make(chan struct{})
 	w.db.OnStatement(func(sent []byte) bool {
-		return bytes.Contains(sent, []byte("FROM media_sources m JOIN shown_items"))
+		return bytes.Contains(sent, []byte("FROM media_sources m JOIN items"))
 	}, func() { w.db.Hold(); close(claimed) }, nil)
 	t.Cleanup(w.db.Release)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -12,7 +12,7 @@
     "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it."
   ],
   "domains": ["People", "Contract"],
-  "ux": true,
+  "ux": false,
   "core": true,
   "strong": true,
   "small": false,

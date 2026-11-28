@@ -47,7 +47,7 @@ Who decided what, and what was given up. **Only these files are decisions.** A s
 | Field | Meaning |
 |---|---|
 | `id`, `date` | The date is when it was decided |
-| `by` | `owner` or `product-owner` |
+| `by` | `owner`, `product-owner` or `tech-lead` |
 | `task` | What it is about |
 | `brief` | The question as it was put, or where it came from |
 | `tradeoff` | What is given up, and by whom |

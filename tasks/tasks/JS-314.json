@@ -11,14 +11,21 @@
     "A file that can't be read is said so once and not offered again until it changes; a fault of the store or of a worker is never blamed on the file.",
     "Making a subtitle never freezes a film playing on the same worker.",
     "Every tool reads from storage the one way JS-302 gives.",
+    "Subtitle and font links are answered at the server's own address without a redirect, with what is stored on object storage as on local disk (D-20261128-octave-triage-324-328).",
     "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium; the design states what is stored per film."
   ],
-  "domains": ["Making", "Playback", "Collection"],
-  "ux": true,
+  "domains": [
+    "Making",
+    "Playback",
+    "Collection"
+  ],
+  "ux": false,
   "core": true,
   "strong": true,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-312"],
+  "dependsOn": [
+    "JS-312"
+  ],
   "notes": "Audit group 3. A language switch that never restarts the picture for audio is stage 3 (JS-323)."
 }
