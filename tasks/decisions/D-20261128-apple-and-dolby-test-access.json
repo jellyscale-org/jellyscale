@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-apple-and-dolby-test-access",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-313, JS-333",
+  "brief": "The product owner's two questions: Apple devices for testing, and a Dolby Vision profile 5 sample.",
+  "tradeoff": "None.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"I have an old iPhone and an iPad Pro. I do not have a Mac. I also have a movie collection. [...] You're welcome to take a look at those. I think I have a handful of files available, but you're also welcome to make a test video.\" As the lead applies it: tests may read the owner's collection without changing it, and may make test videos. Nothing from the collection is committed, named or published."
+}
