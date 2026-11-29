@@ -177,7 +177,7 @@ func (r *rig) running(t *testing.T, kind, worker string) (playback.Spec, int64) 
 // another's.
 func (r *rig) watchedBy(t *testing.T, spec playback.Spec, device string) string {
 	t.Helper()
-	psid := fmt.Sprintf("%032x", specSerial.Add(1))
+	psid := fmt.Sprintf("%032x", 1<<32+specSerial.Add(1))
 	if _, err := r.pool.Exec(context.Background(), `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id) VALUES ($1, $2, $3::uuid, $4)`,
 		psid, spec.Hash(), r.user, device); err != nil {
 		t.Fatal(err)

@@ -257,6 +257,7 @@ func cutAtTheLastKeyframe(t *testing.T, name string, keyframes int) {
 	if err := os.WriteFile(filepath.Join(dir, name), whole[:cutAt], 0o644); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 	r.worker(t, nil)
 	r.fetch(t, r.jobs(t), psid(0), 0) //nolint:errcheck
 	waitFor(t, "the job to fail", 30*time.Second, func() bool { return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1 })
