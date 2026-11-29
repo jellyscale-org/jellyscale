@@ -15,7 +15,8 @@
     "Devices signed in through an earlier provider, or an earlier client registration at the same provider, keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal made since the change doesn't reach them until that person signs in again (D-20261128-signin-answers, D-20261128-signin-allow-only-plan).",
     "No emergency password, code or link signs anyone in without the provider.",
     "The operator documentation says what to do for each of these.",
-    "Octave gets an issue saying what each platform must do."
+    "Octave gets an issue saying what each platform must do.",
+    "Once the provider answers again, removals and operator changes are noticed within the stated time, however long it was failing, on an installation with hundreds of accounts."
   ],
   "domains": [
     "People",

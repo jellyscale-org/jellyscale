@@ -10,7 +10,8 @@
     "Nobody sees or signs out another person's device from an app, and the list shows nothing anyone watched.",
     "Whoever controls the deployment lists an account's devices with the same facts and signs out one of them, also while the identity provider is down.",
     "The operator documentation says what to do about a device a person doesn't recognise: sign it out and any TV it may have approved; have the person remove any passkey at the provider they don't recognise; and stop that browser signing in again, by ending its session at the provider where the operator can, and otherwise by signing out in that browser or turning the account off until the session has run out. It says plainly which of these the supported provider allows (D-20261128-tv-approval-review).",
-    "Octave gets an issue saying what its phone and web apps must show."
+    "Octave gets an issue saying what its phone and web apps must show.",
+    "Signing out one device never causes the person's other devices to be signed out, then or later, including after longer than the provider's sign-in lifetime."
   ],
   "domains": [
     "People",
