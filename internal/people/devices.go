@@ -3,9 +3,22 @@ package people
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"regexp"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/db"
 )
+
+const (
+	// A request is answered on its accepted read even when this write stalls.
+	lastUsedWriteWait = time.Second
+	signedInPredicate = `accounts.id = devices.account_id AND accounts.state = 'active'`
+)
+
+var deviceIDShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // Viewer is who a request's credential names.
 type Viewer struct {
@@ -13,6 +26,16 @@ type Viewer struct {
 	ProfileID  string
 	DeviceID   string
 	IsOperator bool
+}
+
+// Device is one signed-in app on one device.
+type Device struct {
+	ID         string
+	App        string
+	Name       *string
+	SignedInAt time.Time
+	LastUsedAt time.Time
+	Current    bool
 }
 
 // ViewerOf reads the device a credential belongs to. It is read with every
@@ -23,10 +46,12 @@ func (service *Service) ViewerOf(ctx context.Context, credential string) (Viewer
 	var viewer Viewer
 	var issuer, subject string
 	var groups []string
-	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, accounts.issuer, accounts.subject, accounts.groups
-		FROM devices JOIN accounts ON accounts.id = devices.account_id
-		WHERE devices.credential_hash = $1 AND accounts.state = 'active'`, hashOf(credential)).
-		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &issuer, &subject, &groups)
+	var recordUse bool
+	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, accounts.issuer, accounts.subject, accounts.groups,
+		devices.last_used_at < now() - interval '5 minutes'
+		FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.credential_hash = $1`, hashOf(credential)).
+		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &issuer, &subject, &groups, &recordUse)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Viewer{}, NotSignedIn
 	}
@@ -34,19 +59,90 @@ func (service *Service) ViewerOf(ctx context.Context, credential string) (Viewer
 		return Viewer{}, err
 	}
 	viewer.IsOperator = isOperator(service.settings.Identity, issuer, subject, groups)
+	if recordUse {
+		service.recordLastUse(viewer.DeviceID)
+	}
 	return viewer, nil
+}
+
+func (service *Service) recordLastUse(deviceID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), lastUsedWriteWait)
+	defer cancel()
+	_, err := service.pool.Exec(ctx, `UPDATE devices SET last_used_at = now()
+		WHERE id = $1 AND last_used_at < now() - interval '5 minutes'`, deviceID)
+	if err != nil {
+		slog.Error("Failed " + db.Cause(err, "the last-use write") + " in ViewerOf")
+	}
+}
+
+// DeviceSignedIn says whether the device still exists and its account is active.
+func (service *Service) DeviceSignedIn(ctx context.Context, deviceID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return deviceSignedIn(ctx, service.pool, deviceID)
+}
+
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func deviceSignedIn(ctx context.Context, from rowQuerier, deviceID string) (bool, error) {
+	var signedIn bool
+	err := from.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.id = $1)`, deviceID).Scan(&signedIn)
+	return signedIn, err
+}
+
+// ListDevices lists every device of the viewer's account, newest sign-in first.
+func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Device, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	rows, err := service.pool.Query(ctx, `SELECT id, app, name, created_at, last_used_at FROM devices
+		WHERE account_id = $1 ORDER BY created_at DESC, id`, viewer.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Device, error) {
+		var device Device
+		err := row.Scan(&device.ID, &device.App, &device.Name, &device.SignedInAt, &device.LastUsedAt)
+		device.Current = device.ID == viewer.DeviceID
+		return device, err
+	})
 }
 
 // SignOut ends the viewer's device. The provider tokens go with the last one.
 func (service *Service) SignOut(ctx context.Context, viewer Viewer) error {
+	return service.signOut(ctx, viewer, viewer.DeviceID, NotSignedIn)
+}
+
+// SignOutDevice ends one device of the viewer's account.
+func (service *Service) SignOutDevice(ctx context.Context, viewer Viewer, deviceID string) error {
+	if !deviceIDShape.MatchString(deviceID) {
+		return DeviceNotFound
+	}
+	return service.signOut(ctx, viewer, deviceID, DeviceNotFound)
+}
+
+func (service *Service) signOut(ctx context.Context, viewer Viewer, deviceID string, missing Refusal) error {
 	return inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockAccount(ctx, tx, viewer.AccountID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1`, viewer.DeviceID); err != nil {
+		signedIn, err := deviceSignedIn(ctx, tx, viewer.DeviceID)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = $1)`, viewer.AccountID)
+		if !signedIn {
+			return NotSignedIn
+		}
+		ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND account_id = $2`, deviceID, viewer.AccountID)
+		if err != nil {
+			return err
+		}
+		if ended.RowsAffected() == 0 {
+			return missing
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = $1)`, viewer.AccountID)
 		return err
 	})
 }

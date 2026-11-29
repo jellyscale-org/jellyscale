@@ -46,6 +46,7 @@ func unavailable(cause string) error { return Failure{Refusal: ProviderUnavailab
 const (
 	SignInEnded         Refusal = "sign-in-ended"
 	NotSignedIn         Refusal = "not-signed-in"
+	DeviceNotFound      Refusal = "device-not-found"
 	AccountOff          Refusal = "account-off"
 	NoAccess            Refusal = "no-access"
 	ProviderUnavailable Refusal = "provider-unavailable"

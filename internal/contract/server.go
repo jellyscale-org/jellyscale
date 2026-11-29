@@ -75,8 +75,9 @@ func New(deps *Dependencies) (*Server, error) {
 		"service": "jellyscale",
 		"release": release,
 		"versions": []map[string]any{{
-			"version":    version,
-			"operations": joined.operations,
+			"version":        version,
+			"operations":     joined.operations,
+			"optionalFields": joined.optionalFields,
 		}},
 	})
 	if err != nil {

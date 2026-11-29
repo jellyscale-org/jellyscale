@@ -18,6 +18,7 @@
     "update-app": "Update the app. This server won't accept the request as sent.",
     "ask-operator": "The operator must change something. The same request fails until they do.",
     "sign-in": "Start sign-in.",
-    "check-address": "The address is wrong. The same address keeps failing."
+    "check-address": "The address is wrong. The same address keeps failing.",
+    "reload": "What the app holds is out of date. Read it again before acting."
   }
 }

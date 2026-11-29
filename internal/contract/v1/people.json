@@ -1,6 +1,7 @@
 {
   "x-reasons": {
     "not-signed-in": { "status": 401, "action": "sign-in", "owner": "People", "meaning": "No credential, or it has ended: signed out, or shut out at the provider.", "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } },
+    "device-not-found": { "status": 404, "action": "reload", "owner": "People", "meaning": "No device signed in as you has that id: it is already signed out, or the id is wrong.", "example": { "service": "jellyscale", "reason": "device-not-found", "action": "reload" } },
     "sign-in-ended": { "status": 401, "action": "sign-in", "owner": "People", "meaning": "The sign-in took too long, was already used, or doesn't match. Start it again.", "example": { "service": "jellyscale", "reason": "sign-in-ended", "action": "sign-in" } },
     "account-off": { "status": 403, "action": "ask-operator", "owner": "People", "meaning": "The operator has turned this account off.", "example": { "service": "jellyscale", "reason": "account-off", "action": "ask-operator" } },
     "no-access": { "status": 302, "action": "ask-operator", "owner": "People", "meaning": "This person may not use jellyscale. The person who runs it can let them in.", "example": { "service": "jellyscale", "reason": "no-access", "action": "ask-operator" } },
@@ -119,21 +120,22 @@
         "operationId": "createDevice",
         "x-who-may-call": "anyone-with-address",
         "x-why-open": "The app has no credential until this answer. It takes a live code and the verifier only that app holds.",
+        "x-optional-fields": ["name"],
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": { "$ref": "#/components/schemas/DeviceRequest" },
-              "example": { "code": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "verifier": "M25iVXpKU3puUjFaYWg3T1NDTDQtcW1ROUY5YXlwalNoc0hhakxifmZHag" }
+              "example": { "code": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "verifier": "M25iVXpKU3puUjFaYWg3T1NDTDQtcW1ROUY5YXlwalNoc0hhakxifmZHag", "name": "Pixel 8" }
             }
           }
         },
         "x-refusals": ["invalid-request", "sign-in-ended", "account-off", "version-not-served", "unavailable", "failed"],
         "responses": {
           "201": {
-            "description": "The device's credential, sent once. Sent with Cache-Control: no-store.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" }, "example": { "credential": "Q2hhbmdlbWUtdGhpcy1pcy1vbmx5LWFuLWV4YW1wbGU" } } }
+            "description": "The device's credential, sent once, and the device as applied. Sent with Cache-Control: no-store.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Device" }, "example": { "credential": "Q2hhbmdlbWUtdGhpcy1pcy1vbmx5LWFuLWV4YW1wbGU", "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-mobile", "name": "Pixel 8", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-28T18:02:11Z", "current": true } } } }
           },
           "400": {
             "description": "invalid-request",
@@ -150,6 +152,66 @@
           "404": {
             "description": "version-not-served",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listDevices",
+        "x-who-may-call": "signed-in-device",
+        "description": "Every device signed in as this person, newest sign-in first. The credential is read from Authorization: Bearer only.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "x-refusals": ["not-signed-in", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The person's signed-in devices.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeviceList" }, "example": { "devices": [{ "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "android-mobile", "name": "Pixel 8", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-29T07:41:00Z", "current": true }] } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/devices/{id}": {
+      "delete": {
+        "operationId": "signOutDevice",
+        "x-who-may-call": "signed-in-device",
+        "description": "Ends one device of this person's account at once on every replica. The person's session at the identity provider stays.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
+        ],
+        "x-refusals": ["not-signed-in", "device-not-found", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "204": { "description": "Signed out." },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "404": {
+            "description": "device-not-found or version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "device-not-found", "action": "reload" } } }
           },
           "503": {
             "description": "unavailable",
@@ -229,13 +291,36 @@
         "required": ["code", "verifier"],
         "properties": {
           "code": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
-          "verifier": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" }
+          "verifier": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" },
+          "name": { "type": "string" }
         }
       },
       "Device": {
         "type": "object",
         "required": ["credential"],
-        "properties": { "credential": { "type": "string" } }
+        "properties": {
+          "credential": { "type": "string" },
+          "device": { "$ref": "#/components/schemas/SignedInDevice" }
+        }
+      },
+      "SignedInDevice": {
+        "type": "object",
+        "required": ["id", "app", "name", "signedInAt", "lastUsedAt", "current"],
+        "properties": {
+          "id": { "type": "string" },
+          "app": { "type": "string" },
+          "name": { "type": ["string", "null"] },
+          "signedInAt": { "type": "string", "format": "date-time" },
+          "lastUsedAt": { "type": "string", "format": "date-time" },
+          "current": { "type": "boolean" }
+        }
+      },
+      "DeviceList": {
+        "type": "object",
+        "required": ["devices"],
+        "properties": {
+          "devices": { "type": "array", "items": { "$ref": "#/components/schemas/SignedInDevice" } }
+        }
       },
       "Me": {
         "type": "object",

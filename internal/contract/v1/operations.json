@@ -12,7 +12,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Identity" },
-                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"] }] }
+                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"], "optionalFields": { "createDevice": ["name"] } }] }
               }
             }
           },
@@ -100,7 +100,8 @@
               "required": ["version", "operations"],
               "properties": {
                 "version": { "type": "string", "example": "v1" },
-                "operations": { "type": "array", "items": { "type": "string" }, "example": ["identity", "contract"] }
+                "operations": { "type": "array", "items": { "type": "string" }, "example": ["identity", "contract"] },
+                "optionalFields": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "example": { "createDevice": ["name"] } }
               }
             }
           }
