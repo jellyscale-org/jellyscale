@@ -109,10 +109,10 @@ func isFilmImageTrack(stream media.MediaStream) bool {
 // tool ran: it, and not the file, is why the tool then failed.
 type readFailure struct{ failed atomic.Pointer[error] }
 
-func (r *readFailure) record(err error) { r.failed.CompareAndSwap(nil, &err) }
+func (failure *readFailure) record(err error) { failure.failed.CompareAndSwap(nil, &err) }
 
-func (r *readFailure) first() error {
-	if failed := r.failed.Load(); failed != nil {
+func (failure *readFailure) first() error {
+	if failed := failure.failed.Load(); failed != nil {
 		return *failed
 	}
 	return nil

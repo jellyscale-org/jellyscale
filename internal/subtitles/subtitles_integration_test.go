@@ -506,11 +506,11 @@ func TestFillTextLeavesOutATrackFFmpegRefuses(t *testing.T) {
 	}
 }
 
-func sizeOf(t *testing.T, path string) int64 {
-	t.Helper()
+func sizeOf(test *testing.T, path string) int64 {
+	test.Helper()
 	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
 	return info.Size()
 }

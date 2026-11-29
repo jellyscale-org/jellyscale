@@ -213,58 +213,58 @@ func newRig(t *testing.T, segments store.Store) *rig {
 }
 
 // filmVersion is the size and version of film.mkv, for a row a test adds for it.
-func filmVersion(t *testing.T) store.Object {
-	t.Helper()
-	found, err := store.NewPosix(film(t)).Stat(context.Background(), "film.mkv")
+func filmVersion(test *testing.T) store.Object {
+	test.Helper()
+	found, err := store.NewPosix(film(test)).Stat(context.Background(), "film.mkv")
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
 	return found
 }
 
 // restat records the size and version the rig's film has now where the rows say
 // it is, as a scan would, and makes the rig's spec that version's.
-func (r *rig) restat(t *testing.T) {
-	t.Helper()
-	films, err := storetest.Open(r.stringOf(t, "SELECT media_store_uri FROM libraries"))
+func (testRig *rig) restat(test *testing.T) {
+	test.Helper()
+	films, err := storetest.Open(testRig.stringOf(test, "SELECT media_store_uri FROM libraries"))
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
-	r.restatFrom(t, films)
+	testRig.restatFrom(test, films)
 }
 
 // restatFrom is restat for a film the test's workers read from films.
-func (r *rig) restatFrom(t *testing.T, films store.Store) {
-	t.Helper()
+func (testRig *rig) restatFrom(test *testing.T, films store.Store) {
+	test.Helper()
 	var key string
-	if err := r.pool.QueryRow(context.Background(), "SELECT store_key FROM media_sources WHERE id = $1::uuid", r.spec.Source).Scan(&key); err != nil {
-		t.Fatal(err)
+	if err := testRig.pool.QueryRow(context.Background(), "SELECT store_key FROM media_sources WHERE id = $1::uuid", testRig.spec.Source).Scan(&key); err != nil {
+		test.Fatal(err)
 	}
 	found, err := films.Stat(context.Background(), key)
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $2, object_etag = $3 WHERE id = $1::uuid", r.spec.Source, found.Size, found.ETag); err != nil {
-		t.Fatal(err)
+	if _, err := testRig.pool.Exec(context.Background(), "UPDATE media_sources SET size = $2, object_etag = $3 WHERE id = $1::uuid", testRig.spec.Source, found.Size, found.ETag); err != nil {
+		test.Fatal(err)
 	}
-	r.spec.ETag = found.ETag
-	r.hash = r.spec.Hash()
+	testRig.spec.ETag = found.ETag
+	testRig.hash = testRig.spec.Hash()
 }
 
 // refile makes the rig's film, in the film directory, a new version: the same
 // bytes written at a later time.
-func (r *rig) refile(t *testing.T) {
-	t.Helper()
-	path := filepath.Join(film(t), r.stringOf(t, "SELECT store_key FROM media_sources"))
+func (testRig *rig) refile(test *testing.T) {
+	test.Helper()
+	path := filepath.Join(film(test), testRig.stringOf(test, "SELECT store_key FROM media_sources"))
 	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
 	later := info.ModTime().Add(time.Second)
 	if err := os.Chtimes(path, later, later); err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
-	r.restat(t)
+	testRig.restat(test)
 }
 
 // jobs is one stream replica: its own pool, as in production.

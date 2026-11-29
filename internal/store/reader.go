@@ -150,14 +150,14 @@ func (r failureReader) Read(p []byte) (int, error) {
 // a loopback port, which keeps credentials and paths out of argv and survives a
 // long read, where a presigned URL would expire. The random path keeps other
 // local processes out. An empty version means the one the first read finds.
-func Input(ctx context.Context, s Store, key string, size int64, version string) (string, func(), error) {
-	return InputWithFailure(ctx, s, key, size, version, nil)
+func Input(ctx context.Context, files Store, key string, size int64, version string) (string, func(), error) {
+	return InputWithFailure(ctx, files, key, size, version, nil)
 }
 
 // InputWithFailure is Input, and reports an error the Reader returns to the
 // media tool. A body cut that Reader resumes is not reported: only a read it
 // gives up on can be the cause of the tool's failure.
-func InputWithFailure(ctx context.Context, s Store, key string, size int64, version string, onFailure func(error)) (string, func(), error) {
+func InputWithFailure(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error)) (string, func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -175,7 +175,7 @@ func InputWithFailure(ctx context.Context, s Store, key string, size int64, vers
 				http.NotFound(w, r)
 				return
 			}
-			reader := NewReader(r.Context(), s, key, size)
+			reader := NewReader(r.Context(), files, key, size)
 			reader.version = version
 			defer reader.Close()
 			var content io.ReadSeeker = reader

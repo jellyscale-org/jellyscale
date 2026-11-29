@@ -167,16 +167,16 @@ func (w *watchedStore) progress() int64 {
 }
 
 // input is the film as ffmpeg reads it, at the version the job is for.
-func (w *watchedStore) input(ctx context.Context, src media.Source) (string, func(), error) {
-	return store.InputWithFailure(ctx, w, src.Key, src.Size, src.ETag, func(error) { w.failed.Store(true) })
+func (watched *watchedStore) input(ctx context.Context, src media.Source) (string, func(), error) {
+	return store.InputWithFailure(ctx, watched, src.Key, src.Size, src.ETag, func(error) { watched.failed.Store(true) })
 }
 
-func (w *watchedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
-	body, object, err := w.Store.Open(ctx, key, from, version)
+func (watched *watchedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := watched.Store.Open(ctx, key, from, version)
 	if err != nil {
 		return nil, store.Object{}, err
 	}
-	return &watchedBody{ReadCloser: body, store: w}, object, nil
+	return &watchedBody{ReadCloser: body, store: watched}, object, nil
 }
 
 type watchedBody struct {

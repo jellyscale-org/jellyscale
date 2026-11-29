@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-bounded-overlap-check",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-302",
+  "brief": "JS-302 build: disputes and deviations.",
+  "tradeoff": "A folder that does not answer is compared by its path, so an overlap it hides through a link is not refused at that start. No check proves the bound: a hung mount cannot be made in a test.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The startup overlap check is bounded like every other store call."
+}

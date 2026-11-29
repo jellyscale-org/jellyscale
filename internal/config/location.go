@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Location is a place films are kept, or the place for what the server makes: a
@@ -145,13 +146,17 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s must name a declared location.", madeKey, line, path))
 	}
 	if !slices.ContainsFunc(names, func(name string) bool { return name != made }) {
-		problems = append(problems, NoFilmsLocation)
+		problems = append(problems, noFilmsLocation)
 	}
 	return locations, problems
 }
 
-// NoFilmsLocation refuses a file that declares nowhere to keep films.
-const NoFilmsLocation = "Not started: declare a location for films, other than the one made.location names."
+const noFilmsLocation = "Not started: declare a location for films, other than the one made.location names."
+
+// NoLocations is why a role that uses locations refuses a file that declares none.
+func NoLocations(path string) []string {
+	return []string{missing(madeKey, path), noFilmsLocation}
+}
 
 func missing(setting, path string) string {
 	return fmt.Sprintf("Not started: setting %s is missing from %s.", setting, path)
@@ -178,11 +183,15 @@ func LocationCredentials(locations []Location) (found map[string]Credentials, pr
 	return found, problems
 }
 
+// overlapBound is how long the disk has to say what the folders are.
+const overlapBound = 10 * time.Second
+
 // Overlaps refuses two locations that would reach each other's files.
 func Overlaps(locations []Location) (problems []string) {
-	for i, first := range locations {
-		for _, second := range locations[i+1:] {
-			if overlap(first, second) {
+	folders := identify(locations)
+	for position, first := range locations {
+		for _, second := range locations[position+1:] {
+			if overlap(first, second, folders) {
 				problems = append(problems, fmt.Sprintf("Not started: location %s and location %s overlap. Give each its own folder or bucket.", first.Name, second.Name))
 			}
 		}
@@ -190,12 +199,13 @@ func Overlaps(locations []Location) (problems []string) {
 	return problems
 }
 
-func overlap(first, second Location) bool {
+func overlap(first, second Location, folders map[string]folder) bool {
 	if first.Kind != second.Kind {
 		return false
 	}
 	if first.Kind == "disk" {
-		return within(first.Path, second.Path) || within(second.Path, first.Path)
+		return folders[first.Path].within(second.Path, folders[second.Path]) ||
+			folders[second.Path].within(first.Path, folders[first.Path])
 	}
 	inside := func(inner, outer string) bool {
 		return outer == "" || inner == outer || strings.HasPrefix(inner, outer+"/")
@@ -216,29 +226,71 @@ func hostAndPort(endpoint string) string {
 	return net.JoinHostPort(strings.ToLower(parsed.Hostname()), port)
 }
 
-// within says whether folder is outer or inside it, by the identity of the
-// files, so that a link can't hide it. A folder not there yet is compared by its path.
-// shortcut: these stats have no bound, unlike the store's; bound them if a hung
-// mount is ever seen to hold a start.
-func within(folder, outer string) bool {
-	chains := []string{folder}
-	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
-		chains = append(chains, resolved)
+// folder is what is known of a disk location's folder. By its path alone, only
+// chain is set.
+type folder struct {
+	chain []string      // The paths of the folder and of every folder above it, through links too.
+	self  os.FileInfo   // nil for a folder that is not there.
+	files []os.FileInfo // Those of chain that are there.
+}
+
+// within says whether inner is the folder at path or inside it, by path or by
+// the identity of the files, so that a link can't hide it.
+func (inner folder) within(path string, outer folder) bool {
+	return slices.Contains(inner.chain, path) || outer.self != nil &&
+		slices.ContainsFunc(inner.files, func(file os.FileInfo) bool { return os.SameFile(file, outer.self) })
+}
+
+func chainOf(path string) []string {
+	chain := []string{path}
+	for path != filepath.Dir(path) {
+		path = filepath.Dir(path)
+		chain = append(chain, path)
 	}
-	outerInfo, outerErr := os.Stat(outer)
-	for _, ancestor := range chains {
-		for ; ; ancestor = filepath.Dir(ancestor) {
-			if ancestor == outer {
-				return true
-			}
-			info, err := os.Stat(ancestor)
-			if err == nil && outerErr == nil && os.SameFile(info, outerInfo) {
-				return true
-			}
-			if ancestor == filepath.Dir(ancestor) {
-				break
-			}
+	return chain
+}
+
+func lookAt(path string) folder {
+	found := folder{chain: chainOf(path)}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		found.chain = append(found.chain, chainOf(resolved)...)
+	}
+	for _, above := range found.chain {
+		if file, err := os.Stat(above); err == nil {
+			found.files = append(found.files, file)
 		}
 	}
-	return false
+	found.self, _ = os.Stat(path) // One that is not there is compared by its path.
+	return found
+}
+
+// identify asks the disk about every disk location's folder at once. One that
+// does not answer within overlapBound, such as a hung mount, is known by its
+// path alone, so that it can't hold a start; the answer check then reports it.
+func identify(locations []Location) map[string]folder {
+	type answer struct {
+		path  string
+		found folder
+	}
+	folders := map[string]folder{}
+	answers := make(chan answer, len(locations))
+	asked := 0
+	for _, location := range locations {
+		if location.Kind != "disk" {
+			continue
+		}
+		folders[location.Path] = folder{chain: chainOf(location.Path)}
+		asked++
+		go func() { answers <- answer{location.Path, lookAt(location.Path)} }()
+	}
+	bound := time.After(overlapBound)
+	for range asked {
+		select {
+		case answered := <-answers:
+			folders[answered.path] = answered.found
+		case <-bound:
+			return folders
+		}
+	}
+	return folders
 }

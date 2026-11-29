@@ -82,6 +82,9 @@ func TestPosixDeleteRemovesEmptyDirectory(t *testing.T) {
 func TestPosixDeleteKeepsTheRoot(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	s := NewPosix(root)
 	if err := s.Put(ctx, "only.bin", strings.NewReader("x")); err != nil {
 		t.Fatal(err)

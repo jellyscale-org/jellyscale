@@ -42,17 +42,17 @@ func Open(name string) (store.Store, error) {
 type Cache struct{ opened sync.Map }
 
 // Open returns the Store of name, opening it on first use.
-func (c *Cache) Open(name string) (store.Store, error) {
-	if cached, ok := c.opened.Load(name); ok {
+func (cache *Cache) Open(name string) (store.Store, error) {
+	if cached, ok := cache.opened.Load(name); ok {
 		return cached.(store.Store), nil
 	}
 	opened, err := Open(name)
 	if err != nil {
 		return nil, err
 	}
-	cached, _ := c.opened.LoadOrStore(name, opened)
+	cached, _ := cache.opened.LoadOrStore(name, opened)
 	return cached.(store.Store), nil
 }
 
 // Put makes Open return s for name, so tests can wrap a store.
-func (c *Cache) Put(name string, s store.Store) { c.opened.Store(name, s) }
+func (cache *Cache) Put(name string, replacement store.Store) { cache.opened.Store(name, replacement) }

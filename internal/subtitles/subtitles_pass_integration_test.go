@@ -40,11 +40,11 @@ func countFFmpeg(t *testing.T) (runs func() int) {
 }
 
 // versionOf is the version a scan would record of the file in dir.
-func versionOf(t *testing.T, dir, name string) string {
-	t.Helper()
+func versionOf(test *testing.T, dir, name string) string {
+	test.Helper()
 	found, err := store.NewPosix(dir).Stat(context.Background(), name)
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
 	return found.ETag
 }

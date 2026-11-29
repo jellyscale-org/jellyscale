@@ -51,6 +51,7 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 - **One job per film does everything:** it makes missing pictures and removes those that are no longer wanted. Its state has no link to the film's own rows, because reading a film again can rewrite those and the job must still know what to delete after a film is gone.
 - **Slots of their own (2):** a library's backlog must never make a viewer's subtitle wait.
 - **At most 3 attempts per revision of a file**, counted before the store is touched and kept apart from the job row, so a job taken over after a lost lease is held to it too. A job that reaches the cap deletes what it made.
+- **A file replaced while its pictures are made fails the job** as the store's `changed`: a job reads one version. What it had made is never served, and the next scan's job makes the new version's pictures and removes the old.
 - **Failures are told apart:** a decode error skips that chapter for good; a store that can't be read, or a tool killed by a signal, fails the job without recording a skip.
 - **A frame is read at the chapter's start on the file's clock**, scaled to at most 400 pixels wide, and tone mapped for an HDR film with the same filters playback uses.
 - **Nothing is served while pictures are being made**, or for a revision of the file that has changed.

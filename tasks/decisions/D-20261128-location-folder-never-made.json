@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-location-folder-never-made",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-302",
+  "brief": "JS-302 build: disputes and deviations.",
+  "tradeoff": "An operator makes each folder. An unmounted volume whose empty mount point is the location is not caught.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The server never makes a disk location's folder; operators point it inside the volume."
+}

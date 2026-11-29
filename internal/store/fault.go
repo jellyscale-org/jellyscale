@@ -17,18 +17,18 @@ type fault struct {
 	also     error  // A plain sentinel the fault is too, such as io.ErrUnexpectedEOF.
 }
 
-func (f *fault) Error() string {
-	if f.location == "" {
-		return f.kind.Error()
+func (failed *fault) Error() string {
+	if failed.location == "" {
+		return failed.kind.Error()
 	}
-	return f.kind.Error() + " at location " + f.location
+	return failed.kind.Error() + " at location " + failed.location
 }
 
-func (f *fault) Unwrap() []error {
-	if f.also == nil {
-		return []error{f.kind}
+func (failed *fault) Unwrap() []error {
+	if failed.also == nil {
+		return []error{failed.kind}
 	}
-	return []error{f.kind, f.also}
+	return []error{failed.kind, failed.also}
 }
 
 // report logs a fault, and returns it. A key that is not there is an answer, not a fault.
@@ -90,13 +90,13 @@ var lines = &throttle{tallies: map[string]*tally{}}
 // while one was logged within the last minute.
 // shortcut: events held back are logged with the next one after the minute, not
 // at its end; add a timer if an operator needs the last count of a burst.
-func (t *throttle) due(line string, events int) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	counted := t.tallies[line]
+func (limiter *throttle) due(line string, events int) int {
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	counted := limiter.tallies[line]
 	if counted == nil {
 		counted = &tally{}
-		t.tallies[line] = counted
+		limiter.tallies[line] = counted
 	}
 	counted.pending += events
 	if time.Since(counted.logged) < time.Minute {
@@ -115,17 +115,17 @@ type whole struct {
 	location string
 }
 
-func (w *whole) Read(buffer []byte) (int, error) {
-	if w.left <= 0 {
+func (body *whole) Read(buffer []byte) (int, error) {
+	if body.left <= 0 {
 		return 0, io.EOF
 	}
-	if int64(len(buffer)) > w.left {
-		buffer = buffer[:w.left]
+	if int64(len(buffer)) > body.left {
+		buffer = buffer[:body.left]
 	}
-	count, err := w.ReadCloser.Read(buffer)
-	w.left -= int64(count)
-	if err == io.EOF && w.left > 0 {
-		err = cut(w.location, io.ErrUnexpectedEOF)
+	count, err := body.ReadCloser.Read(buffer)
+	body.left -= int64(count)
+	if err == io.EOF && body.left > 0 {
+		err = cut(body.location, io.ErrUnexpectedEOF)
 	}
 	return count, err
 }

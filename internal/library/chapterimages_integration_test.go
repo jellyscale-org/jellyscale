@@ -627,9 +627,10 @@ func gatedJob(t *testing.T, f fixture, id string) (release func() error) {
 	}
 }
 
-// Leak: the file is replaced while its job runs. The scan queues the new
-// version; the old job's pictures are not served (its row is for the old ETag)
-// and the new version's job deletes them, leaving only its own.
+// Leak: the file is replaced while its job runs. The job reads one version, so
+// it fails as changed. The scan queues the new version; the old job's picture is
+// not served (its row is for the old ETag) and the new version's job deletes it,
+// leaving only its own.
 func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
@@ -637,15 +638,29 @@ func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 	f.lib.Read(t)
 	id := filmID(t, f)
 	oldEtag := scalar[string](t, f.pool, "SELECT object_etag FROM media_sources WHERE id = $1", id)
-	release := gatedJob(t, f, id)
-	time.Sleep(10 * time.Millisecond)
+	// Only the second chapter's frame waits, so the job has stored a picture of
+	// the first version when the file is replaced.
+	gate := filepath.Join(t.TempDir(), "gate")
+	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) while [ ! -e `+gate+` ]; do sleep 0.1; done;; esac`)
+	done := make(chan error, 1)
+	go func() { done <- syncImages(t, f, id) }()
+	deadline := time.Now().Add(time.Minute) // Only ends a hang.
+	for len(objects(t, assets, id)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the job stored no picture")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	steppedClip(t, film, 0, 30)
 	f.lib.Read(t)
-	if err := release(); err != nil {
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if len(objects(t, assets, id)) == 0 {
-		t.Fatal("the old job made nothing, so the test shows nothing")
+	if err := <-done; !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("the job of the replaced file ended with %v, want ErrChanged", err)
+	}
+	if found := objects(t, assets, id); len(found) != 1 || !strings.HasPrefix(found[0], library.ChapterDir(id, oldEtag)+"/") {
+		t.Fatalf("the old job left %v, want its one picture of the old version", found)
 	}
 	if got := scalar[string](t, f.pool, "SELECT etag FROM chapter_images"); got != oldEtag {
 		t.Fatalf("row for %q, want the old version %q", got, oldEtag)

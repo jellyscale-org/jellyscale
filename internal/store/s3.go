@@ -77,20 +77,20 @@ func NewS3(location S3Location) (*S3, error) {
 	}, nil
 }
 
-func (s *S3) objectKey(key string) string {
-	if s.prefix == "" {
+func (remote *S3) objectKey(key string) string {
+	if remote.prefix == "" {
 		return key
 	}
-	return s.prefix + "/" + key
+	return remote.prefix + "/" + key
 }
 
-func (s *S3) badKey() error {
-	return report(&fault{kind: ErrBadKey, location: s.name, cause: "a key that breaks the key rules"})
+func (remote *S3) badKey() error {
+	return report(&fault{kind: ErrBadKey, location: remote.name, cause: "a key that breaks the key rules"})
 }
 
 // Check says in plain words why the location does not answer, or "" when it does.
-func (s *S3) Check(ctx context.Context) string {
-	err := s.request(ctx, func(ctx context.Context) error { return s.listOne(ctx, s.objectKey("")) })
+func (remote *S3) Check(ctx context.Context) string {
+	err := remote.request(ctx, func(ctx context.Context) error { return remote.listOne(ctx, remote.objectKey("")) })
 	var failed *fault
 	switch {
 	case err == nil:
@@ -111,36 +111,36 @@ func (s *S3) Check(ctx context.Context) string {
 
 // listOne asks for one key under prefix: unlike a HEAD, its answer names a
 // bucket that does not exist.
-func (s *S3) listOne(ctx context.Context, prefix string) error {
-	_, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1)})
+func (remote *S3) listOne(ctx context.Context, prefix string) error {
+	_, err := remote.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &remote.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1)})
 	return err
 }
 
 // List pages through the bucket. Each listing page already carries size and
 // ETag, so a scan costs one request per thousand objects, with no HEADs.
-func (s *S3) List(ctx context.Context, folder string) ([]Object, []Skipped, error) {
+func (remote *S3) List(ctx context.Context, folder string) ([]Object, []Skipped, error) {
 	folder = strings.TrimSuffix(folder, "/")
 	if folder != "" && !validKey(folder) {
-		return nil, nil, s.badKey()
+		return nil, nil, remote.badKey()
 	}
-	root := s.objectKey(folder)
+	root := remote.objectKey(folder)
 	if folder != "" {
 		root += "/"
 	}
 	var objects []Object
 	var skipped []Skipped
-	input := &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: &root}
+	input := &s3.ListObjectsV2Input{Bucket: &remote.bucket, Prefix: &root}
 	for {
 		var page *s3.ListObjectsV2Output
-		err := s.request(ctx, func(ctx context.Context) (err error) {
-			page, err = s.client.ListObjectsV2(ctx, input)
+		err := remote.request(ctx, func(ctx context.Context) (err error) {
+			page, err = remote.client.ListObjectsV2(ctx, input)
 			return err
 		})
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, item := range page.Contents {
-			key := strings.TrimPrefix(aws.ToString(item.Key), s.objectKey(""))
+			key := strings.TrimPrefix(aws.ToString(item.Key), remote.objectKey(""))
 			switch {
 			case strings.HasSuffix(key, "/"):
 				skipped = append(skipped, Skipped{Key: key, Kind: "folder-marker"})
@@ -155,7 +155,7 @@ func (s *S3) List(ctx context.Context, folder string) ([]Object, []Skipped, erro
 		}
 		input.ContinuationToken = page.NextContinuationToken
 	}
-	reportSkipped(s.name, skipped)
+	reportSkipped(remote.name, skipped)
 	return objects, skipped, nil
 }
 
@@ -163,20 +163,20 @@ func unquoted(etag *string) string { return strings.Trim(aws.ToString(etag), `"`
 
 // Stat asks with one HEAD, and for a key that is not there, with a one-key list
 // that tells a missing bucket from a missing key.
-func (s *S3) Stat(ctx context.Context, key string) (Object, error) {
+func (remote *S3) Stat(ctx context.Context, key string) (Object, error) {
 	if !validKey(key) {
-		return Object{}, s.badKey()
+		return Object{}, remote.badKey()
 	}
-	bounded, cancel := s.bounded(ctx, s.requestBound)
+	bounded, cancel := remote.bounded(ctx, remote.requestBound)
 	defer cancel(nil)
-	objectKey := s.objectKey(key)
+	objectKey := remote.objectKey(key)
 	var head *s3.HeadObjectOutput
-	err := s.retry(ctx, bounded, func() (err error) {
-		head, err = s.client.HeadObject(bounded, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &objectKey})
+	err := remote.retry(ctx, bounded, func() (err error) {
+		head, err = remote.client.HeadObject(bounded, &s3.HeadObjectInput{Bucket: &remote.bucket, Key: &objectKey})
 		return err
 	})
 	if errors.Is(err, ErrNotFound) {
-		if listErr := s.retry(ctx, bounded, func() error { return s.listOne(bounded, objectKey+"/") }); listErr != nil {
+		if listErr := remote.retry(ctx, bounded, func() error { return remote.listOne(bounded, objectKey+"/") }); listErr != nil {
 			return Object{}, listErr
 		}
 	}
@@ -187,12 +187,12 @@ func (s *S3) Stat(ctx context.Context, key string) (Object, error) {
 }
 
 // Open reads from an offset to the end of the object in one GET.
-func (s *S3) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
+func (remote *S3) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
 	if !validKey(key) {
-		return nil, Object{}, s.badKey()
+		return nil, Object{}, remote.badKey()
 	}
-	objectKey := s.objectKey(key)
-	input := &s3.GetObjectInput{Bucket: &s.bucket, Key: &objectKey}
+	objectKey := remote.objectKey(key)
+	input := &s3.GetObjectInput{Bucket: &remote.bucket, Key: &objectKey}
 	if from > 0 {
 		input.Range = aws.String(fmt.Sprintf("bytes=%d-", from))
 	}
@@ -202,12 +202,12 @@ func (s *S3) Open(ctx context.Context, key string, from int64, version string) (
 	// reading lasts as long as the body; the bound on the first byte is taken
 	// off it once that has come.
 	reading, cancel := context.WithCancelCause(ctx)
-	firstByte := time.AfterFunc(s.firstByteBound, func() { cancel(errBound) })
+	firstByte := time.AfterFunc(remote.firstByteBound, func() { cancel(errBound) })
 	defer firstByte.Stop()
 	var output *s3.GetObjectOutput
 	var buffered *bufio.Reader
-	err := s.retry(ctx, reading, func() (err error) {
-		output, err = s.client.GetObject(reading, input)
+	err := remote.retry(ctx, reading, func() (err error) {
+		output, err = remote.client.GetObject(reading, input)
 		if err != nil {
 			return err
 		}
@@ -222,17 +222,17 @@ func (s *S3) Open(ctx context.Context, key string, from int64, version string) (
 		cancel(nil)
 		return nil, Object{}, err
 	}
-	body := &s3Body{store: s, caller: ctx, reading: reading, cancel: cancel, buffered: buffered, closer: output.Body}
+	body := &s3Body{store: remote, caller: ctx, reading: reading, cancel: cancel, buffered: buffered, closer: output.Body}
 	if input.Range != nil && output.ContentRange == nil { // Not the range asked for: SeaweedFS's empty success.
 		body.Close()
-		return &whole{ReadCloser: http.NoBody, left: 1, location: s.name}, Object{Key: key, ETag: version}, nil
+		return &whole{ReadCloser: http.NoBody, left: 1, location: remote.name}, Object{Key: key, ETag: version}, nil
 	}
 	object := Object{Key: key, Size: from + aws.ToInt64(output.ContentLength), ETag: unquoted(output.ETag)}
 	if version != "" && object.ETag != version { // A store that ignored If-Match.
 		body.Close()
-		return nil, Object{}, report(&fault{kind: ErrChanged, location: s.name, cause: "another version was answered"})
+		return nil, Object{}, report(&fault{kind: ErrChanged, location: remote.name, cause: "another version was answered"})
 	}
-	return &whole{ReadCloser: body, left: aws.ToInt64(output.ContentLength), location: s.name}, object, nil
+	return &whole{ReadCloser: body, left: aws.ToInt64(output.ContentLength), location: remote.name}, object, nil
 }
 
 // s3Body is the body of a GET, each wait for bytes bounded. Time the caller
@@ -246,53 +246,53 @@ type s3Body struct {
 	closer   io.Closer
 }
 
-func (b *s3Body) Read(into []byte) (int, error) {
-	wait := time.AfterFunc(b.store.waitBound, func() { b.cancel(errBound) })
-	count, err := b.buffered.Read(into)
+func (body *s3Body) Read(into []byte) (int, error) {
+	wait := time.AfterFunc(body.store.waitBound, func() { body.cancel(errBound) })
+	count, err := body.buffered.Read(into)
 	wait.Stop()
 	switch {
 	case err == nil || err == io.EOF:
 		return count, err
-	case b.caller.Err() != nil:
-		return count, b.caller.Err()
-	case errors.Is(context.Cause(b.reading), errBound):
-		return count, report(&fault{kind: ErrTimeout, location: b.store.name, cause: "no byte in time"})
+	case body.caller.Err() != nil:
+		return count, body.caller.Err()
+	case errors.Is(context.Cause(body.reading), errBound):
+		return count, report(&fault{kind: ErrTimeout, location: body.store.name, cause: "no byte in time"})
 	case errors.Is(err, io.ErrUnexpectedEOF):
-		return count, cut(b.store.name, io.ErrUnexpectedEOF)
+		return count, cut(body.store.name, io.ErrUnexpectedEOF)
 	case errors.Is(err, syscall.ECONNRESET):
-		return count, cut(b.store.name, syscall.ECONNRESET)
+		return count, cut(body.store.name, syscall.ECONNRESET)
 	}
-	return count, report(&fault{kind: ErrFailed, location: b.store.name, cause: "the body could not be read"})
+	return count, report(&fault{kind: ErrFailed, location: body.store.name, cause: "the body could not be read"})
 }
 
-func (b *s3Body) Close() error {
-	err := b.closer.Close()
-	b.cancel(nil)
+func (body *s3Body) Close() error {
+	err := body.closer.Close()
+	body.cancel(nil)
 	return err
 }
 
 // Put sends the body in one request. There is no bound on the whole of it: an
 // attempt that stops making progress is ended and sent again.
-func (s *S3) Put(ctx context.Context, key string, body io.Reader) error {
+func (remote *S3) Put(ctx context.Context, key string, body io.Reader) error {
 	if !validKey(key) {
-		return s.badKey()
+		return remote.badKey()
 	}
 	data, start, size, err := rewindable(body)
 	if err != nil {
 		return err
 	}
-	objectKey := s.objectKey(key)
-	return s.retry(ctx, ctx, func() error {
+	objectKey := remote.objectKey(key)
+	return remote.retry(ctx, ctx, func() error {
 		attempt, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		stall := time.AfterFunc(s.stallBound, func() { cancel(errStalled) })
+		stall := time.AfterFunc(remote.stallBound, func() { cancel(errStalled) })
 		defer stall.Stop()
 		// A reader for each attempt: the transport may still be reading the last one's.
 		payload := &progress{
 			ReadSeeker: io.NewSectionReader(data, start, size),
-			moved:      func() { stall.Reset(s.stallBound) },
+			moved:      func() { stall.Reset(remote.stallBound) },
 		}
-		_, err := s.client.PutObject(attempt, &s3.PutObjectInput{Bucket: &s.bucket, Key: &objectKey, Body: payload, ContentLength: &size})
+		_, err := remote.client.PutObject(attempt, &s3.PutObjectInput{Bucket: &remote.bucket, Key: &objectKey, Body: payload, ContentLength: &size})
 		if err != nil && errors.Is(context.Cause(attempt), errStalled) {
 			return errStalled
 		}
@@ -324,19 +324,19 @@ type progress struct {
 	moved func()
 }
 
-func (p *progress) Read(into []byte) (int, error) {
-	p.moved()
-	return p.ReadSeeker.Read(into)
+func (payload *progress) Read(into []byte) (int, error) {
+	payload.moved()
+	return payload.ReadSeeker.Read(into)
 }
 
 // Delete removes an object. S3 answers success for a key that isn't there.
-func (s *S3) Delete(ctx context.Context, key string) error {
+func (remote *S3) Delete(ctx context.Context, key string) error {
 	if !validKey(key) {
-		return s.badKey()
+		return remote.badKey()
 	}
-	objectKey := s.objectKey(key)
-	err := s.request(ctx, func(ctx context.Context) error {
-		_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: &objectKey})
+	objectKey := remote.objectKey(key)
+	err := remote.request(ctx, func(ctx context.Context) error {
+		_, err := remote.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &remote.bucket, Key: &objectKey})
 		return err
 	})
 	if errors.Is(err, ErrNotFound) {

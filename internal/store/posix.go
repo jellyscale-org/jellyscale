@@ -51,8 +51,8 @@ func NewPosix(root string) *Posix {
 }
 
 // Check says in plain words why the location does not answer, or "" when it does.
-func (p *Posix) Check(ctx context.Context) string {
-	info, err := onDisk(ctx, p, func() (fs.FileInfo, error) { return os.Stat(p.path) }, nil)
+func (location *Posix) Check(ctx context.Context) string {
+	info, err := onDisk(ctx, location, func() (fs.FileInfo, error) { return os.Stat(location.path) }, nil)
 	var errno syscall.Errno
 	switch {
 	case errors.Is(err, ErrTimeout):
@@ -73,8 +73,8 @@ func (p *Posix) Check(ctx context.Context) string {
 
 // onDisk makes one disk call in one of the location's slots. A call that is
 // given up on keeps its slot until it returns; discard then closes what it made.
-func onDisk[T any](ctx context.Context, location *Posix, call func() (T, error), discard func(T)) (T, error) {
-	var none T
+func onDisk[Result any](ctx context.Context, location *Posix, call func() (Result, error), discard func(Result)) (Result, error) {
+	var none Result
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
@@ -84,7 +84,7 @@ func onDisk[T any](ctx context.Context, location *Posix, call func() (T, error),
 		return none, &fault{kind: ErrTimeout, location: location.Name, cause: "all slots in use"}
 	}
 	type result struct {
-		value T
+		value Result
 		err   error
 	}
 	returned, abandoned := make(chan result), make(chan struct{})
@@ -114,7 +114,7 @@ func onDisk[T any](ctx context.Context, location *Posix, call func() (T, error),
 }
 
 // fail turns an error of a disk call into the location's fault, and logs it.
-func (p *Posix) fail(err error) error {
+func (location *Posix) fail(err error) error {
 	var known *fault
 	var errno syscall.Errno
 	switch {
@@ -134,49 +134,49 @@ func (p *Posix) fail(err error) error {
 	case errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTEMPTY):
 		kind = ErrBadKey // A folder's key was written.
 	}
-	return report(&fault{kind: kind, location: p.Name, cause: cause})
+	return report(&fault{kind: kind, location: location.Name, cause: cause})
 }
 
-func (p *Posix) notFound() error { return &fault{kind: ErrNotFound, location: p.Name} }
+func (location *Posix) notFound() error { return &fault{kind: ErrNotFound, location: location.Name} }
 
-func (p *Posix) badKey() error {
-	return &fault{kind: ErrBadKey, location: p.Name, cause: "a key that breaks the key rules, or a folder's or a link's"}
+func (location *Posix) badKey() error {
+	return &fault{kind: ErrBadKey, location: location.Name, cause: "a key that breaks the key rules, or a folder's or a link's"}
 }
 
 // open opens the location's folder. One that is gone or can't be opened is
 // unreachable, never empty.
-func (p *Posix) open() (*os.Root, error) {
-	resolved := p.resolved.Load()
+func (location *Posix) open() (*os.Root, error) {
+	resolved := location.resolved.Load()
 	if resolved == nil {
-		target, err := filepath.EvalSymlinks(p.path)
+		target, err := filepath.EvalSymlinks(location.path)
 		if err != nil {
-			return nil, p.unreachable(err)
+			return nil, location.unreachable(err)
 		}
 		resolved = &target
 	}
 	root, err := os.OpenRoot(*resolved)
 	if err != nil {
-		return nil, p.unreachable(err)
+		return nil, location.unreachable(err)
 	}
-	p.resolved.CompareAndSwap(nil, resolved)
+	location.resolved.CompareAndSwap(nil, resolved)
 	return root, nil
 }
 
-func (p *Posix) unreachable(err error) error {
+func (location *Posix) unreachable(err error) error {
 	var errno syscall.Errno
 	cause := "an error with no errno"
 	if errors.As(err, &errno) {
 		cause = unix.ErrnoName(errno)
 	}
-	return &fault{kind: ErrUnreachable, location: p.Name, cause: cause}
+	return &fault{kind: ErrUnreachable, location: location.Name, cause: cause}
 }
 
 // onRoot makes a disk call on the location's folder.
-func onRoot[T any](ctx context.Context, location *Posix, call func(*os.Root) (T, error), discard func(T)) (T, error) {
-	value, err := onDisk(ctx, location, func() (T, error) {
+func onRoot[Result any](ctx context.Context, location *Posix, call func(*os.Root) (Result, error), discard func(Result)) (Result, error) {
+	value, err := onDisk(ctx, location, func() (Result, error) {
 		root, err := location.open()
 		if err != nil {
-			var none T
+			var none Result
 			return none, err
 		}
 		defer root.Close()
@@ -189,8 +189,8 @@ func onRoot[T any](ctx context.Context, location *Posix, call func(*os.Root) (T,
 // is one, and returns that part's key.
 func lookup(root *os.Root, key string) (found string, info fs.FileInfo, err error) {
 	parts := strings.Split(key, "/")
-	for i := range parts {
-		found = strings.Join(parts[:i+1], "/")
+	for end := range parts {
+		found = strings.Join(parts[:end+1], "/")
 		info, err = root.Lstat(found)
 		if err != nil || info.Mode()&fs.ModeSymlink != 0 {
 			break
@@ -209,14 +209,14 @@ func diskObject(key string, info fs.FileInfo) Object {
 }
 
 // Stat describes the file at key. A folder or a link is not a file.
-func (p *Posix) Stat(ctx context.Context, key string) (Object, error) {
+func (location *Posix) Stat(ctx context.Context, key string) (Object, error) {
 	if !validKey(key) {
-		return Object{}, p.fail(p.badKey())
+		return Object{}, location.fail(location.badKey())
 	}
-	return onRoot(ctx, p, func(root *os.Root) (Object, error) {
+	return onRoot(ctx, location, func(root *os.Root) (Object, error) {
 		_, info, err := lookup(root, key)
 		if absent(err) || err == nil && !info.Mode().IsRegular() {
-			return Object{}, p.notFound()
+			return Object{}, location.notFound()
 		}
 		if err != nil {
 			return Object{}, err
@@ -231,24 +231,24 @@ type openFile struct {
 }
 
 // Open reads key from an offset to the end the file has when it is opened.
-func (p *Posix) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
+func (location *Posix) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
 	if !validKey(key) {
-		return nil, Object{}, p.fail(p.badKey())
+		return nil, Object{}, location.fail(location.badKey())
 	}
-	opened, err := onRoot(ctx, p, func(root *os.Root) (openFile, error) {
-		return p.openAt(root, key, from, version)
+	opened, err := onRoot(ctx, location, func(root *os.Root) (openFile, error) {
+		return location.openAt(root, key, from, version)
 	}, func(late openFile) { late.file.Close() })
 	if err != nil {
 		return nil, Object{}, err
 	}
-	body := &diskBody{ctx: ctx, location: p, file: opened.file}
-	return &whole{ReadCloser: body, left: opened.object.Size - from, location: p.Name}, opened.object, nil
+	body := &diskBody{ctx: ctx, location: location, file: opened.file}
+	return &whole{ReadCloser: body, left: opened.object.Size - from, location: location.Name}, opened.object, nil
 }
 
-func (p *Posix) openAt(root *os.Root, key string, from int64, version string) (openFile, error) {
+func (location *Posix) openAt(root *os.Root, key string, from int64, version string) (openFile, error) {
 	_, info, err := lookup(root, key)
 	if absent(err) || err == nil && !info.Mode().IsRegular() {
-		return openFile{}, p.notFound()
+		return openFile{}, location.notFound()
 	}
 	if err != nil {
 		return openFile{}, err
@@ -256,17 +256,17 @@ func (p *Posix) openAt(root *os.Root, key string, from int64, version string) (o
 	// Non-blocking, so that a pipe put where the file was can't hold the open.
 	file, err := root.OpenFile(key, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if absent(err) {
-		return openFile{}, p.notFound()
+		return openFile{}, location.notFound()
 	}
 	if err != nil {
 		return openFile{}, err
 	}
 	opened, err := file.Stat()
 	if err == nil && !opened.Mode().IsRegular() {
-		err = p.notFound()
+		err = location.notFound()
 	}
 	if err == nil && version != "" && version != diskObject(key, opened).ETag {
-		err = &fault{kind: ErrChanged, location: p.Name, cause: "the file's size or time differs"}
+		err = &fault{kind: ErrChanged, location: location.Name, cause: "the file's size or time differs"}
 	}
 	if err == nil {
 		_, err = file.Seek(from, io.SeekStart)
@@ -287,42 +287,35 @@ type diskBody struct {
 	failed   error  // After one, the buffer is not used again.
 }
 
-func (b *diskBody) Read(into []byte) (int, error) {
-	if b.failed != nil {
-		return 0, b.failed
+func (body *diskBody) Read(into []byte) (int, error) {
+	if body.failed != nil {
+		return 0, body.failed
 	}
-	if cap(b.buffer) < len(into) {
-		b.buffer = make([]byte, len(into))
+	if cap(body.buffer) < len(into) {
+		body.buffer = make([]byte, len(into))
 	}
-	buffer := b.buffer[:len(into)]
-	count, err := onDisk(b.ctx, b.location, func() (int, error) { return b.file.Read(buffer) }, nil)
+	buffer := body.buffer[:len(into)]
+	count, err := onDisk(body.ctx, body.location, func() (int, error) { return body.file.Read(buffer) }, nil)
 	copy(into, buffer[:count])
 	if err != nil && err != io.EOF {
-		b.failed = b.location.fail(err)
-		return count, b.failed
+		body.failed = body.location.fail(err)
+		return count, body.failed
 	}
 	return count, err
 }
 
-func (b *diskBody) Close() error { return b.file.Close() }
+func (body *diskBody) Close() error { return body.file.Close() }
 
 // Put writes to a temporary file and renames it, so that a reader sees the old
 // file or the new one, never part of either.
-func (p *Posix) Put(ctx context.Context, key string, body io.Reader) error {
+func (location *Posix) Put(ctx context.Context, key string, body io.Reader) error {
 	if !validKey(key) {
-		return p.fail(p.badKey())
+		return location.fail(location.badKey())
 	}
-	// A folder never used yet is made. One that was there and is gone, such as an
-	// unmounted volume, is not made again.
-	if p.resolved.Load() == nil {
-		if _, err := onDisk(ctx, p, func() (struct{}, error) { return struct{}{}, os.MkdirAll(p.path, 0o755) }, nil); err != nil {
-			return p.fail(err)
-		}
-	}
-	temp, err := onRoot(ctx, p, func(root *os.Root) (openFile, error) {
+	temp, err := onRoot(ctx, location, func(root *os.Root) (openFile, error) {
 		found, info, err := lookup(root, key)
 		if err == nil && (info.Mode()&fs.ModeSymlink != 0 || found == key && info.IsDir()) {
-			return openFile{}, p.badKey()
+			return openFile{}, location.badKey()
 		}
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return openFile{}, err
@@ -332,19 +325,19 @@ func (p *Posix) Put(ctx context.Context, key string, body io.Reader) error {
 	if err != nil {
 		return err
 	}
-	defer p.remove(context.WithoutCancel(ctx), temp.object.Key)
+	defer location.remove(context.WithoutCancel(ctx), temp.object.Key)
 	defer temp.file.Close()
-	if err := p.write(ctx, temp.file, body); err != nil {
+	if err := location.write(ctx, temp.file, body); err != nil {
 		return err
 	}
-	_, err = onRoot(ctx, p, func(root *os.Root) (struct{}, error) {
+	_, err = onRoot(ctx, location, func(root *os.Root) (struct{}, error) {
 		return struct{}{}, root.Rename(temp.object.Key, key)
 	}, nil)
 	return err
 }
 
 // write copies body into file. An error of body is the caller's, not the store's.
-func (p *Posix) write(ctx context.Context, file *os.File, body io.Reader) error {
+func (location *Posix) write(ctx context.Context, file *os.File, body io.Reader) error {
 	buffer := make([]byte, 64<<10)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -352,13 +345,13 @@ func (p *Posix) write(ctx context.Context, file *os.File, body io.Reader) error 
 		}
 		count, readErr := body.Read(buffer)
 		if count > 0 {
-			if _, err := onDisk(ctx, p, func() (int, error) { return file.Write(buffer[:count]) }, nil); err != nil {
-				return p.fail(err)
+			if _, err := onDisk(ctx, location, func() (int, error) { return file.Write(buffer[:count]) }, nil); err != nil {
+				return location.fail(err)
 			}
 		}
 		if readErr == io.EOF {
-			_, err := onDisk(ctx, p, func() (struct{}, error) { return struct{}{}, file.Close() }, nil)
-			return p.fail(err)
+			_, err := onDisk(ctx, location, func() (struct{}, error) { return struct{}{}, file.Close() }, nil)
+			return location.fail(err)
 		}
 		if readErr != nil {
 			return readErr
@@ -367,9 +360,9 @@ func (p *Posix) write(ctx context.Context, file *os.File, body io.Reader) error 
 }
 
 // remove deletes a temporary file that was not renamed, if it can.
-func (p *Posix) remove(ctx context.Context, temp string) {
-	onDisk(ctx, p, func() (struct{}, error) { //nolint:errcheck // A listing of the made location removes what stays.
-		root, err := p.open()
+func (location *Posix) remove(ctx context.Context, temp string) {
+	onDisk(ctx, location, func() (struct{}, error) { //nolint:errcheck // A listing of the made location removes what stays.
+		root, err := location.open()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -406,11 +399,11 @@ func createInDir(ctx context.Context, root *os.Root, dir string) (openFile, erro
 
 // Delete removes the file, and its folder if that leaves it empty, so swept
 // transcode specs don't leave a folder each.
-func (p *Posix) Delete(ctx context.Context, key string) error {
+func (location *Posix) Delete(ctx context.Context, key string) error {
 	if !validKey(key) {
-		return p.fail(p.badKey())
+		return location.fail(location.badKey())
 	}
-	_, err := onRoot(ctx, p, func(root *os.Root) (struct{}, error) {
+	_, err := onRoot(ctx, location, func(root *os.Root) (struct{}, error) {
 		found, info, err := lookup(root, key)
 		if absent(err) {
 			return struct{}{}, nil
@@ -419,7 +412,7 @@ func (p *Posix) Delete(ctx context.Context, key string) error {
 			return struct{}{}, err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 || found == key && info.IsDir() {
-			return struct{}{}, p.badKey()
+			return struct{}{}, location.badKey()
 		}
 		if err := root.Remove(key); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return struct{}{}, err
@@ -435,22 +428,22 @@ func (p *Posix) Delete(ctx context.Context, key string) error {
 
 // List walks the folder tree. The version is made of a file's size and time,
 // which survive a rename, so a moved file can keep its title.
-func (p *Posix) List(ctx context.Context, folder string) ([]Object, []Skipped, error) {
+func (location *Posix) List(ctx context.Context, folder string) ([]Object, []Skipped, error) {
 	folder = strings.TrimSuffix(folder, "/")
 	if folder != "" && !validKey(folder) {
-		return nil, nil, p.fail(p.badKey())
+		return nil, nil, location.fail(location.badKey())
 	}
-	root, err := onDisk(ctx, p, p.open, func(late *os.Root) { late.Close() })
+	root, err := onDisk(ctx, location, location.open, func(late *os.Root) { late.Close() })
 	if err != nil {
-		return nil, nil, p.fail(err)
+		return nil, nil, location.fail(err)
 	}
 	defer root.Close()
-	walk := &diskWalk{ctx: ctx, location: p, root: root}
+	walk := &diskWalk{ctx: ctx, location: location, root: root}
 	if err := walk.start(folder); err != nil {
-		return nil, nil, p.fail(err)
+		return nil, nil, location.fail(err)
 	}
-	slices.SortFunc(walk.objects, func(a, b Object) int { return strings.Compare(a.Key, b.Key) })
-	reportSkipped(p.Name, walk.skipped)
+	slices.SortFunc(walk.objects, func(first, second Object) int { return strings.Compare(first.Key, second.Key) })
+	reportSkipped(location.Name, walk.skipped)
 	return walk.objects, walk.skipped, nil
 }
 
@@ -463,23 +456,23 @@ type diskWalk struct {
 }
 
 // start lists folder. Only a root it can't read is an error.
-func (w *diskWalk) start(folder string) error {
+func (walker *diskWalk) start(folder string) error {
 	if folder == "" {
-		entries, err := w.readDir(".")
+		entries, err := walker.readDir(".")
 		if gaveUp(err) {
 			return err
 		}
 		if err != nil {
-			return w.location.unreachable(err)
+			return walker.location.unreachable(err)
 		}
-		return w.walk(".", entries)
+		return walker.walk(".", entries)
 	}
 	type part struct {
 		key  string
 		info fs.FileInfo
 	}
-	found, err := onDisk(w.ctx, w.location, func() (part, error) {
-		key, info, err := lookup(w.root, folder)
+	found, err := onDisk(walker.ctx, walker.location, func() (part, error) {
+		key, info, err := lookup(walker.root, folder)
 		return part{key, info}, err
 	}, nil)
 	switch {
@@ -488,15 +481,15 @@ func (w *diskWalk) start(folder string) error {
 	case gaveUp(err):
 		return err
 	case err != nil:
-		w.skip(folder, "unreadable")
+		walker.skip(folder, "unreadable")
 		return nil
 	case found.info.Mode()&fs.ModeSymlink != 0:
-		w.skip(found.key, "link")
+		walker.skip(found.key, "link")
 		return nil
 	case !found.info.IsDir():
 		return nil
 	}
-	return w.enter(folder)
+	return walker.enter(folder)
 }
 
 // gaveUp says that the folder stopped answering, or the caller stopped waiting.
@@ -504,42 +497,42 @@ func gaveUp(err error) bool {
 	return errors.Is(err, ErrTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (w *diskWalk) skip(key, kind string) {
-	w.skipped = append(w.skipped, Skipped{Key: key, Kind: kind})
+func (walker *diskWalk) skip(key, kind string) {
+	walker.skipped = append(walker.skipped, Skipped{Key: key, Kind: kind})
 }
 
-func (w *diskWalk) readDir(dir string) ([]fs.DirEntry, error) {
-	return onDisk(w.ctx, w.location, func() ([]fs.DirEntry, error) { return fs.ReadDir(w.root.FS(), dir) }, nil)
+func (walker *diskWalk) readDir(dir string) ([]fs.DirEntry, error) {
+	return onDisk(walker.ctx, walker.location, func() ([]fs.DirEntry, error) { return fs.ReadDir(walker.root.FS(), dir) }, nil)
 }
 
 // enter walks a folder below the root; one it can't read is reported and passed by.
-func (w *diskWalk) enter(dir string) error {
-	entries, err := w.readDir(dir)
+func (walker *diskWalk) enter(dir string) error {
+	entries, err := walker.readDir(dir)
 	if gaveUp(err) {
 		return err
 	}
 	if err != nil {
-		w.skip(dir, "unreadable")
+		walker.skip(dir, "unreadable")
 		return nil
 	}
-	return w.walk(dir, entries)
+	return walker.walk(dir, entries)
 }
 
-func (w *diskWalk) walk(dir string, entries []fs.DirEntry) error {
+func (walker *diskWalk) walk(dir string, entries []fs.DirEntry) error {
 	for _, entry := range entries {
 		key := path.Join(dir, entry.Name())
 		var err error
 		switch {
 		case !validKey(key):
-			w.skip(key, "bad-key")
+			walker.skip(key, "bad-key")
 		case entry.Type()&fs.ModeSymlink != 0:
-			w.skip(key, "link")
+			walker.skip(key, "link")
 		case entry.IsDir():
-			err = w.enter(key)
+			err = walker.enter(key)
 		case !entry.Type().IsRegular():
-			w.skip(key, "unreadable")
+			walker.skip(key, "unreadable")
 		default:
-			err = w.file(key)
+			err = walker.file(key)
 		}
 		if err != nil {
 			return err
@@ -548,18 +541,18 @@ func (w *diskWalk) walk(dir string, entries []fs.DirEntry) error {
 	return nil
 }
 
-func (w *diskWalk) file(key string) error {
-	info, err := onDisk(w.ctx, w.location, func() (fs.FileInfo, error) { return w.root.Lstat(key) }, nil)
+func (walker *diskWalk) file(key string) error {
+	info, err := onDisk(walker.ctx, walker.location, func() (fs.FileInfo, error) { return walker.root.Lstat(key) }, nil)
 	switch {
 	case gaveUp(err):
 		return err
 	case absent(err): // Removed since the folder was read.
 	case err != nil:
-		w.skip(key, "unreadable")
+		walker.skip(key, "unreadable")
 	case !strings.HasPrefix(path.Base(key), tempPrefix):
-		w.objects = append(w.objects, diskObject(key, info))
-	case w.location.Made && time.Since(info.ModTime()) > tempAge:
-		w.location.remove(w.ctx, key) // Left by a Put that never ended.
+		walker.objects = append(walker.objects, diskObject(key, info))
+	case walker.location.Made && time.Since(info.ModTime()) > tempAge:
+		walker.location.remove(walker.ctx, key) // Left by a Put that never ended.
 	}
 	return nil
 }

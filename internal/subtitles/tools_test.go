@@ -153,8 +153,12 @@ func TestSubtitleToolRunsGetTheArgumentsStdinAndDirectoryTheyAlwaysDid(t *testin
 
 var tempName = regexp.MustCompile(`(subtitles|sup|attachments)-\d+`)
 
+// filmInput is the loopback address a run is handed its film at.
+var filmInput = regexp.MustCompile(`http://127\.0\.0\.1:\d+/[0-9a-f]{32}`)
+
 func scrubTemp(text string) string {
 	text = tempName.ReplaceAllString(text, "$1-<n>")
+	text = filmInput.ReplaceAllString(text, "<film>")
 	return strings.ReplaceAll(text, os.TempDir()+"/", "<os tmp>/")
 }
 
