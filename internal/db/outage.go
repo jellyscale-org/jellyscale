@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,9 @@ import (
 type Outage struct {
 	probe *pgx.ConnConfig // Without the tracer, so probing is not itself a failure.
 	pool  *pgxpool.Pool
+	// opened is false while Open runs: a failure then stops the start, and the
+	// refusal reports it.
+	opened atomic.Bool
 
 	mu     sync.Mutex
 	log    *slog.Logger
@@ -41,8 +45,8 @@ type Outage struct {
 // Of is the outage tracker of a pool made by Open, or nil for any other pool.
 // A nil tracker never says Postgres is away.
 func Of(pool *pgxpool.Pool) *Outage {
-	o, _ := outages.Load(pool)
-	tracker, _ := o.(*Outage)
+	value, _ := outages.Load(pool)
+	tracker, _ := value.(*Outage)
 	return tracker
 }
 
@@ -50,69 +54,69 @@ func Of(pool *pgxpool.Pool) *Outage {
 var outages sync.Map
 
 // SetLog says where the lines about Postgres going away and coming back go.
-func (o *Outage) SetLog(log *slog.Logger) {
-	if o == nil {
+func (tracker *Outage) SetLog(log *slog.Logger) {
+	if tracker == nil {
 		return
 	}
-	o.mu.Lock()
-	o.log = log
-	o.mu.Unlock()
+	tracker.mu.Lock()
+	tracker.log = log
+	tracker.mu.Unlock()
 }
 
-// Recent says whether Postgres is away, or was within the last d. A process
+// Recent says whether Postgres is away, or was within the last duration. A process
 // that was cut off from it cannot tell, for that long, who else was.
-func (o *Outage) Recent(d time.Duration) bool {
-	if o == nil {
+func (tracker *Outage) Recent(duration time.Duration) bool {
+	if tracker == nil {
 		return false
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.away || time.Since(o.backAt) < d
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	return tracker.away || time.Since(tracker.backAt) < duration
 }
 
 // Away says whether Postgres is away now.
-func (o *Outage) Away() bool {
-	if o == nil {
+func (tracker *Outage) Away() bool {
+	if tracker == nil {
 		return false
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.away
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	return tracker.away
 }
 
 // AwayFor is how long Postgres has been away without a break, 0 when it is not.
-func (o *Outage) AwayFor() time.Duration {
-	if o == nil {
+func (tracker *Outage) AwayFor() time.Duration {
+	if tracker == nil {
 		return 0
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if !o.away {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if !tracker.away {
 		return 0
 	}
-	return time.Since(o.since)
+	return time.Since(tracker.since)
 }
 
 // Total is how long Postgres has been away in all, the present outage included.
-func (o *Outage) Total() time.Duration {
-	if o == nil {
+func (tracker *Outage) Total() time.Duration {
+	if tracker == nil {
 		return 0
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.away {
-		return o.total + time.Since(o.since)
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.away {
+		return tracker.total + time.Since(tracker.since)
 	}
-	return o.total
+	return tracker.total
 }
 
 // Wait returns once Postgres is not away, or ctx ends.
-func (o *Outage) Wait(ctx context.Context) error {
-	if o != nil {
-		o.mu.Lock()
-		back := o.back
-		away := o.away
-		o.mu.Unlock()
+func (tracker *Outage) Wait(ctx context.Context) error {
+	if tracker != nil {
+		tracker.mu.Lock()
+		back := tracker.back
+		away := tracker.away
+		tracker.mu.Unlock()
 		if away {
 			select {
 			case <-back:
@@ -126,7 +130,7 @@ func (o *Outage) Wait(ctx context.Context) error {
 // Retry runs f again, once Postgres is back, for as long as it fails because
 // Postgres is away. It returns the first other result, or what ends ctx.
 func Retry(ctx context.Context, pool *pgxpool.Pool, f func() error) error {
-	o := Of(pool)
+	tracker := Of(pool)
 	for {
 		err := f()
 		if err == nil || !IsAway(err) {
@@ -142,7 +146,7 @@ func Retry(ctx context.Context, pool *pgxpool.Pool, f func() error) error {
 		case <-ctx.Done():
 			return err
 		}
-		o.Wait(ctx) //nolint:errcheck // ctx.Err() is looked at above.
+		tracker.Wait(ctx) //nolint:errcheck // ctx.Err() is looked at above.
 	}
 }
 
@@ -172,54 +176,64 @@ func IsAway(err error) bool {
 }
 
 // goneAway is called with every error a query or connection met.
-func (o *Outage) goneAway(err error) {
-	if !IsAway(err) {
+func (tracker *Outage) goneAway(err error) {
+	if !tracker.opened.Load() || !IsAway(err) {
 		return
 	}
-	o.mu.Lock()
-	if o.away {
-		o.mu.Unlock()
+	tracker.mu.Lock()
+	if tracker.away {
+		tracker.mu.Unlock()
 		return
 	}
-	o.away, o.since, o.back = true, time.Now(), make(chan struct{})
-	log := o.log
-	o.mu.Unlock()
+	tracker.away, tracker.since, tracker.back = true, time.Now(), make(chan struct{})
+	log := tracker.log
+	tracker.mu.Unlock()
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Warn("Postgres is away; requests that need it wait, and workers go on", "error", err)
-	go o.watch()
+	log.Warn("Postgres is away; requests that need it wait, and workers go on", "cause", awayCause(err))
+	go tracker.watch()
+}
+
+// awayCause says in fixed words why Postgres is away: library text is never
+// logged.
+func awayCause(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "57") {
+		return causeRestarting
+	}
+	return causeConnectionFailed
 }
 
 // watch connects until Postgres answers as a primary, then says so.
-func (o *Outage) watch() {
-	if o.pool != nil {
+func (tracker *Outage) watch() {
+	if tracker.pool != nil {
 		// The connections the pool has are the old server's.
-		o.pool.Reset()
+		tracker.pool.Reset()
 	}
 	for {
-		if o.reachable() {
+		if tracker.reachable() {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	o.mu.Lock()
-	o.away = false
-	o.backAt = time.Now()
-	o.total += time.Since(o.since)
-	close(o.back)
-	log, away := o.log, time.Since(o.since)
-	o.mu.Unlock()
+	tracker.mu.Lock()
+	tracker.away = false
+	tracker.backAt = time.Now()
+	tracker.total += time.Since(tracker.since)
+	close(tracker.back)
+	log, away := tracker.log, time.Since(tracker.since)
+	tracker.mu.Unlock()
 	if log == nil {
 		log = slog.Default()
 	}
 	log.Info("Postgres is back", "was away", away.Round(time.Millisecond))
 }
 
-func (o *Outage) reachable() bool {
+func (tracker *Outage) reachable() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := pgx.ConnectConfig(ctx, o.probe)
+	conn, err := pgx.ConnectConfig(ctx, tracker.probe)
 	if err != nil {
 		return false
 	}
@@ -232,18 +246,18 @@ func (o *Outage) reachable() bool {
 // The tracer is how the failures of every query and connection reach the tracker
 // without each call site reporting its own.
 
-func (o *Outage) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (tracker *Outage) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (o *Outage) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	o.goneAway(data.Err)
+func (tracker *Outage) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	tracker.goneAway(data.Err)
 }
 
-func (o *Outage) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
+func (tracker *Outage) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
 	return ctx
 }
 
-func (o *Outage) TraceConnectEnd(_ context.Context, data pgx.TraceConnectEndData) {
-	o.goneAway(data.Err)
+func (tracker *Outage) TraceConnectEnd(_ context.Context, data pgx.TraceConnectEndData) {
+	tracker.goneAway(data.Err)
 }

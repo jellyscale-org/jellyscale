@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // A new viewer never waits behind a helper (JS-072). Helpers fill every

@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"net/http/httptest"
 	"os"
 	"path/filepath"

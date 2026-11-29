@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // A job queued or taken over at or past the film's last segment has nothing

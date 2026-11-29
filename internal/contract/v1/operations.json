@@ -1,0 +1,120 @@
+{
+  "paths": {
+    "/api": {
+      "get": {
+        "operationId": "identity",
+        "x-who-may-call": "anyone-with-address",
+        "x-why-open": "An app learns which versions and operations to use before anyone signs in. It reveals only that jellyscale runs here, and its release.",
+        "x-refusals": ["unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "identity",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Identity" },
+                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"] }] }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Refusal" },
+                "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Refusal" },
+                "example": { "service": "jellyscale", "reason": "failed", "action": "retry" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/{version}/contract": {
+      "get": {
+        "operationId": "contract",
+        "x-who-may-call": "anyone-with-address",
+        "x-why-open": "The contract names no person, film or operator. Developers read it from a running server.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "x-refusals": ["version-not-served", "not-offered", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "contract",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" },
+                "example": { "openapi": "3.1.0", "info": { "title": "jellyscale", "version": "v1" } }
+              }
+            }
+          },
+          "404": {
+            "description": "version-not-served or not-offered",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Refusal" },
+                "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Refusal" },
+                "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Refusal" },
+                "example": { "service": "jellyscale", "reason": "failed", "action": "retry" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Identity": {
+        "type": "object",
+        "required": ["service", "release", "versions"],
+        "properties": {
+          "service": { "type": "string", "const": "jellyscale" },
+          "release": { "type": "string", "example": "1.0.0" },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["version", "operations"],
+              "properties": {
+                "version": { "type": "string", "example": "v1" },
+                "operations": { "type": "array", "items": { "type": "string" }, "example": ["identity", "contract"] }
+              }
+            }
+          }
+        }
+      },
+      "Refusal": {
+        "type": "object",
+        "required": ["service", "reason", "action"],
+        "properties": {
+          "service": { "type": "string", "const": "jellyscale" },
+          "reason": { "type": "string", "example": "version-not-served" },
+          "action": { "type": "string", "example": "ask-operator" }
+        }
+      }
+    }
+  }
+}

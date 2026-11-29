@@ -5,7 +5,7 @@ package transcode
 import (
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // A viewer's job that waits queued gets the cores of the helpers beside it, though a worker that was killed

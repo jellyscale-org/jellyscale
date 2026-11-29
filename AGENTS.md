@@ -56,6 +56,7 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 - Prefer a functional style where possible.
 - Match the surrounding code.
 - Comment why, not what.
+- Never put a task ID in a test, a function or any application code: not in a name, a comment, a string or a file name. Say what it does or why.
 - Read the engine's page in `docs/engine/` before changing the engine. Update it in the same change when a fact becomes untrue.
 - Put a capability in the published contract before the server serves it.
 - Observe the players a design depends on ([docs/players.md](docs/players.md)). Don't guess.

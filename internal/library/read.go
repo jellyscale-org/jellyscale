@@ -10,7 +10,7 @@ import (
 	"log/slog"
 
 	"jellyscale/internal/media"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 )
 

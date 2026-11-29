@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/store"
 )
 
@@ -56,7 +56,7 @@ func sweeperProcess(id string) {
 	if err != nil {
 		fail("database url", err)
 	}
-	pool, err := db.Open(ctx, dsn)
+	pool, err := dbtest.OpenDSN(ctx, dsn)
 	if err != nil {
 		fail("database", err)
 	}

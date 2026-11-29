@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
@@ -26,7 +27,7 @@ func TestASweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 	r := newRig(t, st)
 	hash := hex32("a")
 	r.seedSpec(t, st, hash, []int64{1000, 1000, 1000}, 3*time.Hour)
-	pool, err := db.Open(context.Background(), r.dsn, db.WithMaxConns(1))
+	pool, err := dbtest.OpenDSN(context.Background(), r.dsn, db.WithMaxConns(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestTheAssetSweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 	putSized(t, e.st, font, 10)
 	putSized(t, e.st, image, 10)
 	e.cache.Put(tg.uri, e.st)
-	pool, err := db.Open(context.Background(), e.r.dsn, db.WithMaxConns(1))
+	pool, err := dbtest.OpenDSN(context.Background(), e.r.dsn, db.WithMaxConns(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestTheAssetSweepOpensOneLockConnectionWhateverTheOrphans(t *testing.T) {
 		}
 		e.cache.Put(tg.uri, e.st)
 		proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
-		pool, err := db.Open(context.Background(), proxy.DSN(), db.WithMaxConns(1))
+		pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN(), db.WithMaxConns(1))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -370,7 +370,7 @@ func TestTheStoredTrackOfAFileChangedBackIsNeverDeletedByTheSweepThatListedItAnO
 			spy := &spyStore{Store: store.NewPosix(s.assets)}
 			cache.Put("file://"+s.assets, spy)
 			proxy := testenv.NewDBProxy(t, s.rig.dsn)
-			pool, err := db.Open(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
+			pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,0 +1,21 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "jellyscale",
+    "version": "v1",
+    "description": "Capitals: path words, version names, parameter names, body field names and true/false values match in any capitals. Opaque identifiers and tokens are exact. Requests: the server ignores parameters and fields its version does not declare, so a stray parameter never changes an answer. A contract version may gain optional request fields; an app sends one that changes what the viewer gets only when identity says the server takes it. A change that breaks a request an app already sends is a new version, served beside the old. Apps tolerate values they don't know: an unknown reason is handled by its action, an unknown action by retry, and an unknown operation is never sent. An answer is jellyscale's only when its body is a JSON object whose service is jellyscale. A foreign answer is handled by status: 5xx, 408, 429 or no answer means retry, any other status means check-address, and a foreign answer is never read as update-app. An app waits at least 15 seconds for an answer, not counting transfer time."
+  },
+  "x-reasons": {
+    "unknown-address": { "status": 404, "action": "check-address", "owner": "Contract", "meaning": "Outside /api, nothing is at this address.", "example": { "service": "jellyscale", "reason": "unknown-address", "action": "check-address" } },
+    "not-offered": { "status": 404, "action": "ask-operator", "owner": "Contract", "meaning": "Under /api, this release doesn't offer that operation or method.", "example": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } },
+    "version-not-served": { "status": 404, "action": "ask-operator", "owner": "Contract", "meaning": "The version named isn't served.", "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } },
+    "unavailable": { "status": 503, "action": "retry", "owner": "Contract", "meaning": "The server hasn't passed its start-up checks, or an operation's database didn't answer within the wait.", "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } },
+    "failed": { "status": 500, "action": "retry", "owner": "Contract", "meaning": "A failure no other reason covers. The log names its cause.", "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } }
+  },
+  "x-actions": {
+    "retry": "The same request may succeed later. Also what an app does for any action it doesn't know.",
+    "update-app": "Update the app. This server won't accept the request as sent.",
+    "ask-operator": "The operator must change the server. The same request fails until they do.",
+    "check-address": "The address is wrong. The same address keeps failing."
+  }
+}

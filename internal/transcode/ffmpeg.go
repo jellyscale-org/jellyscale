@@ -18,7 +18,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/mediatool"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	subs "jellyscale/internal/subtitles"
 )
 

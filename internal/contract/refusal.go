@@ -1,0 +1,34 @@
+package contract
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+// writeRefusal is the one writer of a refusal body: status aside, the service
+// test in the body is what makes an answer jellyscale's own.
+func writeRefusal(writer http.ResponseWriter, status int, reason, action string) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(status)
+	_ = json.NewEncoder(writer).Encode(map[string]any{
+		"service": "jellyscale",
+		"reason":  reason,
+		"action":  action,
+	})
+}
+
+// refuse takes a reason's status and action from the published fragments. An
+// operation may name another action from the published list instead.
+func (server *Server) refuse(writer http.ResponseWriter, name, action string) {
+	item, ok := server.reasons[name]
+	if !ok {
+		LogFailure("api", "an unexpected error at "+Location())
+		writeRefusal(writer, http.StatusInternalServerError, "failed", "retry")
+		return
+	}
+	if action == "" {
+		action = item.Action
+	}
+	writeRefusal(writer, item.Status, name, action)
+	logRefusal(name)
+}

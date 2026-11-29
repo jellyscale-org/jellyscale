@@ -10,7 +10,7 @@ import (
 // what cores() returns and the row of transcode_nodes carries. (D-064, JS-177: transcodeCores only lowers the start, and
 // the figure then moves with what the worker learns; capacity_learn_test.go has the rest.)
 
-// jobCosts are job prices in cores, from the cheapest copy to the dearest AV1 fallback (internal/playback/cost.go).
+// jobCosts are job prices in cores, from the cheapest copy to the dearest AV1 fallback (internal/spec/cost.go).
 var jobCosts = []float64{0.05, 0.8, 1.0, 2.0, 3.2, 4.2}
 
 // A worker that declares nothing counts each of its processors at the reference machine's speed, with no floor, whatever

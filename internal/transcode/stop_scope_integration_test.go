@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // The checks of JS-066 on what a Stop cancels: the jobs of the specs of the

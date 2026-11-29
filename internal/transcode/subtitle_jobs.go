@@ -15,7 +15,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 )

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-029: a Postgres failover, seen from the workers.

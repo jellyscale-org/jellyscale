@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-133: an AV1 copy's fallback is an SVT-AV1 encode (compat/captures/av1-fallback-12.4.md: an H.264 segment cannot

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 )
 

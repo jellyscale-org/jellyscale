@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"jellyscale/internal/metrics"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 
 	"github.com/prometheus/client_golang/prometheus"

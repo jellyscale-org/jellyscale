@@ -13,8 +13,8 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// WithMaxConns and DefaultMaxConns are the names the task implies; Open takes
-// options after the DSN, so its callers do not change. They do not compile yet.
+// OpenDSN takes the same options after the DSN as the server's Open does after
+// its connection settings.
 
 // The pool opens as many connections as it is allowed to and no more, as
 // Postgres sees them: three times as many callers as the limit each hold a
@@ -27,7 +27,7 @@ func TestWithMaxConnsLimitsTheConnectionsPostgresSees(t *testing.T) {
 	}
 	defer watcher.Close(ctx)
 	for _, max := range []int32{3, 12} {
-		pool, err := Open(ctx, testenv.DatabaseURL(t), WithMaxConns(max))
+		pool, err := openDSN(ctx, testenv.DatabaseURL(t), WithMaxConns(max))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func max2(a, b int) int {
 }
 
 func TestOpenWithoutAnOptionUsesTheDefault(t *testing.T) {
-	pool, err := Open(context.Background(), testenv.DatabaseURL(t))
+	pool, err := openDSN(context.Background(), testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

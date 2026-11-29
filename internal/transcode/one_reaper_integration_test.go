@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-030, one reaper: at every cluster size one worker at a time looks for the

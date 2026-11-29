@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-161 (D-044, D-046, D-050): admission by what the workers with room keep at real time, alone or together, and the

@@ -1,0 +1,99 @@
+package contract
+
+import (
+	"errors"
+	"math"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// ServeHTTP routes only paths and methods the joined contract declares. A
+// caller the contract does not name is never served without a sign-in.
+func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if !server.ready.Load() {
+		server.refuse(writer, "unavailable", "")
+		return
+	}
+	if cleaned := path.Clean(request.URL.Path); cleaned != request.URL.Path {
+		// Escaped, so that no character of the path reads to a browser as the
+		// start of another host: it takes a backslash for a slash.
+		target := url.URL{Path: cleaned, RawQuery: request.URL.RawQuery}
+		http.Redirect(writer, request, target.String(), http.StatusTemporaryRedirect)
+		return
+	}
+
+	for _, item := range server.routes {
+		if !strings.EqualFold(item.method, request.Method) {
+			continue
+		}
+		params, ok := matchPath(item.path, request.URL.Path)
+		if !ok {
+			continue
+		}
+		if item.operation.WhoMayCall != "anyone-with-address" {
+			server.refuse(writer, "not-offered", "")
+			return
+		}
+		operation := item.operation.OperationID
+		guard(operation, writer, func(answer http.ResponseWriter) {
+			handlers[operation](server, answer, request, params)
+		})
+		return
+	}
+
+	if request.URL.Path == "/api" || strings.HasPrefix(request.URL.Path, "/api/") {
+		server.refuse(writer, "not-offered", "")
+		return
+	}
+	server.refuse(writer, "unknown-address", "")
+}
+
+// matchPath matches path words without regard to capitals and names each
+// parameter in braces. Identifiers keep their own capitals.
+func matchPath(pattern, pathValue string) (map[string]string, bool) {
+	want := strings.Split(strings.Trim(pattern, "/"), "/")
+	got := strings.Split(strings.Trim(pathValue, "/"), "/")
+	if len(want) != len(got) {
+		return nil, false
+	}
+	params := map[string]string{}
+	for index, word := range want {
+		if strings.HasPrefix(word, "{") && strings.HasSuffix(word, "}") {
+			params[word[1:len(word)-1]] = got[index]
+			continue
+		}
+		if !strings.EqualFold(word, got[index]) {
+			return nil, false
+		}
+	}
+	return params, true
+}
+
+// parseVersion reads the version named in a path. A number too large for this
+// build is treated as newer than anything served: the operator must upgrade.
+func parseVersion(value string) (int, bool) {
+	value = strings.ToLower(value)
+	if !strings.HasPrefix(value, "v") {
+		return 0, false
+	}
+	digits := value[1:]
+	if digits == "" {
+		return 0, false
+	}
+	for _, digit := range digits {
+		if digit < '0' || digit > '9' {
+			return 0, false
+		}
+	}
+	number, err := strconv.Atoi(digits)
+	if errors.Is(err, strconv.ErrRange) {
+		return math.MaxInt, true
+	}
+	if err != nil {
+		return 0, false
+	}
+	return number, true
+}

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-168 (D-046): a film one worker cannot keep at real time is shared with

@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-signin-removal",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Sign-in through the identity provider, and JS-302's bounds.",
+  "tradeoff": "See the product owner's D-20261128-signin-answers for what viewers and operators give up.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Each account's newest provider grants (up to 5) are kept and one refreshed hourly; `access_denied`, or every grant `invalid_grant`, ends its devices; every other failure is not a removal; only grants of the configured issuer and client are used."
+}

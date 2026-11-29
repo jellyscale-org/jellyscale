@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -304,7 +305,7 @@ func TestAWorkerCutOffFromTheDatabaseStopsBeforeItsLeaseLapses(t *testing.T) {
 	source, assets := r.track(t)
 	slow(t)
 	through, cut := blackhole(t, r.dsn)
-	pool, err := db.Open(context.Background(), through)
+	pool, err := dbtest.OpenDSN(context.Background(), through)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +360,7 @@ func TestAWaitForAnExtractionHoldsNoConnectionOfThePool(t *testing.T) {
 	t.Cleanup(open)
 	r.worker(t, nil)
 	j := r.jobs(t)
-	one, err := db.Open(context.Background(), r.dsn, db.WithMaxConns(1))
+	one, err := dbtest.OpenDSN(context.Background(), r.dsn, db.WithMaxConns(1))
 	if err != nil {
 		t.Fatal(err)
 	}

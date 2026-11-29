@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"jellyscale/internal/library"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )

@@ -24,7 +24,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	"jellyscale/internal/dbtest"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/stress"
 )
@@ -186,7 +187,7 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 	if size == 0 {
 		size = db.DefaultMaxConns
 	}
-	pool, err := db.Open(ctx, dsn, db.WithMaxConns(size))
+	pool, err := dbtest.OpenDSN(ctx, dsn, db.WithMaxConns(size))
 	if err != nil {
 		return stress.Step{}, nil, err
 	}

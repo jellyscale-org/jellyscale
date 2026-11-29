@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // A worker proves it is alive by holding a session advisory lock on a

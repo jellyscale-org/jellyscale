@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"jellyscale/internal/library"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -394,7 +394,7 @@ func TestAnAV1FallbackJobIsQueuedAtAnOutputVersionTheReleaseBeforeDoesNotMake(t 
 // The price of the fallback is measured with the commands the worker runs for it, whichever they are: the CPU time of
 // the ffmpeg processes it ran (user plus system, from the test process's children) for each second of film, for a
 // 1080p and a 4K 24 fps AV1 source, logged beside what Cost says; docs/transcoding.md's rows must cover it
-// (internal/playback's TestTheAV1FallbacksPriceCoversTheCPUItsFfmpegUses). It asserts only that the fallback runs on
+// (internal/spec's TestTheAV1FallbacksPriceCoversTheCPUItsFfmpegUses). It asserts only that the fallback runs on
 // the sources the rows name and encodes with SVT-AV1: what a CPU takes depends on the machine a check runs on, so the
 // figures are logged, to be copied into the docs by whoever measures them.
 func TestTheAV1FallbacksCommandsAreMeasuredOnA1080pAndA4KSource(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 
 	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 const ticksPerSecond = 10_000_000

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"jellyscale/internal/media"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
 

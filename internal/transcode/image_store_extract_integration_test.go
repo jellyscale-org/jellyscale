@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
 )
@@ -106,7 +106,7 @@ func TestOneJobAndOneReadStoreEveryImageTrackHoweverManyAsk(t *testing.T) {
 			stopA, stopB := s.metered(t, a), s.metered(t, b)
 			defer stopA()
 			defer stopB()
-			second, err := db.Open(context.Background(), s.dsn)
+			second, err := dbtest.OpenDSN(context.Background(), s.dsn)
 			if err != nil {
 				t.Fatal(err)
 			}

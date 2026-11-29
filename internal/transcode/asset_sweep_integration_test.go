@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
@@ -460,7 +461,7 @@ func TestAnAssetSweepThatLosesPostgresAfterListingRemovesNothing(t *testing.T) {
 			e.putVersion(f, "r1", streams("fp"))
 			e.remove(f)
 			proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
-			pool, err := db.Open(context.Background(), proxy.DSN())
+			pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -523,7 +524,7 @@ func TestAnAssetSweepsPostgresQueriesDoNotGrowWithTheObjects(t *testing.T) {
 			}
 			return false
 		}, nil, nil)
-		pool, err := db.Open(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
+		pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
 		if err != nil {
 			t.Fatal(err)
 		}

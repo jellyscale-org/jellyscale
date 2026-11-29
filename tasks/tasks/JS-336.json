@@ -5,11 +5,13 @@
   "description": "Serves PRODUCT.md: \"The operator is never locked out\" and \"Nothing breaks the viewers' evening\" (D-20261128-identity-provider-only). With sign-in only through the provider, a broken or replaced provider could shut out the operator and orphan every history.",
   "acceptanceCriteria": [
     "While the provider is down or wrong, every device already signed in keeps browsing, playing and keeping its place, the operator's own included; someone signing in is told it is the provider that can't be used, not that they have no access.",
+    "An outage of the provider or of jellyscale shorter than the provider's own sign-in lifetime (30 days by PocketID's default) signs nobody out; after a longer one people sign in again, with everything as it was. The documentation states this (D-20261128-signin-answers).",
     "The server starts and serves signed-in devices with the provider unreachable or refusing it, and tells the operator plainly which of these is wrong, without showing a secret.",
     "Correcting the provider connection in the deployment is enough to sign in again, with every account, history and setting as it was.",
     "When the provider stops saying who is an operator, whoever controls the deployment can name an operator there, and later sign-ins don't undo it until they remove it.",
     "With the provider down, whoever controls the deployment can turn an account off and sign out its devices.",
     "After the provider is replaced or rebuilt and knows people anew, the operator gives each person their old account and history back, also after the person has already signed in afresh; no one is matched by name or email without the operator saying so.",
+    "Devices signed in through an earlier provider keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal at the new provider doesn't reach them until then (D-20261128-signin-answers).",
     "No emergency password, code or link signs anyone in without the provider.",
     "The operator documentation says what to do for each of these."
   ],

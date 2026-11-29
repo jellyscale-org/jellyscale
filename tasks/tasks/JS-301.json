@@ -18,7 +18,7 @@
   "core": true,
   "strong": false,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [],
   "notes": "The foundation every later task adds to. Any connection an app keeps open to the server, if the contract has one, is bounded in how often it may make the server write and closes when its sign-in ends."
 }

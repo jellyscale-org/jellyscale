@@ -1,6 +1,6 @@
 # Copying the film's own video and audio
 
-Facts about the copy path in `internal/playback` and `internal/transcode`, and the keyframe index in `internal/library`. See [README.md](README.md) for how to read this.
+Facts about the copy path in `internal/spec` and `internal/transcode`, and the keyframe index in `internal/library`. See [README.md](README.md) for how to read this.
 
 A copy sends the film's own video in segments, without re-encoding, when the device plays the video but not the container or the audio. It costs about 5 to 8% of the CPU of re-encoding the same 1080p film and keeps the picture exactly.
 

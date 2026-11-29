@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // The two guards of JS-066's one-owner and one-live-job invariants, run against
@@ -31,7 +31,7 @@ func TestSeveralFreeWorkersWokenForOneQueuedJobClaimItOnce(t *testing.T) {
 	const workers, rounds = 6, 200
 	var all []*Worker
 	for i := range workers {
-		pool, err := db.Open(ctx, r.dsn)
+		pool, err := dbtest.OpenDSN(ctx, r.dsn)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,114 +1,113 @@
-// Package db opens the Postgres pool and applies embedded migrations.
+// Package db opens the Postgres pool, applies embedded migrations under one
+// lock, and names a database it cannot start on in the operator's words.
 package db
 
 import (
 	"context"
 	"embed"
-	"fmt"
-	"io/fs"
-	"slices"
+	"net"
 	"strings"
+	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// Replicas can start together, so migrations run under this advisory lock.
-const migrationLock = 7364021
+// Settings are the explicit connection settings a role reads from its
+// configuration. Nothing is taken from PG* or a libpq default.
+type Settings struct {
+	Host     string
+	Port     uint16
+	Name     string
+	User     string
+	Password string
+	TLS      string
+	CAFile   string
+}
 
 // DefaultMaxConns is the pool size when none is asked for. pgx's own default is
 // the CPU count, at least 4, which the control-plane stress run found too few
 // for a process running every role (docs/engine/scale.md).
 const DefaultMaxConns = 16
 
+// startupWait bounds a connection that is accepted but never answers.
+const startupWait = 5 * time.Second
+
 // Option changes how Open sets up the pool.
 type Option func(*pgxpool.Config)
 
 // WithMaxConns sets the most connections the pool opens.
-func WithMaxConns(n int32) Option {
-	return func(cfg *pgxpool.Config) { cfg.MaxConns = n }
+func WithMaxConns(count int32) Option {
+	return func(config *pgxpool.Config) { config.MaxConns = count }
 }
 
-// Open connects to Postgres and brings the schema up to date.
-func Open(ctx context.Context, dsn string, options ...Option) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
+// Open connects with the server's settings and brings the schema up to date.
+func Open(ctx context.Context, settings Settings, options ...Option) (*pgxpool.Pool, error) {
+	if err := checkMigrations(); err != nil {
+		return nil, err
 	}
-	cfg.MaxConns = DefaultMaxConns
+	config, err := configFrom(settings)
+	if err != nil {
+		return nil, tlsRefusal(settings)
+	}
+	config.MaxConns = DefaultMaxConns
 	for _, option := range options {
-		option(cfg)
+		option(config)
 	}
-	outage := &Outage{probe: cfg.ConnConfig.Copy()}
-	cfg.ConnConfig.Tracer = outage
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	outage := &Outage{probe: config.ConnConfig.Copy()}
+	config.ConnConfig.Tracer = outage
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
+		return nil, connectRefusal(err, settings)
 	}
 	outage.pool = pool
 	outages.Store(pool, outage)
-	if err := migrate(ctx, pool); err != nil {
+	// Only connecting and the first answer have a time limit. A wait for another
+	// replica's migration, and a migration, take as long as they take.
+	firstAnswer, cancel := context.WithTimeout(ctx, startupWait)
+	defer cancel()
+	if err := pool.Ping(firstAnswer); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
+		return nil, connectRefusal(err, settings)
 	}
+	if err := migrate(ctx, pool, settings.Name); err != nil {
+		pool.Close()
+		return nil, migrationRefusal(err, settings)
+	}
+	outage.opened.Store(true)
 	return pool, nil
 }
 
-func migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	conn, err := pool.Acquire(ctx)
+func configFrom(settings Settings) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig("")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer conn.Release()
+	// ParseConfig reads libpq defaults and builds a plaintext fallback from
+	// them. Keep only what the configuration file and its secret say.
+	connection := config.ConnConfig
+	connection.Host = settings.Host
+	connection.Port = settings.Port
+	connection.User = settings.User
+	connection.Password = settings.Password
+	connection.Database = settings.Name
+	connection.Fallbacks = nil
+	connection.RuntimeParams = map[string]string{}
+	connection.SSLCertMode = "disable"
+	connection.SSLNegotiation = ""
+	connection.KerberosSrvName = ""
+	connection.KerberosSpn = ""
+	connection.ConnectTimeout = startupWait
+	connection.DialFunc = (&net.Dialer{Timeout: startupWait}).DialContext
 
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLock); err != nil {
-		return err
-	}
-	defer conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLock) //nolint:errcheck
-
-	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		name text PRIMARY KEY,
-		applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		return err
-	}
-
-	entries, err := fs.ReadDir(migrations, "migrations")
+	tlsConfig, err := buildTLS(settings.TLS, settings.Host, settings.CAFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	slices.Sort(names)
-
-	for _, name := range names {
-		var applied bool
-		err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name = $1)", name).Scan(&applied)
-		if err != nil {
-			return err
-		}
-		if applied {
-			continue
-		}
-		body, err := migrations.ReadFile("migrations/" + name)
-		if err != nil {
-			return err
-		}
-		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, string(body)); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			_, err := tx.Exec(ctx, "INSERT INTO schema_migrations (name) VALUES ($1)", name)
-			return err
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	connection.TLSConfig = tlsConfig
+	return config, nil
 }
 
 // CompactID writes a Postgres uuid without dashes, the form a spec names a film

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // A queued job that no worker has claimed yet takes the cores of one worker,

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 const (

@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	"jellyscale/internal/dbtest"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
 
@@ -124,7 +124,7 @@ func (w heldWriter) startJob(t *testing.T, r *rig, j *Jobs) {
 }
 
 func TestAWorkerAWriteOfWhichIsInFlightWhenItsTestEndsIsStoppedWithItBeforeTheNextKitTruncates(t *testing.T) {
-	admin, err := db.Open(context.Background(), testenv.DatabaseURL(t))
+	admin, err := dbtest.OpenDSN(context.Background(), testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestAWorkerAWriteOfWhichIsInFlightWhenItsTestEndsIsStoppedWithItBeforeTheNe
 
 // A test with several workers has every one stopped, and one stopped early in the test is stopped when its stop returns.
 func TestWorkersStartedByOneTestAreAllStoppedWhetherStoppedEarlyOrAtTheEnd(t *testing.T) {
-	admin, err := db.Open(context.Background(), testenv.DatabaseURL(t))
+	admin, err := dbtest.OpenDSN(context.Background(), testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestWorkersStartedByOneTestAreAllStoppedWhetherStoppedEarlyOrAtTheEnd(t *te
 // A worker process the test killed is gone from Postgres too: the backend of a killed client goes on with the
 // statement it was running until it next speaks to the client, which is the same write meeting the next TRUNCATE.
 func TestAWorkerProcessKilledWithAWriteInFlightHasNoSessionRunningWhenItsTestEnds(t *testing.T) {
-	admin, err := db.Open(context.Background(), testenv.DatabaseURL(t))
+	admin, err := dbtest.OpenDSN(context.Background(), testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestAWorkerProcessKilledWithAWriteInFlightHasNoSessionRunningWhenItsTestEnd
 // forgets the nodes, and a worker whose row is forgotten is taken for dead and its job run again. After fresh returns
 // the test has no live worker: its sessions are gone, and fresh did not meet them.
 func TestTheImageStoreKitsFreshNeverRunsUnderALiveWorkerOfItsTest(t *testing.T) {
-	admin, err := db.Open(context.Background(), testenv.DatabaseURL(t))
+	admin, err := dbtest.OpenDSN(context.Background(), testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-105, after the merge queue: checks that force the interleavings the queue

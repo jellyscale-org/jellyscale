@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library/librarytest"
 	"jellyscale/internal/testenv"
 )
@@ -21,7 +21,7 @@ func openDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := testenv.DatabaseURL(t)
 	ctx := context.Background()
-	pool, err := db.Open(ctx, dsn)
+	pool, err := dbtest.OpenDSN(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

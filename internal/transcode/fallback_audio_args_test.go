@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-134: only an HDR copy's fallback has the audio arguments of the restart work (a grid -ss, a -bsf:a drop); the SDR and

@@ -21,7 +21,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/metrics"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-082: every job row records the OutputVersion of what queued it, and a
