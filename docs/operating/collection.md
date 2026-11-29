@@ -80,6 +80,8 @@ A location that doesn't answer changes nothing. One that answers but lost more t
 jellyscale scan request --config <file> --gone <location>
 ```
 
+First fix anything the report says it **could not read**. `--gone` covers the whole location, so it also ends the wait for a file that only moved and can't be read yet, and a film could then be joined with another for good.
+
 A location you take out of the configuration is not held: its films are hidden unless a declared location has them. Copy them first.
 
 **Nothing is renamed or joined while files may only be away.** That is so while a location doesn't answer, answers empty, or has lost more than half of its files, even when their copies are elsewhere: it may be a disk that isn't mounted. It is also so for a film with a held file, or one that couldn't be read. Each film keeps its old name and plays through its copy, and the report says what is waited for. The change goes through when the files are there again, when you take the location out of the configuration, or when you confirm with `--gone`. So if you move and rename most of a location's films elsewhere, run `--gone` once you are done.
