@@ -4,7 +4,7 @@
   "phase": 4,
   "description": "Serves PRODUCT.md: \"A device stays signed in until the viewer or the operator signs it out\" and \"Running it is done from the app\". Until now the operator does this from the deployment.",
   "acceptanceCriteria": [
-    "The admin area lists everyone who has an account, whether they are an operator, and each of their devices with when it was last used.",
+    "The admin area lists everyone who has an account, whether they are an operator, and each of their devices as JS-339 describes them.",
     "The operator signs out one device or all of a person's, and turns an account off and on again; signing out and turning off act within seconds on every replica, and work while the identity provider is down.",
     "The admin area says plainly what is changed at the identity provider instead: adding a person, removing them, and making them an operator.",
     "Nothing here shows what anyone has watched."
@@ -19,7 +19,8 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-334"
+    "JS-334",
+    "JS-339"
   ],
-  "notes": "From stage 4's devices. Who is watching what now is stage 6 (JS-328)."
+  "notes": "From stage 4's devices; viewers' own list and the operator's from the deployment are JS-339. Who is watching what now is stage 6 (JS-328)."
 }

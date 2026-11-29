@@ -9,6 +9,7 @@
     "Octave Web's sign-in is never accepted in a link or in place of a native app's sign-in.",
     "Signing out ends it, and the next person at that browser is not signed in as them again without proving who they are; it also ends after a stated idle time and a stated longest time.",
     "Films, pictures and subtitles play in Chromium and Firefox with this sign-in, directly and behind a proxy that ends HTTPS.",
+    "A web sign-in is in the person's list of devices and is signed out from it like any other (JS-339) (D-20261128-signin-allow-only-plan).",
     "Proven with PocketID in Chromium and Firefox, on a computer and at a phone's screen size.",
     "The operator documentation says what addresses the server and the identity provider need, and what a proxy must pass."
   ],
@@ -22,7 +23,8 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-305"
+    "JS-305",
+    "JS-339"
   ],
-  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own sign-ins is stage 4 (devices)."
+  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339."
 }

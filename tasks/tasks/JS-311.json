@@ -7,12 +7,12 @@
     "A TV shows a short code; a person signed in on a phone or computer, or who signs in through the identity provider then, sees the same code with the device and app asking, approves it, and the TV is signed in as that person, with nothing typed on the TV.",
     "A code lives a short, stated time, the number waiting at once is bounded, and it approves only for the person who approves it.",
     "Guessing codes is bounded without locking the person out of approving their own TV.",
-    "Approving from a web sign-in, and creating any other lasting sign-in from one, needs the provider to show that the person proved who they are again just then: a provider session merely left open is not enough, and the proof is good for that one action, once, and only for minutes. The limits are the provider's: on PocketID a passkey sign-in under a minute old passes without asking, and someone at a browser still signed in to PocketID can add a passkey of their own and pass. The operator documentation says so, what narrows it (a shorter provider session) and where the provider records an added passkey (D-20261128-signin-phone-proof).",
-    "Before being asked, the person is told this browser needs a passkey or other proof it can use; a proof that fails or is left unfinished approves nothing and expires by itself (D-20261128-signin-phone-proof).",
+    "Approving from a web sign-in, and creating any other lasting sign-in from one, needs the provider to show that the person proved who they are again just then: a provider session merely left open is not enough, and the proof is good for that one action, once, and only for minutes. The limits are the provider's: on PocketID a passkey sign-in under a minute old passes without asking, and someone at a browser still signed in to PocketID can add a passkey of their own and pass. The operator documentation says so, what narrows it (a shorter provider session) and where the provider records an added passkey. It is a check, not a guarantee (D-20261128-signin-allow-only-plan, D-20261128-signin-owner-allow-only).",
+    "Before being asked, the person is told this browser needs a passkey or other proof it can use; a proof that fails or is left unfinished approves nothing and expires by itself (D-20261128-signin-allow-only-plan).",
     "When the provider doesn't show that the person was just asked again, nothing is approved and the person is told why.",
     "When the provider can't be reached, nothing is approved and the person is told why; TVs already signed in keep working.",
-    "The TV's sign-in is a device sign-in like any other: it stays until signed out and ends as JS-305 says.",
-    "A person approves from a phone app they are signed in to without proving themselves again, since signing it in needed that (JS-305) (D-20261128-signin-phone-proof).",
+    "The TV's sign-in is a device sign-in like any other: it stays until signed out, ends as JS-305 says, and is in the person's list of devices, where it can be signed out (JS-339).",
+    "A person approves from a phone app they are signed in to without proving themselves again (D-20261128-signin-owner-allow-only).",
     "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it."
   ],
   "domains": [
