@@ -109,9 +109,10 @@ func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	}
 }
 
-// A sign-in a posing app begins, which the person allows, is a second device.
-// The operator signs the account out, which ends both devices and their provider
-// grants; the person can sign in again afterwards.
+// A sign-in a posing app begins, which the person allows, is a second device. The
+// operator signs the account out, which ends both devices and their provider grants.
+// The person signs in again and signs that device out, and each time the grants
+// reach zero.
 func TestPosingSignInShowsAsANewDeviceTheOperatorCanEnd(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -133,13 +134,20 @@ func TestPosingSignInShowsAsANewDeviceTheOperatorCanEnd(t *testing.T) {
 			t.Fatalf("after the operator signed the account out: status %d, want 401: %s", got.status, got.body)
 		}
 	}
-	if grants := deploy.grants(); grants != 0 {
-		t.Fatalf("after the last device went, %d provider grants remain", grants)
-	}
+	waitFor(t, "the provider grants to reach zero after the operator's sign-out", func() bool {
+		return deploy.grants() == 0
+	})
+
 	again, _ := signIn(t, base, person)
 	if got := me(t, base, again); got.status != http.StatusOK {
 		t.Fatalf("after the operator signed the account out, signing in again: status %d: %s", got.status, got.body)
 	}
+	if got := send(t, appClient, http.MethodPost, base+"/api/v1/sign-out", bearer(again), nil); got.status != http.StatusNoContent {
+		t.Fatalf("the device's own sign-out: status %d, want 204: %s", got.status, got.body)
+	}
+	waitFor(t, "the provider grants to reach zero after the last device signed out", func() bool {
+		return deploy.grants() == 0
+	})
 }
 
 // A sign-in code makes at most one device, and none once it has expired or the
@@ -165,7 +173,7 @@ func TestCodeGivesAtMostOneDeviceAndOnlyWhileTheAccountMayUseIt(t *testing.T) {
 			if out, code := deploy.operate("account", "off", "--account", deploy.accountOf(subject)["id"]); code != 0 {
 				t.Fatalf("account off exited %d:\n%s", code, out)
 			}
-		}, http.StatusForbidden, "account-off"},
+		}, http.StatusUnauthorized, "sign-in-ended"},
 		{"account signed out", func(t *testing.T, deploy *deployment, _ *phone, _, subject string) {
 			if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"]); code != 0 {
 				t.Fatalf("account sign-out exited %d:\n%s", code, out)

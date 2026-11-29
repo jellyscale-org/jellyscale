@@ -3,6 +3,7 @@
 package people_test
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"testing"
 
 	"jellyscale/internal/testenv/pocketid"
-	"jellyscale/internal/testenv/servertest"
 )
 
 // A device's credential is read from the Authorization header only, and a
@@ -129,17 +129,22 @@ func signInKeepingSecrets(t *testing.T, base string, person *pocketid.Person) (c
 }
 
 // needles are the forms a secret can take in a stored value: as written, in hex
-// (either case), and in base64.
-func needles(secret string) []string {
+// (either case) and in base64; and for a base64url secret, also its decoded bytes,
+// raw and in hex.
+func needles(secret string) [][]byte {
 	raw := []byte(secret)
-	return []string{
-		secret,
-		hex.EncodeToString(raw),
-		strings.ToUpper(hex.EncodeToString(raw)),
-		base64.StdEncoding.EncodeToString(raw),
-		base64.RawURLEncoding.EncodeToString(raw),
-		base64.RawStdEncoding.EncodeToString(raw),
+	forms := [][]byte{
+		raw,
+		[]byte(hex.EncodeToString(raw)),
+		[]byte(strings.ToUpper(hex.EncodeToString(raw))),
+		[]byte(base64.StdEncoding.EncodeToString(raw)),
+		[]byte(base64.RawURLEncoding.EncodeToString(raw)),
+		[]byte(base64.RawStdEncoding.EncodeToString(raw)),
 	}
+	if decoded, err := base64.RawURLEncoding.DecodeString(secret); err == nil && len(decoded) > 0 {
+		forms = append(forms, decoded, []byte(hex.EncodeToString(decoded)), []byte(strings.ToUpper(hex.EncodeToString(decoded))))
+	}
+	return forms
 }
 
 // What the server keeps holds no secret in any form, and nothing it keeps signs
@@ -163,11 +168,11 @@ func TestStoredRowsHoldNoSecretAndSignNobodyIn(t *testing.T) {
 	secrets := []string{credential, code, verifier, pending, ph.verifier, refreshes[0], deploy.secret}
 
 	for _, table := range deploy.tableNames() {
-		for _, text := range deploy.rowTexts(table) {
+		for _, value := range deploy.storedValues(table) {
 			for _, secret := range secrets {
 				for _, form := range needles(secret) {
-					if strings.Contains(text, form) {
-						t.Fatalf("table %s holds a secret in the form %q", table, form)
+					if bytes.Contains(value, form) {
+						t.Fatalf("table %s holds a secret, in the form %q", table, form)
 					}
 				}
 			}
@@ -237,10 +242,4 @@ func mustPath(t *testing.T, address string) string {
 func (deploy *deployment) tableNames() []string {
 	deploy.t.Helper()
 	return deploy.texts("select table_name::text from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'")
-}
-
-// rowTexts is each row of a table, as the database writes it.
-func (deploy *deployment) rowTexts(table string) []string {
-	deploy.t.Helper()
-	return deploy.texts("select t::text from " + servertest.Quote(table) + " as t")
 }

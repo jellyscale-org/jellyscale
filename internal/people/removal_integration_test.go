@@ -4,6 +4,7 @@ package people_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -46,14 +47,27 @@ func TestRemovedPersonLosesAccessAtTheNextCheck(t *testing.T) {
 	})
 }
 
+// failing reports whether the operator's check column says the last check failed.
+func failing(check string) bool {
+	return strings.HasPrefix(check, "failing since")
+}
+
+// checkOf is the operator's check column for a person's provider subject.
+func (deploy *deployment) checkOf(subject string) string {
+	deploy.t.Helper()
+	return deploy.accountOf(subject)["check"]
+}
+
 // A failing provider is never taken as a removal. A cut connection, a 502, a
-// 503, an invalid_client answer, and an invalid_grant answer while the account
-// has a second grant each leave every device signed in; only the revoked grant
-// is dropped.
+// 503, an invalid_client answer, and a provider down for the whole check each
+// leave every device signed in, and the check says it failed. An invalid_grant on
+// the newest grant drops only that grant: the account's other grant still checks
+// out and the devices stay signed in.
 func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	person := deploy.provider.Person(deploy.viewer("viewer-a"))
+	subject := deploy.viewer("viewer-a")
+	person := deploy.provider.Person(subject)
 	first, _ := signIn(t, base, person)
 	second, _ := signIn(t, base, person)
 	proxy := deploy.provider.Proxy()
@@ -64,14 +78,20 @@ func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 		{"the connection is cut", proxy.CutNextToken},
 		{"the provider answers 502", func() { proxy.AnswerNextToken(http.StatusBadGateway, "bad gateway") }},
 		{"the provider answers 503", func() { proxy.AnswerNextToken(http.StatusServiceUnavailable, "unavailable") }},
-		{"the provider answers invalid_client", func() { proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"invalid_client"}`) }},
+		{"the provider answers invalid_client", func() {
+			proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"invalid_client"}`)
+		}},
+		{"the provider is down for the whole check", func() { proxy.Down(true) }},
 	}
 	for _, row := range rows {
 		refreshes := proxy.RefreshCount()
 		row.arm()
 		deploy.makeChecksDue()
-		waitFor(t, row.name, func() bool { return proxy.RefreshCount() > refreshes && deploy.checksSettled() })
+		waitFor(t, row.name, func() bool {
+			return proxy.RefreshCount() > refreshes && deploy.checksSettled() && failing(deploy.checkOf(subject))
+		})
 		assertSignedIn(t, base, row.name, first, second)
+		proxy.Down(false)
 	}
 
 	if deploy.grants() != 2 {
@@ -79,8 +99,8 @@ func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 	}
 	proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"invalid_grant"}`)
 	deploy.makeChecksDue()
-	waitFor(t, "the revoked grant to be dropped", func() bool {
-		return deploy.grants() == 1 && deploy.checksSettled()
+	waitFor(t, "the revoked grant to be dropped and the other grant checked", func() bool {
+		return deploy.grants() == 1 && deploy.checksSettled() && deploy.checkOf(subject) == "ok"
 	})
 	assertSignedIn(t, base, "after a revoked grant", first, second)
 }

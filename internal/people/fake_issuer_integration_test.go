@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,12 +35,13 @@ const fakeKeyID = "fake-key"
 // the check chooses. Only these checks use it: PocketID gives none of these
 // answers, so its checks reach them only here.
 type fakeProvider struct {
-	t      *testing.T
-	URL    string
-	key    *rsa.PrivateKey
-	mu     sync.Mutex
-	queued [][]byte
-	calls  int
+	t         *testing.T
+	URL       string
+	key       *rsa.PrivateKey
+	mu        sync.Mutex
+	queued    [][]byte
+	calls     int
+	presented []string // the refresh tokens the server presented, in order
 }
 
 func newFakeProvider(t *testing.T) *fakeProvider {
@@ -63,7 +65,7 @@ func (provider *fakeProvider) ServeHTTP(writer http.ResponseWriter, request *htt
 	case "/jwks":
 		writeJSON(writer, provider.keys())
 	case "/token":
-		provider.answerToken(writer)
+		provider.answerToken(writer, request)
 	default:
 		http.NotFound(writer, request)
 	}
@@ -96,10 +98,14 @@ func (provider *fakeProvider) keys() map[string]any {
 
 // answerToken gives the next queued answer. A token request with none queued is
 // a failure of the check's own setup, and answers 500.
-func (provider *fakeProvider) answerToken(writer http.ResponseWriter) {
+func (provider *fakeProvider) answerToken(writer http.ResponseWriter, request *http.Request) {
 	provider.mu.Lock()
 	defer provider.mu.Unlock()
 	provider.calls++
+	_ = request.ParseForm()
+	if refresh := request.PostForm.Get("refresh_token"); refresh != "" {
+		provider.presented = append(provider.presented, refresh)
+	}
 	if len(provider.queued) == 0 {
 		http.Error(writer, "no token answer is queued for this request", http.StatusInternalServerError)
 		return
@@ -116,15 +122,16 @@ func (provider *fakeProvider) tokenCalls() int {
 	return provider.calls
 }
 
-// queue makes the next token request get a token answer whose ID token carries
-// claims, signed with signer, and whose refresh token is refresh.
-func (provider *fakeProvider) queue(claims map[string]any, signer *rsa.PrivateKey, refresh string) {
+// queue makes the next token request get a token answer named name: its access
+// token is "access-" and its refresh token "refresh-" followed by the name, and its
+// ID token carries claims, signed with signer.
+func (provider *fakeProvider) queue(name string, claims map[string]any, signer *rsa.PrivateKey) {
 	provider.t.Helper()
 	answer, err := json.Marshal(map[string]any{
-		"access_token":  "fake-access-" + refresh,
+		"access_token":  "access-" + name,
 		"token_type":    "Bearer",
 		"expires_in":    300,
-		"refresh_token": refresh,
+		"refresh_token": "refresh-" + name,
 		"scope":         "openid profile email offline_access groups",
 		"id_token":      signedToken(provider.t, signer, claims),
 	})
@@ -134,6 +141,13 @@ func (provider *fakeProvider) queue(claims map[string]any, signer *rsa.PrivateKe
 	provider.mu.Lock()
 	defer provider.mu.Unlock()
 	provider.queued = append(provider.queued, answer)
+}
+
+// presentedRefreshTokens are the refresh tokens the server has presented, in order.
+func (provider *fakeProvider) presentedRefreshTokens() []string {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	return slices.Clone(provider.presented)
 }
 
 // signedToken is a compact JWT with these claims, signed RS256 with key.
@@ -252,7 +266,7 @@ func TestIDTokenChecksRefuseForgedAndStaleTokens(t *testing.T) {
 		if row.signer != nil {
 			signer = row.signer
 		}
-		provider.queue(claims, signer, "fake-refresh-"+randomToken(t, 16))
+		provider.queue(row.name, claims, signer)
 		back := send(t, ph.browser, http.MethodGet,
 			deploy.publicAddress+"/api/v1/sign-in/return?code=fake-code&state="+url.QueryEscape(state), nil, nil)
 		if !row.refused {
@@ -286,7 +300,7 @@ func TestSubjectChangedOnRefreshKeepsTheAccount(t *testing.T) {
 	start := ph.open()
 	nonce := queryParam(t, start.location, "nonce")
 	state := queryParam(t, start.location, "state")
-	provider.queue(idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute)), provider.key, "refresh-0")
+	provider.queue("first", idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute)), provider.key)
 	back := send(t, ph.browser, http.MethodGet,
 		deploy.publicAddress+"/api/v1/sign-in/return?code=fake-code&state="+url.QueryEscape(state), nil, nil)
 	created := ph.exchange(queryParam(t, back.location, "code"))
@@ -295,13 +309,21 @@ func TestSubjectChangedOnRefreshKeepsTheAccount(t *testing.T) {
 	}
 	credential := stringField(t, created.object(t), "credential")
 
-	provider.queue(idClaims(provider.URL, other, "", time.Now().Add(5*time.Minute)), provider.key, "refresh-1")
+	otherClaims := idClaims(provider.URL, other, "", time.Now().Add(5*time.Minute))
+	otherClaims["groups"] = []string{"operators"}
+	provider.queue("other-person", otherClaims, provider.key)
 	deploy.makeChecksDue()
 	waitFor(t, "the periodic check to reach the provider", func() bool {
 		return provider.tokenCalls() >= 2 && deploy.checksSettled()
 	})
 	if got := me(t, base, credential); got.status != http.StatusOK {
 		t.Fatalf("after a refresh for another person: status %d, want 200: %s", got.status, got.body)
+	}
+	if got := me(t, base, credential).object(t)["isOperator"]; got != false {
+		t.Fatalf("after a refresh that names the operators group for another person, isOperator is %v, want false", got)
+	}
+	if presented := provider.presentedRefreshTokens(); !slices.Equal(presented, []string{"refresh-first"}) {
+		t.Fatalf("the server presented refresh tokens %v, want the one it was given: [refresh-first]", presented)
 	}
 	if !deploy.hasAccount(subject) || deploy.hasAccount(other) {
 		t.Fatalf("after a refresh for another person, the operator's list is:\n%s", deploy.listedAccounts())

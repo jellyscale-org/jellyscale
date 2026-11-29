@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,42 +122,42 @@ func (deploy *deployment) operate(args ...string) (string, int) {
 	return servertest.Run(deploy.t, deploy.env, append(args, "--config", deploy.config)...)
 }
 
-// accounts reads the operator's list. Its first line names the columns, and each
-// later line is one account: every value is read under the name of its column,
-// wherever the column sits. The last column may hold spaces, as a check's wording does.
+// accountColumns are the columns `account list` prints, in the order the design gives them.
+var accountColumns = []string{"id", "issuer", "subject", "name", "email", "state", "isOperator", "devices", "check"}
+
+// parseAccountList reads the operator's list as the design words it: a header line
+// with exactly the column names, then one line per account, with the columns
+// separated by a single tab and an empty value left empty.
+func parseAccountList(t *testing.T, out string) []map[string]string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	header := strings.Split(lines[0], "\t")
+	if !slices.Equal(header, accountColumns) {
+		t.Fatalf("the list's header is %q, want the design's columns %q:\n%s", header, accountColumns, out)
+	}
+	accounts := []map[string]string{}
+	for _, line := range lines[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != len(header) {
+			t.Fatalf("an account line has %d columns, its header has %d: %q", len(fields), len(header), line)
+		}
+		account := map[string]string{}
+		for index, name := range header {
+			account[name] = fields[index]
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts
+}
+
+// accounts reads the operator's list through parseAccountList.
 func (deploy *deployment) accounts() []map[string]string {
 	deploy.t.Helper()
 	out, code := deploy.operate("account", "list")
 	if code != 0 {
 		deploy.t.Fatalf("account list exited %d:\n%s", code, out)
 	}
-	var lines []string
-	for _, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) == 0 {
-		return nil
-	}
-	names := strings.Fields(lines[0])
-	var accounts []map[string]string
-	for _, line := range lines[1:] {
-		fields := strings.Fields(line)
-		if len(fields) < len(names) {
-			deploy.t.Fatalf("an account line has fewer values than the %d columns named by its header: %q\n%s", len(names), line, out)
-		}
-		account := map[string]string{}
-		for index, name := range names {
-			if index == len(names)-1 {
-				account[name] = strings.Join(fields[index:], " ")
-			} else {
-				account[name] = fields[index]
-			}
-		}
-		accounts = append(accounts, account)
-	}
-	return accounts
+	return parseAccountList(deploy.t, out)
 }
 
 // accountOf is the operator's row for a person's provider subject.
@@ -227,6 +228,39 @@ func (deploy *deployment) texts(query string) []string {
 	return texts
 }
 
+// storedValues is each value a table's rows hold, as the bytes the database keeps:
+// a text value as written, and a bytea value as its raw bytes.
+func (deploy *deployment) storedValues(table string) [][]byte {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	rows, err := conn.Query(context.Background(), "select * from "+servertest.Quote(table))
+	if err != nil {
+		deploy.t.Fatalf("read table %s: %v", table, err)
+	}
+	defer rows.Close()
+	var values [][]byte
+	for rows.Next() {
+		row, err := rows.Values()
+		if err != nil {
+			deploy.t.Fatalf("read a row of %s: %v", table, err)
+		}
+		for _, value := range row {
+			switch typed := value.(type) {
+			case nil:
+			case []byte:
+				values = append(values, typed)
+			default:
+				values = append(values, []byte(fmt.Sprint(typed)))
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		deploy.t.Fatalf("read table %s: %v", table, err)
+	}
+	return values
+}
+
 // count reads a count from the deployment's database.
 func (deploy *deployment) count(query string) int {
 	deploy.t.Helper()
@@ -245,9 +279,11 @@ func (deploy *deployment) makeChecksDue() {
 	servertest.RunSQL(deploy.t, deploy.db.Name, "update provider_grants set check_at = now()")
 }
 
-// checksSettled is whether the periodic check has passed every grant that was due.
+// checksSettled is whether the periodic check has passed the newest grant of every
+// account. The check reads only an account's newest grant, so an older grant stays
+// due, and waiting for it would wait forever.
 func (deploy *deployment) checksSettled() bool {
-	return deploy.count("select count(*)::text from provider_grants where check_at <= now()") == 0
+	return deploy.count(`select count(*)::text from (select distinct on (account_id) check_at from provider_grants order by account_id, created_at desc, id desc) as newest where check_at <= now()`) == 0
 }
 
 // reply is what a server sent back.
