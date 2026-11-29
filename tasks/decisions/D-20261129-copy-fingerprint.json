@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-copy-fingerprint",
+  "date": "2026-11-29",
+  "by": "tech-lead",
+  "task": "JS-304",
+  "brief": "A cheap way to catch same-size edits without rereading the collection, and three other design points.",
+  "tradeoff": "An edit that leaves the version token unchanged, or changes media outside the samples without changing the description, is missed; a very large index row is accepted unmeasured; some bad files are retried daily.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Each copy is checked by a description fingerprint when its token is new, and its facts, track IDs and seek data are unused until then; a reading is one content identity and fingerprint, and a copy that can't be fingerprinted is reread per token with new IDs. MKV: the Info, Tracks, Chapters and Tags elements and each attachment's description, every one ffmpeg honours; MP4: the whole moov. Reads are pinned to the token and bounded (64 requests, 512 MiB, shared with the index on a first read, total unchanged); a result commits only under the lease with the row still on the checked token; checks go before first reads and don't pause for viewer jobs. Index limits stay high; keyframes and image cue points go over limit independently, keyframes read first, and neither blocks sending the original. A reading probe's failure is the file's only on exit 1 with invalid-data text, after store, limit and memory causes are ruled out; other failures say reading failed. Cue points stay in the reading row, loaded only where needed; real rips are measured in JS-315. The proof repeats every edit trial plus attachment reorder, tags-only and second-SeekHead edits, touch and re-upload, copies that split and rejoin, no use of an unchecked row, forced races, and bounds on disk and object storage."
+}
