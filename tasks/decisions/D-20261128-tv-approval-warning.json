@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-tv-approval-warning",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-311",
+  "brief": "The lead explained remote phishing of TV sign-in (RFC 8628 section 5.4): someone sends their TV's code or link and talks a person into approving it, which proving who they are doesn't stop. The lead recommended a confirmation that the TV is in front of them, with a warning: 'Only approve a TV you can see. If someone sent you this code, don't approve it.'",
+  "tradeoff": "One more thing to confirm at each TV approval, and someone can't approve a TV that is out of their sight, such as a relative's far away. It lowers the risk and doesn't remove it.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"That sounds legit. Let's go with that then.\""
+}
