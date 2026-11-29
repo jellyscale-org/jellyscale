@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261129-undo-joined-titles",
+  "date": "2026-11-29",
+  "title": "An operator can separate two films joined by mistake",
+  "source": "JS-303 design",
+  "description": "A naming mistake that gave two films the same name, year included, would join them; renaming back would not separate them or their histories.",
+  "bringBack": "An operator is seen with two different films joined.",
+  "status": "open",
+  "notes": ""
+}
