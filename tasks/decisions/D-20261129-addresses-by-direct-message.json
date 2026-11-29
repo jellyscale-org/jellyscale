@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-addresses-by-direct-message",
+  "date": "2026-11-29",
+  "by": "owner",
+  "task": "delivery",
+  "brief": "How Octave learns where to reach a running jellyscale.",
+  "tradeoff": "The address is not on the issue board, so a new Octave session has to be sent it again.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"Make sure to keep any public ingress or Telnet ingress off of GitHub as much as possible when you're communicating with Octave on how to access any dogfooded APIs. Those should go as a direct message to the Octave web session.\" Read as Tailnet. No address of a running installation, public or Tailnet, goes into an issue, comment, pull request, commit or file; it is sent to the Octave web session directly."
+}

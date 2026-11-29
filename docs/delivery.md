@@ -103,3 +103,4 @@ Priorities and the order of the plan are the product owner's alone. The lead nev
 - Send Octave an issue labelled `from:jellyscale` for each change to the contract, saying what each platform must do, and for anything jellyscale needs from it. Search its issues first. Don't work around it here.
 - Octave's requests arrive as issues labelled `from:fluster` (its former name). Every one goes to the product owner before any work, batched into one triage brief after a task. The lead labels each, posts the product owner's comment and closes declined ones.
 - In an issue, say what a viewer or operator needs, why, and how to see it.
+- No address of a running installation, public or Tailnet, goes on GitHub: not in an issue, comment, pull request, commit or file. Send how to reach a running jellyscale to the Octave web session as a direct message, and say in the issue only that it was sent that way (D-20261129-addresses-by-direct-message).
