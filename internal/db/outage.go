@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,9 @@ import (
 type Outage struct {
 	probe *pgx.ConnConfig // Without the tracer, so probing is not itself a failure.
 	pool  *pgxpool.Pool
+	// opened is false while Open runs: a failure then stops the start, and the
+	// refusal reports it.
+	opened atomic.Bool
 
 	mu     sync.Mutex
 	log    *slog.Logger
@@ -48,12 +52,6 @@ func Of(pool *pgxpool.Pool) *Outage {
 
 // outages holds the tracker of each pool Open made; a pool lives as long as the process.
 var outages sync.Map
-
-// slogDiscard keeps a tracker whose owner has not named a logger quiet: its
-// lines belong to the first operation that reads the database.
-func slogDiscard() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
 
 // SetLog says where the lines about Postgres going away and coming back go.
 func (tracker *Outage) SetLog(log *slog.Logger) {
@@ -179,7 +177,7 @@ func IsAway(err error) bool {
 
 // goneAway is called with every error a query or connection met.
 func (tracker *Outage) goneAway(err error) {
-	if !IsAway(err) {
+	if !tracker.opened.Load() || !IsAway(err) {
 		return
 	}
 	tracker.mu.Lock()
@@ -193,8 +191,18 @@ func (tracker *Outage) goneAway(err error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Warn("Postgres is away; requests that need it wait, and workers go on")
+	log.Warn("Postgres is away; requests that need it wait, and workers go on", "cause", awayCause(err))
 	go tracker.watch()
+}
+
+// awayCause says in fixed words why Postgres is away: library text is never
+// logged.
+func awayCause(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "57") {
+		return causeRestarting
+	}
+	return causeConnectionFailed
 }
 
 // watch connects until Postgres answers as a primary, then says so.

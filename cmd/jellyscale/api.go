@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -17,14 +15,10 @@ import (
 	"jellyscale/internal/db"
 )
 
-// databaseWait bounds a start-up that a Postgres accepting connections but
-// never answering would otherwise hold open.
-const databaseWait = 5 * time.Second
-
 func runAPI(args []string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("Not started: a crash at %s. Report it with its location.\n", crashSite())
+			fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
 			os.Exit(1)
 		}
 	}()
@@ -73,9 +67,7 @@ func runAPI(args []string) {
 		TLS:      cfg.Database.TLS,
 		CAFile:   cfg.Database.CAFile,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), databaseWait)
-	defer cancel()
-	pool, err := db.Open(ctx, settings)
+	pool, err := db.Open(context.Background(), settings)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -85,7 +77,7 @@ func runAPI(args []string) {
 	server.Ready()
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
-		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", location(), cfg.Listen)
+		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
 		os.Exit(1)
 	}
 }
@@ -123,31 +115,4 @@ type serverErrors struct{}
 func (serverErrors) Write(data []byte) (int, error) {
 	contract.LogFailure("api", "an unexpected error at "+contract.Location())
 	return len(data), nil
-}
-
-// location names where a serving failure was handled.
-func location() string {
-	_, file, line, ok := runtime.Caller(1)
-	if !ok {
-		return "an unknown location"
-	}
-	return fmt.Sprintf("%s:%d", filepath.Base(file), line)
-}
-
-// crashSite names the file and line of the first frame outside this recovery.
-func crashSite() string {
-	var programCounter [16]uintptr
-	count := runtime.Callers(2, programCounter[:])
-	frames := runtime.CallersFrames(programCounter[:count])
-	for {
-		frame, ok := frames.Next()
-		if !ok {
-			return "an unknown location"
-		}
-		file := filepath.Base(frame.File)
-		if strings.HasPrefix(frame.Function, "runtime.") || (file == "api.go" && strings.HasSuffix(frame.Function, ".func1")) {
-			continue
-		}
-		return fmt.Sprintf("%s:%d", file, frame.Line)
-	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -17,11 +18,10 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	if cleaned := path.Clean(request.URL.Path); cleaned != request.URL.Path {
-		target := cleaned
-		if request.URL.RawQuery != "" {
-			target += "?" + request.URL.RawQuery
-		}
-		http.Redirect(writer, request, target, http.StatusTemporaryRedirect)
+		// Escaped, so that no character of the path reads to a browser as the
+		// start of another host: it takes a backslash for a slash.
+		target := url.URL{Path: cleaned, RawQuery: request.URL.RawQuery}
+		http.Redirect(writer, request, target.String(), http.StatusTemporaryRedirect)
 		return
 	}
 

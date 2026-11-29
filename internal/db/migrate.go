@@ -152,7 +152,8 @@ func checkMigrations() error {
 }
 
 func badMigrationFiles() error {
-	return named(fmt.Sprintf("an unexpected error at %s while checking the database. Report it with its location", here()))
+	cause, advice := unexpectedCause(here(1))
+	return stepRefusal(cause, "checking the database", advice)
 }
 
 func latestRevision() (int, error) {

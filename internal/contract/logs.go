@@ -5,84 +5,80 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
 
-// A log line is written at most once per key per minute. The count in the line
-// is the count since the last line for that key: only the first event in a
-// minute writes a line, and none of what was asked for is in the key.
-type logKey struct {
-	kind      string
-	name      string
-	operation string
+// countedLine is a log line less its count, which goes between the two parts.
+// Nothing of what was asked for is in it, so there are only ever a few.
+type countedLine struct {
+	before string
+	after  string
 }
 
 var (
-	logMu     sync.Mutex
-	lastLines = map[logKey]time.Time{}
+	logMu  sync.Mutex
+	counts = map[countedLine]int{}
 )
 
-func logOnce(key logKey, message string) {
-	now := time.Now()
+// countEvent counts one event of a line. The first opens a minute, and when it
+// ends the line is written once with every event of that minute.
+// shortcut: a process that stops loses its open minute's counts; write them out
+// when the server gets a graceful shutdown.
+func countEvent(line countedLine) {
 	logMu.Lock()
-	first, seen := lastLines[key]
-	if seen && now.Sub(first) < time.Minute {
-		logMu.Unlock()
-		return
+	defer logMu.Unlock()
+	if counts[line] == 0 {
+		time.AfterFunc(time.Minute, func() { writeCount(line) })
 	}
-	lastLines[key] = now
+	counts[line]++
+}
+
+func writeCount(line countedLine) {
+	logMu.Lock()
+	count := counts[line]
+	delete(counts, line)
 	logMu.Unlock()
-	slog.Default().Info(message)
+	slog.Default().Info(fmt.Sprintf("%s%d%s", line.before, count, line.after))
 }
 
 func logRefusal(reason string) {
-	logOnce(logKey{kind: "refusal", name: reason}, fmt.Sprintf("Refused 1 with reason %s in the last minute.", reason))
+	countEvent(countedLine{before: "Refused ", after: " with reason " + reason + " in the last minute."})
 }
 
 // LogFailure names a failure and the operation it happened in. Causes are from
 // the fixed list in the design; a caller never passes a library error or a
 // value from a request.
 func LogFailure(operation, cause string) {
-	logOnce(logKey{kind: "failure", name: cause, operation: operation}, fmt.Sprintf("Failed %s in %s: 1 in the last minute.", cause, operation))
+	countEvent(countedLine{before: "Failed " + cause + " in " + operation + ": ", after: " in the last minute."})
 }
 
 // Location names the file and line where a failure was handled.
 func Location() string {
-	return location(1)
-}
-
-// CrashLocation names the file and line of the first frame outside the
-// contract edge, so a crash reports where it happened rather than where it was
-// caught.
-func CrashLocation() string {
-	var programCounter [16]uintptr
-	count := runtime.Callers(2, programCounter[:])
-	frames := runtime.CallersFrames(programCounter[:count])
-	for {
-		frame, more := frames.Next()
-		if !edgeFile(filepath.Base(frame.File)) {
-			return fmt.Sprintf("%s:%d", filepath.Base(frame.File), frame.Line)
-		}
-		if !more {
-			break
-		}
-	}
-	return location(1)
-}
-
-func edgeFile(name string) bool {
-	switch name {
-	case "logs.go", "response.go", "router.go", "refusal.go", "server.go", "contract.go":
-		return true
-	}
-	return false
-}
-
-func location(skip int) string {
-	_, file, line, ok := runtime.Caller(skip + 1)
+	_, file, line, ok := runtime.Caller(1)
 	if !ok {
 		return "an unknown location"
 	}
 	return fmt.Sprintf("%s:%d", filepath.Base(file), line)
+}
+
+// CrashLocation names where a recovered panic happened. Only the deferred
+// function that recovered it may call this: past that function and the
+// runtime's own frames, the first frame is the one that panicked.
+func CrashLocation() string {
+	var programCounters [16]uintptr
+	// Skipped: runtime.Callers, this function and the deferred one.
+	count := runtime.Callers(3, programCounters[:])
+	frames := runtime.CallersFrames(programCounters[:count])
+	for {
+		frame, more := frames.Next()
+		inRuntime := strings.HasPrefix(frame.Function, "runtime.") || strings.HasPrefix(frame.Function, "internal/runtime/")
+		if frame.Function != "" && !inRuntime {
+			return fmt.Sprintf("%s:%d", filepath.Base(frame.File), frame.Line)
+		}
+		if !more {
+			return "an unknown location"
+		}
+	}
 }

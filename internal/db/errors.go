@@ -10,10 +10,16 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// here names the file and line where a failure was handled, as the start-up
-// messages promise. Library text is never part of it.
-func here() string {
-	_, file, line, ok := runtime.Caller(1)
+const (
+	causeConnectionFailed = "the connection to Postgres failed"
+	causeRestarting       = "Postgres is restarting or shutting down"
+)
+
+// here names the file and line where a failure was handled, skip calls above
+// the caller of here, as the start-up messages promise. Library text is never
+// part of it.
+func here(skip int) string {
+	_, file, line, ok := runtime.Caller(skip + 1)
 	if !ok {
 		return "an unknown location"
 	}
@@ -32,6 +38,12 @@ func named(message string) error {
 	return &refusal{"Not started: " + message + "."}
 }
 
+// stepRefusal names a failure that has no message of its own. The advice is a
+// sentence, and its full stop ends the line.
+func stepRefusal(cause, step, advice string) error {
+	return &refusal{fmt.Sprintf("Not started: %s while %s. %s", cause, step, advice)}
+}
+
 func connectRefusal(err error, settings Settings) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
@@ -47,7 +59,7 @@ func connectRefusal(err error, settings Settings) error {
 			return cannotReach(settings)
 		}
 		cause, advice := fixedCause(pgErr.Code)
-		return named(fmt.Sprintf("%s while connecting to Postgres. %s", cause, advice))
+		return stepRefusal(cause, "connecting to Postgres", advice)
 	}
 
 	message := strings.ToLower(err.Error())
@@ -66,6 +78,7 @@ func tlsRefusal(settings Settings) error {
 }
 
 func migrationRefusal(err error, settings Settings) error {
+	handled := here(1)
 	var already *refusal
 	if errors.As(err, &already) {
 		return already
@@ -76,13 +89,13 @@ func migrationRefusal(err error, settings Settings) error {
 			return named("database.user may not create the tables jellyscale needs. Grant it that right, then start again")
 		}
 		cause, advice := fixedCause(pgErr.Code)
-		return named(fmt.Sprintf("%s while migrating the database. %s", cause, advice))
+		return stepRefusal(cause, "migrating the database", advice)
 	}
 	if strings.Contains(strings.ToLower(err.Error()), "certificate") && settings.TLS != "disable" {
 		return tlsRefusal(settings)
 	}
-	cause, advice := fixedCause("")
-	return named(fmt.Sprintf("%s while migrating the database. %s", cause, advice))
+	cause, advice := unexpectedCause(handled)
+	return stepRefusal(cause, "migrating the database", advice)
 }
 
 func fixedCause(code string) (string, string) {
@@ -95,13 +108,17 @@ func fixedCause(code string) (string, string) {
 		return "Postgres's disk is full", "Free disk space."
 	}
 	if strings.HasPrefix(code, "08") {
-		return "the connection to Postgres failed", "Check database.host, database.port and that Postgres is running."
+		return causeConnectionFailed, "Check database.host, database.port and that Postgres is running."
 	}
 	if code == "57P01" || code == "57P02" || code == "57P03" {
-		return "Postgres is restarting or shutting down", "Start again once Postgres is up."
+		return causeRestarting, "Start again once Postgres is up."
 	}
 	if code != "" {
 		return "SQLSTATE " + code, "Check the database, then start again."
 	}
-	return fmt.Sprintf("an unexpected error at %s", here()), "Report it with its location."
+	return unexpectedCause(here(1))
+}
+
+func unexpectedCause(location string) (string, string) {
+	return "an unexpected error at " + location, "Report it with its location."
 }

@@ -32,8 +32,7 @@ type Settings struct {
 // for a process running every role (docs/engine/scale.md).
 const DefaultMaxConns = 16
 
-// startupWait bounds a connection that is accepted but never answers, and the
-// checks that follow it.
+// startupWait bounds a connection that is accepted but never answers.
 const startupWait = 5 * time.Second
 
 // Option changes how Open sets up the pool.
@@ -46,28 +45,18 @@ func WithMaxConns(count int32) Option {
 
 // Open connects with the server's settings and brings the schema up to date.
 func Open(ctx context.Context, settings Settings, options ...Option) (*pgxpool.Pool, error) {
+	if err := checkMigrations(); err != nil {
+		return nil, err
+	}
 	config, err := configFrom(settings)
 	if err != nil {
 		return nil, tlsRefusal(settings)
-	}
-	return OpenConfig(ctx, config, settings, options...)
-}
-
-// OpenConfig opens a pool from a config a caller already made, and applies the
-// same migration checks as Open. It exists so test code can own its DSN.
-func OpenConfig(ctx context.Context, config *pgxpool.Config, settings Settings, options ...Option) (*pgxpool.Pool, error) {
-	if err := checkMigrations(); err != nil {
-		return nil, err
 	}
 	config.MaxConns = DefaultMaxConns
 	for _, option := range options {
 		option(config)
 	}
 	outage := &Outage{probe: config.ConnConfig.Copy()}
-	// No v1 operation reads the database, and a start-up failure is named by
-	// its refusal, so the tracer has nothing to say yet. A domain sets its own
-	// logger when it begins to read.
-	outage.SetLog(slogDiscard())
 	config.ConnConfig.Tracer = outage
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -75,7 +64,11 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, settings Settings, 
 	}
 	outage.pool = pool
 	outages.Store(pool, outage)
-	if err := pool.Ping(ctx); err != nil {
+	// Only connecting and the first answer have a time limit. A wait for another
+	// replica's migration, and a migration, take as long as they take.
+	firstAnswer, cancel := context.WithTimeout(ctx, startupWait)
+	defer cancel()
+	if err := pool.Ping(firstAnswer); err != nil {
 		pool.Close()
 		return nil, connectRefusal(err, settings)
 	}
@@ -83,6 +76,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, settings Settings, 
 		pool.Close()
 		return nil, migrationRefusal(err, settings)
 	}
+	outage.opened.Store(true)
 	return pool, nil
 }
 

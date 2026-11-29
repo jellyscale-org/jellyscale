@@ -37,9 +37,7 @@ type fragment struct {
 	Reasons    map[string]reason                     `json:"x-reasons"`
 	Actions    map[string]json.RawMessage            `json:"x-actions"`
 	Paths      map[string]map[string]json.RawMessage `json:"paths"`
-	Components struct {
-		Schemas map[string]json.RawMessage `json:"schemas"`
-	} `json:"components"`
+	Components map[string]map[string]json.RawMessage `json:"components"`
 }
 
 type route struct {
@@ -115,7 +113,12 @@ func join(source fs.FS) (*joined, error) {
 			}
 			actions[action] = true
 		}
-		for schema := range part.Components.Schemas {
+		for component := range part.Components {
+			if component != "schemas" {
+				return nil, fmt.Errorf("%s: components.%s is not a section this release knows", name, component)
+			}
+		}
+		for schema := range part.Components["schemas"] {
 			if schemas[schema] {
 				return nil, fmt.Errorf("schema %s is defined twice", schema)
 			}
