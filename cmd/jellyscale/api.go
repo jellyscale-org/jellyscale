@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -13,15 +14,31 @@ import (
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
+	"jellyscale/internal/people"
 )
 
 func runAPI(args []string) {
-	defer reportCrash()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
+			os.Exit(1)
+		}
+	}()
 	clearPostgresEnv()
 
-	cfg := readConfig(configFlag(args))
-	password := databasePassword()
-	dependencies := &contract.Dependencies{}
+	path := configFlag(args)
+	cfg, err := config.Read(path)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	password, passwordErr := config.Password()
+	clientSecret, sealKey, secretsErr := config.IdentitySecrets()
+	if err := errors.Join(passwordErr, secretsErr); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress}
 	server, err := contract.New(dependencies)
 	if err != nil {
 		fmt.Printf("Not started: %s.\n", err)
@@ -50,56 +67,25 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.DB = pool
+	signIns, err := people.New(pool, people.Settings{
+		Identity:      cfg.Identity,
+		PublicAddress: cfg.PublicAddress,
+		ClientSecret:  clientSecret,
+		SealKey:       sealKey,
+	})
+	if err != nil {
+		fmt.Printf("Not started: an unexpected error at %s. Report it with its location.\n", contract.Location())
+		os.Exit(1)
+	}
+	dependencies.People = signIns
 
 	server.Ready()
+	go signIns.CheckSignIns(context.Background())
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
 		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
 		os.Exit(1)
 	}
-}
-
-// reportCrash names where a role or a command crashed. Only a deferred call of
-// it recovers.
-func reportCrash() {
-	if recovered := recover(); recovered != nil {
-		fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
-		os.Exit(1)
-	}
-}
-
-func readConfig(path string) config.Config {
-	cfg, err := config.Read(path)
-	if err != nil {
-		refuse(err.Error())
-	}
-	return cfg
-}
-
-func databasePassword() string {
-	password, err := config.Password()
-	if err != nil {
-		refuse(err.Error())
-	}
-	return password
-}
-
-func databaseSettings(cfg config.Config, password string) db.Settings {
-	return db.Settings{
-		Host:     cfg.Database.Host,
-		Port:     cfg.Database.Port,
-		Name:     cfg.Database.Name,
-		User:     cfg.Database.User,
-		Password: password,
-		TLS:      cfg.Database.TLS,
-		CAFile:   cfg.Database.CAFile,
-	}
-}
-
-// refuse prints why nothing started, one line for each problem, and exits.
-func refuse(lines ...string) {
-	fmt.Println(strings.Join(lines, "\n"))
-	os.Exit(1)
 }
 
 func configFlag(args []string) string {
@@ -115,6 +101,18 @@ func configFlag(args []string) string {
 	fmt.Println("Not started: name the configuration file with --config.")
 	os.Exit(1)
 	return ""
+}
+
+func databaseSettings(cfg config.Config, password string) db.Settings {
+	return db.Settings{
+		Host:     cfg.Database.Host,
+		Port:     cfg.Database.Port,
+		Name:     cfg.Database.Name,
+		User:     cfg.Database.User,
+		Password: password,
+		TLS:      cfg.Database.TLS,
+		CAFile:   cfg.Database.CAFile,
+	}
 }
 
 // clearPostgresEnv keeps the settings of libpq and pgx from becoming the

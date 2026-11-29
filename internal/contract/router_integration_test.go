@@ -36,7 +36,7 @@ func TestPanicAfterPartialWriteIsARefusalAndAFailureLine(t *testing.T) {
 		t.Errorf("the answer is not a failed refusal: %q", result.Body.String())
 	}
 
-	awaitLogLine(t, &lines, "Failed a crash at ")
+	awaitLogLine(t, &lines, "in panic-probe")
 	logged := lines.String()
 	if !strings.Contains(logged, "Failed a crash at ") || !strings.Contains(logged, ".go:") {
 		t.Errorf("no failure line naming the crash's location:\n%s", logged)

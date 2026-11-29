@@ -1,5 +1,5 @@
 // Package config reads and checks the one configuration file an operator gives
-// a role. It holds no secret: the database password comes from the environment.
+// a role. It holds no secret: every secret comes from the environment.
 package config
 
 import (
@@ -13,8 +13,10 @@ import (
 
 // Config is what the file sets. Values have passed their shape checks.
 type Config struct {
-	Listen   string
-	Database Database
+	Listen        string
+	PublicAddress string // Where apps and browsers reach the server.
+	Database      Database
+	Identity      Identity
 	// Locations are in the order the file first names them. Made is the name of
 	// the one for what the server makes; the others are for films.
 	Locations []Location
@@ -30,8 +32,15 @@ type key struct {
 }
 
 func allKeys() []key {
-	keys := append(listenKeys(), databaseKeys()...)
-	return append(keys, key{name: madeKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}})
+}
+
+// secretVariables are the settings that may not be written in the file, and the
+// environment variable each is read from.
+var secretVariables = map[string]string{
+	"database.password":     "JELLYSCALE_DATABASE_PASSWORD",
+	"identity.clientSecret": "JELLYSCALE_IDENTITY_CLIENT_SECRET",
+	"identity.sealKey":      "JELLYSCALE_IDENTITY_SEAL_KEY",
 }
 
 // Read reads path and checks every line. All problems are reported in one run.
@@ -65,8 +74,8 @@ func Read(path string) (Config, error) {
 			problems = append(problems, fmt.Sprintf("Not started: line %d of %s is not a key = value line.", line, path))
 			continue
 		}
-		if name == "database.password" {
-			problems = append(problems, fmt.Sprintf("Not started: setting database.password is at line %d of %s. Remove that line and set JELLYSCALE_DATABASE_PASSWORD in the environment instead. Its value is not shown.", line, path))
+		if variable, secret := secretVariables[name]; secret {
+			problems = append(problems, fmt.Sprintf("Not started: setting %s is at line %d of %s. Remove that line and set %s in the environment instead. Its value is not shown.", name, line, path, variable))
 			continue
 		}
 		entry, ok := known[name]
@@ -105,6 +114,7 @@ func Read(path string) (Config, error) {
 			}
 		}
 	}
+	problems = append(problems, identityProblems(seen)...)
 	locations, locationProblems := readLocations(path, locationNames, seen, values)
 	problems = append(problems, locationProblems...)
 	if len(problems) > 0 {
@@ -117,9 +127,11 @@ func Read(path string) (Config, error) {
 		tls = "verify-full"
 	}
 	return Config{
-		Locations: locations,
-		Made:      values[madeKey],
-		Listen:    values["listen"],
+		Listen:        values["listen"],
+		PublicAddress: values["publicAddress"],
+		Identity:      identityFrom(values),
+		Locations:     locations,
+		Made:          values[madeKey],
 		Database: Database{
 			Host:   values["database.host"],
 			Port:   uint16(port),

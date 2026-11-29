@@ -19,6 +19,8 @@ func main() {
 		runScanRequest(os.Args[3:])
 	case len(os.Args) >= 3 && os.Args[1] == "scan" && os.Args[2] == "report":
 		runScanReport(os.Args[3:])
+	case len(os.Args) >= 2 && os.Args[1] == "account":
+		runAccount(os.Args[2:])
 	case len(os.Args) >= 3 && os.Args[1] == "location" && os.Args[2] == "check":
 		runLocationCheck(os.Args[3:])
 	default:

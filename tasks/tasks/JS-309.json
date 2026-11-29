@@ -6,11 +6,13 @@
   "acceptanceCriteria": [
     "Each person has one place and one played mark per title, whichever device or version they watched; an older or late report never undoes a newer one.",
     "A place reached on one device is where another device starts within seconds.",
-    "A viewer can mark a title played or not played.",
+    "A viewer can mark a title, season or show played or not played; a season or show marks every episode it holds, specials aside. Marked played, a title leaves Continue watching, is no longer part-way and Play starts it from the beginning; its place is kept, and marking it not played before it is watched again brings the place back. Which episodes of a season or show were played before it was marked is not restored (D-20261129-octave-triage-2).",
+    "A viewer can forget their place in a title, or in every episode of a season or show: it starts from the beginning and is no longer part-way, and whether it is played doesn't change. A forgotten place does not come back (D-20261129-octave-triage-2).",
     "Films and Shows lists, and a show's seasons and episodes, say for each title whether this viewer has played it and whether they are part-way through it, without a request per title. A season is played when every episode it holds is played, a show when every episode it holds, specials aside, is played; either is started when only some of those are played or one is part-way; a new episode makes a played show no longer played (D-20261128-octave-triage-324-328, D-20261128-architecture-questions).",
     "Continue watching lists the titles in progress and each show's next episode, newest first, the same on every device.",
     "A show the viewer had caught up on comes back when a new episode arrives, unless they had taken it off.",
     "A viewer can take a title or a show off Continue watching and keep its place; it stays off, also when a new episode arrives, until they watch it again (D-20261128-architecture-questions).",
+    "A viewer can put back on Continue watching a title or show they took off, without watching it (D-20261129-octave-triage-2).",
     "A special is never offered as a show's next episode, its arrival brings no show back, and watching one doesn't change which episode is next; a special part-way watched is listed as a title in progress (D-20261128-architecture-questions).",
     "Answer times for a list that says this are measured for a viewer with a long history on a collection of 10,000 titles and stated.",
     "Nothing shows one viewer what another watched."

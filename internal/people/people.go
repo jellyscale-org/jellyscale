@@ -1,0 +1,138 @@
+// Package people is who someone is: accounts made by signing in at the
+// operator's identity provider, their profiles and signed-in devices, and
+// noticing that the provider no longer lets them in. It knows no HTTP serving.
+package people
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/config"
+)
+
+// Refusal is why something was not done, as the contract names its reason.
+type Refusal string
+
+func (refusal Refusal) Error() string { return string(refusal) }
+
+// Failure is a refusal that comes of the provider or the connection to it, with
+// what the log may say of why: fixed words, never a request's, the provider's or
+// a library's text.
+type Failure struct {
+	Refusal Refusal
+	Cause   string
+}
+
+func (failure Failure) Error() string { return string(failure.Refusal) + ": " + failure.Cause }
+
+func (failure Failure) Unwrap() error { return failure.Refusal }
+
+// unavailable is a sign-in that can't be checked now, and why.
+func unavailable(cause string) error { return Failure{Refusal: ProviderUnavailable, Cause: cause} }
+
+const (
+	SignInEnded         Refusal = "sign-in-ended"
+	NotSignedIn         Refusal = "not-signed-in"
+	AccountOff          Refusal = "account-off"
+	NoAccess            Refusal = "no-access"
+	ProviderUnavailable Refusal = "provider-unavailable"
+	ProviderRefused     Refusal = "provider-refused"
+	ProviderCannotRenew Refusal = "provider-cannot-renew"
+	PermissionLeftOut   Refusal = "permission-left-out"
+)
+
+const (
+	databaseWait = 5 * time.Second
+	providerWait = 10 * time.Second
+)
+
+// Settings are how this installation reaches its identity provider.
+type Settings struct {
+	config.Identity
+	PublicAddress string
+	ClientSecret  string
+	SealKey       []byte // 32 bytes.
+}
+
+// Service signs people in and keeps their sign-ins.
+type Service struct {
+	pool       *pgxpool.Pool
+	settings   Settings
+	sealer     cipher.AEAD
+	client     *http.Client // Every request to the provider.
+	discovered atomic.Pointer[oidc.Provider]
+}
+
+// New makes the service. The provider is not asked for anything until it is
+// needed, so a server starts with the provider down.
+func New(pool *pgxpool.Pool, settings Settings) (*Service, error) {
+	block, err := aes.NewCipher(settings.SealKey)
+	if err != nil {
+		return nil, err
+	}
+	sealer, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{pool: pool, settings: settings, sealer: sealer, client: &http.Client{Timeout: providerWait}}, nil
+}
+
+// seal and open bind a value to its purpose and, for a grant, its row, so that
+// one moved elsewhere does not open.
+func (service *Service) seal(plain []byte, purpose ...string) []byte {
+	return service.sealer.Seal(nil, nil, plain, []byte(strings.Join(purpose, "\x00")))
+}
+
+func (service *Service) open(sealed []byte, purpose ...string) ([]byte, error) {
+	return service.sealer.Open(nil, nil, sealed, []byte(strings.Join(purpose, "\x00")))
+}
+
+// grantPurpose names a provider token kept for an account under the configured
+// issuer and client.
+func (service *Service) grantPurpose(accountID string) []string {
+	return []string{"provider grant", accountID, service.settings.Issuer, service.settings.ClientID}
+}
+
+func isOperator(identity config.Identity, issuer, subject string, groups []string) bool {
+	if issuer != identity.Issuer {
+		return false
+	}
+	if slices.Contains(identity.Operators, subject) {
+		return true
+	}
+	return identity.OperatorGroup != "" && slices.Contains(groups, identity.OperatorGroup)
+}
+
+// randomToken is 32 random bytes, for a credential, a code, a state or a nonce.
+func randomToken() string {
+	buffer := make([]byte, 32)
+	_, _ = rand.Read(buffer) // It never fails.
+	return base64.RawURLEncoding.EncodeToString(buffer)
+}
+
+// hashOf is what is stored of a credential or a code.
+func hashOf(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+// inTransaction runs work in one transaction, bounded by the wait an app is
+// promised for the database.
+func inTransaction(ctx context.Context, pool *pgxpool.Pool, work func(context.Context, pgx.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return work(ctx, tx) })
+}

@@ -16,7 +16,14 @@ Nothing of the new server. This section lists each capability as it lands, in th
 
 - **Sign in and watch — the API and the `api` start (JS-301):** an app can learn that jellyscale runs at an address, which versions it serves and what each version offers, without signing in; a developer can read the published contract from the running server. An operator starts the `api` role with one configuration file, and replicas agree on a database before any of them answers. No viewer data is served yet.
 - **Sign in and watch — where films are kept:** an operator declares each place films are kept, and the place for what the server makes, on a local disk or in object storage, each with its own credentials from the environment, and `jellyscale location check` says before rollout what would be refused and which places answer. No role writes a place yet.
-- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operators/collection.md](operators/collection.md)). Nothing serves the titles yet, and the worker role only scans.
+
+### Collection
+
+- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operating/collection.md](operating/collection.md)). Nothing serves the titles yet, and the worker role only scans.
+
+### People
+
+- **Sign in on a phone (JS-305):** the API for a phone app to sign a person in on the operator's identity provider and stay signed in, sign-out, operators chosen by the provider, removals at the provider noticed within an hour, and the operator's account commands ([operating/sign-in.md](operating/sign-in.md)). Exercised against PocketID 2.19.3 by the integration tests, once with a passkey from Chromium's virtual authenticator, and once from an Android emulator's browser with a login code; not by Octave's apps, which don't use it yet, and with no passkey on a real phone.
 
 ## What is in the tree
 

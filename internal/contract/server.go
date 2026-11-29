@@ -5,10 +5,15 @@ package contract
 
 import (
 	"encoding/json"
+	"fmt"
+	"io/fs"
+	"maps"
 	"net/http"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/people"
 )
 
 const release = "1.0.0"
@@ -18,14 +23,25 @@ type handler func(*Server, http.ResponseWriter, *http.Request, map[string]string
 
 var handlers = map[string]handler{}
 
+// fragmentOf names the fragment that declares each domain's operation.
+var fragmentOf = map[string]string{}
+
 func register(name string, answer handler) {
 	handlers[name] = answer
+}
+
+// registerIn is register for a domain's operation, declared in its fragment.
+func registerIn(fragment, name string, answer handler) {
+	register(name, answer)
+	fragmentOf[name] = fragment
 }
 
 // Dependencies are the services handlers need. A lane adds a handler without
 // changing New's signature: it adds a field here and reads it from Server.
 type Dependencies struct {
-	DB *pgxpool.Pool
+	DB            *pgxpool.Pool
+	People        *people.Service
+	PublicAddress string // Where apps and browsers reach the server.
 }
 
 // Server answers the contract's operations and refuses everything else.
@@ -37,6 +53,8 @@ type Server struct {
 	operations []string
 	ready      atomic.Bool
 	deps       *Dependencies
+	// returnAddresses is where a sign-in returns to, for each app value.
+	returnAddresses map[string]string
 }
 
 // New joins the fragments and checks that every operation has one handler and
@@ -47,6 +65,11 @@ func New(deps *Dependencies) (*Server, error) {
 	joined, err := join(fragments)
 	if err != nil {
 		return nil, err
+	}
+	for name, fragment := range fragmentOf {
+		if _, err := fs.Stat(fragments, version+"/"+fragment); err != nil {
+			return nil, fmt.Errorf("handler %s has no operation", name)
+		}
 	}
 	identity, err := json.Marshal(map[string]any{
 		"service": "jellyscale",
@@ -59,13 +82,18 @@ func New(deps *Dependencies) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	returnAddresses := map[string]string{}
+	for _, item := range joined.routes {
+		maps.Copy(returnAddresses, item.operation.ReturnAddress)
+	}
 	return &Server{
-		document:   joined.document,
-		identity:   identity,
-		routes:     joined.routes,
-		reasons:    joined.reasons,
-		operations: joined.operations,
-		deps:       deps,
+		document:        joined.document,
+		identity:        identity,
+		routes:          joined.routes,
+		reasons:         joined.reasons,
+		operations:      joined.operations,
+		deps:            deps,
+		returnAddresses: returnAddresses,
 	}, nil
 }
 

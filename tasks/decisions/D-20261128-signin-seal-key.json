@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-signin-seal-key",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Technical points left open by the JS-305 sign-in design.",
+  "tradeoff": "One Allow press per phone sign-in, one more secret for the operator, and publishing the contract waits for Octave's scheme.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Refresh tokens and pending sign-ins are sealed with JELLYSCALE_IDENTITY_SEAL_KEY, its own environment secret, never stored."
+}

@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261129-playback-problem-reports",
+  "date": "2026-11-29",
+  "title": "An app reports a playback problem the operator can read",
+  "source": "Octave #333",
+  "description": "A failure only the player sees, such as a stall or a decoder error, would reach the operator. PRODUCT.md promises the server's failures are reported, not viewers' reports.",
+  "bringBack": "When stage 6 is split, with failures seen on players that the server's own record of a playback missed.",
+  "status": "open",
+  "notes": ""
+}

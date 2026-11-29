@@ -33,13 +33,8 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		if !ok {
 			continue
 		}
-		if item.operation.WhoMayCall != "anyone-with-address" {
-			server.refuse(writer, "not-offered", "")
-			return
-		}
-		operation := item.operation.OperationID
-		guard(operation, writer, func(answer http.ResponseWriter) {
-			handlers[operation](server, answer, request, params)
+		guard(item.operation.OperationID, writer, func(answer http.ResponseWriter) {
+			server.serve(item.operation, answer, request, params)
 		})
 		return
 	}
@@ -49,6 +44,41 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	server.refuse(writer, "unknown-address", "")
+}
+
+// serve runs a declared operation for a version that is served and a caller
+// the contract names.
+func (server *Server) serve(operation operation, writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if named, versioned := params["version"]; versioned && !server.servedVersion(writer, named) {
+		return
+	}
+	switch operation.WhoMayCall {
+	case "anyone-with-address":
+	case "signed-in-device":
+		signed, ok := server.signedIn(writer, request, operation.OperationID)
+		if !ok {
+			return
+		}
+		request = signed
+	default:
+		server.refuse(writer, "not-offered", "")
+		return
+	}
+	handlers[operation.OperationID](server, writer, request, params)
+}
+
+// servedVersion refuses a version that isn't served.
+func (server *Server) servedVersion(writer http.ResponseWriter, named string) bool {
+	number, ok := parseVersion(named)
+	if ok && number == 1 {
+		return true
+	}
+	action := "update-app"
+	if number > 1 {
+		action = "ask-operator"
+	}
+	server.refuse(writer, "version-not-served", action)
+	return false
 }
 
 // matchPath matches path words without regard to capitals and names each

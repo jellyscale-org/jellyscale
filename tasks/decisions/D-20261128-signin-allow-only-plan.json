@@ -1,0 +1,14 @@
+{
+  "id": "D-20261128-signin-allow-only-plan",
+  "date": "2026-11-28",
+  "by": "product-owner",
+  "task": "PRODUCT.md; tasks/order.txt; JS-305, JS-307, JS-310, JS-311, JS-319, JS-326, JS-334 to JS-336, JS-339",
+  "brief": "Planning D-20261128-signin-owner-allow-only. Stands in for D-20261128-signin-phone-proof, keeping what the owner's decision leaves standing.",
+  "tradeoff": "What D-20261128-signin-owner-allow-only gives up. Also: a person PocketID refuses is left on PocketID's page, which doesn't say who can give access, and the server can't say why that sign-in failed. After a changed client ID, removals don't reach older devices until the person signs in again or the operator signs them out. Each phone sign-in costs an Allow press. On PocketID, someone at a browser still signed in can also add their own passkey, or act within a minute of a passkey sign-in, and approve a TV from the web as that person, an operator's reach included. Nobody is alerted to a new device; it is seen only by looking. With an operator group set, anyone who unticks Groups is refused until they sign in again. A provider that doesn't ask for Allow when told to is not supported; one that can't show a fresh proof can't approve TVs from the web; PocketID is supported in tested version 2 releases only. Stage 1 grows by one task.",
+  "decision": "change",
+  "serves": "PRODUCT.md: \"Joining and signing in are easy and safe\", \"a viewer can see and sign out each of their devices\", \"Only the people the operator lets in can sign in\" and \"The operator is never locked out.\"",
+  "entry": "Phone sign-in asks for Allow only. Approving a TV from the web keeps the fresh proof, stated as a check and not a guarantee. A person's own list of devices, with sign-out of one, and the operator's from the deployment, are a task of their own (JS-339) right after phone sign-in (JS-305) and before anyone's account is moved; the admin area's list stays in stage 4 (JS-335). PocketID stays, with a refusal said by its page and the app together. A changed client ID signs nobody out and doesn't stop the start; the operator can end the older devices at once. Phones return by a private-use address, not through a host Octave owns. A sign-in without the groups it needs is refused rather than let in as a viewer.",
+  "replaces": [
+    "D-20261128-signin-phone-proof"
+  ]
+}

@@ -10,6 +10,7 @@
     "Each setting has one home: the documentation says which are deployment and which are the admin area, and a setting written in the wrong place is reported, never silently ignored or overwritten.",
     "A fresh install works with stated defaults before the operator changes anything.",
     "Two operators changing settings at once never silently undo each other.",
+    "Every change made in the admin area is recorded with who made it and when, and operators can read the record; it holds nothing anyone watched (D-20261129-octave-triage-2).",
     "A change that gives anyone more access needs the operator to prove who they are again; taking access away never does.",
     "Octave gets an issue saying what the admin area serves and what its screens must do."
   ],
@@ -28,5 +29,5 @@
     "JS-311",
     "JS-316"
   ],
-  "notes": "Later settings join with their own feature: storage budget (JS-318), The Movie Database (JS-331), upload share and away-from-home quality (JS-324), collections (JS-338), versions made ahead (JS-332), people and devices (JS-335), profiles, access and limits (JS-326). No setting is added that no viewer or operator outcome needs."
+  "notes": "Later settings join with their own feature: storage budget (JS-318), The Movie Database (JS-331), upload share and away-from-home quality (JS-324), collections (JS-338), versions made ahead (JS-332), people and devices (JS-335), profiles, access and limits (JS-326). No setting is added that no viewer or operator outcome needs. The proof before giving more access is JS-311's, with the same limits (D-20261128-signin-allow-only-plan)."
 }

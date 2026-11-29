@@ -98,6 +98,21 @@ func migrationRefusal(err error, settings Settings) error {
 	return stepRefusal(cause, "migrating the database", advice)
 }
 
+// Cause names a failed query in the fixed words of the logs and messages, never
+// library text. location is where the failure was handled.
+func Cause(err error, location string) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		cause, _ := fixedCause(pgErr.Code)
+		return cause
+	}
+	if IsAway(err) {
+		return causeConnectionFailed
+	}
+	cause, _ := unexpectedCause(location)
+	return cause
+}
+
 func fixedCause(code string) (string, string) {
 	switch code {
 	case "25006":

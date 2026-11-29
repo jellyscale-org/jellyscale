@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-signin-consent",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Technical points left open by the JS-305 sign-in design.",
+  "tradeoff": "One Allow press per phone sign-in, one more secret for the operator, and publishing the contract waits for Octave's scheme.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Phone sign-in sends prompt=consent, not login; showing consent on every such request is a requirement of the provider."
+}

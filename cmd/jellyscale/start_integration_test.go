@@ -37,12 +37,12 @@ func TestBadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 		{
 			name:  "an unknown setting is named by its line",
 			lines: servertest.WithAppended(good, "databse.host = 127.0.0.1"),
-			want:  []string{"line 7 of {file}"},
+			want:  []string{"line 11 of {file}"},
 		},
 		{
 			name:  "a setting given twice is named with both lines",
 			lines: servertest.WithAppended(good, "listen = 127.0.0.1:0"),
-			want:  []string{"setting listen is set again at line 7", "first set at line 1"},
+			want:  []string{"setting listen is set again at line 11", "first set at line 1"},
 		},
 		{
 			name:   "a value of the wrong shape is named and never shown",
@@ -54,7 +54,7 @@ func TestBadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 			name:   "a password in the file is refused and its value not shown",
 			lines:  servertest.WithAppended(good, "database.password = "+secret),
 			secret: secret,
-			want:   []string{"setting database.password is at line 7 of {file}", "JELLYSCALE_DATABASE_PASSWORD"},
+			want:   []string{"setting database.password is at line 11 of {file}", "JELLYSCALE_DATABASE_PASSWORD"},
 		},
 		{
 			name:       "a missing password variable is named",
@@ -65,13 +65,13 @@ func TestBadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 		{
 			name:  "every problem is reported in one run",
 			lines: servertest.WithAppended(servertest.WithoutLine(good, 3), "databse.host = 127.0.0.1"),
-			want:  []string{"setting database.name is missing", "line 6 of {file}"},
+			want:  []string{"setting database.name is missing", "line 10 of {file}"},
 		},
 		{
 			name:   "a mistyped password key is named by its line, its value not shown",
 			lines:  servertest.WithAppended(good, "database.pasword = "+secret),
 			secret: secret,
-			want:   []string{"line 7 of {file}"},
+			want:   []string{"line 11 of {file}"},
 		},
 		{
 			name:   "a connection URL as the host is refused and not shown",
