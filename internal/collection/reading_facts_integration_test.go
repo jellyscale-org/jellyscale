@@ -65,6 +65,13 @@ func markedFilm(t *testing.T, extension string) []byte {
 	return madeFilm(t, extension, slices.Concat(args, maps, codecs, marks)...)
 }
 
+// mp4Tracks are markedFilm's tracks in MP4, which also flags the first track of
+// each kind as the default one.
+func mp4Tracks() []string {
+	return []string{"Audio|eng|default", "Audio|fre|commentary", "Audio|", "Audio|eng|audioDescription",
+		"Subtitle|eng|default|forced", "Subtitle|ger|hearingImpaired"}
+}
+
 // described is one track as an operator would describe it: what it is, its
 // language and the marks it has.
 func described(track trackFact) string {
@@ -90,16 +97,14 @@ func describedAll(tracks []trackFact) []string {
 }
 
 func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
-	insideBoth := []string{"Audio|eng|default", "Audio|fre|commentary", "Audio|", "Audio|eng|audioDescription",
+	inMKV := []string{"Audio|eng|default", "Audio|fre|commentary", "Audio|", "Audio|eng|audioDescription",
 		"Subtitle|eng|forced", "Subtitle|ger|hearingImpaired"}
 	for _, each := range []struct {
 		extension, container string
 		want                 []string
 	}{
-		{".mkv", "mkv", append(slices.Clone(insideBoth), "Subtitle|spa")},
-		// MP4 also flags the first track of each kind as the default one.
-		{".mp4", "mp4", []string{"Audio|eng|default", "Audio|fre|commentary", "Audio|", "Audio|eng|audioDescription",
-			"Subtitle|eng|default|forced", "Subtitle|ger|hearingImpaired"}},
+		{".mkv", "mkv", append(inMKV, "Subtitle|spa")},
+		{".mp4", "mp4", mp4Tracks()},
 	} {
 		t.Run(each.container, func(t *testing.T) {
 			deploy := newRig(t)
@@ -145,22 +150,40 @@ func chapterWords(chapters []chapterFact) []string {
 	return words
 }
 
-// An MP4's chapters are parsed by the server. markedFilm's chapter text track
-// must not show up as a track either, which the track check above pins.
+// An MP4's chapters are parsed by the server. ffmpeg writes both kinds an MP4
+// can hold: Nero chapters (chpl) and a chapter text track (linked by chap).
 func TestChaptersKeepTheirStartAndNameAndNoneIsToldApartFromUnread(t *testing.T) {
-	for _, extension := range []string{".mkv", ".mp4"} {
-		t.Run(extension, func(t *testing.T) {
+	linked := mp4Tracks()
+	for _, each := range []struct {
+		name, extension, hidden string
+		tracks                  []string
+	}{
+		{"mkv", ".mkv", "", nil},
+		{"mp4", ".mp4", "", linked},
+		{"mp4 with only its text track", ".mp4", "chpl", linked},
+		// With no link the text track is no chapter track: it is a subtitle
+		// track of the file, as ffprobe lists it, and Nero names the chapters.
+		{"mp4 with its text track unlinked", ".mp4", "chap", append(slices.Clone(linked), "Subtitle|eng")},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			body := markedFilm(t, each.extension)
+			if each.hidden != "" {
+				body = withoutBoxes(t, body, each.hidden)
+			}
 			deploy := newRig(t)
 			deploy.disk("films")
-			deploy.put("films", "Chaptered (2001)"+extension, markedFilm(t, extension))
-			deploy.put("films", "Plain (2001)"+extension, smallFilm(t, extension, "blue"))
+			deploy.put("films", "Chaptered (2001)"+each.extension, body)
+			deploy.put("films", "Plain (2001)"+each.extension, smallFilm(t, each.extension, "blue"))
 			deploy.startOn()
-			chaptered := deploy.awaitRead("films", "Chaptered (2001)"+extension)
+			chaptered := deploy.awaitRead("films", "Chaptered (2001)"+each.extension)
 			want := []string{`0 "Opening"`, "700 no name", `1500 "Ending"`}
 			if got := chapterWords(chaptered.chapters(t)); !slices.Equal(got, want) {
 				t.Errorf("chapters %q; want %q", got, want)
 			}
-			plain := deploy.awaitRead("films", "Plain (2001)"+extension)
+			if got := describedAll(chaptered.tracks(t).Tracks); each.tracks != nil && !slices.Equal(got, each.tracks) {
+				t.Errorf("tracks %q; want %q", got, each.tracks)
+			}
+			plain := deploy.awaitRead("films", "Plain (2001)"+each.extension)
 			if plain.ChaptersJSON != "[]" {
 				t.Errorf("a film without chapters stores %q; want an empty list, not nothing", plain.ChaptersJSON)
 			}
@@ -299,31 +322,25 @@ func TestEverySubtitleAndSoundFileBesideAFilmIsListed(t *testing.T) {
 		found = deploy.besideTracks(key)
 		return len(found) == 6, fmt.Sprintf("%+v", found)
 	})
-	marks := map[string]int{}
-	var sounds []trackFact
+	var listed, sounds []string
 	for _, each := range found {
 		if !each.track.IsBeside && !each.track.IsExternal {
 			t.Errorf("%s is not marked as beside the film", described(each.track))
 		}
-		if each.track.IsForced {
-			marks["forced"]++
-		}
-		if each.track.IsHearingImpaired {
-			marks["hearingImpaired"]++
-		}
-		if each.track.IsCommentary {
-			marks["commentary "+each.kind]++
-		}
+		listed = append(listed, described(each.track))
 		if each.kind == "audio" {
-			sounds = append(sounds, each.track)
+			sounds = append(sounds, each.track.Language+" "+each.track.Codec)
 		}
 	}
-	want := map[string]int{"forced": 1, "hearingImpaired": 1, "commentary subtitle": 1, "commentary audio": 1}
-	if fmt.Sprint(marks) != fmt.Sprint(want) {
-		t.Errorf("marks %v; want %v", marks, want)
+	slices.Sort(listed)
+	// A name's language becomes its three-letter code; a .idx keeps its own.
+	want := []string{"Audio|ita|commentary", "Subtitle|de", "Subtitle|en", "Subtitle|fra|forced",
+		"Subtitle|nld|commentary", "Subtitle|spa|hearingImpaired"}
+	if !slices.Equal(listed, want) {
+		t.Errorf("the tracks beside the film:\n got %q\nwant %q", listed, want)
 	}
-	if len(sounds) != 1 || sounds[0].Language != "ita" || sounds[0].Codec != "ac3" {
-		t.Errorf("the sound beside the film: %+v; want one Italian ac3 track, as its own file says", sounds)
+	if !slices.Equal(sounds, []string{"ita ac3"}) {
+		t.Errorf("the sound beside the film: %q; want one Italian ac3 track, as its own file says", sounds)
 	}
 }
 

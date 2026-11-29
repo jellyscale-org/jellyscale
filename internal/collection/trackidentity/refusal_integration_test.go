@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,8 +46,9 @@ type deployment struct {
 	titleID, copyID string
 }
 
-// start runs a worker over one film in one disk location.
-func start(t *testing.T) *deployment {
+// start runs a worker over one film in one disk location, with settings added
+// to its environment.
+func start(t *testing.T, settings ...string) *deployment {
 	t.Helper()
 	database := servertest.NewDatabase(t)
 	folder := t.TempDir()
@@ -58,7 +60,12 @@ func start(t *testing.T) *deployment {
 	deploy.write("red", "eng")
 	api, _ := servertest.Serve(t, deploy.env, deploy.config)
 	api.Kill()
-	worker := servertest.Start(t, deploy.env, "worker", "--config", deploy.config)
+	environment := deploy.env
+	for _, setting := range settings {
+		name, value, _ := strings.Cut(setting, "=")
+		environment = servertest.WithEnv(t, environment, name, value)
+	}
+	worker := servertest.Start(t, environment, "worker", "--config", deploy.config)
 	worker.Await(t, "the ready line", servertest.Text("Ready: jellyscale worker."))
 
 	host, port := servertest.PostgresAddress(t)
@@ -223,4 +230,68 @@ func TestOnlyAFailureThatIsNotLateUnchecksACopy(t *testing.T) {
 		track, err := deploy.lookUp(current)
 		return err == nil && track.Language == "fre"
 	})
+}
+
+// heldProbe is a worker's ffprobe that says it has started, then waits to be
+// let go.
+func heldProbe(t *testing.T) (pathSetting string, started func() bool, letGo func()) {
+	t.Helper()
+	real, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Fatalf("ffprobe is needed: %v", err)
+	}
+	folder := t.TempDir()
+	running, released := filepath.Join(folder, "running"), filepath.Join(folder, "released")
+	script := "#!/bin/sh\n: >'" + running + "'\nwhile [ ! -e '" + released + "' ]; do sleep 0.05; done\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(folder, "ffprobe"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	letGo = func() {
+		if err := os.WriteFile(released, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(letGo)
+	started = func() bool {
+		_, err := os.Stat(running)
+		return err == nil
+	}
+	return "PATH=" + folder + string(os.PathListSeparator) + os.Getenv("PATH"), started, letGo
+}
+
+func (deploy *deployment) count(sql string) (found int) {
+	deploy.t.Helper()
+	if err := deploy.pool.QueryRow(context.Background(), sql).Scan(&found); err != nil {
+		deploy.t.Fatalf("%s: %v", sql, err)
+	}
+	return found
+}
+
+// A failed read can find a copy unchecked already. It must still count as
+// another token seen, or the read in flight commits what is no longer there.
+func TestUncheckingAnUncheckedCopyStopsTheReadInFlight(t *testing.T) {
+	setting, started, letGo := heldProbe(t)
+	deploy := start(t, setting)
+	deploy.await("reading probe", started)
+	if deploy.count("SELECT count(*) FROM media_sources WHERE checked_token IS NOT NULL") != 0 {
+		t.Fatal("the copy is checked before its first read ended")
+	}
+	if err := collection.Uncheck(context.Background(), deploy.pool, deploy.copyID, deploy.token()); err != nil {
+		t.Fatal(err)
+	}
+	// Put the next attempt off, so that only the held one can commit.
+	for _, table := range []string{"media_sources", "readings"} {
+		if _, err := deploy.pool.Exec(context.Background(), "UPDATE "+table+" SET retry_at = now() + interval '1 hour'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	letGo()
+	deploy.await("the held attempt to end", func() bool {
+		return deploy.count(`SELECT (SELECT count(*) FROM media_sources WHERE lease_expires_at > now()) +
+			(SELECT count(*) FROM readings WHERE lease_expires_at > now())`) == 0
+	})
+	if deploy.count("SELECT count(*) FROM media_sources WHERE checked_token IS NOT NULL")+
+		deploy.count("SELECT count(*) FROM readings WHERE state = 'read'") != 0 {
+		t.Error("the read in flight committed after the copy was unchecked again")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,28 +63,33 @@ func (deploy *rig) checkedState() string {
 }
 
 func TestAnUnchangedFileIsNotReadAgainAndATouchedOneKeepsItsReading(t *testing.T) {
-	setting, runs := countingFFprobe(t)
-	deploy := newRig(t)
-	films := deploy.disk("films")
-	deploy.put("films", "Kept (2001).mkv", markedFilm(t, ".mkv"))
-	worker := deploy.startOn(setting)
-	first := deploy.awaitRead("films", "Kept (2001).mkv")
-	_, checked := deploy.tokens("Kept (2001).mkv")
-	read, before := runs(), deploy.checkedState()
+	for _, extension := range []string{".mkv", ".mp4"} {
+		t.Run(extension, func(t *testing.T) {
+			setting, runs := countingFFprobe(t)
+			deploy := newRig(t)
+			films := deploy.disk("films")
+			key := "Kept (2001)" + extension
+			deploy.put("films", key, markedFilm(t, extension))
+			worker := deploy.startOn(setting)
+			first := deploy.awaitRead("films", key)
+			_, checked := deploy.tokens(key)
+			read, before := runs(), deploy.checkedState()
 
-	deploy.scan(worker)
-	if after := deploy.checkedState(); after != before || runs() != read {
-		t.Errorf("a rescan of an unchanged file ran ffprobe %d more times and changed:\n%s\n%s", runs()-read, before, after)
-	}
+			deploy.scan(worker)
+			if after := deploy.checkedState(); after != before || runs() != read {
+				t.Errorf("a rescan of an unchanged file ran ffprobe %d more times and changed:\n%s\n%s", runs()-read, before, after)
+			}
 
-	restamp(t, films.folder, "Kept (2001).mkv")
-	deploy.scan(worker)
-	again := deploy.awaitCheckedAnew("films", "Kept (2001).mkv", checked)
-	if again.ID != first.ID || again.TrackList != first.TrackList || again.TrackList == "" {
-		t.Errorf("after only the time changed: reading %s track list %q; want %s %q", again.ID, again.TrackList, first.ID, first.TrackList)
-	}
-	if runs() != read {
-		t.Errorf("the touched file was read again: %d more ffprobe runs", runs()-read)
+			restamp(t, films.folder, key)
+			deploy.scan(worker)
+			again := deploy.awaitCheckedAnew("films", key, checked)
+			if again.ID != first.ID || again.TrackList != first.TrackList || again.TrackList == "" {
+				t.Errorf("after only the time changed: reading %s track list %q; want %s %q", again.ID, again.TrackList, first.ID, first.TrackList)
+			}
+			if runs() != read {
+				t.Errorf("the touched file was read again: %d more ffprobe runs", runs()-read)
+			}
+		})
 	}
 }
 
@@ -134,67 +140,120 @@ func editedInPlace(t *testing.T) (original, edited []byte) {
 	return original, edited
 }
 
+// Each edit keeps the size and the content identity, so only the description
+// tells the two films apart.
 func TestASameSizeEditTheContentIdentityMissesGetsNewTrackIdentities(t *testing.T) {
-	original, edited := editedInPlace(t)
-	deploy := newRig(t)
-	deploy.disk("films")
-	key := "Edited (2001).mkv"
-	deploy.put("films", key, original)
-	worker := deploy.startOn()
-	first := deploy.awaitRead("films", key)
-	identity := deploy.files()[0].Identity
-	_, checked := deploy.tokens(key)
+	languagesAre := func(want ...string) func(t *testing.T, found stored) {
+		return func(t *testing.T, found stored) {
+			if got := languages(found.tracks(t).ofType("Audio")); !slices.Equal(got, want) {
+				t.Errorf("languages after the edit %v; want %v", got, want)
+			}
+		}
+	}
+	renamed := func(t *testing.T, found stored) {
+		if got := chapterWords(found.chapters(t)); len(got) == 0 || got[0] != `0 "Closing"` {
+			t.Errorf("chapters after the edit %q; want the first named Closing", got)
+		}
+	}
+	for _, each := range []struct {
+		name, extension string
+		made            func(t *testing.T) (original, edited []byte)
+		after           func(t *testing.T, found stored)
+	}{
+		{"a language in an MKV track header", ".mkv", editedInPlace, languagesAre("eng", "ger")},
+		// Everything reported stays the same, and two positions exchange what they hold.
+		{"two subtitle track numbers swapped in an MKV", ".mkv", subtitleNumbersSwapped, func(*testing.T, stored) {}},
+		{"a chapter behind a second SeekHead", ".mkv", chapterBehindSecondSeekHead, renamed},
+		{"a language in an MP4 index at the end", ".mp4", mp4LanguageAtEnd, languagesAre("eng", "ger")},
+		{"an MP4 chapter name in its text entry only", ".mp4", mp4ChapterTextRenamed, renamed},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			original, edited := each.made(t)
+			deploy := newRig(t)
+			deploy.disk("films")
+			key := "Edited (2001)" + each.extension
+			deploy.put("films", key, original)
+			worker := deploy.startOn()
+			first := deploy.awaitRead("films", key)
+			identity := deploy.files()[0].Identity
+			_, checked := deploy.tokens(key)
 
-	deploy.put("films", key, edited)
-	deploy.scan(worker)
-	second := deploy.awaitCheckedAnew("films", key, checked)
-	if now := deploy.files()[0].Identity; now != identity {
-		t.Fatalf("the fixture does not hold its premise: the content identity changed")
-	}
-	if got := languages(second.tracks(t).ofType("Audio")); !slices.Equal(got, []string{"eng", "ger"}) {
-		t.Errorf("languages after the edit %v; want eng ger", got)
-	}
-	if second.ID == first.ID || second.TrackList == first.TrackList {
-		t.Errorf("the edited film kept reading %s, track list %s: an old track ID would name another language", second.ID, second.TrackList)
+			deploy.put("films", key, edited)
+			deploy.scan(worker)
+			second := deploy.awaitCheckedAnew("films", key, checked)
+			if now := deploy.files()[0]; len(edited) != len(original) || identity == "" || now.Identity != identity {
+				t.Fatalf("the fixture does not hold its premise: sizes %d and %d, content identity %q then %q", len(original), len(edited), identity, now.Identity)
+			}
+			if second.State != "read" {
+				t.Fatalf("the edited film is %q (%q); want read", second.State, second.Reason)
+			}
+			each.after(t, second)
+			if second.ID == first.ID || second.TrackList == first.TrackList {
+				t.Errorf("the edited film kept reading %s, track list %s: an old track ID could name another track", second.ID, second.TrackList)
+			}
+		})
 	}
 }
 
 func TestCopiesShareAReadingUnlessTheirDescriptionsDiffer(t *testing.T) {
 	original, edited := editedInPlace(t)
+	witnesses := map[string][]byte{"First witness (2001).mkv": smallFilm(t, ".mkv", "white"), "Second witness (2001).mkv": smallFilm(t, ".mkv", "black")}
+	readAll := func(deploy *rig) {
+		for key := range witnesses {
+			deploy.awaitRead("films", key)
+		}
+	}
 	alone, aloneRuns := countingFFprobe(t)
 	single := newRig(t)
 	single.disk("films")
 	single.put("films", "Shared (2001).mkv", original)
+	for key, body := range witnesses {
+		single.put("films", key, body)
+	}
 	single.startOn(alone)
 	single.awaitRead("films", "Shared (2001).mkv")
+	readAll(single)
 
-	setting, runs := countingFFprobe(t)
+	setting, started, letGo := heldProbe(t)
+	runs := func() int { return len(strings.Fields(started())) }
 	deploy := newRig(t)
 	deploy.disk("films")
 	deploy.disk("shelf")
 	deploy.put("films", "Shared (2001).mkv", original)
 	deploy.put("shelf", "Shared (2001).mkv", original)
 	worker := deploy.startOn(setting)
+	eventually(t, "reading probe", func() (bool, string) { return runs() > 0, "none" })
 	second := deploy.workerWith(setting)
+	for key, body := range witnesses {
+		deploy.put("films", key, body)
+	}
+	if code, out := deploy.request(); code != 0 {
+		t.Fatalf("scan request exited %d:\n%s", code, out)
+	}
+	// A worker reads two at once. So three probes held at once mean the second
+	// worker was reading while the first held its probe of the shared film.
+	eventually(t, "three held probes", func() (bool, string) { return runs() >= 3, started() })
+	letGo()
 	first := deploy.awaitRead("films", "Shared (2001).mkv")
 	other := deploy.awaitRead("shelf", "Shared (2001).mkv")
+	readAll(deploy)
 	if first.ID != other.ID || runs() != aloneRuns() {
-		t.Errorf("two equal copies, two workers: readings %s and %s, %d ffprobe runs; want one reading read once (%d runs)", first.ID, other.ID, runs(), aloneRuns())
+		t.Errorf("two equal copies, two workers: readings %s and %s, %d ffprobe runs; want one reading, and %d runs as with one copy", first.ID, other.ID, runs(), aloneRuns())
 	}
-	_, checked := deploy.tokens("Shared (2001).mkv")
+	deploy.awaitNumber("end of every scan", 0, "SELECT count(*) FROM scans WHERE state <> 'finished'")
 	second.Kill() // So that the scan below is the first worker's to finish.
 
 	deploy.put("shelf", "Shared (2001).mkv", edited)
 	deploy.scan(worker)
 	eventually(t, "a second reading for the edited copy", func() (bool, string) {
 		split, found := deploy.storedNow("shelf", "Shared (2001).mkv")
-		return found && split.Checked && split.State == "read" && split.ID != first.ID, split.ID + " " + checked
+		return found && split.Checked && split.State == "read" && split.ID != first.ID, split.ID
 	})
 	if kept := deploy.awaitRead("films", "Shared (2001).mkv"); kept.ID != first.ID {
 		t.Errorf("the unchanged copy moved to reading %s", kept.ID)
 	}
-	if titles := listed(deploy.titles()); len(titles) != 1 {
-		t.Errorf("the two versions are %d titles; want one", len(titles))
+	if titles := listed(deploy.titles()); len(titles) != 3 {
+		t.Errorf("the two versions and two witnesses are %d titles; want three", len(titles))
 	}
 	deploy.reportSays(`Shared \(2001\)\.mkv in location \w+ and Shared \(2001\)\.mkv in location \w+ have the same content but different descriptions: they are separate versions of one title\.`)
 }
@@ -271,6 +330,14 @@ func (deploy *rig) attemptEnded(table string, attempts int) {
 }
 
 const waitingCheckScans = "SELECT count(*) FROM scans WHERE state = 'waiting' AND trigger = 'check'"
+
+// noScanWaits checks that nothing queued a scan.
+func (deploy *rig) noScanWaits() {
+	deploy.t.Helper()
+	if queued := deploy.number("SELECT count(*) FROM scans WHERE state = 'waiting'"); queued != 0 {
+		deploy.t.Errorf("a store fault queued %d scans; want none", queued)
+	}
+}
 
 // queuesNoMore removes the queued scan and has the check tried again twice: the
 // same sighting queues nothing more.
@@ -437,6 +504,7 @@ func TestAStoreFaultOnAFileBesideAFilmQueuesNoScanAndIsRetried(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(sides, 0o755) })
 	deploy.uncheck("side_files")
 	deploy.attemptEnded("side_files", 1)
+	deploy.noScanWaits()
 	deploy.queuesNoMore("side_files")
 
 	if err := os.Chmod(sides, 0o755); err != nil {
@@ -551,7 +619,10 @@ func TestFirstReadsWaitForViewerWorkAndChecksDoNot(t *testing.T) {
 	deploy.awaitRead("films", "Watched (2001).mkv")
 	read := runs()
 
-	deploy.exec(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment) VALUES ('held', '{}', 'held', 0, 0)`)
+	// The engine counts a queued job as live for a few seconds from its creation:
+	// one created later stays live however long this check takes.
+	deploy.exec(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, created_at)
+		VALUES ('held', '{}', 'held', 0, 0, now() + interval '1 hour')`)
 	deploy.put("films", "New (2001).mkv", smallFilm(t, ".mkv", "blue"))
 	// Two rounds of checks: more than a reader's poll goes by.
 	for round := range 2 {
@@ -572,3 +643,65 @@ func TestFirstReadsWaitForViewerWorkAndChecksDoNot(t *testing.T) {
 	deploy.exec("DELETE FROM transcode_jobs WHERE spec_hash = 'held'")
 	deploy.awaitRead("films", "New (2001).mkv")
 }
+
+// asOlderReader leaves a reading as a build with an earlier reader would have,
+// which makes it due to be read again. It returns the current reader.
+func (deploy *rig) asOlderReader(reading string) (current string) {
+	deploy.t.Helper()
+	current = rowsOf[struct {
+		Reader string `db:"reader"`
+	}](deploy.t, deploy.db.Name, "SELECT reader::text AS reader FROM readings WHERE id::text = '"+reading+"'")[0].Reader
+	deploy.exec("UPDATE readings SET reader = reader - 1, attempts = 0, retry_at = NULL WHERE id::text = $1", reading)
+	return current
+}
+
+// awaitReread waits until the current reader has read the reading again.
+func (deploy *rig) awaitReread(reading, current string) {
+	deploy.t.Helper()
+	deploy.awaitNumber("reread", 1, `SELECT count(*) FROM readings WHERE id::text = $1 AND reader::text = $2
+		AND (lease_expires_at IS NULL OR lease_expires_at < now())`, reading, current)
+}
+
+func TestARereadNeverKeepsTrackIdentitiesForADifferentList(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "broken")
+	setting, log := ffprobeStandIn(t, `[ -e '`+broken+`' ] && { echo ran >>"$log"; echo "something unexpected" >&2; exit 1; }; exec "$real" "$@"`)
+	deploy := newRig(t)
+	deploy.disk("films")
+	key := "Reread (2001).mkv"
+	// Two sound tracks that differ in nothing but their place in the file.
+	deploy.put("films", key, madeFilm(t, ".mkv", slices.Concat(picture("320x180", "2"), tone("2"), tone("2"), []string{
+		"-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=eng"})...))
+	deploy.startOn(setting)
+	first := deploy.awaitRead("films", key)
+
+	deploy.awaitReread(first.ID, deploy.asOlderReader(first.ID))
+	unchanged := deploy.awaitRead("films", key)
+	if unchanged.TrackList != first.TrackList || first.TrackList == "" {
+		t.Errorf("an identical reread got track list %q; want %q kept", unchanged.TrackList, first.TrackList)
+	}
+
+	// As though the earlier reader had listed the two the other way round.
+	deploy.exec(`UPDATE readings SET tracks = jsonb_set(jsonb_set(tracks, '{tracks,0}', tracks->'tracks'->1), '{tracks,1}', tracks->'tracks'->0)
+		WHERE id::text = $1`, first.ID)
+	deploy.awaitReread(first.ID, deploy.asOlderReader(first.ID))
+	reordered := deploy.awaitRead("films", key)
+	if reordered.TrackList == first.TrackList || !slices.EqualFunc(reordered.tracks(t).Tracks, first.tracks(t).Tracks, sameTrack) {
+		t.Errorf("a reread that lists the tracks in another order kept track list %q, or did not restore the file's order: %s", reordered.TrackList, reordered.TracksJSON)
+	}
+
+	if err := os.WriteFile(broken, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deploy.asOlderReader(first.ID)
+	eventually(t, "a reread attempt with a failing probe", func() (bool, string) {
+		body, _ := os.ReadFile(log)
+		return len(body) > 0 && deploy.number(liveClaims) == 0, string(body)
+	})
+	kept := deploy.awaitRead("films", key)
+	if kept.TrackList != reordered.TrackList || kept.TracksJSON != reordered.TracksJSON || kept.ChaptersJSON != reordered.ChaptersJSON {
+		t.Errorf("a failed reread changed the facts or their identities: %q %s; want %q %s", kept.TrackList, kept.TracksJSON, reordered.TrackList, reordered.TracksJSON)
+	}
+}
+
+func sameTrack(first, second trackFact) bool { return reflect.DeepEqual(first, second) }

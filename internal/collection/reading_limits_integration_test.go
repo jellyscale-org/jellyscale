@@ -110,8 +110,15 @@ func TestAFrameReadWithNoFrameIsOurLimitAndNeverNoHDR10Plus(t *testing.T) {
 }
 
 func TestReadingProbesRunAtTheLowestPriorityWithTwoGiBOfAddressSpace(t *testing.T) {
-	// The pause is for a limit that is set on the tool once it has started.
-	setting, log := ffprobeStandIn(t, `sleep 1; echo "nice=$(nice) space=$(awk '/Max address space/ {print $4}' /proc/$$/limits)" >>"$log"; exec "$real" "$@"`)
+	// The limit may be set on the tool once it has started, so the stand-in waits
+	// for it. The bound of 20 s only ends a wait for a limit that never comes.
+	setting, log := ffprobeStandIn(t, `tries=0
+while :; do
+  while read -r first second third soft rest; do [ "$first $second $third" = "Max address space" ] && space=$soft; done </proc/$$/limits
+  [ "$space" != unlimited ] || [ $tries -ge 400 ] && break
+  tries=$((tries + 1)); sleep 0.05
+done
+echo "nice=$(nice) space=$space" >>"$log"; exec "$real" "$@"`)
 	deploy := newRig(t)
 	deploy.disk("films")
 	deploy.put("films", "Bounded (2001).mkv", smallFilm(t, ".mkv", "red"))
@@ -288,4 +295,29 @@ func TestReadingOpensNothingButTheFileItWasGiven(t *testing.T) {
 	if opened() {
 		t.Error("reading opened another local file")
 	}
+}
+
+// statedSQL is what is stated of a file: its reading's end, or why the last
+// attempt on its copy came to nothing.
+const statedSQL = `SELECT count(*) FROM media_sources m LEFT JOIN readings r ON r.id = m.reading_id
+	WHERE m.store_key = $1 AND (r.state = 'read' OR r.state = 'failed' AND r.reason <> '' OR m.reason <> '')`
+
+// A claim of a size the file can't hold must not take the worker down with it.
+func TestHostileSizeClaimsEndInAStatedStateAndTheWorkerGoesOn(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	hostile := map[string][]byte{"Endless element (2001).mkv": endlessMKV(t), "Endless table (2001).mp4": endlessMP4Table(t)}
+	for key, body := range hostile {
+		deploy.put("films", key, body)
+	}
+	deploy.put("films", "Beside them (2001).mkv", smallFilm(t, ".mkv", "red"))
+	worker := deploy.startOn()
+	deploy.awaitRead("films", "Beside them (2001).mkv")
+	for key := range hostile {
+		deploy.awaitNumber("stated end of "+key, 1, statedSQL, key)
+	}
+	// Only the same worker, still running, can finish this scan and read the film.
+	deploy.put("films", "After them (2001).mkv", smallFilm(t, ".mkv", "blue"))
+	deploy.scan(worker)
+	deploy.awaitRead("films", "After them (2001).mkv")
 }
