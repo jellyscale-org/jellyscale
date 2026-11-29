@@ -37,6 +37,9 @@ type foundFile struct {
 
 // listing is what the declared locations hold.
 type listing struct {
+	// readBefore gives what the stored rows at a place read.
+	readBefore func(location, key string) []string
+
 	files    []*foundFile
 	declared map[string]bool
 	answered map[string]bool
@@ -52,9 +55,10 @@ type listing struct {
 }
 
 // listLocations lists every declared location and reads what its names say.
-func listLocations(ctx context.Context, locations []Location) (*listing, error) {
+func listLocations(ctx context.Context, locations []Location, readBefore func(location, key string) []string) (*listing, error) {
 	found := &listing{
-		declared: map[string]bool{}, answered: map[string]bool{},
+		readBefore: readBefore,
+		declared:   map[string]bool{}, answered: map[string]bool{},
 		untouched: map[string][]string{}, images: map[string]map[string]store.Object{},
 	}
 	for _, location := range locations {
@@ -183,7 +187,7 @@ func (found *listing) addTitles(location string, candidates []video) {
 		perFolder[folderOf(candidate.Key)]++
 	}
 	for _, candidate := range kept {
-		read, reason := readVideo(candidate, perFolder[folderOf(candidate.Key)] == 1)
+		read, reason := readVideo(candidate, perFolder[folderOf(candidate.Key)] == 1, found.readBefore(location, candidate.Key))
 		if reason != "" {
 			found.notListed(location, candidate.Key, reason)
 			continue

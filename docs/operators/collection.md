@@ -29,7 +29,9 @@ Every worker must declare the same films locations. While running workers differ
 
 **Give every film a year.** Without one a film is listed by its name alone, and is never matched or joined by name.
 
-Several files with the same name and year, or the same identifier, are one film with several versions. A film alone in its folder as `movie.mkv` takes the folder's name only while it is the only video there: name the file after the film before you add another beside it.
+Several files with the same name and year, or the same identifier, are one film with several versions.
+
+A folder that has named a film, such as `movie.mkv` alone in it, goes on naming that file whatever you add beside it. Two cases read `movie` instead: a first scan that finds another video beside it, and renaming the folder while it holds a second video. A film renamed that way keeps its history. Name the file after the film to give it its name for good.
 
 ## Naming shows
 
@@ -62,6 +64,8 @@ A re-encoded or replaced file is recognised only by its identifier, or its name 
 ## What you can't undo
 
 **Joins are for good.** Two films, or two shows, that come to have the same name and year, or one identifier, become one. Renaming back does not separate them. Check the report: it names each join. Removing the cut or part word from a name joins that file into the film. When swapping or chaining the names of two films, finish before you ask for a scan, and don't start a worker meanwhile.
+
+A film or show that could be joined with two that name different identifiers is joined with neither, and every report says so until you give its files the right identifier.
 
 **Episodes are never joined.** If two files come to have the same season and episode numbers, both stay listed, each with its own history, and every report names them until one has its own number.
 

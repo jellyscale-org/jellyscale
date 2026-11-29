@@ -3,6 +3,7 @@ package collection
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -90,9 +91,9 @@ func readFilm(parsed titleName) reading {
 }
 
 // readVideo reads a video by its names. alone says that it is its folder's only
-// video. reason says why one that is neither a film nor an episode is not
-// listed.
-func readVideo(found video, alone bool) (read reading, reason string) {
+// video, and readBefore what the rows at its place read. reason says why one that
+// is neither a film nor an episode is not listed.
+func readVideo(found video, alone bool, readBefore []string) (read reading, reason string) {
 	stem, folder := stemOf(found), folderOf(found.Key)
 	if found.Disc {
 		return readFilm(parseName(stem)), ""
@@ -104,18 +105,21 @@ func readVideo(found video, alone bool) (read reading, reason string) {
 		return reading{}, "its name gives no episode number"
 	}
 	own := parseName(stem)
-	if own.Year != 0 || !alone || folder == "" {
+	if own.Year != 0 || folder == "" {
 		return readFilm(own), ""
 	}
 	// A film alone in its own folder may be named by the folder.
 	named := parseName(baseOf(folder))
-	if named.Year == 0 {
-		return readFilm(own), ""
-	}
 	if own.TMDB != "" || own.IMDb != "" {
 		named.TMDB, named.IMDb = own.TMDB, own.IMDb
 	}
-	return readFilm(named), ""
+	byFolder := readFilm(named)
+	// Once the folder has named a file it goes on naming it, whatever is added
+	// beside it: what a file reads must not turn on its neighbours.
+	if named.Year == 0 || !alone && !slices.Contains(readBefore, byFolder.key()) {
+		return readFilm(own), ""
+	}
+	return byFolder, ""
 }
 
 func readEpisode(stem, folder string, code episodeCode) (reading, string) {

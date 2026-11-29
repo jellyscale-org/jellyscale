@@ -192,6 +192,15 @@ func byAdded(first, second *row) int {
 	return cmp.Or(first.addedAt.Compare(second.addedAt), cmp.Compare(first.Key, second.Key), cmp.Compare(first.Location, second.Location))
 }
 
+// readKeysAt is what the stored rows at a place read.
+func (known *catalogue) readKeysAt(location, key string) []string {
+	var keys []string
+	for _, candidate := range known.rowsAt[place{location, key}] {
+		keys = append(keys, candidate.ReadKey)
+	}
+	return keys
+}
+
 // identityAt is the identity a row at a video's place with its version has: the
 // video is unchanged.
 func (known *catalogue) identityAt(file *foundFile) (identity string, same bool) {

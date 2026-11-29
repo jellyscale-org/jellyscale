@@ -55,6 +55,7 @@ func (known *catalogue) settle(confirmed []string) (counts, []string) {
 	lines = append(lines, known.found.notes...)
 	lines = append(lines, decided.notes...)
 	lines = append(lines, known.duplicates()...)
+	lines = append(lines, known.notJoined()...)
 	lines = append(lines, known.choosePictures()...)
 	if again := known.listedAgain(); again > 0 {
 		lines = append(lines, fmt.Sprintf("%d hidden titles are listed again.", again))

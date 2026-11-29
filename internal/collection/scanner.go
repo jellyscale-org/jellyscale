@@ -117,11 +117,11 @@ func stopCause(err error) string {
 // scan lists the locations, follows the files, writes what changed in batches
 // and finishes.
 func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string) (counts, []string, error) {
-	found, err := listLocations(ctx, scanner.Locations)
+	known, err := loadCatalogue(ctx, scanner.Pool)
 	if err != nil {
 		return counts{}, nil, err
 	}
-	known, err := loadCatalogue(ctx, scanner.Pool)
+	found, err := listLocations(ctx, scanner.Locations, known.readKeysAt)
 	if err != nil {
 		return counts{}, nil, err
 	}

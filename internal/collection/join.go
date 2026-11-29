@@ -75,6 +75,22 @@ func (known *catalogue) joinAll(kind string, partnersOf func(*title) []*title) {
 	}
 }
 
+// notJoined are the lines about the films and shows that no join takes, at every
+// scan while it is so.
+func (known *catalogue) notJoined() []string {
+	var lines []string
+	held := func(kind string, partnersOf func(*title) []*title) {
+		for _, candidate := range known.live(kind) {
+			if ambiguous(partnersOf(candidate)) {
+				lines = append(lines, "Not joined: title "+candidate.ID+" could be one with titles that name different identifiers. Give its files the right identifier.")
+			}
+		}
+	}
+	held(kindShow, known.showPartners)
+	held(kindFilm, known.filmPartners)
+	return lines
+}
+
 // join makes two films, or two shows, one. The older keeps its ID, and the
 // newer's resolves to it.
 func (known *catalogue) join(keeper, joined *title) {

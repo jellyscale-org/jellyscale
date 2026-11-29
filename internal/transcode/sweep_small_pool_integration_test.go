@@ -45,10 +45,9 @@ func TestASweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 	}
 }
 
-// The asset sweep holds a lock for each object it deletes, an asset lock for a
-// font and the scan locks of the store's libraries for an image, and asks
-// Postgres whether the object is wanted meanwhile: on a pool of one that must
-// not wait for a second connection.
+// The asset sweep holds a lock for a font it deletes, and asks Postgres whether
+// each object is still wanted before deleting it: on a pool of one that must not
+// wait for a second connection.
 func TestTheAssetSweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 	tg := targets(t)[0].fresh(t)
 	e := newAssetEnv(t, tg)

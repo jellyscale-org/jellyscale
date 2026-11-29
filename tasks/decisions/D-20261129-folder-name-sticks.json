@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-folder-name-sticks",
+  "date": "2026-11-29",
+  "by": "tech-lead",
+  "task": "JS-303",
+  "brief": "JS-303 build: a second video beside a film named by its folder renamed the title after the file.",
+  "tradeoff": "Renaming such a folder while it holds a second video reads `movie` again, and the title follows it: history is kept and the operator renames the file. A first scan of a folder with both reads `movie`.",
+  "serves": "",
+  "decision": "change",
+  "entry": "A folder that has named a film file goes on naming it while the file stays at its key."
+}
