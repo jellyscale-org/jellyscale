@@ -15,8 +15,8 @@ import (
 // refusingAssets refuses every open, as an asset store that is down does.
 type refusingAssets struct{ store.Store }
 
-func (refusingAssets) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+func (refusingAssets) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return nil, store.Object{}, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 }
 
 // The asset store's refusal of a read fails the job and the recorded error names

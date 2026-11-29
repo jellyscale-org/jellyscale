@@ -60,7 +60,7 @@ func (b *besideRig) write(t *testing.T, content string) {
 func (b *besideRig) list(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	nearby, err := b.films.List(ctx, "")
+	nearby, _, err := b.films.List(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}

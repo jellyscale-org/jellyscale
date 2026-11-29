@@ -28,5 +28,5 @@
   "dependsOn": [
     "JS-302"
   ],
-  "notes": "Synopses, other artwork and the people in a title come right after stage 1 (JS-330, JS-331); new films appearing without a scan request is stage 5 (JS-327). A picture made from a film or taken out of its file reaches apps only through a temporary link (D-20261128-picture-access); none is made in this task."
+  "notes": "Synopses, other artwork and the people in a title come right after stage 1 (JS-330, JS-331); new films appearing without a scan request is stage 5 (JS-327). A picture made from a film or taken out of its file reaches apps only through a temporary link (D-20261128-picture-access); none is made in this task. It also removes libraries.asset_store_uri, which until then holds the made location's name on every row, with the check that shares and splits asset stores replaced, and builds the worker store fingerprint that the worker role registers (D-20261128-asset-column-and-fingerprint)."
 }

@@ -39,6 +39,16 @@ func countFFmpeg(t *testing.T) (runs func() int) {
 	}
 }
 
+// versionOf is the version a scan would record of the file in dir.
+func versionOf(test *testing.T, dir, name string) string {
+	test.Helper()
+	found, err := store.NewPosix(dir).Stat(context.Background(), name)
+	if err != nil {
+		test.Fatal(err)
+	}
+	return found.ETag
+}
+
 // threeTrackFilm makes a film whose text tracks are streams 1, 2 and 3. The
 // track at position broken (1 to 3, 0 for none) holds bytes that are not UTF-8,
 // which ffmpeg refuses to decode and names on stderr.
@@ -70,7 +80,7 @@ func threeTrackFilm(t *testing.T, broken int) (dir string, src media.Source) {
 	for i := 1; i <= 3; i++ {
 		streams += fmt.Sprintf(`, {"Index": %d, "Type": "Subtitle", "Codec": "subrip", "IsTextSubtitleStream": true}`, i)
 	}
-	return dir, media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
+	return dir, media.Source{ID: "src", Key: "film.mkv", ETag: versionOf(t, dir, "film.mkv"), Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
 }
 
 // A film with one text track ffmpeg refuses costs at most two reads, not one
@@ -110,6 +120,7 @@ func TestFillTextOnAFileFFmpegCannotOpenReadsItOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "film.mkv"), []byte("not a film"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	src.ETag, src.Size = versionOf(t, dir, "film.mkv"), int64(len("not a film"))
 	runs := countFFmpeg(t)
 	assets := store.NewPosix(t.TempDir())
 	// Whether FillText reports the file as bad is not the check; what it reads is.

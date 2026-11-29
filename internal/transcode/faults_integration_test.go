@@ -1294,6 +1294,7 @@ func runFaultSchedule(t *testing.T, seed uint64, index int, plan faultSchedule) 
 	r := s.r
 	// The viewers play a longer film than the one the rig made.
 	r.exec(t, "UPDATE libraries SET media_store_uri = $1, asset_store_uri = $1", "file://"+dir)
+	r.restat(t)
 	r.exec(t, "UPDATE items SET run_time_ticks = 1500000000")
 	c := &chaos{t: t, seed: seed, index: index, plan: plan, r: r, s: s, ctx: ctx, cancel: cancel, started: time.Now(), judged: map[string]int{}, slowDir: t.TempDir()}
 	other, otherHash := r.otherSpec()

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
@@ -40,7 +42,7 @@ import (
 // target is a store the sweeps run on: a directory, or a bucket of an S3 server.
 type target struct {
 	name, uri string
-	env       map[string]string // What store.Open reads the credentials from.
+	env       map[string]string // What storetest.Open reads the credentials from.
 	s3        bool
 }
 
@@ -92,7 +94,7 @@ func (tg target) fresh(t *testing.T) target {
 func (tg target) open(t *testing.T) store.Store {
 	t.Helper()
 	tg.use(t)
-	opened, err := store.Open(tg.uri)
+	opened, err := storetest.Open(tg.uri)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,19 +121,19 @@ type spyStore struct {
 	afterPut     func(key string)
 }
 
-func (s *spyStore) List(ctx context.Context, prefix string) ([]store.Object, error) {
+func (s *spyStore) List(ctx context.Context, prefix string) ([]store.Object, []store.Skipped, error) {
 	s.mu.Lock()
 	s.lists++
 	err, hook := s.listErr, s.afterList
 	s.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	objects, err := s.Store.List(ctx, prefix)
+	objects, skipped, err := s.Store.List(ctx, prefix)
 	if err == nil && hook != nil {
 		hook()
 	}
-	return objects, err
+	return objects, skipped, err
 }
 
 func (s *spyStore) Delete(ctx context.Context, key string) error {
@@ -221,7 +223,7 @@ func putSized(t *testing.T, st store.Store, key string, size int64) {
 // keysUnder are the keys of every object under prefix.
 func keysUnder(t *testing.T, st store.Store, prefix string) []string {
 	t.Helper()
-	objects, err := st.List(context.Background(), prefix)
+	objects, _, err := st.List(context.Background(), prefix)
 	if err != nil {
 		t.Fatalf("list %s: %v", prefix, err)
 	}
@@ -235,7 +237,7 @@ func keysUnder(t *testing.T, st store.Store, prefix string) []string {
 
 func bytesUnder(t *testing.T, st store.Store, prefix string) int64 {
 	t.Helper()
-	objects, err := st.List(context.Background(), prefix)
+	objects, _, err := st.List(context.Background(), prefix)
 	if err != nil {
 		t.Fatalf("list %s: %v", prefix, err)
 	}
@@ -280,7 +282,7 @@ func (r *rig) jobRow(t *testing.T, hash, state string, helper bool) {
 
 // sweeper is a worker that only sweeps, over the rig's database and the store.
 func (r *rig) sweeper(segments store.Store, budget int64, log *slog.Logger) *Worker {
-	var media store.Cache
+	var media storetest.Cache
 	return &Worker{Pool: r.pool, Segments: segments, Log: log, Media: media.Open, Retention: 24 * time.Hour, Budget: budget}
 }
 

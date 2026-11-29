@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
@@ -23,11 +24,11 @@ type failNthOpen struct {
 	count *atomic.Int32
 }
 
-func (f *failNthOpen) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (f *failNthOpen) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	if strings.HasPrefix(key, "subtitles/") && strings.HasSuffix(key, ".json") && f.count.Add(1) == f.n {
-		return nil, errors.New("injected: the store did not answer")
+		return nil, store.Object{}, errors.New("injected: the store did not answer")
 	}
-	return f.Store.Open(ctx, key, offset)
+	return f.Store.Open(ctx, key, offset, version)
 }
 
 // A store that fails once when the worker checks what the pass stored is not
@@ -38,7 +39,7 @@ func TestAStoreErrorAfterThePassHidesNoGoodTrack(t *testing.T) {
 		t.Run(string(rune('0'+n)), func(t *testing.T) {
 			r := newRig(t, nil)
 			source, assets := r.textTracks(t)
-			var cache store.Cache
+			var cache storetest.Cache
 			var count atomic.Int32
 			stop := r.worker(t, func(w *Worker) {
 				w.Media = func(uri string) (store.Store, error) {

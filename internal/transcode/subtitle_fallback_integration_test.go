@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -379,14 +379,12 @@ type slowFilm struct {
 	every time.Duration
 }
 
-func (s *slowFilm) LocalPath(string) (string, bool) { return "", false }
-
-func (s *slowFilm) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := s.Store.Open(ctx, key, offset)
+func (s *slowFilm) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, offset, version)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
-	return &slowBody{ReadCloser: body, every: s.every}, nil
+	return &slowBody{ReadCloser: body, every: s.every}, object, nil
 }
 
 type slowBody struct {
@@ -418,7 +416,7 @@ func TestARunThatIsStillReadingIsNeverEndedByTheStallLimit(t *testing.T) {
 	}
 	stop := r.worker(t, func(w *Worker) {
 		w.SubtitleStall = stall
-		var cache store.Cache
+		var cache storetest.Cache
 		w.Media = func(uri string) (store.Store, error) {
 			s, err := cache.Open(uri)
 			if err != nil {
@@ -490,9 +488,8 @@ func TestEveryRunOfTheFallbackHasAStallLimitOfItsOwn(t *testing.T) {
 // refusingFilm is a store that refuses to open the film, as one that is down does.
 type refusingFilm struct{ store.Store }
 
-func (refusingFilm) LocalPath(string) (string, bool) { return "", false }
-func (refusingFilm) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return nil, errors.New("injected: the store refuses the read")
+func (refusingFilm) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return nil, store.Object{}, errors.New("injected: the store refuses the read")
 }
 
 // A run ended by anything but a limit starts no fallback and marks nothing: here a
@@ -504,7 +501,7 @@ func TestARunEndedByAStoreThatRefusesStartsNoFallbackAndMarksNothing(t *testing.
 	shim := newFallbackShim(t, "")
 	stop := r.worker(t, func(w *Worker) {
 		w.SubtitleStall = 2 * time.Second
-		var cache store.Cache
+		var cache storetest.Cache
 		w.Media = func(uri string) (store.Store, error) {
 			s, err := cache.Open(uri)
 			return refusingFilm{s}, err
@@ -601,6 +598,7 @@ func TestAFallbackOverAReplacedVersionMarksNothingOnTheNewOne(t *testing.T) {
 		t.Fatalf("the pick during the fallback over v1: %v", err)
 	}
 	r.wantMarked(t, nil, []int{3})
+	r.refile(t) // The file itself is now another version, once nothing reads the first.
 	// The new version is read afresh by a pass of its own, and its track 3 no longer hangs.
 	os.Remove(flag) //nolint:errcheck
 	before := len(shim.runs())
@@ -727,103 +725,6 @@ func TestAWorkerKilledDuringAStalledPassOrAFallbackRunLeavesTheJobToAnother(t *t
 	}
 }
 
-// pipedFilm is a store whose film has a local path, as a POSIX library does, that
-// is a named pipe fed a few kilobytes at a time. ffmpeg then reads the film with
-// no loopback server in between, so the worker sees none of the reads, and writes
-// no subtitle output until it has read it all.
-type pipedFilm struct {
-	store.Store
-	t     *testing.T
-	every time.Duration
-	feeds int
-}
-
-func (p *pipedFilm) LocalPath(key string) (string, bool) {
-	p.t.Helper()
-	body, err := p.Store.Open(context.Background(), key, 0)
-	if err != nil {
-		p.t.Error(err)
-		return "", false
-	}
-	path := filepath.Join(p.t.TempDir(), "film.mkv")
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		p.t.Fatal(err)
-	}
-	// O_RDWR does not wait for ffmpeg to open the pipe; the feeder closes it at the
-	// end of the film, which is the reader's end of file.
-	pipe, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	p.feeds++
-	p.t.Cleanup(func() { pipe.Close(); body.Close() })
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, err := body.Read(buf)
-			if n > 0 {
-				time.Sleep(p.every)
-				if _, werr := pipe.Write(buf[:n]); werr != nil {
-					return
-				}
-			}
-			if err != nil {
-				// Let ffmpeg drain the pipe before the end of file.
-				time.Sleep(time.Second)
-				pipe.Close()
-				return
-			}
-		}
-	}()
-	return path, true
-}
-
-// The same as TestARunThatIsStillReadingIsNeverEndedByTheStallLimit, for a film on
-// a local path (a POSIX library), where the worker sees no read: ffmpeg reads the
-// film for several stall limits, writes nothing, and is still reading. A build that
-// counts only the output and the reads it sees ends it as stalled, and with it every
-// single-track run, so no track of the film is ever stored.
-func TestAFilmOnALocalPathThatIsStillBeingReadIsNeverEndedByTheStallLimit(t *testing.T) {
-	testenv.FFmpeg(t)
-	r := newRig(t, nil)
-	source, assets := r.textTracks(t)
-	shim := newFallbackShim(t, "")
-	const stall = 3 * time.Second
-	reads := time.Duration(source.Size/4096 + 1)
-	every := 12 * time.Second / reads
-	if every >= stall/3 {
-		t.Fatalf("the film is too big (%d bytes) for a slow read inside the stall limit", source.Size)
-	}
-	var film *pipedFilm
-	stop := r.worker(t, func(w *Worker) {
-		w.SubtitleStall = stall
-		var cache store.Cache
-		w.Media = func(uri string) (store.Store, error) {
-			s, err := cache.Open(uri)
-			if err != nil || uri != source.StoreURI {
-				return s, err
-			}
-			film = &pipedFilm{Store: s, t: t, every: every}
-			return film, nil
-		}
-	})
-	defer stop()
-	began := time.Now()
-	if _, err := r.pickFor(t, r.jobs(t), assets, source, 3, 2*time.Minute); err != nil {
-		t.Fatalf("a film on a local path that takes several stall limits to read: %v", err)
-	}
-	if took := time.Since(began); took < 3*stall {
-		t.Fatalf("the read took %s, less than three stall limits: the fixture does not test the stall limit", took)
-	}
-	if n := len(shim.runs()); n != 1 {
-		t.Errorf("%d ffmpeg runs, want one: the read was ended by the stall limit", n)
-	}
-	for _, i := range []int{2, 3, 4} {
-		r.wantStored(t, assets, i)
-	}
-	r.wantMarked(t, nil, []int{2, 3, 4})
-}
-
 // failingPuts is an asset store whose write of a subtitle track hangs until its
 // context ends, as one that has stalled does (the error is then the deadline's,
 // the same as a run ended by the limit), or fails at once.
@@ -863,7 +764,7 @@ func TestAStoreWriteThatFailsOrNeverReturnsStartsNoFallbackAndMarksNothing(t *te
 				// The film is read in well under the stall limit; the write waits for the limit.
 				w.SubtitleTimeout = 5 * time.Second
 				w.SubtitleStall = 3 * time.Second
-				var cache store.Cache
+				var cache storetest.Cache
 				w.Media = func(uri string) (store.Store, error) {
 					s, err := cache.Open(uri)
 					return failingPuts{Store: s, hang: hang}, err
@@ -921,7 +822,7 @@ func (r *rig) refusedFirstFilm(t *testing.T, others int) store.Store {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1", info.Size()); err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(r.source(t).AssetStoreURI)
+	assets, err := storetest.Open(r.source(t).AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -57,7 +57,7 @@ type Viewer struct {
 type Jobs struct {
 	Pool     *pgxpool.Pool
 	Segments store.Store
-	// SegmentsURI is where Segments is, for an error to name.
+	// SegmentsURI is the name of Segments' location, for an error to name.
 	SegmentsURI string
 	Hub         *Hub
 	// QueueTimeout is how long a job may wait for a worker. WaitTimeout bounds
@@ -97,8 +97,8 @@ func expireStale(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration)
 // StoreMismatch says why the running processes can't share segments, or
 // returns "" if they can. Its reason is playback.TranscodeStoreMismatch. Every process records its roles and transcodeStore in
 // transcode_nodes, and this compares them, so a missing store and a different
-// one are found the same way. A URI never holds credentials (invariant 12), so
-// it can be named. A process that is only a worker and has no store just extracts
+// one are found the same way. What a process records identifies where its store is and
+// holds no secret and no target, so it can be named. A process that is only a worker and has no store just extracts
 // subtitles: it shares no segments, so it doesn't count.
 func StoreMismatch(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 	rows, err := pool.Query(ctx, `SELECT DISTINCT ON (store) roles, store FROM transcode_nodes
@@ -355,7 +355,7 @@ func (j *Jobs) open(ctx context.Context, hash string, n int) (*StoredSegment, er
 
 // Init returns the init segment of a spec, or store.ErrNotFound.
 func (j *Jobs) Init(ctx context.Context, hash string) ([]byte, error) {
-	body, err := j.Segments.Open(ctx, SegmentKey(hash, -1), 0)
+	body, _, err := j.Segments.Open(ctx, SegmentKey(hash, -1), 0, "")
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, err

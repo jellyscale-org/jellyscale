@@ -39,10 +39,11 @@ func (s *StoredSegment) StartWith(init []byte) { s.head = init }
 // or cut before any of it could be read, which is not there yet. Any other
 // failure of the store is returned as it is.
 func openSegment(ctx context.Context, s store.Store, key string) (*StoredSegment, error) {
-	size, err := s.Stat(ctx, key)
+	object, err := s.Stat(ctx, key)
 	if err != nil {
 		return nil, err
 	}
+	size := object.Size
 	if size == 0 {
 		return nil, store.ErrNotFound
 	}

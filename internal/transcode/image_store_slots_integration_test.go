@@ -14,9 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 
-	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
 
@@ -30,17 +31,18 @@ func TestImageTrackJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	r := newRig(t, nil)
 	source, assets := r.track(t)
 	const films = subtitleSlots + 1
+	made := filmVersion(t)
 	for i := range films {
 		id := uuid.NewString()
 		r.exec(t, `INSERT INTO items (id, library_id)
 			SELECT $1, library_id FROM items LIMIT 1`, id)
 		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams)
-			VALUES ($1, $1, 'film.mkv', 1, $2, 'mkv', '[{"Type":"Video"},{"Type":"Subtitle","Index":1,"IsImageSubtitleStream":true}]')`, id, fmt.Sprint("etag-", i))
+			VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"},{"Type":"Subtitle","Index":1,"IsImageSubtitleStream":true}]')`, id, made.Size, made.ETag)
 		film, found, err := r.sources.Source(context.Background(), id, "")
 		if err != nil || !found {
 			t.Fatalf("source %d: %v %v", i, found, err)
 		}
-		a, err := store.Open(film.AssetStoreURI)
+		a, err := storetest.Open(film.AssetStoreURI)
 		if err != nil {
 			t.Fatal(err)
 		}

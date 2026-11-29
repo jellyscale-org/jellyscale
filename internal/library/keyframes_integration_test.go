@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 
 	"jellyscale/internal/store"
@@ -191,9 +193,9 @@ func (b countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *countingStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := c.Store.Open(ctx, key, offset)
-	return countingBody{body, &c.read}, err
+func (c *countingStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := c.Store.Open(ctx, key, offset, version)
+	return countingBody{body, &c.read}, object, err
 }
 
 // Building the index reads the header and the index and nothing of the
@@ -234,7 +236,7 @@ func s3Stores(t *testing.T) map[string]store.Store {
 		query.Del("secret")
 		parsed.RawQuery = query.Encode()
 		parsed.Path = "/keyframes-" + uuid.NewString()
-		opened, err := store.NewS3(parsed)
+		opened, err := storetest.Open(parsed.String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,14 +287,14 @@ type brokenStore struct {
 	opened map[int64]bool
 }
 
-func (b brokenStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (b brokenStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	if offset > 64<<10 {
 		if b.opened[offset] {
-			return nil, errors.New("connection reset")
+			return nil, store.Object{}, errors.New("connection reset")
 		}
 		b.opened[offset] = true
 	}
-	return b.Store.Open(ctx, key, offset)
+	return b.Store.Open(ctx, key, offset, version)
 }
 
 // A read that fails says nothing of the file: it must come back as the read
@@ -510,7 +512,7 @@ func TestVideoEndFromS3ReadsLittle(t *testing.T) {
 			info, _ := os.Stat(path)
 			keyframes := packetKeyframes(t, path)
 			counter := &countingStore{Store: s3}
-			input, closeInput, err := store.Input(context.Background(), counter, "film."+container, info.Size())
+			input, closeInput, err := store.Input(context.Background(), counter, "film."+container, info.Size(), "")
 			if err != nil {
 				t.Fatal(err)
 			}

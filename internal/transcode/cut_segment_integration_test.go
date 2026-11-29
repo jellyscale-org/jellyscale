@@ -451,6 +451,7 @@ func (c cutCase) useCutFile(t *testing.T, r *rig, after int64) {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = $1", name); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 }
 
 // cutRun is what one job's early end left.
@@ -597,7 +598,7 @@ func (cr *cutRun) counted(t *testing.T, failedBefore, doneBefore, interruptedBef
 		t.Errorf("segments are stored through %d, but the cut fell in segment %d", stored-1, cutPlace)
 	}
 	for n := cutPlace; n < len(cr.plan.starts)-1; n++ {
-		if _, err := cr.rec.Store.Open(context.Background(), SegmentKey(cr.r.hash, n), 0); err == nil {
+		if _, _, err := cr.rec.Store.Open(context.Background(), SegmentKey(cr.r.hash, n), 0, ""); err == nil {
 			t.Errorf("segment %d, at or after the cut, is in the transcode store", n)
 		}
 	}

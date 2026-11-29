@@ -187,7 +187,7 @@ func (r *rig) helpersOf(t *testing.T, hash string) (out []hrow) {
 }
 
 func (r *rig) storedOn(hash string, n int) bool {
-	body, err := r.segments.Open(context.Background(), SegmentKey(hash, n), 0)
+	body, _, err := r.segments.Open(context.Background(), SegmentKey(hash, n), 0, "")
 	if err == nil {
 		body.Close()
 	}

@@ -61,43 +61,46 @@ func (s *watchedSegments) reset() {
 // requests is every request of any kind the store has had since reset.
 func (s *watchedSegments) requests() int64 { return s.stats.Load() + s.opens.Load() + s.lists.Load() }
 
-func (s *watchedSegments) Stat(ctx context.Context, key string) (int64, error) {
+func (s *watchedSegments) Stat(ctx context.Context, key string) (store.Object, error) {
 	s.stats.Add(1)
 	s.mu.Lock()
 	statErr, afterStat, synth := s.statErr, s.afterStat, s.synth
 	s.mu.Unlock()
 	if statErr != nil {
 		if err := statErr(key); err != nil {
-			return 0, err
+			return store.Object{}, err
 		}
 	}
 	if size, ok := synth[key]; ok {
-		return size, nil
+		return store.Object{Key: key, Size: size}, nil
 	}
-	size, err := s.Store.Stat(ctx, key)
+	object, err := s.Store.Stat(ctx, key)
 	if err == nil && afterStat != nil {
 		afterStat(key)
 	}
-	return size, err
+	return object, err
 }
 
-func (s *watchedSegments) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (s *watchedSegments) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	s.opens.Add(1)
 	s.mu.Lock()
 	open := s.open
 	s.mu.Unlock()
 	if open == nil {
-		open = s.Store.Open
+		open = func(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+			body, _, err := s.Store.Open(ctx, key, offset, version)
+			return body, err
+		}
 	}
 	body, err := open(ctx, key, offset)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
 	s.live.Add(1)
-	return &watchedSegmentBody{ReadCloser: body, live: &s.live}, nil
+	return &watchedSegmentBody{ReadCloser: body, live: &s.live}, store.Object{}, nil
 }
 
-func (s *watchedSegments) List(ctx context.Context, prefix string) ([]store.Object, error) {
+func (s *watchedSegments) List(ctx context.Context, prefix string) ([]store.Object, []store.Skipped, error) {
 	s.lists.Add(1)
 	return s.Store.List(ctx, prefix)
 }
@@ -467,7 +470,7 @@ func cutThenCompleted(t *testing.T, k *segmentRig) {
 		var cutOnce atomic.Bool
 		s.set(func(s *watchedSegments) {
 			s.open = func(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-				body, err := s.Store.Open(ctx, key, offset)
+				body, _, err := s.Store.Open(ctx, key, offset, "")
 				if err != nil || offset != 0 || !cutOnce.CompareAndSwap(false, true) {
 					return body, err
 				}

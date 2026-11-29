@@ -305,6 +305,7 @@ func TestAFailedJobIsCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.exec(t, "UPDATE libraries SET media_store_uri = $1", "file://"+bad)
+	r.restat(t)
 	failed := jobsEnded.WithLabelValues("failed")
 	before := counterValue(t, failed)
 	waitsBefore := histogramCount(t, segmentWait, "started", "reencode", "failed")

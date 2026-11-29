@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/store"
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
 )
@@ -384,7 +384,7 @@ func TestAssBurnFailsWhenTheFontsJobFailedTransiently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestFontsThatCanNeverBeReadAreNotTriedAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assets, err := store.Open(source.AssetStoreURI)
+			assets, err := storetest.Open(source.AssetStoreURI)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -505,7 +505,7 @@ func TestAssBurnRestoresALostFont(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func TestAssBurnRestoresACutFont(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestAssBurnRestoresACutFont(t *testing.T) {
 	for _, sum = range hashes {
 	}
 	key := subtitles.FontKey(sum)
-	body, err := assets.Open(ctx, key, 0)
+	body, _, err := assets.Open(ctx, key, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestAssBurnRestoresACutFont(t *testing.T) {
 			t.Errorf("second %d: bright pixels top %d, bottom %d; want text at the bottom", second, half[0], half[1])
 		}
 	}
-	body, err = assets.Open(ctx, key, 0)
+	body, _, err = assets.Open(ctx, key, 0, "")
 	if err != nil {
 		t.Fatalf("the font was not put back: %v", err)
 	}

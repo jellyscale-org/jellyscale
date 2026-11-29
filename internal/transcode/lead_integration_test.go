@@ -45,7 +45,7 @@ func (r *rig) next(t *testing.T) int {
 }
 
 func (r *rig) stored(n int) bool {
-	body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0)
+	body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0, "")
 	if err == nil {
 		body.Close()
 	}
@@ -287,6 +287,7 @@ func TestAPausedCopyFromS3ResumesAndMakesTheSameSegments(t *testing.T) {
 			}
 			r := newRig(t, segments[name])
 			r.copied(t, "film.mkv") // 9 segments of 10 s.
+			r.restatFrom(t, media[name])
 			fromS3 := func(string) (store.Store, error) { return media[name], nil }
 			read := func(lead time.Duration, ask func(t *testing.T, j *Jobs)) [][]byte {
 				stop := r.worker(t, func(w *Worker) {
@@ -300,7 +301,7 @@ func TestAPausedCopyFromS3ResumesAndMakesTheSameSegments(t *testing.T) {
 				ask(t, j)
 				var all [][]byte
 				for n := -1; n < 9; n++ {
-					body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0)
+					body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0, "")
 					if err != nil {
 						t.Fatalf("segment %d: %v", n, err)
 					}

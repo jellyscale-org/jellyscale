@@ -42,7 +42,7 @@ func TestConformance(t *testing.T) {
 				}
 			}
 
-			objects, err := s.List(ctx, "")
+			objects, _, err := s.List(ctx, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -53,7 +53,7 @@ func TestConformance(t *testing.T) {
 				t.Fatalf("metadata: %+v", objects[0])
 			}
 
-			scoped, err := s.List(ctx, "a")
+			scoped, _, err := s.List(ctx, "a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,11 +62,11 @@ func TestConformance(t *testing.T) {
 			}
 
 			// A prefix with nothing under it lists nothing, on every backend.
-			if none, err := s.List(ctx, "nothing/here/"); err != nil || len(none) != 0 {
+			if none, _, err := s.List(ctx, "nothing/here/"); err != nil || len(none) != 0 {
 				t.Fatalf("listing an empty prefix: %+v %v", none, err)
 			}
 
-			stream, err := s.Open(ctx, "b/two.bin", 9995)
+			stream, _, err := s.Open(ctx, "b/two.bin", 9995, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,14 +76,14 @@ func TestConformance(t *testing.T) {
 				t.Fatalf("offset read: %q %v", tail, err)
 			}
 
-			if _, err := s.Open(ctx, "missing", 0); !errors.Is(err, ErrNotFound) {
+			if _, _, err := s.Open(ctx, "missing", 0, ""); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("missing key: %v", err)
 			}
 
 			if err := s.Put(ctx, "b/two.bin", strings.NewReader("short")); err != nil {
 				t.Fatal(err)
 			}
-			objects, err = s.List(ctx, "b")
+			objects, _, err = s.List(ctx, "b")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func TestConformance(t *testing.T) {
 			if err := s.Delete(ctx, "b/two.bin"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Open(ctx, "b/two.bin", 0); !errors.Is(err, ErrNotFound) {
+			if _, _, err := s.Open(ctx, "b/two.bin", 0, ""); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("deleted key still opens: %v", err)
 			}
 			if err := s.Delete(ctx, "b/two.bin"); err != nil {
@@ -104,7 +104,7 @@ func TestConformance(t *testing.T) {
 			if err := s.Delete(ctx, "never/existed"); err != nil {
 				t.Fatalf("delete of a missing key: %v", err)
 			}
-			objects, err = s.List(ctx, "")
+			objects, _, err = s.List(ctx, "")
 			if err != nil || len(objects) != 1 || objects[0].Key != "a/deep/one.bin" {
 				t.Fatalf("after delete: %+v %v", objects, err)
 			}
@@ -193,9 +193,9 @@ type countingStore struct {
 	opens int
 }
 
-func (c *countingStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (c *countingStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
 	c.opens++
-	return c.Store.Open(ctx, key, offset)
+	return c.Store.Open(ctx, key, from, version)
 }
 
 func TestInputServesRangesAndRejectsOtherPaths(t *testing.T) {
@@ -205,7 +205,7 @@ func TestInputServesRangesAndRejectsOtherPaths(t *testing.T) {
 	if err := inner.Put(ctx, "video", strings.NewReader("0123456789")); err != nil {
 		t.Fatal(err)
 	}
-	input, closeInput, err := Input(ctx, remoteOnly{inner}, "video", 10)
+	input, closeInput, err := Input(ctx, remoteOnly{inner}, "video", 10, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestDroppedReadDoesNotCutAnother(t *testing.T) {
 				}
 				var wg sync.WaitGroup
 				for k := range 3 {
-					dropped, err := s.Open(ctx, "big.bin", int64(236275+k*1000003))
+					dropped, _, err := s.Open(ctx, "big.bin", int64(236275+k*1000003), "")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -298,7 +298,7 @@ func TestClosedInputsLeaveNoGoroutines(t *testing.T) {
 	defer cancel()
 	before := runtime.NumGoroutine()
 	for range 50 {
-		_, closeInput, err := Input(ctx, remoteOnly{NewPosix(t.TempDir())}, "video", 10)
+		_, closeInput, err := Input(ctx, remoteOnly{NewPosix(t.TempDir())}, "video", 10, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,22 +321,27 @@ type shortStore struct {
 	clean            bool // End the body with a plain EOF, as an empty 200 does.
 }
 
-func (s *shortStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (s *shortStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
+	body, object, err := s.serve(ctx, key, from)
+	return body, object, err
+}
+
+func (s *shortStore) serve(ctx context.Context, key string, offset int64) (io.ReadCloser, Object, error) {
 	s.opens++
-	body, err := s.Store.Open(ctx, key, offset)
+	body, _, err := s.Store.Open(ctx, key, offset, "")
 	if err != nil {
-		return nil, err
+		return nil, Object{}, err
 	}
 	if s.clean {
 		return struct {
 			io.Reader
 			io.Closer
-		}{io.LimitReader(body, int64(s.cut)), body}, nil
+		}{io.LimitReader(body, int64(s.cut)), body}, Object{}, nil
 	}
 	return &whole{ReadCloser: struct {
 		io.Reader
 		io.Closer
-	}{io.LimitReader(body, int64(s.cut)), body}, left: int64(s.size) - offset}, nil
+	}{io.LimitReader(body, int64(s.cut)), body}, left: int64(s.size) - offset}, Object{}, nil
 }
 
 func TestReaderResumesAfterAShortBody(t *testing.T) {
@@ -389,14 +394,11 @@ func TestS3RangeWithoutContentRangeIsAShortBody(t *testing.T) {
 		w.Header().Set("Content-Length", "0")
 	}))
 	defer server.Close()
-	t.Setenv("JELLYSCALE_S3_ACCESS_KEY", "k")
-	t.Setenv("JELLYSCALE_S3_SECRET_KEY", "s")
-	parsed, _ := url.Parse("s3://bucket?endpoint=" + server.URL)
-	s, err := NewS3(parsed)
+	s, err := NewS3(S3Location{Name: "films", Endpoint: server.URL, Bucket: "bucket", Region: "garage", AccessKeyID: "k", SecretAccessKey: "s"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := s.Open(context.Background(), "segment", 100)
+	body, _, err := s.Open(context.Background(), "segment", 100, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,50 +423,6 @@ func TestReaderOfUnknownSizeStopsAtTheEnd(t *testing.T) {
 	}
 }
 
-// A URI that carries credentials is refused, and the error must not repeat
-// them, because it is logged.
-func TestOpenRefusesCredentials(t *testing.T) {
-	for _, uri := range []string{
-		"s3://AKIAEXAMPLE:hunter2@bucket/p",
-		"s3://hunter2@bucket/p",
-		"file://user:hunter2@/media",
-		"s3://bucket/p?endpoint=http://x&secret=hunter2",
-		"s3://bucket/p?endpoint=http://x&access_key=hunter2",
-		"s3://bucket/p?endpoint=http://x&Key=hunter2",
-		"s3://bucket/p?endpoint=http://x&X-Amz-Security-Token=hunter2",
-		"s3://bucket/p?endpoint=http://user:hunter2@x",
-		"s3://bucket:hunter2@/%zz",
-		"s3://bucket/p?region=auto;secret=hunter2",
-		"s3://bucket/p?endpoint=http://x/?key=hunter2",
-		"file:///media?endpoint=http%3A%2F%2Fx%3Fkey%3Dhunter2",
-		"file:///media?endpoint=http%253A%252F%252Fx%253Ftoken%253Dhunter2",
-		"file:///media?endpoint=http://x#key=hunter2",
-		"file:///media?x=%zz&secret=hunter2",
-		"file:///media?password=hunter2",
-		"file:///media?passwd=hunter2",
-		"file:///media?sig=hunter2",
-		"s3://bucket/p?X-Amz-Signature=hunter2",
-		"s3://bucket/p?X-Amz-Credential=hunter2",
-		"s3://bucket/p?endpoint=http%3A%2F%2Fu%3Ahunter2%40x",
-	} {
-		_, err := Open(uri)
-		if err == nil {
-			t.Errorf("%s was accepted", uri)
-		} else if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("the error for %s repeats the secret: %v", uri, err)
-		}
-	}
-	// Without a '//' the key is the scheme, so the scheme must not be quoted.
-	if _, err := Open("hunter2:hunter3@host/bucket"); err == nil || strings.Contains(err.Error(), "hunter") || !strings.Contains(err.Error(), "s3://") {
-		t.Errorf("unsupported scheme: %v", err)
-	}
-	for _, uri := range []string{"file:///media?region=auto", "file:///monkey/design", "s3://monkey-bucket/p?endpoint=http://s3.example.com:9000&region=auto"} {
-		if parsed, err := url.Parse(uri); err != nil || refuseCredentials(parsed) != nil {
-			t.Errorf("%s was refused", uri)
-		}
-	}
-}
-
 // resetStore serves bodies that a proxy resets after cut bytes, as it may a
 // GET nobody reads while ffmpeg is paused.
 type resetStore struct {
@@ -472,17 +430,22 @@ type resetStore struct {
 	cut, opens int
 }
 
-func (s *resetStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (s *resetStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
+	body, object, err := s.serve(ctx, key, from)
+	return body, object, err
+}
+
+func (s *resetStore) serve(ctx context.Context, key string, offset int64) (io.ReadCloser, Object, error) {
 	s.opens++
-	body, err := s.Store.Open(ctx, key, offset)
+	body, _, err := s.Store.Open(ctx, key, offset, "")
 	if err != nil {
-		return nil, err
+		return nil, Object{}, err
 	}
 	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
 	return struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(io.LimitReader(body, int64(s.cut)), iotest.ErrReader(reset)), body}, nil
+	}{io.MultiReader(io.LimitReader(body, int64(s.cut)), iotest.ErrReader(reset)), body}, Object{}, nil
 }
 
 func TestReaderResumesAfterAReset(t *testing.T) {
@@ -524,7 +487,7 @@ func TestInputWithFailureReportsOnlyWhatTheReaderGaveUpOn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			var reported []error
-			input, closeInput, err := InputWithFailure(ctx, remoteOnly{&resetStore{Store: inner, cut: c.cut}}, "k", int64(len(body)), func(err error) {
+			input, closeInput, err := InputWithFailure(ctx, remoteOnly{&resetStore{Store: inner, cut: c.cut}}, "k", int64(len(body)), "", func(err error) {
 				mu.Lock()
 				defer mu.Unlock()
 				reported = append(reported, err)

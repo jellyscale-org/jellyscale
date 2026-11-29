@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -149,7 +151,7 @@ func (s *scannedFilm) open(m meters) func(string) (store.Store, error) {
 		case s.assets:
 			return m.assets, nil
 		}
-		return store.Open(uri)
+		return storetest.Open(uri)
 	}
 }
 
@@ -180,7 +182,7 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 	if err != nil {
 		t.Fatal(err)
 	}
-	var media store.Cache
+	var media storetest.Cache
 	w := &Worker{ID: uuid.NewString(), Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 1, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond, Lead: 8 * time.Second, NoHelpers: true}
 	w.Media = s.open(m)

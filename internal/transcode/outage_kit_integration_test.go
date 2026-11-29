@@ -457,7 +457,7 @@ func (r *rig) ffmpegOf(w *outageWorker) (ffmpegProcess, bool) {
 
 // segmentsIn lists the segment numbers stored for the spec.
 func (r *rig) storedSegments(hash string) []int {
-	objects, _ := r.segments.List(context.Background(), "segments/"+hash+"/")
+	objects, _, _ := r.segments.List(context.Background(), "segments/"+hash+"/")
 	var numbers []int
 	for _, o := range objects {
 		var n int

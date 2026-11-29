@@ -120,8 +120,8 @@ func TestAPutThatMeetsARemovedDirectoryStoresItsObject(t *testing.T) {
 		if err := st.Put(ctx, key, strings.NewReader("new")); err != nil {
 			t.Fatalf("put %d: %v", i, err)
 		}
-		if size, err := st.Stat(ctx, key); err != nil || size != 3 {
-			t.Fatalf("object %d after its put: %d bytes, %v", i, size, err)
+		if object, err := st.Stat(ctx, key); err != nil || object.Size != 3 {
+			t.Fatalf("object %d after its put: %d bytes, %v", i, object.Size, err)
 		}
 		if err := st.Delete(ctx, key); err != nil { // Empties the directory again for the next put.
 			t.Fatal(err)

@@ -13,7 +13,7 @@ import (
 
 	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
-	"jellyscale/internal/store"
+	"jellyscale/internal/library/librarytest/storetest"
 )
 
 // The kits hold every test to its workers. A test that starts a worker and does not stop it, by the kit's
@@ -34,7 +34,7 @@ func leakingWorker(t *testing.T, r *rig, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var media store.Cache
+	var media storetest.Cache
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond}
 	w.Hub = &Hub{Pool: pool, Log: r.log}

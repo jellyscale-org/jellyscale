@@ -64,3 +64,12 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - `TestAJobSlowedByItsSourceReadLeavesTheFigureAlone`: `no job was running to show it`. Postgres logged one cancelled lease renewal 4.7s before the check. The test passed in the next run that reached it. Cause not proven: one cancelled statement doesn't show that the lease ran out, and the test printed no worker log.
 - Before reading such a failure as a change's, look for those log lines in the whole run, and at the machine's memory and load.
 - An out-of-memory kill anywhere in the service or scope that started a run can stop the run with it, without a test failing. The system journal says whether it did.
+
+### 2026-11-29: a refused newcomer is admitted when the admission test is the first to use the kit's counter
+
+`TestAWatchedFilmsHoldDoesNotDependOnWhichRowsAreLive/helpers_only,_on_both_workers_(...)/sdr1080` (`internal/transcode`) fails with `a refused newcomer changed the jobs`: a helper is cancelled and a job queued.
+
+- Cause: `watchedBy` makes the watching viewer's play session id from the package-wide counter `specSerial`, as `%032x`, and the test asks for the newcomer as `psid(1)`, which is `%032x` of 2. When this subtest is the first in its process to use the counter, `costSpec` takes 1 and `watchedBy` takes 2, so the newcomer has the watcher's own session. `readCapacity` does not count a session's own viewing, so the film is held by no one else.
+- Seen on the tree before the storage change: 1 failure in 15 runs of the test in one process, the first. On a later tree it failed alone and passed after one earlier test that uses the counter.
+- It reached CI when added tests changed how `test/shard.sh` deals the package: no test before it in its process used the counter any more.
+- Changed: `watchedBy` numbers its viewers from 2^32, which `psid` does not reach. It then passed alone.

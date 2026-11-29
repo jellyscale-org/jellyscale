@@ -38,7 +38,7 @@ func TestImageSubtitleFilesBesideAFilmAreListedByWhatTheySay(t *testing.T) {
 		}
 	}
 	films := store.NewPosix(dir)
-	nearby, err := films.List(context.Background(), "")
+	nearby, _, err := films.List(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

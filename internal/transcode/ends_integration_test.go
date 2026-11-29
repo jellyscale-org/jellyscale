@@ -34,6 +34,7 @@ func (r *rig) useFile(t *testing.T, name string) playback.Source {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = $1, streams = $2", name, streams); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 	parsed, err := playback.ParseStreams(streams)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +69,7 @@ func TestPlaylistStopsWhereTheVideoDoes(t *testing.T) {
 	if failed := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'"); failed != 0 {
 		t.Fatalf("%d jobs failed", failed)
 	}
-	if body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, count), 0); err == nil {
+	if body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, count), 0, ""); err == nil {
 		body.Close()
 		t.Fatalf("ffmpeg made segment %d, so the playlist is short", count)
 	}
@@ -90,13 +91,14 @@ func TestInputThatEndsEarlyFailsTheJob(t *testing.T) {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = 'cut.mkv'"); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 	r.worker(t, nil)
 	if _, err := r.fetch(t, r.jobs(t), psid(0), 0); err != nil {
 		t.Fatalf("segment 0 is whole and should be served: %v", err)
 	}
 	waitFor(t, "the job to fail", 30*time.Second, func() bool { return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1 })
 	next := r.count(t, "SELECT next_segment FROM transcode_jobs")
-	if body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, next), 0); err == nil {
+	if body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, next), 0, ""); err == nil {
 		body.Close()
 		t.Fatalf("segment %d, cut short by the end of the input, was stored", next)
 	}

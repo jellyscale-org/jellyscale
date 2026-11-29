@@ -25,15 +25,13 @@ type recoveryHealingCutMedia struct {
 	cut   bool
 }
 
-func (s *recoveryHealingCutMedia) LocalPath(string) (string, bool) { return "", false }
-
-func (s *recoveryHealingCutMedia) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := s.Store.Open(ctx, key, offset)
+func (s *recoveryHealingCutMedia) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, offset, version)
 	if err != nil || key != s.film || offset != 0 || s.cut {
-		return body, err
+		return body, object, err
 	}
 	s.cut = true
-	return &recoveryHealedBody{ReadCloser: body, allowance: s.after}, nil
+	return &recoveryHealedBody{ReadCloser: body, allowance: s.after}, object, nil
 }
 
 type recoveryHealedBody struct {
@@ -113,6 +111,7 @@ func TestAHealedStoreCutDoesNotMakeABrokenFileRetryable(t *testing.T) {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = 'garbled.mkv'"); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 	armHealingCut(t, r, "garbled.mkv", 1000, func(*Worker) {})
 	j := r.jobs(t)
 	j.WaitTimeout = recoveryWait
@@ -201,6 +200,7 @@ func TestAHealedStoreCutDoesNotMakeAnInputThatEndsEarlyRetryable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(film(t), file), whole[:len(whole)*2/5], 0o644); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 	armHealingCut(t, r, file, 1000, func(*Worker) {})
 	j := r.jobs(t)
 	j.WaitTimeout = recoveryWait

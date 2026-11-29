@@ -391,12 +391,13 @@ func TestASubtitleIsReadWhileChapterPicturesStillFillTheirSlots(t *testing.T) {
 	r := newRig(t, nil)
 	source, assets := r.track(t)
 	const films = 5
-	for i := range films {
+	made := filmVersion(t)
+	for range films {
 		id := uuid.NewString()
 		r.exec(t, `INSERT INTO items (id, library_id)
 			SELECT $1, library_id FROM items LIMIT 1`, id)
 		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, chapters)
-			VALUES ($1, $1, 'film.mkv', 1, $2, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, fmt.Sprint("etag-", i))
+			VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
 	}
 	r.exec(t, "UPDATE libraries SET chapter_images = true")
 
