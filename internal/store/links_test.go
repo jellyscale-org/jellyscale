@@ -18,7 +18,7 @@ func TestAStatOrOpenThroughALinkIsNotFoundAtAnyDepth(t *testing.T) {
 	root, _ := plantLinks(t)
 	films := store.NewPosix(root)
 	ctx := context.Background()
-	for _, key := range []string{"file-link", "top-dir-link/keep.txt", "a/dir-link/keep.txt"} {
+	for _, key := range []string{"file-link", "top-dir-link/keep.txt", "a/dir-link/keep.txt", "top-dir-link/deeper/keep.txt"} {
 		t.Run(key, func(t *testing.T) {
 			if object, err := films.Stat(ctx, key); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("Stat of %s: %+v, %v; want ErrNotFound", key, object, err)

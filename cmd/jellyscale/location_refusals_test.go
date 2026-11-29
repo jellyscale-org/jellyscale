@@ -40,6 +40,42 @@ func TestAStartedServerRefusesLocationSettingsNamingTheRuleNotTheValue(t *testin
 			hidden: "hunter2",
 		},
 		{
+			name: "an endpoint that carries a secret in its query",
+			extra: []string{
+				"location.made.kind = s3",
+				"location.made.endpoint = https://objects.example.com:3900/?secret=hunter2",
+				"location.made.bucket = made-bucket",
+				"location.made.region = garage",
+			},
+			bad:    1,
+			want:   "Not started: setting location.made.endpoint at line {line} of {file} must be https:// or http://, a host and an optional port, and nothing else. Credentials go in the environment; the value is not shown.",
+			hidden: "hunter2",
+		},
+		{
+			name: "an endpoint that carries a secret in its fragment",
+			extra: []string{
+				"location.made.kind = s3",
+				"location.made.endpoint = https://objects.example.com:3900/#key=hunter2",
+				"location.made.bucket = made-bucket",
+				"location.made.region = garage",
+			},
+			bad:    1,
+			want:   "Not started: setting location.made.endpoint at line {line} of {file} must be https:// or http://, a host and an optional port, and nothing else. Credentials go in the environment; the value is not shown.",
+			hidden: "hunter2",
+		},
+		{
+			name: "an endpoint that carries a secret in its path",
+			extra: []string{
+				"location.made.kind = s3",
+				"location.made.endpoint = https://objects.example.com:3900/hunter2",
+				"location.made.bucket = made-bucket",
+				"location.made.region = garage",
+			},
+			bad:    1,
+			want:   "Not started: setting location.made.endpoint at line {line} of {file} must be https:// or http://, a host and an optional port, and nothing else. Credentials go in the environment; the value is not shown.",
+			hidden: "hunter2",
+		},
+		{
 			name: "a bucket name with capitals",
 			extra: []string{
 				"location.made.kind = s3",

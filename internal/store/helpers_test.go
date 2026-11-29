@@ -108,7 +108,12 @@ func beside(t *testing.T) (root, outside string) {
 func plantLinks(t *testing.T) (root, outside string) {
 	t.Helper()
 	root, outside = beside(t)
-	if err := os.Mkdir(filepath.Join(root, "a"), 0o755); err != nil {
+	for _, dir := range []string{filepath.Join(root, "a"), filepath.Join(outside, "deeper")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outside, "deeper", "keep.txt"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pairs := [][2]string{ // Target, then the link to it.
