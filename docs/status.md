@@ -24,6 +24,7 @@ Nothing of the new server. This section lists each capability as it lands, in th
 ### People
 
 - **Sign in on a phone (JS-305):** the API for a phone app to sign a person in on the operator's identity provider and stay signed in, sign-out, operators chosen by the provider, removals at the provider noticed within an hour, and the operator's account commands ([operating/sign-in.md](operating/sign-in.md)). Exercised against PocketID 2.19.3 by the integration tests, once with a passkey from Chromium's virtual authenticator, and once from an Android emulator's browser with a login code; not by Octave's apps, which don't use it yet, and with no passkey on a real phone.
+- **See and sign out each device (JS-339):** a person lists every device signed in as them, with its app and name, when it signed in and was last used, and which one they are using, and signs out any one; an operator lists an account's devices and signs out one or all from the deployment, with the provider down. Exercised against PocketID 2.19.3 and a stand-in provider by the integration tests; not by Octave's apps. No playback exists yet.
 
 ## What is in the tree
 

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,9 +29,8 @@ type accountChange struct {
 }
 
 var accountChanges = map[string]accountChange{
-	"off":      {apply: people.TurnOff, done: "is off"},
-	"on":       {apply: people.TurnOn, done: "is on"},
-	"sign-out": {apply: people.SignOutAll, done: "is signed out"},
+	"off": {apply: people.TurnOff, done: "is off"},
+	"on":  {apply: people.TurnOn, done: "is on"},
 }
 
 func runAccount(args []string) {
@@ -47,8 +47,8 @@ func runAccount(args []string) {
 		verb = args[0]
 	}
 	change, changes := accountChanges[verb]
-	if !changes && verb != "list" {
-		fmt.Println("Not done: name what to do with accounts: list, off, on or sign-out.")
+	if !changes && verb != "list" && verb != "devices" && verb != "sign-out" {
+		fmt.Println("Not done: name what to do with accounts: list, devices, off, on or sign-out.")
 		os.Exit(1)
 	}
 	cfg, err := config.Read(configFlag(args))
@@ -60,8 +60,18 @@ func runAccount(args []string) {
 	if index := slices.Index(args, "--account"); index >= 0 && index+1 < len(args) {
 		accountID = args[index+1]
 	}
-	if changes && accountID == "" {
+	if verb != "list" && accountID == "" {
 		fmt.Println("Not done: name the account with --account.")
+		os.Exit(1)
+	}
+	deviceIndex := slices.Index(args, "--device")
+	everyDevice := slices.Contains(args, "--all")
+	if verb == "sign-out" && deviceIndex >= 0 && everyDevice {
+		fmt.Println("Not done: give --device or --all, not both.")
+		os.Exit(1)
+	}
+	if verb == "sign-out" && deviceIndex < 0 && !everyDevice {
+		fmt.Println("Not done: name a device with --device, or every device with --all.")
 		os.Exit(1)
 	}
 	password, err := config.Password()
@@ -76,19 +86,75 @@ func runAccount(args []string) {
 	}
 	defer pool.Close()
 
-	if !changes {
+	switch verb {
+	case "list":
 		listAccounts(pool, cfg.Identity)
+		return
+	case "devices":
+		listAccountDevices(pool, accountID)
+		return
+	case "sign-out":
+		deviceID := ""
+		if deviceIndex >= 0 && deviceIndex+1 < len(args) {
+			deviceID = args[deviceIndex+1]
+		}
+		signOutAccount(pool, accountID, deviceID, everyDevice)
 		return
 	}
 	ended, err := change.apply(context.Background(), pool, accountID)
+	if err != nil {
+		accountError(err)
+	}
+	fmt.Printf("Account %s %s. Devices ended: %d.\n", accountID, change.done, ended)
+}
+
+func listAccountDevices(pool *pgxpool.Pool, accountID string) {
+	devices, err := people.AccountDevices(context.Background(), pool, accountID)
+	if err != nil {
+		accountError(err)
+	}
+	fmt.Println("id\tapp\tname\tsignedInAt\tlastUsedAt")
+	for _, device := range devices {
+		name := ""
+		if device.Name != nil {
+			name = *device.Name
+		}
+		columns := []string{
+			device.ID, device.App, name,
+			device.SignedInAt.UTC().Format(time.RFC3339Nano), device.LastUsedAt.UTC().Format(time.RFC3339Nano),
+		}
+		for index, value := range columns {
+			columns[index] = printable(value)
+		}
+		fmt.Println(strings.Join(columns, "\t"))
+	}
+}
+
+func signOutAccount(pool *pgxpool.Pool, accountID, deviceID string, everyDevice bool) {
+	if everyDevice {
+		ended, err := people.SignOutAll(context.Background(), pool, accountID)
+		if err != nil {
+			accountError(err)
+		}
+		fmt.Printf("Account %s: %d devices signed out.\n", accountID, ended)
+		return
+	}
+	if err := people.SignOutOne(context.Background(), pool, accountID, deviceID); err != nil {
+		accountError(err)
+	}
+	fmt.Printf("Device %s is signed out.\n", deviceID)
+}
+
+func accountError(err error) {
 	if errors.Is(err, people.ErrNoAccount) {
 		fmt.Println("Not done: no account has that id.")
 		os.Exit(1)
 	}
-	if err != nil {
-		notDone(err)
+	if errors.Is(err, people.DeviceNotFound) {
+		fmt.Println("Not done: no device of that account has that id.")
+		os.Exit(1)
 	}
-	fmt.Printf("Account %s %s. Devices ended: %d.\n", accountID, change.done, ended)
+	notDone(err)
 }
 
 func listAccounts(pool *pgxpool.Pool, identity config.Identity) {

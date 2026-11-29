@@ -97,15 +97,19 @@ func deviceSignedIn(ctx context.Context, from rowQuerier, deviceID string) (bool
 func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	rows, err := service.pool.Query(ctx, `SELECT id, app, name, created_at, last_used_at FROM devices
-		WHERE account_id = $1 ORDER BY created_at DESC, id`, viewer.AccountID)
+	return listDevices(ctx, service.pool, viewer.AccountID, viewer.DeviceID)
+}
+
+func listDevices(ctx context.Context, from querier, accountID, currentDeviceID string) ([]Device, error) {
+	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at FROM devices
+		WHERE account_id = $1 ORDER BY created_at DESC, id`, accountID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Device, error) {
 		var device Device
 		err := row.Scan(&device.ID, &device.App, &device.Name, &device.SignedInAt, &device.LastUsedAt)
-		device.Current = device.ID == viewer.DeviceID
+		device.Current = device.ID == currentDeviceID
 		return device, err
 	})
 }
@@ -135,16 +139,26 @@ func (service *Service) signOut(ctx context.Context, viewer Viewer, deviceID str
 		if !signedIn {
 			return NotSignedIn
 		}
-		ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND account_id = $2`, deviceID, viewer.AccountID)
+		ended, err := endDevice(ctx, tx, viewer.AccountID, deviceID)
 		if err != nil {
 			return err
 		}
-		if ended.RowsAffected() == 0 {
+		if !ended {
 			return missing
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = $1)`, viewer.AccountID)
-		return err
+		return nil
 	})
+}
+
+// endDevice ends one device of a locked account. Its provider grants go only
+// when no device of the account remains.
+func endDevice(ctx context.Context, tx pgx.Tx, accountID, deviceID string) (bool, error) {
+	ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND account_id = $2`, deviceID, accountID)
+	if err != nil || ended.RowsAffected() == 0 {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = $1)`, accountID)
+	return true, err
 }
 
 // lockAccount holds the account until the transaction ends. Everything that
