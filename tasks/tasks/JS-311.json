@@ -13,7 +13,10 @@
     "Before being asked, the person is told this browser needs a passkey or other proof it can use; a proof that fails or is left unfinished approves nothing and expires by itself (D-20261128-signin-allow-only-plan).",
     "When the provider doesn't show that the person was just asked again, nothing is approved and the person is told why.",
     "When the provider can't be reached, nothing is approved and the person is told why; TVs already signed in keep working.",
+    "An approval that can't go through says which it was, so the app can say what to do: the code ran out or was cancelled, the proof was for a different person, the provider didn't ask again, or the provider can't be used. Where the provider keeps the person on its own page, nothing comes back and the approval expires by itself (D-20261129-octave-triage-2).",
     "The TV's sign-in is a device sign-in like any other: it stays until signed out, ends as JS-305 says, and is in the person's list of devices, where it can be signed out (JS-339).",
+    "One TV app can hold several people's sign-ins at once, each approved separately: each has its own history and Continue watching and is a device of its own, the app switches between them without signing in again, and ending one leaves the others (D-20261129-octave-triage-2).",
+    "A TV's sign-in can't approve another device (D-20261129-octave-triage-2).",
     "A person approves from a phone app they are signed in to without proving themselves again (D-20261128-signin-owner-allow-only).",
     "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it."
   ],

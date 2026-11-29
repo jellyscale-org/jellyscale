@@ -5,6 +5,7 @@
   "description": "Serves PRODUCT.md: \"The operator is never locked out\" and \"Nothing breaks the viewers' evening\" (D-20261128-identity-provider-only). With sign-in only through the provider, a broken or replaced provider could shut out the operator and orphan every history.",
   "acceptanceCriteria": [
     "While the provider is down or wrong, every device already signed in keeps browsing, playing and keeping its place, the operator's own included; someone signing in is told it is the provider that can't be used, not that they have no access.",
+    "Before a web app sends the browser to sign in, or a phone app opens one, it can learn that the provider can't be used and say so, so the viewer doesn't meet the browser's own error page; a provider that fails after that may still show it (D-20261129-octave-triage-2).",
     "An outage of the provider or of jellyscale shorter than the provider's own sign-in lifetime (30 days by PocketID's default) signs nobody out; after a longer one people sign in again, with everything as it was. The documentation states this (D-20261128-signin-answers).",
     "The server starts and serves signed-in devices with the provider unreachable or refusing it, and tells the operator plainly which of these is wrong, without showing a secret.",
     "Correcting the provider connection in the deployment is enough to sign in again, with every account, history and setting as it was.",
@@ -13,7 +14,8 @@
     "After the provider is replaced or rebuilt and knows people anew, the operator gives each person their old account and history back, also after the person has already signed in afresh; no one is matched by name or email without the operator saying so.",
     "Devices signed in through an earlier provider, or an earlier client registration at the same provider, keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal made since the change doesn't reach them until that person signs in again (D-20261128-signin-answers, D-20261128-signin-allow-only-plan).",
     "No emergency password, code or link signs anyone in without the provider.",
-    "The operator documentation says what to do for each of these."
+    "The operator documentation says what to do for each of these.",
+    "Octave gets an issue saying what each platform must do."
   ],
   "domains": [
     "People",

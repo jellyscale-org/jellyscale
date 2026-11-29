@@ -10,6 +10,7 @@
     "Each setting has one home: the documentation says which are deployment and which are the admin area, and a setting written in the wrong place is reported, never silently ignored or overwritten.",
     "A fresh install works with stated defaults before the operator changes anything.",
     "Two operators changing settings at once never silently undo each other.",
+    "Every change made in the admin area is recorded with who made it and when, and operators can read the record; it holds nothing anyone watched (D-20261129-octave-triage-2).",
     "A change that gives anyone more access needs the operator to prove who they are again; taking access away never does.",
     "Octave gets an issue saying what the admin area serves and what its screens must do."
   ],

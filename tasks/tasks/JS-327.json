@@ -5,6 +5,7 @@
   "description": "Serves PRODUCT.md's road, stage 5: \"Notifications, disc images, filters, search, lists and collections, more like this, artwork and metadata, chapters, previews, intro skipping, new films appearing on their own.\" A placeholder for the stage, to be split into tasks of one capability each before anything in it is built.",
   "acceptanceCriteria": [
     "A film added to storage shows up soon after with nothing for the operator to do.",
+    "The admin area shows the operator which places can't be reached, and which files couldn't be read or named, and why (D-20261129-octave-triage-2).",
     "Search finds a title from its first letters, in its own or another title, and answers fast at one, two and three letters on a collection of stated size; titles that start with what was typed come first, and each result says why it matched; it says plainly when the collection doesn't have it (#116, #228).",
     "A short Home, and filters by what matters to viewers, among them unwatched, language, 4K and HDR, audio description and subtitles for the deaf or hard of hearing (#107, #114).",
     "A viewer's own list, a franchise in watch order, and collections made from a saved rule (#319, in part).",

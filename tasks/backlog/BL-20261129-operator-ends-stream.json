@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261129-operator-ends-stream",
+  "date": "2026-11-29",
+  "title": "An operator ends one playback from the admin area",
+  "source": "Octave #333",
+  "description": "An operator would stop a stream without signing the device out. They can already sign out a device or turn an account off, which stops it.",
+  "bringBack": "When stage 6 is split, or an operator is seen needing to stop a stream while leaving the device signed in.",
+  "status": "open",
+  "notes": ""
+}
