@@ -47,14 +47,14 @@ Use a free or discounted model wherever it can do the job; the Claude allowance 
 
 | Work | Model |
 |---|---|
-| Build and Fix | Free first: `opencode/beam-free`, high effort. When the free models can't: `claude-agent/sonnet`, high |
+| Build and Fix | Free first: `opencode/deepseek-v4.1-flash-free`, high effort. When the free models can't: `claude-agent/sonnet`, high |
 | Run, helpers, reading logs, searching | Free: `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free` |
 | Spec, Check, design, blind review, UX review | `claude-agent/haiku`, max effort |
 | A `core` task | Check on `claude-agent/opus`, high; blind review on `claude-agent/sonnet`, high |
 | A `strong` task | Check, Build, Fix and blind review on `claude-agent/opus`, high |
 | Product owner, tech lead, advisor | `claude-agent/opus`, high |
 
-- Free models, in order: `beam-free`, `hy4-flash-free`, `seaglass-alpha-free`, `deepseek-v4.1-flash-free`, `mimo-v2.6-flash-free`, `iceman-free`, `nemotron-3.5-super-vl-free`, `flint-40b-free`. Not `nemotron-3.5-lightning-free`. When one is unavailable or fails the same step twice, take the next.
+- Free models, in order (D-20261129-free-model-preference): `opencode/deepseek-v4.1-flash-free`, `nvidia/z-ai/glm-5.3-flash` (slow: for jobs that can wait), then `opencode/beam-free`, `opencode/hy4-flash-free`, `seaglass-alpha-free`, `mimo-v2.6-flash-free`, `iceman-free`, `nemotron-3.5-super-vl-free`, `flint-40b-free`. Not `nemotron-3.5-lightning-free`. When one is unavailable or fails the same step twice, take the next.
 - "Free usage limit reached" is shared between the free models. When it appears, go to the paid fallback (Sonnet for a build, Haiku otherwise) and record it in the task's line.
 - NVIDIA's free models (`nvidia/...`) are slow: only for jobs that can wait.
 - Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
