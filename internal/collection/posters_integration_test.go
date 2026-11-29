@@ -87,8 +87,8 @@ func TestTheFirstPictureInTheOrderIsTheTitlesAndTheOthersAreNamed(t *testing.T) 
 		remember("film", "films", "Pr Film (2001).mkv"),
 		expectPicture("film", "films", "Pr Film (2001).jpg"),
 		expectLines(
-			"Picture Pr Film (2001).png is not used: Pr Film (2001).jpg comes first (§8).",
-			"Picture Pr Film (2001)-poster.jpg is not used: Pr Film (2001).jpg comes first (§8).",
+			"Picture Pr Film (2001).png is not used: Pr Film (2001).jpg comes first.",
+			"Picture Pr Film (2001)-poster.jpg is not used: Pr Film (2001).jpg comes first.",
 		),
 	)
 }

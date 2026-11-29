@@ -125,6 +125,12 @@ func TestAPlaceThatLostMoreThanHalfHoldsItsFilmsUntilConfirmedGone(t *testing.T)
 		expectLines("Confirmed gone: 6 files of location films are hidden."),
 		expectTitles(titleSet("Gn", 10)[6:]...),
 	)
+	steps = append(steps, removeFilms("films", "Gn", 7, 9)...)
+	steps = append(steps,
+		scanNow(),
+		expectFiles("held", 3),
+		expectFiles("hidden", 6),
+	)
 	onDiskFilms(t, steps...)
 }
 

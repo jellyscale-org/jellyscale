@@ -61,7 +61,7 @@ func TestAScanStoppedByAnErrorHoldsNothingItAdded(t *testing.T) {
 // TestAFileAStoppedScanAddedThenMissingIsHeld checks that a file a stopped scan
 // added, and that is then gone, is held rather than hidden.
 func TestAFileAStoppedScanAddedThenMissingIsHeld(t *testing.T) {
-	steps := append(stoppedScan(), remove("films", "St Added 0001 (2001).mkv"))
+	steps := append(stoppedScan(), removeCommittedAddition("St Added "))
 	steps = append(steps,
 		scanNow(),
 		expectFiles("held", 1),

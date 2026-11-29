@@ -84,5 +84,5 @@ func TestABlankOriginalCopiedAndDeletedIsHeldAndNoted(t *testing.T) {
 // onFilmsAndShelf runs steps against a rig with a films folder and a shelf of object storage.
 func onFilmsAndShelf(t *testing.T, steps ...op) {
 	t.Helper()
-	runSteps(t, newFilmsAndShelf(t), steps...)
+	runSteps(t, newFilmsAndShelfOn(t, "disk"), steps...)
 }

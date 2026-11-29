@@ -38,38 +38,45 @@ func TestTitlesFollowTheirFiles(t *testing.T) {
 			expectTitles(film("Fo Two", 2001, "", "", "")),
 			expectVersionsOf("film", 2),
 		}},
-		{"two versions labelled Extended and Director's Cut before one scan: the old ID is the cut added first", []op{
+		{"two versions labelled Extended and Director's Cut before one scan: the old ID is the cut of the file added first", []op{
 			put("films", "Fb Cut (2001).mkv", content("fb-a", 4096)),
-			put("films", "Fb Other (2001).mkv", content("fb-other", 4096)),
+			put("films", "Fb Cut.2001.720p.mkv", content("fb-b", 4096)),
 			startWorker(),
 			remember("cut", "films", "Fb Cut (2001).mkv"),
+			expectVersionsOf("cut", 2),
 			rename("films", "Fb Cut (2001).mkv", "Fb Cut (2001) - Extended.mkv"),
-			put("films", "Fb Cut (2001) - Director's Cut.mkv", content("fb-b", 4096)),
+			rename("films", "Fb Cut.2001.720p.mkv", "Fb Cut (2001) - Director's Cut.mkv"),
 			scanNow(),
 			expectSameTitle("cut", "films", "Fb Cut (2001) - Extended.mkv"),
+			expectNotSameTitle("cut", "films", "Fb Cut (2001) - Director's Cut.mkv"),
 			expectTitles(
 				film("Fb Cut", 2001, "Extended", "", ""),
 				film("Fb Cut", 2001, "Director's Cut", "", ""),
-				film("Fb Other", 2001, "", "", ""),
 			),
 		}},
 		{"two versions both labelled Extended before one scan: one title, the old ID", []op{
 			put("films", "Fb2 Cut (2001).mkv", content("fb2-a", 4096)),
-			put("films", "Fb2 Other (2001).mkv", content("fb2-other", 4096)),
+			put("films", "Fb2.Cut.2001.720p.mkv", content("fb2-b", 4096)),
 			startWorker(),
 			remember("cut", "films", "Fb2 Cut (2001).mkv"),
+			expectVersionsOf("cut", 2),
 			rename("films", "Fb2 Cut (2001).mkv", "Fb2 Cut (2001) - Extended.mkv"),
-			put("films", "Fb2.Cut.2001.Extended.720p.mkv", content("fb2-b", 4096)),
+			rename("films", "Fb2.Cut.2001.720p.mkv", "Fb2.Cut.2001.Extended.720p.mkv"),
 			scanNow(),
 			expectSameTitle("cut", "films", "Fb2 Cut (2001) - Extended.mkv"),
 			expectSameTitle("cut", "films", "Fb2.Cut.2001.Extended.720p.mkv"),
-			expectTitles(film("Fb2 Cut", 2001, "Extended", "", ""), film("Fb2 Other", 2001, "", "", "")),
+			expectTitles(film("Fb2 Cut", 2001, "Extended", "", "")),
+			expectVersionsOf("cut", 2),
 		}},
-		{"two versions grouped by one identifier, both renamed to one name: nothing splits", []op{
+		{"two versions with different names grouped by one identifier: kept through a rescan, then renamed alike: nothing splits", []op{
 			put("films", "Fc One (2001) {tmdb-9}.mkv", content("fc-a", 4096)),
 			put("films", "Fc Two (2001) {tmdb-9}.mkv", content("fc-b", 4096)),
 			startWorker(),
 			remember("film", "films", "Fc One (2001) {tmdb-9}.mkv"),
+			expectTitles(film("Fc One", 2001, "", "9", "")),
+			scanNow(),
+			expectSameTitle("film", "films", "Fc Two (2001) {tmdb-9}.mkv"),
+			expectTitles(film("Fc One", 2001, "", "9", "")),
 			rename("films", "Fc One (2001) {tmdb-9}.mkv", "Fc Named (2001) {tmdb-9}.mkv"),
 			rename("films", "Fc Two (2001) {tmdb-9}.mkv", "Fc Named (2001) {tmdb-9}.720p.mkv"),
 			scanNow(),
@@ -133,7 +140,7 @@ func TestTitlesFollowTheirFiles(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			runSteps(t, newFilmsAndShelf(t), row.steps...)
+			runSteps(t, newFilmsAndShelfOn(t, "disk"), row.steps...)
 		})
 	}
 }
@@ -149,7 +156,7 @@ func TestRenumberedEpisodesKeepTheirOwnHistory(t *testing.T) {
 		thirdNew = "Re Show (2009)/Season 01/Re Show (2009) - S01E03 - Second.mkv"
 		fourth   = "Re Show (2009)/Season 01/Re Show (2009) - S01E04 - Third.mkv"
 	)
-	runSteps(t, newFilmsAndShelf(t),
+	runSteps(t, newFilmsAndShelfOn(t, "disk"),
 		put("films", second, content("re-second", 4096)),
 		put("films", third, content("re-third", 4096)),
 		startWorker(),
@@ -170,56 +177,44 @@ func TestRenumberedEpisodesKeepTheirOwnHistory(t *testing.T) {
 	)
 }
 
-// TestAWorseDuplicateArrivingLaterAttachesToTheListedEpisode checks that while
-// a duplicate is hidden, a better version of its episode attaches to the listed one.
+// TestAWorseDuplicateArrivingLaterAttachesToTheListedEpisode reaches two listed
+// episodes of one number by renumbering, removes one, and checks that a better
+// version of the other attaches to it while the removed one stays hidden.
 func TestAWorseDuplicateArrivingLaterAttachesToTheListedEpisode(t *testing.T) {
 	const (
-		alpha  = "Re Two (2009)/Season 01/Re Two (2009) - S01E03 - Alpha.mkv"
-		beta   = "Re Two (2009)/Season 01/Re Two (2009) - S01E03 - Beta.mkv"
-		better = "Re Two (2009)/Season 01/Re Two (2009) - S01E03 - Better.mkv"
+		alpha          = "Re Two (2009)/Season 01/Re Two (2009) - S01E03 - Alpha.mkv"
+		beta           = "Re Two (2009)/Season 01/Re Two (2009) - S01E04 - Beta.mkv"
+		betaRenumbered = "Re Two (2009)/Season 01/Re Two (2009) - S01E03 - Beta.mkv"
+		better         = "Re Two (2009)/Season 01/Re Two (2009) - S01E03 - Better.mkv"
 	)
-	runSteps(t, newFilmsAndShelf(t),
+	noDuplicate := regexp.MustCompile(`^Re Two has two listed episodes`)
+	runSteps(t, newFilmsAndShelfOn(t, "disk"),
 		put("films", alpha, content("re2-alpha", 4096)),
 		put("films", beta, content("re2-beta", 4096)),
 		startWorker(),
 		remember("alpha", "films", alpha),
 		remember("beta", "films", beta),
-		remove("films", beta),
+		expectTitles(episode("Re Two", 2009, 1, 3, 3, "", "Alpha"), episode("Re Two", 2009, 1, 4, 4, "", "Beta")),
+		rename("films", beta, betaRenumbered),
+		scanNow(),
+		expectDuplicateLine("Re Two", 1, 3, betaRenumbered, alpha),
+		expectTitles(episode("Re Two", 2009, 1, 3, 3, "", "Alpha"), episode("Re Two", 2009, 1, 3, 3, "", "Beta")),
+		remove("films", betaRenumbered),
 		scanNow(),
 		expectTitleState("beta", true),
-		expectNoLine(regexp.MustCompile(`^Re Two \(2009\) has two listed episodes`)),
+		expectNoLine(noDuplicate),
 		put("films", better, content("re2-better", 4096)),
 		scanNow(),
 		expectSameTitle("alpha", "films", better),
 		expectTitleState("beta", true),
+		expectNoLine(noDuplicate),
 	)
 }
 
-// TestAShowKeepsItsIDAcrossFolderRenames checks that a show keeps its ID when its
-// folder is renamed, and that a later episode in the new folder joins it.
-func TestAShowKeepsItsIDAcrossFolderRenames(t *testing.T) {
-	const (
-		oldOne = "Sf Show (2009)/Season 01/Sf Show (2009) - S01E01 - One.mkv"
-		newOne = "Sf Renamed (2009)/Season 01/Sf Renamed (2009) - S01E01 - One.mkv"
-		newTwo = "Sf Renamed (2009)/Season 01/Sf Renamed (2009) - S01E02 - Two.mkv"
-	)
-	runSteps(t, newFilmsAndShelf(t),
-		put("films", oldOne, content("sf-one", 4096)),
-		startWorker(),
-		rememberShow("show", "films", oldOne),
-		rename("films", oldOne, newOne),
-		scanNow(),
-		expectShowOf("show", "films", newOne),
-		put("films", newTwo, content("sf-two", 4096)),
-		scanNow(),
-		expectShowOf("show", "films", newTwo),
-		expectTitles(episode("Sf Renamed", 2009, 1, 1, 1, "", "One"), episode("Sf Renamed", 2009, 1, 2, 2, "", "Two")),
-	)
-}
-
-// TestAnEpisodeRenamedOutOfAnotherIsANewEpisodeAndNeverJoinsIt checks the case
-// where a second version of an episode is renamed to the number of an episode
-// that is listed: the renamed file is a new episode, and the listed one is untouched.
+// TestAnEpisodeRenamedOutOfAnotherIsANewEpisodeAndNeverJoinsIt starts with two
+// versions of one episode, which are one title, and renames one of them to the
+// number of a listed episode. The renamed file is a new episode, and the listed
+// one is untouched.
 func TestAnEpisodeRenamedOutOfAnotherIsANewEpisodeAndNeverJoinsIt(t *testing.T) {
 	const (
 		versionOne = "Re Three (2009)/Season 01/Re Three (2009) - S01E02 - One.mkv"
@@ -227,13 +222,15 @@ func TestAnEpisodeRenamedOutOfAnotherIsANewEpisodeAndNeverJoinsIt(t *testing.T) 
 		movedOne   = "Re Three (2009)/Season 01/Re Three (2009) - S01E03 - One.mkv"
 		third      = "Re Three (2009)/Season 01/Re Three (2009) - S01E03 - Three.mkv"
 	)
-	runSteps(t, newFilmsAndShelf(t),
+	runSteps(t, newFilmsAndShelfOn(t, "disk"),
 		put("films", versionOne, content("re3-a", 4096)),
 		put("films", versionTwo, content("re3-b", 4096)),
 		put("films", third, content("re3-c", 4096)),
 		startWorker(),
 		remember("e2", "films", versionOne),
 		remember("e3", "films", third),
+		expectTitles(episode("Re Three", 2009, 1, 2, 2, "", "One"), episode("Re Three", 2009, 1, 3, 3, "", "Three")),
+		expectVersionsOf("e2", 2),
 		rename("films", versionOne, movedOne),
 		scanNow(),
 		expectSameTitle("e3", "films", third),
@@ -253,7 +250,7 @@ func TestAShowMovedToARenamedFolderInTwoHalvesEndsAsOneShowUnderTheOlderID(t *te
 		newOne = "Renamed Half (2009)/Season 01/Renamed Half (2009) - S01E01 - One.mkv"
 		newTwo = "Renamed Half (2009)/Season 01/Renamed Half (2009) - S01E02 - Two.mkv"
 	)
-	runSteps(t, newFilmsAndShelf(t),
+	runSteps(t, newFilmsAndShelfOn(t, "disk"),
 		put("films", oldOne, content("hh-one", 4096)),
 		put("films", oldTwo, content("hh-two", 4096)),
 		startWorker(),
@@ -269,19 +266,20 @@ func TestAShowMovedToARenamedFolderInTwoHalvesEndsAsOneShowUnderTheOlderID(t *te
 }
 
 // TestAShowRenamedIntoAnotherShowJoinsIt checks that a show whose files are renamed
-// to another show's name joins it under the older. Two episodes with the same
-// numbers in the joined show stay two, and the report names them.
+// to another show's name joins it under the older, the one a scan created first.
+// Two episodes with the same numbers in the joined show stay two, and the report names them.
 func TestAShowRenamedIntoAnotherShowJoinsIt(t *testing.T) {
 	const (
 		alphaOne = "Sj Alpha (2009)/Season 01/Sj Alpha (2009) - S01E01 - One.mkv"
 		betaOne  = "Sj Beta (2009)/Season 01/Sj Beta (2009) - S01E01 - Other.mkv"
 		joined   = "Sj Alpha (2009)/Season 01/Sj Alpha (2009) - S01E01 - Other.mkv"
 	)
-	runSteps(t, newFilmsAndShelf(t),
+	runSteps(t, newFilmsAndShelfOn(t, "disk"),
 		put("films", alphaOne, content("sj-a", 4096)),
-		put("films", betaOne, content("sj-b", 4096)),
 		startWorker(),
 		rememberShow("alpha", "films", alphaOne),
+		put("films", betaOne, content("sj-b", 4096)),
+		scanNow(),
 		rememberShow("beta", "films", betaOne),
 		expectTitles(episode("Sj Alpha", 2009, 1, 1, 1, "", "One"), episode("Sj Beta", 2009, 1, 1, 1, "", "Other")),
 		rename("films", betaOne, joined),
@@ -291,4 +289,76 @@ func TestAShowRenamedIntoAnotherShowJoinsIt(t *testing.T) {
 		expectTitles(episode("Sj Alpha", 2009, 1, 1, 1, "", "One"), episode("Sj Alpha", 2009, 1, 1, 1, "", "Other")),
 		expectDuplicateLine("Sj Alpha", 1, 1, alphaOne, joined),
 	)
+}
+
+// TestAShowKeepsItsIDAcrossFolderRenames checks that a show keeps its ID when its
+// folder is renamed, and that a later episode in the new folder joins it.
+func TestAShowKeepsItsIDAcrossFolderRenames(t *testing.T) {
+	const (
+		oldOne = "Sf Show (2009)/Season 01/Sf Show (2009) - S01E01 - One.mkv"
+		newOne = "Sf Renamed (2009)/Season 01/Sf Renamed (2009) - S01E01 - One.mkv"
+		newTwo = "Sf Renamed (2009)/Season 01/Sf Renamed (2009) - S01E02 - Two.mkv"
+	)
+	runSteps(t, newFilmsAndShelfOn(t, "disk"),
+		put("films", oldOne, content("sf-one", 4096)),
+		startWorker(),
+		rememberShow("show", "films", oldOne),
+		rename("films", oldOne, newOne),
+		scanNow(),
+		expectShowOf("show", "films", newOne),
+		put("films", newTwo, content("sf-two", 4096)),
+		scanNow(),
+		expectShowOf("show", "films", newTwo),
+		expectTitles(episode("Sf Renamed", 2009, 1, 1, 1, "", "One"), episode("Sf Renamed", 2009, 1, 2, 2, "", "Two")),
+	)
+}
+
+// TestAMisfiledEpisodeMovesOrSplitsWithItsShowFolder checks where a show comes
+// from: the folder above the season folder. A misfiled episode moved into its
+// show moves as one file; a version moved out of a stays version splits off.
+func TestAMisfiledEpisodeMovesOrSplitsWithItsShowFolder(t *testing.T) {
+	const (
+		first    = "Mf Show (2009)/Season 01/Mf Show (2009) - S01E01 - One.mkv"
+		misfiled = "Mf Other (2009)/Season 01/Mf Show (2009) - S01E02 - Misfiled.mkv"
+		moved    = "Mf Show (2009)/Season 01/Mf Show (2009) - S01E02 - Misfiled.mkv"
+		second   = "Mf Other (2009)/Season 01/Mf Show (2009) - S01E02 - Misfiled.720p.mkv"
+	)
+	t.Run("one file moves into its show", func(t *testing.T) {
+		runSteps(t, newFilmsAndShelfOn(t, "disk"),
+			put("films", first, content("mf-one", 4096)),
+			put("films", misfiled, content("mf-two", 4096)),
+			startWorker(),
+			rememberShow("show", "films", first),
+			remember("episode", "films", misfiled),
+			expectTitles(episode("Mf Show", 2009, 1, 1, 1, "", "One"), episode("Mf Other", 2009, 1, 2, 2, "", "Misfiled")),
+			rename("films", misfiled, moved),
+			scanNow(),
+			expectSameTitle("episode", "films", moved),
+			expectShowOf("show", "films", moved),
+			expectTitles(episode("Mf Show", 2009, 1, 1, 1, "", "One"), episode("Mf Show", 2009, 1, 2, 2, "", "Misfiled")),
+		)
+	})
+	t.Run("a version moved into its show splits off while another version stays", func(t *testing.T) {
+		runSteps(t, newFilmsAndShelfOn(t, "disk"),
+			put("films", first, content("mf-one", 4096)),
+			put("films", misfiled, content("mf-two", 4096)),
+			put("films", second, content("mf-three", 4096)),
+			startWorker(),
+			rememberShow("show", "films", first),
+			remember("episode", "films", misfiled),
+			expectVersionsOf("episode", 2),
+			rename("films", misfiled, moved),
+			scanNow(),
+			remember("split", "films", moved),
+			expectSameTitle("episode", "films", second),
+			expectNotSameTitle("episode", "films", moved),
+			expectShowOf("show", "films", moved),
+			expectLines("Split "+moved+" in location films from title {episode}: it now reads as title {split}."),
+			expectTitles(
+				episode("Mf Show", 2009, 1, 1, 1, "", "One"),
+				episode("Mf Show", 2009, 1, 2, 2, "", "Misfiled"),
+				episode("Mf Other", 2009, 1, 2, 2, "", "Misfiled"),
+			),
+		)
+	})
 }

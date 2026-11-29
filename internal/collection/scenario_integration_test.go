@@ -512,3 +512,64 @@ func distinctShows(lines []string) int {
 	}
 	return len(shows)
 }
+
+// expectRowState checks that a stored file row of the location at key is in state.
+func expectRowState(name, key, state string) op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		for _, file := range scene.deploy.files() {
+			if file.Location == name && file.Key == key && file.State == state {
+				return
+			}
+		}
+		scene.t.Errorf("no %s row for %s in %s; the rows: %v", state, key, name, scene.deploy.files())
+	}
+}
+
+// expectNoDuplicatePresentRows checks that no two present rows hold one file of one location.
+func expectNoDuplicatePresentRows() op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		seen := map[string]bool{}
+		for _, file := range scene.deploy.files() {
+			if file.State != "present" {
+				continue
+			}
+			identity := file.Location + "|" + file.Key
+			if seen[identity] {
+				scene.t.Errorf("two present rows for %s in %s", file.Key, file.Location)
+			}
+			seen[identity] = true
+		}
+	}
+}
+
+// removeCommittedAddition removes a file of films that a stopped scan added and
+// whose row it committed. The rows are read, so the check never assumes which
+// batch the scan reached.
+func removeCommittedAddition(prefix string) op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		var committed []string
+		for _, file := range scene.deploy.files() {
+			if file.Location == "films" && file.State == "present" && strings.HasPrefix(file.Key, prefix) {
+				committed = append(committed, file.Key)
+			}
+		}
+		if len(committed) == 0 {
+			scene.t.Fatal("the stopped scan committed no row for a file it added")
+		}
+		scene.deploy.remove("films", committed[len(committed)/2])
+	}
+}
+
+// unreadableFolder makes a folder of a disk location refuse every read until the check ends.
+func unreadableFolder(name, folder string) op {
+	return func(scene *scenario) {
+		path := filepath.Join(scene.deploy.places[name].folder, folder)
+		if err := os.Chmod(path, 0); err != nil {
+			scene.t.Fatal(err)
+		}
+		scene.t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+}

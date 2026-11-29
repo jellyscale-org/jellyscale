@@ -206,8 +206,8 @@ func TestAWorkerThatMakesToAnotherPlaceIsRefusedWhileOneRuns(t *testing.T) {
 	deploy.migrate()
 	first := deploy.worker()
 	deploy.awaitFinished(first, 1)
-	deploy.disk("otherMade")
-	deploy.setMade("otherMade")
+	deploy.disk("othermade")
+	deploy.setMade("othermade")
 	second := servertest.Start(t, deploy.env(), "worker", "--config", deploy.config())
 	code := second.ExitCode(t)
 	want := "Not started: a running worker declares a different made location. Moving the made location means stopping every worker."

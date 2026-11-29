@@ -98,3 +98,22 @@ func equalStrings(before, after []string) bool {
 	}
 	return true
 }
+
+// TestAnUnreadableFolderHidesNothing makes a folder of a films location refuse
+// every read after its films were listed. The report says its films are left as
+// they were, and nothing is hidden or held.
+func TestAnUnreadableFolderHidesNothing(t *testing.T) {
+	onDiskFilms(t,
+		put("films", "Uf Folder (2001)/Uf Film (2001).mkv", content("uf", 4096)),
+		put("films", "Uf Keep (2001).mkv", content("uf-keep", 4096)),
+		startWorker(),
+		remember("film", "films", "Uf Folder (2001)/Uf Film (2001).mkv"),
+		unreadableFolder("films", "Uf Folder (2001)"),
+		scanNow(),
+		expectLines("Folder Uf Folder (2001) in location films could not be read: its films are left as they were."),
+		expectFiles("hidden", 0),
+		expectFiles("held", 0),
+		expectTitleState("film", false),
+		expectTitles(film("Uf Film", 2001, "", "", ""), film("Uf Keep", 2001, "", "", "")),
+	)
+}

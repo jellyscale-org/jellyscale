@@ -11,15 +11,17 @@ import (
 var joinLine = regexp.MustCompile(`^Titles .+ are one (film|show): .+ is joined into .+\.$`)
 
 // TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder checks that two titles of one
-// film join under the older, and that a rename back does not undo the join.
+// film join under the older, the one a scan created first, and that a rename back
+// does not undo the join.
 func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
-	deploy := newRig(t)
-	deploy.disk("films")
-	runSteps(t, deploy,
+	r := newRig(t)
+	r.disk("films")
+	runSteps(t, r,
 		put("films", "Join Film (2001).mkv", content("join-old", 4096)),
-		put("films", "Joinfilm (2001) {tmdb-55}.mkv", content("join-new", 4096)),
 		startWorker(),
 		remember("old", "films", "Join Film (2001).mkv"),
+		put("films", "Joinfilm (2001) {tmdb-55}.mkv", content("join-new", 4096)),
+		scanNow(),
 		remember("new", "films", "Joinfilm (2001) {tmdb-55}.mkv"),
 		rename("films", "Joinfilm (2001) {tmdb-55}.mkv", "Join Film (2001) {tmdb-55}.mkv"),
 		scanNow(),
@@ -39,9 +41,9 @@ func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
 // name and year, naming different identifiers, stay two titles, and that the
 // report says the second is not sure.
 func TestFilmsWithDifferentIdentifiersAreNeverJoined(t *testing.T) {
-	deploy := newRig(t)
-	deploy.disk("films")
-	runSteps(t, deploy,
+	r := newRig(t)
+	r.disk("films")
+	runSteps(t, r,
 		put("films", "Join Two (2001) {tmdb-1}.mkv", content("two-a", 4096)),
 		startWorker(),
 		remember("first", "films", "Join Two (2001) {tmdb-1}.mkv"),
@@ -58,9 +60,9 @@ func TestFilmsWithDifferentIdentifiersAreNeverJoined(t *testing.T) {
 // two titles even with one identifier, and that a film and a show with one
 // TMDB number are not matched.
 func TestACutAndItsFilmWithOneTMDBIDAreNotJoined(t *testing.T) {
-	deploy := newRig(t)
-	deploy.disk("films")
-	runSteps(t, deploy,
+	r := newRig(t)
+	r.disk("films")
+	runSteps(t, r,
 		put("films", "Jc Film (2001) {tmdb-5}.mkv", content("jc-film", 4096)),
 		put("films", "Jc Film (2001) - Director's Cut {tmdb-5}.mkv", content("jc-cut", 4096)),
 		put("films", "Tm Film (2001) {tmdb-7}.mkv", content("tm-film", 4096)),
@@ -74,4 +76,37 @@ func TestACutAndItsFilmWithOneTMDBIDAreNotJoined(t *testing.T) {
 			episode("Tm Show", 2009, 1, 1, 1, "", "Pilot"),
 		),
 	)
+}
+
+// TestARenamedCutOrPartThatLosesItsLabelJoinsItsFilm checks that a cut or part
+// renamed so its name drops the label is the film's version: the title joins
+// the film it names, and the report says so.
+func TestARenamedCutOrPartThatLosesItsLabelJoinsItsFilm(t *testing.T) {
+	rows := []struct {
+		name, label, unlabelled string
+	}{
+		{"cut", "M6 Film (2001) - Director's Cut.mkv", "M6 Film (2001).720p.mkv"},
+		{"part", "M6 Film (2001) - Part 2.mkv", "M6 Film (2001).1080p.mkv"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t)
+			r.disk("films")
+			runSteps(t, r,
+				put("films", "M6 Film (2001).mkv", content("m6-film", 4096)),
+				startWorker(),
+				remember("film", "films", "M6 Film (2001).mkv"),
+				put("films", row.label, content("m6-label", 4096)),
+				scanNow(),
+				remember("label", "films", row.label),
+				rename("films", row.label, row.unlabelled),
+				scanNow(),
+				expectLines("Titles {film} and {label} are one film: {label} is joined into {film}."),
+				expectMerged("label", "film"),
+				expectSameTitle("film", "films", row.unlabelled),
+				expectVersionsOf("film", 2),
+				expectFilmNames("M6 Film|2001|"),
+			)
+		})
+	}
 }
