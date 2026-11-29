@@ -96,7 +96,7 @@ func (f *trackFeed) Read(p []byte) (int, error) {
 		if f.from >= f.size {
 			return 0, io.EOF
 		}
-		body, err := f.store.Open(f.ctx, f.key, f.from)
+		body, _, err := f.store.Open(f.ctx, f.key, f.from, "")
 		if err != nil {
 			return 0, err
 		}

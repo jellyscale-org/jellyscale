@@ -394,12 +394,12 @@ func (b throttledBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s slowReads) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := s.Store.Open(ctx, key, offset)
+func (s slowReads) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, offset, version)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
-	return throttledBody{ReadCloser: body, bytesPerSecond: s.bytesPerSecond}, nil
+	return throttledBody{ReadCloser: body, bytesPerSecond: s.bytesPerSecond}, object, nil
 }
 
 // Criterion 5 on S3: the film is an object of a store that is read at 0.4 of the film's own rate, through the worker's
@@ -417,9 +417,7 @@ func TestAJobSlowedByAnS3SourceReadLeavesTheFigureAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := newRig(t, segments[name])
-			// The rig's source row says it is 1 byte long, which the loopback input would serve; the film's own size, as r.copied
-			// sets it.
-			r.exec(t, "UPDATE media_sources SET size = $1", int64(len(whole)))
+			r.restatFrom(t, media[name]) // The film is the object, with its own version.
 			slowed := slowReads{Store: media[name], bytesPerSecond: 0.4 * float64(len(whole)) / 90}
 			w, _ := r.learner(t, nil, func(worker *Worker) {
 				worker.Media = func(string) (store.Store, error) { return slowed, nil }

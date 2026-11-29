@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
-	playback "jellyscale/internal/spec"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	playback "jellyscale/internal/spec"
 
 	"jellyscale/internal/store"
 )
@@ -65,10 +66,12 @@ func readSegment(ctx context.Context, s store.Store, key string) ([]byte, error)
 // cutStore's objects end early however often they are reopened.
 type cutStore struct{ store.Store }
 
-func (cutStore) Stat(context.Context, string) (int64, error) { return 1000, nil }
+func (cutStore) Stat(context.Context, string) (store.Object, error) {
+	return store.Object{Size: 1000}, nil
+}
 
-func (cutStore) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)), nil
+func (cutStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)), store.Object{}, nil
 }
 
 // A segment still cut once the Reader gives up counts as not there yet, so the
@@ -98,10 +101,12 @@ type eofStore struct {
 	data []byte
 }
 
-func (s eofStore) Stat(context.Context, string) (int64, error) { return int64(len(s.data)), nil }
+func (s eofStore) Stat(context.Context, string) (store.Object, error) {
+	return store.Object{Size: int64(len(s.data))}, nil
+}
 
-func (s eofStore) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return io.NopCloser(iotest.DataErrReader(bytes.NewReader(s.data))), nil
+func (s eofStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return io.NopCloser(iotest.DataErrReader(bytes.NewReader(s.data))), store.Object{}, nil
 }
 
 // A segment whose bytes come with io.EOF in one read is whole, not missing:

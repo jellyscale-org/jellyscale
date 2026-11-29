@@ -1,0 +1,244 @@
+package config
+
+import (
+	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Location is a place films are kept, or the place for what the server makes: a
+// folder, or a bucket of object storage. It holds no secret.
+type Location struct {
+	Name     string
+	Kind     string // disk or s3
+	Path     string // disk
+	Endpoint string // s3, as are the three below.
+	Bucket   string
+	Region   string
+	Prefix   string
+}
+
+// Credentials are the key pair of one object-storage location, which is sent
+// only to that location's endpoint.
+type Credentials struct{ AccessKeyID, SecretAccessKey string }
+
+const (
+	locationPrefix = "location."
+	madeKey        = "made.location"
+)
+
+// locationAttributes are the settings a location has, in the order they are reported.
+var locationAttributes = []struct {
+	name     string
+	kind     string // The kind that takes it; "" for both.
+	optional bool
+	rule     string
+	valid    func(string) bool
+}{
+	{name: "kind", rule: "disk or s3", valid: func(value string) bool { return value == "disk" || value == "s3" }},
+	{name: "path", kind: "disk", rule: "an absolute path with no empty, . or .. part and no trailing /", valid: validFolder},
+	{name: "endpoint", kind: "s3", rule: "https:// or http://, a host and an optional port, and nothing else. Credentials go in the environment; the value is not shown", valid: validEndpoint},
+	{name: "bucket", kind: "s3", rule: "3 to 63 lowercase letters, digits, - or ., starting and ending with a letter or digit", valid: bucketName.MatchString},
+	{name: "region", kind: "s3", rule: "1 to 32 lowercase letters, digits or -", valid: regionName.MatchString},
+	{name: "prefix", kind: "s3", optional: true, rule: "parts joined by /, none empty, . or ..; no leading or trailing /", valid: validPrefix},
+}
+
+var (
+	locationName = regexp.MustCompile(`^[a-z][a-z0-9]{0,15}$`)
+	bucketName   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	regionName   = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+)
+
+func validFolder(value string) bool {
+	return filepath.IsAbs(value) && filepath.Clean(value) == value && value != "/"
+}
+
+func validPrefix(value string) bool { return value != "." && fs.ValidPath(value) }
+
+func validEndpoint(value string) bool {
+	rest, secure := strings.CutPrefix(value, "https://")
+	if !secure {
+		var plain bool
+		if rest, plain = strings.CutPrefix(value, "http://"); !plain {
+			return false
+		}
+	}
+	if strings.ContainsAny(rest, "/?#@") {
+		return false
+	}
+	if bracketed, found := strings.CutPrefix(rest, "["); found {
+		address, port, closed := strings.Cut(bracketed, "]")
+		return closed && strings.Contains(address, ":") && net.ParseIP(address) != nil &&
+			(port == "" || strings.HasPrefix(port, ":") && validPort(port[1:]))
+	}
+	host, port, hasPort := strings.Cut(rest, ":")
+	return host != "" && validHost(host) && (!hasPort || validPort(port))
+}
+
+// splitLocationKey splits a location.<name>.<attribute> key.
+func splitLocationKey(setting string) (name, attribute string, ok bool) {
+	rest, ok := strings.CutPrefix(setting, locationPrefix)
+	dot := strings.LastIndex(rest, ".")
+	if !ok || dot < 0 {
+		return "", "", false
+	}
+	return rest[:dot], rest[dot+1:], true
+}
+
+// locationSetting is the key for a setting of a location, if it is one.
+func locationSetting(setting string) (entry key, name string, ok bool) {
+	name, attribute, isLocation := splitLocationKey(setting)
+	if !isLocation {
+		return key{}, "", false
+	}
+	for _, known := range locationAttributes {
+		if known.name == attribute {
+			return key{name: setting, rule: known.rule, valid: known.valid}, name, true
+		}
+	}
+	return key{}, "", false
+}
+
+// readLocations puts together the locations the file declares and checks what
+// no single line can. A file that declares none passes: a role that uses
+// locations refuses it. seen has each setting's line, and values those that
+// passed their shape checks.
+func readLocations(path string, names []string, seen map[string]int, values map[string]string) (locations []Location, problems []string) {
+	for _, name := range names {
+		prefix := locationPrefix + name + "."
+		if _, ok := seen[prefix+"kind"]; !ok {
+			problems = append(problems, missing(prefix+"kind", path))
+		}
+		kind := values[prefix+"kind"]
+		for _, attribute := range locationAttributes {
+			setting := prefix + attribute.name
+			line, set := seen[setting]
+			applies := attribute.kind == "" || attribute.kind == kind
+			switch {
+			case kind == "" || attribute.name == "kind":
+			case set && !applies:
+				problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s does not apply to a %s location.", setting, line, path, kind))
+			case !set && applies && !attribute.optional:
+				problems = append(problems, missing(setting, path))
+			}
+		}
+		locations = append(locations, Location{
+			Name: name, Kind: kind, Path: values[prefix+"path"], Endpoint: values[prefix+"endpoint"],
+			Bucket: values[prefix+"bucket"], Region: values[prefix+"region"], Prefix: values[prefix+"prefix"],
+		})
+	}
+	line, set := seen[madeKey]
+	if len(names) == 0 && !set {
+		return nil, problems
+	}
+	made := values[madeKey]
+	switch {
+	case !set:
+		problems = append(problems, missing(madeKey, path))
+	case !slices.Contains(names, made):
+		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s must name a declared location.", madeKey, line, path))
+	}
+	if !slices.ContainsFunc(names, func(name string) bool { return name != made }) {
+		problems = append(problems, NoFilmsLocation)
+	}
+	return locations, problems
+}
+
+// NoFilmsLocation refuses a file that declares nowhere to keep films.
+const NoFilmsLocation = "Not started: declare a location for films, other than the one made.location names."
+
+func missing(setting, path string) string {
+	return fmt.Sprintf("Not started: setting %s is missing from %s.", setting, path)
+}
+
+// LocationCredentials reads each object-storage location's pair from the
+// environment, the only place one comes from.
+func LocationCredentials(locations []Location) (found map[string]Credentials, problems []string) {
+	found = map[string]Credentials{}
+	for _, location := range locations {
+		if location.Kind != "s3" {
+			continue
+		}
+		read := func(suffix string) string {
+			variable := "JELLYSCALE_LOCATION_" + strings.ToUpper(location.Name) + "_" + suffix
+			value := os.Getenv(variable)
+			if value == "" {
+				problems = append(problems, fmt.Sprintf("Not started: environment variable %s is not set; location %s needs it.", variable, location.Name))
+			}
+			return value
+		}
+		found[location.Name] = Credentials{AccessKeyID: read("ACCESS_KEY_ID"), SecretAccessKey: read("SECRET_ACCESS_KEY")}
+	}
+	return found, problems
+}
+
+// Overlaps refuses two locations that would reach each other's files.
+func Overlaps(locations []Location) (problems []string) {
+	for i, first := range locations {
+		for _, second := range locations[i+1:] {
+			if overlap(first, second) {
+				problems = append(problems, fmt.Sprintf("Not started: location %s and location %s overlap. Give each its own folder or bucket.", first.Name, second.Name))
+			}
+		}
+	}
+	return problems
+}
+
+func overlap(first, second Location) bool {
+	if first.Kind != second.Kind {
+		return false
+	}
+	if first.Kind == "disk" {
+		return within(first.Path, second.Path) || within(second.Path, first.Path)
+	}
+	inside := func(inner, outer string) bool {
+		return outer == "" || inner == outer || strings.HasPrefix(inner, outer+"/")
+	}
+	return hostAndPort(first.Endpoint) == hostAndPort(second.Endpoint) && first.Bucket == second.Bucket &&
+		(inside(first.Prefix, second.Prefix) || inside(second.Prefix, first.Prefix))
+}
+
+func hostAndPort(endpoint string) string {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[parsed.Scheme]
+	}
+	return net.JoinHostPort(strings.ToLower(parsed.Hostname()), port)
+}
+
+// within says whether folder is outer or inside it, by the identity of the
+// files, so that a link can't hide it. A folder not there yet is compared by its path.
+// shortcut: these stats have no bound, unlike the store's; bound them if a hung
+// mount is ever seen to hold a start.
+func within(folder, outer string) bool {
+	chains := []string{folder}
+	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
+		chains = append(chains, resolved)
+	}
+	outerInfo, outerErr := os.Stat(outer)
+	for _, ancestor := range chains {
+		for ; ; ancestor = filepath.Dir(ancestor) {
+			if ancestor == outer {
+				return true
+			}
+			info, err := os.Stat(ancestor)
+			if err == nil && outerErr == nil && os.SameFile(info, outerInfo) {
+				return true
+			}
+			if ancestor == filepath.Dir(ancestor) {
+				break
+			}
+		}
+	}
+	return false
+}

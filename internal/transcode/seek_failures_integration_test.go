@@ -29,6 +29,7 @@ func (r *rig) cutFilm(t *testing.T) {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET media_store_uri = $1, asset_store_uri = $1", "file://"+dir); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
 }
 
 // cutSegment is a segment of the rig's film past its cut: 60 seconds in.
@@ -102,11 +103,7 @@ func TestARequestStartsNoJobWhileAFailureIsRememberedHoweverManyAsk(t *testing.T
 	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET media_store_uri = $1, asset_store_uri = $1", "file://"+film(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET object_etag = 'etag2'"); err != nil {
-		t.Fatal(err)
-	}
-	r.spec.ETag = "etag2"
-	r.hash = r.spec.Hash()
+	r.restat(t)
 	if _, err := r.fetchAt(t, replicas[0], psid(0), cutSegment, cutSegment); err != nil {
 		t.Errorf("the film replaced by another file is refused for the old one's failure: %v", err)
 	}

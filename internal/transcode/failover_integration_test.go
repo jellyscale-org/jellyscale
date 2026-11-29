@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/dbtest"
@@ -57,7 +59,7 @@ func workerProcess(id string) {
 		}
 		return fallback
 	}
-	var media store.Cache
+	var media storetest.Cache
 	var segments store.Store = store.NewPosix(os.Getenv("JELLYSCALE_TEST_SEGMENTS"))
 	if dir := os.Getenv("JELLYSCALE_TEST_SLOWPUT"); dir != "" {
 		segments = &slowPut{Store: segments, id: id, dir: dir} // slow_put_kit_integration_test.go

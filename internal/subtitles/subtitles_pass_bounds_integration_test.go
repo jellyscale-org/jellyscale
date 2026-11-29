@@ -52,7 +52,7 @@ func TestFillTextIgnoresStreamsNamedByTheFilePath(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("junk"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			src.Key, src.Size = name, 4
+			src.Key, src.Size, src.ETag = name, 4, versionOf(t, dir, name)
 			done := make(chan error, 1)
 			go func() {
 				done <- FillText(context.Background(), src, store.NewPosix(dir), store.NewPosix(t.TempDir()), 0, slog.New(slog.DiscardHandler))

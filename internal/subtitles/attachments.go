@@ -50,7 +50,7 @@ func FontsKey(sourceID, etag string) string {
 // ReadFonts returns the hash of each font of src by attachment index, if the
 // fonts have been taken out of the film.
 func ReadFonts(ctx context.Context, assets store.Store, src media.Source) (map[int]string, bool, error) {
-	body, err := assets.Open(ctx, FontsKey(src.ID, src.ETag), 0)
+	body, _, err := assets.Open(ctx, FontsKey(src.ID, src.ETag), 0, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, false, nil
 	}
@@ -102,15 +102,8 @@ func FillFonts(ctx context.Context, src media.Source, films, assets store.Store,
 		}
 		position++
 	}
-	// ffmpeg exits with an error for a film the store has lost as it does for one
-	// it can't parse, and only the second is the film's doing.
-	probe, err := films.Open(ctx, src.Key, 0)
-	if err != nil {
-		return err
-	}
-	probe.Close()
 	watched := &watchedStore{Store: films}
-	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
+	input, closeInput, err := watched.input(ctx, src)
 	if err != nil {
 		return err
 	}
@@ -153,8 +146,8 @@ func FillFonts(ctx context.Context, src media.Source, films, assets store.Store,
 	return assets.Put(ctx, FontsKey(src.ID, src.ETag), bytes.NewReader(manifest))
 }
 
-// watchedStore notes a read of the film that failed, since ffmpeg reports that
-// as it does a film it can't parse.
+// watchedStore watches ffmpeg's read of the film: whether one failed, since
+// ffmpeg reports that as it does a film it can't parse, and how far it has come.
 type watchedStore struct {
 	store.Store
 	failed atomic.Bool
@@ -173,13 +166,17 @@ func (w *watchedStore) progress() int64 {
 	return w.read.Load()
 }
 
-func (w *watchedStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := w.Store.Open(ctx, key, offset)
+// input is the film as ffmpeg reads it, at the version the job is for.
+func (w *watchedStore) input(ctx context.Context, src media.Source) (string, func(), error) {
+	return store.InputWithFailure(ctx, w, src.Key, src.Size, src.ETag, func(error) { w.failed.Store(true) })
+}
+
+func (w *watchedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := w.Store.Open(ctx, key, from, version)
 	if err != nil {
-		w.failed.Store(true)
-		return nil, err
+		return nil, store.Object{}, err
 	}
-	return &watchedBody{ReadCloser: body, store: w}, nil
+	return &watchedBody{ReadCloser: body, store: w}, object, nil
 }
 
 type watchedBody struct {
@@ -192,10 +189,6 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.store.reading.Add(-1)
 	b.store.read.Add(int64(n))
-	// ffmpeg hanging up early cancels the read; that is not the store's fault.
-	if err != nil && err != io.EOF && !errors.Is(err, context.Canceled) {
-		b.store.failed.Store(true)
-	}
 	return n, err
 }
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/store"
 )
 
@@ -152,14 +153,12 @@ type nthCutStore struct {
 	after int64
 }
 
-func (c *nthCutStore) LocalPath(string) (string, bool) { return "", false }
-
-func (c *nthCutStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := c.Store.Open(ctx, key, offset)
+func (c *nthCutStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := c.Store.Open(ctx, key, offset, version)
 	if err != nil || offset != 0 || c.opens.Add(1) != c.k {
-		return body, err
+		return body, object, err
 	}
-	return &seekCutBody{ReadCloser: body, room: c.after}, nil
+	return &seekCutBody{ReadCloser: body, room: c.after}, object, nil
 }
 
 // A cut read is the read's failure, never the track's: whichever of the reads that start a seek's job is cut (the loopback
@@ -184,7 +183,7 @@ func TestACutReadIsNotReportedAsATrackWithNoPacket(t *testing.T) {
 						if strings.TrimPrefix(uri, "file://") == s.media {
 							return cs, nil
 						}
-						return store.Open(uri)
+						return storetest.Open(uri)
 					}
 				})
 				defer stop()
@@ -222,7 +221,7 @@ func TestEveryReadCutFailsASeekNamingTheRead(t *testing.T) {
 			if strings.TrimPrefix(uri, "file://") == s.media {
 				return cs, nil
 			}
-			return store.Open(uri)
+			return storetest.Open(uri)
 		}
 	})
 	defer stop()

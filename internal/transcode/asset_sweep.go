@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,13 @@ type assetState struct {
 	keep     map[string]map[string]bool // By asset store URI: the keys, and chapter directories, of every current version.
 	busy     []string                   // Key prefixes that a queued or running job may be writing.
 	fonts    bool                       // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
+}
+
+// listing is what a listing of an asset store gave.
+type listing struct {
+	objects []store.Object
+	// partial says a folder could not be read, so a manifest may not be listed.
+	partial bool
 }
 
 // sweepAssets removes from each library's asset store what no version of any
@@ -65,13 +73,15 @@ func (w *Worker) sweepAssets(ctx context.Context) {
 		return
 	}
 	stores := map[string]store.Store{}
-	listed := map[string][]store.Object{}
+	listed := map[string]listing{}
 	for _, uri := range uris {
 		assets, err := w.Media(uri)
 		if err == nil {
 			var objects []store.Object
-			if objects, err = assets.List(ctx, ""); err == nil {
-				stores[uri], listed[uri] = assets, objects
+			var skipped []store.Skipped
+			if objects, skipped, err = assets.List(ctx, ""); err == nil {
+				unreadable := slices.ContainsFunc(skipped, func(entry store.Skipped) bool { return entry.Kind == "unreadable" })
+				stores[uri], listed[uri] = assets, listing{objects, unreadable}
 			}
 		}
 		if err != nil {
@@ -230,12 +240,12 @@ func assetKind(key string) string {
 	return ""
 }
 
-func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri string, assets store.Store, objects []store.Object, state assetState) error {
+func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri string, assets store.Store, found listing, state assetState) error {
 	current := state.keep[uri]
 	var kept []string // The manifests that stay, which name the fonts that stay.
 	var remove []store.Object
 	var fonts []store.Object
-	for _, object := range objects {
+	for _, object := range found.objects {
 		kind := assetKind(object.Key)
 		if kind == "" || busyKey(state.busy, object.Key) {
 			if kind == "manifests" {
@@ -266,7 +276,7 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 	}
 	// Reading the manifests costs a request each, so it is for a store that has
 	// fonts and a sweep that may judge them.
-	if len(fonts) > 0 && !state.fonts {
+	if len(fonts) > 0 && !state.fonts && !found.partial {
 		named := map[string]bool{}
 		readAll := true
 		for _, key := range kept {
@@ -532,7 +542,7 @@ func busyKey(prefixes []string, key string) bool {
 // that is gone names none, and one that does not parse is an error: the job
 // would replace it, but this sweep cannot say what it named.
 func readManifest(ctx context.Context, assets store.Store, key string) ([]string, error) {
-	body, err := assets.Open(ctx, key, 0)
+	body, _, err := assets.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}

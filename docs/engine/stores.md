@@ -4,21 +4,27 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 
 ## One interface
 
-- **Local disk and S3 behave the same at the store interface.** A conformance suite runs against local disk, SeaweedFS and Garage. AWS S3 itself was not tested.
-- **Credentials come from the environment.** Store locations are stored and logged, so one that carries a user, a password or a parameter named like a key, secret, token or signature is refused at startup, with an error that names the problem and not the value. A secret hidden in a path can't be told from a path and is not caught.
-- **A path built from a key can't leave the store's root.**
-- **Listing a missing root is an error on local disk**, so an unmounted volume is never read as an empty collection. A mount point that is there and empty lists as empty: whatever reads a collection must not take that for its films being gone (the earlier scanner refused to).
-- **`Stat` returns only a size**: nothing looks up one object together with its version (ETag) without listing. One credential pair serves every store.
+- **Local disk and S3 behave the same at the store interface.** A conformance suite runs against local disk, SeaweedFS and Garage. Object storage is proven on SeaweedFS and Garage only: AWS S3 itself was not tested. On AWS, under a policy limited to a prefix, a HEAD of a missing key may answer 403 (`refused`) and not not-found.
+- **The one difference:** on disk, writing or deleting a folder's key is refused as a bad key. Object storage is not asked whether a key is a folder.
+- **A location is known by its name.** The engine's rows hold names (`libraries.media_store_uri`, `libraries.asset_store_uri`; the column names are older than that), and whoever runs a worker says which store a name is. The engine's tests name theirs by URI (`librarytest/storetest`).
+- **Credentials come from the environment**, one pair for each object-storage location (`JELLYSCALE_LOCATION_<NAME>_ACCESS_KEY_ID` and `_SECRET_ACCESS_KEY`). A location's client holds only its own pair, reads no other credential source and follows no redirect. An endpoint with anything but a scheme, a host and a port is refused at startup.
+- **A key can't leave its location.** A key that is not `fs.ValidPath`, or holds a NUL, is refused before any request. On disk no link below the root is followed: the walk refuses links, and `os.Root` keeps even a link swapped in during the walk inside the root.
+- **A root that is gone is `unreachable`**, never not-found and never an empty listing, so an unmounted volume is never read as an empty collection. A mount point that is there and empty lists as empty: whatever reads a collection must not take that for its films being gone (the earlier scanner refused to). A `Put` makes a root that was never there; once a location has been used, it is not made again.
+- **`Stat` gives the size and the version** (`ETag`; on disk, size and modification time) without reading the file or listing its folder. On object storage a missing key costs a HEAD and a one-key list under the key, which tells a missing bucket from a missing key.
+- **A listing says what it skipped**: links, names that are not valid keys, folder markers and folders it could not read. A sweep removes only what it listed, and while a folder is unreadable the asset sweep removes no font, since a manifest it did not list may name it.
+- **Faults are sentinels** wrapped with the location's name. No key, endpoint, path or library error text leaves the store. Each fault and each kind of skipped entry is logged at most once a minute per location; what is held back is counted in the next line after that minute.
+- **Every request is bounded** (`docs/design/JS-302.md`, Time). The store retries, the SDK does not. On disk each call runs on its own goroutine in one of 512 slots per location: a call that never returns keeps its slot and its thread.
+- **Every media tool reads its film through the loopback input** the store serves (`store.InputWithFailure`), on disk too: no tool is given a path or a presigned link, so no credential reaches its arguments. The input is for one key, size and version, so a row whose size or version is not the file's fails as the store's `changed`. A tool's failure is the store's when the input's reader gave up on a read during the run, and the file's otherwise. What the extra hop costs a read from disk was not measured.
 
 ## What S3 does
 
 - **A read is one open-ended request tied to the caller**, so cancelling the caller ends the transfer.
 - **SeaweedFS can end a response early with a clean end**, with no error, when a neighbouring read of the same object is dropped while it is being read: 67 of 200 bodies were cut, at multiples of 256 KiB. ffmpeg drops a request every time it seeks. Garage never did in the same test.
 - **SeaweedFS can answer a resumed ranged read with an empty success** and no range header.
-- **So the reader resumes at its offset** when a body ends before its stated length, when a ranged answer carries no range, and when a known-size object ends short; it gives up after three reopens without progress. A segment read through it that is empty or still cut is treated as not there yet.
+- **So the reader resumes at its offset** when a body ends before its stated length, when a ranged answer carries no range, and when a known-size object ends short; it gives up after three reopens without progress, as `interrupted`. Every reopen asks for the version of the first answer, so one read never joins two versions of a file. A segment read through it that is empty or still cut is treated as not there yet.
 - **A connection reset while a job is paused** is resumed the same way.
 - **Presigned links reject HEAD** (both stores answered 403), so a server that hands out such links must answer HEAD itself.
-- **ffmpeg reads S3 through a loopback input the worker serves**, never a presigned link, so no credential reaches ffmpeg's arguments. ffmpeg and mpv forward an `Authorization` header across redirects.
+- **ffmpeg and mpv forward an `Authorization` header across redirects.**
 - **Serving a file needs its content type set**, or the server reads the object to guess one. Matroska and WebM share a container, so only that case also reads the file name.
 
 ## What reads and writes cost
@@ -48,7 +54,7 @@ So a keyframe index matters most on object storage ([copy.md](copy.md)).
 - **Segments nobody asked for in the retention time (24 h) are removed.** With a budget set and the store over it, whole specs go, least recently asked for first, and only as many as bring it under.
 - **A spec being watched is never removed for the budget:** one with a queued or running job, or asked for in the last 10 minutes. If the watched specs alone are over the budget, the store stays over and the log says so.
 - **Each delete checks, under the spec's lock, that the spec is still unwatched.** A viewer who asks for a spec being removed waits for one delete and is then served by a job the request starts. A sweeper killed partway leaves a spec that plays.
-- **A listing that fails removes nothing.**
+- **A listing that fails removes nothing.** In the made location, a listing on disk also removes the temporary file of a `Put` that never ended, an hour after its last write.
 - **Made assets** (subtitle text, stored tracks, fonts, pictures) are removed when no current revision of a file names them. Kept: everything of a file whose rows are there, anything a queued or running job is writing, and a font any remaining film still names. A title's picture (`images/…`) is kept while `items.primary_image_key` names it; **whoever puts one must hold the advisory lock `scan:<library id>` until it has committed that name**, or a sweep may remove it in between. Nothing in the tree puts one today. Only objects of known shapes are touched, but the whole store is listed, so assets need a location of their own, not the media's.
 
 ## Wakeups through Postgres

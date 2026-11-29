@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,10 @@ import (
 type Config struct {
 	Listen   string
 	Database Database
+	// Locations are in the order the file first names them. Made is the name of
+	// the one for what the server makes; the others are for films.
+	Locations []Location
+	Made      string
 }
 
 // key is one setting the release knows.
@@ -25,7 +30,8 @@ type key struct {
 }
 
 func allKeys() []key {
-	return append(listenKeys(), databaseKeys()...)
+	keys := append(listenKeys(), databaseKeys()...)
+	return append(keys, key{name: madeKey})
 }
 
 // Read reads path and checks every line. All problems are reported in one run.
@@ -41,7 +47,7 @@ func Read(path string) (Config, error) {
 	}
 	seen := map[string]int{}
 	values := map[string]string{}
-	var problems []string
+	var locationNames, problems []string
 
 	for index, raw := range strings.Split(string(data), "\n") {
 		line := index + 1
@@ -64,6 +70,15 @@ func Read(path string) (Config, error) {
 			continue
 		}
 		entry, ok := known[name]
+		location, isLocation := "", false
+		if !ok {
+			entry, location, isLocation = locationSetting(name)
+			ok = isLocation
+		}
+		if isLocation && !locationName.MatchString(location) {
+			problems = append(problems, fmt.Sprintf("Not started: line %d of %s names a location with other than 1 to 16 lowercase letters and digits, starting with a letter.", line, path))
+			continue
+		}
 		if !ok {
 			problems = append(problems, fmt.Sprintf("Not started: line %d of %s sets a key this release doesn't know.", line, path))
 			continue
@@ -73,6 +88,9 @@ func Read(path string) (Config, error) {
 			continue
 		}
 		seen[name] = line
+		if isLocation && !slices.Contains(locationNames, location) {
+			locationNames = append(locationNames, location)
+		}
 		if entry.rule != "" && !entry.valid(value) {
 			problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s must be %s.", name, line, path, entry.rule))
 			continue
@@ -83,10 +101,12 @@ func Read(path string) (Config, error) {
 	for _, entry := range allKeys() {
 		if entry.required {
 			if _, ok := seen[entry.name]; !ok {
-				problems = append(problems, fmt.Sprintf("Not started: setting %s is missing from %s.", entry.name, path))
+				problems = append(problems, missing(entry.name, path))
 			}
 		}
 	}
+	locations, locationProblems := readLocations(path, locationNames, seen, values)
+	problems = append(problems, locationProblems...)
 	if len(problems) > 0 {
 		return Config{}, errors.New(strings.Join(problems, "\n"))
 	}
@@ -97,7 +117,9 @@ func Read(path string) (Config, error) {
 		tls = "verify-full"
 	}
 	return Config{
-		Listen: values["listen"],
+		Locations: locations,
+		Made:      values[madeKey],
+		Listen:    values["listen"],
 		Database: Database{
 			Host:   values["database.host"],
 			Port:   uint16(port),

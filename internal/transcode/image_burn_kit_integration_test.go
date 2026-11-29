@@ -19,6 +19,7 @@ import (
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/library/librarytest"
+	"jellyscale/internal/library/librarytest/storetest"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -223,10 +224,6 @@ func newMeter(dir string, rate int) *meter {
 	return &meter{Store: store.NewPosix(dir), rate: rate}
 }
 
-// LocalPath hides the file, so that every read goes through Open as it does
-// from S3.
-func (m *meter) LocalPath(string) (string, bool) { return "", false }
-
 var errStoreDown = errors.New("the store is down")
 
 type meterBody struct {
@@ -238,14 +235,14 @@ type meterBody struct {
 	read  *filmRead
 }
 
-func (m *meter) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (m *meter) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	if m.failing.Load() > 0 && m.failing.Add(-1) == 0 {
-		return nil, errStoreDown
+		return nil, store.Object{}, errStoreDown
 	}
 	m.opens.Add(1)
-	body, err := m.Store.Open(ctx, key, offset)
+	body, object, err := m.Store.Open(ctx, key, offset, version)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
 	m.live.Add(1)
 	b := &meterBody{ReadCloser: body, m: m, ctx: ctx, pos: offset, read: &filmRead{offset: offset}}
@@ -256,7 +253,7 @@ func (m *meter) Open(ctx context.Context, key string, offset int64) (io.ReadClos
 		b.gated = true
 		m.gated.Store(true)
 	}
-	return b, nil
+	return b, object, nil
 }
 
 func (b *meterBody) Read(p []byte) (int, error) {
@@ -417,7 +414,7 @@ func (s *scannedFilm) worker(t *testing.T, m *meter) (stop func()) {
 			if strings.TrimPrefix(uri, "file://") == s.media {
 				return m, nil
 			}
-			return store.Open(uri)
+			return storetest.Open(uri)
 		}
 	})
 }
@@ -447,7 +444,7 @@ func (s *scannedFilm) firstSegment(t *testing.T, j *Jobs, read func() int64, n, 
 			return read(), fmt.Errorf("segment %d was not stored in two minutes", n)
 		case <-time.After(2 * time.Millisecond):
 		}
-		if body, err := s.segments.Open(context.Background(), SegmentKey(s.hash, n), 0); err == nil {
+		if body, _, err := s.segments.Open(context.Background(), SegmentKey(s.hash, n), 0, ""); err == nil {
 			body.Close()
 			return read(), nil
 		}
@@ -518,7 +515,7 @@ func (s *scannedFilm) fromZero(t *testing.T, seconds int) [][2]int {
 	s.burnt()
 	stop := s.rig.worker(t, func(w *Worker) {
 		w.Slots, w.NoHelpers = 1, true
-		w.Media = func(uri string) (store.Store, error) { return store.Open(uri) }
+		w.Media = func(uri string) (store.Store, error) { return storetest.Open(uri) }
 	})
 	defer stop()
 	segments := (seconds + 3) / 4

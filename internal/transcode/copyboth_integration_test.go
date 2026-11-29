@@ -212,7 +212,7 @@ func TestCopiedBothStreamsServeFromAnySegmentAsTheSourcesPackets(t *testing.T) {
 	dir := t.TempDir()
 	var files []string
 	for n := range 9 {
-		body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0)
+		body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0, "")
 		if err != nil {
 			t.Fatalf("segment %d was not stored: %v", n, err)
 		}
@@ -260,12 +260,12 @@ func (b countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *countingStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := c.Store.Open(ctx, key, offset)
+func (c *countingStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := c.Store.Open(ctx, key, offset, version)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
-	return countingBody{body, &c.read}, nil
+	return countingBody{body, &c.read}, object, nil
 }
 
 // A job that copies both streams from S3 reads the film once: the worker's
@@ -286,6 +286,7 @@ func TestACopyOfBothStreamsFromS3ReadsTheFilmOnce(t *testing.T) {
 			counted := &countingStore{Store: media[name]}
 			r := newRig(t, segments[name])
 			r.copied(t, "film.mkv")
+			r.restatFrom(t, media[name])
 			r.spec.AudioCopy, r.spec.AudioBitrate = "aac", 128_000
 			r.hash = r.spec.Hash()
 			r.worker(t, func(w *Worker) {

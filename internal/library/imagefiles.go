@@ -56,7 +56,7 @@ func describe(ctx context.Context, media store.Store, set sidecarSet, log *slog.
 // presentation composition segment: "PG", two times, the type 0x16, its length,
 // then the width and height. Anything else is listed without a size.
 func readSup(ctx context.Context, media store.Store, key string) (image imageFile, ok bool, err error) {
-	body, err := media.Open(ctx, key, 0)
+	body, _, err := media.Open(ctx, key, 0, "")
 	if err != nil {
 		return image, false, err
 	}
@@ -80,7 +80,7 @@ var (
 // track ("id: en, index: 0") from a VobSub .idx. A file with no "id:" line is no
 // index file.
 func readVobsubIndex(ctx context.Context, media store.Store, key string) (image imageFile, ok bool, err error) {
-	body, err := media.Open(ctx, key, 0)
+	body, _, err := media.Open(ctx, key, 0, "")
 	if err != nil {
 		return image, false, err
 	}

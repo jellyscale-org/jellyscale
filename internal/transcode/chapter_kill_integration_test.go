@@ -10,7 +10,6 @@ package transcode
 // task's ffmpeg on the machine neither passes nor fails the test.
 
 import (
-	"fmt"
 	"syscall"
 	"testing"
 	"time"
@@ -24,12 +23,13 @@ import (
 func TestAKilledWorkerLeavesNoFfmpegOfItsChapterPictureJobs(t *testing.T) {
 	r := newRig(t, nil)
 	r.track(t)
-	for i := range chapterSlots + 1 { // One more than the slots, so a job waits.
+	made := filmVersion(t)
+	for range chapterSlots + 1 { // One more than the slots, so a job waits.
 		id := uuid.NewString()
 		r.exec(t, `INSERT INTO items (id, library_id)
 			SELECT $1, library_id FROM items LIMIT 1`, id)
 		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, chapters)
-			VALUES ($1, $1, 'film.mkv', 1, $2, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, fmt.Sprint("etag-", i))
+			VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
 	}
 	r.exec(t, "UPDATE libraries SET chapter_images = true")
 

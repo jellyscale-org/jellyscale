@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
@@ -232,7 +233,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 	films, assets := store.NewPosix(dir), store.NewPosix(t.TempDir())
-	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Streams: []media.MediaStream{
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: versionOf(t, dir, "film.mkv"), Size: sizeOf(t, filepath.Join(dir, "film.mkv")), Streams: []media.MediaStream{
 		{Index: 0, Type: "Video"},
 		{Index: 1, Type: "Attachment", FileName: "notes.txt", MimeType: "text/plain"},
 		{Index: 2, Type: "Attachment", FileName: "Regular.ttf", MimeType: "font/ttf"},
@@ -245,7 +246,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := func(key string) string {
-		body, err := assets.Open(ctx, key, 0)
+		body, _, err := assets.Open(ctx, key, 0, "")
 		if err != nil {
 			return err.Error()
 		}
@@ -266,7 +267,7 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 	if fonts[1] != "" {
 		t.Error("an attachment that is no font was kept")
 	}
-	objects := func() int { all, _ := assets.List(ctx, "fonts/"); return len(all) }
+	objects := func() int { all, _, _ := assets.List(ctx, "fonts/"); return len(all) }
 	if objects() != 2 {
 		t.Errorf("%d font objects", objects())
 	}
@@ -287,7 +288,11 @@ func TestFillFontsPutsTheFontsInTheStore(t *testing.T) {
 	t.Cleanup(func(old int64) func() { return func() { MaxFont = old } }(MaxFont))
 	MaxFont = 4000
 	capped := src
-	capped.ETag = "v2"
+	later := time.Now().Add(time.Second) // The file's next version.
+	if err := os.Chtimes(film, later, later); err != nil {
+		t.Fatal(err)
+	}
+	capped.ETag = versionOf(t, dir, "film.mkv")
 	if err := FillFonts(ctx, capped, films, assets, 0, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
@@ -309,14 +314,12 @@ type remote struct {
 	cutAt int
 }
 
-func (remote) LocalPath(string) (string, bool) { return "", false }
-
-func (r remote) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := r.Store.Open(ctx, key, offset)
+func (r remote) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := r.Store.Open(ctx, key, offset, version)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
-	return &cutBody{ReadCloser: body, left: int(max(int64(r.cutAt)-offset, 0))}, nil
+	return &cutBody{ReadCloser: body, left: int(max(int64(r.cutAt)-offset, 0))}, object, nil
 }
 
 type cutBody struct {
@@ -351,7 +354,7 @@ func TestFillFontsStoreFailingMidReadIsNotRemembered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, `[
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: versionOf(t, dir, "film.mkv"), Size: info.Size(), Streams: jsonStreams(t, `[
 		{"Index": 0, "Type": "Video"},
 		{"Index": 1, "Type": "Attachment", "FileName": "Regular.ttf", "MimeType": "font/ttf"}]`)}
 	assets := store.NewPosix(t.TempDir())
@@ -392,7 +395,7 @@ func TestFillStoreFailingMidReadIsNotTheFilesFault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, `[{"Index": 0, "Type": "Video"}, {"Index": 1, "Type": "Subtitle", "Codec": "subrip"}]`)}
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: versionOf(t, dir, "film.mkv"), Size: info.Size(), Streams: jsonStreams(t, `[{"Index": 0, "Type": "Video"}, {"Index": 1, "Type": "Subtitle", "Codec": "subrip"}]`)}
 	assets := store.NewPosix(t.TempDir())
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
@@ -439,7 +442,7 @@ func TestFillFontsSkipsAFontFfmpegDidNotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	films, assets := store.NewPosix(dir), store.NewPosix(t.TempDir())
-	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Streams: jsonStreams(t, `[
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: versionOf(t, dir, "film.mkv"), Size: sizeOf(t, filepath.Join(dir, "film.mkv")), Streams: jsonStreams(t, `[
 		{"Index": 0, "Type": "Video"},
 		{"Index": 1, "Type": "Attachment", "FileName": "Regular.ttf", "MimeType": "font/ttf"},
 		{"Index": 2, "Type": "Attachment", "FileName": "Empty.ttf", "MimeType": "font/ttf"}]`)}
@@ -486,7 +489,7 @@ func TestFillTextLeavesOutATrackFFmpegRefuses(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		streams += fmt.Sprintf(`, {"Index": %d, "Type": "Subtitle", "Codec": "subrip", "IsTextSubtitleStream": true}`, i)
 	}
-	src := media.Source{ID: "src", Key: "film.mkv", ETag: "v1", Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
+	src := media.Source{ID: "src", Key: "film.mkv", ETag: versionOf(t, dir, "film.mkv"), Size: info.Size(), Streams: jsonStreams(t, streams+"]")}
 	assets := store.NewPosix(t.TempDir())
 	ctx := context.Background()
 	if _, err := ExtractAll(ctx, filepath.Join(dir, "film.mkv"), []int{1, 2, 3}); !errors.Is(err, ErrBadFile) {
@@ -501,6 +504,15 @@ func TestFillTextLeavesOutATrackFFmpegRefuses(t *testing.T) {
 			t.Errorf("track %d: stored %v, err %v; want stored %v", index, found, err, want)
 		}
 	}
+}
+
+func sizeOf(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
 }
 
 // jsonStreams reads a list of streams written as a stored row has it.

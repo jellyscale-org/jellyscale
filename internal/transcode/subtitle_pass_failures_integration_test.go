@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -50,7 +51,7 @@ func (r *rig) brokenTrackFilm(t *testing.T) store.Store {
 		t.Fatal(err)
 	}
 	source := r.source(t)
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +133,7 @@ func TestABrokenTrackCostsAtMostTwoReadsAndIsNotReadAgain(t *testing.T) {
 			}
 
 			// The file changed: its tracks are made afresh, at most in two reads.
-			if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET object_etag = 'changed'"); err != nil {
-				t.Fatal(err)
-			}
+			r.refile(t)
 			askGood(2)
 			if n := runs() - settled; n < 1 || n > 2 {
 				t.Errorf("a changed file cost %d reads, want 1 or 2", n)
@@ -154,6 +153,8 @@ func TestAFilmFFmpegCannotOpenCostsOneReadWhateverTracksAreAsked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(film(t), "tracks.mkv"), []byte("not a film"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	r.restat(t)
+	source = r.source(t)
 	runs, _ := shimFFmpeg(t, "")
 	stop := r.worker(t, nil)
 	defer stop()

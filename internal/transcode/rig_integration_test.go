@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -199,11 +201,70 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	r.user = uuid.NewString()
 	exec(`INSERT INTO libraries (id, media_store_uri, asset_store_uri) VALUES ($1, $2, $2)`, library, "file://"+dir)
 	exec(`INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, 900000000)`, item, library)
-	exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, 'film.mkv', 1, 'etag1', 'mkv', '[]')`, item)
-	r.spec = playback.Spec{Item: db.CompactID(item), Source: db.CompactID(item), ETag: "etag1", AudioIndex: 1,
+	made, err := store.NewPosix(dir).Stat(context.Background(), "film.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[]')`, item, made.Size, made.ETag)
+	r.spec = playback.Spec{Item: db.CompactID(item), Source: db.CompactID(item), ETag: made.ETag, AudioIndex: 1,
 		VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 1280, Height: 720}
 	r.hash = r.spec.Hash()
 	return r
+}
+
+// filmVersion is the size and version of film.mkv, for a row a test adds for it.
+func filmVersion(t *testing.T) store.Object {
+	t.Helper()
+	found, err := store.NewPosix(film(t)).Stat(context.Background(), "film.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// restat records the size and version the rig's film has now where the rows say
+// it is, as a scan would, and makes the rig's spec that version's.
+func (r *rig) restat(t *testing.T) {
+	t.Helper()
+	films, err := storetest.Open(r.stringOf(t, "SELECT media_store_uri FROM libraries"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.restatFrom(t, films)
+}
+
+// restatFrom is restat for a film the test's workers read from films.
+func (r *rig) restatFrom(t *testing.T, films store.Store) {
+	t.Helper()
+	var key string
+	if err := r.pool.QueryRow(context.Background(), "SELECT store_key FROM media_sources WHERE id = $1::uuid", r.spec.Source).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	found, err := films.Stat(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $2, object_etag = $3 WHERE id = $1::uuid", r.spec.Source, found.Size, found.ETag); err != nil {
+		t.Fatal(err)
+	}
+	r.spec.ETag = found.ETag
+	r.hash = r.spec.Hash()
+}
+
+// refile makes the rig's film, in the film directory, a new version: the same
+// bytes written at a later time.
+func (r *rig) refile(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(film(t), r.stringOf(t, "SELECT store_key FROM media_sources"))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	r.restat(t)
 }
 
 // jobs is one stream replica: its own pool, as in production.
@@ -242,7 +303,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var media store.Cache
+	var media storetest.Cache
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
@@ -414,7 +475,7 @@ func s3Segments(t *testing.T) map[string]store.Store {
 		query.Del("secret")
 		parsed.RawQuery = query.Encode()
 		parsed.Path = "/segments-" + uuid.NewString()
-		opened, err := store.NewS3(parsed)
+		opened, err := storetest.Open(parsed.String())
 		if err != nil {
 			t.Fatal(err)
 		}

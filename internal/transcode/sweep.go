@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"slices"
 	"strings"
@@ -129,10 +128,7 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 	}
 	defer lock.Release()
 
-	objects, err := w.Segments.List(ctx, "segments")
-	if errors.Is(err, fs.ErrNotExist) {
-		return // Nothing has been stored yet; the size is not known to be 0.
-	}
+	objects, _, err := w.Segments.List(ctx, "segments") // Only what it lists is removed.
 	if err != nil {
 		w.logSweepFailure(ctx, "segments", fmt.Errorf("listing the transcode store: %w", err))
 		return

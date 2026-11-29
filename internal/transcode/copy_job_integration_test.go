@@ -80,12 +80,12 @@ func TestCopiedStreamServesFromAnySegment(t *testing.T) {
 		t.Errorf("the log does not say the job is a copy:\n%s", logs.String())
 	}
 	for n := range 9 { // A keyframe every 10 s in 90 s.
-		if _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0); err != nil {
+		if _, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, n), 0, ""); err != nil {
 			t.Errorf("segment %d was not stored: %v", n, err)
 		}
 	}
 	// The last segment is the film's last: nothing past it.
-	if body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, 9), 0); err == nil {
+	if body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, 9), 0, ""); err == nil {
 		body.Close()
 		t.Error("a segment past the last was stored")
 	}
@@ -110,6 +110,7 @@ func TestCopiedInputThatEndsEarlyFailsTheJob(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(film(t), cut), whole[:int(float64(len(whole))*keep)], 0o644); err != nil {
 				t.Fatal(err)
 			}
+			r.restat(t)
 			r.worker(t, nil)
 			if _, err := r.fetch(t, r.jobs(t), psid(0), 0); err != nil {
 				t.Fatalf("segment 0 is whole and should be served: %v", err)
@@ -124,7 +125,7 @@ func TestCopiedInputThatEndsEarlyFailsTheJob(t *testing.T) {
 				t.Fatalf("the index has %d keyframes after an input that ended early, want 9", n)
 			}
 			next := r.count(t, "SELECT next_segment FROM transcode_jobs")
-			if body, err := r.segments.Open(context.Background(), SegmentKey(r.hash, next), 0); err == nil {
+			if body, _, err := r.segments.Open(context.Background(), SegmentKey(r.hash, next), 0, ""); err == nil {
 				body.Close()
 				t.Fatalf("segment %d, cut short by the end of the input, was stored", next)
 			}

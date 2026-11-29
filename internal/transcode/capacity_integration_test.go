@@ -74,7 +74,7 @@ func (r *rig) costSpec(t *testing.T, kind string) playback.Spec {
 		video.ColorTransfer = media.Ptr(playback.PQ)
 	}
 	audio := media.MediaStream{Index: 1, Type: "Audio", Codec: "ac3", Channels: 2, IsDefault: true}
-	source := playback.Source{ID: r.spec.Source, ETag: "etag1", Container: "mkv", Bitrate: 20_000_000, RunTimeTicks: 900_000_000,
+	source := playback.Source{ID: r.spec.Source, ETag: r.spec.ETag, Container: "mkv", Bitrate: 20_000_000, RunTimeTicks: 900_000_000,
 		Streams: []media.MediaStream{video, audio}, Keyframes: fourSecondKeyframes(), VideoEnd: 900_000_000, Size: 22_500_000}
 	spec, err := playback.NewSpec(r.spec.Item, playback.Params{SourceID: r.spec.Source, AudioIndex: 1, VideoBitrate: 20_000_000, AudioBitrate: 192_000,
 		Copy: copied, AudioCodecs: playback.AudioCodecList("aac"), MaxAudioChannels: 2}, source)

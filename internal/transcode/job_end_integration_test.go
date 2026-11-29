@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/db"
@@ -55,11 +57,11 @@ func (s *refusingStore) Put(ctx context.Context, key string, body io.Reader) err
 	return s.Store.Put(ctx, key, body)
 }
 
-func (s *refusingStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (s *refusingStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	if refused := s.opens.Load(); refused != nil && *refused == key {
-		return nil, connectionRefused()
+		return nil, store.Object{}, connectionRefused()
 	}
-	return s.Store.Open(ctx, key, offset)
+	return s.Store.Open(ctx, key, offset, version)
 }
 
 // proxied gives the worker a pool of its own through a proxy, and leaves its liveness
@@ -148,7 +150,7 @@ func TestAClaimedJobWhoseSpecDoesNotDecodeEndsFailedAndStartsNothing(t *testing.
 			if lapsed {
 				t.Error("the job ended after its lease had lapsed: the reap or a sweep wrote it, not the worker that claimed it")
 			}
-			if objects, _ := r.segments.List(context.Background(), "segments/"+hash+"/"); len(objects) != 0 {
+			if objects, _, _ := r.segments.List(context.Background(), "segments/"+hash+"/"); len(objects) != 0 {
 				t.Errorf("%d objects were stored under the job's hash", len(objects))
 			}
 		})
@@ -305,7 +307,7 @@ func TestTheErrorOfAJobNamesTheStoreThatFailedNotTheOtherOne(t *testing.T) {
 			var workerLog logBuffer
 			var w *Worker
 			r.worker(t, func(x *Worker) {
-				var cache store.Cache
+				var cache storetest.Cache
 				w, x.Segments, x.SegmentsURI, x.Log = x, segments, segmentsURI, workerLog.logger()
 				x.Media = func(uri string) (store.Store, error) {
 					opened, err := cache.Open(uri)

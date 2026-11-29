@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -379,14 +380,12 @@ type slowFilm struct {
 	every time.Duration
 }
 
-func (s *slowFilm) LocalPath(string) (string, bool) { return "", false }
-
-func (s *slowFilm) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := s.Store.Open(ctx, key, offset)
+func (s *slowFilm) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, offset, version)
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
-	return &slowBody{ReadCloser: body, every: s.every}, nil
+	return &slowBody{ReadCloser: body, every: s.every}, object, nil
 }
 
 type slowBody struct {
@@ -418,7 +417,7 @@ func TestARunThatIsStillReadingIsNeverEndedByTheStallLimit(t *testing.T) {
 	}
 	stop := r.worker(t, func(w *Worker) {
 		w.SubtitleStall = stall
-		var cache store.Cache
+		var cache storetest.Cache
 		w.Media = func(uri string) (store.Store, error) {
 			s, err := cache.Open(uri)
 			if err != nil {
@@ -490,9 +489,8 @@ func TestEveryRunOfTheFallbackHasAStallLimitOfItsOwn(t *testing.T) {
 // refusingFilm is a store that refuses to open the film, as one that is down does.
 type refusingFilm struct{ store.Store }
 
-func (refusingFilm) LocalPath(string) (string, bool) { return "", false }
-func (refusingFilm) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return nil, errors.New("injected: the store refuses the read")
+func (refusingFilm) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return nil, store.Object{}, errors.New("injected: the store refuses the read")
 }
 
 // A run ended by anything but a limit starts no fallback and marks nothing: here a
@@ -504,7 +502,7 @@ func TestARunEndedByAStoreThatRefusesStartsNoFallbackAndMarksNothing(t *testing.
 	shim := newFallbackShim(t, "")
 	stop := r.worker(t, func(w *Worker) {
 		w.SubtitleStall = 2 * time.Second
-		var cache store.Cache
+		var cache storetest.Cache
 		w.Media = func(uri string) (store.Store, error) {
 			s, err := cache.Open(uri)
 			return refusingFilm{s}, err
@@ -601,6 +599,7 @@ func TestAFallbackOverAReplacedVersionMarksNothingOnTheNewOne(t *testing.T) {
 		t.Fatalf("the pick during the fallback over v1: %v", err)
 	}
 	r.wantMarked(t, nil, []int{3})
+	r.refile(t) // The file itself is now another version, once nothing reads the first.
 	// The new version is read afresh by a pass of its own, and its track 3 no longer hangs.
 	os.Remove(flag) //nolint:errcheck
 	before := len(shim.runs())
@@ -740,7 +739,7 @@ type pipedFilm struct {
 
 func (p *pipedFilm) LocalPath(key string) (string, bool) {
 	p.t.Helper()
-	body, err := p.Store.Open(context.Background(), key, 0)
+	body, _, err := p.Store.Open(context.Background(), key, 0, "")
 	if err != nil {
 		p.t.Error(err)
 		return "", false
@@ -797,7 +796,7 @@ func TestAFilmOnALocalPathThatIsStillBeingReadIsNeverEndedByTheStallLimit(t *tes
 	var film *pipedFilm
 	stop := r.worker(t, func(w *Worker) {
 		w.SubtitleStall = stall
-		var cache store.Cache
+		var cache storetest.Cache
 		w.Media = func(uri string) (store.Store, error) {
 			s, err := cache.Open(uri)
 			if err != nil || uri != source.StoreURI {
@@ -863,7 +862,7 @@ func TestAStoreWriteThatFailsOrNeverReturnsStartsNoFallbackAndMarksNothing(t *te
 				// The film is read in well under the stall limit; the write waits for the limit.
 				w.SubtitleTimeout = 5 * time.Second
 				w.SubtitleStall = 3 * time.Second
-				var cache store.Cache
+				var cache storetest.Cache
 				w.Media = func(uri string) (store.Store, error) {
 					s, err := cache.Open(uri)
 					return failingPuts{Store: s, hang: hang}, err
@@ -921,7 +920,7 @@ func (r *rig) refusedFirstFilm(t *testing.T, others int) store.Store {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1", info.Size()); err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(r.source(t).AssetStoreURI)
+	assets, err := storetest.Open(r.source(t).AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}

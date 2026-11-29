@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"jellyscale/internal/dbtest"
-	"jellyscale/internal/store"
+	"jellyscale/internal/library/librarytest/storetest"
 )
 
 // Sweeps by real processes. A sweeper is the test binary run again
@@ -98,7 +98,7 @@ func sweeperProcess(id string) {
 		}
 	}
 	which, mode, _ := strings.Cut(os.Getenv("JELLYSCALE_TEST_HOLD"), ":")
-	segments, err := store.Open(os.Getenv("JELLYSCALE_TEST_SEGMENTS_URI"))
+	segments, err := storetest.Open(os.Getenv("JELLYSCALE_TEST_SEGMENTS_URI"))
 	if err != nil {
 		fail("transcode store", err)
 	}
@@ -106,12 +106,12 @@ func sweeperProcess(id string) {
 	if which == "segments" {
 		hold(segmentSpy, mode)
 	}
-	var media store.Cache
+	var media storetest.Cache
 	for _, uri := range strings.Split(os.Getenv("JELLYSCALE_TEST_ASSET_URIS"), ",") {
 		if uri == "" {
 			continue
 		}
-		opened, err := store.Open(uri)
+		opened, err := storetest.Open(uri)
 		if err != nil {
 			fail("asset store", err)
 		}
