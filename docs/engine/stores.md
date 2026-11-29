@@ -20,6 +20,8 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 ## What S3 does
 
 - **A read is one open-ended request tied to the caller**, so cancelling the caller ends the transfer.
+- **A `Put` body that can seek is read as it is sent**, never held in memory: those reads are what shows the store, and the worker's lease keeper, that an upload is progressing. A worker's segment can only read and seek. Only a body that can't seek is held in memory. The attempts of a retried `Put` take turns reading one body, and nothing reads it once the `Put` has returned.
+- **Listings ask for encoded keys** (`encoding-type=url`), since XML can't carry some characters a key may hold: without it one such name fails the whole listing.
 - **SeaweedFS can end a response early with a clean end**, with no error, when a neighbouring read of the same object is dropped while it is being read: 67 of 200 bodies were cut, at multiples of 256 KiB. ffmpeg drops a request every time it seeks. Garage never did in the same test.
 - **SeaweedFS can answer a resumed ranged read with an empty success** and no range header.
 - **So the reader resumes at its offset** when a body ends before its stated length, when a ranged answer carries no range, and when a known-size object ends short; it gives up after three reopens without progress, as `interrupted`. Every reopen asks for the version of the first answer, so one read never joins two versions of a file. A segment read through it that is empty or still cut is treated as not there yet.
@@ -55,7 +57,7 @@ So a keyframe index matters most on object storage ([copy.md](copy.md)).
 - **Segments nobody asked for in the retention time (24 h) are removed.** With a budget set and the store over it, whole specs go, least recently asked for first, and only as many as bring it under.
 - **A spec being watched is never removed for the budget:** one with a queued or running job, or asked for in the last 10 minutes. If the watched specs alone are over the budget, the store stays over and the log says so.
 - **Each delete checks, under the spec's lock, that the spec is still unwatched.** A viewer who asks for a spec being removed waits for one delete and is then served by a job the request starts. A sweeper killed partway leaves a spec that plays.
-- **A listing that fails removes nothing.** In the made location, a listing on disk also removes the temporary file of a `Put` that never ended, an hour after its last write.
+- **A listing that fails removes nothing.** A spec whose folder could not be read is not an empty one: nothing of it is removed or forgotten, and while the `segments` folder itself can't be read the segment sweep does nothing. In the made location, a listing on disk also removes the temporary file of a `Put` that never ended, an hour after its last write.
 - **Made assets** (subtitle text, stored tracks, fonts, pictures) are removed when no current revision of a file names them. Kept: everything of a file whose rows are there, anything a queued or running job is writing, and a font any remaining film still names. A title's picture (`images/…`) is kept while `items.primary_image_key` names it; **whoever puts one must hold the advisory lock `scan:<library id>` until it has committed that name**, or a sweep may remove it in between. Nothing in the tree puts one today. Only objects of known shapes are touched, but the whole store is listed, so assets need a location of their own, not the media's.
 
 ## Wakeups through Postgres

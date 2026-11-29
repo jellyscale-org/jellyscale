@@ -9,13 +9,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const connectBound = 5 * time.Second
@@ -112,7 +115,9 @@ func (remote *S3) Check(ctx context.Context) string {
 // listOne asks for one key under prefix: unlike a HEAD, its answer names a
 // bucket that does not exist.
 func (remote *S3) listOne(ctx context.Context, prefix string) error {
-	_, err := remote.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &remote.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1)})
+	_, err := remote.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket: &remote.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1), EncodingType: types.EncodingTypeUrl,
+	})
 	return err
 }
 
@@ -129,7 +134,7 @@ func (remote *S3) List(ctx context.Context, folder string) ([]Object, []Skipped,
 	}
 	var objects []Object
 	var skipped []Skipped
-	input := &s3.ListObjectsV2Input{Bucket: &remote.bucket, Prefix: &root}
+	input := &s3.ListObjectsV2Input{Bucket: &remote.bucket, Prefix: &root, EncodingType: types.EncodingTypeUrl}
 	for {
 		var page *s3.ListObjectsV2Output
 		err := remote.request(ctx, func(ctx context.Context) (err error) {
@@ -140,7 +145,11 @@ func (remote *S3) List(ctx context.Context, folder string) ([]Object, []Skipped,
 			return nil, nil, err
 		}
 		for _, item := range page.Contents {
-			key := strings.TrimPrefix(aws.ToString(item.Key), remote.objectKey(""))
+			listed, err := listedKey(item.Key, page.EncodingType)
+			if err != nil {
+				return nil, nil, report(&fault{kind: ErrFailed, location: remote.name, cause: "a listed key that could not be decoded"})
+			}
+			key := strings.TrimPrefix(listed, remote.objectKey(""))
 			switch {
 			case strings.HasSuffix(key, "/"):
 				skipped = append(skipped, Skipped{Key: key, Kind: "folder-marker"})
@@ -157,6 +166,14 @@ func (remote *S3) List(ctx context.Context, folder string) ([]Object, []Skipped,
 	}
 	reportSkipped(remote.name, skipped)
 	return objects, skipped, nil
+}
+
+// listedKey is a key of a listing page, decoded if the store says it encoded it.
+func listedKey(key *string, encoding types.EncodingType) (string, error) {
+	if encoding != types.EncodingTypeUrl {
+		return aws.ToString(key), nil
+	}
+	return url.QueryUnescape(aws.ToString(key))
 }
 
 func unquoted(etag *string) string { return strings.Trim(aws.ToString(etag), `"`) }
@@ -282,7 +299,7 @@ func (remote *S3) Put(ctx context.Context, key string, body io.Reader) error {
 		return err
 	}
 	objectKey := remote.objectKey(key)
-	return remote.retry(ctx, ctx, func() error {
+	err = remote.retry(ctx, ctx, func() error {
 		attempt, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		stall := time.AfterFunc(remote.stallBound, func() { cancel(errStalled) })
@@ -293,29 +310,80 @@ func (remote *S3) Put(ctx context.Context, key string, body io.Reader) error {
 			moved:      func() { stall.Reset(remote.stallBound) },
 		}
 		_, err := remote.client.PutObject(attempt, &s3.PutObjectInput{Bucket: &remote.bucket, Key: &objectKey, Body: payload, ContentLength: &size})
-		if err != nil && errors.Is(context.Cause(attempt), errStalled) {
+		switch {
+		case err != nil && data.failure() != nil:
+			return nil // The body's own error: not the store's, and not to be sent again.
+		case err != nil && errors.Is(context.Cause(attempt), errStalled):
 			return errStalled
 		}
 		return err
 	})
+	if failed := data.end(); failed != nil {
+		return failed
+	}
+	return err
 }
 
 // rewindable gives the bytes left in body so that each attempt can send the
-// same ones. A file is read where it is; any other body is held in memory.
-func rewindable(body io.Reader) (data io.ReaderAt, start, size int64, err error) {
-	seekable, ok := body.(interface {
-		io.ReaderAt
-		io.Seeker
-	})
+// same ones. A body that seeks is read as it is sent; any other is held in
+// memory.
+func rewindable(body io.Reader) (data *replay, start, size int64, err error) {
+	seekable, ok := body.(io.ReadSeeker)
 	if !ok {
 		held, err := io.ReadAll(body)
-		return bytes.NewReader(held), 0, int64(len(held)), err
+		return &replay{body: bytes.NewReader(held)}, 0, int64(len(held)), err
 	}
 	if start, err = seekable.Seek(0, io.SeekCurrent); err != nil {
 		return nil, 0, 0, err
 	}
 	end, err := seekable.Seek(0, io.SeekEnd)
-	return seekable, start, end - start, err
+	return &replay{body: seekable}, start, end - start, err
+}
+
+var errPutEnded = errors.New("the put has ended")
+
+// replay reads a body that seeks from wherever an attempt asks. The transport
+// may still be reading an earlier attempt's, so reads take the body in turn,
+// and once the Put has ended nothing reads it again.
+type replay struct {
+	mu     sync.Mutex
+	body   io.ReadSeeker
+	failed error // The body's own.
+	ended  bool
+}
+
+func (source *replay) ReadAt(into []byte, offset int64) (int, error) {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	if source.ended {
+		return 0, errPutEnded
+	}
+	count, err := 0, error(nil)
+	if _, err = source.body.Seek(offset, io.SeekStart); err == nil {
+		count, err = io.ReadFull(source.body, into)
+	}
+	switch err {
+	case nil, io.EOF:
+	case io.ErrUnexpectedEOF:
+		err = io.EOF
+	default:
+		source.failed = err
+	}
+	return count, err
+}
+
+func (source *replay) failure() error {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	return source.failed
+}
+
+// end stops the reads of the body, waiting out one in flight.
+func (source *replay) end() error {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	source.ended = true
+	return source.failed
 }
 
 // progress tells when a request takes more of its body.

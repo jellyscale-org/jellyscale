@@ -52,7 +52,7 @@ func NewPosix(root string) *Posix {
 
 // Check says in plain words why the location does not answer, or "" when it does.
 func (location *Posix) Check(ctx context.Context) string {
-	info, err := onDisk(ctx, location, func() (fs.FileInfo, error) { return os.Stat(location.path) }, nil)
+	info, err := onDisk(ctx, location, func() (fs.FileInfo, error) { return readFolder(location.path) }, nil)
 	var errno syscall.Errno
 	switch {
 	case errors.Is(err, ErrTimeout):
@@ -69,6 +69,29 @@ func (location *Posix) Check(ctx context.Context) string {
 		return "it is not a folder"
 	}
 	return ""
+}
+
+// readFolder describes what is at path and, if it is a folder, opens it as the
+// store's calls do and reads from it, so that one they can't use is found.
+func readFolder(path string) (fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return info, err
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	folder, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	if _, err := folder.Readdirnames(1); err != nil && err != io.EOF {
+		return nil, err
+	}
+	return info, nil
 }
 
 // onDisk makes one disk call in one of the location's slots. A call that is

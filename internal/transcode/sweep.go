@@ -109,6 +109,9 @@ type specUse struct {
 	size    int64
 	idle    float64 // Seconds since a viewer last asked for it; infinite if none ever did.
 	watched bool
+	// unreadable says some of the spec's folder could not be listed: what is in
+	// it is not known, so nothing of the spec is removed or forgotten.
+	unreadable bool
 }
 
 // sweepSegments removes from the transcode store the specs nobody asked for in
@@ -128,12 +131,29 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 	}
 	defer lock.Release()
 
-	objects, _, err := w.Segments.List(ctx, "segments") // Only what it lists is removed.
+	objects, skipped, err := w.Segments.List(ctx, "segments")
 	if err != nil {
 		w.logSweepFailure(ctx, "segments", fmt.Errorf("listing the transcode store: %w", err))
 		return
 	}
 	specs := map[string]*specUse{}
+	specOf := func(hash string) *specUse {
+		if specs[hash] == nil {
+			specs[hash] = &specUse{hash: hash, idle: math.Inf(1)}
+		}
+		return specs[hash]
+	}
+	for _, entry := range skipped {
+		if entry.Kind != "unreadable" {
+			continue
+		}
+		parts := strings.Split(entry.Key, "/")
+		if len(parts) < 2 {
+			w.logSweepFailure(ctx, "segments", errors.New("the segments folder of the transcode store can't be read"))
+			return
+		}
+		specOf(parts[1]).unreadable = true
+	}
 	var total int64
 	for _, object := range objects {
 		total += object.Size
@@ -141,11 +161,7 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 		if len(parts) != 3 {
 			continue
 		}
-		spec := specs[parts[1]]
-		if spec == nil {
-			spec = &specUse{hash: parts[1], idle: math.Inf(1)}
-			specs[parts[1]] = spec
-		}
+		spec := specOf(parts[1])
 		spec.objects = append(spec.objects, object)
 		spec.size += object.Size
 	}
@@ -236,7 +252,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	}
 	for _, hash := range started {
 		spec := specs[hash]
-		done := spec == nil || len(spec.objects) == 0 || spec.watched
+		done := spec == nil || !spec.unreadable && (len(spec.objects) == 0 || spec.watched)
 		if !done {
 			freed, ok, err := w.evict(ctx, spec, watchedWindow.Seconds(), false)
 			*total -= freed
@@ -308,6 +324,9 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 // counts too, and the viewers' rows go with the spec. It returns the bytes
 // freed and whether the whole spec went.
 func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOnly bool) (freed int64, done bool, err error) {
+	if spec.unreadable {
+		return 0, false, nil
+	}
 	locked := func(do func(pgx.Tx) error) (bool, error) {
 		ran := false
 		err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
