@@ -1,6 +1,6 @@
 # Segments and jobs
 
-Facts about `internal/transcode` and the layout code in `internal/playback`. See [README.md](README.md) for how to read this.
+Facts about `internal/transcode` and the layout code in `internal/spec`. See [README.md](README.md) for how to read this.
 
 ## What a segment is
 

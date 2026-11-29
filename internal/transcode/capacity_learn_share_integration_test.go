@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-177 (D-064, D-066), criteria 8 and 9: each worker's figure is its own, and the share is 0.65 of the price free. Every

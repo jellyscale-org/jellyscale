@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-113 runs Command against stand-ins for ffprobe and ffmpeg, which answer

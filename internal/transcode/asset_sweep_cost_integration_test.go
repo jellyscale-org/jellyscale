@@ -47,7 +47,7 @@ func TestTheAssetSweepRereadsNoLibraryBeforeEachDelete(t *testing.T) {
 			e.current(keep, e.putVersion(keep, "n1", streams("fp")))
 
 			proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
-			pool, err := db.Open(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
+			pool, err := db.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
 			if err != nil {
 				t.Fatal(err)
 			}

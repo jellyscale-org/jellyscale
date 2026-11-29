@@ -16,7 +16,7 @@ import (
 // sequential scans off, a plan without one still shows as a Seq Scan.
 func TestSegmentStoredProbeUsesAnIndex(t *testing.T) {
 	ctx := context.Background()
-	pool, err := Open(ctx, testenv.DatabaseURL(t))
+	pool, err := OpenDSN(ctx, testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

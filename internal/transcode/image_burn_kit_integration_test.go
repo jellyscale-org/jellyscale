@@ -19,7 +19,7 @@ import (
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/library/librarytest"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )

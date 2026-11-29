@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-167 (D-046): a helper whose viewers have all seeked away stops within

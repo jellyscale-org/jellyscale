@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
 

@@ -13,7 +13,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 var updateGolden = flag.Bool("update-command-golden", false, "rewrite testdata/command.golden from the code under test")

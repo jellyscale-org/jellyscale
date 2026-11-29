@@ -30,7 +30,7 @@ const leakEnv = "JELLYSCALE_TEST_JS158_LEAK"
 // leakingWorker is a worker built and run by the test itself, never stopped.
 func leakingWorker(t *testing.T, r *rig, id string) {
 	t.Helper()
-	pool, err := db.Open(context.Background(), r.dsn)
+	pool, err := db.OpenDSN(context.Background(), r.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

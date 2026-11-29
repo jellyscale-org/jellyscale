@@ -22,7 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -317,7 +317,7 @@ func storeBytes(t *testing.T, w *Worker) (float64, bool) {
 // so a check can ask whether that one session waits for a lock.
 func openNamed(t *testing.T, dsn, name string) *pgxpool.Pool {
 	t.Helper()
-	pool, err := db.Open(context.Background(), withApplicationName(t, dsn, name))
+	pool, err := db.OpenDSN(context.Background(), withApplicationName(t, dsn, name))
 	if err != nil {
 		t.Fatal(err)
 	}

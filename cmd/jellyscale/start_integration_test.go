@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // configRow is one wrong configuration, and what the server must say of it.
@@ -22,35 +24,35 @@ type configRow struct {
 // A wrong configuration is named, with what and where, and the server starts nothing:
 // it exits, touches no database and shows no secret.
 func TestJS301BadConfigurationIsNamedAndStartsNothing(t *testing.T) {
-	db := newDatabase(t)
-	good := settings(t, db, "127.0.0.1:0")
-	secret := "js301-value-" + randomHex(t, 8)
-	held := holdAddress(t)
+	db := servertest.NewDatabase(t)
+	good := servertest.Settings(t, db, "127.0.0.1:0")
+	secret := "js301-value-" + servertest.RandomHex(t, 8)
+	held := servertest.HoldAddress(t)
 	rows := []configRow{
 		{
 			name:  "a missing setting is named",
-			lines: withoutLine(good, 3),
+			lines: servertest.WithoutLine(good, 3),
 			want:  []string{"setting database.name is missing from {file}"},
 		},
 		{
 			name:  "an unknown setting is named by its line",
-			lines: withAppended(good, "databse.host = 127.0.0.1"),
+			lines: servertest.WithAppended(good, "databse.host = 127.0.0.1"),
 			want:  []string{"line 7 of {file}"},
 		},
 		{
 			name:  "a setting given twice is named with both lines",
-			lines: withAppended(good, "listen = 127.0.0.1:0"),
+			lines: servertest.WithAppended(good, "listen = 127.0.0.1:0"),
 			want:  []string{"setting listen is set again at line 7", "first set at line 1"},
 		},
 		{
 			name:   "a value of the wrong shape is named and never shown",
-			lines:  withLine(good, 2, "database.port = "+secret),
+			lines:  servertest.WithLine(good, 2, "database.port = "+secret),
 			secret: secret,
 			want:   []string{"setting database.port at line 3 of {file}"},
 		},
 		{
 			name:   "a password in the file is refused and its value not shown",
-			lines:  withAppended(good, "database.password = "+secret),
+			lines:  servertest.WithAppended(good, "database.password = "+secret),
 			secret: secret,
 			want:   []string{"setting database.password is at line 7 of {file}", "JELLYSCALE_DATABASE_PASSWORD"},
 		},
@@ -62,18 +64,18 @@ func TestJS301BadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 		},
 		{
 			name:  "every problem is reported in one run",
-			lines: withAppended(withoutLine(good, 3), "databse.host = 127.0.0.1"),
+			lines: servertest.WithAppended(servertest.WithoutLine(good, 3), "databse.host = 127.0.0.1"),
 			want:  []string{"setting database.name is missing", "line 6 of {file}"},
 		},
 		{
 			name:   "a mistyped password key is named by its line, its value not shown",
-			lines:  withAppended(good, "database.pasword = "+secret),
+			lines:  servertest.WithAppended(good, "database.pasword = "+secret),
 			secret: secret,
 			want:   []string{"line 7 of {file}"},
 		},
 		{
 			name:   "a connection URL as the host is refused and not shown",
-			lines:  withLine(good, 1, "database.host = postgres://jellyscale:"+secret+"@127.0.0.1/films"),
+			lines:  servertest.WithLine(good, 1, "database.host = postgres://jellyscale:"+secret+"@127.0.0.1/films"),
 			secret: secret,
 			want:   []string{"setting database.host at line 2 of {file}"},
 		},
@@ -91,27 +93,27 @@ func TestJS301BadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 		},
 		{
 			name:  "a listen address in use is named",
-			lines: withLine(good, 0, "listen = "+held),
+			lines: servertest.WithLine(good, 0, "listen = "+held),
 			want:  []string{"cannot listen on " + held, "the address is in use"},
 		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			path := configFile(t, row.lines)
-			env := serverEnv(db.password)
+			path := servertest.ConfigFile(t, row.lines)
+			env := servertest.Env(db.Password)
 			if row.noPassword {
-				env = serverEnv("")
+				env = servertest.Env("")
 			}
 			args := row.args
 			if args == nil {
 				args = []string{"api", "--config", path}
 			}
-			p := start(t, env, expand(args, path)...)
-			if code := p.exitCode(t); code == 0 {
+			p := servertest.Start(t, env, servertest.Expand(args, path)...)
+			if code := p.ExitCode(t); code == 0 {
 				t.Errorf("the server exited 0 with a wrong configuration")
 			}
-			out := p.out.String()
-			if !strings.Contains(out, refusedLine) {
+			out := p.Out().String()
+			if !strings.Contains(out, servertest.RefusedLine) {
 				t.Errorf("the output does not say it did not start: %s", out)
 			}
 			for _, fragment := range row.want {
@@ -119,15 +121,15 @@ func TestJS301BadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 					t.Errorf("the output does not name %q:\n%s", fragment, out)
 				}
 			}
-			for _, value := range []string{db.password, row.secret} {
+			for _, value := range []string{db.Password, row.secret} {
 				if value != "" && strings.Contains(out, value) {
 					t.Errorf("the output shows a secret:\n%s", out)
 				}
 			}
-			if strings.Contains(out, readyLine) {
+			if strings.Contains(out, servertest.ReadyLine) {
 				t.Errorf("the server reported ready:\n%s", out)
 			}
-			if got := tablesIn(t, db.name); len(got) != 0 {
+			if got := servertest.TablesIn(t, db.Name); len(got) != 0 {
 				t.Errorf("a server that did not start set up the database: tables %v", got)
 			}
 		})
@@ -147,16 +149,16 @@ type postgresRow struct {
 // A wrong Postgres is named with what and where, without its secret, and the server
 // starts nothing: no table is made and it never reports ready.
 func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T) {
-	db := newDatabase(t)
-	good := settings(t, db, "127.0.0.1:0")
-	wrongPassword := "js301-wrong-" + randomHex(t, 8)
-	otherUser, otherPassword := newRole(t)
-	missing := "js301_missing_" + randomHex(t, 6)
-	closed := closedPort(t)
+	db := servertest.NewDatabase(t)
+	good := servertest.Settings(t, db, "127.0.0.1:0")
+	wrongPassword := "js301-wrong-" + servertest.RandomHex(t, 8)
+	otherUser, otherPassword := servertest.NewRole(t)
+	missing := "js301_missing_" + servertest.RandomHex(t, 6)
+	closed := servertest.ClosedPort(t)
 	rows := []postgresRow{
 		{
 			name:   "an unreachable Postgres is named by its address",
-			lines:  withLine(good, 2, fmt.Sprintf("database.port = %d", closed)),
+			lines:  servertest.WithLine(good, 2, fmt.Sprintf("database.port = %d", closed)),
 			exists: true,
 			want:   []string{fmt.Sprintf("cannot reach Postgres at 127.0.0.1:%d", closed)},
 		},
@@ -165,18 +167,18 @@ func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T)
 			lines:    good,
 			password: wrongPassword,
 			exists:   true,
-			forbid:   []string{wrongPassword, db.password},
+			forbid:   []string{wrongPassword, db.Password},
 			want:     []string{"Postgres refused the password for database.user", "JELLYSCALE_DATABASE_PASSWORD"},
 		},
 		{
 			name:   "a database that does not exist is named",
-			lines:  withLine(good, 3, "database.name = "+missing),
+			lines:  servertest.WithLine(good, 3, "database.name = "+missing),
 			exists: false,
 			want:   []string{"database " + missing + " does not exist"},
 		},
 		{
 			name:     "a user who may not create tables is named",
-			lines:    withLine(good, 4, "database.user = "+otherUser),
+			lines:    servertest.WithLine(good, 4, "database.user = "+otherUser),
 			password: otherPassword,
 			exists:   true,
 			forbid:   []string{otherPassword},
@@ -184,7 +186,7 @@ func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T)
 		},
 		{
 			name:   "a failed TLS connection is named, and Postgres is not tried without TLS",
-			lines:  withoutLine(good, 5),
+			lines:  servertest.WithoutLine(good, 5),
 			exists: true,
 			want:   []string{"the TLS connection to Postgres failed with database.tls set to verify-full"},
 		},
@@ -193,14 +195,14 @@ func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			password := row.password
 			if password == "" {
-				password = db.password
+				password = db.Password
 			}
-			p := start(t, serverEnv(password), "api", "--config", configFile(t, row.lines))
-			if code := p.exitCode(t); code == 0 {
+			p := servertest.Start(t, servertest.Env(password), "api", "--config", servertest.ConfigFile(t, row.lines))
+			if code := p.ExitCode(t); code == 0 {
 				t.Errorf("the server exited 0 with a wrong Postgres")
 			}
-			out := p.out.String()
-			if !strings.Contains(out, refusedLine) {
+			out := p.Out().String()
+			if !strings.Contains(out, servertest.RefusedLine) {
 				t.Errorf("the output does not say it did not start:\n%s", out)
 			}
 			for _, fragment := range row.want {
@@ -213,11 +215,11 @@ func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T)
 					t.Errorf("the output shows a secret:\n%s", out)
 				}
 			}
-			if strings.Contains(out, readyLine) {
+			if strings.Contains(out, servertest.ReadyLine) {
 				t.Errorf("the server reported ready:\n%s", out)
 			}
 			if row.exists {
-				if got := tablesIn(t, db.name); len(got) != 0 {
+				if got := servertest.TablesIn(t, db.Name); len(got) != 0 {
 					t.Errorf("a server that did not start set up the database: tables %v", got)
 				}
 			}
@@ -228,8 +230,8 @@ func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T)
 // Only the configuration tells the server where Postgres is. The PG* variables that
 // libpq and pgx read are not its settings.
 func TestJS301PostgresEnvironmentVariablesAreIgnored(t *testing.T) {
-	db := newDatabase(t)
-	env := serverEnv(db.password,
+	db := servertest.NewDatabase(t)
+	env := servertest.Env(db.Password,
 		"PGHOST=nonexistent.invalid",
 		"PGPORT=1",
 		"PGUSER=nobody",
@@ -241,11 +243,11 @@ func TestJS301PostgresEnvironmentVariablesAreIgnored(t *testing.T) {
 		"PGTARGETSESSIONATTRS=standby",
 		"PGOPTIONS=-c default_transaction_read_only=on",
 	)
-	_, base := serve(t, env, configFile(t, settings(t, db, "127.0.0.1:0")))
-	if res := get(t, base, "/api"); res.status != http.StatusOK {
-		t.Errorf("GET /api: status %d, want 200: %s", res.status, res.body)
+	_, base := servertest.Serve(t, env, servertest.ConfigFile(t, servertest.Settings(t, db, "127.0.0.1:0")))
+	if res := servertest.Get(t, base, "/api"); res.Status != http.StatusOK {
+		t.Errorf("GET /api: status %d, want 200: %s", res.Status, res.Body)
 	}
-	if !markExists(t, db.name) {
-		t.Errorf("the mark is not in the configured database %s", db.name)
+	if !servertest.MarkExists(t, db.Name) {
+		t.Errorf("the mark is not in the configured database %s", db.Name)
 	}
 }

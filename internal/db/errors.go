@@ -1,0 +1,94 @@
+package db
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// refusal is a start-up failure already named in the operator's words.
+type refusal struct {
+	message string
+}
+
+func (r *refusal) Error() string { return r.message }
+
+// named makes one "Not started: ..." line with its full stop.
+func named(message string) error {
+	return &refusal{"Not started: " + message + "."}
+}
+
+func connectRefusal(err error, settings Settings) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "28P01":
+			return named("Postgres refused the password for database.user. Check JELLYSCALE_DATABASE_PASSWORD")
+		case "28000":
+			return named("Postgres does not let database.user connect from here. Its access rules refuse it, or the user does not exist")
+		case "3D000":
+			return named(fmt.Sprintf("database %s does not exist. Create it, or point database.name at one that does", settings.Name))
+		}
+		if strings.HasPrefix(pgErr.Code, "08") {
+			return cannotReach(settings)
+		}
+		cause, advice := fixedCause(pgErr.Code)
+		return named(fmt.Sprintf("%s while connecting to Postgres. %s", cause, advice))
+	}
+
+	message := strings.ToLower(err.Error())
+	if settings.TLS != "disable" && (strings.Contains(message, "tls") || strings.Contains(message, "x509") || strings.Contains(message, "certificate")) {
+		return tlsRefusal(settings)
+	}
+	return cannotReach(settings)
+}
+
+func cannotReach(settings Settings) error {
+	return named(fmt.Sprintf("cannot reach Postgres at %s:%d. Check database.host, database.port and that Postgres is running", settings.Host, settings.Port))
+}
+
+func tlsRefusal(settings Settings) error {
+	return named(fmt.Sprintf("the TLS connection to Postgres failed with database.tls set to %s. Check database.caFile and the server's certificate. The connection is not retried without TLS", settings.TLS))
+}
+
+func migrationRefusal(err error, settings Settings) error {
+	var already *refusal
+	if errors.As(err, &already) {
+		return already
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if pgErr.Code == "42501" {
+			return named("database.user may not create the tables jellyscale needs. Grant it that right, then start again")
+		}
+		cause, advice := fixedCause(pgErr.Code)
+		return named(fmt.Sprintf("%s while migrating the database. %s", cause, advice))
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "certificate") && settings.TLS != "disable" {
+		return tlsRefusal(settings)
+	}
+	return named("an unexpected error while migrating the database. Report it with its location")
+}
+
+func fixedCause(code string) (string, string) {
+	switch code {
+	case "25006":
+		return "the database is read-only (a standby, or read-only mode)", "Connect to the primary."
+	case "53300":
+		return "Postgres has no free connections", "Free connections, or raise max_connections."
+	case "53100":
+		return "Postgres's disk is full", "Free disk space."
+	}
+	if strings.HasPrefix(code, "08") {
+		return "the connection to Postgres failed", "Check database.host, database.port and that Postgres is running."
+	}
+	if code == "57P01" || code == "57P02" || code == "57P03" {
+		return "Postgres is restarting or shutting down", "Start again once Postgres is up."
+	}
+	if code != "" {
+		return "SQLSTATE " + code, "Check the database, then start again."
+	}
+	return "an unexpected error", "Report it."
+}

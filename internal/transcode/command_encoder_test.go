@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // after returns the value that follows the nth (from 0) occurrence of flag.

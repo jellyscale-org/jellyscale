@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // Parallel transcoding (DOMAINS 58). A re-encode is cut into chunks of

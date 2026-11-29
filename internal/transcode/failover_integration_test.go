@@ -28,7 +28,7 @@ import (
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -47,7 +47,7 @@ func workerProcess(id string) {
 		os.Exit(1)
 	}
 	dsn := os.Getenv("JELLYSCALE_TEST_DATABASE_URL")
-	pool, err := db.Open(ctx, dsn)
+	pool, err := db.OpenDSN(ctx, dsn)
 	if err != nil {
 		fail("database", err)
 	}
@@ -1142,7 +1142,7 @@ func TestAWorkerRegistersOverASlowDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.Host = p.addr()
-	slow, err := db.Open(context.Background(), u.String())
+	slow, err := db.OpenDSN(context.Background(), u.String())
 	if err != nil {
 		t.Fatal(err)
 	}

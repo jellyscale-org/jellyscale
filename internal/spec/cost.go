@@ -1,4 +1,4 @@
-package playback
+package spec
 
 // What a job costs a worker, in cores. The figures are the measured table in
 // docs/transcoding.md; a copy remuxes and decodes nothing, so it costs a little

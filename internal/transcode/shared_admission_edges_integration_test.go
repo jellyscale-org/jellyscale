@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-161 (D-046): edges of shared admission that the checks of shared_admission_integration_test.go leave open. A job that

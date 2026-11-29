@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-161 (BL-005): a running re-encode under 1.2 times real time that gets no helper says why once per job and reason,

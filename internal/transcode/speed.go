@@ -3,7 +3,7 @@ package transcode
 import (
 	"math"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-161 (D-044, D-062), JS-177 (D-064): the price table is in cores of one named reference machine (docs/transcoding.md),

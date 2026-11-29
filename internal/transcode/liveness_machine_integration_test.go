@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-084's checks against a real Postgres. They hold the rewrite to the

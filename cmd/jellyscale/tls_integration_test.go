@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // tlsRefusal is what the server says when it will not connect to Postgres over a
@@ -36,17 +38,17 @@ func TestJS301TLSIsVerifiedAgainstTheCAFileAndNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("a certificate from the CA file that names 127.0.0.1 is accepted", func(t *testing.T) {
-		db := newDatabase(t)
+		db := servertest.NewDatabase(t)
 		port := terminateTLS(t, authority.serverCertificate(t, "127.0.0.1"))
-		serve(t, serverEnv(db.password), configFile(t, tlsSettings(t, db, port, caFile)))
+		servertest.Serve(t, servertest.Env(db.Password), servertest.ConfigFile(t, tlsSettings(t, db, port, caFile)))
 	})
 	t.Run("a certificate that names another host is refused", func(t *testing.T) {
-		db := newDatabase(t)
+		db := servertest.NewDatabase(t)
 		port := terminateTLS(t, authority.serverCertificate(t, "other.invalid"))
-		refusedForTLS(t, db, serverEnv(db.password), tlsSettings(t, db, port, caFile))
+		refusedForTLS(t, db, servertest.Env(db.Password), tlsSettings(t, db, port, caFile))
 	})
 	t.Run("the CA libpq reads by default is not trusted when no caFile is set", func(t *testing.T) {
-		db := newDatabase(t)
+		db := servertest.NewDatabase(t)
 		port := terminateTLS(t, authority.serverCertificate(t, "127.0.0.1"))
 		home := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(home, ".postgresql"), 0o700); err != nil {
@@ -55,34 +57,34 @@ func TestJS301TLSIsVerifiedAgainstTheCAFileAndNothingElse(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, ".postgresql", "root.crt"), authority.pem, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		env := serverEnv(db.password, "HOME="+home, "PGSSLROOTCERT="+caFile)
+		env := servertest.Env(db.Password, "HOME="+home, "PGSSLROOTCERT="+caFile)
 		refusedForTLS(t, db, env, tlsSettings(t, db, port, ""))
 	})
 }
 
 // tlsSettings are a check's settings, reaching Postgres through the terminator on
 // port. The line that turns TLS off is left out, so the default mode applies.
-func tlsSettings(t *testing.T, db testDatabase, port, caFile string) []string {
+func tlsSettings(t *testing.T, db servertest.Database, port, caFile string) []string {
 	t.Helper()
-	lines := withoutLine(withLine(settings(t, db, "127.0.0.1:0"), 2, "database.port = "+port), 5)
+	lines := servertest.WithoutLine(servertest.WithLine(servertest.Settings(t, db, "127.0.0.1:0"), 2, "database.port = "+port), 5)
 	if caFile != "" {
-		lines = withAppended(lines, "database.caFile = "+caFile)
+		lines = servertest.WithAppended(lines, "database.caFile = "+caFile)
 	}
 	return lines
 }
 
 // refusedForTLS starts the server with lines and checks that it exits, says the TLS
 // connection failed, and sets up nothing.
-func refusedForTLS(t *testing.T, db testDatabase, env []string, lines []string) {
+func refusedForTLS(t *testing.T, db servertest.Database, env []string, lines []string) {
 	t.Helper()
-	p := start(t, env, "api", "--config", configFile(t, lines))
-	if code := p.exitCode(t); code == 0 {
+	p := servertest.Start(t, env, "api", "--config", servertest.ConfigFile(t, lines))
+	if code := p.ExitCode(t); code == 0 {
 		t.Errorf("the server exited 0 without a verified TLS connection")
 	}
-	if out := p.out.String(); !strings.Contains(out, tlsRefusal) {
+	if out := p.Out().String(); !strings.Contains(out, tlsRefusal) {
 		t.Errorf("the output does not name the TLS refusal:\n%s", out)
 	}
-	if got := tablesIn(t, db.name); len(got) != 0 {
+	if got := servertest.TablesIn(t, db.Name); len(got) != 0 {
 		t.Errorf("the server set up the database over an unverified connection: tables %v", got)
 	}
 }
@@ -91,7 +93,7 @@ func refusedForTLS(t *testing.T, db testDatabase, env []string, lines []string) 
 // What follows is relayed to the run's Postgres. It returns the port.
 func terminateTLS(t *testing.T, cert tls.Certificate) string {
 	t.Helper()
-	host, port := postgresAddress(t)
+	host, port := servertest.PostgresAddress(t)
 	upstream := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

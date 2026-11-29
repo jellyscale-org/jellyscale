@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-177 (D-064, D-066, D-070): a lowered figure rises from evidence and by time, its backoff and its failures are said, a

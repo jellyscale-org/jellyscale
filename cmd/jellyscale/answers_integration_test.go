@@ -9,18 +9,20 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // The answers an app gets from a running server, with no sign-in.
 
 // An app that reaches the server learns, with no sign-in, what it is talking to.
 func TestJS301AnAppLearnsTheServiceAndItsVersionsWithoutSigningIn(t *testing.T) {
-	_, base := startServing(t, newDatabase(t))
-	res := get(t, base, "/api")
-	if res.status != http.StatusOK {
-		t.Fatalf("GET /api: status %d, want 200: %s", res.status, res.body)
+	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
+	res := servertest.Get(t, base, "/api")
+	if res.Status != http.StatusOK {
+		t.Fatalf("GET /api: status %d, want 200: %s", res.Status, res.Body)
 	}
-	doc := res.document(t)
+	doc := res.Document(t)
 	if doc["service"] != "jellyscale" {
 		t.Errorf("service is %v, want jellyscale", doc["service"])
 	}
@@ -105,12 +107,12 @@ func (c contract) operations(t *testing.T) []operation {
 // loadContract reads the contract the server publishes for version v1.
 func loadContract(t *testing.T, base string) contract {
 	t.Helper()
-	res := get(t, base, "/api/v1/contract")
-	if res.status != http.StatusOK {
-		t.Fatalf("GET /api/v1/contract: status %d, want 200: %s", res.status, res.body)
+	res := servertest.Get(t, base, "/api/v1/contract")
+	if res.Status != http.StatusOK {
+		t.Fatalf("GET /api/v1/contract: status %d, want 200: %s", res.Status, res.Body)
 	}
 	var published contract
-	if err := json.Unmarshal(res.body, &published); err != nil {
+	if err := json.Unmarshal(res.Body, &published); err != nil {
 		t.Fatalf("GET /api/v1/contract is not a contract: %v", err)
 	}
 	return published
@@ -126,17 +128,17 @@ func checkDeclared(t *testing.T, base string, op operation) {
 		return
 	}
 	target := base + strings.ReplaceAll(op.path, "{version}", "v1")
-	res := send(t, strings.ToUpper(op.method), target, nil)
+	res := servertest.Send(t, strings.ToUpper(op.method), target, nil)
 	open := op.WhoMayCall == openToAll
-	if answered := res.status/100 == 2; answered != open {
-		t.Errorf("%s declares %q but answered %d without a sign-in", name, op.WhoMayCall, res.status)
+	if answered := res.Status/100 == 2; answered != open {
+		t.Errorf("%s declares %q but answered %d without a sign-in", name, op.WhoMayCall, res.Status)
 	}
 }
 
 // Operations the contract declares answer as it declares them, and the paths and
 // methods it doesn't declare are never served.
 func TestJS301OperationsAnswerAsTheContractDeclaresThem(t *testing.T) {
-	_, base := startServing(t, newDatabase(t))
+	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	published := loadContract(t, base)
 	t.Run("the contract declares identity and the contract", func(t *testing.T) {
 		for _, path := range []string{"/api", "/api/{version}/contract"} {
@@ -158,9 +160,9 @@ func TestJS301OperationsAnswerAsTheContractDeclaresThem(t *testing.T) {
 			{"GET", "/api/v1/unlisted"},
 		}
 		for _, probe := range probes {
-			res := send(t, probe.method, base+probe.path, nil)
-			if res.status/100 == 2 {
-				t.Errorf("%s %s answered %d: the contract declares no such operation", probe.method, probe.path, res.status)
+			res := servertest.Send(t, probe.method, base+probe.path, nil)
+			if res.Status/100 == 2 {
+				t.Errorf("%s %s answered %d: the contract declares no such operation", probe.method, probe.path, res.Status)
 			}
 		}
 	})
@@ -176,7 +178,7 @@ type refusalProbe struct {
 // Each refusal is jellyscale's own answer: its status says it failed, its body names
 // a reason and an action from the published lists, and it is never a success.
 func TestJS301EveryRefusalCarriesAReasonAndANextActionFromThePublishedLists(t *testing.T) {
-	_, base := startServing(t, newDatabase(t))
+	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	published := loadContract(t, base)
 	probes := []refusalProbe{
 		{"an address outside /api", "GET", "/nothing-here", http.StatusNotFound, "unknown-address", "check-address"},
@@ -197,11 +199,11 @@ func TestJS301EveryRefusalCarriesAReasonAndANextActionFromThePublishedLists(t *t
 	}
 	for _, probe := range probes {
 		t.Run(probe.name, func(t *testing.T) {
-			res := send(t, probe.method, base+probe.path, nil)
-			if res.status != probe.status {
-				t.Fatalf("status %d, want %d: %s", res.status, probe.status, res.body)
+			res := servertest.Send(t, probe.method, base+probe.path, nil)
+			if res.Status != probe.status {
+				t.Fatalf("status %d, want %d: %s", res.Status, probe.status, res.Body)
 			}
-			doc := res.document(t)
+			doc := res.Document(t)
 			if doc["service"] != "jellyscale" || doc["reason"] != probe.reason || doc["action"] != probe.action {
 				t.Errorf("answer %v, want service jellyscale, reason %s, action %s", doc, probe.reason, probe.action)
 			}
@@ -218,7 +220,7 @@ func TestJS301EveryRefusalCarriesAReasonAndANextActionFromThePublishedLists(t *t
 // Capitals in path words and version names, and parameters a version doesn't
 // declare, change no answer.
 func TestJS301CapitalsAndUndeclaredParametersChangeNoAnswer(t *testing.T) {
-	_, base := startServing(t, newDatabase(t))
+	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	t.Run("path words and version names ignore capitals", func(t *testing.T) {
 		pairs := [][2]string{
 			{"/api", "/API"},
@@ -226,33 +228,33 @@ func TestJS301CapitalsAndUndeclaredParametersChangeNoAnswer(t *testing.T) {
 			{"/api/v9/contract", "/api/V9/Contract"},
 		}
 		for _, pair := range pairs {
-			sameAnswer(t, pair[1], get(t, base, pair[1]), get(t, base, pair[0]))
+			servertest.SameAnswer(t, pair[1], servertest.Get(t, base, pair[1]), servertest.Get(t, base, pair[0]))
 		}
 	})
 	t.Run("parameters the version does not declare change no answer", func(t *testing.T) {
-		sameAnswer(t, "/api?ignored=1", get(t, base, "/api?ignored=1"), get(t, base, "/api"))
-		sameAnswer(t, "/api/v1/contract?ignored=1", get(t, base, "/api/v1/contract?ignored=1"), get(t, base, "/api/v1/contract"))
+		servertest.SameAnswer(t, "/api?ignored=1", servertest.Get(t, base, "/api?ignored=1"), servertest.Get(t, base, "/api"))
+		servertest.SameAnswer(t, "/api/v1/contract?ignored=1", servertest.Get(t, base, "/api/v1/contract?ignored=1"), servertest.Get(t, base, "/api/v1/contract"))
 	})
 }
 
 // Identity and the contract are answered from the server's memory, so an app is
 // answered while the database is gone.
 func TestJS301IdentityAndContractNeverWaitForTheDatabase(t *testing.T) {
-	db := newDatabase(t)
-	_, base := startServing(t, db)
-	dropDatabase(t, db.name) // Its connections end, and the database is gone.
+	db := servertest.NewDatabase(t)
+	_, base := servertest.StartServing(t, db)
+	servertest.DropDatabase(t, db.Name) // Its connections end, and the database is gone.
 	for _, path := range []string{"/api", "/api/v1/contract"} {
-		res := get(t, base, path)
-		if res.status != http.StatusOK {
-			t.Errorf("GET %s with the database gone: status %d, want 200: %s", path, res.status, res.body)
+		res := servertest.Get(t, base, path)
+		if res.Status != http.StatusOK {
+			t.Errorf("GET %s with the database gone: status %d, want 200: %s", path, res.Status, res.Body)
 		}
 	}
 }
 
 // Request text never reaches a log line, so it can't start a line of its own either.
 func TestJS301RequestTextNeverReachesTheLog(t *testing.T) {
-	p, base := startServing(t, newDatabase(t))
-	marker := "js301probe" + randomHex(t, 6)
+	p, base := servertest.StartServing(t, servertest.NewDatabase(t))
+	marker := "js301probe" + servertest.RandomHex(t, 6)
 	probes := []string{
 		"/" + marker,
 		"/api?x=" + marker,
@@ -261,11 +263,11 @@ func TestJS301RequestTextNeverReachesTheLog(t *testing.T) {
 		"/api%0Amsg=" + marker, // A line break inside the path.
 	}
 	for _, path := range probes {
-		send(t, http.MethodGet, base+path, map[string]string{"User-Agent": marker})
+		servertest.Send(t, http.MethodGet, base+path, map[string]string{"User-Agent": marker})
 	}
-	p.terminate()
-	p.exitCode(t)
-	if strings.Contains(p.out.String(), marker) {
-		t.Errorf("request text appears in the server's output:\n%s", p.out.String())
+	p.Terminate()
+	p.ExitCode(t)
+	if strings.Contains(p.Out().String(), marker) {
+		t.Errorf("request text appears in the server's output:\n%s", p.Out().String())
 	}
 }

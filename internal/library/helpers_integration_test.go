@@ -21,7 +21,7 @@ func openDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := testenv.DatabaseURL(t)
 	ctx := context.Background()
-	pool, err := db.Open(ctx, dsn)
+	pool, err := db.OpenDSN(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

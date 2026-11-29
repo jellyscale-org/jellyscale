@@ -1,6 +1,6 @@
 // Package playback decides how a client plays a media source, and describes a
 // transcode as a validated Spec. It does no I/O.
-package playback
+package spec
 
 import (
 	"encoding/json"

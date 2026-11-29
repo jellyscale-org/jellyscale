@@ -56,7 +56,7 @@ func sweeperProcess(id string) {
 	if err != nil {
 		fail("database url", err)
 	}
-	pool, err := db.Open(ctx, dsn)
+	pool, err := db.OpenDSN(ctx, dsn)
 	if err != nil {
 		fail("database", err)
 	}

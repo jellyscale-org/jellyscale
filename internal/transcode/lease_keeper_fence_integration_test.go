@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-105, the fence before a put. A put's check asks Postgres at put time,

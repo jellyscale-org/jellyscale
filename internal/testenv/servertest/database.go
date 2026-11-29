@@ -1,6 +1,4 @@
-//go:build integration
-
-package main_test
+package servertest
 
 import (
 	"context"
@@ -14,45 +12,45 @@ import (
 // The Postgres test/integration.sh started is shared with other checks, so each
 // check makes its own database and login role, and removes them when it ends.
 
-// testDatabase is a database one check made for itself, owned by a login role of
-// its own, which is the user the server signs in as.
-type testDatabase struct {
-	name     string
-	user     string
-	password string // The server's secret for this check. Unique, so that an answer or a log line holding it is caught.
+// Database is one a check made for itself, owned by a login role of its own,
+// which is the user the server signs in as.
+type Database struct {
+	Name     string
+	User     string
+	Password string // The server's secret for this check. Unique, so that an answer or a log line holding it is caught.
 }
 
-// newDatabase makes an empty database owned by a new role.
-func newDatabase(t *testing.T) testDatabase {
+// NewDatabase makes an empty database owned by a new role.
+func NewDatabase(t *testing.T) Database {
 	t.Helper()
-	user, password := newRole(t)
-	name := "js301_" + randomHex(t, 6)
-	t.Cleanup(func() { dropDatabase(t, name) })
-	runSQL(t, "postgres", "CREATE DATABASE "+quote(name)+" OWNER "+quote(user))
-	return testDatabase{name: name, user: user, password: password}
+	user, password := NewRole(t)
+	name := "js301_" + RandomHex(t, 6)
+	t.Cleanup(func() { DropDatabase(t, name) })
+	RunSQL(t, "postgres", "CREATE DATABASE "+Quote(name)+" OWNER "+Quote(user))
+	return Database{Name: name, User: user, Password: password}
 }
 
-// newRole makes a login role whose password is unique to the check.
-func newRole(t *testing.T) (string, string) {
+// NewRole makes a login role whose password is unique to the check.
+func NewRole(t *testing.T) (string, string) {
 	t.Helper()
-	name := "js301_" + randomHex(t, 6)
-	password := "js301-secret-" + randomHex(t, 12)
-	t.Cleanup(func() { runSQL(t, "postgres", "DROP ROLE IF EXISTS "+quote(name)) })
-	runSQL(t, "postgres", "CREATE ROLE "+quote(name)+" LOGIN PASSWORD '"+password+"'")
+	name := "js301_" + RandomHex(t, 6)
+	password := "js301-secret-" + RandomHex(t, 12)
+	t.Cleanup(func() { RunSQL(t, "postgres", "DROP ROLE IF EXISTS "+Quote(name)) })
+	RunSQL(t, "postgres", "CREATE ROLE "+Quote(name)+" LOGIN PASSWORD '"+password+"'")
 	return name, password
 }
 
-func dropDatabase(t *testing.T, name string) {
+func DropDatabase(t *testing.T, name string) {
 	t.Helper()
-	runSQL(t, "postgres", "DROP DATABASE IF EXISTS "+quote(name)+" WITH (FORCE)")
+	RunSQL(t, "postgres", "DROP DATABASE IF EXISTS "+Quote(name)+" WITH (FORCE)")
 }
 
-func quote(name string) string {
+func Quote(name string) string {
 	return pgx.Identifier{name}.Sanitize()
 }
 
-// connect opens a superuser connection to database on the Postgres the run started.
-func connect(t *testing.T, database string) *pgx.Conn {
+// Connect opens a superuser connection to database on the Postgres the run started.
+func Connect(t *testing.T, database string) *pgx.Conn {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(testenv.DatabaseURL(t))
 	if err != nil {
@@ -66,8 +64,8 @@ func connect(t *testing.T, database string) *pgx.Conn {
 	return conn
 }
 
-// postgresAddress is the host and port the test Postgres listens on.
-func postgresAddress(t *testing.T) (string, uint16) {
+// PostgresAddress is the host and port the test Postgres listens on.
+func PostgresAddress(t *testing.T) (string, uint16) {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(testenv.DatabaseURL(t))
 	if err != nil {
@@ -76,20 +74,20 @@ func postgresAddress(t *testing.T) (string, uint16) {
 	return cfg.Host, cfg.Port
 }
 
-// runSQL runs sql on database as the superuser, failing the check on an error.
-func runSQL(t *testing.T, database, sql string, args ...any) {
+// RunSQL runs sql on database as the superuser, failing the check on an error.
+func RunSQL(t *testing.T, database, sql string, args ...any) {
 	t.Helper()
-	conn := connect(t, database)
+	conn := Connect(t, database)
 	defer conn.Close(context.Background())
 	if _, err := conn.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 }
 
-// countRows runs a query that returns one count on database.
-func countRows(t *testing.T, database, sql string, args ...any) int {
+// CountRows runs a query that returns one count on database.
+func CountRows(t *testing.T, database, sql string, args ...any) int {
 	t.Helper()
-	conn := connect(t, database)
+	conn := Connect(t, database)
 	defer conn.Close(context.Background())
 	var count int
 	if err := conn.QueryRow(context.Background(), sql, args...).Scan(&count); err != nil {
@@ -98,10 +96,10 @@ func countRows(t *testing.T, database, sql string, args ...any) int {
 	return count
 }
 
-// tablesIn lists the tables of the public schema of database.
-func tablesIn(t *testing.T, database string) []string {
+// TablesIn lists the tables of the public schema of database.
+func TablesIn(t *testing.T, database string) []string {
 	t.Helper()
-	conn := connect(t, database)
+	conn := Connect(t, database)
 	defer conn.Close(context.Background())
 	rows, err := conn.Query(context.Background(), "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")
 	if err != nil {
@@ -114,17 +112,17 @@ func tablesIn(t *testing.T, database string) []string {
 	return names
 }
 
-// markExists says whether database holds the mark of a set-up: the table migration
-// one creates (docs/design/JS-301.md, Starting the api role).
-func markExists(t *testing.T, database string) bool {
+// MarkExists says whether database holds the mark of a set-up: the table
+// migration one creates (docs/design/JS-301.md, Starting the api role).
+func MarkExists(t *testing.T, database string) bool {
 	t.Helper()
-	return countRows(t, database, "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'jellyscale_schema'") == 1
+	return CountRows(t, database, "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'jellyscale_schema'") == 1
 }
 
-// mark reads the revision and the minimum revision of the database's mark.
-func mark(t *testing.T, database string) (int, int) {
+// Mark reads the revision and the minimum revision of the database's mark.
+func Mark(t *testing.T, database string) (int, int) {
 	t.Helper()
-	conn := connect(t, database)
+	conn := Connect(t, database)
 	defer conn.Close(context.Background())
 	var revision, minimum int
 	if err := conn.QueryRow(context.Background(), "SELECT revision, minimum_revision FROM jellyscale_schema").Scan(&revision, &minimum); err != nil {
@@ -133,24 +131,24 @@ func mark(t *testing.T, database string) (int, int) {
 	return revision, minimum
 }
 
-// The mark is one row when replicas agree on the set-up.
-func markRows(t *testing.T, database string) int {
+// MarkRows counts the mark's rows: one when replicas agree on the set-up.
+func MarkRows(t *testing.T, database string) int {
 	t.Helper()
-	return countRows(t, database, "SELECT count(*) FROM jellyscale_schema")
+	return CountRows(t, database, "SELECT count(*) FROM jellyscale_schema")
 }
 
-// waitingOnAdvisory counts the sessions of database waiting for an advisory lock.
-func waitingOnAdvisory(t *testing.T, database string) int {
+// WaitingOnAdvisory counts the sessions of database waiting for an advisory lock.
+func WaitingOnAdvisory(t *testing.T, database string) int {
 	t.Helper()
-	return countRows(t, "postgres", "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'", database)
+	return CountRows(t, "postgres", "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'", database)
 }
 
 // holdKey is an advisory lock only the checks take; the server never does.
 const holdKey = 730101
 
 // holdMarkSQL makes the creation of the mark wait until the check releases holdKey.
-// The migration that creates the mark is then held inside its transaction, with the
-// migration lock taken, while the check starts the other replicas.
+// The migration that creates the mark is then held inside its transaction, with
+// the migration lock taken, while the check starts the other replicas.
 const holdMarkSQL = `
 CREATE FUNCTION js301_hold_mark() RETURNS event_trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -165,12 +163,12 @@ const dropHoldMarkSQL = `
 DROP EVENT TRIGGER IF EXISTS js301_hold_mark;
 DROP FUNCTION IF EXISTS js301_hold_mark();`
 
-// holdMarkCreation holds the creation of the mark until the returned release runs.
-func holdMarkCreation(t *testing.T, database string) (release func()) {
+// HoldMarkCreation holds the creation of the mark until the returned release runs.
+func HoldMarkCreation(t *testing.T, database string) (release func()) {
 	t.Helper()
-	t.Cleanup(func() { runSQL(t, database, dropHoldMarkSQL) })
-	runSQL(t, database, holdMarkSQL)
-	holder := connect(t, database)
+	t.Cleanup(func() { RunSQL(t, database, dropHoldMarkSQL) })
+	RunSQL(t, database, holdMarkSQL)
+	holder := Connect(t, database)
 	t.Cleanup(func() { _ = holder.Close(context.Background()) })
 	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock($1)", holdKey); err != nil {
 		t.Fatal(err)
@@ -203,10 +201,11 @@ DROP EVENT TRIGGER IF EXISTS js301_fail_mark;
 DROP FUNCTION IF EXISTS js301_fail_mark();
 DROP FUNCTION IF EXISTS js301_fail_row() CASCADE;`
 
-// failMarkCreation makes the creation of the mark fail until the returned remove runs.
-func failMarkCreation(t *testing.T, database string) (remove func()) {
+// FailMarkCreation makes the creation of the mark fail until the returned
+// remove runs.
+func FailMarkCreation(t *testing.T, database string) (remove func()) {
 	t.Helper()
-	t.Cleanup(func() { runSQL(t, database, dropFailMarkSQL) })
-	runSQL(t, database, failMarkSQL)
-	return func() { runSQL(t, database, dropFailMarkSQL) }
+	t.Cleanup(func() { RunSQL(t, database, dropFailMarkSQL) })
+	RunSQL(t, database, failMarkSQL)
+	return func() { RunSQL(t, database, dropFailMarkSQL) }
 }

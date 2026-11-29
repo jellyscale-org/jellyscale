@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // Everything a client can put in a transcode URL, however hostile, either is

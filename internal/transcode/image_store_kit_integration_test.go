@@ -176,7 +176,7 @@ func (s *scannedFilm) roleWorker(t *testing.T, role string, m meters, change ...
 func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, change ...func(*Worker)) (stop func()) {
 	t.Helper()
 	r := s.rig
-	pool, err := db.Open(context.Background(), r.dsn)
+	pool, err := db.OpenDSN(context.Background(), r.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -320,7 +320,7 @@ func apiProcessBody(trackEnv string) {
 		fail("track", err)
 	}
 	ctx := context.Background()
-	pool, err := db.Open(ctx, os.Getenv("JELLYSCALE_TEST_DATABASE_URL"))
+	pool, err := db.OpenDSN(ctx, os.Getenv("JELLYSCALE_TEST_DATABASE_URL"))
 	if err != nil {
 		fail("database", err)
 	}

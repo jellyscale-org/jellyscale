@@ -14,7 +14,7 @@ Use them like this:
 | Part | Today's package | What it does |
 |---|---|---|
 | Segments and jobs | `internal/transcode` | Makes segments with ffmpeg, as jobs that workers claim, lease, pause, hand over and share, and sends a stored one |
-| The decision and the layout | `internal/playback` | Decides between sending a film as it is, copying and re-encoding; names a spec; cuts playlists |
+| The decision and the layout | `internal/spec` | Decides between sending a film as it is, copying and re-encoding; names a spec; cuts playlists |
 | Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts files beside a film, stores fonts and image tracks |
 | Stores | `internal/store` | One interface over local disk and S3-compatible storage |
 | Reading a file | `internal/library` (`ReadFilm`: probe, keyframes, cue points, chapters; `ListSidecars`: the subtitle files beside a film; chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends |

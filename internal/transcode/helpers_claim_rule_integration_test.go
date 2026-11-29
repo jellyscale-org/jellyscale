@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // JS-168 regression (D-052): a helper is never claimed by a worker running a job

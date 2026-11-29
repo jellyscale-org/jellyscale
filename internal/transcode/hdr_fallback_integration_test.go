@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -622,7 +622,7 @@ func TestAnHDRFallbackJobIsQueuedAtAnOutputVersionTheReleaseBeforeDoesNotMake(t 
 // The price of the fallback is measured with the commands the worker runs for it: the CPU time of the ffmpeg processes it
 // ran (user plus system, from the test process's children) for each second of film, for a 1080p and a 4K 24 fps HDR10
 // source, HEVC and AV1, logged beside what Cost says; docs/transcoding.md's rows must cover it
-// (internal/playback's TestTheHDRFallbacksPriceCoversTheCPUItsFfmpegUses). It asserts only that the fallback runs on the
+// (internal/spec's TestTheHDRFallbacksPriceCoversTheCPUItsFfmpegUses). It asserts only that the fallback runs on the
 // sources the rows name, is 10 bits PQ, encodes with the copy's codec, and that a 4K copy's fallback is 1920x1080: what a
 // CPU takes depends on the machine, so the figures are logged, to be copied into the docs by whoever measures them on
 // ffmpeg 6.1 (test/ffmpeg61.sh) and on ffmpeg 9.

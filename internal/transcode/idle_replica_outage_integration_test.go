@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
 
@@ -21,7 +21,7 @@ func TestAReplicaThatMissedTheOutageForgetsNoLiveWorker(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	proxy := testenv.NewDBProxy(t, r.dsn)
-	pool, err := db.Open(ctx, proxy.DSN())
+	pool, err := db.OpenDSN(ctx, proxy.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}

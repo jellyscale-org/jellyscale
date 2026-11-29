@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"jellyscale/internal/playback"
+	playback "jellyscale/internal/spec"
 )
 
 // -strict -2 is global: on ffmpeg 6.1 it also lets the MP4 muxer copy a Dolby

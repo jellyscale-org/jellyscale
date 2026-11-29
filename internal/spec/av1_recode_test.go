@@ -1,4 +1,4 @@
-package playback
+package spec
 
 import (
 	"math"
