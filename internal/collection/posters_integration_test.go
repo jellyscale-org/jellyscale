@@ -1,0 +1,125 @@
+//go:build integration
+
+package collection_test
+
+import (
+	"os"
+	"testing"
+)
+
+// pictureRow is the picture a title records: where it is, its key and its version.
+type pictureRow struct {
+	ID       string `db:"id"`
+	Location string `db:"picture_location"`
+	Key      string `db:"picture_key"`
+	Version  string `db:"picture_version"`
+}
+
+const picturesSQL = `SELECT id::text AS id, COALESCE(picture_location, '') AS picture_location,
+	COALESCE(picture_key, '') AS picture_key, COALESCE(picture_version, '') AS picture_version FROM items`
+
+// expectPicture checks that the title remembered as label records the picture at key in location, with a version.
+func expectPicture(label, location, key string) op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		for _, row := range rowsOf[pictureRow](scene.t, scene.deploy.db.Name, picturesSQL) {
+			if row.ID == scene.ids[label] {
+				if row.Location != location || row.Key != key || row.Version == "" {
+					scene.t.Errorf("title %s (%s) records the picture %q in %q with version %q; want %q in %q", row.ID, label, row.Key, row.Location, row.Version, key, location)
+				}
+				return
+			}
+		}
+		scene.t.Errorf("title %s (%s) is not in the store", scene.ids[label], label)
+	}
+}
+
+// expectNoPicture checks that the title remembered as label records no picture.
+func expectNoPicture(label string) op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		for _, row := range rowsOf[pictureRow](scene.t, scene.deploy.db.Name, picturesSQL) {
+			if row.ID == scene.ids[label] && row.Key != "" {
+				scene.t.Errorf("title %s (%s) still records the picture %q", row.ID, label, row.Key)
+			}
+		}
+	}
+}
+
+// expectMadeNothing checks that the made location holds no file: no picture was made from a film.
+func expectMadeNothing() op {
+	return func(scene *scenario) {
+		scene.t.Helper()
+		entries, err := os.ReadDir(scene.deploy.places["made"].folder)
+		if err != nil {
+			scene.t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			scene.t.Errorf("the made location holds %d entries after a scan; want none", len(entries))
+		}
+	}
+}
+
+// TestAPosterBesideAFilmIsItsPictureAndNothingIsMade checks that the poster kept
+// beside a film is the film's picture, recorded by where it is, and that no
+// picture is made from the film itself.
+func TestAPosterBesideAFilmIsItsPictureAndNothingIsMade(t *testing.T) {
+	onDiskFilms(t,
+		put("films", "Pi Film (2001).mkv", content("pi", 4096)),
+		put("films", "Pi Film (2001).jpg", content("pi-poster", 2048)),
+		startWorker(),
+		remember("film", "films", "Pi Film (2001).mkv"),
+		expectPicture("film", "films", "Pi Film (2001).jpg"),
+		expectMadeNothing(),
+	)
+}
+
+// TestTheFirstPictureInTheOrderIsTheTitlesAndTheOthersAreNamed checks the order
+// of pictures: the picture named as the film's file, then the one with -poster,
+// then the folder's; within a name jpg before png.
+func TestTheFirstPictureInTheOrderIsTheTitlesAndTheOthersAreNamed(t *testing.T) {
+	onDiskFilms(t,
+		put("films", "Pr Film (2001).mkv", content("pr", 4096)),
+		put("films", "Pr Film (2001).png", content("pr-png", 2048)),
+		put("films", "Pr Film (2001).jpg", content("pr-jpg", 2048)),
+		put("films", "Pr Film (2001)-poster.jpg", content("pr-poster", 2048)),
+		startWorker(),
+		remember("film", "films", "Pr Film (2001).mkv"),
+		expectPicture("film", "films", "Pr Film (2001).jpg"),
+		expectLines(
+			"Picture Pr Film (2001).png is not used: Pr Film (2001).jpg comes first (§8).",
+			"Picture Pr Film (2001)-poster.jpg is not used: Pr Film (2001).jpg comes first (§8).",
+		),
+	)
+}
+
+// TestAShowsPosterIsItsPictureAndAPictureGoneIsDropped checks the show's poster,
+// that a picture whose file is gone is dropped at that scan, and that a hidden
+// title keeps its picture.
+func TestAShowsPosterIsItsPictureAndAPictureGoneIsDropped(t *testing.T) {
+	onDiskFilms(t,
+		put("films", "Sp Show (2009)/poster.jpg", content("sp-poster", 2048)),
+		put("films", "Sp Show (2009)/Season 01/Sp Show (2009) - S01E01 - One.mkv", content("sp-one", 4096)),
+		put("films", "Dp Film (2001).mkv", content("dp", 4096)),
+		put("films", "Dp Film (2001).jpg", content("dp-poster", 2048)),
+		put("films", "Dp Other (2001).mkv", content("dp-other", 4096)),
+		put("films", "Hp Film (2001).mkv", content("hp", 4096)),
+		put("films", "Hp Film (2001).jpg", content("hp-poster", 2048)),
+		put("films", "Hp Other (2001).mkv", content("hp-other", 4096)),
+		put("films", "Hp Third (2001).mkv", content("hp-third", 4096)),
+		startWorker(),
+		rememberShow("show", "films", "Sp Show (2009)/Season 01/Sp Show (2009) - S01E01 - One.mkv"),
+		expectPicture("show", "films", "Sp Show (2009)/poster.jpg"),
+		remember("dropped", "films", "Dp Film (2001).mkv"),
+		expectPicture("dropped", "films", "Dp Film (2001).jpg"),
+		remove("films", "Dp Film (2001).jpg"),
+		scanNow(),
+		expectNoPicture("dropped"),
+		remember("hidden", "films", "Hp Film (2001).mkv"),
+		expectPicture("hidden", "films", "Hp Film (2001).jpg"),
+		remove("films", "Hp Film (2001).mkv"),
+		scanNow(),
+		expectTitleState("hidden", true),
+		expectPicture("hidden", "films", "Hp Film (2001).jpg"),
+	)
+}
