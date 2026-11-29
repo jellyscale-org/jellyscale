@@ -1,0 +1,14 @@
+{
+  "id": "D-20261128-operator-commands",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Sign-in through the identity provider, and JS-302's bounds.",
+  "tradeoff": "See the product owner's D-20261128-signin-answers for what viewers and operators give up.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Operator commands are `jellyscale <noun> <verb> --config <file>`, act for whoever controls the deployment, write Postgres, work with the provider down and take no secret as an argument; callers reach handlers as a Viewer of account, profile and device; every account has a profile row from the start; accounts come from provider sign-in or `account add --subject`.",
+  "replaces": [
+    "D-20261128-lane-operator-commands"
+  ]
+}

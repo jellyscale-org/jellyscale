@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-storage-bounds",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305; JS-302",
+  "brief": "Sign-in through the identity provider, and JS-302's bounds.",
+  "tradeoff": "See the product owner's D-20261128-signin-answers for what viewers and operators give up.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Three attempts at 200 and 800 ms; no whole bound on Put, 30 s without progress per attempt; 512 disk slots; temp files removed only in the made location, an hour after last modification; a one-key prefix list instead of bucket HEAD; a linked disk path resolved on first successful use."
+}

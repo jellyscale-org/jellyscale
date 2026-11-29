@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-admin-settings-ownership",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Sign-in through the identity provider, and JS-302's bounds.",
+  "tradeoff": "See the product owner's D-20261128-signin-answers for what viewers and operators give up.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Each admin setting belongs to the domain that acts on it; hand-made collections are written by Collection and read by Finding."
+}

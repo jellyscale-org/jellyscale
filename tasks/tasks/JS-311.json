@@ -8,6 +8,7 @@
     "A code lives a short, stated time, the number waiting at once is bounded, and it approves only for the person who approves it.",
     "Guessing codes is bounded without locking the person out of approving their own TV.",
     "Approving from a web sign-in, and creating any other lasting sign-in from one, needs the person to prove who they are again at the identity provider, then: a provider session left open is not enough, and the proof is good for that one action, once, and only for minutes.",
+    "When the provider doesn't show that the person was just asked again, nothing is approved and the person is told why.",
     "When the provider can't be reached, nothing is approved and the person is told why; TVs already signed in keep working.",
     "The TV's sign-in is a device sign-in like any other: it stays until signed out and ends as JS-305 says.",
     "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it."

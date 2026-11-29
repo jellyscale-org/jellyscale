@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-signin-fresh-proof",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Sign-in through the identity provider, and JS-302's bounds.",
+  "tradeoff": "See the product owner's D-20261128-signin-answers for what viewers and operators give up.",
+  "serves": "",
+  "decision": "change",
+  "entry": "`prompt=login` and `max_age=0`, accepted only with the same subject and a fresh `auth_time`; one action, once, 5 minutes."
+}
