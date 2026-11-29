@@ -11,7 +11,7 @@
     "When the provider stops saying who is an operator, whoever controls the deployment can name an operator there, and later sign-ins don't undo it until they remove it.",
     "With the provider down, whoever controls the deployment can turn an account off and sign out its devices.",
     "After the provider is replaced or rebuilt and knows people anew, the operator gives each person their old account and history back, also after the person has already signed in afresh; no one is matched by name or email without the operator saying so.",
-    "Devices signed in through an earlier provider keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal at the new provider doesn't reach them until then (D-20261128-signin-answers).",
+    "Devices signed in through an earlier provider, or an earlier client registration at the same provider, keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal made since the change doesn't reach them until that person signs in again (D-20261128-signin-answers, D-20261128-signin-design).",
     "No emergency password, code or link signs anyone in without the provider.",
     "The operator documentation says what to do for each of these."
   ],
