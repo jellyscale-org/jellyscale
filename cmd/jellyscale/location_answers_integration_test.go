@@ -60,3 +60,25 @@ func TestLocationCheckAnswersALocalFolderAndBothObjectStores(t *testing.T) {
 		}
 	}
 }
+
+// A store that accepts each request and never answers is named with its reason
+// at the production bounds, and the check ends after that. It takes about ten
+// seconds, so it runs in the integration tier.
+func TestALocationThatNeverAnswersIsNamedWithItsReasonAndEndsTheCheck(t *testing.T) {
+	silent, _ := fakeObjectStore(t, true)
+	lines := append(baseLines(), s3Lines("films", silent)...)
+	lines = append(lines, diskLines("made", t.TempDir())...)
+	lines = append(lines, "made.location = made")
+	env := locationEnv(
+		"JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID=FILMSKEYID",
+		"JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY=filmssecret",
+	)
+	code, out := runJellyscale(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
+	if code == 0 {
+		t.Errorf("the check passed with a store that never answers:\n%s", out)
+	}
+	want := "Location films does not answer: the store did not answer within 10 seconds. Check location.films.endpoint, .bucket, .prefix and .region, and the JELLYSCALE_LOCATION_FILMS_ variables."
+	if !strings.Contains(out, want) {
+		t.Errorf("the check does not name the reason:\nwant: %s\ngot:\n%s", want, out)
+	}
+}

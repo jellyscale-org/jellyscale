@@ -1,4 +1,4 @@
-package store
+package checks_test
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/store"
 )
 
 // beside makes a films root and a folder beside it. The folder holds a file
@@ -34,11 +36,11 @@ func TestALinkBelowTheRootIsNeverFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	films := NewPosix(root)
-	if size, err := films.Stat(ctx, "linked.txt"); !errors.Is(err, ErrNotFound) {
+	films := store.NewPosix(root)
+	if size, err := films.Stat(ctx, "linked.txt"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("Stat of a link to a file beside the root: %d, %v; want ErrNotFound", size, err)
 	}
-	if _, err := films.Open(ctx, "linked.txt", 0); !errors.Is(err, ErrNotFound) {
+	if _, err := films.Open(ctx, "linked.txt", 0); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("Open of a link to a file beside the root: %v; want ErrNotFound", err)
 	}
 }
@@ -49,7 +51,7 @@ func TestDeletingThroughALinkedFolderLeavesTheFolderBesideTheRootAlone(t *testin
 	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
 		t.Fatal(err)
 	}
-	err := NewPosix(root).Delete(context.Background(), "linked/keep.txt")
+	err := store.NewPosix(root).Delete(context.Background(), "linked/keep.txt")
 	if _, statErr := os.Stat(filepath.Join(outside, "keep.txt")); statErr != nil {
 		t.Fatalf("Delete of linked/keep.txt removed the file beside the root (%v); Delete returned %v", statErr, err)
 	}
@@ -64,7 +66,7 @@ func TestPuttingThroughALinkedFolderWritesNothingBesideTheRoot(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
 		t.Fatal(err)
 	}
-	err := NewPosix(root).Put(context.Background(), "linked/new.txt", strings.NewReader("new"))
+	err := store.NewPosix(root).Put(context.Background(), "linked/new.txt", strings.NewReader("new"))
 	if _, statErr := os.Stat(filepath.Join(outside, "new.txt")); statErr == nil {
 		t.Fatalf("Put of linked/new.txt wrote a file beside the root (Put returned %v)", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -91,12 +92,27 @@ func s3Lines(name, endpoint string) []string {
 type requestLog struct {
 	mu      sync.Mutex
 	entries []string
+	queries []url.Values // The query of each request, in order.
 }
 
-func (log *requestLog) add(entry string) {
+func (log *requestLog) add(request *http.Request) {
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	log.entries = append(log.entries, entry)
+	log.entries = append(log.entries, request.Method+" "+request.URL.RequestURI()+"\n"+headersText(request))
+	log.queries = append(log.queries, request.URL.Query())
+}
+
+// listQueries returns the query of each list request a store received.
+func (log *requestLog) listQueries() []url.Values {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	var lists []url.Values
+	for _, query := range log.queries {
+		if query.Get("list-type") == "2" {
+			lists = append(lists, query)
+		}
+	}
+	return lists
 }
 
 func (log *requestLog) text() string {
@@ -112,7 +128,7 @@ func fakeObjectStore(t *testing.T, silent bool) (endpoint string, carried *reque
 	carried = &requestLog{}
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		carried.add(request.Method + " " + request.URL.RequestURI() + "\n" + headersText(request))
+		carried.add(request)
 		if silent {
 			select {
 			case <-release:

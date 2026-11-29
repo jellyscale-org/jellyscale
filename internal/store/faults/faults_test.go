@@ -1,7 +1,7 @@
 // Checks that need the store API the build adds: a version from Stat, the
 // version an Open asks for, and the fault each failure is named by. They sit in
 // their own package so that their compile errors don't stop the checks in
-// internal/store.
+// internal/store and internal/store/checks.
 package faults_test
 
 import (
@@ -89,7 +89,7 @@ func TestAReadAskingForAReplacedVersionFailsAsChanged(t *testing.T) {
 	checkChangedRead(t, store.NewPosix(t.TempDir()))
 }
 
-// A key that is another's folder is refused as bad-key, and nothing changes.
+// On disk, a write of a folder's key is refused as bad-key, and nothing changes.
 func TestPutOfAKeyThatIsAFolderIsRefusedAsBadKey(t *testing.T) {
 	ctx := context.Background()
 	films := store.NewPosix(t.TempDir())
@@ -98,6 +98,22 @@ func TestPutOfAKeyThatIsAFolderIsRefusedAsBadKey(t *testing.T) {
 	}
 	if err := films.Put(ctx, "seg", strings.NewReader("new")); !errors.Is(err, store.ErrBadKey) {
 		t.Fatalf("Put of a folder's key: %v; want store.ErrBadKey", err)
+	}
+	if size, err := films.Stat(ctx, "seg/a.m4s"); err != nil || size != int64(len("kept")) {
+		t.Fatalf("the file under the folder after the refusal: %d, %v; want it unchanged", size, err)
+	}
+}
+
+// On disk, a delete of a folder's key is refused as bad-key, and the files under
+// it stay.
+func TestDeleteOfAKeyThatIsAFolderIsRefusedAsBadKey(t *testing.T) {
+	ctx := context.Background()
+	films := store.NewPosix(t.TempDir())
+	if err := films.Put(ctx, "seg/a.m4s", strings.NewReader("kept")); err != nil {
+		t.Fatal(err)
+	}
+	if err := films.Delete(ctx, "seg"); !errors.Is(err, store.ErrBadKey) {
+		t.Fatalf("Delete of a folder's key: %v; want store.ErrBadKey", err)
 	}
 	if size, err := films.Stat(ctx, "seg/a.m4s"); err != nil || size != int64(len("kept")) {
 		t.Fatalf("the file under the folder after the refusal: %d, %v; want it unchanged", size, err)
@@ -128,25 +144,6 @@ func failsWithin(t *testing.T, call func() error) error {
 	case <-time.After(answerBound):
 		t.Fatalf("the store held its request for %v; a store that never answers must fail it within 10 seconds", answerBound)
 		return nil
-	}
-}
-
-// A store that accepts each request and never answers fails the request as
-// timeout, which names the store and not the file.
-func TestAStoreThatNeverAnswersFailsAsTimeout(t *testing.T) {
-	hold := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		select {
-		case <-hold:
-		case <-request.Context().Done():
-		}
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(hold) }) // Runs before the server closes.
-	objectStore := storeAt(t, server.URL)
-	err := failsWithin(t, func() error { _, err := objectStore.Stat(context.Background(), "film.mkv"); return err })
-	if !errors.Is(err, store.ErrTimeout) {
-		t.Fatalf("Stat against a store that never answers: %v; want store.ErrTimeout", err)
 	}
 }
 
