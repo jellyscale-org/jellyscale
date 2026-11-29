@@ -102,7 +102,7 @@ These run from the deployment, write the database only, and work with the provid
 | `jellyscale account list --config FILE` | One tab-separated line for each account. |
 | `jellyscale account off --account ID --config FILE` | Turns the account off and ends its devices at once. It stays off however the person signs in at the provider. |
 | `jellyscale account on --account ID --config FILE` | Turns it on. The person signs in again. |
-| `jellyscale account devices --account ID --config FILE` | Lists the account's devices: app, name, when each signed in and when it was last used. |
+| `jellyscale account devices --account ID --config FILE` | Lists the account's devices: app, name, when each signed in and when it was last used (to within five minutes). |
 | `jellyscale account sign-out --account ID --device DEVICE --config FILE` | Ends that device. The account and its other devices stay signed in. |
 | `jellyscale account sign-out --account ID --all --config FILE` | Ends all its devices. The account stays on. |
 
@@ -110,11 +110,11 @@ The `check` column says whether a removal at the provider is being noticed: `ok`
 
 ## A device you don't recognise
 
-An app that poses as Octave, or someone at a browser still signed in to PocketID, can start a sign-in and get it if the person presses Allow. It shows as a device. Find it with `jellyscale account devices --account ID --config FILE`: its app, its name if it gave one, when it was made and when it was last used.
+An app that poses as Octave, or someone at a browser still signed in to PocketID, can start a sign-in and get it if the person presses Allow. It shows as a device. Find it with `jellyscale account devices --account ID --config FILE`: its app, its name if it gave one, when it was made and when it was last used (to within five minutes). **Save that list before you change anything:** ending devices takes them off it.
 
 1. **If that browser may still be in someone else's hands, turn the account off first:** `jellyscale account off --account ID --config FILE`. Every new sign-in is refused at once, whatever the browser's session at PocketID, and every device ends, TVs included. Keep it off until step 5.
 2. **If the person has confirmed that browser is signed out at PocketID, sign out the device:** `jellyscale account sign-out --account ID --device DEVICE --config FILE`.
-3. **Check every TV signed in since the device was made** (`signedInAt` in `account devices`), and sign each one out. A TV it approved is listed like any device. Turning the account off has already ended them; still check the list before you turn the account on.
+3. **Check every TV signed in since the device was made** (`signedInAt` in your saved list). A TV it approved is listed like any device. If you turned the account off, every one has already ended; otherwise sign each one out.
 4. **Have the person remove any passkey they don't recognise**, in their PocketID account. Someone at a signed-in browser can add one.
 5. **Stop that browser signing in again.** You can't end its session at PocketID from here. The person can sign out of PocketID in that browser, and then it has no session to approve with. Otherwise keep the account off until the browser's session at PocketID has ended. PocketID's session settings give its length; whether use extends it is not yet checked, so this wait may not end on its own while someone uses the browser. Then turn the account on with `jellyscale account on --account ID --config FILE`; the person signs in again. This is the cost D-20261128-tv-approval-review accepted.
 

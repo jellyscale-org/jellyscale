@@ -311,7 +311,7 @@
           "app": { "type": "string" },
           "name": { "type": ["string", "null"] },
           "signedInAt": { "type": "string", "format": "date-time" },
-          "lastUsedAt": { "type": "string", "format": "date-time" },
+          "lastUsedAt": { "type": "string", "format": "date-time", "description": "Within five minutes of the device's last use." },
           "current": { "type": "boolean" }
         }
       },
