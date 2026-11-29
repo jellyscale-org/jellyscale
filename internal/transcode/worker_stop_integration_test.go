@@ -17,7 +17,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-158: a worker an integration test started is stopped, with every write it had in flight ended, before the
+// A worker an integration test started is stopped, with every write it had in flight ended, before the
 // test's cleanups finish, so the next test's kit setup (a TRUNCATE that needs an ACCESS EXCLUSIVE lock on the tables
 // the worker writes) never meets it. A write the worker made is held here in Postgres itself: a trigger on the table
 // sleeps for heldFor in that one statement, so the statement shows in pg_stat_activity as active, carries its own text
@@ -39,13 +39,13 @@ func holdWrites(t *testing.T, admin *pgxpool.Pool, table, events, when string) {
 	remove := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*heldFor)
 		defer cancel()
-		admin.Exec(ctx, "DROP TRIGGER IF EXISTS js158_hold ON "+table) //nolint:errcheck
-		admin.Exec(ctx, "DROP FUNCTION IF EXISTS js158_hold()")        //nolint:errcheck
+		admin.Exec(ctx, "DROP TRIGGER IF EXISTS test_hold_write ON "+table) //nolint:errcheck
+		admin.Exec(ctx, "DROP FUNCTION IF EXISTS test_hold_write()")        //nolint:errcheck
 	}
 	t.Cleanup(remove)
 	for _, sql := range []string{
-		fmt.Sprintf("CREATE OR REPLACE FUNCTION js158_hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(%d); RETURN NEW; END $$", int(heldFor.Seconds())),
-		fmt.Sprintf("CREATE TRIGGER js158_hold BEFORE %s ON %s FOR EACH ROW %s EXECUTE FUNCTION js158_hold()", events, table, when),
+		fmt.Sprintf("CREATE OR REPLACE FUNCTION test_hold_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(%d); RETURN NEW; END $$", int(heldFor.Seconds())),
+		fmt.Sprintf("CREATE TRIGGER test_hold_write BEFORE %s ON %s FOR EACH ROW %s EXECUTE FUNCTION test_hold_write()", events, table, when),
 	} {
 		if _, err := admin.Exec(context.Background(), sql); err != nil {
 			t.Fatal(err)
@@ -109,7 +109,7 @@ func (w heldWriter) startJob(t *testing.T, r *rig, j *Jobs) {
 	t.Helper()
 	switch w.job {
 	case "playing":
-		r.playInBackground(t, j, "js158")
+		r.playInBackground(t, j, "worker-stop")
 	case "past the end":
 		raw, err := json.Marshal(r.spec)
 		if err != nil {
@@ -132,7 +132,7 @@ func TestAWorkerAWriteOfWhichIsInFlightWhenItsTestEndsIsStoppedWithItBeforeTheNe
 	for _, w := range heldWriters {
 		t.Run(w.name, func(t *testing.T) {
 			holdWrites(t, admin, w.table, w.events, w.when)
-			app := "js158-writer"
+			app := "worker-stop-writer"
 			ok := t.Run("the test that starts the worker", func(t *testing.T) {
 				if w.job == "playing" {
 					slow(t) // So the job is still running when the test ends.
@@ -169,21 +169,21 @@ func TestWorkersStartedByOneTestAreAllStoppedWhetherStoppedEarlyOrAtTheEnd(t *te
 		slow(t)
 		r := newRig(t, nil)
 		j := r.jobs(t)
-		r.dsn = withApplicationName(t, r.dsn, "js158-first")
+		r.dsn = withApplicationName(t, r.dsn, "worker-stop-first")
 		stopFirst := r.worker(t, slowWorker)
 		w.startJob(t, r, j)
-		waitFor(t, "the first worker's renewal to be in flight", 40*time.Second, func() bool { return inFlight(admin, "js158-first", w.statement) })
-		r.dsn = withApplicationName(t, r.dsn, "js158-second")
+		waitFor(t, "the first worker's renewal to be in flight", 40*time.Second, func() bool { return inFlight(admin, "worker-stop-first", w.statement) })
+		r.dsn = withApplicationName(t, r.dsn, "worker-stop-second")
 		r.worker(t, slowWorker)
 		stopFirst()
-		if left := leftRunning(admin, "js158-first"); len(left) > 0 {
+		if left := leftRunning(admin, "worker-stop-first"); len(left) > 0 {
 			t.Fatalf("the first worker was stopped, and its stop returned, while it still ran in Postgres:\n%s", strings.Join(left, "\n"))
 		}
 	})
 	if !ok {
 		return
 	}
-	for _, app := range []string{"js158-first", "js158-second"} {
+	for _, app := range []string{"worker-stop-first", "worker-stop-second"} {
 		if left := leftRunning(admin, app); len(left) > 0 {
 			t.Errorf("the test ended while %s ran in Postgres:\n%s", app, strings.Join(left, "\n"))
 		}
@@ -200,10 +200,10 @@ func TestAWorkerProcessKilledWithAWriteInFlightHasNoSessionRunningWhenItsTestEnd
 	t.Cleanup(admin.Close)
 	w := heldWriters[4] // The heartbeat: a process makes it from its first moment.
 	holdWrites(t, admin, w.table, w.events, w.when)
-	app := "js158-process"
+	app := "worker-stop-process"
 	ok := t.Run("the test that starts the process", func(t *testing.T) {
 		r := newRig(t, nil)
-		r.workerProcess(t, "js158-process-worker", t.TempDir(), "JELLYSCALE_TEST_DATABASE_URL="+withApplicationName(t, r.dsn, app))
+		r.workerProcess(t, "worker-stop-process-worker", t.TempDir(), "JELLYSCALE_TEST_DATABASE_URL="+withApplicationName(t, r.dsn, app))
 		waitFor(t, "the process's heartbeat to be in flight", 40*time.Second, func() bool { return inFlight(admin, app, w.statement) })
 	})
 	if !ok {
@@ -214,7 +214,7 @@ func TestAWorkerProcessKilledWithAWriteInFlightHasNoSessionRunningWhenItsTestEnd
 	}
 }
 
-// BL-178: run 45049599358 deadlocked at s.fresh(t) of the image-store kit while the test's own worker was alive. fresh
+// Run 45049599358 deadlocked at s.fresh(t) of the image-store kit while the test's own worker was alive. fresh
 // forgets the nodes, and a worker whose row is forgotten is taken for dead and its job run again. After fresh returns
 // the test has no live worker: its sessions are gone, and fresh did not meet them.
 func TestTheImageStoreKitsFreshNeverRunsUnderALiveWorkerOfItsTest(t *testing.T) {
@@ -225,7 +225,7 @@ func TestTheImageStoreKitsFreshNeverRunsUnderALiveWorkerOfItsTest(t *testing.T) 
 	t.Cleanup(admin.Close)
 	w := heldWriters[4]
 	holdWrites(t, admin, w.table, w.events, w.when)
-	app := "js158-fresh"
+	app := "worker-stop-fresh"
 	s := newScanned(t, film(t), t.TempDir())
 	s.rig.dsn = withApplicationName(t, s.rig.dsn, app)
 	s.roleWorker(t, "transcode", newMeters(s, 0), slowWorker)

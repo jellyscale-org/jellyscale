@@ -19,7 +19,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-089: the extraction of the image tracks. A play asks for it (askForTracks)
+// The extraction of the image tracks. A play asks for it (askForTracks)
 // without waiting; one worker job reads the film once and stores each track.
 
 // filmBytes is the size of the film file.
@@ -87,7 +87,7 @@ func TestOneJobAndOneReadStoreEveryImageTrackHoweverManyAsk(t *testing.T) {
 				want = 2
 			}
 			// What one extraction reads of this film, alone, and what a seek that draws
-			// without the stored track reads (JS-071's run, which is the seek's own cost
+			// without the stored track reads (the run from the film, which is the seek's own cost
 			// while the track is not stored), so that a second read of the film shows.
 			one := s.storeTrack(t, want, 0)
 			s.forgetTrack(t)
@@ -207,8 +207,8 @@ func TestOnceTheTracksAreStoredNothingAsksForThemAgain(t *testing.T) {
 // never a track cut short, is not remembered as the film's (the track stays
 // listed and nothing is marked unreadable for good), and is taken up again.
 // A store error at each of the first opens of the film, a graceful stop of the
-// worker, and a lease taken from it. Runs meanwhile draw as JS-071 does, which
-// its own checks hold.
+// worker, and a lease taken from it. Runs meanwhile draw from the film, which
+// the burn-in checks hold.
 func TestAnExtractionThatEndsForAReasonNotTheFilmsStoresNothingAndIsTakenUpAgain(t *testing.T) {
 	media := t.TempDir()
 	cueFilm{codec: "copy", seconds: 60, noise: "1M", cues: []testenv.Cue{top(6, 50)}}.write(t, media, "film")
@@ -393,7 +393,7 @@ func TestATrackThatCannotBeExtractedIsKeptListedNotReadAgainAndTheOtherIsStored(
 
 // A film whose file is replaced is read again for its own track, and only once.
 // The new file has its cue at other times; a mid-film run draws and reads by
-// them, never from the old file's track (JS-071's replacement checks, with the
+// them, never from the old file's track (the burn-in replacement checks, with the
 // track stored).
 func TestAfterTheFileIsReplacedAMidFilmRunDrawsAndReadsByTheNewFilesTrack(t *testing.T) {
 	media := t.TempDir()
@@ -411,7 +411,7 @@ func TestAfterTheFileIsReplacedAMidFilmRunDrawsAndReadsByTheNewFilesTrack(t *tes
 
 	s.replace(t, short)
 	// Until its own track is stored, the old one is not used (the old file's cue
-	// would draw the top bar: no bar is right, as JS-071's replacement checks hold).
+	// would draw the top bar: no bar is right, as the burn-in replacement checks hold).
 	m := newMeters(s, 0)
 	stop := s.metered(t, m)
 	s.fresh(t)

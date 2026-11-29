@@ -16,7 +16,7 @@ import (
 // Postgres on a fresh connection and sees no failure, so it cannot know there
 // was an outage. Its PlaybackInfo must not forget a live worker that has not
 // yet taken its lock again: the worker would find its row gone and stop every
-// ffmpeg (JS-029, found by the architecture and adversarial reviews).
+// ffmpeg (found by the architecture and adversarial reviews).
 func TestAReplicaThatMissedTheOutageForgetsNoLiveWorker(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()

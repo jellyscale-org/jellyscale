@@ -41,7 +41,7 @@ func TestSegmentWaitIsNotChargedForPostgresBeingAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	// As a worker records it: the row says segment 0 is stored, and a hint says
-	// so at once (a waiter reads the store only then, JS-077).
+	// so at once (a waiter reads the store only then).
 	if _, err := r.pool.Exec(context.Background(), "UPDATE transcode_jobs SET next_segment = 1 WHERE spec_hash = $1", r.hash); err != nil {
 		t.Fatal(err)
 	}

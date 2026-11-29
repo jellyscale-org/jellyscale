@@ -272,7 +272,7 @@ func forgotHint(id string) string { return "forgot:" + id }
 // alike, are left the table's forgottenLease. Everything that decides a job is dead already reads
 // lease_expires_at, so nothing else changes. Only a worker's own look
 // (lookForTheDead) calls it, for a process that holds no lock cannot tell an
-// outage from a death (JS-104), and it forgets nobody for the table's hold after
+// outage from a death, and it forgets nobody for the table's hold after
 // Postgres was away. It returns the nodes it forgot and the jobs it cut short,
 // and whether the row of the node self is there, from the same snapshot.
 //
@@ -465,7 +465,7 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 			// A slow commit is no reason not to register, so this has longer than a look.
 			ctx, cancel := context.WithTimeout(held, every)
 			// The row carries the cores the worker declared from its first write, and
-			// slots as those cores rounded up for a replica of the release before (JS-087).
+			// slots as those cores rounded up for a replica of the release before.
 			cores, slots := w.registered()
 			_, err := w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, locked, output_version, session, no_helpers) VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8)
 				ON CONFLICT (id) DO UPDATE SET seen_at = now(), locked = true, slots = $4, cores = $5, session = $7, no_helpers = $8`, w.ID, roles, storeURI, slots, cores, playback.OutputVersion, sessionOf(held), w.NoHelpers)
@@ -573,7 +573,7 @@ func (w *Worker) lookForOwnRow(held context.Context, lockBack bool) liveEvent {
 // the same snapshot (reap); and when its own lock has not ended within the
 // hold. A worker can never miss an outage, for its own lock's connection ends in
 // it; a live worker takes its lock again within milliseconds, a dead one never
-// does (JS-029: on two CPUs a worker forgot a live one and stopped its ffmpeg).
+// does (on two CPUs a worker once forgot a live one and stopped its ffmpeg).
 func (w *Worker) look(held context.Context) liveEvent {
 	ctx, cancel := context.WithTimeout(held, liveTiming("bound"))
 	defer cancel()

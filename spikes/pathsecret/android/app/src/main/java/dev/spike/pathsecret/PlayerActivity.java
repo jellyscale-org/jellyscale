@@ -31,7 +31,7 @@ import java.nio.file.StandardOpenOption;
 
 /** Minimal Media3 player: one link, no credentials, commands from adb broadcasts. */
 public final class PlayerActivity extends Activity {
-    static final String TAG = "JS219";
+    static final String TAG = "PathSecretSpike";
     static final String COMMAND = "dev.spike.pathsecret.COMMAND";
     static PlayerActivity current;
 
@@ -106,7 +106,7 @@ public final class PlayerActivity extends Activity {
         });
         PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (power != null) {
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "js219:spike");
+            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pathsecret:spike");
             wakeLock.acquire(45 * 60 * 1000L);
         }
         current = this;

@@ -63,7 +63,7 @@ func TestASeekIntoAFilmWhoseAudioHeadIsLostGetsItsSegmentWithSound(t *testing.T)
 	}
 }
 
-// JS-171: this check ran the whole of a film of 453 segments from its start before it seeked, which took 180 seconds on CI's
+// This check once ran the whole of a film of 453 segments from its start before it seeked, which took 180 seconds on CI's
 // two CPUs and was cut at segment 354 (queue run 45008394219). The film here is 30 segments (29 of 4 seconds and one of 2), and
 // its run from the start may make at most lostHeadRunCeiling of them: 15 seconds of the 180 the bound allows, at the 2 segments
 // a second of that queue run. The ceiling counts segments, which no machine's speed changes, and the 180 seconds are not touched.

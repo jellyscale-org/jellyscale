@@ -15,7 +15,7 @@ import (
 
 // A configuration file that is a directory is named by its errno, not by the
 // library's prose about reading it.
-func TestJS301ConfigurationDirectoryIsNamedInFixedWords(t *testing.T) {
+func TestConfigurationDirectoryIsNamedInFixedWords(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	directory := filepath.Join(t.TempDir(), "a-directory")
 	if err := os.Mkdir(directory, 0o700); err != nil {
@@ -36,7 +36,7 @@ func TestJS301ConfigurationDirectoryIsNamedInFixedWords(t *testing.T) {
 
 // A refused connection is named by the address, and neither the tracer nor
 // the refusal writes a library error into the output.
-func TestJS301RefusedConnectionPrintsNoLibraryText(t *testing.T) {
+func TestRefusedConnectionPrintsNoLibraryText(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	port := servertest.ClosedPort(t)
 	lines := servertest.WithLine(servertest.Settings(t, db, "127.0.0.1:0"), 2, fmt.Sprintf("database.port = %d", port))
@@ -58,7 +58,7 @@ func TestJS301RefusedConnectionPrintsNoLibraryText(t *testing.T) {
 
 // A Postgres that accepts a connection and never answers is bounded: the start
 // ends with the fixed address message, not a hang and not library text.
-func TestJS301SilentPostgresStopsTheStart(t *testing.T) {
+func TestSilentPostgresStopsTheStart(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestJS301SilentPostgresStopsTheStart(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Errorf("the refusal does not name the address:\n%s", out)
 	}
-	for _, forbidden := range []string{"i/o timeout", "context deadline", "js301:", "dial tcp"} {
+	for _, forbidden := range []string{"i/o timeout", "context deadline", "test set-up stop:", "dial tcp"} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("library text %q was printed:\n%s", forbidden, out)
 		}

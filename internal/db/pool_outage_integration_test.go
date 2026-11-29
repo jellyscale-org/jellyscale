@@ -19,7 +19,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// The words and fields a pool's outage lines carry (docs/design/JS-301.md, Logs).
+// The words and fields a pool's outage lines carry.
 const (
 	awayMessage = "Postgres is away; requests that need it wait, and workers go on"
 	backMessage = "Postgres is back"

@@ -9,7 +9,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// Which failures are made again (JS-088): a store's, and ffmpeg killed by a signal. ffmpeg failing on its own, or a
+// Which failures are made again: a store's, and ffmpeg killed by a signal. ffmpeg failing on its own, or a
 // file that is gone, is the file's.
 func TestWhichFailuresAreNotTheFiles(t *testing.T) {
 	killed := exec.Command("sh", "-c", "kill -KILL $$")

@@ -24,14 +24,14 @@ import (
 )
 
 // tlsRefusal is what the server says when it will not connect to Postgres over a
-// TLS connection it cannot verify (docs/design/JS-301.md, Starting the api role).
+// TLS connection it cannot verify.
 const tlsRefusal = "the TLS connection to Postgres failed with database.tls set to verify-full"
 
 // The server verifies Postgres's certificate against database.caFile when it is set,
 // and against nothing else: not the system roots, and not the CA that libpq reads
 // from PGSSLROOTCERT or ~/.postgresql/root.crt. The run's Postgres speaks no TLS, so
 // a terminator in front of it stands in for a Postgres with TLS.
-func TestJS301TLSIsVerifiedAgainstTheCAFileAndNothingElse(t *testing.T) {
+func TestTLSIsVerifiedAgainstTheCAFileAndNothingElse(t *testing.T) {
 	authority := newAuthority(t)
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(caFile, authority.pem, 0o600); err != nil {
@@ -151,7 +151,7 @@ func newAuthority(t *testing.T) authority {
 	t.Helper()
 	key := newKey(t)
 	template := certTemplate(t)
-	template.Subject = pkix.Name{CommonName: "js301 test CA"}
+	template.Subject = pkix.Name{CommonName: "jellyscale test CA"}
 	template.IsCA = true
 	template.BasicConstraintsValid = true
 	template.KeyUsage = x509.KeyUsageCertSign

@@ -16,7 +16,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// JS-158: the kits hold every test to its workers. A test that starts a worker and does not stop it, by the kit's
+// The kits hold every test to its workers. A test that starts a worker and does not stop it, by the kit's
 // stop or by building and running the worker itself, fails itself at its end and names the worker, instead of the next
 // test failing with a deadlock. The check runs the test binary again on a test that leaks, which is the only way to
 // see a test fail without failing this one (the same way failover_integration_test.go runs a worker).
@@ -25,7 +25,7 @@ import (
 // leaking tests here start a worker beside the kit, which a guard in the kit sees the same way (a node whose liveness
 // lock is held, a session still running), whichever code started it.
 
-const leakEnv = "JELLYSCALE_TEST_JS158_LEAK"
+const leakEnv = "JELLYSCALE_TEST_LEAK_WORKER"
 
 // leakingWorker is a worker built and run by the test itself, never stopped.
 func leakingWorker(t *testing.T, r *rig, id string) {
@@ -45,14 +45,14 @@ func leakingWorker(t *testing.T, r *rig, id string) {
 	waitFor(t, "worker "+id+" to register", 30*time.Second, func() bool { return r.locked(id) })
 }
 
-// TestJS158TheTestThatLeaksAWorker is the body the check below runs in a process of its own. Run alone it has
+// TestTheTestThatLeaksAWorker is the body the check below runs in a process of its own. Run alone it has
 // nothing to do, so it passes: the scenario comes from the process that asks for it.
-func TestJS158TheTestThatLeaksAWorker(t *testing.T) {
+func TestTheTestThatLeaksAWorker(t *testing.T) {
 	scenario := os.Getenv(leakEnv)
 	if scenario == "" {
 		return
 	}
-	id := "js158-leaked-" + scenario
+	id := "leaked-worker-" + scenario
 	switch scenario {
 	case "rig":
 		leakingWorker(t, newRig(t, nil), id)
@@ -77,11 +77,11 @@ func TestATestThatLeavesAWorkerRunningFailsItselfAndNamesItWhicheverWayItStarted
 		t.Run(scenario, func(t *testing.T) {
 			out, err := leakingTest(t, scenario)
 			if err == nil {
-				t.Fatalf("the test that left worker js158-leaked-%s running passed:\n%s", scenario, out)
+				t.Fatalf("the test that left worker leaked-worker-%s running passed:\n%s", scenario, out)
 			}
 			// A failure message of the test, not a line of the worker's own log, which also carries its id.
-			if !regexp.MustCompile(`(?m)^\s+\S+_test\.go:\d+: .*js158-leaked-` + scenario).MatchString(out) {
-				t.Errorf("the test failed, but no failure of the test names worker js158-leaked-%s:\n%s", scenario, out)
+			if !regexp.MustCompile(`(?m)^\s+\S+_test\.go:\d+: .*leaked-worker-` + scenario).MatchString(out) {
+				t.Errorf("the test failed, but no failure of the test names worker leaked-worker-%s:\n%s", scenario, out)
 			}
 		})
 	}
@@ -94,7 +94,7 @@ func TestATestThatLeavesAWorkerRunningFailsItselfAndNamesItWhicheverWayItStarted
 
 func leakingTest(t *testing.T, scenario string) (string, error) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestJS158TheTestThatLeaksAWorker$", "-test.v", "-test.count=1")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTheTestThatLeaksAWorker$", "-test.v", "-test.count=1")
 	cmd.Env = append(os.Environ(), leakEnv+"="+scenario)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

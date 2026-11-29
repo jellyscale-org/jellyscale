@@ -28,10 +28,10 @@ import (
 // inside a second, so no check judges a duration by it.
 const hangBound = 60 * time.Second
 
-// appWait is how long an app waits for an answer (docs/design/JS-301.md, Time).
+// appWait is how long an app waits for an answer.
 const appWait = 15 * time.Second
 
-// Lines the server writes, as docs/design/JS-301.md words them.
+// Lines the server writes, in their exact words.
 const (
 	ReadyLine   = "Ready: jellyscale api"
 	WaitingLine = "Waiting for another replica to finish migrating the database."
@@ -90,7 +90,7 @@ func Start(t *testing.T, env []string, args ...string) *Process {
 	t.Helper()
 	bin, err := serverBinary()
 	if err != nil {
-		t.Fatalf("the server does not build yet (JS-301 adds cmd/jellyscale): %v", err)
+		t.Fatalf("the server does not build (cmd/jellyscale): %v", err)
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = env

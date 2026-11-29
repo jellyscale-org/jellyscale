@@ -1,6 +1,6 @@
 package library
 
-// JS-112: the four runs of ffmpeg and ffprobe in this package (the probe, the
+// The four runs of ffmpeg and ffprobe in this package (the probe, the
 // HDR10+ read, the video-end read and the chapter frame) give
 // the tools the same arguments, stdin and working directory, and fail with the
 // same error text, whoever starts them. Both are pinned to what the code did

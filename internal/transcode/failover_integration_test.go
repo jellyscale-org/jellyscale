@@ -60,7 +60,7 @@ func workerProcess(id string) {
 	var media store.Cache
 	var segments store.Store = store.NewPosix(os.Getenv("JELLYSCALE_TEST_SEGMENTS"))
 	if dir := os.Getenv("JELLYSCALE_TEST_SLOWPUT"); dir != "" {
-		segments = &slowPut{Store: segments, id: id, dir: dir} // slow_put_kit_integration_test.go (JS-106)
+		segments = &slowPut{Store: segments, id: id, dir: dir} // slow_put_kit_integration_test.go
 	}
 	if path := os.Getenv("JELLYSCALE_TEST_PUTLOG"); path != "" {
 		segments = &putLog{Store: segments, worker: id, path: path} // outage_integration_test.go
@@ -77,7 +77,7 @@ func workerProcess(id string) {
 			fail("liveness address", err)
 		}
 	}
-	if addr := os.Getenv("JELLYSCALE_TEST_KEEPER"); addr != "" { // The lease keeper's own connection (JS-105).
+	if addr := os.Getenv("JELLYSCALE_TEST_KEEPER"); addr != "" { // The lease keeper's own connection.
 		if w.KeeperConfig, err = through(dsn, addr); err != nil {
 			fail("lease keeper address", err)
 		}
@@ -89,13 +89,13 @@ func workerProcess(id string) {
 		go w.RunSubtitles(ctx) // As main does; a test of subtitle jobs asks for it.
 	}
 	if os.Getenv("JELLYSCALE_TEST_CHAPTERS") != "" {
-		go w.RunChapterImages(ctx) // And the chapter pictures, on slots of their own (JS-112).
+		go w.RunChapterImages(ctx) // And the chapter pictures, on slots of their own.
 	}
 	w.Run(ctx)
 }
 
 // slotsOf is the cores a test worker process declares: two, as every test of it has, unless JELLYSCALE_TEST_SLOTS says more
-// (JS-134: an HDR fallback may cost more than two cores, and a worker that has fewer refuses the job).
+// (an HDR fallback may cost more than two cores, and a worker that has fewer refuses the job).
 func slotsOf(env string) int {
 	if n, err := strconv.Atoi(env); err == nil && n > 0 {
 		return n
@@ -118,7 +118,7 @@ func (r *rig) workerProcess(t *testing.T, id string, segmentsDir string, env ...
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
 	// The process's sessions carry a name the kit knows, to end them when the process is gone: a killed client's
-	// backend goes on with the statement it was running (JS-158). A test that gives the process a database URL of its
+	// backend goes on with the statement it was running. A test that gives the process a database URL of its
 	// own (through a proxy, with a name) has its name used.
 	app := "worker-process-" + id
 	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+id, "JELLYSCALE_TEST_SEGMENTS="+segmentsDir, "JELLYSCALE_TEST_SCRATCH="+r.scratch,
@@ -860,7 +860,7 @@ func files(t *testing.T, dir string) map[string]time.Time {
 // heartbeat is a minute away, so only the check before each store can notice.
 // The lease is long so that the keeper's own cut, a lease after the claim, plays
 // no part: with the rig's 3 s the first segment had to be stored within the cut,
-// which a loaded runner missed (JS-105).
+// which a loaded runner missed.
 func TestAWorkerWhoseLeaseIsGoneStoresNothing(t *testing.T) {
 	segments := t.TempDir()
 	r := newRig(t, store.NewPosix(segments))

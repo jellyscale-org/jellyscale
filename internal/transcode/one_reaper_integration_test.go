@@ -16,7 +16,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-030, one reaper: at every cluster size one worker at a time looks for the
+// One reaper: at every cluster size one worker at a time looks for the
 // dead. Real worker processes (outage_kit_integration_test.go), each behind a
 // proxy for each of its connections, and the proxies' record of the statements
 // sent: the reaper is the worker whose statements read pg_locks or forget a

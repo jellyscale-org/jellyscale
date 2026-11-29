@@ -857,7 +857,7 @@ func loadHEVCAV1Capture(t *testing.T) hevcAV1Capture {
 // Decide gives what Jellyfin 12.4 reported for each captured file: direct play
 // or not, and the TranscodeReasons in order. Whether the video is copied is
 // the capture's ffmpeg log (DirectStream copies, Transcode encodes). HDR10 is
-// copied by both (JS-025), with a master playlist that says PQ.
+// copied by both, with a master playlist that says PQ.
 func TestDecideMatchesJellyfinForHEVCAndAV1(t *testing.T) {
 	capture := loadHEVCAV1Capture(t)
 	// copied: Jellyfin ran FFmpeg.DirectStream for it, and jellyscale copies too.
@@ -929,7 +929,7 @@ func TestCopyOfHEVCAndAV1(t *testing.T) {
 		// The client's HLS profile doesn't list the codec: re-encoded, as Jellyfin does.
 		{"hevc, hls profile lists h264 only", "hevc-direct-only", source("hevc", "Main", 120, 8), false, "hvc1.1.6.L120.B0", []string{"VideoCodecNotSupported", "AudioCodecNotSupported"}},
 		{"av1, hls profile lists h264 only", "hevc-direct-only", source("av1", "Main", 8, 8), false, "av01.0.08M.08", []string{"VideoCodecNotSupported", "AudioCodecNotSupported"}},
-		// HDR10 is copied (JS-025) and its master playlist says PQ. A source
+		// HDR10 is copied and its master playlist says PQ. A source
 		// scanned before the range was recorded is re-encoded.
 		{"hevc hdr10", "hevc-client", source("hevc", "Main 10", 153, 10, func(v *Stream) { v.VideoRangeType = "HDR10" }), true, "hvc1.2.4.L153.B0", []string{"AudioCodecNotSupported"}},
 		{"av1 hdr10", "chrome", source("av1", "Main", 8, 10, func(v *Stream) { v.VideoRangeType = "HDR10" }), true, "av01.0.08M.10", []string{"AudioCodecNotSupported"}},

@@ -17,7 +17,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-089: runs while the track is not stored, runs that cannot read it, films
+// Runs while the track is not stored, runs that cannot read it, films
 // with no cue points, the previous release's films, and the sweep.
 
 // heldExtraction asks for the extraction as a play does and holds its read of the
@@ -37,8 +37,8 @@ func (s *scannedFilm) heldExtraction(t *testing.T) (release func()) {
 // While the track is not stored (here, an extraction held in the middle of its
 // read) no transcode job waits for it or starts a read that grows with the
 // film: a run from zero, a seek and a failover restart each make their first
-// segment within JS-071's read bounds and draw JS-071's pictures.
-func TestNoRunWaitsForTheExtractionAndEachDrawsAsJS071Does(t *testing.T) {
+// segment within the read bounds of a run that reads the film, and draw its pictures.
+func TestNoRunWaitsForTheExtractionAndEachDrawsFromTheFilm(t *testing.T) {
 	media := t.TempDir()
 	cueFilm{codec: "copy", seconds: 128, noise: "2M", dim: true, cues: []testenv.Cue{top(4, 8), bottom(56, 120)}}.write(t, media, "film")
 	s := newScanned(t, media, t.TempDir())
@@ -56,11 +56,11 @@ func TestNoRunWaitsForTheExtractionAndEachDrawsAsJS071Does(t *testing.T) {
 	_, most, width := spread(zero...)
 	got := s.seekWhileHeld(t, 0, 1)
 	if got.film > most+width+4<<20 {
-		t.Errorf("a run from zero while the extraction was held read %d bytes before its first segment, over JS-071's bound (%d without the track, spread %d, and 4 MB)", got.film, most, width)
+		t.Errorf("a run from zero while the extraction was held read %d bytes before its first segment, over the bound for a run that reads the film (%d without the track, spread %d, and 4 MB)", got.film, most, width)
 	}
 	got = s.seekWhileHeld(t, cut, 2)
 	if limit := insideLimit(plain, 56); got.film > limit {
-		t.Errorf("a seek into a cue 56 s old while the extraction was held read %d bytes before its first segment, over JS-071's bound of %d", got.film, limit)
+		t.Errorf("a seek into a cue 56 s old while the extraction was held read %d bytes before its first segment, over the bound for a run that reads the film, %d", got.film, limit)
 	}
 	expectPicture(t, "a seek while the extraction was held", s.halvesFrom(t, cut, cut+2), 1, "bottom")
 	if got := s.storedObjects(); len(got) != 0 {
@@ -101,7 +101,7 @@ func (s *scannedFilm) seekWhileHeld(t *testing.T, cut, count int) stored {
 // or with Cues for the video only), once the track is stored, draws a cue older
 // than the 10 s look-back from a mid-film run's first frame, and the run reads
 // no more of the film than the same run without the track. Until it is stored,
-// the look-back and its miss are JS-071's (its own checks hold that).
+// the look-back and its miss are those of a run that reads the film (the burn-in checks hold that).
 func TestWithTheTrackStoredAFilmWithNoCuePointsDrawsACueOlderThanTheLookBack(t *testing.T) {
 	for _, tc := range lookbackCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,7 +323,7 @@ func TestTheAssetSweepRemovesAReplacedFilesAndARemovedFilmsTrackAndKeepsACurrent
 // either the first version's job row says done and the track is still where it
 // was, or the row is gone and a real extraction puts the object again. Neither
 // may be deleted by the sweep that listed it, nor by the next. This is
-// JS-078's put-after-read race (asset_sweep_put_after_read_integration_test.go,
+// the asset sweep's put-after-read race (asset_sweep_put_after_read_integration_test.go,
 // held at the same statement) with the stored image track as the asset: the
 // writer is a real extraction of a real film, and the key is the one the store
 // was seen to hold. A build that names the new asset in the sweep's set of what a

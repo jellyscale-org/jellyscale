@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// JS-077. These checks name Stat(ctx, key) (size int64, err error) on Store, which the task implies and
+// These checks name Stat(ctx, key) (size int64, err error) on Store, which sending segments needs and
 // nothing has yet, so they do not compile until the build adds it.
 
 // Stat gives an object's size on every backend, a missing key is ErrNotFound, an empty object is 0 and

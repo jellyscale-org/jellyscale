@@ -17,7 +17,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-105, the faults of the lease keeper's own connection and statements. The
+// The faults of the lease keeper's own connection and statements. The
 // workers run at their production lease (10 s) and heartbeat (3 s): the criteria
 // are about the lines a renewal's bound (1.5 s), a retry and the cut (9.5 s after
 // the last renewal) draw, and a shorter lease would move them. Nothing here
@@ -99,8 +99,8 @@ func TestASlowDatabaseSetBeforeTheClaimCostsNoJobItsLeaseOrItsWorker(t *testing.
 	r, w, ctx := s.r, s.workers[0], context.Background()
 	count := r.useSlowFilm(t)
 	// The pool's and the keeper's connections, before the claim. The lock's connection stays
-	// as it was: its looks are bounded at half a second by JS-066 and a worker whose looks
-	// all time out claims nothing, which is that task's rule and not the keeper's.
+	// as it was: its looks are bounded at half a second and a worker whose looks
+	// all time out claims nothing, which is the liveness lock's rule and not the keeper's.
 	w.db.Delay(time.Second)
 	w.keep.Delay(time.Second)
 	t.Cleanup(func() { w.db.Delay(0); w.keep.Delay(0) })
@@ -198,7 +198,7 @@ func TestSeveringTheKeepersConnectionAloneUnderASlowDatabaseCostsNoJob(t *testin
 	}()
 	// Severed once, as the criterion says: at a 1 s round trip a new connection
 	// costs about 4 s, and a second sever while the first renewal's answer is in
-	// flight leaves no time for a third connect before the cut (lead, JS-105).
+	// flight leaves no time for a third connect before the cut.
 	for i := range 1 {
 		before, accepted := r.leaseOf(t, job), w.keep.Accepted()
 		w.keep.Sever()

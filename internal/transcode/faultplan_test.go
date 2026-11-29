@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// The plan of JS-066's fault schedules: which step falls when, on what, for how
+// The plan of the lease and failover fault schedules: which step falls when, on what, for how
 // long. It is a function of the seed and nothing else, needs neither Postgres nor
 // ffmpeg, and so runs in the unit tier; faults_integration_test.go carries the
 // plan out against real processes.
@@ -41,7 +41,7 @@ const (
 	faultDelayLong  faultKind = "delay-past-half-lease"
 	// faultViewerStop is Jobs.Stop of a viewer.
 	faultViewerStop faultKind = "viewer-stop"
-	// faultSlowStore (JS-106) makes every segment Put of a worker that holds a job's lease take
+	// faultSlowStore makes every segment Put of a worker that holds a job's lease take
 	// longer than a lease, its bytes moving the whole time: a slow store, not a lost one.
 	faultSlowStore faultKind = "slow-store"
 )

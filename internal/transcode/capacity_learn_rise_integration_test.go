@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-177 (D-064, D-066, D-070): a lowered figure rises from evidence and by time, its backoff and its failures are said, a
+// D-064, D-066, D-070: a lowered figure rises from evidence and by time, its backoff and its failures are said, a
 // worker's own extraction moves nothing it has learned, and a move never restores a row the reaper deleted. The kit and the
 // names the build adds are in capacity_learn_integration_test.go.
 

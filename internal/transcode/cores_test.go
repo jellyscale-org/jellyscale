@@ -11,7 +11,7 @@ import (
 // (cpu.max when there is one, else GOMAXPROCS(0), injected here as a Kernel so that the
 // host's cgroup does not decide), each at the reference machine's speed, and no floor.
 func TestAWorkersDeclaredCores(t *testing.T) {
-	// transcodeCores is a ceiling on the processors the worker may use (D-064, JS-177).
+	// transcodeCores is a ceiling on the processors the worker may use (D-064).
 	if got := (&Worker{Cores: 2.5, Slots: 5, Kernel: &fakeKernel{cpus: 16}}).cores(); got != 2.5 {
 		t.Errorf("cores and slots declared on 16 CPUs: %v, want the cores", got)
 	}
@@ -21,7 +21,7 @@ func TestAWorkersDeclaredCores(t *testing.T) {
 	if got := (&Worker{Slots: 3, Kernel: &fakeKernel{cpus: 16}}).cores(); got != 3 {
 		t.Errorf("slots declared: %v, want 3", got)
 	}
-	// JS-161 (D-044, D-062): a worker that declares nothing counts each processor at the reference machine's speed, with
+	// D-044, D-062: a worker that declares nothing counts each processor at the reference machine's speed, with
 	// no floor and no measurement.
 	if got := (&Worker{Kernel: &fakeKernel{cpus: 3.5}}).cores(); got != 3.5 {
 		t.Errorf("nothing declared on a 3.5 CPU limit: %v, want 3.5", got)

@@ -19,10 +19,10 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-173: a viewer is never refused for the cores of a job that has just been given up.
+// A viewer is never refused for the cores of a job that has just been given up.
 //
 // Two sightings: lease_keeper_integration_test.go:313 (PlaybackInfo refused with "the most any worker has free is
-// 0.0" right after a held worker's job was given up, 1 run of 3 in JS-167's CI-shaped run) and
+// 0.0" right after a held worker's job was given up, 1 run of 3 in a CI-shaped run) and
 // fenced_put_integration_test.go:188 (queue run 45045804305: "no transcode worker is running" after a stopped
 // worker's job was given up). Each of those tests asked as an anonymous viewer, after waiting for the job's row
 // to end, so the moment it asked at was whatever the race made it. These checks force the moment.
@@ -295,7 +295,7 @@ func (sc *giveUpScene) judge(wantRowEnded, all bool) {
 }
 
 // Each way a job is given up: a viewer asking right after is admitted, as PlaybackInfo must, for what is really
-// held or gone is the only reason to refuse. The first two are the two sightings of JS-173 and are asked as the
+// held or gone is the only reason to refuse. The first two are the two sightings above and are asked as the
 // three viewers; the others hold today and must keep holding.
 func TestAViewerIsNotRefusedAtTheMomentAJobIsGivenUp(t *testing.T) {
 	cases := []struct {

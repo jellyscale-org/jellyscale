@@ -22,9 +22,9 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-081: checks of what the code does where a test used to time it. A test
+// Checks of what the code does where a test used to time it. A test
 // that passes or fails on how long something took passes on a developer's
-// machine and fails on a shared runner (JS-067, JS-024, JS-072, JS-071), so
+// machine and fails on a shared runner, so
 // these look at which worker made which segment, how many jobs ran at once,
 // which ffmpeg arguments were given, and what the database recorded. Every wait
 // in them is for an event, with a timeout that only stops a hang. They pass
@@ -248,19 +248,19 @@ func TestAPreemptedHelpersChunkIsMadeByTheJobThatAskedForIt(t *testing.T) {
 		}
 		stopped++
 		chunkEnd := min((row.Start/6+1)*6, filmSegments)
-		// Each of the chunk's segments is made by another job, and none twice (JS-168,
-		// D-046: no room is kept for a viewer, so once a worker has the cores a new
+		// Each of the chunk's segments is made by another job, and none twice
+		// (D-046: no room is kept for a viewer, so once a worker has the cores a new
 		// helper may be asked for the chunk, which is no fault; it was checked that
 		// none started in it when room was always kept back). Which
 		// one depends on timing (the job before the chunk goes on into it, a
 		// helper or not, or the viewer's next request starts a job there), so
-		// only that is checked (JS-081's lead correction: requiring one job to
+		// only that is checked (requiring one job to
 		// span the chunk, or a non-helper to make it, failed a right build).
 		// A segment counts as made when it is stored (the viewer has it) and no two rows
 		// cover it (madeTwice, below). Not "some other row covers it": a helper stopped
 		// at Start 18, Next 18 may store segment 18 before its row's next_segment is
 		// written, which no row then records, and a right build passed or failed on that
-		// timing (the review of JS-168's first checks).
+		// timing (found in a review of the first checks).
 		for n := row.Start; n < chunkEnd; n++ {
 			if !r.stored(n) {
 				t.Errorf("segment %d of the stopped helper's chunk %d to %d was never made: %+v", n, row.Start, chunkEnd-1, rows)

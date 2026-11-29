@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// JS-078: a sweep asks again for a viewer or a running job before every object
-// it deletes, not only before a spec's first. The sweep that Verify found
+// A sweep asks again for a viewer or a running job before every object
+// it deletes, not only before a spec's first. The sweep that verification found
 // wanting checked once and then removed the rest of the spec, so a viewer who
 // asked for it after the first delete, and whose job stored segments, lost them
 // to the sweep that went on (adversarial review, 2026-11-17).

@@ -163,7 +163,7 @@ func IsAway(err error) bool {
 	}
 	// A file's error is never the database's, though syscall.Errno satisfies
 	// net.Error: a missing segment or a full disk must fail the job, not cancel
-	// it as if Postgres were away (JS-029, found in the merge queue).
+	// it as if Postgres were away (found in the merge queue).
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
 		return false

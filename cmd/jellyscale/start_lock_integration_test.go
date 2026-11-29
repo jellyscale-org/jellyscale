@@ -18,9 +18,9 @@ const lockHeld = 10 * time.Second
 // A replica that waits for the migration lock longer than the start-up bound still comes up
 // once the lock is released. The design says only connecting and the first answer from
 // Postgres have a time limit; waiting for another replica's migration, and running migrations,
-// have none (docs/design/JS-301.md, Logs; AC7). The first replica holds the lock inside its own
+// have none. The first replica holds the lock inside its own
 // migration, so a slow migration is held the same way.
-func TestJS301ReplicasWaitingForTheMigrationLockAreNotBoundedByStartUp(t *testing.T) {
+func TestReplicasWaitingForTheMigrationLockAreNotBoundedByStartUp(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	release := servertest.HoldMarkCreation(t, db.Name)
 	cfg := servertest.ConfigFile(t, servertest.Settings(t, db, "127.0.0.1:0"))

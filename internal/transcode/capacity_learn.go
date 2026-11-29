@@ -2,7 +2,7 @@ package transcode
 
 import "time"
 
-// JS-177 (D-064, D-066, D-070): a worker learns what it holds from the jobs it runs. Capacity is the price a worker keeps at
+// D-064, D-066, D-070: a worker learns what it holds from the jobs it runs. Capacity is the price a worker keeps at
 // 1.2 times real time, E = sum(price x speed) / 1.2, in the unit the prices and the admission bound are in. The design, with
 // its measurements and the reasons for each number, is in docs/transcoding.md ("Learning capacity").
 //

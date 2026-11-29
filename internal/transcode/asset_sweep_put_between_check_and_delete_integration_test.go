@@ -12,7 +12,7 @@ import (
 	"jellyscale/internal/subtitles"
 )
 
-// JS-078: an asset a job puts after the asset sweep asked whether it is wanted,
+// An asset a job puts after the asset sweep asked whether it is wanted,
 // and before the sweep deleted it, is not lost (Verify, 2026-11-17). The sweep
 // is held inside the store's Delete of an orphan, its question long answered
 // ("no job, not the current version"); then the film's file goes back to the

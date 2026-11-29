@@ -15,7 +15,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// JS-107: a put has two ends, the scratch file it reads and the store it writes. The
+// A put has two ends, the scratch file it reads and the store it writes. The
 // error of a put names the store only when the store failed.
 
 // passingStore reads the whole body and gives the body's read error on, in the form told.

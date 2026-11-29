@@ -52,7 +52,7 @@ func imageFilm(t *testing.T, dir, name, codec string) string {
 // and from a restart where no cue is showing, and the run gets to the end of a
 // film whose track has no packets for its last ten seconds. This calls Command
 // as it is, with no times of the track's cues, so the restarts that land inside
-// a cue (which need them) are the worker-level checks of JS-071, where the cue
+// a cue (which need them) are the worker-level burn-in checks, where the cue
 // times reach the run as they do in production
 // (TestAMidFilmRunDrawsTheCueAFilmFromZeroShowsAtItsCut, TestASeekInto...).
 func TestBurnedImageSubtitleIsAtTheRightTime(t *testing.T) {

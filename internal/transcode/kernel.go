@@ -1,6 +1,6 @@
 package transcode
 
-// Kernel is what a worker reads of the machine's CPU, to learn its capacity (JS-177). Worker.Kernel is nil for the
+// Kernel is what a worker reads of the machine's CPU, to learn its capacity. Worker.Kernel is nil for the
 // kernel's own figures (osKernel); a test sets its own.
 type Kernel interface {
 	// Readable is nil when the scheduler's figures can be read. Asked once, at the worker's start.

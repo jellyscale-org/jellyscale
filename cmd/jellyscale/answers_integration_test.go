@@ -16,7 +16,7 @@ import (
 // The answers an app gets from a running server, with no sign-in.
 
 // An app that reaches the server learns, with no sign-in, what it is talking to.
-func TestJS301AnAppLearnsTheServiceAndItsVersionsWithoutSigningIn(t *testing.T) {
+func TestAnAppLearnsTheServiceAndItsVersionsWithoutSigningIn(t *testing.T) {
 	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	res := servertest.Get(t, base, "/api")
 	if res.Status != http.StatusOK {
@@ -137,7 +137,7 @@ func checkDeclared(t *testing.T, base string, op operation) {
 
 // Operations the contract declares answer as it declares them, and the paths and
 // methods it doesn't declare are never served.
-func TestJS301OperationsAnswerAsTheContractDeclaresThem(t *testing.T) {
+func TestOperationsAnswerAsTheContractDeclaresThem(t *testing.T) {
 	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	published := loadContract(t, base)
 	t.Run("the contract declares identity and the contract", func(t *testing.T) {
@@ -177,7 +177,7 @@ type refusalProbe struct {
 
 // Each refusal is jellyscale's own answer: its status says it failed, its body names
 // a reason and an action from the published lists, and it is never a success.
-func TestJS301EveryRefusalCarriesAReasonAndANextActionFromThePublishedLists(t *testing.T) {
+func TestEveryRefusalCarriesAReasonAndANextActionFromThePublishedLists(t *testing.T) {
 	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	published := loadContract(t, base)
 	probes := []refusalProbe{
@@ -219,7 +219,7 @@ func TestJS301EveryRefusalCarriesAReasonAndANextActionFromThePublishedLists(t *t
 
 // Capitals in path words and version names, and parameters a version doesn't
 // declare, change no answer.
-func TestJS301CapitalsAndUndeclaredParametersChangeNoAnswer(t *testing.T) {
+func TestCapitalsAndUndeclaredParametersChangeNoAnswer(t *testing.T) {
 	_, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	t.Run("path words and version names ignore capitals", func(t *testing.T) {
 		pairs := [][2]string{
@@ -239,7 +239,7 @@ func TestJS301CapitalsAndUndeclaredParametersChangeNoAnswer(t *testing.T) {
 
 // Identity and the contract are answered from the server's memory, so an app is
 // answered while the database is gone.
-func TestJS301IdentityAndContractNeverWaitForTheDatabase(t *testing.T) {
+func TestIdentityAndContractNeverWaitForTheDatabase(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	_, base := servertest.StartServing(t, db)
 	servertest.DropDatabase(t, db.Name) // Its connections end, and the database is gone.
@@ -252,9 +252,9 @@ func TestJS301IdentityAndContractNeverWaitForTheDatabase(t *testing.T) {
 }
 
 // Request text never reaches a log line, so it can't start a line of its own either.
-func TestJS301RequestTextNeverReachesTheLog(t *testing.T) {
+func TestRequestTextNeverReachesTheLog(t *testing.T) {
 	p, base := servertest.StartServing(t, servertest.NewDatabase(t))
-	marker := "js301probe" + servertest.RandomHex(t, 6)
+	marker := "requestprobe" + servertest.RandomHex(t, 6)
 	probes := []string{
 		"/" + marker,
 		"/api?x=" + marker,

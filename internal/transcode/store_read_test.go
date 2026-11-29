@@ -29,7 +29,7 @@ func (endingStore) Open(context.Context, string, int64) (io.ReadCloser, error) {
 	return io.NopCloser(&endingBody{}), nil
 }
 
-// JS-107: a copy out of a store has two ends too. A read of the store that ends early
+// A copy out of a store has two ends too. A read of the store that ends early
 // (io.ErrUnexpectedEOF) is the store's failure and names it; the local file that could
 // not be written is not the store's.
 func TestAStoreReadThatEndsEarlyNamesTheStoreAndALocalWriteThatFailsDoesNot(t *testing.T) {

@@ -27,7 +27,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// The kit for the checks of JS-029: Postgres going away under real worker
+// The kit for the outage checks: Postgres going away under real worker
 // processes and a stream replica. Every process reaches the database through a
 // testenv.DBProxy of its own, so a test ends the connections of one process or
 // all of them, refuses new ones for as long as it likes, and brings each back
@@ -87,7 +87,7 @@ func putsOf(t *testing.T, path string) []put {
 }
 
 // outageWorker is a worker process whose database connections, liveness
-// connection and lease keeper's connection (JS-105) each go through a proxy of
+// connection and lease keeper's connection each go through a proxy of
 // its own, so a test holds or cuts one of the three and leaves the others
 // answering.
 type outageWorker struct {
@@ -181,7 +181,7 @@ func (s *stack) addWorker(env ...string) *outageWorker {
 	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+w.id, "JELLYSCALE_TEST_SEGMENTS="+s.seg, "JELLYSCALE_TEST_SCRATCH="+s.r.scratch,
 		"JELLYSCALE_TEST_DATABASE_URL="+w.db.DSN()+mode, "JELLYSCALE_TEST_LIVENESS="+w.live.Addr(), "JELLYSCALE_TEST_KEEPER="+w.keep.Addr(),
 		"JELLYSCALE_TEST_SLOTS=1", "JELLYSCALE_TEST_NO_HELPERS=1", "JELLYSCALE_TEST_PUTLOG="+s.putlog,
-		// One re-encode (0.8 cores) a worker, as one slot was before JS-087: with a
+		// One re-encode (0.8 cores) a worker, as one slot was before capacity was counted in cores: with a
 		// whole core, a re-encode and a copy (0.05) fit on one worker and leave another idle.
 		"JELLYSCALE_TEST_CORES=0.81")
 	cmd.Env = append(cmd.Env, env...)

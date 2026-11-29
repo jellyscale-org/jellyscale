@@ -27,7 +27,7 @@ type StoredSegment struct {
 	// pending is an error the reader returned with the bytes of its last read
 	// (io.Reader allows both at once), given at the next read.
 	pending error
-	// head is sent before the segment: the init segment of a stream that went on from another (JS-088).
+	// head is sent before the segment: the init segment of a stream that went on from another.
 	head []byte
 }
 

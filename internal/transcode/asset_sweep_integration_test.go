@@ -28,7 +28,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-078: the asset store's sweep. A worker's Sweep removes from each library's
+// The asset store's sweep. A worker's Sweep removes from each library's
 // asset store what no version of any file needs: the subtitle text (inside the
 // film or a file beside it), the .sup copies, the primary image, the fonts
 // manifest and the chapter pictures of a file that was removed (its item is

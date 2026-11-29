@@ -22,7 +22,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-134: the fallback of an HDR copy whose keyframe index was found wrong keeps the picture's range: 10 bits with the
+// The fallback of an HDR copy whose keyframe index was found wrong keeps the picture's range: 10 bits with the
 // copy's tags and no tone mapping (compat/captures/hdr-fallback-12.4.md). Every check makes the film, the source and the
 // spec as the worker's own path does (fallbackOf and hdrFallbackSpec are the places that spell how the api turns a copy into its
 // fallback), runs a real worker and ffmpeg, and reads what the worker stored with ffprobe. Run them under
@@ -421,7 +421,7 @@ func TestTheFallbackOfACopyIsTheCopysOwnPictureAtTenBitsForHDRAndAsItWasOtherwis
 }
 
 // The HDR fallback is the copy's own picture: its decoded frames are nearer the source's frames at the same times than the
-// frames of the tone-mapped fallback today's build makes of the same film (JS-088, JS-133), both read as 10-bit code
+// frames of the tone-mapped fallback today's build makes of the same film, both read as 10-bit code
 // values; and its ffmpeg command has no tone-mapping filter and no 8-bit pixel format on the way (HEVC and AV1).
 func TestAnHDRFallbackIsNearerTheSourceThanTheToneMappedFallbackOfToday(t *testing.T) {
 	ignoreForcedKeyFrames(t)

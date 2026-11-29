@@ -165,8 +165,8 @@ func containsRun(args, run []string) bool {
 }
 
 // The version and the hashes of the specs change only with a deliberate bump
-// of OutputVersion (invariant 59): 5 is JS-088's fallback encode (Spec.Recode), 6 JS-133's AV1 one (a worker of 5
-// cannot make it, so it must not claim its job), 7 JS-134's 10-bit fallback of an HDR copy (a worker of 6 would store an 8-bit picture under its hash).
+// of OutputVersion (invariant 59): 5 is the fallback encode of a copy (Spec.Recode), 6 the AV1 one (a worker of 5
+// cannot make it, so it must not claim its job), 7 the 10-bit fallback of an HDR copy (a worker of 6 would store an 8-bit picture under its hash).
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
 	if playback.OutputVersion != 7 {
 		t.Errorf("OutputVersion is %d, want 7", playback.OutputVersion)

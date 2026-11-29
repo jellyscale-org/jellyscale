@@ -8,7 +8,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-133: an AV1 copy's fallback is an SVT-AV1 encode (compat/captures/av1-fallback-12.4.md: an H.264 segment cannot
+// An AV1 copy's fallback is an SVT-AV1 encode (compat/captures/av1-fallback-12.4.md: an H.264 segment cannot
 // follow an AV1 SourceBuffer). How it is cut on the playlist's layout is not fixed here: SVT-AV1 in ffmpeg 6.1 ignores
 // -force_key_frames, so one command with forced keyframes cannot do it there, and the integration checks
 // (av1_recode_integration_test.go) hold the build to the layout with a shim that makes every ffmpeg behave so.

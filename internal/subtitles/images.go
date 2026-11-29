@@ -21,7 +21,7 @@ var ErrTooSlow = errors.New("reading the file took longer than the time limit")
 
 // ImageKey names an image track (PGS, VobSub, DVB) inside the film as it is kept
 // in the asset store: a Matroska file with that one track, its packets as the
-// film has them and at the film's own times (JS-089). A run that begins mid-film
+// film has them and at the film's own times. A run that begins mid-film
 // reads the cue showing at its cut from it (library.ImageTrack.Feed) instead of
 // from the film. The ETag is in the key, as in Key.
 func ImageKey(src media.Source, index int) string {

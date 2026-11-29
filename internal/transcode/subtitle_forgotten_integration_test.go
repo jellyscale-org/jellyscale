@@ -18,7 +18,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-030, subtitle leases: a worker that is forgotten (its liveness lock gone
+// Subtitle leases: a worker that is forgotten (its liveness lock gone
 // and its row deleted by a reap) has its running subtitle_jobs rows cut to the
 // forgottenLease in the statement that deletes its row, as its transcode jobs
 // are. Real worker processes (outage_kit_integration_test.go for the proxies,
@@ -52,17 +52,17 @@ func (r *rig) plantRows(t *testing.T, worker string, lease string) []string {
 func (r *rig) recordCuts(t *testing.T) {
 	t.Helper()
 	drop := func() {
-		for _, sql := range []string{"DROP TRIGGER IF EXISTS js030_record ON transcode_nodes", "DROP FUNCTION IF EXISTS js030_record()", "DROP TABLE IF EXISTS js030_cut"} {
+		for _, sql := range []string{"DROP TRIGGER IF EXISTS record_forgotten ON transcode_nodes", "DROP FUNCTION IF EXISTS record_forgotten()", "DROP TABLE IF EXISTS forgotten_leases"} {
 			r.pool.Exec(context.Background(), sql) //nolint:errcheck
 		}
 	}
 	t.Cleanup(drop) // Registered before anything is made, as docs/testing.md asks.
-	r.exec(t, "CREATE TABLE js030_cut (worker text, key text, lease timestamptz, at timestamptz)")
-	r.exec(t, `CREATE FUNCTION js030_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-		INSERT INTO js030_cut SELECT OLD.id, key, lease_expires_at, now() FROM subtitle_jobs WHERE worker = OLD.id AND state = 'running';
-		INSERT INTO js030_cut SELECT OLD.id, 'transcode:' || id, lease_expires_at, now() FROM transcode_jobs WHERE worker = OLD.id AND state = 'running';
+	r.exec(t, "CREATE TABLE forgotten_leases (worker text, key text, lease timestamptz, at timestamptz)")
+	r.exec(t, `CREATE FUNCTION record_forgotten() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		INSERT INTO forgotten_leases SELECT OLD.id, key, lease_expires_at, now() FROM subtitle_jobs WHERE worker = OLD.id AND state = 'running';
+		INSERT INTO forgotten_leases SELECT OLD.id, 'transcode:' || id, lease_expires_at, now() FROM transcode_jobs WHERE worker = OLD.id AND state = 'running';
 		RETURN OLD; END $$`)
-	r.exec(t, "CREATE TRIGGER js030_record AFTER DELETE ON transcode_nodes FOR EACH ROW EXECUTE FUNCTION js030_record()")
+	r.exec(t, "CREATE TRIGGER record_forgotten AFTER DELETE ON transcode_nodes FOR EACH ROW EXECUTE FUNCTION record_forgotten()")
 }
 
 type cut struct {
@@ -73,7 +73,7 @@ type cut struct {
 
 func (r *rig) cuts(t *testing.T, worker string) map[string]cut {
 	t.Helper()
-	rows, err := r.pool.Query(context.Background(), "SELECT key, lease, at, extract(epoch FROM lease - at) FROM js030_cut WHERE worker = $1", worker)
+	rows, err := r.pool.Query(context.Background(), "SELECT key, lease, at, extract(epoch FROM lease - at) FROM forgotten_leases WHERE worker = $1", worker)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-078, design review: a sweep of the transcode store that loses Postgres
+// From the design review: a sweep of the transcode store that loses Postgres
 // after it has listed the store removes nothing (the spec's lock is a Postgres
 // lock, and with the connection gone nothing says the spec is still unwatched).
 // As for the asset stores, the sweep returns, or waits for Postgres, which it

@@ -10,7 +10,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-071: a burnt image subtitle in every run. The film's cues are a bar in the
+// A burnt image subtitle in every run. The film's cues are a bar in the
 // top half from 6 to 10 seconds and one in the bottom half from 22 to 30, and
 // its keyframes are two seconds apart, so a run that begins at segment 6 (24 s)
 // or 7 (28 s) begins inside the bottom cue, after its packet. Each test is a

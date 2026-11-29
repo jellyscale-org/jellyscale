@@ -20,9 +20,9 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-087: a worker has cores, a job costs cores, and capacity is the cores a
-// job needs free on one worker. These tests name what the task implies and the
-// build must add:
+// A worker has cores, a job costs cores, and capacity is the cores a
+// job needs free on one worker. These tests name what they need and the build
+// must add:
 //
 //   - Spec.Cost() float64 (internal/spec, jobcost_test.go has its figures);
 //   - the column transcode_nodes.cores (a number, 0 for a row written by the

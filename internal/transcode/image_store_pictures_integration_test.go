@@ -16,8 +16,8 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-089: what is drawn from the stored track. Each check makes the reference
-// first, a run from zero (which draws as JS-071 does, from the film), then
+// What is drawn from the stored track. Each check makes the reference
+// first, a run from zero (which draws from the film), then
 // waits for the track to be stored, then measures runs that draw from it.
 
 const (
@@ -159,7 +159,7 @@ func (s *scannedFilm) referenceFrames(t *testing.T, seconds int) []frame {
 // With the track stored, every run that begins mid-film draws what a run from
 // zero draws at and after its cut: the showing cue from its first frame until it
 // ends, nothing in a gap between cues, before the first or after the last, the
-// later of two cues. The cuts are those of JS-071's check of the same name, and
+// later of two cues. The cuts are those of the check of the same name for a track not stored, and
 // a run begins in each kind of place.
 func TestWithTheTrackStoredAMidFilmRunDrawsWhatAFilmFromZeroDrawsAtItsCut(t *testing.T) {
 	for _, tc := range imageCases {
@@ -336,7 +336,7 @@ func TestACueDrawnFromTheStoredTrackAppearsAndEndsOnTheSameFrameAsInARunFromZero
 // with the cue unbroken across the seam. The first worker runs the film's
 // transcodes, a second runs its extractions with the film's reads held, as an
 // extraction held in the middle of its read; the first makes segments 0 to 11
-// at once, which is also the check that no job waits for the extraction (JS-071's
+// at once, which is also the check that no job waits for the extraction (the film's own
 // reads and pictures are what a run draws before the track is stored). The seam
 // is segment 12, 48 s into a cue from 6 to 56 s.
 func TestASpecMadeBeforeAndAfterTheTrackIsStoredHasARunFromZerosFramesAndAnUnbrokenCue(t *testing.T) {

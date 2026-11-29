@@ -154,7 +154,7 @@ func TestStreamAcceptsTheCopyOfPlainHDR(t *testing.T) {
 
 // Rolling update, same release: whatever Decide offers as a copy a stream
 // replica of the same release serves, for every film and profile in the
-// captures (a guard: it passes before JS-025, because nothing plain HDR was
+// captures (a guard: it passed before plain HDR was copied, because nothing plain HDR was
 // offered then, and fails if the decision outgrows what the spec accepts).
 func TestStreamServesEveryCopyDecideOffers(t *testing.T) {
 	var films []struct {

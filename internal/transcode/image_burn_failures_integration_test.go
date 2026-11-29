@@ -54,7 +54,7 @@ func TestTwoMidFilmRunsAtOnceOnTwoWorkersEachStayWithinOneRunsBound(t *testing.T
 	waitFor(t, "the first run's worker to open the film", 60*time.Second, first.Load)
 	// Each run is measured as seek measures the runs without the track: the bytes
 	// it read from below the end of its first segment's place in the film, which
-	// ffmpeg's read-ahead cannot move (JS-071's lead correction). The held
+	// ffmpeg's read-ahead cannot move. The held
 	// worker's reads wait for the gate, so its position is set before any count.
 	heldMeter, freeMeter := a, b
 	if b.gated.Load() {

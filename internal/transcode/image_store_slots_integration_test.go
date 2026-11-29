@@ -20,7 +20,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// The extraction of a film's image tracks (JS-089) is background work that
+// The extraction of a film's image tracks is background work that
 // nobody waits on, and its read is the whole film, so it has slots of its own
 // as chapter pictures do: with more jobs than a worker has subtitle slots held
 // open, a viewer's text track is still extracted at once, and no more than

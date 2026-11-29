@@ -88,7 +88,7 @@ type MediaStream struct {
 	// opens the film a fixed time early. It is never stored.
 	OpenAt func(t float64) (float64, error) `json:"-"`
 	// Stored is set by a worker for a track inside the film that is stored in the
-	// asset store as a file of its own (JS-089), when the run begins mid-film. For
+	// asset store as a file of its own, when the run begins mid-film. For
 	// a run whose first frame is at time t (seconds on the film's clock) it opens
 	// that file from the picture showing there, as a stream for a second input of
 	// ffmpeg. The run then opens the film at its cut and no earlier. Nil: the run

@@ -97,7 +97,7 @@ func copyBothRuns(t *testing.T) []copyBothRun {
 			return true
 		case strings.HasPrefix(key, "H264 Truehd Mkv"):
 			// Jellyfin re-encodes the video of a film with TrueHD; jellyscale copies
-			// it whatever the audio is (JS-025).
+			// it whatever the audio is.
 			return true
 		}
 		return false

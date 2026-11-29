@@ -22,7 +22,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// How a segment reaches a viewer (JS-077). A stored segment is sent while it is
+// How a segment reaches a viewer. A stored segment is sent while it is
 // read, whole under a Content-Length that is its size, and a body that is short
 // is never sent as a whole one. A request waiting for a segment asks the store
 // nothing until Postgres says to look. The checks drive a server over HTTP that
@@ -639,7 +639,7 @@ func oneStatOneOpen(t *testing.T, k *segmentRig) {
 }
 
 // A segment of a stream that went on from another is led by that stream's init
-// segment, under a Content-Length that counts both (JS-088).
+// segment, under a Content-Length that counts both.
 func TestASegmentLedByAnInitSegmentIsSentAfterItUnderALengthThatCountsBoth(t *testing.T) {
 	segments := store.NewPosix(t.TempDir())
 	lead, data := blob(60, 1024), blob(61, 64<<10)

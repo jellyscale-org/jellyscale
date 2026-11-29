@@ -14,9 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// JS-107: how a job ends comes from where the error came from, in one place.
+// How a job ends comes from where the error came from, in one place.
 //
-// These checks use three names the task implies and the build must add, so the
+// These checks use three names the build must add, so the
 // package does not compile until it has:
 //
 //	fromPool(err error) error             marks err as the answer of a call on the Postgres pool
@@ -105,7 +105,7 @@ func TestEndStateOfAnAnswerOfPostgresThatIsNoOutageIsFailed(t *testing.T) {
 
 // A deadlock or a serialization failure on a worker's own write is Postgres
 // answering, and the other transaction's doing: the worker's job never fails for it
-// (Fable 5.2, .results/js105-recurring-fable-2026-11-15.md A.1).
+// (found in a review of a failure that recurred).
 func TestADeadlockOrSerializationFailureOnAWorkersWriteNeverFailsTheJob(t *testing.T) {
 	for _, code := range []string{"40P01", "40001"} {
 		for form, err := range bareAndWrapped(&pgconn.PgError{Code: code, Message: "tuple concurrently updated or deadlock detected"}) {

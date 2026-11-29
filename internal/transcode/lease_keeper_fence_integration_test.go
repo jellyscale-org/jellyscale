@@ -10,13 +10,13 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-105, the fence before a put. A put's check asks Postgres at put time,
+// The fence before a put. A put's check asks Postgres at put time,
 // through the lease keeper: a lease that was taken away (a cancel, a reap's cut
 // and the deletion of the worker's row) is seen by it, which a worker that only
 // trusted its own clock against the last renewal would not see for up to a
 // heartbeat. These cases take the lease away the way the product does while the
 // worker's ffmpeg goes on making segments, and ask that no put begins more than
-// a round trip afterwards (putAllowance, which JS-066 and JS-104 already allow).
+// a round trip afterwards (putAllowance, which the lease invariants already allow).
 // A put that was already begun when the lease went is not counted. A build whose
 // fence only compares the clock with the last renewal begins puts for up to
 // 9 seconds more, which these cases see on any machine.

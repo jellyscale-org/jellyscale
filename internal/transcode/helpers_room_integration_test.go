@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-168 (D-046): a film one worker cannot keep at real time is shared with
+// D-046: a film one worker cannot keep at real time is shared with
 // every worker that has room, and the server holds no room back for a viewer who
 // has not asked. A helper is queued, and claimed, wherever a worker has exactly
 // its cost free after the running jobs and the jobs queued and not yet claimed
@@ -402,8 +402,8 @@ func TestAViewerWhoAsksAsAQueuedHelperIsBeingClaimedIsRunningNotQueuedBehindIt(t
 }
 
 // Real workers of exactly the cost of one job, throttled to real time (slow), one
-// viewer: the checks of the runs that JS-162 measured in jellyfin-web (criteria 3
-// and 7). The cluster is the kit's (helpers_left_behind_kit_integration_test.go).
+// viewer: the checks of the runs that were measured in jellyfin-web. The cluster
+// is the kit's (helpers_left_behind_kit_integration_test.go).
 // The bounds are the hang bounds of the kit, not the 10 seconds the criteria give
 // (a duration is logged, not judged); what is judged is which worker made what.
 
@@ -505,7 +505,7 @@ func (r *rig) helperAhead(t *testing.T, s lbStream, n int) (hrow, bool) {
 // Two workers throttled to real time, with the cores of one job each: before a seek
 // to the middle a helper runs on the other worker; after it a helper for a chunk
 // ahead of the new place runs on the worker the seek's job is not on, and the helper
-// left behind is gone (JS-167). Today no helper starts at all.
+// left behind is gone. Today no helper starts at all.
 func TestAfterASeekTheHelperIsForTheNewPlaceOnTheOtherWorker(t *testing.T) {
 	slow(t)
 	r := newRig(t, nil)
@@ -531,7 +531,7 @@ func TestAfterASeekTheHelperIsForTheNewPlaceOnTheOtherWorker(t *testing.T) {
 }
 
 // One worker that holds exactly the viewer's job and one larger (a job and a half's
-// cores, so that a helper fits and no room is left after it: JS-162's 2+6 at 3.2 cores a job), the viewer's job on the smaller: a helper runs on the larger worker before
+// cores, so that a helper fits and no room is left after it: the measured 2+6 at 3.2 cores a job), the viewer's job on the smaller: a helper runs on the larger worker before
 // the seek, and a helper for the new place runs on the other worker after it,
 // whichever worker the seek's job lands on.
 func TestAHelperRunsOnTheLargerWorkerAndAfterASeekOnWhicheverIsNotTheSeeksJobs(t *testing.T) {
@@ -575,7 +575,7 @@ func TestAHelperRunsOnTheLargerWorkerAndAfterASeekOnWhicheverIsNotTheSeeksJobs(t
 }
 
 // A second viewer arriving while helpers hold every core of every worker (the
-// behaviour D-046 leaves as it is until JS-161, recorded and not yet changed): its
+// behaviour D-046 leaves as it was before shared admission, recorded and not changed by it): its
 // transcode is offered, its job starts by stopping the fewest helpers of one
 // worker, two arriving at once both start, and no viewer's own job is stopped.
 // Passes today; it is what a lifted room rule, which fills the cluster with
@@ -674,7 +674,7 @@ func TestAWorkerWithHelpersOffClaimsAHelperAnotherWorkerAskedFor(t *testing.T) {
 }
 
 // With one worker nothing changes: a lone worker that holds no second job of the
-// cost beside the viewer's queues no helper row (JS-162's 2-CPU worker counted at
+// cost beside the viewer's queues no helper row (the measured 2-CPU worker counted at
 // 3.2 cores holding a 4K tone mapped job; a 4 core worker holding one), and runs
 // one ffmpeg. Passes today.
 func TestALoneWorkerWithNoRoomBesideTheViewersJobQueuesNoHelper(t *testing.T) {

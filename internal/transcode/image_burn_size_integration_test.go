@@ -12,7 +12,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-131: the burn-in kit's films are 640x360, and every run over them asks for
+// The burn-in kit's films are 640x360, and every run over them asks for
 // a picture of the film's own size. Asking for 1280x720 made ffmpeg scale each
 // film up and encode four times the pixels, which cost 655 CPU-s over three
 // tests where 445 do the same.

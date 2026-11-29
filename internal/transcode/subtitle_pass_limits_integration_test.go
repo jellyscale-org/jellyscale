@@ -17,7 +17,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-028, third attempt: any number of bad tracks, a full time limit for every
+// Any number of bad tracks, a full time limit for every
 // run, and a mark that names the version of the file it was found in.
 
 // twoBrokenTracksFilm is a film with English (stream 2), two tracks ffmpeg

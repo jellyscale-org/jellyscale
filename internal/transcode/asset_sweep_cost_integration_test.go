@@ -12,7 +12,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-078 (architecture review of the first checks): asking again before every
+// From the architecture review of the first checks: asking again before every
 // delete must cost a keyed query or a Stat per object, never a read of the
 // whole library. A sweep of a store that has never been cleaned starts with
 // thousands of films' orphans; a build that re-ran readAssetState before each

@@ -69,7 +69,7 @@ func firstTwoCPUs(t *testing.T) string {
 }
 
 // A 4K HDR10 film with 5.1 TrueHD, which no browser plays, is copied by the
-// worker's own ffmpeg path on two CPUs (JS-025 measured 30 s in 0.41 s on four; a
+// worker's own ffmpeg path on two CPUs (measured: 30 s in 0.41 s on four; a
 // viewer's first segment waits on this; the time is logged), with the
 // picture hvc1 and PQ and the sound stereo AAC. ffmpeg is held to two CPUs with
 // taskset, as a small worker has. The read rate is the tests' unlimited one:

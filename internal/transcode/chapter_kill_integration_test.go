@@ -2,7 +2,7 @@
 
 package transcode
 
-// JS-112: a worker process killed with SIGKILL while two chapter-picture jobs
+// A worker process killed with SIGKILL while two chapter-picture jobs
 // (chapterSlots) each have ffmpeg running leaves none of those ffmpeg
 // processes. The worker is this test binary run again (workerProcess), so the
 // kill is real. The ffmpeg here is a stand-in that notes its pid and waits, and

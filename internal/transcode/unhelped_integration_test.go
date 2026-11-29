@@ -13,8 +13,8 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-161 (BL-005): a running re-encode under 1.2 times real time that gets no helper says why once per job and reason,
-// never once per heartbeat (JS-162 saw 141 to 304 refusals per play), logs it and counts it on /metrics once, with the
+// A running re-encode under 1.2 times real time that gets no helper says why once per job and reason,
+// never once per heartbeat (141 to 304 refusals per play were seen), logs it and counts it on /metrics once, with the
 // reason and the capacity's source as its only labels (D-062, D-064: capacity="assumed", "learned" or "ceiling", and a
 // worker that counts its processors says in the line that its capacity is assumed and names transcodeCores). A job at 1.2 times real time or more logs and counts nothing. Names the build adds: the log
 // message "slow job gets no helper" with the attribute reason, and jellyscale_transcode_unhelped_jobs_total{reason}

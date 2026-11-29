@@ -23,10 +23,10 @@ type configRow struct {
 
 // A wrong configuration is named, with what and where, and the server starts nothing:
 // it exits, touches no database and shows no secret.
-func TestJS301BadConfigurationIsNamedAndStartsNothing(t *testing.T) {
+func TestBadConfigurationIsNamedAndStartsNothing(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	good := servertest.Settings(t, db, "127.0.0.1:0")
-	secret := "js301-value-" + servertest.RandomHex(t, 8)
+	secret := "config-value-" + servertest.RandomHex(t, 8)
 	held := servertest.HoldAddress(t)
 	rows := []configRow{
 		{
@@ -148,12 +148,12 @@ type postgresRow struct {
 
 // A wrong Postgres is named with what and where, without its secret, and the server
 // starts nothing: no table is made and it never reports ready.
-func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T) {
+func TestWrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	good := servertest.Settings(t, db, "127.0.0.1:0")
-	wrongPassword := "js301-wrong-" + servertest.RandomHex(t, 8)
+	wrongPassword := "wrong-password-" + servertest.RandomHex(t, 8)
 	otherUser, otherPassword := servertest.NewRole(t)
-	missing := "js301_missing_" + servertest.RandomHex(t, 6)
+	missing := "missing_database_" + servertest.RandomHex(t, 6)
 	closed := servertest.ClosedPort(t)
 	rows := []postgresRow{
 		{
@@ -229,17 +229,17 @@ func TestJS301WrongPostgresIsNamedWithoutItsSecretAndStartsNothing(t *testing.T)
 
 // Only the configuration tells the server where Postgres is. The PG* variables that
 // libpq and pgx read are not its settings.
-func TestJS301PostgresEnvironmentVariablesAreIgnored(t *testing.T) {
+func TestPostgresEnvironmentVariablesAreIgnored(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	env := servertest.Env(db.Password,
 		"PGHOST=nonexistent.invalid",
 		"PGPORT=1",
 		"PGUSER=nobody",
 		"PGPASSWORD=wrong",
-		"PGDATABASE=js301_not_this_one",
+		"PGDATABASE=not_this_database",
 		"PGSSLMODE=require",
-		"PGPASSFILE=/nonexistent/js301-pgpass",
-		"PGSERVICE=js301_none",
+		"PGPASSFILE=/nonexistent/ignored-pgpass",
+		"PGSERVICE=no_such_service",
 		"PGTARGETSESSIONATTRS=standby",
 		"PGOPTIONS=-c default_transaction_read_only=on",
 	)

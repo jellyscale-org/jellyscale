@@ -28,7 +28,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-066: the lease and failover invariants under randomized faults, with real
+// The lease and failover invariants under randomized faults, with real
 // processes. A schedule (faultplan_test.go) is carried out against three or four
 // worker processes of one output version, two stream replicas and five viewers
 // playing forward on two specs, while an observer reads the database every few
@@ -220,7 +220,7 @@ type chaos struct {
 	delays     []delayWindow
 	hits       []workerHit          // The workers a step took away or hurt, and when.
 	judged     map[string]int       // How many jobs each kind of check judged.
-	slowDir    string               // Where the workers' stores are told how slow to be (JS-106).
+	slowDir    string               // Where the workers' stores are told how slow to be.
 	noLive     map[string]time.Time // Since when a spec a viewer waits on has had no job queued or running with a lease.
 }
 
@@ -1038,7 +1038,7 @@ func (c *chaos) delayWorker(i int, step faultStep) {
 	}
 }
 
-// slowStore (JS-106) makes every segment Put of one worker that holds a job's lease take a
+// slowStore makes every segment Put of one worker that holds a job's lease take a
 // lease and a half, its bytes moving the whole time, for the step's length. The worker is not
 // away and not exempt: the invariants hold with the allowance they have. After a clean step the
 // worker's jobs are as they were, judged on the jobs that began a put during it.

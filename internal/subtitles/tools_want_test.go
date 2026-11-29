@@ -1,7 +1,7 @@
 package subtitles
 
 // subtitleWant is what each run returned and logged, observed on the code
-// before JS-112, for ffmpeg exiting 1 with a line on stderr, killed by a
+// before the runs went through internal/mediatool, for ffmpeg exiting 1 with a line on stderr, killed by a
 // signal and cut off by its context.
 var subtitleWant = map[string][3]string{
 	"text": {

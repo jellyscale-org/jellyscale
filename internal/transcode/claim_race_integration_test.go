@@ -15,7 +15,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// The two guards of JS-066's one-owner and one-live-job invariants, run against
+// The two guards of the one-owner and one-live-job invariants, run against
 // each other at the moment they matter, with connections of their own, many
 // rounds, and nothing slowed down: the row lock of a claim (Worker.claim) and
 // the per-spec lock of ensure. The randomized schedules meet both guards as well,

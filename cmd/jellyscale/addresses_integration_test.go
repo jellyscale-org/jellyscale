@@ -12,7 +12,7 @@ import (
 
 // Only the path words of a declared operation are served. What looks like a
 // prefix of /api is an unknown address, and an unclean path is a redirect.
-func TestJS301AddressesOutsideTheDeclaredPaths(t *testing.T) {
+func TestAddressesOutsideTheDeclaredPaths(t *testing.T) {
 	process, base := servertest.StartServing(t, servertest.NewDatabase(t))
 	for _, path := range []string{"/apix", "/api-docs", "/apis/v1"} {
 		answer := servertest.Get(t, base, path)
@@ -48,7 +48,7 @@ func TestJS301AddressesOutsideTheDeclaredPaths(t *testing.T) {
 
 // A replica that takes the migration lock on its first attempt does not say it
 // is waiting for another one.
-func TestJS301NoWaitingLineWhenNobodyHoldsTheLock(t *testing.T) {
+func TestNoWaitingLineWhenNobodyHoldsTheLock(t *testing.T) {
 	process, _ := servertest.StartServing(t, servertest.NewDatabase(t))
 	process.Terminate()
 	process.ExitCode(t)

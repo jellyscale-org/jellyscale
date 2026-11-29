@@ -1,6 +1,6 @@
 package transcode
 
-// JS-112: the runs of ffmpeg and ffprobe in this package that are not the
+// The runs of ffmpeg and ffprobe in this package that are not the
 // encode's own command (that is command.golden's): the audio grid and ffprobe,
 // with and without stdin. They get the arguments, stdin and working directory
 // they always did (testdata/tool_runs.golden, recorded on the code before the

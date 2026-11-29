@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// JS-113 pulls the seam arithmetic (where the video and audio seeks fall and
-// which audio packets are dropped) out of Command into a function with no I/O,
-// and gives Command an encoder description. These checks name what the task
-// implies, so they do not compile until it is built:
+// The seam arithmetic (where the video and audio seeks fall and
+// which audio packets are dropped) comes out of Command into a function with no
+// I/O, and Command gets an encoder description. These checks name what they
+// need, so they do not compile until it is built:
 //
 //	type encoder struct {
 //		videoArgs     []string // -c:v libx264 -preset veryfast -profile:v high -level 51

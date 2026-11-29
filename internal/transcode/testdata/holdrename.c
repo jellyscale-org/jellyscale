@@ -1,8 +1,8 @@
-// An LD_PRELOAD interposer for the JS-159 checks. It holds ffmpeg at the rename that puts its playlist in place
+// An LD_PRELOAD interposer for the cut-segment checks. It holds ffmpeg at the rename that puts its playlist in place
 // (a re-encode's vod playlist is written once, after the last segment's own rename), so that the real ffmpeg is
 // alive with its last segment in place and its playlist not. When the playlist's rename comes it writes the names
-// in the output directory to $JS159_HOLD_DIR/inplace, creates $JS159_HOLD_DIR/reached, and waits until
-// $JS159_HOLD_DIR/release exists. Nothing else is changed.
+// in the output directory to $HOLDRENAME_DIR/inplace, creates $HOLDRENAME_DIR/reached, and waits until
+// $HOLDRENAME_DIR/release exists. Nothing else is changed.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
@@ -16,7 +16,7 @@ static int (*real_rename)(const char *, const char *);
 int rename(const char *from, const char *to) {
 	if (!real_rename)
 		real_rename = dlsym(RTLD_NEXT, "rename");
-	const char *hold = getenv("JS159_HOLD_DIR");
+	const char *hold = getenv("HOLDRENAME_DIR");
 	const char *base = strrchr(to, '/');
 	base = base ? base + 1 : to;
 	static int held;

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// JS-104, failure 2 (TestFaultSchedulesHoldTheLeaseAndFailoverInvariants, seed
+// A failure seen in the merge queue (TestFaultSchedulesHoldTheLeaseAndFailoverInvariants, seed
 // 15803960744879474315 schedule 1, merge queue run 43590049982): a worker began a
 // put of segments/<spec>/4.mp4 3.503 s after its job stopped being its own.
 //
@@ -40,7 +40,7 @@ import (
 // which grows neither with the hold nor with the length of the stop.
 const putAllowance = 350 * time.Millisecond
 
-// JS-105 restated these cases. The worker's lease is kept by one lease keeper on
+// These cases were restated for the lease keeper. The worker's lease is kept by one lease keeper on
 // a connection of its own (the proxy w.keep), and the check before a put is a
 // renewal the keeper sends for the asking job after the ask, which is the same
 // statement as the heartbeat's. So the statement the cases wait for is the nth

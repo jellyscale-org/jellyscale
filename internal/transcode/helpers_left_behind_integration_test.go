@@ -14,7 +14,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-167 (D-046): a helper whose viewers have all seeked away stops within
+// D-046: a helper whose viewers have all seeked away stops within
 // seconds, and its worker is free for the film's new place. The kit is in
 // helpers_left_behind_kit_integration_test.go.
 //
@@ -59,8 +59,8 @@ func TestAHelperWhoseViewerSeekedForwardBeyondItIsEnded(t *testing.T) {
 func TestTwoHelpersWhoseViewerSeekedAwayAreEachEndedCountedAndLogged(t *testing.T) {
 	slow(t)
 	r := newRig(t, nil)
-	// Three slots: the main job and a helper on each of the other two, which is exactly two helpers (JS-168 keeps no
-	// slot for a viewer who has not asked, so a fourth worker would run a third that may have stored nothing at the seek).
+	// Three slots: the main job and a helper on each of the other two, which is exactly two helpers (no slot
+	// is kept for a viewer who has not asked, so a fourth worker would run a third that may have stored nothing at the seek).
 	c := r.cluster(t, clusterOpts{n: 3, lead: 60 * time.Second})
 	s := r.mainStream()
 	c.viewerAt(t, psid(0), 0)
@@ -115,7 +115,7 @@ func TestOneHelperWhoseViewerSeekedAwayAddsOneToTheCounterAndOneLogLine(t *testi
 	slow(t)
 	r := newRig(t, nil)
 	// Two workers: the viewer's job on one and exactly one helper on the other
-	// (three equal workers run two helpers, JS-168).
+	// (three equal workers run two helpers).
 	c := r.cluster(t, clusterOpts{n: 2, lead: 60 * time.Second})
 	sc := r.forwardScene(t, c, "running")
 	before := endedCounts(t, c.ws[c.ids[0]])
@@ -625,7 +625,7 @@ func TestARunningHelperReadsTheViewersAtMostOncePerHalfSecond(t *testing.T) {
 	}
 	was := count()
 	time.Sleep(6 * time.Second)
-	// JS-168: three equal workers run two helpers for the one viewer, and each reads twice a second (invariant 57),
+	// Three equal workers run two helpers for the one viewer, and each reads twice a second (invariant 57),
 	// so the bound is per helper row the spec has, not for one: 12 in 6 seconds each, and two for a look in flight at each end.
 	helpers := len(r.helpersOf(t, r.hash))
 	if helpers < 1 {

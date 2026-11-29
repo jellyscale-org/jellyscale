@@ -22,7 +22,7 @@ func TestSeveralSeeksInOnePlayEachGetTheirSegment(t *testing.T) {
 type seekPlan struct {
 	targets []int // The segments sought, in the order they are sought.
 	last    int   // The film's last segment: it has last+1.
-	ceiling int   // The most segments the run from the start may make (JS-171); 0 is no limit.
+	ceiling int   // The most segments the run from the start may make; 0 is no limit.
 }
 
 // severalSeeks plays the film of the audio at media from its start and seeks as the test above says, with a burnt image subtitle.
@@ -194,7 +194,7 @@ func aSeekThroughAFailover(t *testing.T, s *scannedFilm, reference string) {
 
 // The film read through a store that has no path (an S3 bucket: ffmpeg is given a loopback URL, as in
 // production), where the probe of the audio and the seek's reads are ranged reads of a URL.
-// JS-171: this check ran 229 segments from the film's start for each row, which took 180 seconds for truehd-6 on CI's two CPUs and
+// This check once ran 229 segments from the film's start for each row, which took 180 seconds for truehd-6 on CI's two CPUs and
 // was cut at segment 218 (queue run 45008394219). The film here is 32 segments (31 of 4 seconds and one of 2), the seek is at 17,
 // past half (16) and inside the burnt image subtitle (65 to 73 seconds; segment 17 begins at 68), and the run from the start that
 // the seek's segment is compared with makes 19 segments, at most storeRunCeiling: 17 seconds of the 180 the bound allows, at the

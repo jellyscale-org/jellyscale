@@ -13,7 +13,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-089: with the image track stored (see the kit), a seek into a showing cue
+// With the image track stored (see the kit), a seek into a showing cue
 // costs the film's store no more than any seek: the cue's age is read from the
 // asset store, where the whole track is a few kilobytes.
 
@@ -39,7 +39,7 @@ var ageCases = []struct {
 // segment than the same seek without the track, within the spread of repeated
 // runs; the older cue's read is not above the younger's; and what the cue costs
 // instead is read from the asset store, the stored track at most once, the same
-// for both ages. JS-071's bound grew with the cue's age (0.3 MB for each second).
+// for both ages. The bound for a run that reads the film grew with the cue's age (0.3 MB for each second).
 func TestWithTheTrackStoredASeekIntoALongCueReadsNoMoreOfTheFilmThanAnySeek(t *testing.T) {
 	for _, tc := range ageCases {
 		t.Run(tc.name, func(t *testing.T) {

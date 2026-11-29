@@ -24,7 +24,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-071's checks run a worker's job over a film the library scan has read, as
+// The burn-in checks run a worker's job over a film the library scan has read, as
 // production does, so whatever the build keeps about a track's cues (in the
 // scan, in the asset store, in the job) reaches the run the way it does for a
 // viewer. They read through a meter, which counts what the film's store serves.
@@ -307,7 +307,7 @@ type scannedFilm struct {
 	served        int64  // What the meter served in all by the last seek's first segment.
 	fingerprint   string // Of the track, if it is a file beside the film.
 	shortLoop     bool   // The film's sound is a stream of less than a second played over again (the seek kit): see checkSplice.
-	runCeiling    int    // JS-171: when set, the most segments a run from the film's start (playFromTheStart) may make; 0 is no limit.
+	runCeiling    int    // When set, the most segments a run from the film's start (playFromTheStart) may make; 0 is no limit.
 }
 
 // The size of every film the kit writes, which its specs ask for: a larger one
@@ -392,7 +392,7 @@ func (s *scannedFilm) burnt() {
 
 // fresh forgets the jobs, the viewers and the segments of the earlier runs. The test's workers are ended while it does
 // and started again after, with the new segments: forgetting the nodes under a live worker would meet its writes and
-// make it take itself for dead (BL-178).
+// make it take itself for dead.
 func (s *scannedFilm) fresh(t *testing.T) {
 	t.Helper()
 	s.rig.whileWorkersAreStopped(func() {
@@ -458,9 +458,8 @@ func (s *scannedFilm) firstSegment(t *testing.T, j *Jobs, read func() int64, n, 
 // meter, and what it read to make its first segment: the bytes from below the
 // end of that segment's place in the film (re-reads count again), when the
 // segment was stored. The meter's whole count also holds what ffmpeg reads
-// ahead while it encodes, which grows when the machine is busy (JS-071's lead
-// correction: checks on that count failed under load with nothing wrong), so
-// it is kept in s.served and only logged. It then asks for the next count-1
+// ahead while it encodes, which grows when the machine is busy (checks on that
+// count failed under load with nothing wrong), so it is kept in s.served and only logged. It then asks for the next count-1
 // segments.
 func (s *scannedFilm) seek(t *testing.T, cut, count int, burnt bool, rate int) int64 {
 	t.Helper()

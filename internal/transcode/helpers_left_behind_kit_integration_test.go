@@ -20,7 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// The kit for JS-167's checks: a helper whose viewers have all moved away from
+// The kit for the left-behind helper checks: a helper whose viewers have all moved away from
 // it ends, and its worker is free for the film's new place (D-046).
 //
 // The workers are in this process (each with its own pool, as r.worker makes
@@ -69,7 +69,7 @@ type clusterOpts struct {
 	heartbeat time.Duration // 3 s when zero.
 	idle      time.Duration
 	noHelpers bool
-	cores     float64 // The cores each worker declares; one slot's worth (1) when zero. JS-168's checks give the cost of one job, 0.8.
+	cores     float64 // The cores each worker declares; one slot's worth (1) when zero. The room-sharing checks give the cost of one job, 0.8.
 	// proxied sends the statements of every worker but the first through a proxy
 	// (c.proxy), which the test delays, holds and reads; the first runs the viewer's
 	// own job, direct, and the others start after the viewer's first segment.

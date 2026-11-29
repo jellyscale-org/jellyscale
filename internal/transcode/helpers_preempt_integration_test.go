@@ -13,8 +13,8 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// A new viewer never waits behind a helper (JS-072). Helpers fill every
-// worker with room (no room is kept for a viewer who has not asked, JS-168,
+// A new viewer never waits behind a helper. Helpers fill every
+// worker with room (no room is kept for a viewer who has not asked,
 // D-046), so a second viewer has no free slot; it takes a helper's, and the
 // helper's chunk falls back to the job that asked for help.
 //

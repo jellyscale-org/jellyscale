@@ -15,7 +15,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-078: an asset that is put after the asset sweep read its state is never
+// An asset that is put after the asset sweep read its state is never
 // deleted by that sweep (QA, 2026-11-17). The sweep lists a store, reads what
 // Postgres says is current or being written, and then deletes what it judged an
 // orphan; a scan or a job that puts the same key after the read was judged by

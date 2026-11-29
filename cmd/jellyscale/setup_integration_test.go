@@ -16,7 +16,7 @@ const replicaCount = 4
 
 // A set-up stopped before the mark is made leaves the database as it was, and the
 // next start finishes it. It is not mistaken for someone else's data.
-func TestJS301StoppedSetUpIsFinishedByTheNextStart(t *testing.T) {
+func TestStoppedSetUpIsFinishedByTheNextStart(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	cfg := servertest.ConfigFile(t, servertest.Settings(t, db, "127.0.0.1:0"))
 	env := servertest.Env(db.Password)
@@ -29,7 +29,7 @@ func TestJS301StoppedSetUpIsFinishedByTheNextStart(t *testing.T) {
 	if out := stopped.Out().String(); !strings.Contains(out, servertest.RefusedLine) || !strings.Contains(out, "while migrating the database") {
 		t.Errorf("the output does not say the migration stopped:\n%s", out)
 	}
-	if strings.Contains(stopped.Out().String(), "js301:") {
+	if strings.Contains(stopped.Out().String(), "test set-up stop:") {
 		t.Errorf("the output shows Postgres's own error text:\n%s", stopped.Out().String())
 	}
 	if got := servertest.TablesIn(t, db.Name); len(got) != 0 {
@@ -45,7 +45,7 @@ func TestJS301StoppedSetUpIsFinishedByTheNextStart(t *testing.T) {
 
 // A database jellyscale cannot run on is refused, and kept as it is: its data is
 // not touched and no mark is made.
-func TestJS301ADatabaseItCannotRunOnIsRefusedAndKeptAsItIs(t *testing.T) {
+func TestADatabaseItCannotRunOnIsRefusedAndKeptAsItIs(t *testing.T) {
 	t.Run("one holding tables jellyscale did not set up", func(t *testing.T) {
 		db := servertest.NewDatabase(t)
 		servertest.RunSQL(t, db.Name, "CREATE TABLE someone_elses (id integer); INSERT INTO someone_elses VALUES (1)")
@@ -112,7 +112,7 @@ func refusedAt(t *testing.T, db servertest.Database, fragments ...string) {
 // Replicas started together on an empty database all come up and agree. The first
 // holds the migration, so the others find the lock taken and wait. Until the release
 // every one of them is refused as starting up. The release lets them go at once.
-func TestJS301ReplicasStartedTogetherAllComeUpAndAgree(t *testing.T) {
+func TestReplicasStartedTogetherAllComeUpAndAgree(t *testing.T) {
 	db := servertest.NewDatabase(t)
 	release := servertest.HoldMarkCreation(t, db.Name)
 	cfg := servertest.ConfigFile(t, servertest.Settings(t, db, "127.0.0.1:0"))

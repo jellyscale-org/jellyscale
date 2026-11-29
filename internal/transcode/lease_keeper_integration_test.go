@@ -19,7 +19,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-105: one lease keeper for every leased job, so a hung call cannot keep a job
+// One lease keeper for every leased job, so a hung call cannot keep a job
 // past its lease. The checks hold a worker's every database connection
 // (testenv.DBProxy.Hold: open, passing nothing, Postgres running on) and look,
 // with the test reading Postgres directly, at what the worker does with its
@@ -32,7 +32,7 @@ import (
 // judges how long anything took; what is compared is the moment a thing was seen
 // to end against the lease Postgres holds, which the worker aims to beat by the
 // cutMargin (0.5 s), and a hang is bounded by many leases. These compile only
-// once testenv.DBProxy has Hold and Release (JS-105 builds them with this task).
+// once testenv.DBProxy has Hold and Release (built together with these checks).
 
 const keeperHang = 90 * time.Second // Only bounds a hang: the checks judge nothing by it.
 
@@ -494,7 +494,7 @@ func TestASlowDatabaseCostsNoJobItsLeaseOrItsWorker(t *testing.T) {
 	s.play(s.jobs, r.spec, psid(0), 1, count)
 	// A third of the heartbeat, the least the criterion asks: a connection made
 	// meanwhile (a new one takes several round trips) must still fit the fenced
-	// put's check of half a lease (5 s), which JS-105 does not change.
+	// put's check of half a lease (5 s), which the lease keeper does not change.
 	const delay = time.Second
 	began := time.Now()
 	w.delay(delay) // The delay begins with the job running; TestASlowDatabaseSetBeforeTheClaim... sets it before the claim.
@@ -557,8 +557,8 @@ func TestASlowDatabaseCostsNoJobItsLeaseOrItsWorker(t *testing.T) {
 }
 
 // A worker stopped (SIGSTOP) past its lease gives its job up as cancelled, never
-// failed, when it continues, and begins no put after the lease ran out (JS-066,
-// JS-104) with the lease kept by the lease keeper: its timer fires as the
+// failed, when it continues, and begins no put after the lease ran out,
+// with the lease kept by the lease keeper: its timer fires as the
 // process goes on, not after another heartbeat. The lease is read once the worker
 // is stopped, where nothing can renew it.
 func TestAWorkerStoppedPastItsLeaseGivesTheJobUpCancelledAndStoresNothingAfter(t *testing.T) {
