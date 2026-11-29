@@ -4,7 +4,6 @@
 package mediatool
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -71,14 +70,24 @@ func Extracting(window time.Duration) bool {
 // Options.Stall. The context was not the one that ended.
 var ErrStalled = errors.New("the tool made no progress")
 
+// ErrOutput keeps a tool's output limit distinct from a failure in the file.
+var ErrOutput = errors.New("the tool wrote more than 8 MiB of output")
+
+const (
+	outputLimit    = 8 << 20
+	errorTailLimit = 64 << 10
+)
+
 // Result is what the tool wrote. Combined is both, interleaved as they came.
+// Stderr is only ever the end of the error output, and so is Combined once the
+// output bound is passed: the final lines say why the tool stopped.
 type Result struct {
 	Stdout, Stderr, Combined []byte
 }
 
 // Error is a failed run. Its text is the cause's, so a caller that adds the
 // tool's output to it writes what it always did. Err is nil when the tool exited
-// 0 but wrote text under AnyOutputIsFailure.
+// 0 but wrote text under AnyOutputIsFailure without passing the output bound.
 type Error struct {
 	Err    error
 	Output string // What the tool wrote, trimmed
@@ -102,7 +111,7 @@ func (e *Error) Unwrap() error { return e.Err }
 // the file.
 func FileFailure(err error) bool {
 	var failed *Error
-	if !errors.As(err, &failed) || failed.cut || strings.Contains(failed.Output, "No space left on device") {
+	if !errors.As(err, &failed) || failed.cut || errors.Is(failed.Err, ErrOutput) || strings.Contains(failed.Output, "No space left on device") {
 		return false
 	}
 	if failed.Err == nil {
@@ -165,9 +174,9 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 	}
 	cmd := Command(ctx, tool, args...)
 	cmd.Dir, cmd.Stdin, cmd.WaitDelay = o.Dir, o.Stdin, o.WaitDelay
-	var out, errOut, all bytes.Buffer
-	var mu sync.Mutex
-	cmd.Stdout, cmd.Stderr = &tee{&mu, &out, &all}, &tee{&mu, &errOut, &all}
+	captured := &outputCapture{}
+	cmd.Stdout = outputWriter{capture: captured}
+	cmd.Stderr = outputWriter{capture: captured, stderr: true}
 	err := Start(cmd)
 	if err == nil {
 		if o.Stall > 0 {
@@ -180,25 +189,84 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 	if err != nil && errors.Is(context.Cause(ctx), ErrStalled) {
 		err = ErrStalled
 	}
-	res := Result{out.Bytes(), errOut.Bytes(), all.Bytes()}
-	text := strings.TrimSpace(all.String())
+	res, outputExceeded := captured.finish()
+	if outputExceeded {
+		err = errors.Join(err, ErrOutput)
+	}
+	text := strings.TrimSpace(string(res.Combined))
 	if err != nil || (o.Output == AnyOutputIsFailure && text != "") {
 		return res, &Error{Err: err, Output: text, cut: ctx.Err() != nil}
 	}
 	return res, nil
 }
 
-// tee writes to a buffer of its own and to the one both streams share.
-type tee struct {
-	mu        *sync.Mutex
-	own, both *bytes.Buffer
+// outputCapture drains a flooded tool without holding its discarded output, so
+// the run can reach the final error lines.
+type outputCapture struct {
+	mu             sync.Mutex
+	stdout, stderr []byte
+	combined       []byte
+	total          int
+	outputExceeded bool
 }
 
-func (t *tee) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.own.Write(p)
-	return t.both.Write(p)
+func (capture *outputCapture) write(stderr bool, data []byte) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+
+	if !capture.outputExceeded && len(data) > outputLimit-capture.total {
+		capture.outputExceeded = true
+	}
+	if !capture.outputExceeded {
+		capture.total += len(data)
+	}
+	if stderr {
+		capture.stderr = keepTail(capture.stderr, data, errorTailLimit)
+	} else {
+		capture.stdout = keepPrefix(capture.stdout, data, outputLimit)
+	}
+	if capture.outputExceeded {
+		capture.combined = keepTail(capture.combined, data, errorTailLimit)
+		return
+	}
+	capture.combined = keepPrefix(capture.combined, data, outputLimit)
+}
+
+func (capture *outputCapture) finish() (Result, bool) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return Result{Stdout: capture.stdout, Stderr: capture.stderr, Combined: capture.combined}, capture.outputExceeded
+}
+
+type outputWriter struct {
+	capture *outputCapture
+	stderr  bool
+}
+
+func (writer outputWriter) Write(data []byte) (int, error) {
+	writer.capture.write(writer.stderr, data)
+	return len(data), nil
+}
+
+func keepPrefix(kept, data []byte, limit int) []byte {
+	remaining := limit - len(kept)
+	if remaining <= 0 {
+		return kept
+	}
+	return append(kept, data[:min(len(data), remaining)]...)
+}
+
+func keepTail(kept, data []byte, limit int) []byte {
+	if len(data) >= limit {
+		return append(kept[:0], data[len(data)-limit:]...)
+	}
+	excess := len(kept) + len(data) - limit
+	if excess <= 0 {
+		return append(kept, data...)
+	}
+	copy(kept, kept[excess:])
+	kept = kept[:len(kept)-excess]
+	return append(kept, data...)
 }
 
 // watchStall calls stalled once the process has made no progress for o.Stall,
