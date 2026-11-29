@@ -684,6 +684,11 @@ func TestARereadNeverKeepsTrackIdentitiesForADifferentList(t *testing.T) {
 	// As though the earlier reader had listed the two the other way round.
 	deploy.exec(`UPDATE readings SET tracks = jsonb_set(jsonb_set(tracks, '{tracks,0}', tracks->'tracks'->1), '{tracks,1}', tracks->'tracks'->0)
 		WHERE id::text = $1`, first.ID)
+	// Under another stored key the update would empty the list, and prove nothing.
+	if swapped := deploy.number(`SELECT count(*) FROM readings WHERE id::text = $1
+		AND jsonb_array_length(tracks->'tracks') = 2`, first.ID); swapped != 1 {
+		t.Fatalf("the stored tracks were not the two under the key tracks after the swap")
+	}
 	deploy.awaitReread(first.ID, deploy.asOlderReader(first.ID))
 	reordered := deploy.awaitRead("films", key)
 	if reordered.TrackList == first.TrackList || !slices.EqualFunc(reordered.tracks(t).Tracks, first.tracks(t).Tracks, sameTrack) {
