@@ -126,7 +126,7 @@ func TestPosingSignInShowsAsANewDeviceTheOperatorCanEnd(t *testing.T) {
 	if deploy.grants() == 0 {
 		t.Fatalf("the sign-ins kept no provider grant")
 	}
-	if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"]); code != 0 {
+	if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"], "--all"); code != 0 {
 		t.Fatalf("account sign-out exited %d:\n%s", code, out)
 	}
 	for _, credential := range []string{first, second} {
@@ -175,7 +175,7 @@ func TestCodeGivesAtMostOneDeviceAndOnlyWhileTheAccountMayUseIt(t *testing.T) {
 			}
 		}, http.StatusUnauthorized, "sign-in-ended"},
 		{"account signed out", func(t *testing.T, deploy *deployment, _ *phone, _, subject string) {
-			if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"]); code != 0 {
+			if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"], "--all"); code != 0 {
 				t.Fatalf("account sign-out exited %d:\n%s", code, out)
 			}
 		}, http.StatusUnauthorized, "sign-in-ended"},
