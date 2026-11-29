@@ -26,17 +26,17 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 }
 
 const insertRow = `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, content_identity, read_key, state,
-		changed_scan, hidden_since, added_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $9 = 'hidden' THEN now() END, $11)`
+		awaited, changed_scan, hidden_since, added_at)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $9 = 'hidden' THEN now() END, $12)`
 
 const updateRow = `UPDATE media_sources SET item_id = $2, location = $3, store_key = $4, object_etag = $5, size = $6,
-		content_identity = $7, read_key = $8, state = $9, changed_scan = $10,
+		content_identity = $7, read_key = $8, state = $9, awaited = $10, changed_scan = $11,
 		hidden_since = CASE WHEN $9 = 'hidden' THEN COALESCE(hidden_since, now()) END
 	WHERE id = $1`
 
 func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error {
 	values := []any{changed.ID, changed.Title, changed.Location, changed.Key, changed.Token, changed.Size,
-		changed.Identity, changed.ReadKey, changed.State, scanID}
+		changed.Identity, changed.ReadKey, changed.State, changed.Awaited, scanID}
 	if changed.stored == nil {
 		_, err := tx.Exec(ctx, insertRow, append(values, changed.addedAt)...)
 		return err

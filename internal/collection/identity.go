@@ -110,7 +110,7 @@ func identify(ctx context.Context, found *listing, locations []Location, known *
 			read = append(read, file)
 			continue
 		}
-		found.unread++
+		found.unreadFiles = append(found.unreadFiles, file)
 		found.untouched[file.Location] = append(found.untouched[file.Location], file.Key)
 		found.notes = append(found.notes, fmt.Sprintf("Could not read %s in location %s: %s. It is taken at the next scan.",
 			file.Key, file.Location, faultWords(failures[index])))

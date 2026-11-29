@@ -23,7 +23,7 @@ type counts struct {
 }
 
 func (known *catalogue) counts(decided losses) counts {
-	totals := counts{Hidden: decided.hidden, Extras: known.found.extras, Unsure: known.unsure, Unread: known.found.unread}
+	totals := counts{Hidden: decided.hidden, Extras: known.found.extras, Unsure: known.unsure, Unread: len(known.found.unreadFiles)}
 	for _, held := range known.heldCount() {
 		totals.Held += held
 	}
@@ -47,13 +47,14 @@ func (known *catalogue) counts(decided losses) counts {
 
 // settle decides, once the files are written, what is held or hidden and what
 // each title shows. It returns the counts and the report's other lines.
-func (known *catalogue) settle(confirmed []string) (counts, []string) {
-	decided := known.decideMissing(confirmed)
+func (known *catalogue) settle(decided losses) (counts, []string) {
+	missing := known.decideMissing(&decided)
 	known.settleHidden()
 	known.linkCuts()
 	lines := append([]string{}, known.found.unanswered...)
 	lines = append(lines, known.found.notes...)
-	lines = append(lines, decided.notes...)
+	lines = append(lines, missing...)
+	lines = append(lines, known.waitingLines()...)
 	lines = append(lines, known.duplicates()...)
 	lines = append(lines, known.notJoined()...)
 	lines = append(lines, known.choosePictures()...)

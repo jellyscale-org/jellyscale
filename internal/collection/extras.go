@@ -8,14 +8,15 @@ import (
 
 var (
 	// A number after an extra word counts it; one of four digits is a year.
-	extraWord = regexp.MustCompile(`(?i)(?:trailer|sample|featurette|behind[ ._-]*the[ ._-]*scenes|deleted[ ._-]*scenes|interview)(?:[ ._-]*\d{1,3})?[)\]]?$`)
+	extraWord  = regexp.MustCompile(`(?i)(?:trailer|sample|featurette|behind[ ._-]*the[ ._-]*scenes|deleted[ ._-]*scenes|interview)(?:[ ._-]*\d{1,3})?[)\]]?$`)
+	sampleWord = regexp.MustCompile(`(?i)^sample`)
 	// afterYear is a name that ends with a film's year.
 	afterYear = regexp.MustCompile(`[^ ._()\[\]-].*?[ ._-]*[(\[]?\b(?:18[89]\d|19\d\d|20\d\d)[)\]]?$`)
 	// onlyNumber is a bare episode code and nothing else.
 	onlyNumber = regexp.MustCompile(`(?i)^(?:episode[ ._-]*|e)?\d{1,3}$`)
 )
 
-var extrasFolders = []string{"extras", "featurettes", "trailers", "samples", "behind the scenes", "deleted scenes", "interviews"}
+var extrasFolders = []string{"extras", "featurettes", "trailers", "samples", "sample", "behind the scenes", "deleted scenes", "interviews"}
 
 func isExtrasFolder(name string) bool { return slices.Contains(extrasFolders, fold(name)) }
 
@@ -23,6 +24,15 @@ func isExtrasFolder(name string) bool { return slices.Contains(extrasFolders, fo
 // brackets. After an episode, a dot or a space sets a word apart as its title.
 func attached(join string) bool {
 	return !strings.ContainsAny(join, " ._") && strings.ContainsAny(join, "-([")
+}
+
+// endsInReleaseWords says that a film's year is followed by words about how its
+// file was made. A film's name comes before its year, so a sample named after
+// those is not part of it.
+func endsInReleaseWords(name string) bool {
+	_, year, after := splitAtYear(spacing.Replace(name))
+	words := strings.FieldsFunc(after, func(letter rune) bool { return strings.ContainsRune(" ()[]{}", letter) })
+	return year != 0 && slices.ContainsFunc(words, isReleaseWord)
 }
 
 // isExtraName says whether a video's name ends by saying that it is an extra.
@@ -47,7 +57,7 @@ func isExtraName(stem, folder string, beside []string) bool {
 		return true
 	}
 	withoutTags := strings.TrimRight(tmdbID.ReplaceAllString(imdbID.ReplaceAllString(before, ""), ""), " ")
-	if !isEpisode && afterYear.MatchString(withoutTags) {
+	if !isEpisode && (afterYear.MatchString(withoutTags) || sampleWord.MatchString(stem[found[0]:]) && endsInReleaseWords(withoutTags)) {
 		return true
 	}
 	return slices.ContainsFunc(beside, func(neighbour string) bool {

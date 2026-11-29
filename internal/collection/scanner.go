@@ -129,11 +129,11 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string
 	if err := identify(ctx, found, scanner.Locations, known); err != nil {
 		return counts{}, nil, err
 	}
-	known.follow()
+	decided := known.follow(confirmed)
 	known.revealFound()
 	if err := known.writeBatches(ctx, held); err != nil {
 		return counts{}, nil, err
 	}
-	totals, lines := known.settle(confirmed)
+	totals, lines := known.settle(decided)
 	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, lines)
 }

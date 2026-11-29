@@ -51,7 +51,8 @@ type listing struct {
 	notes      []string
 	images     map[string]map[string]store.Object // By location and key.
 	extras     int
-	unread     int
+	// unreadFiles are the videos that could not be read.
+	unreadFiles []*foundFile
 }
 
 // listLocations lists every declared location and reads what its names say.

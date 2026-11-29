@@ -117,7 +117,7 @@ func (known *catalogue) followShows() {
 			rows = append(rows, known.rowsOf[episode.ID]...)
 		}
 		present := known.presentRows(rows)
-		if len(present) == 0 {
+		if len(present) == 0 || known.waits(show) {
 			continue
 		}
 		follows := follower{
@@ -147,7 +147,7 @@ func (known *catalogue) followShows() {
 func (known *catalogue) followTitles() {
 	for _, owner := range known.live(kindFilm, kindEpisode) {
 		present := known.presentRows(known.rowsOf[owner.ID])
-		if len(present) == 0 {
+		if len(present) == 0 || known.waits(owner) {
 			continue
 		}
 		if from := known.follows(owner).keyFrom(present); from != nil {
@@ -176,20 +176,34 @@ func (known *catalogue) takeName(owner *title, read reading) {
 	owner.Name, owner.Label = read.Name, read.Label
 }
 
-// splitVersions moves each version that was renamed away from its title, with
-// all its rows. Versions leaving one episode for one name stay together.
-func (known *catalogue) splitVersions(owner *title) {
+// leavingVersions are the versions that were renamed away from their title, each
+// with all its rows. None leaves when that would take the title's last file
+// that is there, as when it waits for a file and so keeps its name.
+func (known *catalogue) leavingVersions(owner *title) [][]*row {
 	follows := known.follows(owner)
-	episodes := map[string]*title{}
+	var leaving [][]*row
+	taken := 0
 	for _, version := range versionsOf(known.rowsOf[owner.ID]) {
 		present := known.presentRows(version)
-		if len(present) == 0 || !follows.renamed(present) || slices.ContainsFunc(present, follows.reads) {
+		if len(present) == 0 || !follows.renamed(present) || slices.ContainsFunc(present, follows.reads) || firstListed(present) == nil {
 			continue
 		}
+		leaving = append(leaving, version)
+		taken += len(present)
+	}
+	if taken == len(known.presentRows(known.rowsOf[owner.ID])) {
+		return nil
+	}
+	return leaving
+}
+
+// splitVersions moves each version that was renamed away from its title.
+// Versions leaving one episode for one name stay together.
+func (known *catalogue) splitVersions(owner *title) {
+	episodes := map[string]*title{}
+	for _, version := range known.leavingVersions(owner) {
+		present := known.presentRows(version)
 		from := firstListed(present)
-		if from == nil {
-			continue
-		}
 		var target *title
 		switch {
 		case owner.Kind == kindFilm:

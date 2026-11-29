@@ -48,6 +48,9 @@ ALTER TABLE media_sources
     -- held: missing, but still listed until it is found or confirmed gone.
     ADD COLUMN state text NOT NULL DEFAULT 'present' CHECK (state IN ('present', 'held', 'hidden')),
     ADD COLUMN hidden_since timestamptz,
+    -- Hidden, but its location may only be away: until the file is there again
+    -- or believed gone, its title is not renamed or joined.
+    ADD COLUMN awaited boolean NOT NULL DEFAULT false,
     -- What the last finished scan left: a scan decides what is lost from this.
     ADD COLUMN finished_state text,
     ADD COLUMN finished_location text,

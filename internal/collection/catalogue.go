@@ -49,6 +49,7 @@ type rowData struct {
 	Identity      string
 	ReadKey       string
 	State         string
+	Awaited       bool // Hidden, and waited for where it was.
 }
 
 type row struct {
@@ -61,6 +62,8 @@ type row struct {
 
 	file    *foundFile // The listed video this row took in this scan.
 	renamed bool       // It took a file of the same bytes that reads otherwise.
+	// mayStillBeThere marks a file not listed that can't be believed gone.
+	mayStillBeThere bool
 	// foundAt is where the row was when the scan started.
 	foundAt struct{ location, key string }
 }
@@ -136,7 +139,7 @@ func (known *catalogue) take(file *foundFile, taken *row) {
 	taken.file = file
 	taken.Location, taken.Key = file.Location, file.Key
 	taken.Token, taken.Size, taken.Identity = file.Token, file.Size, file.Identity
-	taken.ReadKey, taken.State = file.read.key(), statePresent
+	taken.ReadKey, taken.State, taken.Awaited = file.read.key(), statePresent, false
 }
 
 func (known *catalogue) moveRow(moved *row, to string) {

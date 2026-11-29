@@ -64,9 +64,11 @@ func (known *catalogue) joinAll(kind string, partnersOf func(*title) []*title) {
 		unsure[candidate] = ambiguous(partnersOf(candidate))
 	}
 	for _, keeper := range known.live(kind) {
-		for keeper.MergedInto == "" && !unsure[keeper] {
+		for keeper.MergedInto == "" && !unsure[keeper] && !known.waits(keeper) {
 			partners := partnersOf(keeper)
-			newer := slices.IndexFunc(partners, func(other *title) bool { return other.created > keeper.created && !unsure[other] })
+			newer := slices.IndexFunc(partners, func(other *title) bool {
+				return other.created > keeper.created && !unsure[other] && !known.waits(other)
+			})
 			if newer < 0 {
 				break
 			}

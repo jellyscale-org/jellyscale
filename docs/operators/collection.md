@@ -35,7 +35,7 @@ A folder that has named a film, such as `movie.mkv` alone in it, goes on naming 
 
 ## Naming shows
 
-Keep a show in a folder named after it, with its year, and a folder for each season: `Example Show (2009)/Season 01/Example Show - S01E02 - Title.mkv`. `1x02`, and in a season folder `02 - Title`, also work. Specials go in `Specials` or `Season 00`. A file of several episodes is named `S01E01-E02`.
+Keep a show in a folder named after it, with its year, and a folder for each season: `Example Show (2009)/Season 01/Example Show - S01E02 - Title.mkv`. `1x02`, and in a season folder `02 - Title`, also work. A season folder may also be `S01`. Specials go in `Specials` or `Season 00`. A file of several episodes is named `S01E01-E02`; `S01E01-02`, `S01E01E02E03` and `1x01-1x02` also work. Two or more digits straight after a dash are a further episode, so put spaces around the dash before a title that starts with a number: `S01E02 - 24 Hours`.
 
 A folder with a year and one without are two shows, even with one name. Add the year to join them.
 
@@ -46,8 +46,9 @@ They are left out when the name **ends** by saying what they are (trailer, sampl
 - after a film's year: `Example Film (2001)-trailer.mkv`, `Example Film (2001) - Trailer 2.mkv`
 - attached to an episode code by a dash or brackets, **with no space**: `Example Show S01E02-trailer.mkv`
 - after the name of a video beside it: `Example Film-trailer.mkv` next to `Example Film.mkv`
+- for a sample, after the words that follow a film's year: `Example.Film.2001.1080p.x264-GRP.sample.mkv`
 
-or when they are in a folder named `Extras`, `Featurettes`, `Trailers`, `Samples`, `Behind the Scenes`, `Deleted Scenes` or `Interviews` inside a film's or a show's folder.
+or when they are in a folder named `Extras`, `Featurettes`, `Trailers`, `Samples`, `Sample`, `Behind the Scenes`, `Deleted Scenes` or `Interviews` inside a film's or a show's folder.
 
 Words set apart after an episode code are the episode's title, whatever they say: `S01E02 - The Interview` is an episode, and a trailer named `S01E02 - Trailer` is listed as a version of episode 2. A video named any other way is listed.
 
@@ -80,5 +81,7 @@ jellyscale scan request --config <file> --gone <location>
 ```
 
 A location you take out of the configuration is not held: its films are hidden unless a declared location has them. Copy them first.
+
+**Nothing is renamed or joined while files may only be away.** That is so while a location doesn't answer, answers empty, or has lost more than half of its files, even when their copies are elsewhere: it may be a disk that isn't mounted. It is also so for a film with a held file, or one that couldn't be read. Each film keeps its old name and plays through its copy, and the report says what is waited for. The change goes through when the files are there again, when you take the location out of the configuration, or when you confirm with `--gone`. So if you move and rename most of a location's films elsewhere, run `--gone` once you are done.
 
 For an unmounted volume to be noticed, point a disk location at a folder inside the volume, not at the mount point.

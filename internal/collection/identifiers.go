@@ -47,7 +47,7 @@ func (known *catalogue) adoptIdentifiers() {
 	for _, owner := range known.live(kindFilm, kindShow) {
 		adoptedTMDB := cmp.Or(only(tmdb[owner.ID]), owner.TMDB)
 		adoptedIMDb := cmp.Or(only(imdb[owner.ID]), owner.IMDb)
-		if adoptedTMDB == owner.TMDB && adoptedIMDb == owner.IMDb {
+		if adoptedTMDB == owner.TMDB && adoptedIMDb == owner.IMDb || known.waits(owner) {
 			continue
 		}
 		owner.TMDB, owner.IMDb = adoptedTMDB, adoptedIMDb

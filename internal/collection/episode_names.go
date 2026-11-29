@@ -13,12 +13,16 @@ type episodeCode struct {
 }
 
 var (
-	// The first group of each is the code itself.
-	seasonEpisode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(s(\d{1,2})[ ._-]?e(\d{1,3})(?:-?e(\d{1,3}))?)(?:[^a-z0-9]|$)`)
-	crossEpisode  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((\d{1,2})x(\d{2,3}))(?:[^a-z0-9]|$)`)
+	// The first group of each is the code itself, and the fourth the further
+	// episodes of a file that holds several: each with its E or its season, else
+	// two or more digits straight after a dash. Words set apart by spaces are the
+	// episode's title.
+	seasonEpisode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(s(\d{1,2})[ ._-]?e(\d{1,3})((?:[ ._]*-[ ._]*(?:s\d{1,2})?e\d{1,3}|e\d{1,3}|-\d{2,3})*))(?:[^a-z0-9]|$)`)
+	crossEpisode  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((\d{1,2})x(\d{2,3})((?:[ ._]*-[ ._]*\d{1,2}x\d{2,3}|-\d{2,3})*))(?:[^a-z0-9]|$)`)
+	lastDigits    = regexp.MustCompile(`\d+$`)
 	// bareEpisode is a number alone, which only a season folder explains.
 	bareEpisode  = regexp.MustCompile(`(?i)^((?:episode[ ._-]*|e)?(\d{1,3}))(?:$|[ ._()\[\]-])`)
-	seasonFolder = regexp.MustCompile(`(?i)^(?:season[ ._-]*(\d{1,3})|specials)$`)
+	seasonFolder = regexp.MustCompile(`(?i)^(?:(?:season[ ._-]*|s)(\d{1,3})|specials)$`)
 )
 
 // seasonOfFolder is the season a folder holds; specials are season 0.
@@ -47,10 +51,12 @@ func findEpisodeCode(stem string) (episodeCode, bool) {
 			continue
 		}
 		code := episodeCode{Start: found[2], End: found[3], Season: number(stem, found, 2), First: number(stem, found, 3)}
-		code.Last = code.First
-		if pattern == seasonEpisode {
-			code.Last = max(code.First, number(stem, found, 4))
+		further := ""
+		if found[8] >= 0 {
+			further = stem[found[8]:found[9]]
 		}
+		last, _ := strconv.Atoi(lastDigits.FindString(further)) // 0 for none.
+		code.Last = max(code.First, last)
 		return code, true
 	}
 	return episodeCode{}, false
@@ -76,7 +82,7 @@ func episodeTitle(after string) string {
 	text := bracketGroup.ReplaceAllString(spacing.Replace(after), " ")
 	var words []string
 	for _, token := range strings.Fields(text) {
-		if isReleaseWord(token) {
+		if isReleaseWord(strings.Trim(token, "-")) {
 			break
 		}
 		words = append(words, token)

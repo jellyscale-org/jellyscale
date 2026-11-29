@@ -12,6 +12,7 @@ What exists: finding files, naming them, reading what a file holds, and keeping 
 
 - **Present, held, hidden:** what a file's record is. **Held:** missing, but still listed and refused at Play, because it can't be believed gone: its location lost more than half of its films, or it can't be recognised elsewhere. **Hidden:** not listed.
 - **Covered:** a missing file whose bytes a listed file holds. It is hidden, never held.
+- **May only be away:** a location that doesn't answer, answers empty, or has lost more than half of its files, copies elsewhere or not. While a title's file may still be there (in such a location, held, or not readable), the title is neither renamed nor joined; it plays through a copy under its old name.
 - **A hidden title** has no present or held file. It is in no list, and comes back with its history when a file of it is found again. After 30 days it counts as **removed**: only what the server made from it may then be cleared. No title and no file record is ever deleted.
 - **Join:** two films, or two shows, that turn out to be one become one under the older, and the newer's ID resolves to it. Renaming back does not undo it. Episodes never join: two listed with the same numbers are reported.
 
