@@ -1,13 +1,12 @@
 //go:build integration
 
-package checks_test
+package store_test
 
 import (
 	"bytes"
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,9 +18,9 @@ const answerBound = 100 * time.Second
 // putStallBound is ten times the 30 seconds a Put attempt may make no progress.
 const putStallBound = 310 * time.Second
 
-// The production bounds end a Stat that nothing answers, and a Put whose first
-// attempt stalls is sent again with the same bytes. Both run at once, so the
-// check takes as long as the stalled Put's first attempt. Nothing here asserts a
+// At the production bounds, a Stat that nothing answers fails, and a Put whose
+// first attempt stalls is sent again with the same bytes. Both run at once, so
+// the check takes as long as the stalled attempt. Nothing here asserts a
 // duration: each wait is a hang guard, ten times what a right build takes.
 func TestTheProductionBoundsEndAHungStatAndAStalledPut(t *testing.T) {
 	// Cleanups run last in first out: each release is registered after its
@@ -37,7 +36,7 @@ func TestTheProductionBoundsEndAHungStatAndAStalledPut(t *testing.T) {
 	arrivals := make(chan []byte, 4)
 	attempts := new(atomic.Int64)
 	stallRelease := make(chan struct{})
-	stalledServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	stalledEndpoint, _ := fakeS3(t, func(writer http.ResponseWriter, request *http.Request) {
 		data, _ := io.ReadAll(request.Body)
 		arrivals <- data
 		if attempts.Add(1) == 1 {
@@ -49,11 +48,10 @@ func TestTheProductionBoundsEndAHungStatAndAStalledPut(t *testing.T) {
 		}
 		writer.Header().Set("ETag", `"second"`)
 		writer.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(stalledServer.Close)
+	})
 	t.Cleanup(func() { close(stallRelease) })
 	hungStore := s3At(t, hungEndpoint, "")
-	stalledStore := s3At(t, stalledServer.URL, "")
+	stalledStore := s3At(t, stalledEndpoint, "")
 
 	t.Run("a Stat that nothing answers fails", func(t *testing.T) {
 		t.Parallel()

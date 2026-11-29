@@ -45,7 +45,7 @@ func TestS3PutStreamsAFile(t *testing.T) {
 			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > size/2 {
 				t.Errorf("putting a %d MB file allocated %d MB", size>>20, allocated>>20)
 			}
-			got, err := s.Open(ctx, "streamed", 0)
+			got, _, err := s.Open(ctx, "streamed", 0, "")
 			if err != nil {
 				t.Fatal(err)
 			}

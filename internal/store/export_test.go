@@ -2,12 +2,13 @@ package store
 
 import "time"
 
-// shortenS3Bounds sets an object store's request and stall bounds for a unit
-// check. The store holds both as fields, with the production defaults of 10 and
-// 30 seconds; only the unit tier shortens them, and the integration tier runs
-// the defaults.
-func shortenS3Bounds(objectStore *S3, request, stall time.Duration) *S3 {
+// ShortenBounds gives an object store the bounds a unit check can afford, for
+// the store_test package. The store holds the four bounds as fields with the
+// production defaults; only the unit tier shortens them.
+func ShortenBounds(objectStore *S3, request, firstByte, wait, stall time.Duration) *S3 {
 	objectStore.requestBound = request
+	objectStore.firstByteBound = firstByte
+	objectStore.waitBound = wait
 	objectStore.stallBound = stall
 	return objectStore
 }

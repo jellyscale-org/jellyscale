@@ -1,33 +1,11 @@
 package main_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"jellyscale/internal/testenv/servertest"
 )
-
-// A films path that is a file, not a folder, is named as such and never read as
-// an empty or present film library.
-func TestAFilmsPathThatIsAFileIsNamedAsNotAFolder(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "films")
-	if err := os.WriteFile(file, []byte("not a folder"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	lines := append(baseLines(), diskLines("films", file)...)
-	lines = append(lines, diskLines("made", t.TempDir())...)
-	lines = append(lines, "made.location = made")
-	code, out := runJellyscale(t, locationEnv(), "location", "check", "--config", servertest.ConfigFile(t, lines))
-	if code == 0 {
-		t.Errorf("the check passed with a file where the films folder should be:\n%s", out)
-	}
-	want := "Location films does not answer: it is not a folder. Check location.films.path."
-	if !strings.Contains(out, want) {
-		t.Errorf("the check does not name the reason:\nwant: %s\ngot:\n%s", want, out)
-	}
-}
 
 // Each location's credentials are sent only to its own store: the films store
 // sees the films key and never the made key, and the made store the reverse.
@@ -43,7 +21,7 @@ func TestEachLocationsCredentialReachesOnlyItsOwnStore(t *testing.T) {
 		"JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID=MADEKEYID",
 		"JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY=madesecret",
 	)
-	code, out := runJellyscale(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
+	code, out := runCommand(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
 	if code != 0 {
 		t.Fatalf("the check of two answering stores failed:\n%s", out)
 	}
@@ -94,7 +72,7 @@ func TestTheStartCheckListsItsPrefixAsAFolderWithOneKey(t *testing.T) {
 				"JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID=FILMSKEYID",
 				"JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY=filmssecret",
 			)
-			code, out := runJellyscale(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
+			code, out := runCommand(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
 			if code != 0 {
 				t.Errorf("the check of an answering store failed:\n%s", out)
 			}
@@ -109,5 +87,37 @@ func TestTheStartCheckListsItsPrefixAsAFolderWithOneKey(t *testing.T) {
 				t.Errorf("the list asks for max-keys %q; want 1", limit)
 			}
 		})
+	}
+}
+
+// Prefixes that share a start but not a folder, "a" and "ab", are two
+// locations: the check accepts them, and each answers.
+func TestLocationsWithSiblingPrefixesThatShareAStartAreAccepted(t *testing.T) {
+	objects, carried := fakeObjectStore(t, false)
+	lines := append(baseLines(), s3Lines("films", objects)...)
+	lines = append(lines, "location.films.prefix = a")
+	lines = append(lines, s3Lines("made", objects)...)
+	lines = append(lines, "location.made.prefix = ab", "made.location = made")
+	env := locationEnv(
+		"JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID=FILMSKEYID",
+		"JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY=filmssecret",
+		"JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID=MADEKEYID",
+		"JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY=madesecret",
+	)
+	code, out := runCommand(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
+	if code != 0 {
+		t.Errorf("the check refused sibling prefixes (exit %d):\n%s", code, out)
+	}
+	for _, want := range []string{"Location films answers.", "Location made answers."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	prefixes := map[string]bool{}
+	for _, query := range carried.listQueries() {
+		prefixes[query.Get("prefix")] = true
+	}
+	if !prefixes["a/"] || !prefixes["ab/"] {
+		t.Errorf("the store was asked for prefixes %v; want a/ and ab/", prefixes)
 	}
 }

@@ -50,7 +50,7 @@ func TestLocationCheckAnswersALocalFolderAndBothObjectStores(t *testing.T) {
 		"JELLYSCALE_LOCATION_GARAGE_ACCESS_KEY_ID="+garage.Query().Get("key"),
 		"JELLYSCALE_LOCATION_GARAGE_SECRET_ACCESS_KEY="+garage.Query().Get("secret"),
 	)
-	code, out := runJellyscale(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
+	code, out := runCommand(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
 	if code != 0 {
 		t.Errorf("the check of a folder and two object stores did not pass (exit %d):\n%s", code, out)
 	}
@@ -73,7 +73,7 @@ func TestALocationThatNeverAnswersIsNamedWithItsReasonAndEndsTheCheck(t *testing
 		"JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID=FILMSKEYID",
 		"JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY=filmssecret",
 	)
-	code, out := runJellyscale(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
+	code, out := runCommand(t, env, "location", "check", "--config", servertest.ConfigFile(t, lines))
 	if code == 0 {
 		t.Errorf("the check passed with a store that never answers:\n%s", out)
 	}
