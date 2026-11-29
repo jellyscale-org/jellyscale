@@ -11,7 +11,8 @@
     "Every person's places, played marks and Continue watching are the same on the new server for every title found on both.",
     "A title whose history can't be matched is reported to the operator with its reason, and its history is kept, not dropped.",
     "Carrying over reads the earlier server's data and changes none of it, can be run against a copy first, and can be run again with the same result.",
-    "The operator documentation says how to carry over, what each viewer needs at the identity provider beforehand, and how to go back."
+    "The operator documentation says how to carry over, what each viewer needs at the identity provider beforehand, and how to go back.",
+    "Before the test installation is replaced, the operator page says, as checked on the supported provider, whether a person can remove a passkey and whether use extends its browser session, and its steps for an unrecognised device match."
   ],
   "domains": [
     "People",
@@ -30,5 +31,5 @@
     "JS-336",
     "JS-339"
   ],
-  "notes": "End of stage 1. Replacing the test installation is a change to the owner's servers and needs the owner's approval, and Octave's apps to sign in with; it is not part of this task. A general import from other media servers is not promised (D-20261128-rewrite-approved). Before the test installation is replaced, the owner signs in to Octave's Android phone app with a passkey on a real phone; if that fails, it is not replaced (D-20261128-signin-answers)."
+  "notes": "End of stage 1. Replacing the test installation is a change to the owner's servers and needs the owner's approval, and Octave's apps to sign in with; it is not part of this task. A general import from other media servers is not promised (D-20261128-rewrite-approved). Before the test installation is replaced, the owner signs in to Octave's Android phone app with a passkey on a real phone; if that fails, it is not replaced (D-20261128-signin-answers). Reading bytes, requests and time are measured on real-size files before this task; only the lead uses the test installation. A cost well above the upper estimate goes back to the product owner."
 }
