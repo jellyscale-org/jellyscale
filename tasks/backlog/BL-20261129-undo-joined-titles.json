@@ -1,10 +1,10 @@
 {
   "id": "BL-20261129-undo-joined-titles",
   "date": "2026-11-29",
-  "title": "An operator can separate two films joined by mistake",
+  "title": "An operator can separate titles joined by mistake",
   "source": "JS-303 design",
-  "description": "A naming mistake that gave two films the same name, year included, would join them; renaming back would not separate them or their histories.",
-  "bringBack": "An operator is seen with two different films joined.",
+  "description": "A naming mistake can join two films or two shows, histories included, and renaming back doesn't separate them: two given one name and year, or a cut or part whose label was dropped. Episodes holding different content are never joined by renaming.",
+  "bringBack": "An operator is seen with different titles joined.",
   "status": "open",
   "notes": ""
 }
