@@ -84,8 +84,8 @@ func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 		name string
 		arm  func()
 	}{
-		{"the provider answers 502", func() { proxy.AnswerNextToken(http.StatusBadGateway, "bad gateway") }},
-		{"the provider answers 503", func() { proxy.AnswerNextToken(http.StatusServiceUnavailable, "unavailable") }},
+		{"the provider answers 502", func() { proxy.AnswerEveryToken(http.StatusBadGateway) }},
+		{"the provider answers 503", func() { proxy.AnswerEveryToken(http.StatusServiceUnavailable) }},
 		{"the provider answers invalid_client", func() {
 			proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"invalid_client"}`)
 		}},
@@ -100,6 +100,7 @@ func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 		})
 		assertSignedIn(t, base, row.name, first, second)
 		proxy.Down(false)
+		proxy.AnswerEveryToken(0)
 	}
 
 	if deploy.grants() != 2 {

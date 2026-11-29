@@ -18,7 +18,7 @@ Nothing of the new server. This section lists each capability as it lands, in th
 
 ### People
 
-- **Sign in on a phone (JS-305):** the API for a phone app to sign a person in on the operator's identity provider and stay signed in, sign-out, operators chosen by the provider, removals at the provider noticed within an hour, and the operator's account commands ([operating/sign-in.md](operating/sign-in.md)). Exercised against PocketID 2.19.3 by the integration tests, and once with a passkey from Chromium's virtual authenticator; not from an Android emulator or Octave's apps, which don't use it yet, and with no passkey on a real phone. The address a phone app is returned to (`cloud.jellyscale.octave:/sign-in`) is provisional until Octave names its scheme.
+- **Sign in on a phone (JS-305):** the API for a phone app to sign a person in on the operator's identity provider and stay signed in, sign-out, operators chosen by the provider, removals at the provider noticed within an hour, and the operator's account commands ([operating/sign-in.md](operating/sign-in.md)). Exercised against PocketID 2.19.3 by the integration tests, once with a passkey from Chromium's virtual authenticator, and once from an Android emulator's browser with a login code; not by Octave's apps, which don't use it yet, and with no passkey on a real phone. The address a phone app is returned to (`cloud.jellyscale.octave:/sign-in`) is provisional until Octave names its scheme.
 
 ## What is in the tree
 

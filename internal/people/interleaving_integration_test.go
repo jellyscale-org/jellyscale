@@ -1,0 +1,183 @@
+//go:build integration
+
+package people_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"jellyscale/internal/testenv"
+	"jellyscale/internal/testenv/servertest"
+)
+
+// Each check here holds one server's statement on its way to Postgres and does
+// the other thing meanwhile, so that the two always meet.
+
+// serveThroughProxy starts a replica at listen whose database connections go
+// through a proxy of its own, and returns its address and the proxy.
+func (deploy *deployment) serveThroughProxy(listen string) (string, *testenv.DBProxy) {
+	deploy.t.Helper()
+	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
+	host, port, err := net.SplitHostPort(proxy.Addr())
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	lines := servertest.WithSetting(deploy.t, deploy.lines, "database.host", host)
+	lines = servertest.WithSetting(deploy.t, lines, "database.port", port)
+	lines = servertest.WithSetting(deploy.t, lines, "listen", listen)
+	_, base := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
+	return base, proxy
+}
+
+// servePublicThroughProxy is serveThroughProxy at the address the provider returns to.
+func (deploy *deployment) servePublicThroughProxy() (string, *testenv.DBProxy) {
+	return deploy.serveThroughProxy(strings.TrimPrefix(deploy.publicAddress, "http://"))
+}
+
+// holdStatement keeps the first statement holding text from reaching Postgres
+// until release. held is closed when the server has sent it.
+func holdStatement(t *testing.T, proxy *testenv.DBProxy, text string) (held <-chan struct{}, release func()) {
+	t.Helper()
+	arrived, until := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(until) })
+	t.Cleanup(release)
+	proxy.OnStatement(
+		func(sent []byte) bool { return bytes.Contains(sent, []byte(text)) },
+		func() {
+			close(arrived)
+			<-until
+		}, nil)
+	return arrived, release
+}
+
+func closed(channel <-chan struct{}) func() bool {
+	return func() bool {
+		select {
+		case <-channel:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// leaseTries is how often a replica has asked for the right to check sign-ins.
+func leaseTries(proxy *testenv.DBProxy) int {
+	tries := 0
+	for _, statement := range proxy.Statements() {
+		if strings.Contains(statement, "pg_try_advisory_lock(hashtextextended") {
+			tries++
+		}
+	}
+	return tries
+}
+
+// One replica at a time checks sign-ins: a second one, started while the first
+// is in the middle of a renewal, sends the provider nothing.
+func TestOnlyOneReplicaChecksSignInsAtATime(t *testing.T) {
+	deploy := newDeployment(t)
+	base, first := deploy.servePublicThroughProxy()
+	signIn(t, base, deploy.provider.Person(deploy.viewer("viewer-a")))
+	proxy := deploy.provider.Proxy()
+	held, release := holdStatement(t, first, "failing_since = NULL")
+	deploy.makeChecksDue()
+	waitFor(t, "the first replica to be held at the end of its renewal", closed(held))
+
+	_, second := deploy.serveThroughProxy(fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t)))
+	// Its second try shows that its first pass is over.
+	waitFor(t, "the second replica's first pass", func() bool {
+		return proxy.RefreshCount() > 1 || leaseTries(second) >= 2
+	})
+	if sent := proxy.RefreshCount(); sent != 1 {
+		t.Fatalf("two replicas sent the provider %d renewals of one sign-in, want 1", sent)
+	}
+	release()
+}
+
+// The provider's verdict on an older sign-in is not applied once the person has
+// signed in again: the newer sign-in is checked instead, and nothing ends.
+func TestVerdictOnAnOlderSignInDoesNotEndANewerOne(t *testing.T) {
+	deploy := newDeployment(t)
+	base, replica := deploy.servePublicThroughProxy()
+	subject := deploy.viewer("viewer-a")
+	first, _ := signIn(t, base, deploy.provider.Person(subject))
+	ph, code := codeFor(t, base, deploy, subject)
+	// The app takes its code only after the next check, up to a minute away.
+	servertest.RunSQL(t, deploy.db.Name, "update sign_in_codes set expires_at = now() + interval '10 minutes'")
+	proxy := deploy.provider.Proxy()
+
+	// Held before the verdict takes the account, while the new device is made.
+	held, release := holdStatement(t, replica, "accounts WHERE id = $1 FOR UPDATE")
+	proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"access_denied"}`)
+	deploy.makeChecksDue()
+	waitFor(t, "the verdict to be about to apply", closed(held))
+	created := ph.exchange(code)
+	if created.status != http.StatusCreated {
+		t.Fatalf("the newer sign-in: status %d, want 201: %s", created.status, created.body)
+	}
+	second := stringField(t, created.object(t), "credential")
+	release()
+
+	waitFor(t, "the verdict to be dealt with", func() bool {
+		return proxy.RefreshCount() >= 2 || deploy.grants() == 0
+	})
+	assertSignedIn(t, base, "after a verdict on the older sign-in", first, second)
+}
+
+// An account signed out while one of its devices is being made does not keep
+// that device: the operator's command waits for it and ends it too.
+func TestSignOutDuringADeviceBeingMadeEndsThatDevice(t *testing.T) {
+	deploy := newDeployment(t)
+	base, replica := deploy.servePublicThroughProxy()
+	subject := deploy.viewer("viewer-a")
+	ph, code := codeFor(t, base, deploy, subject)
+	account := deploy.accountOf(subject)["id"]
+
+	held, release := holdStatement(t, replica, "INSERT INTO devices")
+	body, err := json.Marshal(map[string]string{"code": code, "verifier": ph.verifier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answered struct {
+		status     int
+		credential string
+	}
+	device := make(chan answered, 1)
+	go func() {
+		response, err := appClient.Post(base+"/api/v1/devices", "application/json", bytes.NewReader(body))
+		if err != nil {
+			device <- answered{}
+			return
+		}
+		defer response.Body.Close()
+		var made struct {
+			Credential string `json:"credential"`
+		}
+		_ = json.NewDecoder(response.Body).Decode(&made)
+		device <- answered{status: response.StatusCode, credential: made.Credential}
+	}()
+	waitFor(t, "the device to be about to be stored", closed(held))
+	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--config", deploy.config)
+	// Asked closely: the server gives its own transaction only a few seconds.
+	servertest.WaitUntil(t, "the operator's command waiting for a lock", func() bool {
+		return deploy.count("select count(*)::text from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'") > 0
+	})
+	release()
+
+	if status := command.ExitCode(t); status != 0 {
+		t.Fatalf("account sign-out exited %d:\n%s", status, command.Out().String())
+	}
+	made := <-device
+	if made.status != http.StatusCreated {
+		t.Fatalf("the device being made: status %d, want 201", made.status)
+	}
+	if got := me(t, base, made.credential); got.status != http.StatusUnauthorized {
+		t.Fatalf("a device made during the sign-out: status %d, want 401: %s", got.status, got.body)
+	}
+}

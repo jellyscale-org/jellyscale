@@ -204,14 +204,11 @@ func (service *Service) checkGrant(ctx context.Context, checked grant) (again bo
 	if err == nil {
 		return false, service.keep(ctx, checked, fresh)
 	}
-	var refused *oauth2.RetrieveError
-	if errors.As(err, &refused) && refused.Response.StatusCode < 500 {
-		switch refused.ErrorCode {
-		case "access_denied":
-			return service.applyVerdict(ctx, checked, shutOut)
-		case "invalid_grant":
-			return service.applyVerdict(ctx, checked, service.dropGrant)
-		}
+	switch verdictCode(err) {
+	case "access_denied":
+		return service.applyVerdict(ctx, checked, shutOut)
+	case "invalid_grant":
+		return service.applyVerdict(ctx, checked, service.dropGrant)
 	}
 	slog.Warn("Could not check a sign-in at the provider", "account", checked.accountID, "cause", failureWords(err))
 	_, err = service.pool.Exec(ctx, `UPDATE provider_grants SET check_at = now() + $2::interval, failing_since = coalesce(failing_since, now()) WHERE id = $1`,
@@ -219,8 +216,20 @@ func (service *Service) checkGrant(ctx context.Context, checked grant) (again bo
 	return false, err
 }
 
-// renew presents the token to the provider. An answer that is lost may have
-// rotated it, so the same token is sent again while the provider still takes it.
+// verdictCode is the OAuth error the provider answered a token request with, or
+// "" when the failure carries no verdict of the provider's: nothing answered, or
+// a broken answer, or a server or gateway failing.
+func verdictCode(err error) string {
+	var refused *oauth2.RetrieveError
+	if errors.As(err, &refused) && refused.Response.StatusCode < 500 {
+		return refused.ErrorCode
+	}
+	return ""
+}
+
+// renew presents the token to the provider. Without its verdict, the provider
+// may have rotated the token and the answer been lost, so the same token is sent
+// again while the provider still takes it.
 func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token, error) {
 	provider, err := service.discover()
 	if err != nil {
@@ -230,19 +239,23 @@ func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token,
 	started := time.Now()
 	for {
 		fresh, err := oauth.TokenSource(service.withClient(ctx), &oauth2.Token{RefreshToken: token}).Token()
-		var lost *url.Error
-		if !errors.As(err, &lost) || time.Since(started)+lostRetryPause >= answerGrace {
+		if err == nil || verdictCode(err) != "" || time.Since(started)+lostRetryPause >= answerGrace {
 			return fresh, err
 		}
 		time.Sleep(lostRetryPause)
 	}
 }
 
-// failureWords names a failed check without the provider's or a library's text.
+// failureWords names a failed request to the provider without its text or a
+// library's.
 func failureWords(err error) string {
+	var failure Failure
+	if errors.As(err, &failure) {
+		return failure.Cause
+	}
 	var refused *oauth2.RetrieveError
 	if errors.As(err, &refused) {
-		return fmt.Sprintf("the provider answered status %d (%s)", refused.Response.StatusCode, refusalFor(refused.ErrorCode))
+		return fmt.Sprintf("the provider answered status %d with %s", refused.Response.StatusCode, codeWords(refused.ErrorCode))
 	}
 	var lost *url.Error
 	if errors.As(err, &lost) {

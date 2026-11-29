@@ -3,7 +3,9 @@ package people
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -17,10 +19,22 @@ func (service *Service) discover() (*oidc.Provider, error) {
 	// The provider keeps this context to fetch its keys later.
 	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), service.client), service.settings.Issuer)
 	if err != nil {
-		return nil, ProviderUnavailable
+		return nil, unavailable(discoveryCause(err))
 	}
 	service.discovered.Store(provider)
 	return provider, nil
+}
+
+func discoveryCause(err error) string {
+	var mismatch *oidc.IssuerMismatchError
+	if errors.As(err, &mismatch) {
+		return "the provider's discovery document names another issuer"
+	}
+	var lost *url.Error
+	if errors.As(err, &lost) {
+		return "the provider did not answer"
+	}
+	return "the provider's discovery document could not be read"
 }
 
 // withClient has oauth2 use the client that bounds each request to the provider.
@@ -60,12 +74,30 @@ func (service *Service) verify(ctx context.Context, provider *oidc.Provider, raw
 	verifier := provider.Verifier(&oidc.Config{SkipClientIDCheck: true, SkipIssuerCheck: true})
 	token, err := verifier.Verify(ctx, raw)
 	if err != nil {
-		return nil, ProviderUnavailable
+		return nil, unavailable(verifyCause(err))
 	}
-	if token.Issuer != service.settings.Issuer || !slices.Contains(token.Audience, service.settings.ClientID) {
-		return nil, ProviderRefused
+	if token.Issuer != service.settings.Issuer {
+		return nil, Failure{Refusal: ProviderRefused, Cause: "the ID token names another issuer"}
+	}
+	if !slices.Contains(token.Audience, service.settings.ClientID) {
+		return nil, Failure{Refusal: ProviderRefused, Cause: "the ID token is for another client"}
 	}
 	return token, nil
+}
+
+func verifyCause(err error) string {
+	var expired *oidc.TokenExpiredError
+	if errors.As(err, &expired) {
+		return "the ID token has expired"
+	}
+	// go-oidc drops the error's type on the way up, so its words are all there is.
+	if strings.Contains(err.Error(), "fetching keys") {
+		return "the provider's keys could not be fetched"
+	}
+	if strings.Contains(err.Error(), "failed to verify signature") {
+		return "the ID token's signature did not check"
+	}
+	return "the ID token could not be read"
 }
 
 // groups reads the person's groups from the ID token's claims, or from userinfo
@@ -107,6 +139,21 @@ func names(claim any) []string {
 		}
 	}
 	return found
+}
+
+// knownCodes are the error codes a log may name: anything else is text from
+// outside.
+var knownCodes = []string{
+	"access_denied", "invalid_grant", "login_required", "consent_required", "invalid_client", "unauthorized_client",
+	"invalid_scope", "invalid_request", "unsupported_grant_type", "server_error", "temporarily_unavailable",
+}
+
+// codeWords is an error code as a log may say it.
+func codeWords(code string) string {
+	if slices.Contains(knownCodes, code) {
+		return code
+	}
+	return "no known error code"
 }
 
 // refusalFor names what the provider's error code means for a person signing in.

@@ -28,6 +28,21 @@ type Refusal string
 
 func (refusal Refusal) Error() string { return string(refusal) }
 
+// Failure is a refusal that comes of the provider or the connection to it, with
+// what the log may say of why: fixed words, never a request's, the provider's or
+// a library's text.
+type Failure struct {
+	Refusal Refusal
+	Cause   string
+}
+
+func (failure Failure) Error() string { return string(failure.Refusal) + ": " + failure.Cause }
+
+func (failure Failure) Unwrap() error { return failure.Refusal }
+
+// unavailable is a sign-in that can't be checked now, and why.
+func unavailable(cause string) error { return Failure{Refusal: ProviderUnavailable, Cause: cause} }
+
 const (
 	SignInEnded         Refusal = "sign-in-ended"
 	NotSignedIn         Refusal = "not-signed-in"

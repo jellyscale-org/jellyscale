@@ -43,6 +43,7 @@ type Proxy struct {
 	server *http.Server
 	target atomic.Pointer[httputil.ReverseProxy]
 	down   atomic.Bool
+	every  atomic.Int32 // The status every token request gets, or 0.
 	mu     sync.Mutex
 	seen   []Request
 	script []scripted
@@ -90,6 +91,12 @@ func (proxy *Proxy) AnswerNextToken(status int, body string) {
 	proxy.script = append(proxy.script, scripted{status: status, body: body})
 }
 
+// AnswerEveryToken makes each token request get this status, instead of reaching
+// the provider, until it is called with 0.
+func (proxy *Proxy) AnswerEveryToken(status int) {
+	proxy.every.Store(int32(status))
+}
+
 // CutNextToken makes the next token request get no answer at all.
 func (proxy *Proxy) CutNextToken() {
 	proxy.mu.Lock()
@@ -130,6 +137,10 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 			answer.write(writer)
 			return
 		}
+	}
+	if status := int(proxy.every.Load()); status != 0 && request.URL.Path == tokenPath {
+		scripted{status: status, body: http.StatusText(status)}.write(writer)
+		return
 	}
 	if proxy.down.Load() {
 		cut(writer)

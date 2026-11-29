@@ -93,10 +93,10 @@ func (service *Service) Finish(ctx context.Context, pending Pending, answer url.
 		return "", SignInEnded
 	}
 	if failed := answer.Get("error"); failed != "" {
-		return "", refusalFor(failed)
+		return "", Failure{Refusal: refusalFor(failed), Cause: "the provider sent the browser back with " + codeWords(failed)}
 	}
 	if answer.Get("code") == "" {
-		return "", ProviderUnavailable
+		return "", unavailable("the provider sent the browser back with no code")
 	}
 	person, err := service.exchange(ctx, pending, answer.Get("code"))
 	if err != nil {
@@ -113,14 +113,16 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	}
 	oauth := service.oauth(provider)
 	token, err := oauth.Exchange(service.withClient(ctx), code, oauth2.VerifierOption(pending.Verifier))
-	var refused *oauth2.RetrieveError
-	if errors.As(err, &refused) && refused.Response.StatusCode < 500 {
-		return signedIn{}, refusalFor(refused.ErrorCode)
+	if code := verdictCode(err); code != "" {
+		return signedIn{}, Failure{Refusal: refusalFor(code), Cause: failureWords(err)}
 	}
 	if err != nil {
-		return signedIn{}, ProviderUnavailable
+		return signedIn{}, unavailable(failureWords(err))
 	}
-	raw, _ := token.Extra("id_token").(string)
+	raw, ok := token.Extra("id_token").(string)
+	if !ok {
+		return signedIn{}, unavailable("the provider gave no ID token")
+	}
 	idToken, err := service.verify(ctx, provider, raw)
 	if err != nil {
 		return signedIn{}, err
@@ -139,11 +141,11 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	}
 	claims := map[string]any{}
 	if err := idToken.Claims(&claims); err != nil || idToken.Subject == "" {
-		return signedIn{}, ProviderUnavailable
+		return signedIn{}, unavailable("the ID token names nobody")
 	}
 	groups, _, err := service.groups(ctx, provider, claims, token, idToken.Subject)
 	if err != nil {
-		return signedIn{}, ProviderUnavailable
+		return signedIn{}, unavailable("the provider's userinfo could not be read")
 	}
 	name, _ := claims["name"].(string)
 	email, _ := claims["email"].(string)

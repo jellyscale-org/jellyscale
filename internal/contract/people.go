@@ -92,6 +92,12 @@ func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.
 	if name != "failed" {
 		logRefusal(name)
 	}
+	// A refusal for the provider or the connection to it also says why, for the
+	// operator: an outage, a wrong issuer and a forged token look alike to the app.
+	var failure people.Failure
+	if errors.As(err, &failure) && (failure.Refusal == people.ProviderUnavailable || failure.Refusal == people.ProviderRefused) {
+		LogFailure(operation, failure.Cause)
+	}
 	query := url.Values{"reason": {name}, "action": {server.reasons[name].Action}}
 	http.Redirect(writer, request, returnAddress+"?"+query.Encode(), http.StatusFound)
 }

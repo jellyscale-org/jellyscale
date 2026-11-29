@@ -69,9 +69,11 @@ On 2026-11-28, against PocketID 2.19.3 in a disposable container:
 
 - A phone sign-in with a passkey from a browser: Chromium 156 with its virtual authenticator, not a person's device. PocketID asked for the passkey, then showed its Allow screen (whose button is labelled "Sign in"), and the device was signed in.
 - A second request with that provider session still live showed the Allow screen again, with no passkey.
+- A phone sign-in from an Android 16 emulator (Pixel 6 image with Google Play), in its Chrome 133, with a one-time login code standing in for the passkey. PocketID took the code, then showed its own "Sign in to jellyscale" step and its Allow screen, both with a "Sign in" button, and sent the browser to the app's address. No app was installed to receive it: the code was taken from the redirect and exchanged from the computer running the emulator, and the device was signed in.
+- PocketID's login code page asks for the 12-character code. A code made to last 15 minutes or less has 6 characters and does not fit it.
 - PocketID took a renewal token again within a minute of renewing it. After 65 seconds it refused it, and the newest token of that sign-in with it.
 
-**Unproven:** passkey sign-in on a real Android phone; sign-in from an Android phone emulator; sign-in from Octave's apps; anything on Apple devices.
+**Unproven:** passkey sign-in on a real Android phone or an emulator; sign-in from Octave's apps; anything on Apple devices.
 
 ## Operators
 
@@ -86,6 +88,10 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 - Signing out ends the device in jellyscale. The person's session at the provider stays.
 
 The provider is told only of sign-ins and their renewals: nothing about films or what anyone watches.
+
+## When sign-ins fail
+
+The server's log counts refused sign-ins by reason. For `provider-unavailable` and `provider-refused` it also says why, in lines such as `Failed the provider did not answer in signIn` or `Failed the ID token names another issuer in signInReturn`. A periodic check that fails says `Could not check a sign-in at the provider` with its cause.
 
 ## Accounts
 
