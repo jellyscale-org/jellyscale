@@ -5,7 +5,7 @@
   "description": "Serves PRODUCT.md: \"a viewer can see and sign out each of their devices\". A phone sign-in can be imitated from an open browser, and then shows only as one more device (D-20261128-signin-owner-allow-only). Nobody can see their devices from an app, and the operator can only sign all of a person's out.",
   "acceptanceCriteria": [
     "From any signed-in Octave app a person lists the devices signed in as them: each with the name of the device and app, when it signed in, when it was last used (to within a stated time), and which one they are using.",
-    "They sign out any one of them, without proving themselves again; it stops reaching the server, and what it is streaming ends, within seconds on every replica. Signing out the one in use is an ordinary sign-out.",
+    "They sign out any one of them, without proving themselves again; it stops reaching the server, and what it is streaming ends, within seconds on every replica. Signing out the one in use is an ordinary sign-out. The one exception: a server that can't reach its database may go on sending what was already playing, for no more than ten minutes, and refuses a signed-out device as soon as it can (D-20261129-sign-out-during-database-outage).",
     "Every lasting sign-in of theirs is listed; none is hidden or left out because of how it was made.",
     "Nobody sees or signs out another person's device from an app, and the list shows nothing anyone watched.",
     "Whoever controls the deployment lists an account's devices with the same facts and signs out one of them, also while the identity provider is down.",

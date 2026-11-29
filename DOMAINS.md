@@ -26,7 +26,7 @@ Seven domains and one edge. A domain owns its data: only its package writes it. 
 ## How domains talk
 
 - Inside a process, plain calls in one direction: Contract → Finding, Playback, Place, People, Together → Collection's types.
-- Playback calls Making (ensure a job, read capacity) and Place (report a position).
+- Playback calls Making (ensure a job, read capacity), Place (report a position) and People (`DeviceSignedIn`: whether the device a media link belongs to is still signed in).
 - Between processes, only through Postgres and the stores. No process calls another, and there is no event bus.
 
 ## Words

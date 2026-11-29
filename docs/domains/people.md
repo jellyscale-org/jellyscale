@@ -21,7 +21,7 @@ Query titles. Put a credential in a link, or where page scripts can read it. Let
 1. Access is decided in one place and read with every request, so a change acts at once on every replica.
 2. Access reads facts about a title: its marks, its rating and its identity. Nothing that decides access names a place films are kept or a directory, so moving a file changes nobody's access.
 3. No stored value signs anyone in: what the server keeps of a credential can't be used as one.
-4. A credential belongs to one device. Ending it (sign-out, an account turned off or removed, a changed password) ends what that device is streaming within seconds, on every replica.
+4. A credential belongs to one device. Ending it (sign-out, an account turned off or removed, a changed password) ends what that device is streaming within seconds, on every replica, while the database answers; while it does not, a film already playing may go on for up to ten minutes, nothing new starts and a known sign-out stays refused (D-20261129-sign-out-during-database-outage).
 5. A failed sign-in reveals nothing about which accounts exist, and guessing is bounded without locking the real person out.
 6. A native app sends its credential in a header. Octave Web's sign-in is a cookie page scripts cannot read. Neither is accepted in a link.
 7. A second device, such as a TV, is approved from a device already signed in, by a code both show. A code is short-lived, bounded in number, and approves only for the person who is signed in.
