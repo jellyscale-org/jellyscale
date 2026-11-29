@@ -156,8 +156,9 @@ func TestAKilledWorkersBatchIsRolledBackAndAnotherTakesTheScanAfterItsLease(t *t
 
 // TestAStalledWorkerPastItsLeaseCommitsNothingOnceAnotherHasTheScan stops a worker
 // with its first batch's commit held, so its lease lapses while it is stopped. A
-// second worker takes the scan over, and the first, resumed after the takeover,
-// commits nothing more: every film is listed once, with one present row each.
+// second worker takes the scan over and finishes it, then is killed. The first,
+// resumed, is asked for a scan that it must finish itself. The table then holds
+// one row per film and no more, in whatever state the rows are.
 func TestAStalledWorkerPastItsLeaseCommitsNothingOnceAnotherHasTheScan(t *testing.T) {
 	deploy := newRig(t)
 	deploy.disk("films")
@@ -177,9 +178,14 @@ func TestAStalledWorkerPastItsLeaseCommitsNothingOnceAnotherHasTheScan(t *testin
 	second := deploy.worker()
 	release()
 	awaitLine(t, second, takeoverLine, leaseBound)
+	deploy.awaitFinished(second, 1)
+	second.Kill()
 	if err := first.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	deploy.awaitFinished(second, 1)
+	deploy.scan(first)
 	assertEveryFileOnce(t, deploy, 1000)
+	if rows := servertest.CountRows(t, database, "SELECT count(*) FROM media_sources"); rows != 1000 {
+		t.Errorf("%d file rows in any state; want 1000", rows)
+	}
 }

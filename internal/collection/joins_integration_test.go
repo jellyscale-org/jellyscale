@@ -14,9 +14,9 @@ var joinLine = regexp.MustCompile(`^Titles .+ are one (film|show): .+ is joined 
 // film join under the older, the one a scan created first, and that a rename back
 // does not undo the join.
 func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
-	r := newRig(t)
-	r.disk("films")
-	runSteps(t, r,
+	deploy := newRig(t)
+	deploy.disk("films")
+	runSteps(t, deploy,
 		put("films", "Join Film (2001).mkv", content("join-old", 4096)),
 		startWorker(),
 		remember("old", "films", "Join Film (2001).mkv"),
@@ -41,9 +41,9 @@ func TestFilmsThatTurnOutToBeOneFilmJoinUnderTheOlder(t *testing.T) {
 // name and year, naming different identifiers, stay two titles, and that the
 // report says the second is not sure.
 func TestFilmsWithDifferentIdentifiersAreNeverJoined(t *testing.T) {
-	r := newRig(t)
-	r.disk("films")
-	runSteps(t, r,
+	deploy := newRig(t)
+	deploy.disk("films")
+	runSteps(t, deploy,
 		put("films", "Join Two (2001) {tmdb-1}.mkv", content("two-a", 4096)),
 		startWorker(),
 		remember("first", "films", "Join Two (2001) {tmdb-1}.mkv"),
@@ -60,9 +60,9 @@ func TestFilmsWithDifferentIdentifiersAreNeverJoined(t *testing.T) {
 // two titles even with one identifier, and that a film and a show with one
 // TMDB number are not matched.
 func TestACutAndItsFilmWithOneTMDBIDAreNotJoined(t *testing.T) {
-	r := newRig(t)
-	r.disk("films")
-	runSteps(t, r,
+	deploy := newRig(t)
+	deploy.disk("films")
+	runSteps(t, deploy,
 		put("films", "Jc Film (2001) {tmdb-5}.mkv", content("jc-film", 4096)),
 		put("films", "Jc Film (2001) - Director's Cut {tmdb-5}.mkv", content("jc-cut", 4096)),
 		put("films", "Tm Film (2001) {tmdb-7}.mkv", content("tm-film", 4096)),
@@ -90,9 +90,9 @@ func TestARenamedCutOrPartThatLosesItsLabelJoinsItsFilm(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t)
-			r.disk("films")
-			runSteps(t, r,
+			deploy := newRig(t)
+			deploy.disk("films")
+			runSteps(t, deploy,
 				put("films", "M6 Film (2001).mkv", content("m6-film", 4096)),
 				startWorker(),
 				remember("film", "films", "M6 Film (2001).mkv"),
