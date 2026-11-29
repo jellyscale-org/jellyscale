@@ -56,6 +56,23 @@ func TestJS301StartUpNamesListenAndFileErrorsInTheFixedWords(t *testing.T) {
 	})
 }
 
+// A refusal to connect that the design words with a cause ends in one full stop: the refusal
+// is the cause, the step and the advice, and the advice's own full stop is the last one
+// (docs/design/JS-301.md, Start-up messages). The role may hold no connection, so Postgres
+// refuses its login with SQLSTATE 53300.
+func TestJS301ConnectRefusalEndsInOneFullStop(t *testing.T) {
+	db := servertest.NewDatabase(t)
+	servertest.RunSQL(t, "postgres", "ALTER ROLE "+servertest.Quote(db.User)+" CONNECTION LIMIT 0")
+	process := servertest.Start(t, servertest.Env(db.Password), "api", "--config", servertest.ConfigFile(t, servertest.Settings(t, db, "127.0.0.1:0")))
+	if code := process.ExitCode(t); code == 0 {
+		t.Errorf("the server started with its login refused")
+	}
+	const want = "Not started: Postgres has no free connections while connecting to Postgres. Free connections, or raise max_connections."
+	if out := process.Out().String(); !strings.Contains(out, want+"\n") {
+		t.Errorf("the refusal is not %q:\n%s", want, out)
+	}
+}
+
 // refusalReason returns the reason at the end of the first line of out that starts with
 // prefix, without its full stop.
 func refusalReason(out, prefix string) (string, bool) {

@@ -19,8 +19,15 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// outageCauses are the causes the design names for a lost connection and for a restart
-// (docs/design/JS-301.md, Start-up messages). A pool's warning may carry only these.
+// The words and fields a pool's outage lines carry (docs/design/JS-301.md, Logs).
+const (
+	awayMessage = "Postgres is away; requests that need it wait, and workers go on"
+	backMessage = "Postgres is back"
+	causeField  = "cause"
+	awayField   = "was away"
+)
+
+// outageCauses are the only values the field cause takes: never library text.
 var outageCauses = []string{"the connection to Postgres failed", "Postgres is restarting or shutting down"}
 
 // reachBound only ends a wait that never comes: a right pool logs its recovery in milliseconds.
@@ -44,8 +51,9 @@ func (buffer *logBuffer) String() string {
 	return buffer.text.String()
 }
 
-// A pool made by Open says when Postgres goes away and when it is back, with a reason from
-// the fixed causes and never the driver's text (Platform rule 11: nothing fails silently).
+// A pool made by Open logs Postgres going away and coming back, with the design's words: the
+// away line carries cause, one of the two causes, and the back line carries was away. Neither
+// carries the driver's text (Platform rule 11: nothing fails silently).
 func TestAPoolLogsPostgresGoingAwayAndBackWithAFixedReason(t *testing.T) {
 	var logs logBuffer
 	previous := slog.Default()
@@ -64,17 +72,24 @@ func TestAPoolLogsPostgresGoingAwayAndBackWithAFixedReason(t *testing.T) {
 	if _, err := pool.Exec(ctx, "SELECT 1"); err == nil {
 		t.Fatal("a query on a connection Postgres had ended succeeded")
 	}
-	away := recordWithMessage(logs.String(), "Postgres is away")
-	if away == nil || !carriesACause(away) {
-		t.Errorf("the pool did not log Postgres going away with a fixed cause:\n%s", logs.String())
+	away := recordWithMessage(logs.String(), awayMessage)
+	if away == nil {
+		t.Fatalf("the pool did not log %q:\n%s", awayMessage, logs.String())
+	}
+	if cause, _ := away[causeField].(string); !slices.Contains(outageCauses, cause) {
+		t.Errorf("the away line's %s is %q; want one of %q", causeField, cause, outageCauses)
 	}
 
 	deadline := time.Now().Add(reachBound)
-	for recordWithMessage(logs.String(), "Postgres is back") == nil {
+	for recordWithMessage(logs.String(), backMessage) == nil {
 		if time.Now().After(deadline) {
-			t.Fatalf("the pool did not log Postgres coming back within %v:\n%s", reachBound, logs.String())
+			t.Fatalf("the pool did not log %q within %v:\n%s", backMessage, reachBound, logs.String())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	back := recordWithMessage(logs.String(), backMessage)
+	if _, ok := back[awayField]; !ok {
+		t.Errorf("the back line has no field %q: %v", awayField, back)
 	}
 	if strings.Contains(logs.String(), "terminating connection") {
 		t.Errorf("the driver's text reached the log:\n%s", logs.String())
@@ -102,26 +117,17 @@ func endPoolBackend(t *testing.T, dsn string, pool *pgxpool.Pool) {
 	}
 }
 
-// recordWithMessage returns the first JSON log record in out whose message holds text, or nil.
+// recordWithMessage returns the first JSON log record in out whose message is exactly text,
+// or nil. The design says the message is exactly its words.
 func recordWithMessage(out, text string) map[string]any {
 	for _, line := range strings.Split(out, "\n") {
 		var record map[string]any
 		if json.Unmarshal([]byte(line), &record) != nil {
 			continue
 		}
-		if message, _ := record["msg"].(string); strings.Contains(message, text) {
+		if message, _ := record["msg"].(string); message == text {
 			return record
 		}
 	}
 	return nil
-}
-
-// carriesACause says whether one of the record's values is one of the fixed causes.
-func carriesACause(record map[string]any) bool {
-	for _, value := range record {
-		if text, _ := value.(string); slices.Contains(outageCauses, text) {
-			return true
-		}
-	}
-	return false
 }

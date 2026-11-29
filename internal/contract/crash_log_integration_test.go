@@ -30,6 +30,15 @@ func awaitLogLine(t *testing.T, logged *lockedBuffer, text string) {
 	}
 }
 
+// siteOf records, in site, the file and line it is called from, and returns the value the
+// handler panics with. Its call sits on the panic's own line, so site names the line that
+// panics without any arithmetic on line numbers.
+func siteOf(site *string) string {
+	_, file, line, _ := runtime.Caller(1)
+	*site = fmt.Sprintf("%s:%d", filepath.Base(file), line)
+	return "js301 probe: a crash"
+}
+
 // A crash is logged once a minute with every crash of that minute counted, and the place
 // it names is the handler's line, not the Go runtime's (docs/design/JS-301.md, Logs).
 func TestACrashIsLoggedOnceAMinuteWithEveryCrashAndItsPlace(t *testing.T) {
@@ -38,9 +47,7 @@ func TestACrashIsLoggedOnceAMinuteWithEveryCrashAndItsPlace(t *testing.T) {
 	server := probeServer(t, "crash-count-probe", "/crash")
 	var site string
 	register("crash-count-probe", func(_ *Server, _ http.ResponseWriter, _ *http.Request, _ map[string]string) {
-		_, file, line, _ := runtime.Caller(0)
-		site = fmt.Sprintf("%s:%d", filepath.Base(file), line+1)
-		panic("js301 probe: a crash")
+		panic(siteOf(&site))
 	})
 
 	for range 3 {
