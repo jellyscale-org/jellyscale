@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-chapter-reads-and-replaced-scans",
+  "date": "2026-11-29",
+  "by": "tech-lead",
+  "task": "JS-304",
+  "brief": "Slow scattered chapter reads, a check finding replaced content, and files the allowlists block.",
+  "tradeoff": "More load on shared storage; full scans can start without a request, also while a file is half copied; some blocked files are retried daily with a vague reason.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Chapter reads run up to eight at once per attempt, planned and capped before any is sent, hashed and parsed in entry order, with unchanged limits, none speculative; the first failure cancels and waits for the rest and commits nothing, without hiding the first error; proven with forced orderings, and a playing-film check and a full recheck measured with delay on disk and object storage. A check that finds replaced content queues one scan per newly seen token, recorded with the queueing, never confirming anything gone and keeping an operator's waiting confirmations; a running scan does not absorb it; the report and the operator page say so. Allowlist refusals follow the existing failure rule, proven on ffmpeg 6.1 and current: supported types still read, blocked references make no request and open no other file, and a refusal never stores partial facts."
+}
