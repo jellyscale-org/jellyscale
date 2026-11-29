@@ -49,6 +49,9 @@ func Start(t *testing.T) *Provider {
 		"-e", "DISABLE_RATE_LIMITING=true",
 		"-e", "ANALYTICS_DISABLED=true",
 		"-e", "VERSION_CHECK_DISABLED=true",
+		// Settings load at start, from the same defaults; left to the database, a
+		// client made just after discovery answers gets no secret.
+		"-e", "UI_CONFIG_DISABLED=true",
 		Image).CombinedOutput()
 	if err != nil {
 		t.Fatalf("this test needs docker and the image %s, which starts PocketID: %v\n%s", Image, err, out)

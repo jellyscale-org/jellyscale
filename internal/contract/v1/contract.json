@@ -8,14 +8,16 @@
   "x-reasons": {
     "unknown-address": { "status": 404, "action": "check-address", "owner": "Contract", "meaning": "Outside /api, nothing is at this address.", "example": { "service": "jellyscale", "reason": "unknown-address", "action": "check-address" } },
     "not-offered": { "status": 404, "action": "ask-operator", "owner": "Contract", "meaning": "Under /api, this release doesn't offer that operation or method.", "example": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } },
-    "version-not-served": { "status": 404, "action": "ask-operator", "owner": "Contract", "meaning": "The version named isn't served.", "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } },
+    "version-not-served": { "status": 404, "action": "ask-operator", "actions": ["ask-operator", "update-app"], "owner": "Contract", "meaning": "The version named isn't served. The action is ask-operator when it is newer than any served, and update-app otherwise.", "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } },
     "unavailable": { "status": 503, "action": "retry", "owner": "Contract", "meaning": "The server hasn't passed its start-up checks, or an operation's database didn't answer within the wait.", "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } },
-    "failed": { "status": 500, "action": "retry", "owner": "Contract", "meaning": "A failure no other reason covers. The log names its cause.", "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } }
+    "failed": { "status": 500, "action": "retry", "owner": "Contract", "meaning": "A failure no other reason covers. The log names its cause.", "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } },
+    "invalid-request": { "status": 400, "action": "update-app", "owner": "Contract", "meaning": "The app sent a value this server won't accept as sent.", "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } }
   },
   "x-actions": {
     "retry": "The same request may succeed later. Also what an app does for any action it doesn't know.",
     "update-app": "Update the app. This server won't accept the request as sent.",
-    "ask-operator": "The operator must change the server. The same request fails until they do.",
+    "ask-operator": "The operator must change something. The same request fails until they do.",
+    "sign-in": "Start sign-in.",
     "check-address": "The address is wrong. The same address keeps failing."
   }
 }

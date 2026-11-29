@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
+	"jellyscale/internal/people"
 )
 
 func runAPI(args []string) {
@@ -30,12 +32,13 @@ func runAPI(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	password, err := config.Password()
-	if err != nil {
+	password, passwordErr := config.Password()
+	clientSecret, sealKey, secretsErr := config.IdentitySecrets()
+	if err := errors.Join(passwordErr, secretsErr); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	dependencies := &contract.Dependencies{}
+	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress}
 	server, err := contract.New(dependencies)
 	if err != nil {
 		fmt.Printf("Not started: %s.\n", err)
@@ -58,23 +61,26 @@ func runAPI(args []string) {
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 
-	settings := db.Settings{
-		Host:     cfg.Database.Host,
-		Port:     cfg.Database.Port,
-		Name:     cfg.Database.Name,
-		User:     cfg.Database.User,
-		Password: password,
-		TLS:      cfg.Database.TLS,
-		CAFile:   cfg.Database.CAFile,
-	}
-	pool, err := db.Open(context.Background(), settings)
+	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
 	dependencies.DB = pool
+	signIns, err := people.New(pool, people.Settings{
+		Identity:      cfg.Identity,
+		PublicAddress: cfg.PublicAddress,
+		ClientSecret:  clientSecret,
+		SealKey:       sealKey,
+	})
+	if err != nil {
+		fmt.Printf("Not started: an unexpected error at %s. Report it with its location.\n", contract.Location())
+		os.Exit(1)
+	}
+	dependencies.People = signIns
 
 	server.Ready()
+	go signIns.CheckSignIns(context.Background())
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
 		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
@@ -95,6 +101,18 @@ func configFlag(args []string) string {
 	fmt.Println("Not started: name the configuration file with --config.")
 	os.Exit(1)
 	return ""
+}
+
+func databaseSettings(cfg config.Config, password string) db.Settings {
+	return db.Settings{
+		Host:     cfg.Database.Host,
+		Port:     cfg.Database.Port,
+		Name:     cfg.Database.Name,
+		User:     cfg.Database.User,
+		Password: password,
+		TLS:      cfg.Database.TLS,
+		CAFile:   cfg.Database.CAFile,
+	}
 }
 
 // clearPostgresEnv keeps the settings of libpq and pgx from becoming the

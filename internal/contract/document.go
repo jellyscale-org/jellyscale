@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 )
 
@@ -28,9 +29,10 @@ type reason struct {
 }
 
 type operation struct {
-	OperationID string `json:"operationId"`
-	WhoMayCall  string `json:"x-who-may-call"`
-	WhyOpen     string `json:"x-why-open"`
+	OperationID   string            `json:"operationId"`
+	WhoMayCall    string            `json:"x-who-may-call"`
+	WhyOpen       string            `json:"x-why-open"`
+	ReturnAddress map[string]string `json:"x-returnAddress"` // signIn's, by app value.
 }
 
 type fragment struct {
@@ -55,7 +57,7 @@ type joined struct {
 
 // knownWhoMayCall is the set the contract can name. A fragment naming anything
 // else stops the start rather than serving an operation nobody understands.
-var knownWhoMayCall = map[string]bool{"anyone-with-address": true}
+var knownWhoMayCall = map[string]bool{"anyone-with-address": true, "signed-in-device": true}
 
 // knownSections are the top-level parts of a fragment. A section a release
 // does not know can only be a mistake: joining it would drop it quietly.
@@ -138,6 +140,11 @@ func join(source fs.FS) (*joined, error) {
 		}
 	}
 	for name := range handlers {
+		// A domain's handler answers to its own fragment; New checks that the
+		// fragment is published.
+		if fragment, domain := fragmentOf[name]; domain && !slices.Contains(names, fragment) {
+			continue
+		}
 		found := false
 		for _, item := range result.routes {
 			if item.operation.OperationID == name {

@@ -41,6 +41,14 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-11-29: PocketID sometimes made a client with no secret
+
+Two sign-in tests stopped in their setup with `PocketID made no client secret`, in a whole run whose other PocketID tests passed. Both passed when run alone.
+
+- Cause: PocketID 2.19.3 answers its discovery document before its app settings, which it keeps in its database, have loaded. Until then the setting that gives a new client a secret reads as off. With a client made as soon as discovery answered, 10 of 60 had no secret; 5 s later, all 60 had one.
+- Changed: the test container sets `UI_CONFIG_DISABLED=true`, so PocketID takes its settings from the environment at start; with it, and no wait, all 60 had a secret. All 48 settings and the discovery document were compared with a container without it and are the same. Settings can't be edited while it runs, which no test does.
+- A test that needs another PocketID setting gives it as an environment variable.
+
 ### 2026-11-28: a helper test fails on a 16-CPU machine and passes on 4 CPUs
 
 `TestAHelperWithAViewerLeftKeepsStoringAndEndsWithTheLastOne/one_seeks_forward` (`internal/transcode`) failed with `the helper was ended with a viewer at its chunk left: ... State:cancelled Err:a new viewer needed its slot`.

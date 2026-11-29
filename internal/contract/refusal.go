@@ -17,6 +17,13 @@ func writeRefusal(writer http.ResponseWriter, status int, reason, action string)
 	})
 }
 
+// writeJSON writes an operation's answer.
+func writeJSON(writer http.ResponseWriter, status int, value any) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(status)
+	_ = json.NewEncoder(writer).Encode(value)
+}
+
 // refuse takes a reason's status and action from the published fragments. An
 // operation may name another action from the published list instead.
 func (server *Server) refuse(writer http.ResponseWriter, name, action string) {

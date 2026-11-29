@@ -1,19 +1,22 @@
 // Package config reads and checks the one configuration file an operator gives
-// a role. It holds no secret: the database password comes from the environment.
+// a role. It holds no secret: every secret comes from the environment.
 package config
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // Config is what the file sets. Values have passed their shape checks.
 type Config struct {
-	Listen   string
-	Database Database
+	Listen        string
+	PublicAddress string // Where apps and browsers reach the server.
+	Database      Database
+	Identity      Identity
 }
 
 // key is one setting the release knows.
@@ -25,7 +28,15 @@ type key struct {
 }
 
 func allKeys() []key {
-	return append(listenKeys(), databaseKeys()...)
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys())
+}
+
+// secretVariables are the settings that may not be written in the file, and the
+// environment variable each is read from.
+var secretVariables = map[string]string{
+	"database.password":     "JELLYSCALE_DATABASE_PASSWORD",
+	"identity.clientSecret": "JELLYSCALE_IDENTITY_CLIENT_SECRET",
+	"identity.sealKey":      "JELLYSCALE_IDENTITY_SEAL_KEY",
 }
 
 // Read reads path and checks every line. All problems are reported in one run.
@@ -59,8 +70,8 @@ func Read(path string) (Config, error) {
 			problems = append(problems, fmt.Sprintf("Not started: line %d of %s is not a key = value line.", line, path))
 			continue
 		}
-		if name == "database.password" {
-			problems = append(problems, fmt.Sprintf("Not started: setting database.password is at line %d of %s. Remove that line and set JELLYSCALE_DATABASE_PASSWORD in the environment instead. Its value is not shown.", line, path))
+		if variable, secret := secretVariables[name]; secret {
+			problems = append(problems, fmt.Sprintf("Not started: setting %s is at line %d of %s. Remove that line and set %s in the environment instead. Its value is not shown.", name, line, path, variable))
 			continue
 		}
 		entry, ok := known[name]
@@ -87,6 +98,11 @@ func Read(path string) (Config, error) {
 			}
 		}
 	}
+	_, operatorsByGroup := seen["identity.operatorGroup"]
+	_, operatorsBySubject := seen["identity.operators"]
+	if !operatorsByGroup && !operatorsBySubject {
+		problems = append(problems, "Not started: set identity.operatorGroup or identity.operators; without one no one can be an operator.")
+	}
 	if len(problems) > 0 {
 		return Config{}, errors.New(strings.Join(problems, "\n"))
 	}
@@ -97,7 +113,9 @@ func Read(path string) (Config, error) {
 		tls = "verify-full"
 	}
 	return Config{
-		Listen: values["listen"],
+		Listen:        values["listen"],
+		PublicAddress: values["publicAddress"],
+		Identity:      identityFrom(values),
 		Database: Database{
 			Host:   values["database.host"],
 			Port:   uint16(port),

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -72,7 +73,8 @@ const openToAll = "anyone-with-address"
 // declaration is what an operation says of who may call it. Its wording is for the
 // reviewers of the contract; the checks read only the access it names.
 type declaration struct {
-	WhoMayCall string `json:"x-who-may-call"`
+	WhoMayCall string                     `json:"x-who-may-call"`
+	Responses  map[string]json.RawMessage `json:"responses"`
 }
 
 // operation is one method on one path of the contract.
@@ -118,8 +120,10 @@ func loadContract(t *testing.T, base string) contract {
 	return published
 }
 
-// checkDeclared asks for op with no sign-in: it is answered with a success exactly
-// when the contract declares it open to anyone with the address.
+// checkDeclared asks for op with no sign-in and nothing else. One that is not open to
+// anyone is refused as not signed in. An open one is not refused for the lack of a
+// sign-in, and answers with a status the contract declares for it; identity and the
+// contract succeed.
 func checkDeclared(t *testing.T, base string, op operation) {
 	t.Helper()
 	name := op.method + " " + op.path
@@ -129,9 +133,21 @@ func checkDeclared(t *testing.T, base string, op operation) {
 	}
 	target := base + strings.ReplaceAll(op.path, "{version}", "v1")
 	res := servertest.Send(t, strings.ToUpper(op.method), target, nil)
-	open := op.WhoMayCall == openToAll
-	if answered := res.Status/100 == 2; answered != open {
+	if op.WhoMayCall != openToAll {
+		if res.Status != http.StatusUnauthorized {
+			t.Errorf("%s declares %q but answered %d without a sign-in, want 401", name, op.WhoMayCall, res.Status)
+		}
+		return
+	}
+	if res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden {
 		t.Errorf("%s declares %q but answered %d without a sign-in", name, op.WhoMayCall, res.Status)
+	}
+	if _, declared := op.Responses[strconv.Itoa(res.Status)]; !declared {
+		t.Errorf("%s answered %d, which the contract does not declare for it", name, res.Status)
+	}
+	alwaysSucceeds := op.path == "/api" || op.path == "/api/{version}/contract"
+	if alwaysSucceeds && res.Status/100 != 2 {
+		t.Errorf("%s answered %d, want a success", name, res.Status)
 	}
 }
 

@@ -58,11 +58,11 @@ func (deploy *deployment) checkOf(subject string) string {
 	return deploy.accountOf(subject)["check"]
 }
 
-// A failing provider is never taken as a removal. A cut connection, a 502, a
-// 503, an invalid_client answer, and a provider down for the whole check each
-// leave every device signed in, and the check says it failed. An invalid_grant on
-// the newest grant drops only that grant: the account's other grant still checks
-// out and the devices stay signed in.
+// A failing provider is never taken as a removal. A connection cut once is asked
+// again and the check ends well. A 502, a 503, an invalid_client answer, and a
+// provider down for the whole check each leave every device signed in, and the
+// check says it failed. An invalid_grant on the newest grant drops only that
+// grant: the account's other grant still checks out and the devices stay signed in.
 func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -71,11 +71,19 @@ func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 	first, _ := signIn(t, base, person)
 	second, _ := signIn(t, base, person)
 	proxy := deploy.provider.Proxy()
+
+	cutFrom := proxy.RefreshCount()
+	proxy.CutNextToken()
+	deploy.makeChecksDue()
+	waitFor(t, "the cut renewal to be asked again and the check to end well", func() bool {
+		return proxy.RefreshCount() >= cutFrom+2 && deploy.checksSettled() && deploy.checkOf(subject) == "ok"
+	})
+	assertSignedIn(t, base, "the connection is cut", first, second)
+
 	rows := []struct {
 		name string
 		arm  func()
 	}{
-		{"the connection is cut", proxy.CutNextToken},
 		{"the provider answers 502", func() { proxy.AnswerNextToken(http.StatusBadGateway, "bad gateway") }},
 		{"the provider answers 503", func() { proxy.AnswerNextToken(http.StatusServiceUnavailable, "unavailable") }},
 		{"the provider answers invalid_client", func() {
