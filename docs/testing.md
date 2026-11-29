@@ -41,6 +41,14 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-11-29: a crash's log line was taken for another test's
+
+`TestPanicAfterPartialWriteIsARefusalAndAFailureLine` (`internal/contract`) failed once in a whole run with `no failure line naming the operation`. Its log held only `Failed a crash at long_answer_test.go:19 in stream-long`.
+
+- Cause: a crash is counted and written a minute later, to whatever logger is then the default. The test waits for any line holding `Failed a crash at`, so the line of an earlier test's crash, due a few milliseconds before its own, can end the wait before its own is written. Tests added between the two widen that gap.
+- Shown: with only those two tests and 200 ms between them, it fails every time.
+- Changed: the test waits for `in panic-probe`, the line of its own operation; with the 200 ms gap it then passes. A test that waits for a counted line waits for one that names what it did.
+
 ### 2026-11-29: PocketID sometimes made a client with no secret
 
 Two sign-in tests stopped in their setup with `PocketID made no client secret`, in a whole run whose other PocketID tests passed. Both passed when run alone.

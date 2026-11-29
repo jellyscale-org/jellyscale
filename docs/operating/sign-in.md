@@ -65,7 +65,7 @@ With PocketID, a phone that can make or hold a passkey: Android 9 or later with 
 
 ## What has been proven
 
-On 2026-11-28, against PocketID 2.19.3 in a disposable container:
+Against PocketID 2.19.3 in disposable containers, on 2026-11-28 except the Android emulator run, which was on 2026-11-29:
 
 - A phone sign-in with a passkey from a browser: Chromium 156 with its virtual authenticator, not a person's device. PocketID asked for the passkey, then showed its Allow screen (whose button is labelled "Sign in"), and the device was signed in.
 - A second request with that provider session still live showed the Allow screen again, with no passkey.

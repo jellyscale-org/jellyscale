@@ -17,13 +17,14 @@
         "x-why-open": "A browser starts sign-in before anyone has a credential.",
         "description": "A browser's sign-in navigation, opened by the app in the platform's browser tab, never in an embedded web view. Answered with a redirect: to the identity provider, setting a pending sign-in cookie; once, to the same path on the server's public address, when the request came to another host; or to the app's return address with reason and action.",
         "x-returnAddress": {
-          "android-phone": "cloud.jellyscale.octave:/sign-in",
-          "apple": "cloud.jellyscale.octave:/sign-in"
+          "android-mobile": "cloud.jellyscale.octave:/sign-in",
+          "apple-mobile": "cloud.jellyscale.octave:/sign-in"
         },
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
-          { "name": "app", "in": "query", "required": true, "description": "The app signing in: a key of x-returnAddress.", "schema": { "type": "string" }, "example": "android-phone" },
+          { "name": "app", "in": "query", "required": true, "description": "The app signing in: a key of x-returnAddress.", "schema": { "type": "string", "enum": ["android-mobile", "apple-mobile"] }, "example": "android-mobile" },
           { "name": "challenge", "in": "query", "required": true, "description": "The unpadded base64url SHA-256 of a verifier only the app holds.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }, "example": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" },
+          { "name": "state", "in": "query", "required": true, "description": "The app's own value, made afresh for each sign-in, returned unchanged on every redirect back to the app. Once only.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" }, "example": "af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
           { "name": "redirected", "in": "query", "required": false, "description": "Added by the server's own redirect to its public address.", "schema": { "type": "string" }, "example": "1" }
         ],
         "x-refusals": ["invalid-request", "provider-unavailable", "version-not-served", "unavailable", "failed"],
@@ -35,8 +36,8 @@
                 "schema": { "type": "string" },
                 "examples": {
                   "provider": { "value": "https://id.example.test/authorize?client_id=jellyscale&prompt=consent" },
-                  "public-address": { "value": "https://films.example.test/api/v1/sign-in?app=android-phone&challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&redirected=1" },
-                  "provider-unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=provider-unavailable" }
+                  "public-address": { "value": "https://films.example.test/api/v1/sign-in?app=android-mobile&challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&redirected=1&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "provider-unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=provider-unavailable&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" }
                 }
               }
             }
@@ -65,7 +66,7 @@
         "operationId": "signInReturn",
         "x-who-may-call": "anyone-with-address",
         "x-why-open": "The identity provider's redirect carries no credential.",
-        "description": "Where the identity provider sends the browser back. Only the browser holding the pending sign-in cookie is redirected to the app, with a one-time code or with reason and action.",
+        "description": "Where the identity provider sends the browser back. Only the browser holding the pending sign-in cookie is redirected to the app, with a one-time code or with reason and action, and with the state the app sent to signIn.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "state", "in": "query", "required": false, "description": "From the provider.", "schema": { "type": "string" }, "example": "VrAm2cLB1mZ8wPpQd0y4hQn3oXyKf0aQp3yZ1mC7t6U" },
@@ -80,16 +81,16 @@
               "Location": {
                 "schema": { "type": "string" },
                 "examples": {
-                  "code": { "value": "cloud.jellyscale.octave:/sign-in?code=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" },
-                  "sign-in-ended": { "value": "cloud.jellyscale.octave:/sign-in?action=sign-in&reason=sign-in-ended" },
-                  "account-off": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=account-off" },
-                  "no-access": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=no-access" },
-                  "provider-unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=provider-unavailable" },
-                  "provider-refused": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=provider-refused" },
-                  "provider-cannot-renew": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=provider-cannot-renew" },
-                  "permission-left-out": { "value": "cloud.jellyscale.octave:/sign-in?action=sign-in&reason=permission-left-out" },
-                  "unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=unavailable" },
-                  "failed": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=failed" }
+                  "code": { "value": "cloud.jellyscale.octave:/sign-in?code=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "sign-in-ended": { "value": "cloud.jellyscale.octave:/sign-in?action=sign-in&reason=sign-in-ended&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "account-off": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=account-off&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "no-access": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=no-access&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "provider-unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=provider-unavailable&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "provider-refused": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=provider-refused&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "provider-cannot-renew": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=provider-cannot-renew&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "permission-left-out": { "value": "cloud.jellyscale.octave:/sign-in?action=sign-in&reason=permission-left-out&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=unavailable&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "failed": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=failed&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" }
                 }
               }
             }

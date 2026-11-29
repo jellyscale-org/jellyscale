@@ -28,6 +28,7 @@ const (
 type Pending struct {
 	App       string // The app value the sign-in was started for.
 	Challenge string // Of the verifier only that app holds.
+	AppState  string // The app's own, returned to it unchanged; never sent to the provider.
 	State     string
 	Nonce     string
 	Verifier  string // The server's own PKCE verifier at the provider.
@@ -36,7 +37,7 @@ type Pending struct {
 
 // Begin starts a sign-in. It returns the provider address to send the browser
 // to, and the sealed pending sign-in for that browser to keep.
-func (service *Service) Begin(app, challenge string) (authorize, sealed string, err error) {
+func (service *Service) Begin(app, challenge, appState string) (authorize, sealed string, err error) {
 	provider, err := service.discover()
 	if err != nil {
 		return "", "", err
@@ -44,6 +45,7 @@ func (service *Service) Begin(app, challenge string) (authorize, sealed string, 
 	pending := Pending{
 		App:       app,
 		Challenge: challenge,
+		AppState:  appState,
 		State:     randomToken(),
 		Nonce:     randomToken(),
 		Verifier:  oauth2.GenerateVerifier(),

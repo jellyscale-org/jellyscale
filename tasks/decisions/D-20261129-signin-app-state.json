@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-signin-app-state",
+  "date": "2026-11-29",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "Octave's answer on the phone return address and app values (octave#458); extends D-20261128-signin-return-scheme.",
+  "tradeoff": "It lets the app drop a forged or stale answer, refusals included; it does not stop an app that claims the scheme from reading it.",
+  "serves": "",
+  "decision": "change",
+  "entry": "`signIn` requires the app's `state` and every redirect to the app returns it unchanged."
+}

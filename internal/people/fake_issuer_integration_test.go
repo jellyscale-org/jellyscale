@@ -336,7 +336,7 @@ func TestSignInStartsOnlyForPhoneAppValues(t *testing.T) {
 	provider := newFakeProvider(t)
 	deploy := newFakeDeployment(t, provider)
 	base, _ := deploy.serve()
-	for _, app := range []string{"android-phone", "apple"} {
+	for _, app := range []string{"android-mobile", "apple-mobile"} {
 		if start := newPhone(t, base).openAs(app); start.status != http.StatusFound {
 			t.Fatalf("starting a sign-in for %s: status %d, want a redirect to the provider: %s", app, start.status, start.body)
 		}

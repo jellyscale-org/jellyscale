@@ -24,8 +24,8 @@ const (
 var (
 	// A challenge and a code are 32 bytes as unpadded base64url.
 	tokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
-	// A verifier is RFC 7636's.
-	verifierShape = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+	// A verifier and an app's state are RFC 7636's unreserved characters.
+	unreservedShape = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
 )
 
 func init() {
@@ -85,9 +85,15 @@ func (server *Server) refuseError(writer http.ResponseWriter, operation string, 
 	server.refuse(writer, name, "")
 }
 
+// returnTo sends the browser back to the app, with the state the app sent.
+func returnTo(writer http.ResponseWriter, request *http.Request, returnAddress, appState string, answer url.Values) {
+	answer.Set("state", appState)
+	http.Redirect(writer, request, returnAddress+"?"+answer.Encode(), http.StatusFound)
+}
+
 // redirectRefusal sends the browser back to the app with the reason and the
 // next action.
-func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.Request, returnAddress, operation string, err error) {
+func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.Request, returnAddress, appState, operation string, err error) {
 	name := reasonFor(operation, err)
 	if name != "failed" {
 		logRefusal(name)
@@ -98,25 +104,36 @@ func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.
 	if errors.As(err, &failure) && (failure.Refusal == people.ProviderUnavailable || failure.Refusal == people.ProviderRefused) {
 		LogFailure(operation, failure.Cause)
 	}
-	query := url.Values{"reason": {name}, "action": {server.reasons[name].Action}}
-	http.Redirect(writer, request, returnAddress+"?"+query.Encode(), http.StatusFound)
+	returnTo(writer, request, returnAddress, appState, url.Values{"reason": {name}, "action": {server.reasons[name].Action}})
 }
 
-// queryValue reads a parameter whose name may be in any capitals.
-func queryValue(request *http.Request, name string) string {
+// queryValues reads every value of a parameter whose name may be in any
+// capitals.
+func queryValues(request *http.Request, name string) []string {
+	var found []string
 	for key, values := range request.URL.Query() {
-		if strings.EqualFold(key, name) && len(values) > 0 {
-			return values[0]
+		if strings.EqualFold(key, name) {
+			found = append(found, values...)
 		}
 	}
-	return ""
+	return found
+}
+
+// queryValue reads a parameter's first value, or "".
+func queryValue(request *http.Request, name string) string {
+	values := queryValues(request, name)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }
 
 func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
-	app, challenge := queryValue(request, "app"), queryValue(request, "challenge")
+	app, challenge, states := queryValue(request, "app"), queryValue(request, "challenge"), queryValues(request, "state")
 	returnAddress, known := server.returnAddresses[app]
-	if !known || !tokenShape.MatchString(challenge) {
+	// The state is echoed to the app, so only one well-formed value is taken.
+	if !known || !tokenShape.MatchString(challenge) || len(states) != 1 || !unreservedShape.MatchString(states[0]) {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
@@ -124,13 +141,13 @@ func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, 
 	// that a proxy that rewrites Host can't loop the browser.
 	public, _ := url.Parse(server.deps.PublicAddress) // Checked with the configuration.
 	if !strings.EqualFold(request.Host, public.Host) && queryValue(request, "redirected") != "1" {
-		query := url.Values{"app": {app}, "challenge": {challenge}, "redirected": {"1"}}
+		query := url.Values{"app": {app}, "challenge": {challenge}, "state": {states[0]}, "redirected": {"1"}}
 		http.Redirect(writer, request, server.deps.PublicAddress+request.URL.EscapedPath()+"?"+query.Encode(), http.StatusFound)
 		return
 	}
-	authorize, sealed, err := server.deps.People.Begin(app, challenge)
+	authorize, sealed, err := server.deps.People.Begin(app, challenge, states[0])
 	if err != nil {
-		server.redirectRefusal(writer, request, returnAddress, "signIn", err)
+		server.redirectRefusal(writer, request, returnAddress, states[0], "signIn", err)
 		return
 	}
 	http.SetCookie(writer, &http.Cookie{
@@ -174,10 +191,10 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 	http.SetCookie(writer, &http.Cookie{Name: pendingCookie, Path: pendingCookiePath, MaxAge: -1, HttpOnly: true})
 	code, err := server.deps.People.Finish(request.Context(), pending, request.URL.Query())
 	if err != nil {
-		server.redirectRefusal(writer, request, returnAddress, "signInReturn", err)
+		server.redirectRefusal(writer, request, returnAddress, pending.AppState, "signInReturn", err)
 		return
 	}
-	http.Redirect(writer, request, returnAddress+"?"+url.Values{"code": {code}}.Encode(), http.StatusFound)
+	returnTo(writer, request, returnAddress, pending.AppState, url.Values{"code": {code}})
 }
 
 func (server *Server) createDevice(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
@@ -187,7 +204,7 @@ func (server *Server) createDevice(writer http.ResponseWriter, request *http.Req
 		Verifier string `json:"verifier"`
 	}
 	err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, bodyLimit)).Decode(&body)
-	if err != nil || !tokenShape.MatchString(body.Code) || !verifierShape.MatchString(body.Verifier) {
+	if err != nil || !tokenShape.MatchString(body.Code) || !unreservedShape.MatchString(body.Verifier) {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}

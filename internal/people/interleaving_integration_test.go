@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
@@ -67,6 +68,17 @@ func closed(channel <-chan struct{}) func() bool {
 	}
 }
 
+// awaitHeld returns as soon as the server sends the held statement: a held
+// transaction has only a few seconds. A check may be a minute away.
+func awaitHeld(t *testing.T, what string, held <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-held:
+	case <-time.After(10 * time.Minute):
+		t.Fatalf("%s did not happen within 10 minutes", what)
+	}
+}
+
 // leaseTries is how often a replica has asked for the right to check sign-ins.
 func leaseTries(proxy *testenv.DBProxy) int {
 	tries := 0
@@ -116,7 +128,7 @@ func TestVerdictOnAnOlderSignInDoesNotEndANewerOne(t *testing.T) {
 	held, release := holdStatement(t, replica, "accounts WHERE id = $1 FOR UPDATE")
 	proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"access_denied"}`)
 	deploy.makeChecksDue()
-	waitFor(t, "the verdict to be about to apply", closed(held))
+	awaitHeld(t, "the verdict to be about to apply", held)
 	created := ph.exchange(code)
 	if created.status != http.StatusCreated {
 		t.Fatalf("the newer sign-in: status %d, want 201: %s", created.status, created.body)
@@ -162,11 +174,11 @@ func TestSignOutDuringADeviceBeingMadeEndsThatDevice(t *testing.T) {
 		_ = json.NewDecoder(response.Body).Decode(&made)
 		device <- answered{status: response.StatusCode, credential: made.Credential}
 	}()
-	waitFor(t, "the device to be about to be stored", closed(held))
+	servertest.WaitUntil(t, "the device to be about to be stored", closed(held))
 	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--config", deploy.config)
-	// Asked closely: the server gives its own transaction only a few seconds.
-	servertest.WaitUntil(t, "the operator's command waiting for a lock", func() bool {
-		return deploy.count("select count(*)::text from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'") > 0
+	servertest.WaitUntil(t, "the operator's command waiting for the account", func() bool {
+		return deploy.count(`select count(*)::text from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and query like 'SELECT id FROM accounts WHERE id::text%'`) == 1
 	})
 	release()
 

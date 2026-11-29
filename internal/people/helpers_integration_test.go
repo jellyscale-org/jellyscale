@@ -359,12 +359,13 @@ type phone struct {
 	t        *testing.T
 	base     string
 	verifier string
+	appState string // The app's own state for this sign-in.
 	browser  *http.Client
 }
 
 func newPhone(t *testing.T, base string) *phone {
 	t.Helper()
-	return &phone{t: t, base: base, verifier: randomToken(t, 32), browser: browser(t)}
+	return &phone{t: t, base: base, verifier: randomToken(t, 32), appState: randomToken(t, 32), browser: browser(t)}
 }
 
 // challenge is the PKCE challenge of the app's verifier.
@@ -375,12 +376,12 @@ func (ph *phone) challenge() string {
 
 // open starts a sign-in in the browser, as the app does, for an app value.
 func (ph *phone) open() reply {
-	return ph.openAs("android-phone")
+	return ph.openAs("android-mobile")
 }
 
 // openAs starts a sign-in in the browser for the app value named.
 func (ph *phone) openAs(app string) reply {
-	target := ph.base + "/api/v1/sign-in?app=" + url.QueryEscape(app) + "&challenge=" + ph.challenge()
+	target := ph.base + "/api/v1/sign-in?app=" + url.QueryEscape(app) + "&challenge=" + ph.challenge() + "&state=" + url.QueryEscape(ph.appState)
 	return send(ph.t, ph.browser, http.MethodGet, target, nil, nil)
 }
 
