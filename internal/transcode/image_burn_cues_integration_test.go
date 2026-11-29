@@ -71,7 +71,7 @@ func checkReference(t *testing.T, reference [][2]int, cues []testenv.Cue) {
 // later (51 seconds old at segment 24 for PGS and VobSub; a DVB cue lasts 30
 // seconds at most as ffmpeg writes it, so its last cue is shorter). The cuts
 // are a worker's jobs on a film the scan has read, so the cue times reach the
-// run as they do in production (JS-071).
+// run as they do in production.
 func TestAMidFilmRunDrawsTheCueAFilmFromZeroShowsAtItsCut(t *testing.T) {
 	for _, tc := range imageCases {
 		t.Run(tc.name, func(t *testing.T) {

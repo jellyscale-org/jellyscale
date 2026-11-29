@@ -21,7 +21,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// Parallel transcoding (JS-024): while a job runs below about 1.2x real time,
+// Parallel transcoding: while a job runs below about 1.2x real time,
 // helper jobs on other workers encode later chunks of the same spec. A helper
 // is an ordinary row in transcode_jobs, claimed like any other, so these tests
 // name no column the task does not: they read the spec's rows (worker,
@@ -57,7 +57,7 @@ func helperSettings(w *Worker) {
 		w.Idle = time.Duration(n) * time.Second
 	}
 	if v, err := strconv.ParseFloat(os.Getenv("JELLYSCALE_TEST_CORES"), 64); err == nil {
-		w.Cores = v // JS-087: the cores a worker process declares.
+		w.Cores = v // The cores a worker process declares.
 	}
 	w.NoHelpers = os.Getenv("JELLYSCALE_TEST_NO_HELPERS") == "1"
 	if v, err := strconv.ParseFloat(os.Getenv("JELLYSCALE_TEST_HELP_BELOW"), 64); err == nil {
@@ -375,7 +375,7 @@ func TestAKilledHelperIsReplacedAndTheViewerKeepsPlaying(t *testing.T) {
 }
 
 // A helper takes the cores of any worker that has them, and no room is kept for
-// a viewer who has not asked yet (JS-168, D-046): a new viewer stops a helper
+// a viewer who has not asked yet (D-046): a new viewer stops a helper
 // (TestTwoNewViewersStartAtOnceWhileHelpersHoldTheSlots). A helper never takes a
 // worker over its cores (invariant 59), which here is one job a worker.
 func TestHelpersTakeEveryWorkerWithRoomAndNoMore(t *testing.T) {

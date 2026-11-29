@@ -16,7 +16,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-105, after the merge queue: checks that force the interleavings the queue
+// The lease keeper, after the merge queue: checks that force the interleavings the queue
 // found, rather than wait for them. Each names a one-line change to a right
 // build that it fails on.
 

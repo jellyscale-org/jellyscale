@@ -95,7 +95,7 @@ func abortedForAnother(err error) bool {
 }
 
 // notTheFiles says a failed job's cause is not the file's: a store that refused or cut a read, or ffmpeg killed
-// by a signal. Such a job is made again for the request that waited on it (JS-088), where ffmpeg failing on the
+// by a signal. Such a job is made again for the request that waited on it, where ffmpeg failing on the
 // file's own data, or its input ending early, is not (DOMAINS invariants 40, 45).
 func notTheFiles(err error) bool {
 	var stored *storeError

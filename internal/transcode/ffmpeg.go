@@ -65,7 +65,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	// A track beside the film is a file of its own, read from its start.
 	external := image != nil && image.File != ""
 	// A restart draws an image track inside the film from its stored copy, a second input, when the
-	// worker has one (JS-089): the film is then opened at the cut like a film with no subtitle.
+	// worker has one: the film is then opened at the cut like a film with no subtitle.
 	stored := image != nil && image.Stored != nil && start > 0
 	var base, frameDuration float64
 	if start > 0 || burn || external {
@@ -404,7 +404,7 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	// A restart of an HDR copy's fallback (spec.HDR) begins its audio before the segment, and drops what the muxer of a
 	// run from zero puts in the segments before it, as a restart of a re-encode does (seamPlan): the same packets in the
 	// first segment as a run from the start makes. The encoder's delay is that of recodeArgs' fixed two B-frames. Every
-	// other fallback keeps the audio arguments it had (JS-088, JS-133).
+	// other fallback keeps the audio arguments it had.
 	hdr := recode && spec.HDR != ""
 	drop := ""
 	if hdr && video >= 0 && hasAudio {

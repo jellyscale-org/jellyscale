@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// JS-087's metrics. The series are named in capacity_integration_test.go.
+// The metrics of capacity counted in cores. The series are named in capacity_integration_test.go.
 
 func shows(t *testing.T, text, series string, want float64) {
 	t.Helper()

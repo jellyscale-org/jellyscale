@@ -21,7 +21,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-090: a text track ffmpeg hangs on no longer costs the film's other tracks.
+// A text track ffmpeg hangs on no longer costs the film's other tracks.
 // A pass ended by a limit is followed, in the same job, by one run per track not
 // yet stored; a track whose own run is ended by a limit while another run of the
 // fallback ran to its end is marked unreadable.

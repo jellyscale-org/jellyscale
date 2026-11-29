@@ -152,7 +152,7 @@ func TestMasterOfAnEncodedDolbyVisionFileIsSDR(t *testing.T) {
 // A client that edits the URL to ask for the file's own video gets it only
 // where Jellyfin would send it: not for profile 5, whose base layer is no
 // picture a client without Dolby Vision can show (it comes out green and
-// purple). HDR10 without Dolby Vision is copied since JS-025.
+// purple). HDR10 without Dolby Vision is copied.
 func TestCopyOfDolbyVisionIsOnlyForABaseLayerThatIsAPicture(t *testing.T) {
 	capture := loadDolbyVisionCapture(t)
 	for file, copy := range map[string]bool{

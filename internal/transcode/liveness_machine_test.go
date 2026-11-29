@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// JS-084's checks that need no Postgres: worker liveness is one state machine
+// The liveness checks that need no Postgres: worker liveness is one state machine
 // whose transitions are decided in one place, its timings come from one table
 // of the lease, and nothing else in the liveness code writes a duration.
 //

@@ -14,7 +14,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// The product owner's decisions on the stored image track (JS-089): D-003, the
+// The product owner's decisions on the stored image track: D-003, the
 // whole-film read is paid once per file version; D-002, a film too big to read
 // in the time limit is not read again by anything but a play, once a day.
 
@@ -83,9 +83,9 @@ func TestAFilmWhoseTracksAreStoredOrLeftOutIsNotReadWholeAgainAfterTheSweepOfJob
 
 // D-002: a film whose image tracks could not be read in the time limit (its job
 // failed for good, as the worker records it) draws the cue showing at a seek
-// from its first frame through JS-071's path, as TestNoRunWaitsForTheExtractionAndEachDrawsAsJS071Does
-// holds for a track not stored yet, and reads no more of the film than JS-071 does.
-func TestAFilmWhoseExtractionRanOutOfTimeDrawsAsJS071Does(t *testing.T) {
+// from its first frame by reading the film, as TestNoRunWaitsForTheExtractionAndEachDrawsFromTheFilm
+// holds for a track not stored yet, and reads no more of the film than a run for such a track does.
+func TestAFilmWhoseExtractionRanOutOfTimeDrawsFromTheFilm(t *testing.T) {
 	media := t.TempDir()
 	cueFilm{codec: "copy", seconds: 128, noise: "2M", dim: true, cues: []testenv.Cue{top(4, 8), bottom(56, 120)}}.write(t, media, "film")
 	s := newScanned(t, media, t.TempDir())
@@ -103,7 +103,7 @@ func TestAFilmWhoseExtractionRanOutOfTimeDrawsAsJS071Does(t *testing.T) {
 	}
 	got := s.seekWhileHeld(t, cut, 2)
 	if limit := insideLimit(plain, 56); got.film > limit {
-		t.Errorf("a seek into a cue 56 s old, the film's extraction having run out of time, read %d bytes before its first segment, over JS-071's bound of %d", got.film, limit)
+		t.Errorf("a seek into a cue 56 s old, the film's extraction having run out of time, read %d bytes before its first segment, over the bound for a run that reads the film, %d", got.film, limit)
 	}
 	expectPicture(t, "a seek, the film's extraction having run out of time", s.halvesFrom(t, cut, cut+2), 1, "bottom")
 	if got := s.storedObjects(); len(got) != 0 {

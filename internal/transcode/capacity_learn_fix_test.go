@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// JS-177, the fix round: what a reviewer's mutants and scenarios showed the first tests let through. Same estimator, same
+// Capacity learning, the fix round: what a reviewer's mutants and scenarios showed the first tests let through. Same estimator, same
 // injected clock (capacity_learn_test.go has the helpers).
 
 // A job that runs at 3x holds its price three times over, and a worker whose CPUs are all wanted by it is not slow: only a

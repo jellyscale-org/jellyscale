@@ -97,7 +97,6 @@ type rig struct {
 
 // keptWorker is a worker the rig started, which fresh ends and starts again around the truncate that forgets the
 // nodes: a TRUNCATE under a live worker meets its writes, and a worker whose row is forgotten takes itself for dead
-// (BL-178).
 type keptWorker struct {
 	start func() (stop func())
 	stop  func() // Of the worker that runs.
@@ -156,7 +155,7 @@ func sharedState(t *testing.T, pool *pgxpool.Pool) map[string]bool {
 func newRig(t *testing.T, segments store.Store) *rig {
 	t.Helper()
 	testenv.FFmpeg(t)
-	// JS-177 (D-070): whether a worker's job runs beside an extraction of its own is read from a count that is process-wide
+	// D-070: whether a worker's job runs beside an extraction of its own is read from a count that is process-wide
 	// (mediatool.Extracting: a tool that runs, or ended within the speed window), and a CI process runs about a hundred tests in
 	// sequence, so a tool an earlier test left running or ended just now would make this test's job count as beside one
 	// (a lone worker's job is then also counted as own_extraction). Every rig starts from a quiet process: at most the window
@@ -248,7 +247,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
 		Lead: time.Hour,
-		// JS-177 (D-064): what a worker counts is the lesser of the CPUs it may use and its ceiling, and it learns from its
+		// D-064: what a worker counts is the lesser of the CPUs it may use and its ceiling, and it learns from its
 		// jobs. The rig's workers have a kernel of their own that shows 64 idle CPUs, so that a test's declared figure is the
 		// figure on any host and no sample moves it; the checks of learning set theirs.
 		Kernel: &fakeKernel{cpus: 64}}

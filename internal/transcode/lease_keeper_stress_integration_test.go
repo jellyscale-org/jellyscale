@@ -13,7 +13,7 @@ import (
 )
 
 // The stress driver's fake workers hold, as real ones do, a connection for the
-// liveness lock and one for the lease keeper (JS-105), so the stress table's
+// liveness lock and one for the lease keeper, so the stress table's
 // connection counts stay true (docs/engine/scale.md). With the
 // fleet up and no load yet, the backends Postgres gained are the pool's and the
 // hint listener's (a few) and the workers': 10 workers hold 10 with the lock's

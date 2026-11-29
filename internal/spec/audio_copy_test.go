@@ -250,7 +250,8 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 		t.Error("ac3 and eac3 share a hash")
 	}
 	// A spec with no copied audio hashes only its own fields and OutputVersion,
-	// pinned so that a change to the hash is never an accident. OutputVersion 7 (JS-134) changed it again, 5
+	// pinned so that a change to the hash is never an accident. OutputVersion 7
+	// (the 10-bit fallback of an HDR copy) changed it again, 5
 	// changed it for copy fallback re-encodes (DOMAINS 45), 4 for one encoder
 	// thread and chunks (DOMAINS 58), and 3 for the restart cut (DOMAINS 24).
 	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "f307ea9e80353853d958b834042f9e84"; got != want {
@@ -259,8 +260,8 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 }
 
 // A copied video copies its audio too when the URL lists the track's codec
-// (JS-026), and re-encodes it when the URL lists none; that video copy keeps
-// the hash it had before JS-026.
+// and re-encodes it when the URL lists none; that video copy keeps
+// the hash it had before audio could be copied.
 func TestVideoCopyCopiesTheAudioTheURLLists(t *testing.T) {
 	source := copyable("mkv", "aac")
 	source.Streams[1].Profile, source.Streams[1].BitRate = "LC", 128_000

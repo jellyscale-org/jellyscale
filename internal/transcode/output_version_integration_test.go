@@ -11,9 +11,9 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-082: every job row records the OutputVersion of what queued it, and a
+// Every job row records the OutputVersion of what queued it, and a
 // worker claims only rows of the version it makes. These tests use one name the
-// task implies and the build must add: the column transcode_jobs.output_version
+// build must add: the column transcode_jobs.output_version
 // (integer, NOT NULL, DEFAULT 4: what a replica built before the column writes
 // is version 4, the last output version before rows recorded one). A worker
 // here is of playback.OutputVersion, the only version one process can be; the
@@ -243,7 +243,7 @@ func TestAHelperOfAnotherVersionIsNotPreemptedForAViewerWithASlot(t *testing.T) 
 
 // A queued helper of the worker's version is claimed only where cores of its
 // version hold it, however many idle cores another version has (invariant 59;
-// no room is kept for a viewer who has not asked, JS-168, D-046): a worker of
+// no room is kept for a viewer who has not asked, D-046): a worker of
 // one core that runs a viewer's job of 0.8 does not take it, and one of two does.
 func TestAHelperIsNotClaimedForACoreOfAnotherVersion(t *testing.T) {
 	ctx := context.Background()

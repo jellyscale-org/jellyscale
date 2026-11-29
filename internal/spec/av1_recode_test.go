@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// JS-133: an AV1 copy whose keyframe index is found wrong goes on as an AV1 encode (SVT-AV1) cut on the playlist's layout.
-// These checks name Spec.Recode "av1", which the build adds beside "h264" and "hevc" (JS-088).
+// An AV1 copy whose keyframe index is found wrong goes on as an AV1 encode (SVT-AV1) cut on the playlist's layout.
+// These checks name Spec.Recode "av1", which the build adds beside "h264" and "hevc", the fallbacks of the other copies.
 
 // The AV1 fallback is an encode of its own: it never shares segments with the copy or with the other codecs' fallbacks.
 func TestAnAV1FallbackIsAnEncodeOfItsOwn(t *testing.T) {

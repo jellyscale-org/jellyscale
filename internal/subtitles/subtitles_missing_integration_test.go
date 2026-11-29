@@ -13,7 +13,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// JS-028, third attempt: tracks the file lacks (listed by a scan, then the file
+// Tracks the file lacks (listed by a scan, then the file
 // was replaced). ffmpeg names only the first of them, so they are dropped one
 // run at a time; none of them, nor an undecodable track beside them, may cost
 // the good tracks.

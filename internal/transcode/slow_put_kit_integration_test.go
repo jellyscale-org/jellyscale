@@ -17,7 +17,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// The kit for the checks of JS-106: a worker process whose segment store is slow in a way the
+// The kit for the slow put checks: a worker process whose segment store is slow in a way the
 // test sets while it runs. The worker is the test binary run again (workerProcess), whose store is
 // wrapped when JELLYSCALE_TEST_SLOWPUT names a directory; each Put reads the file <dir>/<worker id>
 // for what to do, so a test, or a step of a fault schedule, changes it at any moment and the next

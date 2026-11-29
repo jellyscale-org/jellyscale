@@ -10,7 +10,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-134: the ffmpeg arguments of a fallback. The SDR fallbacks and the H.264 one keep the arguments and the 8-bit picture
+// The ffmpeg arguments of a fallback. The SDR fallbacks and the H.264 one keep the arguments and the 8-bit picture
 // they have today; the HEVC fallback of an HDR copy has no tone-mapping filter and no 8-bit pixel format on the way.
 
 // hdrFallbackSpec is playback's hdrFallback: the spec of the encode that stands in for a copy. If the build spells it

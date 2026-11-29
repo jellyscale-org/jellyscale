@@ -1,6 +1,6 @@
 package subtitles
 
-// JS-112: ffmpeg runs of this package (the track extraction as text, as sup,
+// The ffmpeg runs of this package (the track extraction as text, as sup,
 // and the fonts) go through internal/mediatool. What a viewer or an operator
 // sees does not change: the arguments, stdin and working directory
 // (testdata/tool_runs.golden, recorded on the code before the change;

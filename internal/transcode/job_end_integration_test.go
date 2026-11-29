@@ -27,11 +27,11 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-107: how a job ends comes from where the error came from. The table of that
+// How a job ends comes from where the error came from. The table of that
 // mapping is in job_end_test.go; these checks run it against real workers, a real
 // Postgres and stores that refuse.
 //
-// They use one name the task implies and the build must add: the field SegmentsURI of
+// They use one name the build must add: the field SegmentsURI of
 // Worker and of Jobs, the URI of the transcode store each was given (main sets it from
 // transcodeStore). The error a store's failure leaves in transcode_jobs.error holds that
 // URI, and for the media store the URI of the source's own store (source.StoreURI).
@@ -229,7 +229,7 @@ func TestAGoodJobQueuedBesideOneWhoseSpecDoesNotDecodeIsStillRun(t *testing.T) {
 
 // The transcode store refuses the connection of a put, Postgres answering: the job ends failed, never
 // cancelled, with the store's URI. The refusal is not the file's, so the request is served by fresh jobs, the
-// first and three more (JS-088), all failed, and no more run while the failure is remembered. No ffmpeg of
+// first and three more, all failed, and no more run while the failure is remembered. No ffmpeg of
 // them is left. No process takes Postgres for away.
 func TestATranscodeStoreThatRefusesAPutFailsTheJobAndNamesTheStore(t *testing.T) {
 	dir := t.TempDir()
@@ -433,12 +433,12 @@ func TestASegmentCommitThatPostgresAbortsForADeadlockNeverFailsTheJob(t *testing
 	const lock = 1070107
 	// Removed first, whatever happens: a trigger left on transcode_jobs would slow every later test.
 	t.Cleanup(func() {
-		r.pool.Exec(ctx, "DROP TRIGGER IF EXISTS js107_gate ON transcode_jobs") //nolint:errcheck
-		r.pool.Exec(ctx, "DROP FUNCTION IF EXISTS js107_gate()")                //nolint:errcheck
+		r.pool.Exec(ctx, "DROP TRIGGER IF EXISTS progress_gate ON transcode_jobs") //nolint:errcheck
+		r.pool.Exec(ctx, "DROP FUNCTION IF EXISTS progress_gate()")                //nolint:errcheck
 	})
 	for _, sql := range []string{
 		// The bound of the loop (60 s) only keeps a broken test from hanging: the job is given up before it.
-		fmt.Sprintf(`CREATE FUNCTION js107_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+		fmt.Sprintf(`CREATE FUNCTION progress_gate() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN
 				IF pg_try_advisory_xact_lock(%[1]d) THEN RETURN NEW; END IF;
 				FOR i IN 1..6000 LOOP
@@ -451,8 +451,8 @@ func TestASegmentCommitThatPostgresAbortsForADeadlockNeverFailsTheJob(t *testing
 				PERFORM pg_advisory_xact_lock(%[1]d);
 				RETURN NEW;
 			END $$`, lock),
-		`CREATE TRIGGER js107_gate BEFORE UPDATE ON transcode_jobs FOR EACH ROW
-			WHEN (NEW.next_segment IS DISTINCT FROM OLD.next_segment) EXECUTE FUNCTION js107_gate()`,
+		`CREATE TRIGGER progress_gate BEFORE UPDATE ON transcode_jobs FOR EACH ROW
+			WHEN (NEW.next_segment IS DISTINCT FROM OLD.next_segment) EXECUTE FUNCTION progress_gate()`,
 	} {
 		if _, err := r.pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -536,7 +536,7 @@ func TestASegmentCommitThatPostgresAbortsForADeadlockNeverFailsTheJob(t *testing
 	// earlier test's deadlock may be reported late.
 	waitFor(t, "the two deadlocks to be counted", 30*time.Second, func() bool { return deadlocks() >= before+2 })
 	// The trigger goes now: what follows is the viewer's play to its end.
-	r.pool.Exec(ctx, "DROP TRIGGER js107_gate ON transcode_jobs") //nolint:errcheck
+	r.pool.Exec(ctx, "DROP TRIGGER progress_gate ON transcode_jobs") //nolint:errcheck
 	if err := <-played; err != nil {
 		t.Errorf("the viewer's requests were not served after the deadlocks: %v", err)
 	}

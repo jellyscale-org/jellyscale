@@ -9,7 +9,7 @@ import (
 	"jellyscale/internal/media"
 )
 
-// JS-087: what a job costs a worker, in cores, is fixed by its spec alone, so
+// What a job costs a worker, in cores, is fixed by its spec alone, so
 // every replica and worker reads the same number from the row. These tests use
 // one name the task implies and the build must add: Spec.Cost() float64. The
 // source's own height is not in a re-encode's Spec today (Height is the

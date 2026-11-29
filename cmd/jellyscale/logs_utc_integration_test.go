@@ -37,7 +37,7 @@ func awaitOutputLine(t *testing.T, process *servertest.Process, text string) str
 	}
 }
 
-// Log times are UTC in ISO 8601, whatever zone the server runs in (docs/design/JS-301.md, Logs).
+// Log times are UTC in ISO 8601, whatever zone the server runs in.
 func TestLogTimesAreUTCISO8601(t *testing.T) {
 	t.Parallel()
 	if _, err := time.LoadLocation(offsetZone); err != nil {

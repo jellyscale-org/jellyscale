@@ -9,8 +9,8 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-161 (D-046): edges of shared admission that the checks of shared_admission_integration_test.go leave open. A job that
-// is not cut into chunks gets no helper, so it is never admitted as shared; the slowest pair of the task's range (0.80 of
+// D-046: edges of shared admission that the checks of shared_admission_integration_test.go leave open. A job that
+// is not cut into chunks gets no helper, so it is never admitted as shared; the slowest pair of the measured range (0.80 of
 // the 3.2 price, 2.56 cores each) is admitted; and a play is hosted only by a worker that asks for helpers, whichever
 // worker looks at the queue first.
 

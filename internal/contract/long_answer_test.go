@@ -16,7 +16,7 @@ func TestALongAnswerIsSentUnflushedAndKeepsItsWriteDeadline(t *testing.T) {
 	url := streamServer(t, "stream-long", func(writer http.ResponseWriter) {
 		deadlines <- http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(time.Hour))
 		_, _ = writer.Write([]byte(strings.Repeat("x", 16*holdLimit)))
-		panic("js301 probe: a crash after a long write")
+		panic("test probe: a crash after a long write")
 	})
 
 	response, err := (&http.Client{Timeout: reachBound}).Get(url)

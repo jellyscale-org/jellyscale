@@ -19,7 +19,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-088: a film recovers from a failed segment without the viewer acting. A job that fails for a cause that is not
+// A film recovers from a failed segment without the viewer acting. A job that fails for a cause that is not
 // the file's (the transcode store refusing a put, the source store cutting a read, ffmpeg killed by a signal) is
 // made again for the request that waited on it, whatever the job was (a re-encode, a copy, a burn-in), while a job
 // that fails for the file's own (ffmpeg refusing its data, its input ending early) is not (DOMAINS invariants 40, 45).
@@ -325,7 +325,7 @@ func TestAFailureThatIsNotTheFilesIsMadeAgainForTheRequestThatWaited(t *testing.
 }
 
 // A cause that persists is not made again for ever: one request starts at most maxRestarts fresh jobs, and then
-// gets the documented failure (JS-107), which names the cause.
+// gets the documented failure, which names the cause.
 func TestACauseThatPersistsStartsAtMostThreeFreshJobsAndThenFails(t *testing.T) {
 	for _, c := range recoveryCauses {
 		t.Run(c.name, func(t *testing.T) {

@@ -11,14 +11,14 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-161 (D-044, D-046, D-050): admission by what the workers with room keep at real time, alone or together, and the
+// D-044, D-046, D-050: admission by what the workers with room keep at real time, alone or together, and the
 // rule that a viewer already watching at real time is never taken under it by a newcomer. Rows stand for workers as
 // the cluster sees them: transcode_nodes.cores is the worker's capacity in reference cores (what the worker declared or assumed), and a new column, transcode_nodes.no_helpers, says the worker's jobs ask for no helpers
 // (transcodeHelpers false), which a replica must read to know whether a play can be shared. The names the build adds:
 // that column, playback.CoresHeldByWatchedFilm, and a refusal's words that carry the cost and the most any worker has.
 //
 // A 4K tone mapped re-encode costs 3.2 cores. A worker throttled to 0.85 times real time on it alone has 0.85 * 3.2 =
-// 2.72 reference cores. Two such workers kept it at 1.0x with helpers (docs/transcoding.md, JS-162 and JS-168), a
+// 2.72 reference cores. Two such workers kept it at 1.0x with helpers (docs/transcoding.md), a
 // worker alone does not. What lies between (how much slower than the cost the pair may be) is the design's, taken
 // from the 2+2 and 2+6 measurements; these checks use the measured 2.72 + 2.72 and the far-off 0.6 + 0.6, and leave
 // the margin between to the build.
@@ -192,7 +192,7 @@ func (r *rig) sharedPlay(t *testing.T) (spec playback.Spec, viewerJob, helper in
 func TestANewViewerWhoFitsOnlyByStoppingAWatchedFilmsHelperIsRefusedAndTheHelperStays(t *testing.T) {
 	// In this state (the viewer's 3.2 job on a, its helper on b, both at 2.72) stopping the helper makes a 1080p SDR
 	// newcomer fit on b, so the reason is the held film's. It does not make a 3.2 newcomer fit: b alone has 2.72, and a
-	// has 2.72 - 3.2 for a partner. That is plain shortage, NoWorkerWithFreeCores, which JS-164 reads as demand and the
+	// has 2.72 - 3.2 for a partner. That is plain shortage, NoWorkerWithFreeCores, which counts as demand for more workers and the
 	// helper-held reason must not relabel (the 4K state that does fit by stopping is in the next test).
 	for kind, want := range map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerWithFreeCores} {
 		t.Run(kind, func(t *testing.T) {
@@ -227,7 +227,7 @@ func TestANewViewerWhoFitsOnlyByStoppingAWatchedFilmsHelperIsRefusedAndTheHelper
 	}
 }
 
-// What a watched film holds is judged from the ledger, per watched spec, and not from a helper row alone: JS-168 saw
+// What a watched film holds is judged from the ledger, per watched spec, and not from a helper row alone: it was seen that
 // the second viewer arrive with both workers holding helpers of the first (its own job had made its chunk), and with
 // the helper just finished. A helper row, or a running viewer job of a worker too small for it, are two states of one
 // hold. In each the newcomer is refused with the held reason, and nothing is stopped, queued or delayed. Mutants:
@@ -296,11 +296,11 @@ func TestTheFirstViewersOwnSeekIsNotRefusedForItsOwnHelpers(t *testing.T) {
 	}
 }
 
-// Shared admission takes its margin from the measured pairs (JS-162, JS-168: two workers at 0.79 to 0.91 times real time
+// Shared admission takes its margin from the measured pairs (two workers at 0.79 to 0.91 times real time
 // alone held the play at 1.0 together) and not from adding free capacities: playback caps its reading at 1.0, so the runs
 // show no headroom to extrapolate. Each worker that counts must have 0.65 of the job's price free, 2.08 of the 3.2: capacity
 // is the price a worker keeps at 1.2 times real time, so 0.65 is the 0.78 of real time that each of two workers made the job
-// at alone (D-066, JS-177; JS-161 read this as 0.78 of the price, 2.5 here, and refused a pair that holds the play); workers
+// at alone (D-066; an earlier build read this as 0.78 of the price, 2.5 here, and refused a pair that holds the play); workers
 // below it do not count, whatever they sum to. Mutant: "sum of free capacities of helper-on workers >= cost" admits every
 // refused row here.
 func TestSharedAdmissionNeedsEachWorkerAtTheSlowestMeasuredSpeed(t *testing.T) {

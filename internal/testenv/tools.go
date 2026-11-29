@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// This file is what tests of ffmpeg and ffprobe runs (JS-112) share: stand-ins
+// This file is what tests of ffmpeg and ffprobe runs share: stand-ins
 // for the tools that are shell scripts, so a test needs no ffmpeg to see how a
 // run starts, fails and stops, and counts a process's own children by reading
 // /proc, so another task's ffmpeg on the machine never counts.

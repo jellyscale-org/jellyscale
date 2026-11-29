@@ -36,11 +36,11 @@ func awaitLogLine(t *testing.T, logged *lockedBuffer, text string) {
 func siteOf(site *string) string {
 	_, file, line, _ := runtime.Caller(1)
 	*site = fmt.Sprintf("%s:%d", filepath.Base(file), line)
-	return "js301 probe: a crash"
+	return "test probe: a crash"
 }
 
 // A crash is logged once a minute with every crash of that minute counted, and the place
-// it names is the handler's line, not the Go runtime's (docs/design/JS-301.md, Logs).
+// it names is the handler's line, not the Go runtime's.
 func TestACrashIsLoggedOnceAMinuteWithEveryCrashAndItsPlace(t *testing.T) {
 	var logged lockedBuffer
 	captureLog(t, &logged)

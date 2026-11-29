@@ -19,7 +19,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-152's checks. A seek far into a re-encode gets its segment, whatever the film's audio. The kit
+// The far-seek checks. A seek far into a re-encode gets its segment, whatever the film's audio. The kit
 // here makes films of more than 30 minutes with each audio the dogfood's library holds, and a seek past
 // half of one, and compares what the seek made with what a run from the film's start makes.
 
@@ -316,12 +316,12 @@ func (s *scannedFilm) fromTheStart(t *testing.T, from, to int, parent string) st
 }
 
 // playFromTheStart plays segments 0 to to-1 of the film as a viewer does, under playThrough's bound of 180 seconds, and logs how many
-// segments that made and how long it took (JS-171: on CI's two CPUs a run of 453 or of 229 segments outlasted the bound). A check
+// segments that made and how long it took (on CI's two CPUs a run of 453 or of 229 segments outlasted the bound). A check
 // that sets runCeiling says how much film a run from the start may make, counted in segments, which no machine's speed changes.
 func (s *scannedFilm) playFromTheStart(t *testing.T, j *Jobs, psid string, to int) {
 	t.Helper()
 	if s.runCeiling > 0 && to > s.runCeiling {
-		t.Fatalf("the run from the film's start makes %d segments, want at most %d: it times against a bound of 180 seconds and a right build must finish well inside it on CI's two CPUs (JS-171)", to, s.runCeiling)
+		t.Fatalf("the run from the film's start makes %d segments, want at most %d: it times against a bound of 180 seconds and a right build must finish well inside it on CI's two CPUs", to, s.runCeiling)
 	}
 	_, total := s.playThrough(t, j, psid, 0, to)
 	t.Logf("the run from the film's start: %d segments in %s (bound 180s)", to, total.Round(100*time.Millisecond))

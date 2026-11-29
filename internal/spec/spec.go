@@ -190,11 +190,11 @@ type Spec struct {
 	SourceHeight int
 	// Recode is the codec ("h264", "hevc" or "av1") of a copy whose keyframe index was found wrong, made again as an
 	// encode of that codec, cut on the copy's own layout (CopyLayout of the index the playlist was
-	// cut from), so that the player goes on with the playlist it holds (JS-088). It is no
+	// cut from), so that the player goes on with the playlist it holds. It is no
 	// Copy: the picture is encoded, so the segments never share a hash with the copy's.
 	Recode string
 	// HDR is the transfer function (PQ or HLG) of an HDR copy's picture that its HEVC or AV1 fallback keeps: the encode is
-	// 10 bits with the copy's own tags and no tone mapping (JS-134), so a decoder that took the copy for its range goes on
+	// 10 bits with the copy's own tags and no tone mapping, so a decoder that took the copy for its range goes on
 	// in it. "" for every other fallback, which is 8 bits (and tone mapped, for H.264). It is never set with ToneMap.
 	HDR string
 }

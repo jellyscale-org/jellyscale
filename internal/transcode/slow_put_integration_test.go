@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// JS-106. A store Put that is slow is not a lost job: the lease keeper (JS-105) holds the lease
+// A store Put that is slow is not a lost job: the lease keeper holds the lease
 // while the put runs, and the put's bytes count as the job's work coming round, so a put that
 // moves keeps the job and one that does not is given up a lease after its last byte. These checks
 // run a real worker process whose store is slow as slow_put_kit_integration_test.go says, at
@@ -324,7 +324,7 @@ func TestAPutThatStopsMovingEndsItsJobCancelledForTheStall(t *testing.T) {
 // The job stops being the worker's while the init segment's put is in flight (a cancel, a cut and
 // the deletion of the worker's row, a cancel just after a renewal), and its put goes on; when it
 // returns no put begins, nor one more than a round trip after the job stopped being the worker's.
-// The existing cases of JS-105 (lease_keeper_fence_integration_test.go) hold the same for puts
+// The existing fence cases (lease_keeper_fence_integration_test.go) hold the same for puts
 // that are not slow, and are not changed.
 func TestNoPutBeginsAfterTheJobWasLostWhileASlowPutWasInFlight(t *testing.T) {
 	lose := map[string]func(t *testing.T, s *stack, w *outageWorker, job int64) time.Time{

@@ -147,7 +147,8 @@ func goldenCopyCases() map[string]func(t *testing.T) string {
 }
 
 // The arguments Command makes, and the directory ffmpeg runs in, with the
-// probes' answers held fixed, are those of the code before JS-113. The file is
+// probes' answers held fixed, are those of the code before the seam arithmetic
+// was pulled out of Command. The file is
 // recorded from that code with -update-command-golden, never written by hand.
 func TestCommandArgumentsAreUnchanged(t *testing.T) {
 	// The golden holds the product's read rate; the integration build's init

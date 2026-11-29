@@ -16,7 +16,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-030, claim and re-lock. A worker's claim is a statement: it reads that the
+// Claim and re-lock. A worker's claim is a statement: it reads that the
 // worker's row is there, and commits later. Between the two the worker may be
 // forgotten, stop its jobs, lock again and put its row back, and the claim then
 // takes a job under the session that ended, whose context is cancelled. The

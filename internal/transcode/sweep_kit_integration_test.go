@@ -27,10 +27,10 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-078: the kit of the sweep checks (budget_integration_test.go,
+// The kit of the sweep checks (budget_integration_test.go,
 // asset_sweep_integration_test.go, sweep_processes_integration_test.go).
 //
-// Names the checks take from the task, which do not exist yet:
+// Names the checks need, which do not exist yet:
 //   - Worker.Budget, int64: the transcode store's budget in bytes; 0 is none.
 //   - Worker.SweepEvery, time.Duration: the sweep period of sweepLoop; 0 is
 //     the minute it has always been.

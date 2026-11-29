@@ -24,7 +24,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-133: the fallback of an AV1 copy whose keyframe index was found wrong is an AV1 encode (SVT-AV1) that splices on the
+// The fallback of an AV1 copy whose keyframe index was found wrong is an AV1 encode (SVT-AV1) that splices on the
 // playlist's layout, whichever worker made which segment. These checks make the film, the source and the spec as the
 // worker's own path does, and name nothing the build adds beyond Spec.Recode "av1" and the codec name its command takes.
 

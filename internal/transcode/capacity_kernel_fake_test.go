@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// JS-177 (D-064): what a worker reads of the CPU, set by the test. It is in an untagged file so that the unit tier can
+// D-064: what a worker reads of the CPU, set by the test. It is in an untagged file so that the unit tier can
 // inject the CPUs a worker may use instead of reading the host's cpu.max, which on a runner with a cgroup limit is not
 // GOMAXPROCS and would change the answer of a test that forces GOMAXPROCS. It implements the Kernel interface the build
 // adds (capacity_learn_integration_test.go lists it).

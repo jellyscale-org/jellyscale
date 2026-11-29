@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// JS-078: the transcode store's size budget. Each check runs on the POSIX
+// The transcode store's size budget. Each check runs on the POSIX
 // directory and on each S3 target. Sizes are bytes of stored objects, and a
 // spec is the init segment and the segments under segments/<hash>/. A spec is
 // unwatched when it has no queued or running job and no unstopped viewer who

@@ -19,7 +19,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-084's checks against a real Postgres. They hold the rewrite to the
+// The liveness state machine against a real Postgres. These checks hold the rewrite to the
 // mechanisms of today's liveness: one connection and one relock loop, the same
 // log lines, several dead workers forgotten at once.
 

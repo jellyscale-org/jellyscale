@@ -14,14 +14,14 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-029: a Postgres failover, seen from the workers.
+// A Postgres failover, seen from the workers.
 
 // reaping runs what an api or stream replica runs while it waits, through the
 // replica's own pool (so it is away when the replica is): PlaybackInfo's
 // Unavailable, which writes nothing (jobs.go: only workers forget workers). It
 // It used to call the
 // exported Reap with no lock holder as well, which no role does and which, in
-// the moment the connections ended one by one, forgot live workers (JS-104,
+// the moment the connections ended one by one, forgot live workers (seen in
 // merge queue run 43587752815).
 func (s *stack) reaping(t *testing.T) {
 	t.Helper()
@@ -60,7 +60,7 @@ func TestEveryJobOfEveryWorkerGoesOnThroughAnOutage(t *testing.T) {
 		{"switchover", false, 0, []time.Duration{0, 0, 0}, false},
 		// Every connection ended, new ones refused for some seconds: a restart.
 		{"restart", true, 1500 * time.Millisecond, []time.Duration{0, time.Second, 2 * time.Second}, false},
-		// The last worker returns long after the first (JS-104), still inside its job's lease.
+		// The last worker returns long after the first, still inside its job's lease.
 		{"restart, the last worker long after the first", true, 1500 * time.Millisecond, []time.Duration{0, 2 * time.Second, 4 * time.Second}, false},
 		// What a CNPG switchover does to a session: the server says it is shutting down.
 		{"terminated by the server", false, 0, []time.Duration{0, 0, 0}, true},
@@ -213,8 +213,8 @@ func TestEveryJobOfEveryWorkerGoesOnThroughAnOutage(t *testing.T) {
 // has to pass first. The job is the same row and ffmpeg throughout.
 func TestASegmentFinishedWhileAwayIsStoredOnlyOnceTheCheckPassesAgain(t *testing.T) {
 	// A copy too: its segments are gathered from ffmpeg's fragments, which are
-	// gone once gathered, so a store that waits must not gather again (JS-029:
-	// the restart shape failed a copy job so in the merge queue).
+	// gone once gathered, so a store that waits must not gather again
+	// (the restart shape failed a copy job so in the merge queue).
 	for _, copied := range []bool{false, true} {
 		t.Run(map[bool]string{false: "re-encode", true: "copy"}[copied], func(t *testing.T) {
 			storedOnceTheCheckPasses(t, copied)

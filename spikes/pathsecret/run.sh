@@ -11,7 +11,7 @@ JAVA17_HOME="${JAVA17_HOME:?set JAVA17_HOME}"
 
 PORT="${PORT:-18080}"
 CONSOLE_PORT="${CONSOLE_PORT:-5580}"
-AVD_NAME="${AVD_NAME:-js219_tv}"
+AVD_NAME="${AVD_NAME:-pathsecret_tv}"
 SECRET="${SECRET:-reel-secret-73}"
 DEVICE="emulator-${CONSOLE_PORT}"
 BASE="http://10.0.2.2:${PORT}/media/${SECRET}"

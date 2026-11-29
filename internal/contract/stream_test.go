@@ -124,7 +124,7 @@ func TestAPanicAfterAFlushedChunkBreaksTheConnection(t *testing.T) {
 		_, _ = writer.Write([]byte("first chunk\n"))
 		flushed <- http.NewResponseController(writer).Flush()
 		<-release
-		panic("js301 probe: a crash after a flush")
+		panic("test probe: a crash after a flush")
 	})
 	// Registered after the server, so it runs before the server's Close waits for the handler.
 	finish := sync.OnceFunc(func() { close(release) })

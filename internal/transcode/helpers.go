@@ -54,7 +54,7 @@ func live(j string) string {
 }
 
 // askForHelp is startHelper for a job that runs under HelpBelow: it says why none was asked for or none could be, in a
-// word of unhelped_jobs_total's, or "" where a helper was queued or the job has nothing a helper could make (BL-005).
+// word of unhelped_jobs_total's, or "" where a helper was queued or the job has nothing a helper could make.
 func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next int, layout playback.Layout) (string, error) {
 	switch {
 	case w.NoHelpers:

@@ -8,7 +8,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-134: only an HDR copy's fallback has the audio arguments of the restart work (a grid -ss, a -bsf:a drop); the SDR and
+// Only an HDR copy's fallback has the audio arguments of the restart work (a grid -ss, a -bsf:a drop); the SDR and
 // H.264 fallbacks with audio keep the arguments they had.
 func TestOnlyAnHDRFallbackHasTheAudioArgumentsOfRestartWork(t *testing.T) {
 	for name, c := range map[string]struct {

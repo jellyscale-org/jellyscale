@@ -26,7 +26,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-028: one read of a film extracts every text track in it. The film below
+// One read of a film extracts every text track in it. The film below
 // has three, streams 2 (English SubRip), 3 (Spanish SubRip) and 4 (ASS).
 
 const (

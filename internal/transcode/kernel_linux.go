@@ -14,7 +14,7 @@ import (
 
 // osKernel reads cgroup v2's cpu.max and each thread's scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a
 // CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
-// (docs/transcoding.md, the JS-177 measurement), so cpu.stat's throttled time is not added to it.
+// (docs/transcoding.md, the capacity measurement), so cpu.stat's throttled time is not added to it.
 type osKernel struct {
 	mu      sync.Mutex
 	history map[string][]schedReading

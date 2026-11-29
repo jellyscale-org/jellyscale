@@ -4,10 +4,10 @@ import (
 	"testing"
 )
 
-// JS-161 (D-044, D-062): prices stay one table in cores of a named reference machine (docs/transcoding.md), and each
+// D-044, D-062: prices stay one table in cores of a named reference machine (docs/transcoding.md), and each
 // worker advertises its capacity in those units: what it declares (transcodeCores, or transcodeSlots as that many
 // cores), else its processors each at the reference speed, with no floor and no measurement. A worker's capacity is
-// what cores() returns and the row of transcode_nodes carries. (D-064, JS-177: transcodeCores only lowers the start, and
+// what cores() returns and the row of transcode_nodes carries. (D-064: transcodeCores only lowers the start, and
 // the figure then moves with what the worker learns; capacity_learn_test.go has the rest.)
 
 // jobCosts are job prices in cores, from the cheapest copy to the dearest AV1 fallback (internal/spec/cost.go).
@@ -24,9 +24,9 @@ func TestAnUndeclaredWorkerCountsItsProcessorsAtTheReferenceSpeedWithNoFloor(t *
 	}
 }
 
-// transcodeCores is an optional ceiling (D-064, JS-177): the capacity before any move is the lesser of the processors the
+// transcodeCores is an optional ceiling (D-064): the capacity before any move is the lesser of the processors the
 // worker may use and the ceiling, so a ceiling above the processors is not counted as written; transcodeSlots, which
-// JS-177 does not touch, is as it was.
+// capacity learning does not touch, is as it was.
 func TestTranscodeCoresIsACeilingNotAFigureWhateverTheProcessors(t *testing.T) {
 	for _, procs := range []int{1, 4, 16} {
 		kernel := &fakeKernel{cpus: float64(procs)} // The CPUs the worker may use, injected: not the host's cpu.max.

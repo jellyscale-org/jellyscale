@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// JS-177 (D-070, docs/transcoding.md section 5, "The rule"): a figure that no clean sample has set or confirmed may still be
+// D-070, docs/transcoding.md section 5, "The rule": a figure that no clean sample has set or confirmed may still be
 // LOWERED beside the worker's own extraction, and a timed rise is not a clean sample. Same estimator and injected clock as
 // capacity_learn_test.go, at the 3 s cadence.
 

@@ -252,7 +252,7 @@ type progress struct {
 	pending   []byte
 	samples   []sample
 	// firstAt is when ffmpeg first wrote its progress, lastPause when it was last stopped or let go on, and ffmpegPID the
-	// process it runs now, or 0: what the worker's capacity sampler reads (JS-177).
+	// process it runs now, or 0: what the worker's capacity sampler reads.
 	firstAt, lastPause time.Time
 	ffmpegPID          int
 }

@@ -24,7 +24,7 @@ const strayBound = 5 * time.Second
 // session that the test opened and that still runs a statement or holds a transaction. Each kit that starts
 // workers or servers calls it first, and so does NewDBProxy (whose own cleanup must end before the guard looks), so
 // that it runs after every cleanup the kit and the test register, whichever code started the worker: the next test's
-// TRUNCATE then never meets a write of this one (JS-158). Each failure is one message naming the worker or the
+// TRUNCATE then never meets a write of this one. Each failure is one message naming the worker or the
 // session, and is reported at the line of the test that called the kit.
 //
 // A session is the test's when it began after the call, in the same database; a worker is found by its liveness

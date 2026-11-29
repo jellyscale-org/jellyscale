@@ -23,7 +23,7 @@ const (
 	NoTranscodeStore            = "NoTranscodeStore"
 	NoProbedDuration            = "NoProbedDuration"
 	// CoresHeldByWatchedFilm: the cores the play needs are held by a film another viewer is watching, a play that runs on
-	// helpers (JS-161, D-046): the newcomer would fit only by stopping them, which would take that viewer under real time.
+	// helpers (D-046): the newcomer would fit only by stopping them, which would take that viewer under real time.
 	CoresHeldByWatchedFilm = "CoresHeldByWatchedFilm"
 )
 

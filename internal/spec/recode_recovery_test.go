@@ -3,7 +3,7 @@ package spec
 import "testing"
 
 // A fallback is a re-encode, however large the copy was, and an HEVC one is
-// priced from the x265 measurements (JS-088).
+// priced from the x265 measurements.
 func TestRecodedCopyHonoursTheEncodeCapCostAndOutputVersion(t *testing.T) {
 	if OutputVersion <= 5 {
 		t.Errorf("OutputVersion = %d, want more than 5: an older worker must not claim a recode job", OutputVersion)

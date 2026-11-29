@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// JS-144 (D-016): /metrics is an operator's, not an API route. Every role serves it on this one listener, so a GET
+// D-016: /metrics is an operator's, not an API route. Every role serves it on this one listener, so a GET
 // with an Origin and a preflight carry no Access-Control-* header, and answer what they answered before.
 func TestTheMetricsListenerOpensNothingToAnotherOrigin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

@@ -22,7 +22,7 @@ import (
 const feedPiece = 8 << 10
 
 // storedTrack is an image track inside the film, stored in the asset store as a
-// file of its own (JS-089), as a run that begins mid-film reads it.
+// file of its own, as a run that begins mid-film reads it.
 type storedTrack struct {
 	assets store.Store
 	uri    string
@@ -33,7 +33,7 @@ type storedTrack struct {
 
 // findStoredTrack looks for the stored copy of image track index of source.
 // found is false for a track that is not stored and the film's own read
-// draws as JS-071 does: not asked for yet, being extracted, failed or left out
+// draws from the film: not asked for yet, being extracted, failed or left out
 // for the film's own reason. A track that was stored and is not there
 // (the object is gone), or can't be read, is the store's failure, not a track
 // without cues: a run that drew without it would store segments a run from zero

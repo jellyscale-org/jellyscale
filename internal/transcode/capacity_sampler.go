@@ -9,7 +9,7 @@ import (
 	"jellyscale/internal/mediatool"
 )
 
-// What a worker has learned of its own capacity (JS-177, D-064). The estimator (capacity_learn.go) is the arithmetic; this
+// What a worker has learned of its own capacity (D-064). The estimator (capacity_learn.go) is the arithmetic; this
 // is the worker's side of it: a sample at each heartbeat while a job runs, the figure written to the worker's row when it
 // moves, and what the operator reads of it.
 

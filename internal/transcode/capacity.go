@@ -14,7 +14,7 @@ import (
 )
 
 // Capacity is counted in cores. A worker's row says how many it has
-// (transcode_nodes.cores: what it learned, JS-177), a job costs what playback.Spec.Cost says, and a job
+// (transcode_nodes.cores: what it learned), a job costs what playback.Spec.Cost says, and a job
 // fits a worker when the jobs it already holds leave that many free. The count
 // is made in Go over the few rows involved: the live workers, and the jobs
 // queued or running on them. A queued job, which no worker has claimed yet,
@@ -28,7 +28,7 @@ const (
 	coresSlack = 1e-9
 	// shareFraction is how much of a job's cost a worker must have free to take part of it in a play that two workers
 	// hold together (D-046, D-066). Two workers that each made the 3.2 core job at 0.79 to 0.83 times real time alone held it
-	// at 1.0 together (docs/transcoding.md, JS-162 and JS-168), so the slowest measured, 0.78 of real time, less a little, is
+	// at 1.0 together (docs/transcoding.md), so the slowest measured, 0.78 of real time, less a little, is
 	// the share. Capacity is the price a worker keeps at 1.2 times real time, so 0.78 of real time is 0.78 / 1.2 = 0.65 of
 	// the price: a worker below it is too slow to help whatever the sum of the workers is.
 	shareFraction = 0.65

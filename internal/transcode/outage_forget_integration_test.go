@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// JS-104, failure 1 (TestEveryJobOfEveryWorkerGoesOnThroughAnOutage/restart in
+// A failure seen in the merge queue (TestEveryJobOfEveryWorkerGoesOnThroughAnOutage/restart in
 // merge queue run 43587752815): two live workers had their transcode_nodes rows
 // forgotten, and their jobs were cancelled, by an outage that ended before any
 // lease did.

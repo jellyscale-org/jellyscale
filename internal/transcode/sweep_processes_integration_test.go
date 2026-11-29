@@ -22,7 +22,7 @@ import (
 	"jellyscale/internal/store"
 )
 
-// JS-078: sweeps by real processes. A sweeper is the test binary run again
+// Sweeps by real processes. A sweeper is the test binary run again
 // (TestMain sees JELLYSCALE_TEST_SWEEPER): a worker that opens its own pool and
 // stores, sweeps once and exits. Its steps are held by files in a directory the
 // test owns, so the interleaving is the test's: a sweeper that has listed the

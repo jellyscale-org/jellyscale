@@ -25,7 +25,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-159: a segment that ffmpeg cut short because its input ended early is never stored (DOMAINS invariant 40),
+// A segment that ffmpeg cut short because its input ended early is never stored (DOMAINS invariant 40),
 // whichever the worker sees first: ffmpeg's exit, or its periodic upload check finding the segment in place.
 //
 // ffmpeg flushes the segment it was writing when its input ends, and exits 0 either way. The worker's exit path
@@ -307,7 +307,7 @@ func newCutShim(t *testing.T, hold holdKind) *cutShim {
 			t.Fatalf("building the rename hold: %v\n%s", err, out)
 		}
 		// exec: the process the worker started is ffmpeg itself, so that its kill reaches it.
-		preload = "export LD_PRELOAD=" + filepath.Join(s.dir, "holdrename.so") + " JS159_HOLD_DIR=" + s.dir + "\nexec " + real + ` "$@"` + "\n"
+		preload = "export LD_PRELOAD=" + filepath.Join(s.dir, "holdrename.so") + " HOLDRENAME_DIR=" + s.dir + "\nexec " + real + ` "$@"` + "\n"
 	}
 	script := `#!/bin/sh
 case "$*" in
@@ -431,7 +431,7 @@ func armCutAt(t *testing.T, r *rig, change *[]func(*Worker), after int64) string
 // index is read from the whole film first, as the scan did before the file was cut.
 func (c cutCase) useCutFile(t *testing.T, r *rig, after int64) {
 	t.Helper()
-	name := fmt.Sprintf("cut-js159-%d.mkv", time.Now().UnixNano())
+	name := fmt.Sprintf("cut-segment-%d.mkv", time.Now().UnixNano())
 	src, err := os.Open(filepath.Join(film(t), "film.mkv"))
 	if err != nil {
 		t.Fatal(err)

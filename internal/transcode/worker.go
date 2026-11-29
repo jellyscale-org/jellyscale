@@ -67,7 +67,7 @@ type Worker struct {
 	// (default 1.2). See helpers.go.
 	ChunkSegments int
 	HelpBelow     float64
-	// unhelped counts the jobs that said they get no helper, by reason (BL-005) and by the source of the
+	// unhelped counts the jobs that said they get no helper, by reason and by the source of the
 	// worker's capacity when the job was counted, which a later move of the figure does not change.
 	unhelpedMu sync.Mutex
 	unhelped   map[unhelpedKey]int
@@ -370,7 +370,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 // mayClaim says whether this worker takes the queued job. A helper goes where its cost, or its share of it when its play
 // runs on more than one worker, is free. A viewer's job goes to a worker that holds it alone; and only where none has
 // room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers
-// (JS-161, D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
+// (D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
 	if mine.fits(w.ID, queued) {
 		return true
@@ -699,7 +699,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 	chunked, size := w.chunked(job), w.chunkSize()
 	// An AV1 fallback is made by one ffmpeg for each segment (AV1SegmentCommand).
 	segmentRuns := job.Spec.Recode == "av1"
-	// A track inside the film that is stored (JS-089): a run that begins mid-film
+	// A track inside the film that is stored: a run that begins mid-film
 	// draws the cue showing at its cut from the stored file, read as a second
 	// input, and opens the film at its cut and no earlier. The read of the file
 	// ends with the job.

@@ -17,7 +17,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-028, second attempt: what the film's pass costs when it meets a track or a
+// What the film's pass costs when it meets a track or a
 // file ffmpeg can't read. The film has three SubRip text tracks, streams 1 to 3.
 
 // countFFmpeg puts an ffmpeg in front of the real one that notes every run. The

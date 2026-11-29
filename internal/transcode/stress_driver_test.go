@@ -311,7 +311,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // fleet is the fake workers.
 type fleet struct {
 	live    []*liveness
-	keepers []*pgx.Conn // Each worker's lease keeper's connection (JS-105).
+	keepers []*pgx.Conn // Each worker's lease keeper's connection.
 	cancel  context.CancelFunc
 	running sync.WaitGroup
 }

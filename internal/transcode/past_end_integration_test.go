@@ -16,7 +16,7 @@ import (
 // a copy job of that kind panicked in copyStart (an index past the layout) and
 // took the worker and its other jobs down, and a re-encode ran an ffmpeg that
 // failed, which refused the film to every viewer for failureMemory (a merge
-// queue run of JS-087).
+// queue run).
 func TestAJobThatStartsPastTheEndEndsDoneWithNoFFmpeg(t *testing.T) {
 	r := newRig(t, nil)
 	r.worker(t, nil)

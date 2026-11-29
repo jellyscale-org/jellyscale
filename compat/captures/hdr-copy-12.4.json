@@ -1,5 +1,5 @@
 {
- "about": "Jellyfin 12.4 PlaybackInfo and master playlist first variants for plain HDR films (HEVC Main 10, 20 s, 640x360, MKV, AC3) under the profiles of dolby-vision-12.4.json plus hevc-client of hevc-av1-12.4.json, body as jellyfin-web sends it, for JS-025 (hdr-copy-12.4.md)",
+ "about": "Jellyfin 12.4 PlaybackInfo and master playlist first variants for plain HDR films (HEVC Main 10, 20 s, 640x360, MKV, AC3) under the profiles of dolby-vision-12.4.json plus hevc-client of hevc-av1-12.4.json, body as jellyfin-web sends it (hdr-copy-12.4.md)",
  "deviceProfiles": {
   "sdr": {
    "MaxStreamingBitrate": 120000000,

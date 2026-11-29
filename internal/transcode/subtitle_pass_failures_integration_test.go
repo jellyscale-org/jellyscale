@@ -16,7 +16,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-028, second attempt: the pass and the tracks and files ffmpeg can't read.
+// The pass and the tracks and files ffmpeg can't read.
 
 // brokenTrackFilm is textTracks with stream 3 holding bytes that are not UTF-8,
 // a track ffmpeg refuses to decode. Streams 2 (English) and 4 (ASS) are good.
@@ -168,8 +168,8 @@ func TestAFilmFFmpegCannotOpenCostsOneReadWhateverTracksAreAsked(t *testing.T) {
 	}
 }
 
-// JS-090 restates the JS-028 check of a pass whose first run alone outlasts the
-// limit. A pass ended by the time limit is not the tracks' fault, and it used to
+// The one-run-per-track fallback restates the check of a pass whose first run alone
+// outlasts the limit. A pass ended by the time limit is not the tracks' fault, and it used to
 // leave the film's good tracks unstored until the next ask. Now the same job falls
 // back to one run per track: the first ask is answered with its good track, the
 // broken track (which ffmpeg refuses to decode, alone as in the pass) is hidden,

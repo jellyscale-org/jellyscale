@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// JS-078: a sweep removes the old object of an item (its old image) at the
+// A sweep removes the old object of an item (its old image) at the
 // moment the scan puts the new one beside it. Delete removes a directory that
 // the removal leaves empty, and Put makes the directory and then its file, so
 // the directory going between the two used to fail the Put: the item's new

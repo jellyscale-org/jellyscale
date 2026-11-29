@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-168 regression (D-052): a helper is never claimed by a worker running a job
+// Regression (D-052): a helper is never claimed by a worker running a job
 // of its spec that is not a helper (a viewer's from the start, a seek's, a
 // failover's), whatever cores the worker has to spare. The one-second fallback is
 // only for a worker running only helpers of the spec (a dead helper's replacement).
@@ -142,9 +142,9 @@ func TestTheClaimThatFollowsTheClaimOfAViewersJobDoesNotTakeTheSpecsHelper(t *te
 	}
 }
 
-// What JS-168 gave stays: the rule is per spec and binds at the claim. These pass
+// What sharing a film with every worker that has room gave stays: the rule is per spec and binds at the claim. These pass
 // today and must go on passing.
-func TestTheClaimRuleLeavesWhatJS168GaveEveryWorkerThatRunsNoJobOfTheSpec(t *testing.T) {
+func TestTheClaimRuleLeavesHelpersToEveryWorkerThatRunsNoJobOfTheSpec(t *testing.T) {
 	t.Run("a worker with none of the spec claims the helper at once", func(t *testing.T) {
 		r := newRig(t, nil)
 		r.addNode(t, "a", costFree, playback.OutputVersion)

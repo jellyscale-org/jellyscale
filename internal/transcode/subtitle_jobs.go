@@ -186,7 +186,7 @@ func StartFonts(ctx context.Context, pool *pgxpool.Pool, assets store.Store, ite
 }
 
 // StartImageTracks asks for the image tracks inside src's file (PGS, VobSub, DVB)
-// to be stored in the asset store (JS-089), without waiting for them, as a play
+// to be stored in the asset store, without waiting for them, as a play
 // that burns one does: a run that begins mid-film then draws the cue showing at
 // its cut from the stored track, not by reading the film from where the cue began.
 // One job reads the film once and stores every such track, whoever asks and
@@ -312,7 +312,7 @@ type subtitleJob struct {
 
 // RunSubtitles claims subtitle jobs until ctx ends, up to four at a time,
 // separately from the transcode slots, and waits for its extractions to end.
-// The film's image tracks (JS-089) are claimed here too, but on imageSlots of
+// The film's image tracks are claimed here too, but on imageSlots of
 // their own.
 func (w *Worker) RunSubtitles(ctx context.Context) {
 	var running sync.WaitGroup
@@ -450,7 +450,7 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 	// A film whose image tracks could not be read within the time limit is not read
 	// again on every play, a whole-film read each time: it is left until the daily
 	// sweep of finished jobs, or the file's change, as a bad file is. The limit is
-	// not configurable, and the viewer meanwhile has the cue drawn as before JS-089.
+	// not configurable, and the viewer meanwhile has the cue drawn by reading the film.
 	permanent := errors.Is(err, subtitles.ErrBadFile) || (job.Kind == "images" && errors.Is(err, subtitles.ErrTooSlow))
 	switch {
 	case err == nil:

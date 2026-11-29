@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-177 (D-064, D-066), criteria 8 and 9: each worker's figure is its own, and the share is 0.65 of the price free. Every
+// D-064, D-066: each worker's figure is its own, and the share is 0.65 of the price free. Every
 // 3.2 core job here has a small output (cheapOutput): two real 4K tone mapped encodes at once, one for each worker, compete for
 // the CPUs of a 2-CPU runner and each made about 0.55x, not the 0.88x the pacing sets, so each worker learned 1.46 and not 2.3
 // (the merge queue). With the small output the speed is the pacing's on any host. The kit and the names the build adds are in

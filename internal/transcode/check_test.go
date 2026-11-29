@@ -105,8 +105,8 @@ func (s eofStore) Open(context.Context, string, int64) (io.ReadCloser, error) {
 }
 
 // A segment whose bytes come with io.EOF in one read is whole, not missing:
-// every init segment is smaller than a read, and JS-077's queue run refused
-// every transcode because it took the init segment for one not stored yet.
+// every init segment is smaller than a read, and a merge queue run once refused
+// every transcode because the build took the init segment for one not stored yet.
 func TestASegmentReadWithItsEndInOneCallIsWhole(t *testing.T) {
 	for _, size := range []int{1, 900, chunk - 1, chunk, chunk + 1, 3*chunk + 7} {
 		data := bytes.Repeat([]byte{'x'}, size)

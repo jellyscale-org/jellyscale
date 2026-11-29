@@ -9,7 +9,7 @@ import (
 )
 
 // Two restarts of Postgres that overlap are one outage, which ends when the last of them ends. The
-// seeds that failed the queue (BL-137, and the run of 15139295734148324583) planned these two
+// seeds that failed the queue (among them the run of 15139295734148324583) planned these two
 // shapes: a short restart that ends inside a long one, and a long one begun inside a short one.
 // A harness that brought Postgres back when the first of them ended judged the long restart for an
 // outage that was never longer than a lease, and the job rightly went on.

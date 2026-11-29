@@ -8,8 +8,7 @@ import (
 )
 
 // A start-up failure with no library code names the place the start handled it, not the
-// line that formats the words, and its line ends in one full stop
-// (docs/design/JS-301.md, Start-up messages).
+// line that formats the words, and its line ends in one full stop.
 func TestAnUnexpectedStartUpFailureNamesItsPlaceAndEndsOnce(t *testing.T) {
 	cause, _ := fixedCause("")
 	formatter := strings.TrimPrefix(cause, "an unexpected error at ")

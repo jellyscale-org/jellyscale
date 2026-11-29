@@ -6,7 +6,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-161 (D-044, D-062), JS-177 (D-064): the price table is in cores of one named reference machine (docs/transcoding.md),
+// D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/transcoding.md),
 // and each worker advertises its capacity in those units. It starts from the CPUs it may use, each at the reference speed,
 // or from transcodeCores if that is fewer, and learns what it holds from the jobs it runs (capacity_learn.go,
 // capacity_sampler.go). It measures nothing of its own: a benchmark at the start moved with the host's load and delayed the
@@ -23,7 +23,7 @@ const (
 )
 
 // start is the figure the worker begins from and where it comes from: the lesser of the CPUs it may use and transcodeCores,
-// which a ceiling above them does not raise. transcodeSlots, which JS-177 leaves as it was, is that many cores.
+// which a ceiling above them does not raise. transcodeSlots, which capacity learning leaves as it was, is that many cores.
 func (w *Worker) start() (float64, string) {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots), sourceCeiling

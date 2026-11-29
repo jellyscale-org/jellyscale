@@ -24,7 +24,7 @@ type Database struct {
 func NewDatabase(t *testing.T) Database {
 	t.Helper()
 	user, password := NewRole(t)
-	name := "js301_" + RandomHex(t, 6)
+	name := "jellyscale_test_" + RandomHex(t, 6)
 	t.Cleanup(func() { DropDatabase(t, name) })
 	RunSQL(t, "postgres", "CREATE DATABASE "+Quote(name)+" OWNER "+Quote(user))
 	return Database{Name: name, User: user, Password: password}
@@ -33,8 +33,8 @@ func NewDatabase(t *testing.T) Database {
 // NewRole makes a login role whose password is unique to the check.
 func NewRole(t *testing.T) (string, string) {
 	t.Helper()
-	name := "js301_" + RandomHex(t, 6)
-	password := "js301-secret-" + RandomHex(t, 12)
+	name := "jellyscale_test_" + RandomHex(t, 6)
+	password := "role-secret-" + RandomHex(t, 12)
 	t.Cleanup(func() { RunSQL(t, "postgres", "DROP ROLE IF EXISTS "+Quote(name)) })
 	RunSQL(t, "postgres", "CREATE ROLE "+Quote(name)+" LOGIN PASSWORD '"+password+"'")
 	return name, password
@@ -113,7 +113,7 @@ func TablesIn(t *testing.T, database string) []string {
 }
 
 // MarkExists says whether database holds the mark of a set-up: the table
-// migration one creates (docs/design/JS-301.md, Starting the api role).
+// migration one creates.
 func MarkExists(t *testing.T, database string) bool {
 	t.Helper()
 	return CountRows(t, database, "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'jellyscale_schema'") == 1
@@ -150,18 +150,18 @@ const holdKey = 730101
 // The migration that creates the mark is then held inside its transaction, with
 // the migration lock taken, while the check starts the other replicas.
 const holdMarkSQL = `
-CREATE FUNCTION js301_hold_mark() RETURNS event_trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION test_hold_mark() RETURNS event_trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands() WHERE object_identity = 'public.jellyscale_schema') THEN
     PERFORM pg_advisory_lock(730101);
     PERFORM pg_advisory_unlock(730101);
   END IF;
 END $$;
-CREATE EVENT TRIGGER js301_hold_mark ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION js301_hold_mark();`
+CREATE EVENT TRIGGER test_hold_mark ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION test_hold_mark();`
 
 const dropHoldMarkSQL = `
-DROP EVENT TRIGGER IF EXISTS js301_hold_mark;
-DROP FUNCTION IF EXISTS js301_hold_mark();`
+DROP EVENT TRIGGER IF EXISTS test_hold_mark;
+DROP FUNCTION IF EXISTS test_hold_mark();`
 
 // HoldMarkCreation holds the creation of the mark until the returned release runs.
 func HoldMarkCreation(t *testing.T, database string) (release func()) {
@@ -184,22 +184,22 @@ func HoldMarkCreation(t *testing.T, database string) (release func()) {
 // A set-up that is not one transaction keeps the table it made, and the check finds
 // it; a set-up that is one transaction leaves nothing.
 const failMarkSQL = `
-CREATE FUNCTION js301_fail_row() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION test_fail_row() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  RAISE EXCEPTION 'js301: the set-up is stopped before the mark is written';
+  RAISE EXCEPTION 'test set-up stop: the set-up is stopped before the mark is written';
 END $$;
-CREATE FUNCTION js301_fail_mark() RETURNS event_trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION test_fail_mark() RETURNS event_trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands() WHERE object_identity = 'public.jellyscale_schema') THEN
-    EXECUTE 'CREATE TRIGGER js301_fail_row BEFORE INSERT ON public.jellyscale_schema FOR EACH ROW EXECUTE FUNCTION js301_fail_row()';
+    EXECUTE 'CREATE TRIGGER test_fail_row BEFORE INSERT ON public.jellyscale_schema FOR EACH ROW EXECUTE FUNCTION test_fail_row()';
   END IF;
 END $$;
-CREATE EVENT TRIGGER js301_fail_mark ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION js301_fail_mark();`
+CREATE EVENT TRIGGER test_fail_mark ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION test_fail_mark();`
 
 const dropFailMarkSQL = `
-DROP EVENT TRIGGER IF EXISTS js301_fail_mark;
-DROP FUNCTION IF EXISTS js301_fail_mark();
-DROP FUNCTION IF EXISTS js301_fail_row() CASCADE;`
+DROP EVENT TRIGGER IF EXISTS test_fail_mark;
+DROP FUNCTION IF EXISTS test_fail_mark();
+DROP FUNCTION IF EXISTS test_fail_row() CASCADE;`
 
 // FailMarkCreation makes the creation of the mark fail until the returned
 // remove runs.

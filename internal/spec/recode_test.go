@@ -2,7 +2,7 @@ package spec
 
 import "testing"
 
-// A copy whose index was found wrong goes on as an encode, which never shares segments with the copy (JS-088), and
+// A copy whose index was found wrong goes on as an encode, which never shares segments with the copy, and
 // the encode is priced as one, whatever the copy was.
 func TestRecodedSpecIsAnEncodeOfItsOwn(t *testing.T) {
 	copied := Spec{Item: "a", Source: "b", ETag: "e", AudioIndex: 1, Width: 1920, Height: 1080, Copy: true, VideoBitrate: 0}

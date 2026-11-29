@@ -1,7 +1,7 @@
 package mediatool_test
 
-// JS-112: one runner for ffmpeg and ffprobe. The names these tests rely on that
-// the task implies and the code lacks (the package does not exist yet):
+// One runner for ffmpeg and ffprobe. The names these tests rely on, written
+// before the package existed:
 //
 //	Run(ctx, tool string, args []string, o Options) (Result, error)
 //	Options{Dir string; Stdin io.Reader; Output Output; WaitDelay time.Duration}
@@ -245,7 +245,7 @@ func TestStallEndsAToolThatDoesNothingAndSparesOneThatProgresses(t *testing.T) {
 	}
 }
 
-// JS-161: a transcode is started through Command and must keep its parent's priority, so that the priority an
+// A transcode is started through Command and must keep its parent's priority, so that the priority an
 // extraction takes (internal/subtitles) is not made the transcode's too, which would starve it beside any other
 // process on the worker. Mutant: lower the priority of every tool in Command.
 func TestACommandKeepsItsParentsPriority(t *testing.T) {

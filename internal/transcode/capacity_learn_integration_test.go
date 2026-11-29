@@ -22,7 +22,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-177 (D-064, D-066, D-070): a worker learns what it holds from the jobs it runs. These checks run the real worker, its
+// D-064, D-066, D-070: a worker learns what it holds from the jobs it runs. These checks run the real worker, its
 // real ffmpeg and a real Postgres in this process, and read what an operator and a replica read: the worker's row, its
 // /metrics, its log and PlaybackInfo's answer. The estimator's arithmetic is capacity_learn_test.go's (its header lists
 // the estimator's names); what is not proven with real processes and real contention is in docs/engine/gaps.md.
@@ -58,7 +58,7 @@ import (
 // (the timed rise's check, 2 s, so that its first gap is 60 s and not 5 minutes). No check passes or fails on how long
 // something took, but for a lower bound that a slow machine cannot break: a timed rise does not come before its gap.
 
-// i5Speed is the i5-6500's speed on the 3.2 row (JS-154, JS-177's measurement): what a job makes on a worker throttled to it.
+// i5Speed is the i5-6500's speed on the 3.2 row, as measured: what a job makes on a worker throttled to it.
 const i5Speed = 0.88
 
 // learnHang bounds the wait for a figure to move: 120 s, 2.7 times the design's 45 s from a job's claim to the figure's move
@@ -453,7 +453,7 @@ func (s slowPuts) Put(ctx context.Context, key string, body io.Reader) error {
 // Criterion 5: a slowed store upload. ffmpeg writes to scratch and is not paced by uploads, so its own speed (here 2x) stays
 // over 1.2 while the segments reach the store at 0.8x (5 s for each 4 s segment, one after another), and the worker's CPU is
 // starved. A figure taken from the rate the segments are stored at reads that as a slow CPU and lowers; ffmpeg's own speed
-// does not. The lease is 12 s so that a 5 s upload is slow and not given up (JS-106).
+// does not. The lease is 12 s so that a 5 s upload is slow and not given up.
 func TestAJobWhoseUploadsAreSlowLeavesTheFigureAlone(t *testing.T) {
 	paced(t, 2)
 	r := newRig(t, slowPuts{Store: newPosixSegments(t), delay: 5 * time.Second})

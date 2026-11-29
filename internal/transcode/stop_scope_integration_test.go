@@ -16,7 +16,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// The checks of JS-066 on what a Stop cancels: the jobs of the specs of the
+// The checks on what a Stop cancels: the jobs of the specs of the
 // viewers it stopped that nobody else is watching, and nothing else. Today the
 // cancel is not scoped to those specs (jobs.go Stop), and it reads the viewers'
 // job_id while ensure has inserted a viewer's new job and not yet written it

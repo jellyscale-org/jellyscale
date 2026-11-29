@@ -12,7 +12,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// JS-113 runs Command against stand-ins for ffprobe and ffmpeg, which answer
+// This rig runs Command against stand-ins for ffprobe and ffmpeg, which answer
 // from the environment and log what they were asked, so the arguments Command
 // builds are tested with the probes' answers held fixed and with no ffmpeg or
 // ffprobe installed: the unit tier needs neither.
@@ -109,8 +109,8 @@ func asked(t *testing.T, log string) []string {
 }
 
 // callCommand is the one place the tests call Command, so that a change of its
-// parameters is one edit here. JS-113 gives it an encoder description, which
-// goes in at this call as x264.
+// parameters is one edit here. Its encoder description goes in at this call as
+// x264.
 func callCommand(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream) (*exec.Cmd, error) {
 	return Command(ctx, input, spec, start, dir, ass, image, x264)
 }

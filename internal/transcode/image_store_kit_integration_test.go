@@ -22,7 +22,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// JS-089's checks share this kit. The track is stored by a worker's extraction
+// The stored image track checks share this kit. The track is stored by a worker's extraction
 // that a play asks for, never by the test: a test starts a burnt run (which is
 // all a client's playback does that the worker sees), waits for the asset store
 // to hold the track, and then asks for the runs it measures, each on a worker of

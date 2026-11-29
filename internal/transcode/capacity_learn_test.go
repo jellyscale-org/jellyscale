@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// JS-177 (D-064, D-066, D-070): the estimator that turns a worker's samples into the capacity it keeps. These tests are
+// D-064, D-066, D-070: the estimator that turns a worker's samples into the capacity it keeps. These tests are
 // the pure logic: samples in with an injected clock and injected readings (the CPU the worker's ffmpeg processes wanted,
 // each job's own speed), the figure out. No process, no database. The worker's own use of it is checked in
 // capacity_learn_integration_test.go.
@@ -47,7 +47,7 @@ var learnEpoch = time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 const (
 	sampleEvery = 3 * time.Second
-	i5          = 0.88 // The i5-6500's speed on the 3.2 row (JS-154, JS-177 measurement).
+	i5          = 0.88 // The i5-6500's speed on the 3.2 row, as measured.
 )
 
 // heldBy is the capacity the jobs show: the price they keep at 1.2 times real time.
@@ -66,7 +66,7 @@ func jobAt(price, speed float64) learnJob {
 }
 
 // starvedSample is a sample of a worker whose processors the ffmpeg wanted all of: 1.5 times the allotment, which a hog-starved
-// job read (JS-177 measurement 1.86 and over).
+// job read (measured: 1.86 and over).
 func starvedSample(at time.Time, jobs ...learnJob) learnSample {
 	return learnSample{At: at, Allotment: 4, Demand: 6, Jobs: jobs}
 }
@@ -183,7 +183,7 @@ func TestTheDeadBandIsTenPercentEitherWay(t *testing.T) {
 }
 
 // A slow job with the CPU not wanted is a slow read, a slow store or a hung ffmpeg, not a slow CPU: void, whatever its
-// speed, however many samples. The line is 0.9 of the allotment: 0.89 is void, 0.91 counts (D-064, JS-177 measurement 1:
+// speed, however many samples. The line is 0.9 of the allotment: 0.89 is void, 0.91 counts (D-064; the first measurement:
 // waiting reads at 0.44 and under, starved at 1.86 and over). A speed-only estimator lowers on the first.
 func TestASlowJobWithTheCPUNotWantedChangesNothingAndTheKneeIsNinetyPercentOfTheAllotment(t *testing.T) {
 	tl := newSampleRun(4)
