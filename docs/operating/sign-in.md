@@ -124,7 +124,7 @@ What PocketID 2.19.3 allows:
 |---|---|
 | Turn the account off here | Yes. Every new sign-in is refused, whatever the browser's session at PocketID. |
 | Sign the device out here, and any TV it approved | Yes. |
-| The person removes an unknown passkey | Yes, by the person. Not checked on 2.19.3. |
+| The person removes an unknown passkey | Not checked on 2.19.3. A way for the person to delete their own passkey was found in PocketID's current source. |
 | End that browser's session from here | No. No way was found in PocketID's source, and its admin screens were not checked. |
 | Disable the person at PocketID | Yes. Whether a sign-in already under way is refused was not checked, so don't rely on it alone. |
 

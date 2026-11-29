@@ -21,7 +21,7 @@
   "core": true,
   "strong": true,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [
     "JS-305"
   ],
