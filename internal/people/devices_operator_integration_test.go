@@ -93,6 +93,8 @@ func TestTheOperatorsDeviceCommandsEndNothingWithoutANamedDevice(t *testing.T) {
 		args  []string
 		out   string
 	}{
+		{"an empty device and every device", []string{"account", "sign-out", "--account", accountID, "--device", "", "--all"},
+			"Not done: give --device or --all, not both.\n"},
 		{"no device named", []string{"account", "sign-out", "--account", accountID},
 			"Not done: name a device with --device, or every device with --all.\n"},
 		{"an empty device", []string{"account", "sign-out", "--account", accountID, "--device", ""},

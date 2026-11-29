@@ -71,9 +71,8 @@ CREATE TRIGGER refuse_last_use BEFORE UPDATE OF last_used_at ON devices FOR EACH
 }
 
 // A last-use write that stalls never fails the request that made it. The write is
-// held before it reaches the database, for as long as the check needs; the request
-// still answers 200 within the app's wait, so the write has a limit of its own and
-// does not share the request's.
+// held before it reaches the database, and the request still answers 200 within
+// the app's wait while the write remains held.
 func TestAStalledLastUseWriteNeverFailsTheRequest(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()

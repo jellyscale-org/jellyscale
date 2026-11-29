@@ -5,7 +5,6 @@ package people_test
 import (
 	"net/http"
 	"testing"
-	"time"
 )
 
 // A sign-out that has read its credential and waits for the account's lock is
@@ -21,8 +20,6 @@ func TestASignOutHeldBeforeItsLockAnswersNotSignedInWhenTheDeviceEndedFirst(t *t
 
 	first := startAnswer(http.MethodPost, heldBase+"/api/v1/sign-out", bearer(credential))
 	awaitStep(t, "the device's first sign-out", held, first)
-	// The test's own move comes after the held request is parked at its lock.
-	time.Sleep(time.Second)
 	second := send(t, appClient, http.MethodPost, base+"/api/v1/sign-out", bearer(credential), nil)
 	if second.status != http.StatusNoContent {
 		t.Fatalf("the device's second sign-out while the first waits: status %d, want 204: %s", second.status, second.body)
@@ -56,8 +53,6 @@ func TestTwoDevicesSigningEachOtherOutEndOnlyTheFirstAndTheHeldOneIsRefused(t *t
 	held, release := holdStatement(t, replica, "accounts WHERE id = $1 FOR UPDATE")
 	heldAnswer := startAnswer(http.MethodDelete, heldBase+"/api/v1/devices/"+secondID, bearer(first))
 	awaitStep(t, "the first device's sign-out of the second", held, heldAnswer)
-	// The test's own move comes after the held request is parked at its lock.
-	time.Sleep(time.Second)
 	ended := deleteDevice(t, base, second, firstID)
 	if ended.status != http.StatusNoContent {
 		t.Fatalf("the second device signing out the first: status %d, want 204: %s", ended.status, ended.body)
