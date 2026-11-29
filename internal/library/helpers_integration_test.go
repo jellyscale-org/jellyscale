@@ -26,7 +26,7 @@ func openDB(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, "TRUNCATE libraries CASCADE"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE items CASCADE"); err != nil {
 		t.Fatal(err)
 	}
 	return pool

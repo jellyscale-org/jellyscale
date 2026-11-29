@@ -80,7 +80,7 @@ func (r *rig) proxied(t *testing.T) (*testenv.DBProxy, func(*Worker)) {
 		t.Fatal(err)
 	}
 	return proxy, func(w *Worker) {
-		w.Pool, w.Sources, w.LivenessConfig, w.KeeperConfig = pool, &library.Sources{Pool: pool}, direct, direct
+		w.Pool, w.Sources, w.LivenessConfig, w.KeeperConfig = pool, &library.Sources{Pool: pool, Made: r.sources.Made}, direct, direct
 	}
 }
 

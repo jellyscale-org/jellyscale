@@ -330,7 +330,7 @@ func apiProcessBody(trackEnv string) {
 	hub := &Hub{Pool: pool, Log: slog.New(slog.NewTextHandler(os.Stderr, nil))}
 	go hub.Run(ctx)
 	item := os.Getenv("JELLYSCALE_TEST_API_ITEM")
-	source, found, err := (&library.Sources{Pool: pool}).Source(ctx, item, "")
+	source, found, err := (&library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}).Source(ctx, item, "")
 	if err != nil || !found {
 		fail("source", fmt.Errorf("%v %v", found, err))
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"jellyscale/internal/dbtest"
+	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest/storetest"
 )
 
@@ -122,7 +123,7 @@ func sweeperProcess(id string) {
 		media.Put(uri, spy)
 	}
 	budget, _ := strconv.ParseInt(os.Getenv("JELLYSCALE_TEST_BUDGET"), 10, 64)
-	w := &Worker{ID: id, Pool: pool, Segments: segmentSpy, Log: slog.New(slog.NewTextHandler(os.Stderr, nil)).With("sweeper", id),
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_ASSET_URIS")}, Segments: segmentSpy, Log: slog.New(slog.NewTextHandler(os.Stderr, nil)).With("sweeper", id),
 		Media: media.Open, Retention: 24 * time.Hour, Budget: budget}
 	if os.Getenv("JELLYSCALE_TEST_COLLECT") != "" {
 		text := "none"

@@ -22,163 +22,98 @@ import (
 	"jellyscale/internal/subtitles"
 )
 
-// assetState is what the sweep of the asset stores reads from Postgres after it
-// has listed them, so that whatever is in a listing was put before the state
+// assetState is what the sweep of the made location reads from Postgres after it
+// has listed it, so that whatever is in the listing was put before the state
 // that judges it.
 type assetState struct {
-	began    time.Time                  // When the sweep began, before it listed anything.
-	scanning map[string]bool            // Asset store URIs a scan is writing images to now.
-	keep     map[string]map[string]bool // By asset store URI: the keys, and chapter directories, of every current version.
-	busy     []string                   // Key prefixes that a queued or running job may be writing.
-	fonts    bool                       // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
+	began time.Time       // When the sweep began, before it listed anything.
+	keep  map[string]bool // The keys, and chapter directories, of every current version.
+	busy  []string        // Key prefixes that a queued or running job may be writing.
+	fonts bool            // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
 }
 
-// listing is what a listing of an asset store gave.
+// listing is what a listing of the made location gave.
 type listing struct {
 	objects []store.Object
 	// partial says a folder could not be read, so a manifest may not be listed.
 	partial bool
 }
 
-// sweepAssets removes from each library's asset store what no version of any
-// file needs: the subtitle text, .sup copies, stored image tracks, primary image, fonts manifest and
-// chapter pictures of a file that was removed (its item deleted) or of the
-// previous version of a changed file, and the fonts that no remaining manifest
-// names. Each store is listed once, then Postgres is
-// read (a handful of queries, however many films), and only then is anything
-// removed: a sweep that cannot do both removes nothing from that store.
+// sweepAssets removes from the made location what no version of any file needs:
+// the subtitle text, .sup copies, stored image tracks, primary image, fonts
+// manifest and chapter pictures of a file that was removed (its item deleted) or
+// of the previous version of a changed file, and the fonts that no remaining
+// manifest names. The location is listed once, then Postgres is read (a handful
+// of queries, however many films), and only then is anything removed: a sweep
+// that cannot do both removes nothing.
 func (w *Worker) sweepAssets(ctx context.Context) {
+	made := w.Sources.Made
 	locks := &assetLocks{pool: w.Pool}
 	defer locks.close()
 	var began time.Time
-	rows, err := w.Pool.Query(ctx, "SELECT now(), asset_store_uri FROM libraries WHERE asset_store_uri <> '' GROUP BY asset_store_uri")
+	if err := w.Pool.QueryRow(ctx, "SELECT now()").Scan(&began); err != nil {
+		w.logSweepFailure(ctx, "asset store "+made, err)
+		return
+	}
+	assets, err := w.Media(made)
 	if err != nil {
-		w.logSweepFailure(ctx, "asset stores", err)
+		w.logSweepFailure(ctx, "asset store "+made, fmt.Errorf("listing it: %w", err))
 		return
 	}
-	var uris []string
-	for rows.Next() {
-		var uri string
-		if err := rows.Scan(&began, &uri); err != nil {
-			rows.Close()
-			w.logSweepFailure(ctx, "asset stores", err)
-			return
-		}
-		uris = append(uris, uri)
-	}
-	if rows.Err() != nil || len(uris) == 0 {
-		if rows.Err() != nil {
-			w.logSweepFailure(ctx, "asset stores", rows.Err())
-		}
+	objects, skipped, err := assets.List(ctx, "")
+	if err != nil {
+		w.logSweepFailure(ctx, "asset store "+made, fmt.Errorf("listing it: %w", err))
 		return
 	}
-	stores := map[string]store.Store{}
-	listed := map[string]listing{}
-	for _, uri := range uris {
-		assets, err := w.Media(uri)
-		if err == nil {
-			var objects []store.Object
-			var skipped []store.Skipped
-			if objects, skipped, err = assets.List(ctx, ""); err == nil {
-				unreadable := slices.ContainsFunc(skipped, func(entry store.Skipped) bool { return entry.Kind == "unreadable" })
-				stores[uri], listed[uri] = assets, listing{objects, unreadable}
-			}
-		}
-		if err != nil {
-			w.logSweepFailure(ctx, "asset store "+uri, fmt.Errorf("listing it: %w", err))
-		}
-	}
-	if len(stores) == 0 {
-		return
-	}
+	found := listing{objects, slices.ContainsFunc(skipped, func(entry store.Skipped) bool { return entry.Kind == "unreadable" })}
 	state, err := w.readAssetState(ctx, began)
-	if err != nil {
-		w.logSweepFailure(ctx, "asset stores", err)
-		return
+	if err == nil {
+		err = w.sweepAssetStore(ctx, locks, made, assets, found, state)
 	}
-	for uri, assets := range stores {
-		if err := w.sweepAssetStore(ctx, locks, uri, assets, listed[uri], state); err != nil {
-			w.logSweepFailure(ctx, "asset store "+uri, err)
-		}
+	if err != nil {
+		w.logSweepFailure(ctx, "asset store "+made, err)
 	}
 }
 
 func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetState, error) {
-	state := assetState{began: began, scanning: map[string]bool{}, keep: map[string]map[string]bool{}}
-	keep := func(uri string) map[string]bool {
-		if state.keep[uri] == nil {
-			state.keep[uri] = map[string]bool{}
-		}
-		return state.keep[uri]
-	}
-	// A scan holds its library's lock from before it puts an image until it has
-	// committed the item's key, so an image no item names yet may be its. The
-	// try takes the lock of each library that is not scanning for the instant
-	// of this transaction, which a scan that starts then answers as it does
-	// for a scan elsewhere.
-	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT asset_store_uri, pg_try_advisory_xact_lock(hashtextextended('scan:' || id::text, 0))
-			FROM libraries WHERE asset_store_uri <> ''`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var uri string
-			var free bool
-			if err := rows.Scan(&uri, &free); err != nil {
-				return err
-			}
-			if !free {
-				state.scanning[uri] = true
-			}
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return state, err
-	}
-
-	rows, err := w.Pool.Query(ctx, `SELECT l.asset_store_uri, m.id::text, m.object_etag,
-			COALESCE(jsonb_path_query_array(m.streams, '$[*] ? (@.Type == "Subtitle")'), '[]'::jsonb)
-		FROM media_sources m JOIN items i ON i.id = m.item_id JOIN libraries l ON l.id = i.library_id`)
+	state := assetState{began: began, keep: map[string]bool{}}
+	rows, err := w.Pool.Query(ctx, `SELECT id::text, object_etag,
+			COALESCE(jsonb_path_query_array(streams, '$[*] ? (@.Type == "Subtitle")'), '[]'::jsonb)
+		FROM media_sources`)
 	if err != nil {
 		return state, err
 	}
 	for rows.Next() {
 		var src media.Source
-		var uri string
 		var streams []media.MediaStream
-		if err := rows.Scan(&uri, &src.ID, &src.ETag, &streams); err != nil {
+		if err := rows.Scan(&src.ID, &src.ETag, &streams); err != nil {
 			rows.Close()
 			return state, err
 		}
 		src.Streams = streams
-		current := keep(uri)
 		for _, stream := range streams {
-			current[subtitles.Key(src, stream.Index)] = true
-			current[subtitles.SupKey(src, stream.Index)] = true
-			current[subtitles.ImageKey(src, stream.Index)] = true
+			state.keep[subtitles.Key(src, stream.Index)] = true
+			state.keep[subtitles.SupKey(src, stream.Index)] = true
+			state.keep[subtitles.ImageKey(src, stream.Index)] = true
 		}
-		current[subtitles.FontsKey(src.ID, src.ETag)] = true
-		current[library.ChapterDir(src.ID, src.ETag)] = true
+		state.keep[subtitles.FontsKey(src.ID, src.ETag)] = true
+		state.keep[library.ChapterDir(src.ID, src.ETag)] = true
 	}
 	if err := rows.Err(); err != nil {
 		return state, err
 	}
 
-	rows, err = w.Pool.Query(ctx, `SELECT l.asset_store_uri, i.primary_image_key FROM items i JOIN libraries l ON l.id = i.library_id
-		WHERE i.primary_image_key IS NOT NULL`)
+	rows, err = w.Pool.Query(ctx, "SELECT primary_image_key FROM items WHERE primary_image_key IS NOT NULL")
 	if err != nil {
 		return state, err
 	}
 	for rows.Next() {
-		var uri, key string
-		if err := rows.Scan(&uri, &key); err != nil {
+		var key string
+		if err := rows.Scan(&key); err != nil {
 			rows.Close()
 			return state, err
 		}
-		keep(uri)[key] = true
+		state.keep[key] = true
 	}
 	if err := rows.Err(); err != nil {
 		return state, err
@@ -241,7 +176,7 @@ func assetKind(key string) string {
 }
 
 func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri string, assets store.Store, found listing, state assetState) error {
-	current := state.keep[uri]
+	current := state.keep
 	var kept []string // The manifests that stay, which name the fonts that stay.
 	var remove []store.Object
 	var fonts []store.Object
@@ -256,10 +191,6 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 		switch kind {
 		case "fonts":
 			fonts = append(fonts, object)
-		case "images":
-			if !current[object.Key] && !state.scanning[uri] {
-				remove = append(remove, object)
-			}
 		case "chapters":
 			if !current[path.Dir(object.Key)] {
 				remove = append(remove, object)
@@ -315,16 +246,13 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 }
 
 // deleteAsset removes an orphan of the sweep's listing unless it has been put
-// again since the sweep read its state: a scan or a job writes under keys that
-// an earlier version used, so each object is asked for once more, with a keyed
-// query (never a read of the library). A scan puts an image before it commits
-// the item that names it, under its library's lock, which is held here from the
-// question to the delete, so that a scan that starts then waits for the next
-// sweep to see its image named. Any other object is held under its owner's
-// asset lock (see lockedAssets) for the same span, so a job that starts then
-// puts after the delete, not between the question and it. A lock that is held
-// is a put in flight, and the object is left for the next sweep. It reports
-// whether the object was removed.
+// again since the sweep read its state: a job writes under keys that an earlier
+// version used, so each object is asked for once more, with a keyed query (never
+// a read of every film). The object is held under its owner's asset lock (see
+// lockedAssets) from the question to the delete, so a job that starts then puts
+// after the delete, not between the question and it. A lock that is held is a
+// put in flight, and the object is left for the next sweep. It reports whether
+// the object was removed.
 func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string, assets store.Store, key string, began time.Time) (bool, error) {
 	kind := assetKind(key)
 	parts := strings.Split(key, "/")
@@ -333,12 +261,7 @@ func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string,
 		return false, err
 	}
 	defer locks.unlockAll(ctx)
-	var ok bool
-	if kind == "images" {
-		ok, err = tryScanLocks(ctx, lock, uri)
-	} else {
-		ok, err = lock.Try(ctx, assetLockName(key))
-	}
+	ok, err := lock.Try(ctx, assetLockName(key))
 	if err != nil || !ok {
 		return false, err
 	}
@@ -350,8 +273,8 @@ func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string,
 }
 
 // assetLockName names the advisory lock of the objects a job puts and the sweep
-// deletes: those of one source, and all fonts together, since a font belongs to
-// no source.
+// deletes: those of one source or title, and all fonts together, since a font
+// belongs to no source.
 func assetLockName(key string) string {
 	if assetKind(key) == "fonts" {
 		return "asset:fonts"
@@ -361,15 +284,14 @@ func assetLockName(key string) string {
 
 // lockedAssets is an asset store whose puts of what a job writes hold the
 // object's asset lock for the put alone, so the sweep never deletes between
-// asking for an object and removing it while a put of it lands. Images are
-// put by a scan, under its library's lock.
+// asking for an object and removing it while a put of it lands.
 type lockedAssets struct {
 	store.Store
 	pool *pgxpool.Pool
 }
 
 func (l lockedAssets) Put(ctx context.Context, key string, body io.Reader) error {
-	if assetKind(key) == "" || assetKind(key) == "images" {
+	if assetKind(key) == "" {
 		return l.Store.Put(ctx, key, body)
 	}
 	tx, err := l.pool.Begin(ctx)
@@ -455,28 +377,6 @@ func (a *assetLocks) close() {
 		a.lock.Release()
 		a.lock = nil
 	}
-}
-
-// tryScanLocks takes the scan lock of every library of the store, or none: ok
-// is false when a scan holds one. What it took before failing is the caller's to
-// give back.
-func tryScanLocks(ctx context.Context, lock *db.Lock, uri string) (ok bool, err error) {
-	rows, err := lock.Conn().Query(ctx, `SELECT pg_try_advisory_lock(hashtextextended('scan:' || id::text, 0))
-		FROM libraries WHERE asset_store_uri = $1`, uri)
-	if err != nil {
-		return false, err
-	}
-	ok = true
-	for rows.Next() {
-		var got bool
-		if err := rows.Scan(&got); err != nil {
-			rows.Close()
-			return false, err
-		}
-		ok = ok && got
-	}
-	rows.Close()
-	return ok && rows.Err() == nil, rows.Err()
 }
 
 // assetWanted asks Postgres about one object: whether the item names the image,

@@ -131,6 +131,11 @@ func (p *Process) Terminate() {
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
 }
 
+// Signal sends the process a signal: SIGSTOP holds it where it is, and SIGCONT lets it go on.
+func (p *Process) Signal(signal syscall.Signal) error {
+	return p.cmd.Process.Signal(signal)
+}
+
 // ExitCode waits for the server to end and returns its exit status.
 func (p *Process) ExitCode(t *testing.T) int {
 	t.Helper()

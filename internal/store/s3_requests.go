@@ -127,6 +127,8 @@ func (remote *S3) classifyStatus(status int, code string) (failed *fault, mayPas
 		failed.kind = ErrRefused
 	case status == http.StatusPreconditionFailed:
 		failed.kind = ErrChanged
+	case status == http.StatusRequestedRangeNotSatisfiable:
+		failed.kind = ErrInterrupted // The file is shorter than what was asked for.
 	case code == "SlowDown" || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
 		return failed, true
 	}

@@ -418,9 +418,9 @@ func TestExtractionsOfManyFilmsRunNoMoreAtOnceThanAWorkerHasSlots(t *testing.T) 
 	films := []media.Source{first}
 	for i := range 2 * subtitleSlots {
 		id := uuid.NewString()
-		r.exec(t, "INSERT INTO items (id, library_id, run_time_ticks) SELECT $1, library_id, run_time_ticks FROM items LIMIT 1", id)
-		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams)
-			SELECT $1, $1, store_key, size, object_etag, container, streams FROM media_sources WHERE id = $2::uuid`, id, first.ID)
+		r.exec(t, "INSERT INTO items (id, run_time_ticks) SELECT $1, run_time_ticks FROM items LIMIT 1", id)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams)
+			SELECT $1, $1, location, store_key, size, object_etag, container, streams FROM media_sources WHERE id = $2::uuid`, id, first.ID)
 		film, found, err := r.sources.Source(context.Background(), id, "")
 		if err != nil || !found {
 			t.Fatalf("source %d: %v %v", i, found, err)

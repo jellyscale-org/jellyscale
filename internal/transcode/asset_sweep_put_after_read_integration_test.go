@@ -59,7 +59,6 @@ type assetRace struct {
 	v1, v2 version // The film's previous version (its assets are orphans) and current one.
 	gone   version // A removed film's, which nobody puts again.
 	font   string  // A font sum of v1 that nothing current names.
-	lock   func()  // Releases a scan's library lock the writer holds, if it holds one.
 }
 
 // newAssetRace is one film at its current version, with its previous
@@ -105,7 +104,7 @@ func (a *assetRace) put(key string) {
 
 func (a *assetRace) writers() []raceWriter {
 	return []raceWriter{
-		{"an image a scan puts", func(a *assetRace) []string {
+		{"an image put and named after the read", func(a *assetRace) []string {
 			a.put(a.v1.image)
 			a.e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", a.f.id, a.v1.image)
 			return []string{a.v1.image}
@@ -114,25 +113,6 @@ func (a *assetRace) writers() []raceWriter {
 			if err := a.e.r.pool.QueryRow(context.Background(), "SELECT primary_image_key FROM items WHERE id = $1", a.f.id).Scan(&key); err != nil || key != a.v1.image {
 				t.Errorf("the item names %q (%v), not the image the scan put", key, err)
 			}
-		}},
-		{"an image a scan has put and not yet committed", func(a *assetRace) []string {
-			conn, err := a.e.r.pool.Acquire(context.Background())
-			if err != nil {
-				a.t.Fatal(err)
-			}
-			if _, err := conn.Exec(context.Background(), "SELECT pg_advisory_lock(hashtextextended('scan:' || $1, 0))", a.e.lib); err != nil {
-				a.t.Fatal(err)
-			}
-			a.lock = func() {
-				conn.Exec(context.Background(), "SELECT pg_advisory_unlock(hashtextextended('scan:' || $1, 0))", a.e.lib) //nolint:errcheck
-				conn.Release()
-			}
-			a.put(a.v1.image)
-			return []string{a.v1.image}
-		}, func(t *testing.T, a *assetRace) {
-			// The scan commits after the sweep went on; the image is still there for the item to name.
-			a.e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", a.f.id, a.v1.image)
-			a.lock()
 		}},
 		{"a font and the manifest a fonts job puts", func(a *assetRace) []string {
 			manifest := subtitles.FontsKey(a.f.id, "n2")

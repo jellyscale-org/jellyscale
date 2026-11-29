@@ -1,0 +1,56 @@
+package collection
+
+import "slices"
+
+// matchesShow says whether a file's names give this show: by its identifier, or
+// by its name and year.
+func matchesShow(named showName, show *title) bool {
+	return named.TMDB != "" && named.TMDB == show.TMDB || showKey(named.Name, named.Year) == show.NameKey
+}
+
+// showFor finds the show a file's names give, or makes it. doubt says why a new
+// one may be a show the collection already has.
+func (known *catalogue) showFor(named showName) (show *title, doubt string) {
+	if named.TMDB != "" {
+		if byID := known.index.find(identifierEntry(kindShow, "tmdb", named.TMDB)); len(byID) > 0 {
+			return byID[0], ""
+		}
+	}
+	// A show with a year and one without never match, and of two without a
+	// year neither is taken for the other: only one may fit.
+	sameName := known.index.find(showNameEntry(named.Name))
+	fitting := slices.DeleteFunc(slices.Clone(sameName), func(candidate *title) bool {
+		return candidate.Year != named.Year || !identifiersAgree(candidate.TMDB, "", named.TMDB, "")
+	})
+	if len(fitting) > 1 {
+		// Of several, the one without an identifier, so that each further episode
+		// doesn't make one more show.
+		bare := slices.DeleteFunc(slices.Clone(fitting), func(candidate *title) bool { return candidate.TMDB != "" })
+		if len(bare) == 1 {
+			return bare[0], ""
+		}
+		doubt = sameNameOrNumber
+	}
+	if len(fitting) == 1 {
+		return fitting[0], ""
+	}
+	for _, other := range sameName {
+		if (other.Year == 0) != (named.Year == 0) {
+			doubt = noYear(other)
+		}
+	}
+	made := known.newTitle(titleData{
+		Kind: kindShow, Name: named.Name, Year: named.Year, NameKey: showKey(named.Name, named.Year), TMDB: named.TMDB,
+		Season: -1, First: -1, Last: -1,
+	})
+	return made, doubt
+}
+
+func (known *catalogue) seasonOf(show *title, season int) *title {
+	for _, candidate := range known.childrenOf(show) {
+		if candidate.Season == season {
+			return candidate
+		}
+	}
+	return known.newTitle(titleData{Kind: kindSeason, Parent: show.ID, Season: season, First: -1, Last: -1})
+}

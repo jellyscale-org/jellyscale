@@ -67,7 +67,7 @@ func workerProcess(id string) {
 	if path := os.Getenv("JELLYSCALE_TEST_PUTLOG"); path != "" {
 		segments = &putLog{Store: segments, worker: id, path: path} // outage_integration_test.go
 	}
-	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Log: log, Media: media.Open,
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}, ChapterImages: true, Log: log, Media: media.Open,
 		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"),
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
 		Lease: duration("JELLYSCALE_TEST_LEASE", 10*time.Second), Heartbeat: duration("JELLYSCALE_TEST_HEARTBEAT", 3*time.Second),

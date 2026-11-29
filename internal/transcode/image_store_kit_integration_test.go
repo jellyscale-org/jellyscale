@@ -183,7 +183,7 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 		t.Fatal(err)
 	}
 	var media storetest.Cache
-	w := &Worker{ID: uuid.NewString(), Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{ID: uuid.NewString(), Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 1, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond, Lead: 8 * time.Second, NoHelpers: true}
 	w.Media = s.open(m)
 	for _, c := range change {

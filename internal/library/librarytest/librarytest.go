@@ -27,17 +27,20 @@ import (
 
 var filmExtensions = []string{".mkv", ".mp4", ".ts"}
 
-// Library is one row of libraries with its stores open. A test may replace
-// Media to watch what reading the films asks of the store.
+// Library is the films of one store, and the store of what is made from them. A
+// test may replace Media to watch what reading the films asks of the store.
 type Library struct {
-	ID            string
-	Media, Assets store.Store
+	ID                  string
+	Media, Assets       store.Store
+	MediaURI, AssetsURI string
+	// ChapterImages says whether the films are to have chapter pictures.
+	ChapterImages bool
 	pool          *pgxpool.Pool
 	// folders is what each film's folder held when the film was last read.
 	folders map[string]string
 }
 
-// New adds a library of the two stores.
+// New opens the two stores.
 func New(t testing.TB, pool *pgxpool.Pool, mediaURI, assetsURI string, chapterImages bool) *Library {
 	t.Helper()
 	films, err := storetest.Open(mediaURI)
@@ -48,12 +51,8 @@ func New(t testing.TB, pool *pgxpool.Pool, mediaURI, assetsURI string, chapterIm
 	if err != nil {
 		t.Fatal(err)
 	}
-	made := &Library{ID: uuid.NewString(), Media: films, Assets: assets, pool: pool, folders: map[string]string{}}
-	if _, err := pool.Exec(context.Background(), "INSERT INTO libraries (id, media_store_uri, asset_store_uri, chapter_images) VALUES ($1, $2, $3, $4)",
-		made.ID, mediaURI, assetsURI, chapterImages); err != nil {
-		t.Fatal(err)
-	}
-	return made
+	return &Library{ID: uuid.NewString(), Media: films, Assets: assets, MediaURI: mediaURI, AssetsURI: assetsURI,
+		ChapterImages: chapterImages, pool: pool, folders: map[string]string{}}
 }
 
 // Read brings the rows up to date with the media store and queues the chapter
@@ -86,10 +85,10 @@ func (l *Library) read(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", object.Key, err)
 		}
 	}
-	if _, err := l.pool.Exec(ctx, "DELETE FROM items WHERE library_id = $1 AND id::text <> ALL($2)", l.ID, ids); err != nil {
+	if _, err := l.pool.Exec(ctx, "DELETE FROM items WHERE id IN (SELECT item_id FROM media_sources WHERE location = $1) AND id::text <> ALL($2)", l.MediaURI, ids); err != nil {
 		return err
 	}
-	return library.EnqueueChapterImages(ctx, l.pool, l.ID)
+	return library.EnqueueChapterImages(ctx, l.pool, l.ChapterImages)
 }
 
 func (l *Library) readFilm(ctx context.Context, id string, film store.Object, folder []store.Object) error {
@@ -110,16 +109,16 @@ func (l *Library) readFilm(ctx context.Context, id string, film store.Object, fo
 	}
 	streams, next, _ := library.ListSidecars(ctx, l.Media, film, folder, probe.Streams, old, counter, log)
 	err = pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, $3)
-			ON CONFLICT (id) DO UPDATE SET run_time_ticks = excluded.run_time_ticks`, id, l.ID, probe.RunTimeTicks); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO items (id, run_time_ticks) VALUES ($1, $2)
+			ON CONFLICT (id) DO UPDATE SET run_time_ticks = excluded.run_time_ticks`, id, probe.RunTimeTicks); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM media_sources WHERE id = $1", id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, keyframes, video_end, next_index, chapters, image_cues)
-			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			id, film.Key, film.Size, film.ETag, probe.Container, streams, probe.Keyframes, probe.VideoEnd, next, probe.Chapters, probe.ImageCues)
+		_, err := tx.Exec(ctx, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, keyframes, video_end, next_index, chapters, image_cues, location)
+			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			id, film.Key, film.Size, film.ETag, probe.Container, streams, probe.Keyframes, probe.VideoEnd, next, probe.Chapters, probe.ImageCues, l.MediaURI)
 		return err
 	})
 	if err == nil {

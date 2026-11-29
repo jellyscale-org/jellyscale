@@ -1,0 +1,202 @@
+package collection
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+)
+
+// A file that is missing is held (listed, and refused at Play) or hidden. A
+// location that lost more than half of the files the last finished scan left in
+// it is not believed until the operator says so.
+
+// judgement is what a scan makes of one file it did not list. It is made before
+// any title is renamed or joined, and written when the scan finishes.
+type judgement struct {
+	gone    *row
+	state   string
+	awaited bool // Hidden, and still waited for where it was.
+	covered bool
+}
+
+// losses is what a scan decides about the missing files.
+type losses struct {
+	judged     []judgement
+	size       map[string]int // The files the last finished scan left, by location.
+	hidden     int
+	confirmed  map[string]int // By location the operator confirmed.
+	undeclared map[string]int // By location no longer declared.
+}
+
+// finishedIn is the location the last finished scan left a row in, "" for a row
+// that scan did not leave listed.
+func finishedIn(candidate *row) string {
+	if candidate.finishedState == statePresent || candidate.finishedState == stateHeld {
+		return candidate.finishedLocation
+	}
+	return ""
+}
+
+// judgedBy is the location whose rules decide about a row.
+func judgedBy(candidate *row) string { return cmp.Or(finishedIn(candidate), candidate.Location) }
+
+func (known *catalogue) isMissing(candidate *row) bool {
+	return candidate.file == nil && known.inScope(candidate) && (candidate.State != stateHidden || candidate.Awaited)
+}
+
+// listedElsewhere are the identities of the files this scan listed.
+func (known *catalogue) listedElsewhere() map[string]bool {
+	listed := map[string]bool{}
+	for _, file := range known.found.files {
+		if file.Identity != "" {
+			listed[file.Identity] = true
+		}
+	}
+	return listed
+}
+
+// unreadSizes are the sizes of the videos that could not be read: a missing file
+// of such a size may be one of them, moved.
+func (known *catalogue) unreadSizes() map[int64]bool {
+	sizes := map[int64]bool{}
+	for _, file := range known.found.unreadFiles {
+		sizes[file.Size] = true
+	}
+	return sizes
+}
+
+// judgeMissing decides what becomes of every missing file, and marks each file
+// that may still be there. confirmed names the locations whose missing files the
+// operator said are really gone.
+func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) losses {
+	covered, unread := known.listedElsewhere(), known.unreadSizes()
+	decided := losses{size: map[string]int{}, confirmed: map[string]int{}, undeclared: map[string]int{}}
+	for _, location := range confirmed {
+		if known.found.answered[location] {
+			decided.confirmed[location] = 0
+		}
+	}
+	lost := map[string]int{}
+	var missing []*row
+	for _, candidate := range known.rows {
+		set := finishedIn(candidate)
+		if set != "" {
+			decided.size[set]++
+		}
+		switch {
+		case candidate.file != nil:
+		case !known.inScope(candidate):
+			candidate.mayStillBeThere = candidate.State != stateHidden || candidate.Awaited
+		case known.isMissing(candidate):
+			missing = append(missing, candidate)
+			if set != "" && !covered[candidate.Identity] {
+				lost[set]++
+			}
+		}
+	}
+	for _, gone := range missing {
+		at := judgedBy(gone)
+		_, isConfirmed := decided.confirmed[at]
+		verdict := judgement{gone: gone, state: stateHidden, covered: covered[gone.Identity]}
+		switch {
+		case !known.found.declared[gone.Location]:
+			if !verdict.covered {
+				decided.undeclared[gone.Location]++
+			}
+		case isConfirmed:
+			decided.confirmed[at]++
+		case gone.State == stateHidden:
+			verdict.awaited = true
+		case verdict.covered:
+			verdict.awaited = away[at]
+		// A blank file can't be seen to have moved, and a file a stopped scan
+		// added was never in a finished one: both wait for the operator.
+		case gone.State == stateHeld || gone.Identity == "" || finishedIn(gone) == "" || 2*lost[at] > decided.size[at]:
+			verdict.state = stateHeld
+		case unread[gone.Size]:
+			// An unread file may be this one, moved, at later scans too.
+			verdict.awaited = true
+		default:
+			verdict.awaited = away[at]
+		}
+		gone.mayStillBeThere = verdict.state == stateHeld || verdict.awaited
+		wasWaitedFor := gone.Awaited || gone.State == stateHeld
+		if wasWaitedFor && !gone.mayStillBeThere {
+			known.letRenameFollow(gone)
+		}
+		decided.judged = append(decided.judged, verdict)
+	}
+	return decided
+}
+
+// letRenameFollow has the copies of a file that is no longer waited for count as
+// renamed from it, as they would have if it had moved to them.
+func (known *catalogue) letRenameFollow(gone *row) {
+	for _, copied := range known.rowsOf[gone.Title] {
+		if copied.file != nil && gone.Identity != "" && copied.Identity == gone.Identity && copied.ReadKey != gone.ReadKey {
+			copied.renamed = true
+		}
+	}
+}
+
+// line is what the report says of a judgement, "" when nothing changed.
+func (verdict judgement) line() string {
+	gone := verdict.gone
+	switch {
+	case verdict.state == gone.State:
+		return ""
+	case verdict.state == stateHeld:
+		return fmt.Sprintf("Held %s in location %s, of title %s: not found in any location.", gone.Key, gone.Location, gone.Title)
+	case verdict.covered:
+		return fmt.Sprintf("Covered %s in location %s: its bytes are in another location; hidden.", gone.Key, gone.Location)
+	}
+	return fmt.Sprintf("Hidden %s in location %s, of title %s.", gone.Key, gone.Location, gone.Title)
+}
+
+// decideMissing holds and hides what was judged, and returns the report's lines.
+func (known *catalogue) decideMissing(decided *losses) []string {
+	var lines []string
+	for _, verdict := range decided.judged {
+		if line := verdict.line(); line != "" {
+			lines = append(lines, line)
+		}
+		if verdict.state == stateHidden && verdict.gone.State != stateHidden {
+			decided.hidden++
+		}
+		verdict.gone.State, verdict.gone.Awaited = verdict.state, verdict.awaited
+	}
+	return append(lines, decided.summary(known)...)
+}
+
+// heldCount is how many rows are held once the scan has decided.
+func (known *catalogue) heldCount() map[string]int {
+	held := map[string]int{}
+	for _, candidate := range known.rows {
+		if candidate.State == stateHeld {
+			held[judgedBy(candidate)]++
+		}
+	}
+	return held
+}
+
+// summary says, for each location, how many files it holds back and what the
+// operator confirmed.
+func (decided *losses) summary(known *catalogue) []string {
+	var lines []string
+	held := known.heldCount()
+	for _, location := range slices.Sorted(maps.Keys(held)) {
+		if !known.found.answered[location] {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%d of %d files of location %s are not found in any location. Nothing was hidden for being missing: they stay listed and are refused at Play. To say they are gone: jellyscale scan request --config <file> --gone %s.",
+			held[location], max(decided.size[location], held[location]), location, location))
+	}
+	for _, location := range slices.Sorted(maps.Keys(decided.confirmed)) {
+		lines = append(lines, fmt.Sprintf("Confirmed gone: %d files of location %s are hidden.", decided.confirmed[location], location))
+	}
+	for _, location := range slices.Sorted(maps.Keys(decided.undeclared)) {
+		lines = append(lines, fmt.Sprintf("Location %s is no longer declared: %d files are hidden unless a declared location has them.", location, decided.undeclared[location]))
+	}
+	return lines
+}

@@ -34,10 +34,9 @@ func TestImageTrackJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	made := filmVersion(t)
 	for i := range films {
 		id := uuid.NewString()
-		r.exec(t, `INSERT INTO items (id, library_id)
-			SELECT $1, library_id FROM items LIMIT 1`, id)
-		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams)
-			VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"},{"Type":"Subtitle","Index":1,"IsImageSubtitleStream":true}]')`, id, made.Size, made.ETag)
+		r.exec(t, `INSERT INTO items (id) VALUES ($1)`, id)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams)
+			VALUES ($1, $1, (SELECT location FROM media_sources LIMIT 1), 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"},{"Type":"Subtitle","Index":1,"IsImageSubtitleStream":true}]')`, id, made.Size, made.ETag)
 		film, found, err := r.sources.Source(context.Background(), id, "")
 		if err != nil || !found {
 			t.Fatalf("source %d: %v %v", i, found, err)

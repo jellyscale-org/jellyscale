@@ -26,9 +26,10 @@ func (r *rig) cutFilm(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "film.mkv"), whole[:len(whole)*4/10], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET media_store_uri = $1, asset_store_uri = $1", "file://"+dir); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET location = $1", "file://"+dir); err != nil {
 		t.Fatal(err)
 	}
+	r.setMade(t, "file://"+dir)
 	r.restat(t)
 }
 
@@ -100,9 +101,10 @@ func TestARequestStartsNoJobWhileAFailureIsRememberedHoweverManyAsk(t *testing.T
 		t.Errorf("20 requests after the failure was forgotten started %d jobs at segment %d, want one: %+v", started, cutSegment, r.jobsOf(t, r.hash))
 	}
 	// A film replaced by another file (its etag is the spec's) is not refused for the old file's failure.
-	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET media_store_uri = $1, asset_store_uri = $1", "file://"+film(t)); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET location = $1", "file://"+film(t)); err != nil {
 		t.Fatal(err)
 	}
+	r.setMade(t, "file://"+film(t))
 	r.restat(t)
 	if _, err := r.fetchAt(t, replicas[0], psid(0), cutSegment, cutSegment); err != nil {
 		t.Errorf("the film replaced by another file is refused for the old one's failure: %v", err)

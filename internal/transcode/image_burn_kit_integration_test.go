@@ -326,9 +326,10 @@ func newScannedThrough(t *testing.T, media, assets string, m *meter) *scannedFil
 	t.Helper()
 	r := newRig(t, nil)
 	r.spec.Width, r.spec.Height = kitFilmWidth, kitFilmHeight
-	if _, err := r.pool.Exec(context.Background(), "DELETE FROM libraries"); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "DELETE FROM items"); err != nil {
 		t.Fatal(err)
 	}
+	r.setMade(t, "file://"+assets)
 	s := &scannedFilm{rig: r, media: media, assets: assets, lib: librarytest.New(t, r.pool, "file://"+media, "file://"+assets, false)}
 	if m != nil {
 		s.lib.Media = m

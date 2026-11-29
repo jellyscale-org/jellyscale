@@ -205,13 +205,22 @@ func (remote *S3) Stat(ctx context.Context, key string) (Object, error) {
 
 // Open reads from an offset to the end of the object in one GET.
 func (remote *S3) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
+	byteRange := ""
+	if from > 0 {
+		byteRange = fmt.Sprintf("bytes=%d-", from)
+	}
+	return remote.get(ctx, key, from, byteRange, version)
+}
+
+// get makes one GET of byteRange, which starts at from; "" is the whole object.
+func (remote *S3) get(ctx context.Context, key string, from int64, byteRange, version string) (io.ReadCloser, Object, error) {
 	if !validKey(key) {
 		return nil, Object{}, remote.badKey()
 	}
 	objectKey := remote.objectKey(key)
 	input := &s3.GetObjectInput{Bucket: &remote.bucket, Key: &objectKey}
-	if from > 0 {
-		input.Range = aws.String(fmt.Sprintf("bytes=%d-", from))
+	if byteRange != "" {
+		input.Range = &byteRange
 	}
 	if version != "" {
 		input.IfMatch = aws.String(`"` + version + `"`)

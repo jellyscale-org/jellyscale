@@ -236,7 +236,7 @@ func TestFailuresAreReportedNotHung(t *testing.T) {
 		r := newRig(t, nil)
 		r.worker(t, nil)
 		// The file on disk is not media.
-		dir := strings.TrimPrefix(mustScalar(t, r, "SELECT media_store_uri FROM libraries"), "file://")
+		dir := strings.TrimPrefix(mustScalar(t, r, "SELECT location FROM media_sources"), "file://")
 		bad := dir + "-bad"
 		if err := os.MkdirAll(bad, 0o755); err != nil {
 			t.Fatal(err)
@@ -245,7 +245,7 @@ func TestFailuresAreReportedNotHung(t *testing.T) {
 		if err := os.WriteFile(bad+"/film.mkv", []byte("not a movie"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET media_store_uri = $1", "file://"+bad); err != nil {
+		if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET location = $1", "file://"+bad); err != nil {
 			t.Fatal(err)
 		}
 		r.restat(t)

@@ -196,20 +196,28 @@ func newRig(t *testing.T, segments store.Store) *rig {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	exec("TRUNCATE libraries, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images CASCADE")
-	library, item := uuid.NewString(), uuid.NewString()
+	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images CASCADE")
+	item := uuid.NewString()
 	r.user = uuid.NewString()
-	exec(`INSERT INTO libraries (id, media_store_uri, asset_store_uri) VALUES ($1, $2, $2)`, library, "file://"+dir)
-	exec(`INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, 900000000)`, item, library)
+	r.setMade(t, "file://"+dir)
+	exec(`INSERT INTO items (id, run_time_ticks) VALUES ($1, 900000000)`, item)
 	made, err := store.NewPosix(dir).Stat(context.Background(), "film.mkv")
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[]')`, item, made.Size, made.ETag)
+	exec(`INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams) VALUES ($1, $1, $4, 'film.mkv', $2, $3, 'mkv', '[]')`, item, made.Size, made.ETag, "file://"+dir)
 	r.spec = playback.Spec{Item: db.CompactID(item), Source: db.CompactID(item), ETag: made.ETag, AudioIndex: 1,
 		VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 1280, Height: 720}
 	r.hash = r.spec.Hash()
 	return r
+}
+
+// setMade names the location for what the rig's workers make, those in
+// processes of their own included.
+func (testRig *rig) setMade(test *testing.T, uri string) {
+	test.Helper()
+	testRig.sources.Made = uri
+	test.Setenv("JELLYSCALE_TEST_MADE", uri)
 }
 
 // filmVersion is the size and version of film.mkv, for a row a test adds for it.
@@ -226,7 +234,7 @@ func filmVersion(test *testing.T) store.Object {
 // it is, as a scan would, and makes the rig's spec that version's.
 func (testRig *rig) restat(test *testing.T) {
 	test.Helper()
-	films, err := storetest.Open(testRig.stringOf(test, "SELECT media_store_uri FROM libraries"))
+	films, err := storetest.Open(testRig.stringOf(test, "SELECT location FROM media_sources"))
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -304,7 +312,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		t.Fatal(err)
 	}
 	var media storetest.Cache
-	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool}, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, ChapterImages: true, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
 		Lead: time.Hour,

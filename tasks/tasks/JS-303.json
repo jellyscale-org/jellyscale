@@ -6,13 +6,20 @@
   "acceptanceCriteria": [
     "A film or episode kept in a declared place becomes a title when the server scans, which happens at start and whenever the operator asks.",
     "Films are named with their year, and shows with their seasons and episodes in order, from the file and folder names of the common ways collections are kept; the design lists the ways covered and each is tested.",
+    "A film kept in parts is listed as one title per part, each saying which part it is. A file holding several episodes is listed once, saying which episodes it holds. Specials come after the numbered seasons. Disc images and disc folders are listed as films (D-20261129-titles-from-files).",
     "Several files of one film are one title with several versions; a different cut of a film is a title of its own, linked to it.",
-    "Trailers, extras and samples kept beside a film are never listed as films or episodes.",
+    "Two titles that turn out to be one film become one, under the older, keeping what either holds for any viewer, and the operator is told. Titles whose files name different identifiers are never joined (D-20261129-titles-from-files). A cut or part renamed so its name no longer says it is one becomes a version of the film so named (D-20261129-titles-after-review). No join, of films, shows or episodes, is undone by renaming back; the operator documentation says so, and the report names each join (D-20261129-titles-episodes-never-merge). Two episodes that hold different content are never made one by renaming, of a file or of its show: when both come to read the same numbers, both stay listed, each with its own history, and the operator is told (D-20261129-titles-episodes-never-merge).",
+    "Trailers, extras and samples are never listed as films, episodes or versions of one when their name ends by saying what they are (after the year, attached to the episode code without a space, or after the name of a video beside them) or they are kept in an extras folder. One named any other way is listed, and the operator documentation says how to name them (D-20261129-titles-after-review). Words set apart after an episode code are the episode's title, whatever they say (D-20261129-titles-episodes-never-merge).",
     "A title keeps its identity, and everything attached to it, when its file is renamed, rescanned, absent for a while, or moved within its place or to another declared place, local disk to object storage included, also when it is copied first and the original removed later, and when the old place is then taken out of the configuration; the design states what a move must keep for the film to be recognised (D-20261128-architecture-questions).",
     "A file the server can't be sure is the same film never takes another title's history, and the operator is told what it couldn't match.",
-    "A title is removed only after a stated time absent; what is attached to it for each viewer is kept, and is theirs again if the film returns.",
-    "A place that can't be reached, or appears empty when it held films, is never taken for an empty one: no title is removed because of it.",
-    "Each scan reports to the operator what it found, what it couldn't read and why.",
+    "Such a file is still listed at once, as a title of its own (D-20261129-titles-from-files).",
+    "Being sure is not proof: a file is known by its size and samples of its content, so two near-identical copies of one film may be taken for the same file, never two different films. By name alone, a film is recognised or joined only when both names have a year (D-20261129-titles-from-files). A show is recognised by name when both are of the same year, or neither has one and only one show has that name; a dated show and an undated one are never matched, and the operator is told (D-20261129-titles-after-review).",
+    "A title none of whose files is there leaves every list, Continue watching included, at the scan that finds it gone, and comes back with its history when a file of it is found again (D-20261129-titles-from-files).",
+    "Only after a title has been gone a stated time, no less than 30 days, may what the server made from it be cleared for that reason. Its identity and what it holds for each viewer are never deleted (D-20261129-titles-from-files).",
+    "A place that can't be reached, or appears empty when it held films, is never taken for an empty one: no title is removed because of it. While a place doesn't answer, answers with none of the films it held, or has lost more than half of them, found elsewhere or not, no title is renamed or joined on account of the files missing from it: a title with a copy elsewhere plays through the copy under its old name, and the operator is told. The change follows once the files are there again, or the operator says they are gone or removes the place (D-20261129-titles-no-join-from-unseen).",
+    "A place that answers but has lost more than half of its films, not found in any other place, hides none of them: the operator is told how many, and can say they are really gone, after which they are hidden. Nothing else needs that step (D-20261129-titles-from-files).",
+    "Each scan reports to the operator what it found, what it hid, by file, what it couldn't read and why (D-20261129-titles-from-files).",
+    "Adding, removing or changing a place films are kept is an ordinary rollout: no film playing is interrupted for it, and nothing is hidden because processes disagreed about the places meanwhile (D-20261129-titles-from-files).",
     "A poster kept beside a film or in a show's folder is the title's picture; no picture is made from the film itself in this task.",
     "The design states the time and database cost of scanning and rescanning a collection of 10,000 files on each kind of storage."
   ],
@@ -24,7 +31,7 @@
   "core": true,
   "strong": false,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [
     "JS-302"
   ],

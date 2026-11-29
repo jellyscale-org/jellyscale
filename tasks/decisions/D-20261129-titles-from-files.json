@@ -1,0 +1,12 @@
+{
+  "id": "D-20261129-titles-from-files",
+  "date": "2026-11-29",
+  "by": "product-owner",
+  "task": "JS-303, JS-308, JS-309",
+  "brief": "The nine product questions of JS-303's design for titles from files.",
+  "tradeoff": "An absent film vanishes from Continue watching until it is found again. After a real mass deletion the films stay listed, and refused at Play, until the operator confirms. Two films joined by a naming mistake can't be separated. A film in parts is a title per part, with a place each and no carrying on. A multi-episode file has one history for its episodes. Disc images and folders are listed but can't be played until stage 5. Two variants of one film may be taken for one file. A film without a year that is re-encoded or replaced elsewhere starts without its history, and adding a year to the new file does not join it to an absent title that has none. Moving the made location stops films playing.",
+  "decision": "accept",
+  "serves": "PRODUCT.md: \"one removed or renamed keeps everyone's history\", \"Several files of one film are one title\", \"Playback never surprises a viewer\" and \"What can't be done is said plainly.\"",
+  "entry": "Absent titles are hidden at once and never deleted. A place that lost most of its films waits for the operator. Same-named titles join, never across different identifiers. Uncertain files are listed and reported. A file is taken as known by its size and content samples, which is accepted as being sure. Films are matched or joined by name only with a year on both. Moving where made things are kept still means stopping every worker. Parts are separate, labelled titles; a multi-episode file is listed once and says which episodes it holds; specials come last; disc images and folders are listed and refused at Play until they can play.",
+  "replaces": []
+}
