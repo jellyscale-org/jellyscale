@@ -43,7 +43,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 
 ## Models
 
-**Until 2026-12-02, 9 p.m.** (D-20261129-models-sonnet-and-free), this replaces the table below: only Claude Sonnet and the free `opencode/` models. Free models take builds and helpers that are small and well scoped. Sonnet takes design, Spec, Check, every blind review, `strong` tasks, the product owner and the tech lead. Start the product owner and the tech lead in new, short sessions with their questions batched. Run one task at a time.
+**Until 2026-12-02, 9 p.m.** (D-20261129-models-sonnet-and-free), this replaces the table below: only Claude Sonnet and the free `opencode/` models. Free models take builds and helpers that are small and well scoped. Sonnet takes design, Spec, Check, every blind review, `strong` tasks, the product owner and the tech lead. Start the product owner and the tech lead in new, short sessions with their questions batched. Run one task at a time. The one exception: Opus gives the final blind review of a critical or sensitive task, with one re-look, after the owner says the week's usage is under 80%.
 
 Use a free or discounted model wherever it can do the job; the Claude allowance is scarce (D-20261127-free-models-first, D-20261127-build-models).
 
