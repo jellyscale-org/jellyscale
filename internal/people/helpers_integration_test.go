@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,17 +32,18 @@ var noGroups = []string{"openid", "profile", "email", "offline_access"}
 // deployment is one jellyscale installation for one check: its own database,
 // its own PocketID, and the configuration an operator would write for them.
 type deployment struct {
-	t         *testing.T
-	db        servertest.Database
-	provider  *pocketid.Provider
-	client    string // the client id at the provider
-	secret    string
-	env       []string
-	lines     []string // the configuration, line by line; line 1 is listen
-	config    string   // the configuration file
-	viewers   string   // group id: who may sign in at the provider
-	operators string   // group id: who is an operator
-	members   map[string][]string
+	t             *testing.T
+	db            servertest.Database
+	provider      *pocketid.Provider
+	client        string // the server's client id at the provider
+	publicAddress string // where the browser reaches the server
+	secret        string // the server's client secret at the provider
+	env           []string
+	lines         []string // the configuration, line by line; line 1 is listen
+	config        string   // the configuration file
+	viewers       string   // group id: who may sign in at the provider
+	operators     string   // group id: who is an operator
+	members       map[string][]string
 }
 
 func newDeployment(t *testing.T) *deployment {
@@ -53,29 +55,33 @@ func newDeployment(t *testing.T) *deployment {
 	deploy.operators = provider.CreateGroup("operators")
 	listen := fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t))
 	publicAddress := "http://" + listen
-	clientID, secret := provider.CreateClient(publicAddress+"/api/v1/sign-in/return", deploy.viewers)
-	deploy.client, deploy.secret = clientID, secret
-	deploy.env = servertest.Env(db.Password,
-		"JELLYSCALE_IDENTITY_CLIENT_SECRET="+secret,
-		"JELLYSCALE_IDENTITY_SEAL_KEY="+randomToken(t, 32))
-	deploy.lines = append(servertest.Settings(t, db, listen),
-		"publicAddress = "+publicAddress,
-		"identity.issuer = "+provider.Issuer,
-		"identity.clientId = "+clientID,
-		"identity.operatorGroup = operators")
+	deploy.publicAddress = publicAddress
+	deploy.client, deploy.secret = provider.CreateClient(publicAddress+"/api/v1/sign-in/return", deploy.viewers)
+	deploy.env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", deploy.secret)
+	deploy.lines = servertest.Settings(t, db, listen)
+	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", publicAddress)
+	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", provider.Issuer)
+	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.clientId", deploy.client)
 	deploy.config = servertest.ConfigFile(t, deploy.lines)
 	return deploy
-}
-
-// clientID is the server's client id at the provider.
-func (deploy *deployment) clientID() string {
-	return deploy.client
 }
 
 // join makes a person a member of a group at the provider.
 func (deploy *deployment) join(group, person string) {
 	deploy.members[group] = append(deploy.members[group], person)
 	deploy.provider.SetGroupMembers(group, deploy.members[group]...)
+}
+
+// leave takes a person out of a group at the provider.
+func (deploy *deployment) leave(group, person string) {
+	kept := []string{}
+	for _, member := range deploy.members[group] {
+		if member != person {
+			kept = append(kept, member)
+		}
+	}
+	deploy.members[group] = kept
+	deploy.provider.SetGroupMembers(group, kept...)
 }
 
 // viewer makes a person the provider lets into jellyscale, and returns their id there.
@@ -103,7 +109,7 @@ func (deploy *deployment) serve() (string, *servertest.Process) {
 	return base, process
 }
 
-// replica starts one more replica of the server on the same database, on its own port, and returns its address.
+// replica starts one more replica of the server on the same database, on its own port.
 func (deploy *deployment) replica() (string, *servertest.Process) {
 	listen := fmt.Sprintf("listen = 127.0.0.1:%d", servertest.ClosedPort(deploy.t))
 	process, base := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, servertest.WithLine(deploy.lines, 0, listen)))
@@ -115,20 +121,64 @@ func (deploy *deployment) operate(args ...string) (string, int) {
 	return servertest.Run(deploy.t, deploy.env, append(args, "--config", deploy.config)...)
 }
 
-// accountID is the id of the account the operator's list shows for a person's subject.
-func (deploy *deployment) accountID(subject string) string {
+// accounts reads the operator's list. Its first line names the columns, and each
+// later line is one account: every value is read under the name of its column,
+// wherever the column sits. The last column may hold spaces, as a check's wording does.
+func (deploy *deployment) accounts() []map[string]string {
 	deploy.t.Helper()
 	out, code := deploy.operate("account", "list")
 	if code != 0 {
 		deploy.t.Fatalf("account list exited %d:\n%s", code, out)
 	}
+	var lines []string
 	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, subject) {
-			return strings.Fields(line)[0]
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
 		}
 	}
-	deploy.t.Fatalf("the operator's list has no account for the subject %s:\n%s", subject, out)
-	return ""
+	if len(lines) == 0 {
+		return nil
+	}
+	names := strings.Fields(lines[0])
+	var accounts []map[string]string
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < len(names) {
+			deploy.t.Fatalf("an account line has fewer values than the %d columns named by its header: %q\n%s", len(names), line, out)
+		}
+		account := map[string]string{}
+		for index, name := range names {
+			if index == len(names)-1 {
+				account[name] = strings.Join(fields[index:], " ")
+			} else {
+				account[name] = fields[index]
+			}
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts
+}
+
+// accountOf is the operator's row for a person's provider subject.
+func (deploy *deployment) accountOf(subject string) map[string]string {
+	deploy.t.Helper()
+	for _, account := range deploy.accounts() {
+		if account["subject"] == subject {
+			return account
+		}
+	}
+	deploy.t.Fatalf("the operator's list has no account for the subject %s:\n%s", subject, deploy.listedAccounts())
+	return nil
+}
+
+// hasAccount is whether the operator's list has an account for a provider subject.
+func (deploy *deployment) hasAccount(subject string) bool {
+	for _, account := range deploy.accounts() {
+		if account["subject"] == subject {
+			return true
+		}
+	}
+	return false
 }
 
 // listedAccounts is the operator's list, as written.
@@ -151,6 +201,53 @@ func (deploy *deployment) row(query string) string {
 		deploy.t.Fatalf("read %q: %v", query, err)
 	}
 	return value
+}
+
+// texts reads one text value from each row of a query on the deployment's database.
+func (deploy *deployment) texts(query string) []string {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	rows, err := conn.Query(context.Background(), query)
+	if err != nil {
+		deploy.t.Fatalf("read %q: %v", query, err)
+	}
+	defer rows.Close()
+	var texts []string
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			deploy.t.Fatalf("read %q: %v", query, err)
+		}
+		texts = append(texts, text)
+	}
+	if err := rows.Err(); err != nil {
+		deploy.t.Fatalf("read %q: %v", query, err)
+	}
+	return texts
+}
+
+// count reads a count from the deployment's database.
+func (deploy *deployment) count(query string) int {
+	deploy.t.Helper()
+	value, err := strconv.Atoi(deploy.row(query))
+	if err != nil {
+		deploy.t.Fatalf("count %q: %v", query, err)
+	}
+	return value
+}
+
+// makeChecksDue marks every provider grant as due now, so the periodic check runs
+// each one at its next pass. The check does not wait for the hourly interval, so
+// no check here runs at production timing.
+func (deploy *deployment) makeChecksDue() {
+	deploy.t.Helper()
+	servertest.RunSQL(deploy.t, deploy.db.Name, "update provider_grants set check_at = now()")
+}
+
+// checksSettled is whether the periodic check has passed every grant that was due.
+func (deploy *deployment) checksSettled() bool {
+	return deploy.count("select count(*)::text from provider_grants where check_at <= now()") == 0
 }
 
 // reply is what a server sent back.
@@ -240,9 +337,14 @@ func (ph *phone) challenge() string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// open starts a sign-in in the browser, as the app does.
+// open starts a sign-in in the browser, as the app does, for an app value.
 func (ph *phone) open() reply {
-	target := ph.base + "/api/v1/sign-in?app=android-phone&challenge=" + ph.challenge()
+	return ph.openAs("android-phone")
+}
+
+// openAs starts a sign-in in the browser for the app value named.
+func (ph *phone) openAs(app string) reply {
+	target := ph.base + "/api/v1/sign-in?app=" + url.QueryEscape(app) + "&challenge=" + ph.challenge()
 	return send(ph.t, ph.browser, http.MethodGet, target, nil, nil)
 }
 
@@ -316,16 +418,15 @@ func randomToken(t *testing.T, size int) string {
 	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// runServer runs an operator's start, `api --config`, on a file of lines, with
-// the database password and extra environment variables, and returns its output and exit status.
-func runServer(t *testing.T, lines []string, extra ...string) (string, int) {
+// runServer runs an operator's start, `api --config`, on lines with env, and
+// returns its output and exit status.
+func runServer(t *testing.T, env []string, lines []string) (string, int) {
 	t.Helper()
-	env := servertest.Env("integration-database-password", extra...)
 	return servertest.Run(t, env, "api", "--config", servertest.ConfigFile(t, lines))
 }
 
-// waitFor polls until ok holds. Only a hang ends it: a right build gets there in
-// about a minute, a periodic check that runs once a minute, so ten minutes is the bound.
+// waitFor polls until ok holds. Only a hang ends it: a periodic check runs once a
+// minute, so a right build gets there well inside ten minutes.
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Minute)

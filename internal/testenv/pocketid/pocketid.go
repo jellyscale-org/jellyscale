@@ -17,7 +17,7 @@ import (
 
 // Image is the PocketID release the integration tier runs, pinned. The
 // release's supported versions are in the operator documentation.
-const Image = "ghcr.io/pocket-id/pocket-id:v2.19.3"
+const Image = "ghcr.io/pocket-id/pocket-id:v2.19.3@sha256:189e03bb73bb86d7108fe81cbe2237c408cff2176b14cd7a39cc12a2ee8b2762"
 
 // The keys are for this container only; no check uses them anywhere else.
 const (

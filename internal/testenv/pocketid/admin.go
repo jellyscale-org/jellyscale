@@ -2,6 +2,7 @@ package pocketid
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -138,6 +139,21 @@ func (provider *Provider) CreateClient(redirectURI, groupID string) (string, str
 	client["isGroupRestricted"] = true
 	provider.api(http.MethodPut, "/api/oidc/clients/"+id, client)
 	return id, stringField(provider.t, secretObject, "secret")
+}
+
+// Refresh presents a refresh token to the provider, with the client's credentials,
+// and returns the provider's status and body. The tool sends it, not the server.
+func (provider *Provider) Refresh(clientID, secret, token string) (int, []byte) {
+	provider.t.Helper()
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}}
+	status, _, out, err := send(http.MethodPost, provider.Issuer+tokenPath, []byte(form.Encode()), map[string]string{
+		"Content-Type":  "application/x-www-form-urlencoded",
+		"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(clientID+":"+secret)),
+	})
+	if err != nil {
+		provider.t.Fatalf("refresh at the provider: %v", err)
+	}
+	return status, out
 }
 
 // resolve reads a redirect's Location against the address it was sent to.

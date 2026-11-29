@@ -9,30 +9,21 @@ import (
 	"testing"
 )
 
-// A person signs in to a phone's app on the provider's page, presses Allow
-// once, and the app is signed in with the code the server returns.
+// A person signs in to a phone's app on the provider's page and presses Allow
+// once, and the app is signed in with the code the server returns. A browser the
+// provider already has signed in is asked for Allow alone.
 func TestPhoneSignInReturnsTheAppSignedIn(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	credential, landing := signIn(t, base, deploy.provider.Person(deploy.viewer("viewer-a")))
-	if !slices.Equal(landing.Shown, []string{"sign-in", "consent"}) {
-		t.Fatalf("the person was shown %v, want the sign-in page and then Allow once", landing.Shown)
+	person := deploy.provider.Person(deploy.viewer("viewer-a"))
+	credential, first := signIn(t, base, person)
+	if !slices.Equal(first.Shown, []string{"sign-in", "consent"}) {
+		t.Fatalf("the person was shown %v, want the sign-in page and then Allow once", first.Shown)
 	}
 	answer := me(t, base, credential)
-	if answer.status != http.StatusOK {
-		t.Fatalf("the app's device: status %d, want 200: %s", answer.status, answer.body)
+	if answer.status != http.StatusOK || answer.object(t)["isOperator"] != false {
+		t.Fatalf("the app's device: status %d, want 200 with isOperator false: %s", answer.status, answer.body)
 	}
-	if answer.object(t)["isOperator"] != false {
-		t.Fatalf("a viewer's device says isOperator: %s", answer.body)
-	}
-}
-
-// A browser already signed in to the provider is asked for nothing but Allow.
-func TestSignedInBrowserAsksOnlyForAllow(t *testing.T) {
-	deploy := newDeployment(t)
-	base, _ := deploy.serve()
-	person := deploy.provider.Person(deploy.viewer("viewer-a"))
-	signIn(t, base, person)
 	_, again := signIn(t, base, person)
 	if !slices.Equal(again.Shown, []string{"consent"}) {
 		t.Fatalf("a signed-in browser was shown %v, want Allow alone", again.Shown)
@@ -57,7 +48,7 @@ func TestPersonOutsideTheGroupSeesProviderRefusalAndGetsNoAccount(t *testing.T) 
 	if message := queryParam(t, landing.Address, "error"); message != "You are not allowed to access this service." {
 		t.Fatalf("the provider's page says %q", message)
 	}
-	if strings.Contains(deploy.listedAccounts(), subject) {
+	if deploy.hasAccount(subject) {
 		t.Fatalf("a refused person has an account in the operator's list")
 	}
 	if got := send(t, appClient, http.MethodGet, base+"/api/v1/me", nil, nil); got.status != http.StatusUnauthorized {
@@ -65,8 +56,8 @@ func TestPersonOutsideTheGroupSeesProviderRefusalAndGetsNoAccount(t *testing.T) 
 	}
 }
 
-// A sign-in that leaves Groups unticked at the provider is refused, says what
-// to do, and keeps no account.
+// A sign-in that leaves Groups unticked at the provider is refused, says what to
+// do, and keeps no account.
 func TestSignInWithoutGroupsIsRefusedAndKeepsNothing(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -81,7 +72,7 @@ func TestSignInWithoutGroupsIsRefusedAndKeepsNothing(t *testing.T) {
 	if action := queryParam(t, back.location, "action"); action != "sign-in" {
 		t.Fatalf("the refusal's action is %q, want sign-in", action)
 	}
-	if strings.Contains(deploy.listedAccounts(), subject) {
+	if deploy.hasAccount(subject) {
 		t.Fatalf("a sign-in without Groups kept an account")
 	}
 }

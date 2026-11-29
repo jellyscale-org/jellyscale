@@ -4,9 +4,13 @@ package people_test
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // A failed sign-in says why and names no one: an unknown code and a real code
@@ -69,19 +73,30 @@ func TestUnfinishedSignInsLockNobodyOut(t *testing.T) {
 	}
 }
 
-// Another site's browser can't finish a sign-in it did not start, and a wrong
-// verifier deletes nothing: the browser and verifier that started it still finish.
+// Another site's browser can't finish a sign-in it did not start, a changed
+// state is refused on the browser that began the sign-in, and a wrong verifier
+// deletes nothing: the browser and verifier that started it still finish.
 func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
+	subject := deploy.viewer("viewer-a")
 	ph := newPhone(t, base)
 	start := ph.open()
-	landing := deploy.provider.Person(deploy.viewer("viewer-a")).Authorize(t, start.location, allScopes)
+	landing := deploy.provider.Person(subject).Authorize(t, start.location, allScopes)
 
 	other := send(t, appClient, http.MethodGet, landing.Address, nil, nil)
 	if other.status != http.StatusBadRequest || other.location != "" {
 		t.Fatalf("another site's browser: status %d, location %q; want a plain-text refusal", other.status, other.location)
 	}
+
+	alteredPhone := newPhone(t, base)
+	alteredStart := alteredPhone.open()
+	alteredLanding := deploy.provider.Person(subject).Authorize(t, alteredStart.location, allScopes)
+	altered := send(t, alteredPhone.browser, http.MethodGet, withQuery(t, alteredLanding.Address, "state", "changed-state-value-0001"), nil, nil)
+	if strings.Contains(altered.location, "code=") || queryParam(t, altered.location, "reason") != "sign-in-ended" {
+		t.Fatalf("a changed state: status %d, location %s; want sign-in-ended and no code", altered.status, altered.location)
+	}
+
 	back := send(t, ph.browser, http.MethodGet, landing.Address, nil, nil)
 	code := queryParam(t, back.location, "code")
 	wrong := send(t, appClient, http.MethodPost, base+"/api/v1/devices", nil,
@@ -94,8 +109,9 @@ func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	}
 }
 
-// A sign-in a posing app begins, which the person allows, is a second device
-// the operator can sign out with the account's other devices.
+// A sign-in a posing app begins, which the person allows, is a second device.
+// The operator signs the account out, which ends both devices and their provider
+// grants; the person can sign in again afterwards.
 func TestPosingSignInShowsAsANewDeviceTheOperatorCanEnd(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -106,7 +122,10 @@ func TestPosingSignInShowsAsANewDeviceTheOperatorCanEnd(t *testing.T) {
 	if got := me(t, base, second); got.status != http.StatusOK {
 		t.Fatalf("the second device: status %d, want 200: %s", got.status, got.body)
 	}
-	if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountID(subject)); code != 0 {
+	if deploy.grants() == 0 {
+		t.Fatalf("the sign-ins kept no provider grant")
+	}
+	if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"]); code != 0 {
 		t.Fatalf("account sign-out exited %d:\n%s", code, out)
 	}
 	for _, credential := range []string{first, second} {
@@ -114,8 +133,77 @@ func TestPosingSignInShowsAsANewDeviceTheOperatorCanEnd(t *testing.T) {
 			t.Fatalf("after the operator signed the account out: status %d, want 401: %s", got.status, got.body)
 		}
 	}
+	if grants := deploy.grants(); grants != 0 {
+		t.Fatalf("after the last device went, %d provider grants remain", grants)
+	}
 	again, _ := signIn(t, base, person)
 	if got := me(t, base, again); got.status != http.StatusOK {
-		t.Fatalf("after the operator signed the account out, the person signing in again: status %d: %s", got.status, got.body)
+		t.Fatalf("after the operator signed the account out, signing in again: status %d: %s", got.status, got.body)
 	}
+}
+
+// A sign-in code makes at most one device, and none once it has expired or the
+// operator has stopped the account. Each refusal makes no device and names no secret.
+func TestCodeGivesAtMostOneDeviceAndOnlyWhileTheAccountMayUseIt(t *testing.T) {
+	deploy := newDeployment(t)
+	base, _ := deploy.serve()
+	rows := []struct {
+		name   string
+		stop   func(t *testing.T, deploy *deployment, ph *phone, code, subject string)
+		want   int
+		reason string
+	}{
+		{"used twice", func(t *testing.T, _ *deployment, ph *phone, code, _ string) {
+			if first := ph.exchange(code); first.status != http.StatusCreated {
+				t.Fatalf("the first use of the code: status %d, want 201: %s", first.status, first.body)
+			}
+		}, http.StatusUnauthorized, "sign-in-ended"},
+		{"expired", func(t *testing.T, deploy *deployment, _ *phone, _, _ string) {
+			servertest.RunSQL(t, deploy.db.Name, "update sign_in_codes set expires_at = now() - interval '1 second'")
+		}, http.StatusUnauthorized, "sign-in-ended"},
+		{"account turned off", func(t *testing.T, deploy *deployment, _ *phone, _, subject string) {
+			if out, code := deploy.operate("account", "off", "--account", deploy.accountOf(subject)["id"]); code != 0 {
+				t.Fatalf("account off exited %d:\n%s", code, out)
+			}
+		}, http.StatusForbidden, "account-off"},
+		{"account signed out", func(t *testing.T, deploy *deployment, _ *phone, _, subject string) {
+			if out, code := deploy.operate("account", "sign-out", "--account", deploy.accountOf(subject)["id"]); code != 0 {
+				t.Fatalf("account sign-out exited %d:\n%s", code, out)
+			}
+		}, http.StatusUnauthorized, "sign-in-ended"},
+	}
+	for index, row := range rows {
+		subject := deploy.viewer(fmt.Sprintf("viewer-%d", index))
+		ph, code := codeFor(t, base, deploy, subject)
+		row.stop(t, deploy, ph, code, subject)
+		got := ph.exchange(code)
+		if got.status != row.want || got.object(t)["reason"] != row.reason || strings.Contains(string(got.body), "credential") {
+			t.Fatalf("%s: the exchange: status %d, want %d with reason %s and no credential: %s",
+				row.name, got.status, row.want, row.reason, got.body)
+		}
+	}
+}
+
+// codeFor runs a phone's sign-in as far as the server's return. It returns the
+// phone and the code the return gave, not yet exchanged.
+func codeFor(t *testing.T, base string, deploy *deployment, subject string) (*phone, string) {
+	t.Helper()
+	ph := newPhone(t, base)
+	start := ph.open()
+	landing := deploy.provider.Person(subject).Authorize(t, start.location, allScopes)
+	back := send(t, ph.browser, http.MethodGet, landing.Address, nil, nil)
+	return ph, queryParam(t, back.location, "code")
+}
+
+// withQuery is the address with one query parameter set to value.
+func withQuery(t *testing.T, address, key, value string) string {
+	t.Helper()
+	parsed, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set(key, value)
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }

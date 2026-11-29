@@ -180,6 +180,7 @@ func Env(password string, extra ...string) []string {
 	if password != "" {
 		env = append(env, "JELLYSCALE_DATABASE_PASSWORD="+password)
 	}
+	env = append(env, "JELLYSCALE_IDENTITY_CLIENT_SECRET="+defaultClientSecret, "JELLYSCALE_IDENTITY_SEAL_KEY="+defaultSealKey)
 	return append(env, extra...)
 }
 
@@ -200,8 +201,22 @@ func StartServing(t *testing.T, db Database) (*Process, string) {
 	return Serve(t, Env(db.Password), ConfigFile(t, Settings(t, db, "127.0.0.1:0")))
 }
 
+// Defaults for the sign-in settings and secrets a configuration needs to start
+// (the design's configuration table). They are shape-valid and never
+// contacted at start, so a check that signs nobody in starts with them. A check
+// that signs someone in replaces them with WithSetting and WithEnv.
+const (
+	defaultPublicAddress = "http://127.0.0.1:9"
+	defaultIssuer        = "http://127.0.0.1:9"
+	defaultClientID      = "jellyscale"
+	defaultOperatorGroup = "operators"
+	defaultClientSecret  = "integration-only-client-secret"
+	defaultSealKey       = "wcgUR6TpKCFPYNZd2rsWh5QJp-zbmux-Xp6O1Ox2gVU"
+)
+
 // Settings are the lines of a configuration that starts: line 1 is listen,
-// lines 2 to 6 the database. TLS is off because the test Postgres has none.
+// lines 2 to 6 the database, and lines 7 to 10 the sign-in provider. TLS is off
+// because the test Postgres has none.
 func Settings(t *testing.T, db Database, listen string) []string {
 	t.Helper()
 	host, port := PostgresAddress(t)
@@ -212,7 +227,57 @@ func Settings(t *testing.T, db Database, listen string) []string {
 		"database.name = " + db.Name,
 		"database.user = " + db.User,
 		"database.tls = disable",
+		"publicAddress = " + defaultPublicAddress,
+		"identity.issuer = " + defaultIssuer,
+		"identity.clientId = " + defaultClientID,
+		"identity.operatorGroup = " + defaultOperatorGroup,
 	}
+}
+
+// WithSetting replaces the line that sets key, and fails the check when no line
+// sets it, so that a check sets each key once and never repeats one.
+func WithSetting(t *testing.T, lines []string, key, value string) []string {
+	t.Helper()
+	out := slices.Clone(lines)
+	for index, line := range out {
+		if settingKey(line) == key {
+			out[index] = key + " = " + value
+			return out
+		}
+	}
+	t.Fatalf("no configuration line sets %s to replace", key)
+	return nil
+}
+
+// settingKey is the key a configuration line sets, or "" for a line with no "=".
+func settingKey(line string) string {
+	key, _, _ := strings.Cut(line, "=")
+	return strings.TrimSpace(key)
+}
+
+// WithEnv replaces the variable name in env, and fails the check when env has none.
+func WithEnv(t *testing.T, env []string, name, value string) []string {
+	t.Helper()
+	out := slices.Clone(env)
+	for index, entry := range out {
+		if strings.HasPrefix(entry, name+"=") {
+			out[index] = name + "=" + value
+			return out
+		}
+	}
+	t.Fatalf("no environment variable %s to replace", name)
+	return nil
+}
+
+// WithoutEnv is env without the variables named.
+func WithoutEnv(env []string, names ...string) []string {
+	var out []string
+	for _, entry := range env {
+		if !slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(entry, name+"=") }) {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // ConfigFile writes a configuration of lines, and returns its path.

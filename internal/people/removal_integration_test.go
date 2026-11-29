@@ -4,35 +4,31 @@ package people_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
-
-	"jellyscale/internal/testenv/servertest"
+	"time"
 )
 
-// leave takes a person out of a group at the provider.
-func (deploy *deployment) leave(group, person string) {
-	deploy.t.Helper()
-	kept := []string{}
-	for _, member := range deploy.members[group] {
-		if member != person {
-			kept = append(kept, member)
+// rotationGrace is how long PocketID accepts a refresh token it has rotated. The
+// wait past it is a precondition the check needs, not a duration the check asserts.
+const rotationGrace = 65 * time.Second
+
+// grants is how many provider grants the database holds.
+func (deploy *deployment) grants() int {
+	return deploy.count("select count(*)::text from provider_grants")
+}
+
+// assertSignedIn fails the check unless each credential still answers as signed in.
+func assertSignedIn(t *testing.T, base, label string, credentials ...string) {
+	t.Helper()
+	for _, credential := range credentials {
+		if got := me(t, base, credential); got.status != http.StatusOK {
+			t.Fatalf("%s: a signed-in device: status %d, want 200: %s", label, got.status, got.body)
 		}
 	}
-	deploy.members[group] = kept
-	deploy.provider.SetGroupMembers(group, kept...)
 }
 
-// makeChecksDue marks every kept provider grant as due now, so the server's
-// periodic check runs each one at its next pass. The hourly interval itself is
-// not waited for: see the report's unchecked list.
-func (deploy *deployment) makeChecksDue() {
-	deploy.t.Helper()
-	servertest.RunSQL(deploy.t, deploy.db.Name, "update provider_grants set check_at = now()")
-}
-
-// A person removed from the provider's group, and one shut out there, lose
-// their devices at the next periodic check, with nothing done in jellyscale.
+// A person removed from the provider's group, and one shut out there, lose their
+// devices at the next periodic check, with nothing done in jellyscale.
 func TestRemovedPersonLosesAccessAtTheNextCheck(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -50,20 +46,72 @@ func TestRemovedPersonLosesAccessAtTheNextCheck(t *testing.T) {
 	})
 }
 
-// A provider that can't be reached is never taken as a removal: the check
-// records the failure, and the device keeps working.
-func TestProviderOutageIsNeverTakenAsRemoval(t *testing.T) {
+// A failing provider is never taken as a removal. A cut connection, a 502, a
+// 503, an invalid_client answer, and an invalid_grant answer while the account
+// has a second grant each leave every device signed in; only the revoked grant
+// is dropped.
+func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	credential, _ := signIn(t, base, deploy.provider.Person(deploy.viewer("viewer-a")))
+	person := deploy.provider.Person(deploy.viewer("viewer-a"))
+	first, _ := signIn(t, base, person)
+	second, _ := signIn(t, base, person)
 	proxy := deploy.provider.Proxy()
-	proxy.Down(true)
-	defer proxy.Down(false)
+	rows := []struct {
+		name string
+		arm  func()
+	}{
+		{"the connection is cut", proxy.CutNextToken},
+		{"the provider answers 502", func() { proxy.AnswerNextToken(http.StatusBadGateway, "bad gateway") }},
+		{"the provider answers 503", func() { proxy.AnswerNextToken(http.StatusServiceUnavailable, "unavailable") }},
+		{"the provider answers invalid_client", func() { proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"invalid_client"}`) }},
+	}
+	for _, row := range rows {
+		refreshes := proxy.RefreshCount()
+		row.arm()
+		deploy.makeChecksDue()
+		waitFor(t, row.name, func() bool { return proxy.RefreshCount() > refreshes && deploy.checksSettled() })
+		assertSignedIn(t, base, row.name, first, second)
+	}
+
+	if deploy.grants() != 2 {
+		t.Fatalf("the two sign-ins kept %d provider grants, want 2", deploy.grants())
+	}
+	proxy.AnswerNextToken(http.StatusBadRequest, `{"error":"invalid_grant"}`)
 	deploy.makeChecksDue()
-	waitFor(t, "the check to record the outage", func() bool {
-		return strings.Contains(deploy.listedAccounts(), "failing since")
+	waitFor(t, "the revoked grant to be dropped", func() bool {
+		return deploy.grants() == 1 && deploy.checksSettled()
 	})
-	if got := me(t, base, credential); got.status != http.StatusOK {
-		t.Fatalf("an outage ended the device: status %d, want 200: %s", got.status, got.body)
+	assertSignedIn(t, base, "after a revoked grant", first, second)
+}
+
+// The periodic check keeps a person signed in from one check to the next. The
+// provider accepts a rotated refresh token again for one minute only, so the
+// second check, which comes after that minute, is refused if the server did not
+// keep the token the first check was given.
+func TestPeriodicChecksKeepThePersonSignedIn(t *testing.T) {
+	deploy := newDeployment(t)
+	base, _ := deploy.serve()
+	subject := deploy.viewer("viewer-a")
+	credential, _ := signIn(t, base, deploy.provider.Person(subject))
+	proxy := deploy.provider.Proxy()
+
+	deploy.makeChecksDue()
+	waitFor(t, "the first periodic check", func() bool {
+		return proxy.RefreshCount() == 1 && deploy.checksSettled()
+	})
+	assertSignedIn(t, base, "after the first check", credential)
+	if check := deploy.accountOf(subject)["check"]; check != "ok" {
+		t.Fatalf("after the first check the operator's list says %q, want ok", check)
+	}
+
+	time.Sleep(rotationGrace)
+	deploy.makeChecksDue()
+	waitFor(t, "the second periodic check", func() bool {
+		return proxy.RefreshCount() == 2 && deploy.checksSettled()
+	})
+	assertSignedIn(t, base, "after the second check", credential)
+	if check := deploy.accountOf(subject)["check"]; check != "ok" {
+		t.Fatalf("after the second check the operator's list says %q, want ok", check)
 	}
 }
