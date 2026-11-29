@@ -34,7 +34,7 @@ Seven domains and one edge. A domain owns its data: only its package writes it. 
 A viewer is never shown a domain word that needs explaining: a plan is shown as "how this plays and why".
 
 - **Title:** a film, show, season or episode a person recognises.
-- **Version:** one file of a title.
+- **Version:** one content and description of a title; its files that agree on both are copies of it.
 - **Track:** an audio or subtitle track of one version.
 - **Playback:** one viewing on one device, from Play to stop.
 - **Plan:** the stored decision of how a title plays, why, and what is offered.

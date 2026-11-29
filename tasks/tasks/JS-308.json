@@ -15,7 +15,8 @@
     "Positions the app reports reach the viewer's history; a playback that stops reporting for long enough has ended and never revives, and Play then starts again at the place without an error.",
     "A film with no sound plays.",
     "Proven on Media3 on an Android TV and an Android phone emulator, and on hls.js in Chromium, with the time from Play to the first picture measured and stated for each.",
-    "Play on a version not yet read is refused with a reason saying it is still being got ready and to try again later; where another version of the title can play, that one plays."
+    "Play on a version not yet read or still being checked is refused with a reason saying it is being got ready and to try again later; where another version of the title can play, that one plays.",
+    "When only a file's version token changes during playback, the file is checked at once, and a confirmed match plays on with at most a moment of buffering; if the file has changed or can't be confirmed, playback ends with a true reason and the place is kept."
   ],
   "domains": [
     "Playback",
