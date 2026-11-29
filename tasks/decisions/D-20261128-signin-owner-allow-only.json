@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-signin-owner-allow-only",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-305; JS-311",
+  "brief": "The lead showed Fable 5.2's recommendation beside the team's: keep PocketID, the server's own TV code and the web re-proof when approving a TV; drop the extra passkey proof at phone sign-in and keep the Allow press; bring forward a minimal way to see and end devices. The lead recommended following it, with the device list arriving alongside phone sign-in.",
+  "tradeoff": "Someone with developer skill at a browser still signed in to the identity provider can imitate the app, press Allow and get a lasting phone sign-in that can approve TVs. It shows as a new device in jellyscale.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"Follow Fable 5.2's advice.\""
+}

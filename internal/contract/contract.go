@@ -9,16 +9,7 @@ func init() {
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write(server.identity)
 	})
-	register("contract", func(server *Server, writer http.ResponseWriter, _ *http.Request, params map[string]string) {
-		number, ok := parseVersion(params["version"])
-		if !ok || number != 1 {
-			action := "update-app"
-			if number > 1 {
-				action = "ask-operator"
-			}
-			server.refuse(writer, "version-not-served", action)
-			return
-		}
+	register("contract", func(server *Server, writer http.ResponseWriter, _ *http.Request, _ map[string]string) {
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write(server.document)
 	})

@@ -43,7 +43,13 @@ if [[ -n $proc ]]; then ks=("$proc"); elif [[ $procs -ge 2 ]]; then mapfile -t k
 pgs=()
 for k in "${ks[@]}"; do pgs+=("jellyscale-it-pg-$$-$k"); done
 sw=jellyscale-it-sw-$$ ga=jellyscale-it-garage-$$
-clean() { docker rm -fv "${pgs[@]}" "$sw" "$ga" >/dev/null 2>&1; }
+# A check starts its own PocketID (internal/testenv/pocketid), labelled with this run, so a run
+# that is killed still leaves none behind.
+export JELLYSCALE_IT_RUN=$$
+clean() {
+  docker rm -fv "${pgs[@]}" "$sw" "$ga" >/dev/null 2>&1
+  docker ps -aq --filter "label=jellyscale-it-run=$$" | xargs -r docker rm -fv >/dev/null 2>&1
+}
 finish() {
   local status=$?
   trap '' TERM HUP INT

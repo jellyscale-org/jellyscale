@@ -29,6 +29,9 @@ func runLocationCheck(args []string) {
 	if _, err := config.Password(); err != nil {
 		problems = append(problems, err.Error())
 	}
+	if _, _, err := config.IdentitySecrets(); err != nil {
+		problems = append(problems, err.Error())
+	}
 	if len(cfg.Locations) == 0 {
 		problems = append(problems, config.NoLocations(path)...)
 	}

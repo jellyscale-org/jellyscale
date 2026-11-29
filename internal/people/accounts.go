@@ -1,0 +1,120 @@
+package people
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/config"
+)
+
+// What an operator does to accounts from the deployment. These write Postgres
+// only, need no secret, and work with the provider down.
+
+// ErrNoAccount is an id no account has.
+var ErrNoAccount = errors.New("no account has that id")
+
+// Account is one line of the operator's list.
+type Account struct {
+	ID         string
+	Issuer     string
+	Subject    string
+	Name       string
+	Email      string
+	State      string
+	IsOperator bool
+	Devices    int
+	Check      string // Whether removals at the provider are being noticed.
+}
+
+// Accounts lists every account.
+func Accounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity) ([]Account, error) {
+	// The newest grant the server can check is the one it checks, so it is the
+	// one that says how the check goes.
+	rows, err := pool.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.groups,
+			(SELECT count(*) FROM devices WHERE devices.account_id = accounts.id),
+			EXISTS (SELECT 1 FROM provider_grants WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2),
+			newest.found IS NOT NULL, newest.failing_since
+		FROM accounts LEFT JOIN LATERAL (
+			SELECT true AS found, failing_since FROM provider_grants
+			WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2 AND NOT unopened
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		) AS newest ON true
+		ORDER BY accounts.created_at, accounts.id`, identity.Issuer, identity.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Account, error) {
+		var account Account
+		var groups []string
+		var configured, checkable bool
+		var failingSince *time.Time
+		err := row.Scan(&account.ID, &account.Issuer, &account.Subject, &account.Name, &account.Email, &account.State, &groups,
+			&account.Devices, &configured, &checkable, &failingSince)
+		account.IsOperator = isOperator(identity, account.Issuer, account.Subject, groups)
+		account.Check = checkWords(account.Devices, configured, checkable, failingSince)
+		return account, err
+	})
+}
+
+func checkWords(devices int, configured, checkable bool, failingSince *time.Time) string {
+	switch {
+	case devices == 0:
+		return "-"
+	case !configured:
+		return "not checked (other provider or client)"
+	case !checkable:
+		return "not checked (seal key changed)"
+	case failingSince != nil:
+		return "failing since " + failingSince.UTC().Format(time.RFC3339)
+	}
+	return "ok"
+}
+
+// TurnOff turns an account off and ends its sign-ins at once.
+func TurnOff(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET state = 'off', updated_at = now() WHERE id = $1`, accountID); err != nil {
+			return 0, err
+		}
+		return endSignIns(ctx, tx, accountID)
+	})
+}
+
+// TurnOn turns an account on. It signs nobody in.
+func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		_, err := tx.Exec(ctx, `UPDATE accounts SET state = 'active', updated_at = now() WHERE id = $1`, accountID)
+		return 0, err
+	})
+}
+
+// SignOutAll ends an account's sign-ins and leaves it on.
+func SignOutAll(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		return endSignIns(ctx, tx, accountID)
+	})
+}
+
+// changeAccount runs change with the account locked, and returns how many
+// devices it ended.
+func changeAccount(ctx context.Context, pool *pgxpool.Pool, accountID string, change func(context.Context, pgx.Tx) (int64, error)) (int64, error) {
+	var ended int64
+	err := inTransaction(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Compared as text, so that an id of any shape is only ever not found.
+		var id string
+		err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id::text = $1 FOR UPDATE`, accountID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoAccount
+		}
+		if err != nil {
+			return err
+		}
+		ended, err = change(ctx, tx)
+		return err
+	})
+	return ended, err
+}

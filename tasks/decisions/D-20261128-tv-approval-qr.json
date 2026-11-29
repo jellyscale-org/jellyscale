@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-tv-approval-qr",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-311",
+  "brief": "The owner asked whether TVs could be approved by QR code or short code. The lead recommended both on one screen, the QR code carrying the short code in the server's approval address.",
+  "tradeoff": "A picture of a QR code can be sent to someone, so the confirmation that the TV is in front of them still applies. A scan with the phone's camera opens the web page, which asks the person to prove who they are again.",
+  "serves": "A TV is approved from a phone, never by typing a password with a remote.",
+  "decision": "change",
+  "entry": "The owner: \"if a client can just scan a QR code, that, to me, that works. If the QR just generates an automatic short code or something like that.\""
+}

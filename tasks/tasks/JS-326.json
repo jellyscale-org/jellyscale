@@ -13,7 +13,6 @@
     "The operator sets the hours a profile may watch and how many streams an account may play at once; the hours mean the household's local time, and the admin area and the refusal say which clock; a viewer outside them is told why, and a refusal for streams names the devices playing and which of them are paused.",
     "A paused film counts toward the account's streams until its playback ends. On an account with a stream limit, one left paused beyond a stated time, never less than 30 minutes, ends, and resuming it starts again from the same place, refused like any Play when the limit is full (D-20261128-architecture-questions).",
     "A change to access, hours or limits acts on every replica within seconds, with no restart; a viewer it shuts out is told why.",
-    "A viewer sees and signs out each of their devices.",
     "A viewer can hide tracks in languages they don't use; a film is never left without sound, and one switch brings every track back."
   ],
   "domains": [
@@ -31,5 +30,5 @@
     "JS-319",
     "JS-335"
   ],
-  "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned. jellyscale sends no invitation, and the provider decides only who signs in and who is an operator (D-20261128-idp-and-admin-answers)."
+  "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned. jellyscale sends no invitation, and the provider decides only who signs in and who is an operator (D-20261128-idp-and-admin-answers). A viewer's own list of devices was brought to stage 1 (JS-339; D-20261128-signin-owner-allow-only)."
 }

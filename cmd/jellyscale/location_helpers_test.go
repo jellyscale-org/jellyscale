@@ -41,6 +41,10 @@ func baseLines() []string {
 		"database.name = jellyscale",
 		"database.user = jellyscale",
 		"database.tls = disable",
+		"publicAddress = http://127.0.0.1:9",
+		"identity.issuer = http://127.0.0.1:9",
+		"identity.clientId = jellyscale",
+		"identity.operatorGroup = operators",
 	}
 }
 

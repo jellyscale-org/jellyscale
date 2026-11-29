@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-tv-approval-camera",
+  "date": "2026-11-28",
+  "by": "owner",
+  "task": "JS-311",
+  "brief": "The product owner's notice offered Octave an optional in-app QR scanner or code field, which would approve without a repeat sign-in. A phone camera scan opens the web page, which asks the person to prove who they are again.",
+  "tradeoff": "A person approving from a camera scan proves who they are again at the provider, in a browser that can use their passkey.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner: \"I think we just accept the camera and people; we don't have to ship a phone app scanner.\""
+}
