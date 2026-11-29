@@ -62,7 +62,7 @@ func hashOf(text string) string {
 // Read finds the cached track. An object that doesn't parse counts as missing,
 // so extraction replaces it.
 func Read(ctx context.Context, assets store.Store, key string) (Track, bool, error) {
-	body, err := assets.Open(ctx, key, 0)
+	body, _, err := assets.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return Track{}, false, nil
 	}
@@ -76,7 +76,7 @@ func Read(ctx context.Context, assets store.Store, key string) (Track, bool, err
 
 // Exists says whether the track is cached, for deciding what to list.
 func Exists(ctx context.Context, assets store.Store, key string) bool {
-	body, err := assets.Open(ctx, key, 0)
+	body, _, err := assets.Open(ctx, key, 0, "")
 	if err != nil {
 		return false
 	}
@@ -88,7 +88,7 @@ func Exists(ctx context.Context, assets store.Store, key string) bool {
 // error, a store that didn't answer or a cancelled context, is returned and
 // says nothing about the track, so that no one hides a track for it.
 func Missing(ctx context.Context, assets store.Store, key string) (bool, error) {
-	body, err := assets.Open(ctx, key, 0)
+	body, _, err := assets.Open(ctx, key, 0, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return true, nil
 	}
@@ -287,7 +287,7 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	watched := &watchedStore{Store: films}
-	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
+	input, closeInput, err := watched.input(ctx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ func Unreadable(src media.Source, index int) bool {
 
 func extractInside(ctx context.Context, films store.Store, src media.Source, index int) (Track, error) {
 	watched := &watchedStore{Store: films}
-	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
+	input, closeInput, err := watched.input(ctx, src)
 	if err != nil {
 		return Track{}, err
 	}
@@ -356,7 +356,7 @@ func extractInside(ctx context.Context, films store.Store, src media.Source, ind
 }
 
 func extractBeside(ctx context.Context, films store.Store, key, language string) (Track, error) {
-	body, err := films.Open(ctx, key, 0)
+	body, _, err := films.Open(ctx, key, 0, "")
 	if err != nil {
 		return Track{}, err
 	}

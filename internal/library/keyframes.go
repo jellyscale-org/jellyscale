@@ -79,7 +79,7 @@ func (f *indexFile) at(off, n int64) ([]byte, error) {
 	// The stream is cut off once n bytes are read, which ends an S3 GET.
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	body, err := f.store.Open(ctx, f.key, off)
+	body, _, err := f.store.Open(ctx, f.key, off, "")
 	if err != nil {
 		return nil, err
 	}

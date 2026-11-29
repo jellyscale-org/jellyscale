@@ -11,9 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
-	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -157,15 +155,14 @@ func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string,
 		return err
 	}
 	prefix := "chapters/" + sourceID + "/"
-	found, err := assets.List(ctx, prefix)
+	found, _, err := assets.List(ctx, prefix) // Only what it lists is removed.
 	if err != nil {
 		return err
 	}
 	dir := ChapterDir(sourceID, etag)
 	made := map[string]bool{}
 	for _, object := range found {
-		// A .put- file is a picture whose write was cut off (a killed worker).
-		if wanted && !gaveUp && strings.HasPrefix(object.Key, dir+"/") && !strings.HasPrefix(path.Base(object.Key), ".put-") {
+		if wanted && !gaveUp && strings.HasPrefix(object.Key, dir+"/") {
 			made[object.Key] = true
 		} else if err := assets.Delete(ctx, object.Key); err != nil {
 			return err
@@ -205,8 +202,8 @@ func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string,
 	began := time.Now()
 	// ffmpeg reads the media through a local server, so a failure of the media
 	// store reaches it only as a short or failed read: watch for it here.
-	watched := &watchedStore{Store: media}
-	input, closeInput, err := store.Input(ctx, watched, key, size)
+	var read readFailure
+	input, closeInput, err := store.InputWithFailure(ctx, media, key, size, etag, read.record)
 	if err != nil {
 		return err
 	}
@@ -227,7 +224,7 @@ func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string,
 		if ctx.Err() != nil {
 			return ctx.Err() // The job was cut off, or its lease lost.
 		}
-		if storeErr := watched.err(); storeErr != nil {
+		if storeErr := read.first(); storeErr != nil {
 			return fmt.Errorf("media store: %w", storeErr)
 		}
 		var exited *exec.ExitError
@@ -249,8 +246,8 @@ func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string,
 			}
 			created++
 		} else if skip != "" {
-			// From a POSIX store ffmpeg reads the file itself, so a file that
-			// can't be read at all looks like a bad frame: tell them apart.
+			// A store that stopped answering has given up on no read yet, so
+			// it looks like a bad frame: a read of its own tells them apart.
 			if err := readable(ctx, media, key); err != nil {
 				return fmt.Errorf("media store: %w", err)
 			}
@@ -279,7 +276,7 @@ func readable(ctx context.Context, media store.Store, key string) error {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		body, err := media.Open(ctx, key, 0)
+		body, _, err := media.Open(ctx, key, 0, "")
 		if err != nil {
 			result <- err
 			return
@@ -330,53 +327,4 @@ func chapterFrame(ctx context.Context, input string, start int64, toneMap string
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(stderr))
 	}
 	return out, nil
-}
-
-// watchedStore remembers the first error the store gave a read, other than one
-// from a read that was cut off (ffmpeg closing its connection once it has its
-// frame cancels the read, which is not a failure).
-type watchedStore struct {
-	store.Store
-	mu     sync.Mutex
-	failed error
-}
-
-func (w *watchedStore) err() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.failed
-}
-
-func (w *watchedStore) note(ctx context.Context, err error) {
-	if err == nil || err == io.EOF || ctx.Err() != nil {
-		return
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.failed == nil {
-		w.failed = err
-	}
-}
-
-func (w *watchedStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := w.Store.Open(ctx, key, offset)
-	w.note(ctx, err)
-	if err != nil {
-		return nil, err
-	}
-	return &watchedBody{ReadCloser: body, w: w, ctx: ctx}, nil
-}
-
-type watchedBody struct {
-	io.ReadCloser
-	w   *watchedStore
-	ctx context.Context
-}
-
-func (b *watchedBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if err != io.ErrUnexpectedEOF { // The reader resumes after this one.
-		b.w.note(b.ctx, err)
-	}
-	return n, err
 }

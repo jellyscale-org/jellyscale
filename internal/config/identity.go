@@ -37,6 +37,16 @@ func identityKeys() []key {
 	}
 }
 
+// identityProblems is what no single line can say. seen has each setting's line.
+func identityProblems(seen map[string]int) []string {
+	_, operatorsByGroup := seen["identity.operatorGroup"]
+	_, operatorsBySubject := seen["identity.operators"]
+	if operatorsByGroup || operatorsBySubject {
+		return nil
+	}
+	return []string{"Not started: set identity.operatorGroup or identity.operators; without one no one can be an operator."}
+}
+
 func identityFrom(values map[string]string) Identity {
 	identity := Identity{
 		Issuer:        values["identity.issuer"],

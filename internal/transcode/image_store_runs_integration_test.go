@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jellyscale/internal/dbtest"
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -162,7 +163,7 @@ func TestARunThatCannotReadTheStoredTrackStoresNoSegmentWithoutTheCue(t *testing
 
 	segmentsMade := func(what string) (made int) {
 		for n := outside; n < outside+2; n++ {
-			if body, err := s.segments.Open(context.Background(), SegmentKey(s.hash, n), 0); err == nil {
+			if body, _, err := s.segments.Open(context.Background(), SegmentKey(s.hash, n), 0, ""); err == nil {
 				body.Close()
 				made++
 				if n == outside {
@@ -261,7 +262,7 @@ func TestTheAssetSweepRemovesAReplacedFilesAndARemovedFilmsTrackAndKeepsACurrent
 	for key := range s.storedObjects() {
 		first = key
 	}
-	var cache store.Cache
+	var cache storetest.Cache
 	sweeper := func() *Worker {
 		return &Worker{Pool: s.pool, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}
 	}
@@ -366,7 +367,7 @@ func TestTheStoredTrackOfAFileChangedBackIsNeverDeletedByTheSweepThatListedItAnO
 			stop()
 
 			// The sweep lists both, reads the state and is held.
-			var cache store.Cache
+			var cache storetest.Cache
 			spy := &spyStore{Store: store.NewPosix(s.assets)}
 			cache.Put("file://"+s.assets, spy)
 			proxy := testenv.NewDBProxy(t, s.rig.dsn)

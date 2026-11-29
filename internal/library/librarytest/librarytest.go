@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,11 +40,11 @@ type Library struct {
 // New adds a library of the two stores.
 func New(t testing.TB, pool *pgxpool.Pool, mediaURI, assetsURI string, chapterImages bool) *Library {
 	t.Helper()
-	films, err := store.Open(mediaURI)
+	films, err := storetest.Open(mediaURI)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(assetsURI)
+	assets, err := storetest.Open(assetsURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func (l *Library) Read(t testing.TB) {
 }
 
 func (l *Library) read(ctx context.Context) error {
-	objects, err := l.Media.List(ctx, "")
+	objects, _, err := l.Media.List(ctx, "")
 	if err != nil {
 		return err
 	}

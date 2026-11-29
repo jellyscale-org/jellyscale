@@ -59,18 +59,18 @@ type slowImageStore struct {
 	pause             time.Duration
 }
 
-func (s slowImageStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := s.Store.Open(ctx, key, offset)
+func (s slowImageStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := s.Store.Open(ctx, key, offset, version)
 	if err != nil || !strings.HasSuffix(key, ".sup") {
-		return body, err
+		return body, object, err
 	}
 	raw, err := io.ReadAll(body)
 	body.Close()
 	if err != nil {
-		return nil, err
+		return nil, store.Object{}, err
 	}
 	size := len(raw)/s.pieces + 1
-	return io.NopCloser(&pacedReader{ctx: ctx, raw: raw, size: size, pause: s.pause, stopAfter: s.stopAfter}), nil
+	return io.NopCloser(&pacedReader{ctx: ctx, raw: raw, size: size, pause: s.pause, stopAfter: s.stopAfter}), object, nil
 }
 
 type pacedReader struct {

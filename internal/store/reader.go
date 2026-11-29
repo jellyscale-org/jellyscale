@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -19,12 +20,15 @@ import (
 // seeks before reading never touches the store, provided the caller sets
 // Content-Type, because http.ServeContent otherwise reads to sniff one.
 type Reader struct {
-	ctx    context.Context
-	store  Store
-	key    string
-	size   int64
-	pos    int64
-	stream io.ReadCloser
+	ctx   context.Context
+	store Store
+	key   string
+	size  int64
+	// version is the one asked for, or the one of the first answer: every resume
+	// asks for it, so one read never joins two versions of a file.
+	version string
+	pos     int64
+	stream  io.ReadCloser
 	// resumes counts bodies that ended early since one last delivered bytes.
 	resumes int
 }
@@ -45,11 +49,14 @@ func (r *Reader) Read(p []byte) (int, error) {
 			return 0, io.EOF
 		}
 		if r.stream == nil {
-			stream, err := r.store.Open(r.ctx, r.key, r.pos)
+			stream, object, err := r.store.Open(r.ctx, r.key, r.pos, r.version)
 			if err != nil {
 				return 0, err
 			}
 			r.stream = stream
+			if r.version == "" {
+				r.version = object.ETag
+			}
 		}
 		n, err := r.stream.Read(p)
 		r.pos += int64(n)
@@ -69,7 +76,7 @@ func (r *Reader) Read(p []byte) (int, error) {
 		// nobody reads for a while, as when ffmpeg is paused. Carry on from here.
 		r.closeStream()
 		if r.resumes++; r.resumes > maxResumes {
-			return n, err
+			return n, interrupted(err)
 		}
 		if n > 0 {
 			return n, nil
@@ -78,6 +85,15 @@ func (r *Reader) Read(p []byte) (int, error) {
 			return 0, err
 		}
 	}
+}
+
+// interrupted is the end of a read that was cut and is not resumed.
+func interrupted(err error) error {
+	var cutShort *fault
+	if errors.As(err, &cutShort) {
+		return report(cutShort)
+	}
+	return fmt.Errorf("%w: %w", ErrInterrupted, err)
 }
 
 // Seek moves the position, dropping any open stream that no longer lines up.
@@ -118,32 +134,30 @@ func (r *Reader) Close() error {
 
 type failureReader struct {
 	io.ReadSeeker
+	ctx       context.Context // The tool's request, which ends when it hangs up.
 	onFailure func(error)
 }
 
 func (r failureReader) Read(p []byte) (int, error) {
 	n, err := r.ReadSeeker.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !errors.Is(err, io.EOF) && r.ctx.Err() == nil {
 		r.onFailure(err)
 	}
 	return n, err
 }
 
-// Input gives ffmpeg and ffprobe something to open. A filesystem object is its
-// path. An S3 object goes through a loopback server, which keeps credentials
-// out of argv and survives a long read, where a presigned URL would expire.
-// The random path keeps other local processes out.
-func Input(ctx context.Context, s Store, key string, size int64) (string, func(), error) {
-	return InputWithFailure(ctx, s, key, size, nil)
+// Input gives ffmpeg and ffprobe one version of a file to open. It is served on
+// a loopback port, which keeps credentials and paths out of argv and survives a
+// long read, where a presigned URL would expire. The random path keeps other
+// local processes out. An empty version means the one the first read finds.
+func Input(ctx context.Context, files Store, key string, size int64, version string) (string, func(), error) {
+	return InputWithFailure(ctx, files, key, size, version, nil)
 }
 
 // InputWithFailure is Input, and reports an error the Reader returns to the
 // media tool. A body cut that Reader resumes is not reported: only a read it
 // gives up on can be the cause of the tool's failure.
-func InputWithFailure(ctx context.Context, s Store, key string, size int64, onFailure func(error)) (string, func(), error) {
-	if path, ok := s.LocalPath(key); ok {
-		return path, func() {}, nil
-	}
+func InputWithFailure(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error)) (string, func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -161,11 +175,12 @@ func InputWithFailure(ctx context.Context, s Store, key string, size int64, onFa
 				http.NotFound(w, r)
 				return
 			}
-			reader := NewReader(r.Context(), s, key, size)
+			reader := NewReader(r.Context(), files, key, size)
+			reader.version = version
 			defer reader.Close()
 			var content io.ReadSeeker = reader
 			if onFailure != nil {
-				content = failureReader{ReadSeeker: reader, onFailure: onFailure}
+				content = failureReader{ReadSeeker: reader, ctx: r.Context(), onFailure: onFailure}
 			}
 			// Set, or ServeContent reads the object to sniff a type.
 			w.Header().Set("Content-Type", "application/octet-stream")

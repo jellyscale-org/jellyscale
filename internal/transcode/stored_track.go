@@ -44,7 +44,7 @@ func (w *Worker) findStoredTrack(ctx context.Context, source media.Source, index
 		return track, false, fromStore(source.AssetStoreURI, err)
 	}
 	key := subtitles.ImageKey(source, index)
-	size, err := assets.Stat(ctx, key)
+	object, err := assets.Stat(ctx, key)
 	if errors.Is(err, store.ErrNotFound) {
 		var state string
 		var left []int32
@@ -62,14 +62,14 @@ func (w *Worker) findStoredTrack(ctx context.Context, source media.Source, index
 	if err != nil {
 		return track, false, fromStore(source.AssetStoreURI, err)
 	}
-	cues, err := library.ReadStoredTrack(ctx, assets, key, size)
+	cues, err := library.ReadStoredTrack(ctx, assets, key, object.Size)
 	if err != nil {
 		return track, false, fromStore(source.AssetStoreURI, err)
 	}
 	if len(cues.Points) == 0 {
 		return track, false, nil // A track with no packet draws nothing, from the stored file or the film.
 	}
-	return storedTrack{assets, source.AssetStoreURI, key, size, cues}, true, nil
+	return storedTrack{assets, source.AssetStoreURI, key, object.Size, cues}, true, nil
 }
 
 // trackRead is a run's read of the stored track, which ffmpeg takes through its

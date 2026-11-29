@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 
 	"jellyscale/internal/library"
@@ -91,7 +93,7 @@ func setOption(t *testing.T, f fixture, on bool) {
 // brightness is the middle pixel's luma of a stored picture.
 func brightness(t *testing.T, assets store.Store, key string) int {
 	t.Helper()
-	body, err := assets.Open(context.Background(), key, 0)
+	body, _, err := assets.Open(context.Background(), key, 0, "")
 	if err != nil {
 		t.Fatalf("%s: %v", key, err)
 	}
@@ -125,7 +127,7 @@ func syncImagesLogged(ctx context.Context, f fixture, id string, open func(strin
 
 func syncImages(t *testing.T, f fixture, id string) error {
 	t.Helper()
-	return syncImagesWith(context.Background(), f, id, store.Open)
+	return syncImagesWith(context.Background(), f, id, storetest.Open)
 }
 
 func mustSync(t *testing.T, f fixture, id string) {
@@ -167,7 +169,7 @@ func finishJobs(t *testing.T, f fixture) {
 // objects lists what the asset store holds for a source.
 func objects(t *testing.T, assets store.Store, id string) []string {
 	t.Helper()
-	found, err := assets.List(context.Background(), "chapters/"+id+"/")
+	found, _, err := assets.List(context.Background(), "chapters/"+id+"/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +366,7 @@ func TestAJobCutOffIsNotASkip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var logged strings.Builder
-	err := syncImagesLogged(ctx, f, filmID(t, f), store.Open, slog.New(slog.NewTextHandler(&logged, nil)))
+	err := syncImagesLogged(ctx, f, filmID(t, f), storetest.Open, slog.New(slog.NewTextHandler(&logged, nil)))
 	if err == nil {
 		t.Fatalf("a job whose context ended was done: %q", chapterKeys(t, f))
 	}
@@ -625,9 +627,10 @@ func gatedJob(t *testing.T, f fixture, id string) (release func() error) {
 	}
 }
 
-// Leak: the file is replaced while its job runs. The scan queues the new
-// version; the old job's pictures are not served (its row is for the old ETag)
-// and the new version's job deletes them, leaving only its own.
+// Leak: the file is replaced while its job runs. The job reads one version, so
+// it fails as changed. The scan queues the new version; the old job's picture is
+// not served (its row is for the old ETag) and the new version's job deletes it,
+// leaving only its own.
 func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 	f, assets := chapterFixture(t, true)
 	film := filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv")
@@ -635,15 +638,29 @@ func TestAFileReplacedWhileItsJobRunsLeavesNothingStale(t *testing.T) {
 	f.lib.Read(t)
 	id := filmID(t, f)
 	oldEtag := scalar[string](t, f.pool, "SELECT object_etag FROM media_sources WHERE id = $1", id)
-	release := gatedJob(t, f, id)
-	time.Sleep(10 * time.Millisecond)
+	// Only the second chapter's frame waits, so the job has stored a picture of
+	// the first version when the file is replaced.
+	gate := filepath.Join(t.TempDir(), "gate")
+	fakeFfmpeg(t, `case " $* " in *" -ss 20.000 "*) while [ ! -e `+gate+` ]; do sleep 0.1; done;; esac`)
+	done := make(chan error, 1)
+	go func() { done <- syncImages(t, f, id) }()
+	deadline := time.Now().Add(time.Minute) // Only ends a hang.
+	for len(objects(t, assets, id)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the job stored no picture")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	steppedClip(t, film, 0, 30)
 	f.lib.Read(t)
-	if err := release(); err != nil {
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if len(objects(t, assets, id)) == 0 {
-		t.Fatal("the old job made nothing, so the test shows nothing")
+	if err := <-done; !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("the job of the replaced file ended with %v, want ErrChanged", err)
+	}
+	if found := objects(t, assets, id); len(found) != 1 || !strings.HasPrefix(found[0], library.ChapterDir(id, oldEtag)+"/") {
+		t.Fatalf("the old job left %v, want its one picture of the old version", found)
 	}
 	if got := scalar[string](t, f.pool, "SELECT etag FROM chapter_images"); got != oldEtag {
 		t.Fatalf("row for %q, want the old version %q", got, oldEtag)
@@ -821,13 +838,11 @@ type downMedia struct {
 	midRead bool
 }
 
-func (downMedia) LocalPath(string) (string, bool) { return "", false }
-
-func (d downMedia) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (d downMedia) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	if !d.midRead {
-		return nil, errors.New("media store is down")
+		return nil, store.Object{}, errors.New("media store is down")
 	}
-	return io.NopCloser(io.MultiReader(strings.NewReader("x"), errReader{})), nil
+	return io.NopCloser(io.MultiReader(strings.NewReader("x"), errReader{})), store.Object{}, nil
 }
 
 type errReader struct{}
@@ -844,7 +859,7 @@ func TestAMediaStoreFailureFailsTheChapterJob(t *testing.T) {
 			steppedClip(t, filepath.Join(f.media, "Stepped Film (2020)", "Stepped Film (2020).mkv"), 0, 20, 45)
 			f.lib.Read(t)
 			open := func(uri string) (store.Store, error) {
-				real, err := store.Open(uri)
+				real, err := storetest.Open(uri)
 				if uri == "file://"+f.media {
 					return downMedia{real, midRead}, err
 				}
@@ -897,9 +912,9 @@ type cancelOnList struct {
 	cancel context.CancelFunc
 }
 
-func (c cancelOnList) List(ctx context.Context, prefix string) ([]store.Object, error) {
+func (c cancelOnList) List(ctx context.Context, prefix string) ([]store.Object, []store.Skipped, error) {
 	c.cancel()
-	return nil, ctx.Err()
+	return nil, nil, ctx.Err()
 }
 
 // A job's attempt is counted before it touches the asset store and is never
@@ -914,7 +929,7 @@ func TestJobsCutOffAfterTakingAnAttemptUseUpTheCap(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		err := syncImagesWith(ctx, f, id, func(uri string) (store.Store, error) {
-			assets, err := store.Open(uri)
+			assets, err := storetest.Open(uri)
 			return cancelOnList{assets, cancel}, err
 		})
 		cancel()
@@ -953,8 +968,8 @@ func TestAFirstChapterWithoutAPictureIsSkippedLikeAnyOther(t *testing.T) {
 
 type unlistableStore struct{ store.Store }
 
-func (unlistableStore) List(context.Context, string) ([]store.Object, error) {
-	return nil, errors.New("access denied")
+func (unlistableStore) List(context.Context, string) ([]store.Object, []store.Skipped, error) {
+	return nil, nil, errors.New("access denied")
 }
 
 // A job that fails before it reads anything, here on listing the asset store,
@@ -965,7 +980,7 @@ func TestAFailureBeforeAnyPictureCountsAnAttempt(t *testing.T) {
 	f.lib.Read(t)
 	id := filmID(t, f)
 	open := func(uri string) (store.Store, error) {
-		s, err := store.Open(uri)
+		s, err := storetest.Open(uri)
 		return unlistableStore{s}, err
 	}
 	for run := 1; run <= 3; run++ {
@@ -1060,17 +1075,17 @@ func TestASkipOutlivesTheAttemptThatMadeIt(t *testing.T) {
 // never answers: a store that stalled the frame stalls the check after it too.
 type stalledMedia struct{ store.Store }
 
-func (stalledMedia) Open(ctx context.Context, _ string, _ int64) (io.ReadCloser, error) {
+func (stalledMedia) Open(ctx context.Context, _ string, _ int64, _ string) (io.ReadCloser, store.Object, error) {
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return nil, store.Object{}, ctx.Err()
 }
 
 // hungMedia opens at once but its read never returns, whatever the context:
 // a POSIX file on a mount that hung.
 type hungMedia struct{ store.Store }
 
-func (hungMedia) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return io.NopCloser(hungReader{}), nil
+func (hungMedia) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return io.NopCloser(hungReader{}), store.Object{}, nil
 }
 
 type hungReader struct{}
@@ -1092,7 +1107,7 @@ func TestAStalledStoreAfterAHungFrameFailsTheJob(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			open := func(uri string) (store.Store, error) {
-				real, err := store.Open(uri)
+				real, err := storetest.Open(uri)
 				if uri == "file://"+f.media {
 					return wrap(real), err
 				}

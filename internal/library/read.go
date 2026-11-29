@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
@@ -17,19 +18,29 @@ import (
 // ReadFilm reads what the engine needs of one film in a store: what the probe
 // finds, and, where they apply, the keyframe index a copy is cut on and where
 // the packets of its image subtitle tracks lie. Only a failed open or probe
-// fails it: an index or cue points that could not be read are left unset.
+// fails it: an index or cue points that could not be read are left unset. A
+// failure of the store is returned as the store's, never as the file's.
 func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *slog.Logger) (Probe, error) {
-	input, closeInput, err := store.Input(ctx, films, object.Key, object.Size)
+	var read readFailure
+	input, closeInput, err := store.InputWithFailure(ctx, films, object.Key, object.Size, object.ETag, read.record)
 	if err != nil {
 		return Probe{}, fmt.Errorf("open input: %w", err)
 	}
 	defer closeInput()
 	probe, err := ProbeInput(ctx, input)
+	if failed := read.first(); err != nil && failed != nil {
+		return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
+	}
 	if err != nil {
 		return Probe{}, err
 	}
 	if probe.wantsKeyframes() {
 		fillIndex(ctx, films, object, input, &probe, log)
+		if failed := read.first(); failed != nil {
+			// What was read through a failed read says nothing of the file.
+			probe.Keyframes, probe.VideoEnd = nil, 0
+			log.Warn("reading the keyframe index failed", "key", object.Key, "error", failed)
+		}
 	}
 	if probe.Container == "mkv" {
 		probe.ImageCues = filmImageCues(ctx, films, object, probe.Streams, log)
@@ -92,4 +103,17 @@ func filmImageCues(ctx context.Context, films store.Store, object store.Object, 
 // film, not a file beside it.
 func isFilmImageTrack(stream media.MediaStream) bool {
 	return stream.Type == "Subtitle" && stream.IsImage() && stream.Fingerprint == ""
+}
+
+// readFailure is the first read of a film that was given up on while a media
+// tool ran: it, and not the file, is why the tool then failed.
+type readFailure struct{ failed atomic.Pointer[error] }
+
+func (failure *readFailure) record(err error) { failure.failed.CompareAndSwap(nil, &err) }
+
+func (failure *readFailure) first() error {
+	if failed := failure.failed.Load(); failed != nil {
+		return *failed
+	}
+	return nil
 }

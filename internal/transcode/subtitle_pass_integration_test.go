@@ -20,6 +20,7 @@ import (
 
 	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -73,7 +74,7 @@ func (r *rig) textTracks(t *testing.T) (media.Source, store.Store) {
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +224,8 @@ func TestTextTracksFromS3ReadTheFilmOnce(t *testing.T) {
 			if err := media[name].Put(context.Background(), "tracks.mkv", bytes.NewReader(whole)); err != nil {
 				t.Fatal(err)
 			}
+			r.restatFrom(t, media[name])
+			source = r.source(t)
 			counted := &countingStore{Store: media[name]}
 			runs, _ := shimFFmpeg(t, "")
 			r.worker(t, func(w *Worker) {
@@ -331,7 +334,7 @@ func apiProcessBody(trackEnv string) {
 	if err != nil || !found {
 		fail("source", fmt.Errorf("%v %v", found, err))
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		fail("assets", err)
 	}

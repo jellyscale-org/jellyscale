@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
+
 	"github.com/google/uuid"
 
 	"jellyscale/internal/db"
@@ -44,7 +46,7 @@ type assetEnv struct {
 	r      *rig
 	tg     target
 	st     store.Store
-	cache  *store.Cache
+	cache  *storetest.Cache
 	lib    string
 	log    *slog.Logger
 	logged *logs
@@ -57,7 +59,7 @@ func newAssetEnv(t *testing.T, tg target) *assetEnv {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET asset_store_uri = $1", tg.uri); err != nil {
 		t.Fatal(err)
 	}
-	e := &assetEnv{t: t, r: r, tg: tg, st: st, cache: &store.Cache{}}
+	e := &assetEnv{t: t, r: r, tg: tg, st: st, cache: &storetest.Cache{}}
 	e.log, e.logged = newLogs()
 	if err := r.pool.QueryRow(context.Background(), "SELECT id::text FROM libraries").Scan(&e.lib); err != nil {
 		t.Fatal(err)

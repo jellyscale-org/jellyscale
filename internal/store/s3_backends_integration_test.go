@@ -13,7 +13,8 @@ import (
 )
 
 // s3Backends returns a store on each of the S3 targets test/integration.sh
-// starts, JELLYSCALE_TEST_S3 entries each with a bucket in a store URI.
+// starts. Each entry is "name=store URI", with the target's credentials in
+// its query; each store gets a prefix of its own.
 func s3Backends(t *testing.T) map[string]Store {
 	t.Helper()
 	stores := map[string]Store{}
@@ -24,10 +25,19 @@ func s3Backends(t *testing.T) map[string]Store {
 			t.Fatal(err)
 		}
 		query := parsed.Query()
-		t.Setenv("JELLYSCALE_S3_ACCESS_KEY", query.Get("key"))
-		t.Setenv("JELLYSCALE_S3_SECRET_KEY", query.Get("secret"))
-		parsed.Path = "/" + fmt.Sprintf("conformance-%d", time.Now().UnixNano())
-		s3Store, err := NewS3(parsed)
+		region := query.Get("region")
+		if region == "" {
+			region = "seaweed"
+		}
+		s3Store, err := NewS3(S3Location{
+			Name:            name,
+			Endpoint:        query.Get("endpoint"),
+			Bucket:          parsed.Host,
+			Region:          region,
+			Prefix:          fmt.Sprintf("conformance-%d", time.Now().UnixNano()),
+			AccessKeyID:     query.Get("key"),
+			SecretAccessKey: query.Get("secret"),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

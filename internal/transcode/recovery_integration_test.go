@@ -103,18 +103,16 @@ type recoveryCuttingMedia struct {
 	cut    bool
 }
 
-func (c *recoveryCuttingMedia) LocalPath(string) (string, bool) { return "", false }
-
-func (c *recoveryCuttingMedia) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
-	body, err := c.Store.Open(ctx, key, offset)
+func (c *recoveryCuttingMedia) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := c.Store.Open(ctx, key, offset, version)
 	if err != nil || key != c.film {
-		return body, err
+		return body, object, err
 	}
 	c.once.Do(func() { c.cut = c.always || c.left.Add(-1) >= 0 })
 	if !c.cut {
-		return body, nil
+		return body, object, nil
 	}
-	return &recoveryCutBody{ReadCloser: body, at: offset, after: c.after}, nil
+	return &recoveryCutBody{ReadCloser: body, at: offset, after: c.after}, object, nil
 }
 
 type recoveryCutBody struct {
@@ -427,6 +425,7 @@ func TestAFailureThatIsTheFilesStartsNoFreshJob(t *testing.T) {
 		if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = 'garbled.mkv'"); err != nil {
 			t.Fatal(err)
 		}
+		r.restat(t)
 		r.worker(t, nil)
 		j := r.jobs(t)
 		j.WaitTimeout = recoveryWait
@@ -466,6 +465,7 @@ func TestAFailureThatIsTheFilesStartsNoFreshJob(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(film(t), file), whole[:len(whole)*2/5], 0o644); err != nil {
 				t.Fatal(err)
 			}
+			r.restat(t)
 			r.worker(t, nil)
 			j := r.jobs(t)
 			j.WaitTimeout = recoveryWait

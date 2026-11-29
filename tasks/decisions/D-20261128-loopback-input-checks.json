@@ -1,0 +1,11 @@
+{
+  "id": "D-20261128-loopback-input-checks",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-302",
+  "brief": "JS-302 build: disputes and deviations.",
+  "tradeoff": "A read from disk crosses the loopback once more, which was not measured. The stall limit stays pinned only by a slow read through the store.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Tools are handed a loopback address for every film; the slow-local-path check is dropped and the tool-argument record updated."
+}

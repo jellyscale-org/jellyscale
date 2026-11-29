@@ -25,8 +25,8 @@ func (b *endingBody) Read(p []byte) (int, error) {
 	return copy(p, "half of it"), nil
 }
 
-func (endingStore) Open(context.Context, string, int64) (io.ReadCloser, error) {
-	return io.NopCloser(&endingBody{}), nil
+func (endingStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return io.NopCloser(&endingBody{}), store.Object{}, nil
 }
 
 // A copy out of a store has two ends too. A read of the store that ends early

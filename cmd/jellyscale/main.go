@@ -10,16 +10,17 @@ import (
 // own file and owns its own start-up checks.
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{ReplaceAttr: utcTimes})))
-	if len(os.Args) >= 2 && os.Args[1] == "api" {
+	switch {
+	case len(os.Args) >= 2 && os.Args[1] == "api":
 		runAPI(os.Args[2:])
-		return
-	}
-	if len(os.Args) >= 2 && os.Args[1] == "account" {
+	case len(os.Args) >= 2 && os.Args[1] == "account":
 		runAccount(os.Args[2:])
-		return
+	case len(os.Args) >= 3 && os.Args[1] == "location" && os.Args[2] == "check":
+		runLocationCheck(os.Args[3:])
+	default:
+		fmt.Println("Not started: name the role as the first word: api.")
+		os.Exit(1)
 	}
-	fmt.Println("Not started: name the role as the first word: api.")
-	os.Exit(1)
 }
 
 // utcTimes writes log times in UTC, whatever zone the machine is in.

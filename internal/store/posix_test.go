@@ -16,8 +16,8 @@ func TestPosixKeysStayInsideRoot(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewPosix(root).Open(context.Background(), "../secret", 0); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("traversal should miss, got %v", err)
+	if _, _, err := NewPosix(root).Open(context.Background(), "../secret", 0, ""); !errors.Is(err, ErrBadKey) {
+		t.Fatalf("Open(../secret): %v; want ErrBadKey", err)
 	}
 }
 
@@ -28,14 +28,14 @@ func TestPosixListKeepsETagAcrossRename(t *testing.T) {
 	if err := s.Put(ctx, "old.mkv", strings.NewReader("video")); err != nil {
 		t.Fatal(err)
 	}
-	before, err := s.List(ctx, "")
+	before, _, err := s.List(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Join(dir, "old.mkv"), filepath.Join(dir, "new.mkv")); err != nil {
 		t.Fatal(err)
 	}
-	after, err := s.List(ctx, "")
+	after, _, err := s.List(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +44,7 @@ func TestPosixListKeepsETagAcrossRename(t *testing.T) {
 	}
 }
 
+// On disk, a key that leaves the root is refused as bad-key, and nothing beside the root is removed.
 func TestPosixDeleteStaysInsideRoot(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "root")
@@ -51,8 +52,8 @@ func TestPosixDeleteStaysInsideRoot(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewPosix(root).Delete(context.Background(), "../secret"); err != nil {
-		t.Fatal(err)
+	if err := NewPosix(root).Delete(context.Background(), "../secret"); !errors.Is(err, ErrBadKey) {
+		t.Fatalf("Delete(../secret): %v; want ErrBadKey", err)
 	}
 	if _, err := os.Stat(secret); err != nil {
 		t.Fatalf("delete reached outside the root: %v", err)
@@ -81,6 +82,9 @@ func TestPosixDeleteRemovesEmptyDirectory(t *testing.T) {
 func TestPosixDeleteKeepsTheRoot(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	s := NewPosix(root)
 	if err := s.Put(ctx, "only.bin", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
@@ -93,13 +97,13 @@ func TestPosixDeleteKeepsTheRoot(t *testing.T) {
 	}
 }
 
-// A missing root is an error, never an empty listing: the scan would take an
+// A missing root is unreachable, never an empty listing: the scan would take an
 // unmounted volume for a library with nothing in it and delete its items.
 func TestPosixListOfAMissingRootFails(t *testing.T) {
 	s := NewPosix(filepath.Join(t.TempDir(), "unmounted"))
 	for _, prefix := range []string{"", "chapters/x/"} {
-		if objects, err := s.List(context.Background(), prefix); err == nil {
-			t.Errorf("List(%q) of a missing root: %v and no error", prefix, objects)
+		if objects, _, err := s.List(context.Background(), prefix); !errors.Is(err, ErrUnreachable) {
+			t.Errorf("List(%q) of a missing root: %v, %v; want ErrUnreachable", prefix, objects, err)
 		}
 	}
 }

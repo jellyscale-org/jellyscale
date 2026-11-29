@@ -38,7 +38,7 @@ type Worker struct {
 	Pool     *pgxpool.Pool
 	Sources  *library.Sources
 	Segments store.Store
-	// SegmentsURI is where Segments is, for an error to name.
+	// SegmentsURI is the name of Segments' location, for an error to name.
 	SegmentsURI string
 	Hub         *Hub
 	Log         *slog.Logger
@@ -499,7 +499,7 @@ func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, tra
 		files = map[string]string{input: track.Path, filepath.Join(dir, "track.sub"): track.SubPath}
 	}
 	for local, key := range files {
-		body, err := films.Open(ctx, key, 0)
+		body, _, err := films.Open(ctx, key, 0, "")
 		if err != nil {
 			return "", fromStore(uri, err)
 		}
@@ -612,7 +612,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 		return fromStore(source.StoreURI, err)
 	}
 	read := &readWatch{}
-	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, read.fail)
+	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, source.ETag, read.fail)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
@@ -1394,7 +1394,7 @@ func (b *countedBody) Read(p []byte) (int, error) {
 func (b *countedBody) Seek(offset int64, whence int) (int64, error) { return b.f.Seek(offset, whence) }
 
 func (w *Worker) stored(ctx context.Context, hash string, n int) bool {
-	body, err := w.Segments.Open(ctx, SegmentKey(hash, n), 0)
+	body, _, err := w.Segments.Open(ctx, SegmentKey(hash, n), 0, "")
 	if err != nil {
 		return false
 	}
@@ -1497,7 +1497,7 @@ var errBadFont = errors.New("a font in the store does not match its hash")
 // copyFont copies the font stored under its SHA-256 sum to path, and fails with
 // errBadFont if the bytes read are not the ones the sum names.
 func copyFont(ctx context.Context, assets store.Store, sum, path, uri string) error {
-	body, err := assets.Open(ctx, subtitles.FontKey(sum), 0)
+	body, _, err := assets.Open(ctx, subtitles.FontKey(sum), 0, "")
 	if err != nil {
 		return fromStore(uri, err)
 	}

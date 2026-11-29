@@ -21,7 +21,7 @@ arg -nostdin
 arg -v
 arg error
 arg -i
-arg <dir>/in.mkv
+arg <film>
 arg -map
 arg 0:2
 arg -c:s
@@ -39,7 +39,7 @@ arg error
 arg -dump_attachment:t:0
 arg <os tmp>/attachments-<n>/3
 arg -i
-arg <dir>/in.mkv
+arg <film>
 arg -map
 arg 0:v:0
 arg -frames:v

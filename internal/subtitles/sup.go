@@ -44,7 +44,7 @@ func FillSup(ctx context.Context, src media.Source, films, assets store.Store, i
 
 func fillSup(ctx context.Context, src media.Source, films, assets store.Store, index int) error {
 	watched := &watchedStore{Store: films}
-	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
+	input, closeInput, err := watched.input(ctx, src)
 	if err != nil {
 		return err
 	}

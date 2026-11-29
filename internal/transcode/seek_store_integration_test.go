@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/store"
 )
 
@@ -23,17 +24,15 @@ type seekCutStore struct {
 	after         int64
 }
 
-func (c *seekCutStore) LocalPath(string) (string, bool) { return "", false }
-
-func (c *seekCutStore) Open(ctx context.Context, key string, offset int64) (io.ReadCloser, error) {
+func (c *seekCutStore) Open(ctx context.Context, key string, offset int64, version string) (io.ReadCloser, store.Object, error) {
 	if c.refuses.Add(-1) >= 0 {
-		return nil, errStoreDown
+		return nil, store.Object{}, errStoreDown
 	}
-	body, err := c.Store.Open(ctx, key, offset)
+	body, object, err := c.Store.Open(ctx, key, offset, version)
 	if err != nil || c.cuts.Add(-1) < 0 {
-		return body, err
+		return body, object, err
 	}
-	return &seekCutBody{ReadCloser: body, room: c.after}, nil
+	return &seekCutBody{ReadCloser: body, room: c.after}, object, nil
 }
 
 type seekCutBody struct {
@@ -78,7 +77,7 @@ func TestASeeksJobEndedByTheStoreIsMadeAgainAndNotRemembered(t *testing.T) {
 						if strings.TrimPrefix(uri, "file://") == s.media {
 							return cs, nil
 						}
-						return store.Open(uri)
+						return storetest.Open(uri)
 					}
 				})
 				defer stop()

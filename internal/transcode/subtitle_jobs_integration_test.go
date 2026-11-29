@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"net"
 	"net/url"
 	"os"
@@ -20,8 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"jellyscale/internal/db"
 	"jellyscale/internal/dbtest"
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -37,7 +39,7 @@ func (r *rig) track(t *testing.T) (media.Source, store.Store) {
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +420,7 @@ func TestExtractionsOfManyFilmsRunNoMoreAtOnceThanAWorkerHasSlots(t *testing.T) 
 		id := uuid.NewString()
 		r.exec(t, "INSERT INTO items (id, library_id, run_time_ticks) SELECT $1, library_id, run_time_ticks FROM items LIMIT 1", id)
 		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams)
-			SELECT $1, $1, store_key, size, $2, container, streams FROM media_sources WHERE id = $3::uuid`, id, fmt.Sprint("copy-", i), first.ID)
+			SELECT $1, $1, store_key, size, object_etag, container, streams FROM media_sources WHERE id = $2::uuid`, id, first.ID)
 		film, found, err := r.sources.Source(context.Background(), id, "")
 		if err != nil || !found {
 			t.Fatalf("source %d: %v %v", i, found, err)

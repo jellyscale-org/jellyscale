@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
@@ -29,7 +30,7 @@ func (r *rig) useImageFilm(t *testing.T, codec string) (media.Source, store.Stor
 	if err != nil || !found {
 		t.Fatalf("source: %v %v", found, err)
 	}
-	assets, err := store.Open(source.AssetStoreURI)
+	assets, err := storetest.Open(source.AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +129,7 @@ func TestOneSupExtractionForManyRequests(t *testing.T) {
 	if _, err := FetchSup(context.Background(), r.pool, j.Hub, assets, r.spec.Item, source, 2); err != nil || runs() != 1 {
 		t.Fatalf("a cached track: %v, %d runs", err, runs())
 	}
-	local, ok := assets.LocalPath(subtitles.SupKey(source, 2))
-	if !ok {
-		t.Fatal("the asset store has no local path")
-	}
+	local := filepath.Join(strings.TrimPrefix(source.AssetStoreURI, "file://"), subtitles.SupKey(source, 2))
 	out := run(t, "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", local)
 	if strings.TrimSpace(out) != "hdmv_pgs_subtitle,1920,1080" {
 		t.Errorf("the stored track is %q", out)

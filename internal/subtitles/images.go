@@ -115,7 +115,7 @@ func extractImages(ctx context.Context, films store.Store, src media.Source, ind
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	watched := &watchedStore{Store: films}
-	input, closeInput, err := store.Input(ctx, watched, src.Key, src.Size)
+	input, closeInput, err := watched.input(ctx, src)
 	if err != nil {
 		return err
 	}

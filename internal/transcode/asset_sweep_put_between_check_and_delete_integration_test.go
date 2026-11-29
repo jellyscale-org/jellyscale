@@ -98,7 +98,7 @@ func TestAJobsPutBetweenTheAssetSweepsQuestionAndItsDeleteIsNotLost(t *testing.T
 				case <-time.After(time.Minute):
 					t.Fatal("the released sweep did not return in a minute")
 				}
-				body, err := a.e.st.Open(context.Background(), key, 0)
+				body, _, err := a.e.st.Open(context.Background(), key, 0, "")
 				if err != nil {
 					t.Fatalf("%s, which the job put while the sweep was between its question and its delete, is gone: %v", key, err)
 				}

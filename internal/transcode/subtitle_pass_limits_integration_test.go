@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/store"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
@@ -52,7 +53,7 @@ func (r *rig) twoBrokenTracksFilm(t *testing.T) store.Store {
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1", info.Size()); err != nil {
 		t.Fatal(err)
 	}
-	assets, err := store.Open(r.source(t).AssetStoreURI)
+	assets, err := storetest.Open(r.source(t).AssetStoreURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +173,7 @@ func TestAPassOverAnOlderVersionMarksNothingOnTheNewer(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		t.Fatal("the pass over v1 did not end")
 	}
+	r.refile(t) // The file itself is now another version, once nothing reads the first.
 	if subtitles.Unreadable(r.source(t), 3) {
 		t.Error("track 3 of v2 is marked unreadable by the pass over v1; nothing has read v2")
 	}

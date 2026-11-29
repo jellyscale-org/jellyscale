@@ -107,12 +107,12 @@ func TestAFailedReadOfTheCueTimesNeverLeavesASegmentWithoutTheCue(t *testing.T) 
 	const cut = 8
 	drawn := func(s *scannedFilm, what string) (stored int) {
 		for n := cut; n < cut+2; n++ {
-			if body, err := s.segments.Open(context.Background(), SegmentKey(s.hash, n), 0); err != nil {
+			if body, _, err := s.segments.Open(context.Background(), SegmentKey(s.hash, n), 0, ""); err != nil {
 				continue
 			} else {
 				body.Close()
 			}
-			if body, err := s.segments.Open(context.Background(), SegmentKey(s.hash, -1), 0); err != nil {
+			if body, _, err := s.segments.Open(context.Background(), SegmentKey(s.hash, -1), 0, ""); err != nil {
 				continue
 			} else {
 				body.Close()

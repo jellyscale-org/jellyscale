@@ -248,6 +248,7 @@ func TestFailuresAreReportedNotHung(t *testing.T) {
 		if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET media_store_uri = $1", "file://"+bad); err != nil {
 			t.Fatal(err)
 		}
+		r.restat(t)
 		began := time.Now()
 		_, err := r.fetch(t, r.jobs(t), psid(0), 0)
 		var failed FailedError
@@ -325,10 +326,10 @@ func TestSweepDeletesOnlyUnusedSpecs(t *testing.T) {
 	if err := w.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if objects, _ := r.segments.List(ctx, "segments/"+other); len(objects) != 0 {
+	if objects, _, _ := r.segments.List(ctx, "segments/"+other); len(objects) != 0 {
 		t.Errorf("the unused spec keeps %d objects", len(objects))
 	}
-	if objects, _ := r.segments.List(ctx, "segments/"+r.hash); len(objects) != 2 {
+	if objects, _, _ := r.segments.List(ctx, "segments/"+r.hash); len(objects) != 2 {
 		t.Errorf("the recent spec has %d objects", len(objects))
 	}
 	if n := r.count(t, "SELECT count(*) FROM transcode_viewers WHERE spec_hash = $1", other); n != 0 {
