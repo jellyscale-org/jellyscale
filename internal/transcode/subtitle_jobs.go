@@ -488,7 +488,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if job.Kind == "chapters" {
 		// Before the source is looked up: a removed source has no row, and its
 		// pictures are still to be deleted.
-		return library.SyncChapterImages(ctx, w.Pool, job.Source, w.jobAssets, log)
+		return library.SyncChapterImages(ctx, w.Sources, job.Source, w.ChapterImages, w.jobAssets, log)
 	}
 	source, found, err := w.Sources.Source(ctx, job.Item, job.Source)
 	if err != nil {

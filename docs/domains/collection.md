@@ -5,10 +5,15 @@ What exists: finding files, naming them, reading what a file holds, and keeping 
 ## Words
 
 - **Title:** a film, show, season or episode a person recognises.
-- **Version:** one file of a title.
+- **Version:** one distinct content of a film or episode. Files with the same content are copies of one version.
 - **Track:** an audio or subtitle track of one version.
 - **Cut:** a different edit of a film. It is another title, linked to its film.
 - **Place films are kept:** a location the operator declares, on local disk or in object storage. Viewers never browse one.
+
+- **Present, held, hidden:** what a file's record is. **Held:** missing, but still listed and refused at Play, because it can't be believed gone: its location lost more than half of its films, or it can't be recognised elsewhere. **Hidden:** not listed.
+- **Covered:** a missing file whose bytes a listed file holds. It is hidden, never held.
+- **A hidden title** has no present or held file. It is in no list, and comes back with its history when a file of it is found again. After 30 days it counts as **removed**: only what the server made from it may then be cleared. No title and no file record is ever deleted.
+- **Join:** two films, or two shows, that turn out to be one become one under the older, and the newer's ID resolves to it. Renaming back does not undo it. Episodes never join: two listed with the same numbers are reported.
 
 ## Must not
 

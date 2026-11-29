@@ -20,43 +20,51 @@ type answering interface {
 // location whether it answers. It writes nothing.
 func runLocationCheck(args []string) {
 	path := configFlag(args)
-	cfg, err := config.Read(path)
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
+	cfg := readConfig(path)
 	var problems []string
 	if _, err := config.Password(); err != nil {
 		problems = append(problems, err.Error())
 	}
+	credentials, unusable := checkLocations(path, cfg)
+	if problems = append(problems, unusable...); len(problems) > 0 {
+		refuse(problems...)
+	}
+	if _, allAnswer := askLocations(cfg, credentials); !allAnswer {
+		os.Exit(1)
+	}
+}
+
+// checkLocations are the checks a role that uses locations makes before it
+// reaches any: that there are some, with their credentials, and none overlap.
+func checkLocations(path string, cfg config.Config) (map[string]config.Credentials, []string) {
+	var problems []string
 	if len(cfg.Locations) == 0 {
 		problems = append(problems, config.NoLocations(path)...)
 	}
 	credentials, missing := config.LocationCredentials(cfg.Locations)
 	problems = append(problems, missing...)
-	problems = append(problems, config.Overlaps(cfg.Locations)...)
-	if len(problems) > 0 {
-		fmt.Println(strings.Join(problems, "\n"))
-		os.Exit(1)
-	}
-	silent := false
+	return credentials, append(problems, config.Overlaps(cfg.Locations)...)
+}
+
+// askLocations opens each location and says whether it answers. One that does
+// not stops nothing.
+func askLocations(cfg config.Config, credentials map[string]config.Credentials) (opened map[string]answering, allAnswer bool) {
+	opened, allAnswer = map[string]answering{}, true
 	for _, location := range cfg.Locations {
-		opened, err := openLocation(location, cfg.Made, credentials[location.Name])
+		files, err := openLocation(location, cfg.Made, credentials[location.Name])
 		if err != nil {
-			fmt.Printf("Not started: %s.\n", err)
-			os.Exit(1)
+			refuse(fmt.Sprintf("Not started: %s.", err))
 		}
-		reason := opened.Check(context.Background())
+		opened[location.Name] = files
+		reason := files.Check(context.Background())
 		if reason == "" {
 			fmt.Printf("Location %s answers.\n", location.Name)
 			continue
 		}
-		silent = true
+		allAnswer = false
 		fmt.Printf("Location %s does not answer: %s. %s\n", location.Name, reason, advice(location))
 	}
-	if silent {
-		os.Exit(1)
-	}
+	return opened, allAnswer
 }
 
 // openLocation is the Store of a location that has passed its checks.

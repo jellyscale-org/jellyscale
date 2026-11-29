@@ -15,7 +15,8 @@ jellyscale is being rebuilt: a new plan and new server code, with only the video
 Nothing of the new server. This section lists each capability as it lands, in the words of PRODUCT.md.
 
 - **Sign in and watch — the API and the `api` start (JS-301):** an app can learn that jellyscale runs at an address, which versions it serves and what each version offers, without signing in; a developer can read the published contract from the running server. An operator starts the `api` role with one configuration file, and replicas agree on a database before any of them answers. No viewer data is served yet.
-- **Sign in and watch — where films are kept:** an operator declares each place films are kept, and the place for what the server makes, on a local disk or in object storage, each with its own credentials from the environment, and `jellyscale location check` says before rollout what would be refused and which places answer. No role reads or writes a place yet.
+- **Sign in and watch — where films are kept:** an operator declares each place films are kept, and the place for what the server makes, on a local disk or in object storage, each with its own credentials from the environment, and `jellyscale location check` says before rollout what would be refused and which places answer. No role writes a place yet.
+- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operators/collection.md](operators/collection.md)). Nothing serves the titles yet, and the worker role only scans.
 
 ## What is in the tree
 

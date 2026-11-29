@@ -26,16 +26,14 @@ func TestAKilledWorkerLeavesNoFfmpegOfItsChapterPictureJobs(t *testing.T) {
 	made := filmVersion(t)
 	for range chapterSlots + 1 { // One more than the slots, so a job waits.
 		id := uuid.NewString()
-		r.exec(t, `INSERT INTO items (id, library_id)
-			SELECT $1, library_id FROM items LIMIT 1`, id)
-		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, chapters)
-			VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
+		r.exec(t, `INSERT INTO items (id) VALUES ($1)`, id)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams, chapters)
+			VALUES ($1, $1, (SELECT location FROM media_sources LIMIT 1), 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
 	}
-	r.exec(t, "UPDATE libraries SET chapter_images = true")
 
 	held := testenv.Hold(t, "ffmpeg") // The jobs' ffmpeg never ends of itself.
 	worker := r.workerProcess(t, "w1", t.TempDir(), "JELLYSCALE_TEST_CHAPTERS=1", held.Env())
-	if err := library.EnqueueChapterImages(t.Context(), r.pool, r.libraryID(t)); err != nil {
+	if err := library.EnqueueChapterImages(t.Context(), r.pool, true); err != nil {
 		t.Fatal(err)
 	}
 

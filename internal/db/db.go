@@ -45,6 +45,12 @@ func WithMaxConns(count int32) Option {
 
 // Open connects with the server's settings and brings the schema up to date.
 func Open(ctx context.Context, settings Settings, options ...Option) (*pgxpool.Pool, error) {
+	return open(ctx, settings, migrate, options)
+}
+
+// open connects with the server's settings, and has setUp bring the schema up
+// to date or refuse it.
+func open(ctx context.Context, settings Settings, setUp func(context.Context, *pgxpool.Pool, string) error, options []Option) (*pgxpool.Pool, error) {
 	if err := checkMigrations(); err != nil {
 		return nil, err
 	}
@@ -72,7 +78,7 @@ func Open(ctx context.Context, settings Settings, options ...Option) (*pgxpool.P
 		pool.Close()
 		return nil, connectRefusal(err, settings)
 	}
-	if err := migrate(ctx, pool, settings.Name); err != nil {
+	if err := setUp(ctx, pool, settings.Name); err != nil {
 		pool.Close()
 		return nil, migrationRefusal(err, settings)
 	}

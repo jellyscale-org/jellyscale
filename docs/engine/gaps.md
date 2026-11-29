@@ -21,7 +21,9 @@ Known gaps of the carried-over code, as facts for whoever plans and designs. Not
 - **Stored tracks and chapters keep the earlier server's field names** (`media_sources.streams` and `.chapters`), labels such as `VideoRangeType` and menu titles included.
 - **Tests replay recorded observations in `compat/captures/`**, including the device statement most transcode tests use.
 - **The engine's log lines, metrics and refusal reasons** use the earlier API's words.
-- **The tables are only what the engine reads** (`internal/db/migrations`). `libraries` and `items` stand in for the collection, which is to be designed. A database of the earlier server is not migrated.
+- **The engine still takes one file to a title.** A title may now have several `media_sources` rows (versions, copies, hidden ones): `library.Sources.Source` takes the first by ID, hidden or not, when none is named, and `library.MarkUnreadable` writes every row of the item.
+- **What was read of a file is not cleared when its content changes.** A scan gives a replaced file's row its new version and leaves `streams`, `keyframes`, `chapters` and `image_cues` as they were. A new row has none: nothing reads a film a scan finds.
+- A database of the earlier server is not migrated.
 
 ## No program runs it
 
@@ -50,7 +52,6 @@ These were proven only through the earlier server's routes, command or scanner, 
 | A play that draws an image track gets every image track stored, no other play starts an extraction, and no request of a play waits for it | `StartImageTracks` | JS-315 | `image_store*` |
 | A chapter's picture is listed and served only while it can be: the option on, the job done, the picture of the file as it is now | The chapter-picture job and its rows | JS-327 | `chapter_images` |
 | Each play's decision and its reasons can be seen, logged and counted once, with no title or path; a slow transcode's real speed is shown, held while paused | `Decide`'s reasons; `encode_speed` is recorded | JS-328 | `decision*`, `metrics`, `transcoding_info`, `transcoding_speed` |
-| A film keeps its identity when renamed or moved; one missing is hidden, then removed after a grace; an empty or missing mount, or the loss of most of a collection, removes nothing; processes reading one collection at once make no duplicates; a film that can't be read is counted and reported | Nothing. The asset sweep keeps what rows and the scan lock tell it to | JS-303 | `internal/library` `scan`, `missing`, `identity`; `missing_integration`; `cmd/jellyscale` `libraries`, `scanfailed` |
 | A film is read once per revision; a better reader reads old films again; a reader killed mid-way leaves no ffprobe (the tools do die with their parent: `internal/mediatool`) | `ReadFilm` | JS-304 | `internal/library` `scan`, `probe_version`, `kill` |
 | A real worker under a container's CPU limit starts at it, and one starved by other processes lowers its figure and ends no job | The estimator, on a kernel the test fakes | JS-328 | `cmd/jellyscale` `capacity_learning` |
 | A worker's settings reach its row (cores, ceiling, pinned CPUs, helpers off, transcode budget), and settings that can't work stop the start | The worker's fields | JS-301, JS-318, JS-328 | `cmd/jellyscale` `cores*`, `worker_capacity`, `transcode_budget*`, `pool*`, `main` |

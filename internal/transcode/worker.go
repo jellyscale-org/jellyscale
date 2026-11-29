@@ -43,6 +43,8 @@ type Worker struct {
 	Hub         *Hub
 	Log         *slog.Logger
 	Media       func(uri string) (store.Store, error)
+	// ChapterImages says whether films are to have a picture of each chapter.
+	ChapterImages bool
 
 	// Scratch holds ffmpeg's output until it is uploaded.
 	Scratch string

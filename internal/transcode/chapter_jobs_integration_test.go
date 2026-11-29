@@ -34,12 +34,10 @@ func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	made := filmVersion(t)
 	for range films {
 		id := uuid.NewString()
-		r.exec(t, `INSERT INTO items (id, library_id)
-			SELECT $1, library_id FROM items LIMIT 1`, id)
-		r.exec(t, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, chapters)
-			VALUES ($1, $1, 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
+		r.exec(t, `INSERT INTO items (id) VALUES ($1)`, id)
+		r.exec(t, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams, chapters)
+			VALUES ($1, $1, (SELECT location FROM media_sources LIMIT 1), 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
 	}
-	r.exec(t, "UPDATE libraries SET chapter_images = true")
 
 	// Every chapter job's ffmpeg waits for a file the test writes, so the jobs
 	// are still running when the subtitle is asked for, whatever the machine.
@@ -60,7 +58,7 @@ func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	r.worker(t, nil)
 	j := r.jobs(t)
 
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.libraryID(t)); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
 		t.Fatal(err)
 	}
 	// The rig's own item has no chapters.
@@ -110,15 +108,6 @@ func (r *rig) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-func (r *rig) libraryID(t *testing.T) string {
-	t.Helper()
-	var id string
-	if err := r.pool.QueryRow(context.Background(), "SELECT id::text FROM libraries").Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
 // A chapter job that fails because a store does is logged as a chapter-image
 // failure with the item's id, not as a subtitle extraction, and ends failed.
 func TestChapterImageFailureIsLoggedAsOne(t *testing.T) {
@@ -127,9 +116,8 @@ func TestChapterImageFailureIsLoggedAsOne(t *testing.T) {
 	r.log = slog.New(slog.NewTextHandler(&logged, nil))
 	item := r.spec.Item
 	r.exec(t, `UPDATE media_sources SET streams = '[{"Type":"Video"}]', chapters = '[{"StartPositionTicks":0,"Name":"a"}]'`)
-	r.exec(t, "UPDATE libraries SET chapter_images = true")
 	// A file where the pictures' directory should be: the asset store can't write.
-	assets := strings.TrimPrefix(r.stringOf(t, "SELECT asset_store_uri FROM libraries"), "file://")
+	assets := strings.TrimPrefix(r.sources.Made, "file://")
 	// The directory is shared with other tests: put it back as it was.
 	blocker := filepath.Join(assets, "chapters")
 	os.RemoveAll(blocker)
@@ -138,7 +126,7 @@ func TestChapterImageFailureIsLoggedAsOne(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Remove(blocker) })
 	r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.libraryID(t)); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the chapter job to fail", 30*time.Second, func() bool {
@@ -167,7 +155,6 @@ func (r *rig) stringOf(t *testing.T, sql string) string {
 func TestStoppingAWorkerKeepsTheChapterAttempt(t *testing.T) {
 	r := newRig(t, nil)
 	r.exec(t, `UPDATE media_sources SET streams = '[{"Type":"Video"}]', chapters = '[{"StartPositionTicks":0,"Name":"a"}]'`)
-	r.exec(t, "UPDATE libraries SET chapter_images = true")
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *image2pipe*) exec sleep 60;; esac\nexec %q \"$@\"\n", real)
@@ -176,7 +163,7 @@ func TestStoppingAWorkerKeepsTheChapterAttempt(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	stop := r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.libraryID(t)); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the job to start making", 20*time.Second, func() bool {
@@ -196,7 +183,7 @@ func TestStoppingAWorkerKeepsTheChapterAttempt(t *testing.T) {
 func TestAWorkerDeletesThePicturesOfARemovedSource(t *testing.T) {
 	r := newRig(t, nil)
 	ghost := uuid.NewString()
-	assets, err := storetest.Open(r.stringOf(t, "SELECT asset_store_uri FROM libraries"))
+	assets, err := storetest.Open(r.sources.Made)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,9 +192,9 @@ func TestAWorkerDeletesThePicturesOfARemovedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { assets.Delete(context.Background(), key) })
-	r.exec(t, `INSERT INTO chapter_images (source_id, library_id, etag, state, attempts, keys) SELECT $1, id, 'e', 'done', 1, ARRAY[$2] FROM libraries`, ghost, key)
+	r.exec(t, `INSERT INTO chapter_images (source_id, etag, state, attempts, keys) VALUES ($1, 'e', 'done', 1, ARRAY[$2])`, ghost, key)
 	r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.libraryID(t)); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the job to be done", 30*time.Second, func() bool {

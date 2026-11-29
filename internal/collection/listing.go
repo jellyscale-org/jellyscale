@@ -1,0 +1,252 @@
+package collection
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	"jellyscale/internal/store"
+)
+
+// Files is a location as a scan reads it.
+type Files interface {
+	store.Store
+	// Check says in plain words why the location does not answer, or "".
+	Check(ctx context.Context) string
+}
+
+// Location is a declared place films are kept.
+type Location struct {
+	Name  string
+	Files Files
+}
+
+// foundFile is a video a scan lists: a file, or a whole disc folder.
+type foundFile struct {
+	video
+	Location string
+	Identity string // Empty for a mostly blank file.
+	read     reading
+	// doubt is why its bytes could not say which title it is.
+	doubt string
+}
+
+// listing is what the declared locations hold.
+type listing struct {
+	files    []*foundFile
+	declared map[string]bool
+	answered map[string]bool
+	// untouched are the keys, by location, whose rows stay as they are: folders
+	// and files that could not be read, and links.
+	untouched map[string][]string
+	// unanswered are the lines about locations that did not answer.
+	unanswered []string
+	notes      []string
+	images     map[string]map[string]store.Object // By location and key.
+	extras     int
+	unread     int
+}
+
+// listLocations lists every declared location and reads what its names say.
+func listLocations(ctx context.Context, locations []Location) (*listing, error) {
+	found := &listing{
+		declared: map[string]bool{}, answered: map[string]bool{},
+		untouched: map[string][]string{}, images: map[string]map[string]store.Object{},
+	}
+	for _, location := range locations {
+		found.declared[location.Name] = true
+		objects, skipped, err := location.Files.List(ctx, "")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			reason := cmp.Or(location.Files.Check(ctx), faultWords(err))
+			found.unanswered = append(found.unanswered, unansweredLine(location.Name, reason))
+			continue
+		}
+		found.answered[location.Name] = true
+		found.skip(location.Name, skipped)
+		found.add(location.Name, objects)
+	}
+	slices.SortFunc(found.files, func(first, second *foundFile) int {
+		return cmp.Or(strings.Compare(first.Key, second.Key), strings.Compare(first.Location, second.Location))
+	})
+	return found, nil
+}
+
+func (found *listing) skip(location string, skipped []store.Skipped) {
+	for _, entry := range skipped {
+		switch entry.Kind {
+		case "link":
+			found.notes = append(found.notes, fmt.Sprintf("Skipped link %s in location %s: links are not followed.", entry.Key, location))
+		case "unreadable":
+			found.notes = append(found.notes, fmt.Sprintf("Folder %s in location %s could not be read: its films are left as they were.", entry.Key, location))
+		default:
+			continue
+		}
+		found.untouched[location] = append(found.untouched[location], entry.Key)
+	}
+}
+
+// within says whether key is inside folder.
+func within(key, folder string) bool { return strings.HasPrefix(key, folder+"/") }
+
+// isUntouched says whether the rows at key stay as they are. A disc folder's key
+// holds keys of its own.
+func (found *listing) isUntouched(location, key string) bool {
+	return slices.ContainsFunc(found.untouched[location], func(skipped string) bool {
+		return skipped == key || within(key, skipped) || within(skipped, key)
+	})
+}
+
+// inScope says whether a scan decides about the rows at key: they are in a
+// location that answered, or in one no longer declared.
+func (found *listing) inScope(location, key string) bool {
+	if !found.declared[location] {
+		return true
+	}
+	return found.answered[location] && !found.isUntouched(location, key)
+}
+
+func (found *listing) leftOut(location, key, reason string) {
+	found.extras++
+	found.notes = append(found.notes, fmt.Sprintf("Left out %s in location %s: %s.", key, location, reason))
+}
+
+func (found *listing) notListed(location, key, reason string) {
+	found.notes = append(found.notes, fmt.Sprintf("Not listed %s in location %s: %s.", key, location, reason))
+}
+
+// add sorts a location's objects into videos, pictures and files left out, and
+// reads the videos that are titles.
+func (found *listing) add(location string, objects []store.Object) {
+	found.images[location] = map[string]store.Object{}
+	videos, discs := splitDiscs(objects)
+	for _, object := range objects {
+		if isImage(object.Key) && !hasDotPart(object.Key) {
+			found.images[location][object.Key] = object
+		}
+	}
+	for _, folder := range discs {
+		switch {
+		case folder.Key == "":
+			found.notListed(location, folder.part, "its disc folder is at the location's root, so it has no name")
+		case found.isUntouched(location, folder.Key):
+		case len(folder.Streams) == 0:
+			found.notListed(location, folder.Key, "it has no stream file")
+		default:
+			videos = append(videos, folder.asVideo())
+		}
+	}
+	var candidates []video
+	for _, candidate := range videos {
+		switch {
+		case hasDotPart(candidate.Key):
+			found.leftOut(location, candidate.Key, "a dot file")
+		case candidate.Size == 0:
+			found.leftOut(location, candidate.Key, "it is empty")
+		default:
+			candidates = append(candidates, candidate)
+		}
+	}
+	found.addTitles(location, candidates)
+}
+
+// addTitles leaves out the extras and reads the rest.
+func (found *listing) addTitles(location string, candidates []video) {
+	holders := foldersOfTitles(candidates)
+	beside := map[string][]string{}
+	for _, candidate := range candidates {
+		folder := folderOf(candidate.Key)
+		beside[folder] = append(beside[folder], stemOf(candidate))
+	}
+	var kept []video
+	for _, candidate := range candidates {
+		folder := folderOf(candidate.Key)
+		stem := stemOf(candidate)
+		others := slices.DeleteFunc(slices.Clone(beside[folder]), func(other string) bool { return other == stem })
+		switch {
+		case inExtrasFolder(candidate, holders):
+			found.leftOut(location, candidate.Key, "in an extras folder")
+		case isExtraName(stem, baseOf(folder), others):
+			found.leftOut(location, candidate.Key, "an extra")
+		default:
+			kept = append(kept, candidate)
+		}
+	}
+	perFolder := map[string]int{}
+	for _, candidate := range kept {
+		perFolder[folderOf(candidate.Key)]++
+	}
+	for _, candidate := range kept {
+		read, reason := readVideo(candidate, perFolder[folderOf(candidate.Key)] == 1)
+		if reason != "" {
+			found.notListed(location, candidate.Key, reason)
+			continue
+		}
+		found.files = append(found.files, &foundFile{video: candidate, Location: location, read: read})
+	}
+}
+
+// extrasAt are the places in a video's key where an extras folder is named. One
+// at a location's root is not one.
+func extrasAt(candidate video) (folders []string, at []int) {
+	folders = strings.Split(candidate.Key, "/")
+	if !candidate.Disc {
+		folders = folders[:len(folders)-1]
+	}
+	for index := 1; index < len(folders); index++ {
+		if isExtrasFolder(folders[index]) {
+			at = append(at, index)
+		}
+	}
+	return folders, at
+}
+
+// foldersOfTitles are the film folders and show folders: those that hold films
+// or episodes, a disc folder, and the folder above a season folder.
+func foldersOfTitles(candidates []video) map[string]bool {
+	holders := map[string]bool{}
+	for _, candidate := range candidates {
+		if _, at := extrasAt(candidate); len(at) > 0 {
+			continue
+		}
+		folder := folderOf(candidate.Key)
+		if candidate.Disc {
+			holders[candidate.Key] = true
+			continue
+		}
+		if isExtraName(stemOf(candidate), baseOf(folder), nil) {
+			continue
+		}
+		holders[folder] = true
+		if _, inSeason := seasonOfFolder(baseOf(folder)); inSeason {
+			holders[folderOf(folder)] = true
+		}
+	}
+	return holders
+}
+
+func inExtrasFolder(candidate video, holders map[string]bool) bool {
+	folders, at := extrasAt(candidate)
+	return slices.ContainsFunc(at, func(index int) bool { return holders[path.Join(folders[:index]...)] })
+}
+
+// faultWords are a store's fault in the operator's words.
+func faultWords(err error) string {
+	switch {
+	case errors.Is(err, store.ErrRefused):
+		return "the store refused access"
+	case errors.Is(err, store.ErrTimeout):
+		return "the store did not answer in time"
+	case errors.Is(err, store.ErrInterrupted):
+		return "the read was cut short"
+	case errors.Is(err, store.ErrChanged), errors.Is(err, store.ErrNotFound):
+		return "it changed while it was read"
+	}
+	return "the store failed"
+}

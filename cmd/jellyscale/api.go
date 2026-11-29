@@ -16,25 +16,11 @@ import (
 )
 
 func runAPI(args []string) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
-			os.Exit(1)
-		}
-	}()
+	defer reportCrash()
 	clearPostgresEnv()
 
-	path := configFlag(args)
-	cfg, err := config.Read(path)
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
-	password, err := config.Password()
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
+	cfg := readConfig(configFlag(args))
+	password := databasePassword()
 	dependencies := &contract.Dependencies{}
 	server, err := contract.New(dependencies)
 	if err != nil {
@@ -58,16 +44,7 @@ func runAPI(args []string) {
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 
-	settings := db.Settings{
-		Host:     cfg.Database.Host,
-		Port:     cfg.Database.Port,
-		Name:     cfg.Database.Name,
-		User:     cfg.Database.User,
-		Password: password,
-		TLS:      cfg.Database.TLS,
-		CAFile:   cfg.Database.CAFile,
-	}
-	pool, err := db.Open(context.Background(), settings)
+	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -80,6 +57,49 @@ func runAPI(args []string) {
 		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
 		os.Exit(1)
 	}
+}
+
+// reportCrash names where a role or a command crashed. Only a deferred call of
+// it recovers.
+func reportCrash() {
+	if recovered := recover(); recovered != nil {
+		fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
+		os.Exit(1)
+	}
+}
+
+func readConfig(path string) config.Config {
+	cfg, err := config.Read(path)
+	if err != nil {
+		refuse(err.Error())
+	}
+	return cfg
+}
+
+func databasePassword() string {
+	password, err := config.Password()
+	if err != nil {
+		refuse(err.Error())
+	}
+	return password
+}
+
+func databaseSettings(cfg config.Config, password string) db.Settings {
+	return db.Settings{
+		Host:     cfg.Database.Host,
+		Port:     cfg.Database.Port,
+		Name:     cfg.Database.Name,
+		User:     cfg.Database.User,
+		Password: password,
+		TLS:      cfg.Database.TLS,
+		CAFile:   cfg.Database.CAFile,
+	}
+}
+
+// refuse prints why nothing started, one line for each problem, and exits.
+func refuse(lines ...string) {
+	fmt.Println(strings.Join(lines, "\n"))
+	os.Exit(1)
 }
 
 func configFlag(args []string) string {

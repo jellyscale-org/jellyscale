@@ -56,19 +56,15 @@ func newAssetEnv(t *testing.T, tg target) *assetEnv {
 	t.Helper()
 	st := tg.open(t)
 	r := newRig(t, store.NewPosix(t.TempDir())) // The transcode store: empty.
-	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET asset_store_uri = $1", tg.uri); err != nil {
-		t.Fatal(err)
-	}
+	r.setMade(t, tg.uri)
 	e := &assetEnv{t: t, r: r, tg: tg, st: st, cache: &storetest.Cache{}}
 	e.log, e.logged = newLogs()
-	if err := r.pool.QueryRow(context.Background(), "SELECT id::text FROM libraries").Scan(&e.lib); err != nil {
-		t.Fatal(err)
-	}
+	e.lib = uuid.NewString()
 	return e
 }
 
 func (e *assetEnv) worker() *Worker {
-	return &Worker{Pool: e.r.pool, Segments: e.r.segments, Log: e.log, Media: e.cache.Open, Retention: 24 * time.Hour}
+	return &Worker{Pool: e.r.pool, Sources: e.r.sources, Segments: e.r.segments, Log: e.log, Media: e.cache.Open, Retention: 24 * time.Hour}
 }
 
 func (e *assetEnv) sweep() error { return e.worker().Sweep(context.Background()) }
@@ -100,7 +96,7 @@ func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) a
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.exec("INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, 900000000)", id, library)
+	e.exec("INSERT INTO items (id, run_time_ticks) VALUES ($1, 900000000)", id)
 	e.exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, $2, 1, $3, 'mkv', $4)`, id, name+".mkv", etag, raw)
 	return assetFilm{id, library}
 }
@@ -361,7 +357,7 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 				fontless := fontSum("written before its manifest")
 				putSized(t, e.st, subtitles.FontKey(fontless), 10)
 				if tc.kind == "chapters" {
-					e.exec("INSERT INTO chapter_images (source_id, library_id, etag, state, attempts) VALUES ($1, $2, 'o1', 'making', 1)", f.id, e.lib)
+					e.exec("INSERT INTO chapter_images (source_id, etag, state, attempts) VALUES ($1, 'o1', 'making', 1)", f.id)
 				}
 				e.exec(`INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, attempts)
 					VALUES ($1, $2, $3, $3, 0, 'running', 'w', now() + interval '1 hour', 1)`, tc.key(f, old), tc.kind, f.id)

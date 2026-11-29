@@ -1,0 +1,70 @@
+package collection
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// loadCatalogue reads every title and file, hidden ones included.
+func loadCatalogue(ctx context.Context, pool *pgxpool.Pool) (*catalogue, error) {
+	var started time.Time
+	if err := pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&started); err != nil {
+		return nil, err
+	}
+	known := newCatalogue(started)
+	if err := known.loadTitles(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := known.loadRows(ctx, pool); err != nil {
+		return nil, err
+	}
+	known.reindex()
+	return known, nil
+}
+
+func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, `SELECT id::text, created, kind, COALESCE(parent_id::text, ''), name, COALESCE(year, 0), name_key, label,
+			COALESCE(tmdb_id, ''), COALESCE(imdb_id, ''), COALESCE(season, -1), COALESCE(episode, -1), COALESCE(episode_last, -1),
+			COALESCE(linked_to::text, ''), COALESCE(merged_into::text, ''), hidden_since IS NOT NULL,
+			COALESCE(picture_location, ''), COALESCE(picture_key, ''), COALESCE(picture_version, '')
+		FROM items ORDER BY created`)
+	if err != nil {
+		return err
+	}
+	var loaded title
+	_, err = pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.created, &loaded.Kind, &loaded.Parent, &loaded.Name, &loaded.Year,
+		&loaded.NameKey, &loaded.Label, &loaded.TMDB, &loaded.IMDb, &loaded.Season, &loaded.First, &loaded.Last,
+		&loaded.LinkedTo, &loaded.MergedInto, &loaded.Hidden, &loaded.PictureLocation, &loaded.PictureKey, &loaded.PictureVersion},
+		func() error {
+			kept := loaded
+			stored := loaded.titleData
+			kept.stored, kept.wasHidden = &stored, stored.Hidden
+			known.addTitle(&kept)
+			return nil
+		})
+	return err
+}
+
+func (known *catalogue) loadRows(ctx context.Context, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, `SELECT id::text, item_id::text, location, store_key, object_etag, size, content_identity, read_key, state,
+			added_at, COALESCE(finished_state, ''), COALESCE(finished_location, '')
+		FROM media_sources ORDER BY added_at, store_key, location, id`)
+	if err != nil {
+		return err
+	}
+	var loaded row
+	_, err = pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.Title, &loaded.Location, &loaded.Key, &loaded.Token, &loaded.Size,
+		&loaded.Identity, &loaded.ReadKey, &loaded.State, &loaded.addedAt, &loaded.finishedState, &loaded.finishedLocation},
+		func() error {
+			kept := loaded
+			stored := loaded.rowData
+			kept.stored = &stored
+			kept.foundAt.location, kept.foundAt.key = kept.Location, kept.Key
+			known.addRow(&kept)
+			return nil
+		})
+	return err
+}

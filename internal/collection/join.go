@@ -1,0 +1,118 @@
+package collection
+
+import (
+	"cmp"
+	"slices"
+)
+
+// Films and shows that turn out to be one become one, under the older. Episodes
+// never join: a scan partway through a renumbering would join two different
+// ones for good.
+
+// filmPartners are the films one may be joined with: of its label, both with a
+// year, naming no different identifier, and of its name or one of its
+// identifiers.
+func (known *catalogue) filmPartners(film *title) []*title {
+	entries := []string{film.NameKey}
+	if film.TMDB != "" {
+		entries = append(entries, identifierEntry(kindFilm, "tmdb", film.TMDB))
+	}
+	if film.IMDb != "" {
+		entries = append(entries, identifierEntry(kindFilm, "imdb", film.IMDb))
+	}
+	return slices.DeleteFunc(known.index.find(entries...), func(other *title) bool {
+		return other == film || other.Label != film.Label || film.Year == 0 || other.Year == 0 || !titlesAgree(film, other)
+	})
+}
+
+// showPartners are the shows one matches: by identifier, or by name when both
+// are of one year, or neither has one and no third show fits.
+func (known *catalogue) showPartners(show *title) []*title {
+	sameName := known.index.find(showNameEntry(show.Name))
+	undated := 0
+	for _, other := range sameName {
+		if other.Year == 0 {
+			undated++
+		}
+	}
+	var partners []*title
+	if show.TMDB != "" {
+		partners = known.index.find(identifierEntry(kindShow, "tmdb", show.TMDB))
+	}
+	for _, other := range sameName {
+		if other.NameKey == show.NameKey && (show.Year != 0 || undated == 2) && !slices.Contains(partners, other) {
+			partners = append(partners, other)
+		}
+	}
+	return slices.DeleteFunc(partners, func(other *title) bool { return other == show || !titlesAgree(show, other) })
+}
+
+// ambiguous says that a title could join two that name different identifiers,
+// so it is not known which it is.
+func ambiguous(partners []*title) bool {
+	for index, first := range partners {
+		if slices.ContainsFunc(partners[index+1:], func(second *title) bool { return !titlesAgree(first, second) }) {
+			return true
+		}
+	}
+	return false
+}
+
+func (known *catalogue) joinAll(kind string, partnersOf func(*title) []*title) {
+	unsure := map[*title]bool{}
+	for _, candidate := range known.live(kind) {
+		unsure[candidate] = ambiguous(partnersOf(candidate))
+	}
+	for _, keeper := range known.live(kind) {
+		for keeper.MergedInto == "" && !unsure[keeper] {
+			partners := partnersOf(keeper)
+			newer := slices.IndexFunc(partners, func(other *title) bool { return other.created > keeper.created && !unsure[other] })
+			if newer < 0 {
+				break
+			}
+			known.join(keeper, partners[newer])
+		}
+	}
+}
+
+// join makes two films, or two shows, one. The older keeps its ID, and the
+// newer's resolves to it.
+func (known *catalogue) join(keeper, joined *title) {
+	joined.MergedInto = keeper.ID
+	for _, earlier := range known.ordered {
+		if earlier.MergedInto == joined.ID {
+			earlier.MergedInto = keeper.ID
+		}
+	}
+	keeper.TMDB, keeper.IMDb = cmp.Or(keeper.TMDB, joined.TMDB), cmp.Or(keeper.IMDb, joined.IMDb)
+	if keeper.PictureKey == "" {
+		keeper.PictureLocation, keeper.PictureKey, keeper.PictureVersion = joined.PictureLocation, joined.PictureKey, joined.PictureVersion
+	}
+	known.index.add(keeper)
+	if keeper.Kind == kindShow {
+		known.joinSeasons(keeper, joined)
+	}
+	for _, moved := range slices.Clone(known.rowsOf[joined.ID]) {
+		known.moveRow(moved, keeper.ID)
+	}
+	known.note(keeper.ID, "Titles "+keeper.ID+" and "+joined.ID+" are one "+keeper.Kind+": "+joined.ID+" is joined into "+keeper.ID+".")
+}
+
+// joinSeasons moves the joined show's seasons under the keeper. A season both
+// have becomes one; the episodes move as they are.
+func (known *catalogue) joinSeasons(keeper, joined *title) {
+	for _, season := range known.index.find(childEntry(joined.ID)) {
+		kept := slices.IndexFunc(known.childrenOf(keeper), func(other *title) bool { return other.Season == season.Season })
+		if kept < 0 {
+			season.Parent = keeper.ID
+			known.index.add(season)
+			continue
+		}
+		into := known.childrenOf(keeper)[kept]
+		for _, episode := range known.childrenOf(season) {
+			episode.Parent = into.ID
+			known.index.add(episode)
+		}
+		season.MergedInto = into.ID
+	}
+}
