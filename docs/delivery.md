@@ -43,22 +43,22 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 
 ## Models
 
-**Until 2026-12-02, 9 p.m.** (D-20261129-models-sonnet-and-free), this replaces the table below: only Claude Sonnet, Claude Opus as said here, and the free `opencode/` models. Try a free model first for most work: builds, fixes, helpers, tests and drafts, in small, well-scoped jobs, with its work checked as below. Sonnet takes what they can't do well, and the Check and blind review of every task. Opus gives only the final blind review of a critical or sensitive task (sign-in, access, playback), with one re-look. Start the product owner and the tech lead in new, short Sonnet sessions with their questions batched. Run one task at a time.
+**Until 2026-12-02, 9 p.m.** (D-20261129-models-sonnet-and-free), this replaces the table below: only Claude Sonnet, Claude Opus as said here, and the free `opencode/` models and the free `nvidia/` models listed below. Try a free model first for most work: builds, fixes, helpers, tests and drafts, in small, well-scoped jobs, with its work checked as below. Sonnet takes what they can't do well, and the Check and blind review of every task. Opus gives only the final blind review of a critical or sensitive task (sign-in, access, playback), with one re-look. Start the product owner and the tech lead in new, short Sonnet sessions with their questions batched. Run one task at a time.
 
 Use a free or discounted model wherever it can do the job; the Claude allowance is scarce (D-20261127-free-models-first, D-20261127-build-models).
 
 | Work | Model |
 |---|---|
-| Build and Fix | Free first: `opencode/beam-free`, high effort. When the free models can't: `claude-agent/sonnet`, high |
+| Build and Fix | Free first, in the order below. When the free models can't: `claude-agent/sonnet`, high |
 | Run, helpers, reading logs, searching | Free: `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free` |
 | Spec, Check, design, blind review, UX review | `claude-agent/haiku`, max effort |
 | A `core` task | Check on `claude-agent/opus`, high; blind review on `claude-agent/sonnet`, high |
 | A `strong` task | Check, Build, Fix and blind review on `claude-agent/opus`, high |
 | Product owner, tech lead, advisor | `claude-agent/opus`, high |
 
-- Free models, in order: `beam-free`, `hy4-flash-free`, `seaglass-alpha-free`, `deepseek-v4.1-flash-free`, `mimo-v2.6-flash-free`, `iceman-free`, `nemotron-3.5-super-vl-free`, `flint-40b-free`. Not `nemotron-3.5-lightning-free`. When one is unavailable or fails the same step twice, take the next.
+- Free models, in order (D-20261129-free-model-kimi-first, D-20261129-free-model-preference): `nvidia/moonshotai/kimi-k3.1-pro`, `opencode/deepseek-v4.1-flash-free`, `nvidia/minimaxai/minimax-m3.1-flash`, `nvidia/z-ai/glm-5.3-flash` (very slow: for jobs that can wait), then `opencode/beam-free`, `opencode/hy4-flash-free`, `seaglass-alpha-free`, `mimo-v2.6-flash-free`, `iceman-free`, `nemotron-3.5-super-vl-free`, `flint-40b-free`. Not `nemotron-3.5-lightning-free`. When one is unavailable or fails the same step twice, take the next.
 - "Free usage limit reached" is shared between the free models. When it appears, go to the paid fallback (Sonnet for a build, Haiku otherwise) and record it in the task's line.
-- NVIDIA's free models (`nvidia/...`) are slow: only for jobs that can wait.
+- NVIDIA's free models (`nvidia/...`) can be slow. Apart from Kimi and MiniMax above, use them only for jobs that can wait.
 - Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
 - A defect a cheaper review should have caught is recorded in `.results/tasks.jsonl` and brought to the product owner.
 

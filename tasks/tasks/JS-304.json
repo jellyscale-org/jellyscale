@@ -11,7 +11,8 @@
     "Reading a film's index from object storage costs a bounded number of requests, whatever the file's structure.",
     "A file is read once per revision: a rescan of an unchanged file reads nothing of it again.",
     "After a file is replaced, a track identity from the old file is refused with a reason; it never names another track.",
-    "The design states what reading costs per film, on each kind of storage."
+    "The design states what reading costs per film, on each kind of storage.",
+    "The scan report suggests confirming files gone only where that would end their wait; for other waiting files it says what would. Where something in that location couldn't be read, it says to fix that before confirming."
   ],
   "domains": [
     "Collection",

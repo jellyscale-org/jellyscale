@@ -35,13 +35,20 @@ const fakeKeyID = "fake-key"
 // the check chooses. Only these checks use it: PocketID gives none of these
 // answers, so its checks reach them only here.
 type fakeProvider struct {
-	t         *testing.T
-	URL       string
-	key       *rsa.PrivateKey
-	mu        sync.Mutex
-	queued    [][]byte
-	calls     int
-	presented []string // the refresh tokens the server presented, in order
+	t             *testing.T
+	URL           string
+	key           *rsa.PrivateKey
+	mu            sync.Mutex
+	queued        []fakeTokenAnswer
+	calls         int
+	presented     []string // the refresh tokens the server presented, in order
+	newestRefresh string
+	refuseOlder   bool
+}
+
+type fakeTokenAnswer struct {
+	body         []byte
+	refreshToken string
 }
 
 func newFakeProvider(t *testing.T) *fakeProvider {
@@ -105,14 +112,22 @@ func (provider *fakeProvider) answerToken(writer http.ResponseWriter, request *h
 	_ = request.ParseForm()
 	if refresh := request.PostForm.Get("refresh_token"); refresh != "" {
 		provider.presented = append(provider.presented, refresh)
+		if provider.refuseOlder && refresh != provider.newestRefresh {
+			writer.Header().Set("Content-Type", "application/json")
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
 	}
 	if len(provider.queued) == 0 {
 		http.Error(writer, "no token answer is queued for this request", http.StatusInternalServerError)
 		return
 	}
-	writer.Header().Set("Content-Type", "application/json")
-	_, _ = writer.Write(provider.queued[0])
+	answer := provider.queued[0]
 	provider.queued = provider.queued[1:]
+	provider.newestRefresh = answer.refreshToken
+	writer.Header().Set("Content-Type", "application/json")
+	_, _ = writer.Write(answer.body)
 }
 
 // tokenCalls is how many token requests the server has sent the fake.
@@ -140,7 +155,15 @@ func (provider *fakeProvider) queue(name string, claims map[string]any, signer *
 	}
 	provider.mu.Lock()
 	defer provider.mu.Unlock()
-	provider.queued = append(provider.queued, answer)
+	provider.queued = append(provider.queued, fakeTokenAnswer{body: answer, refreshToken: "refresh-" + name})
+}
+
+// refuseOlderRefreshTokens makes the provider reject every refresh token but the
+// newest one it has issued, as when every older sign-in has passed its lifetime.
+func (provider *fakeProvider) refuseOlderRefreshTokens() {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	provider.refuseOlder = true
 }
 
 // presentedRefreshTokens are the refresh tokens the server has presented, in order.
@@ -197,6 +220,26 @@ func newFakeDeployment(t *testing.T, provider *fakeProvider) *deployment {
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", provider.URL)
 	deploy.config = servertest.ConfigFile(t, deploy.lines)
 	return deploy
+}
+
+// signIn runs one app sign-in through the fake provider and returns its credential.
+func (provider *fakeProvider) signIn(t *testing.T, base, subject, app string) string {
+	t.Helper()
+	ph := newPhone(t, base)
+	start := ph.openAs(app)
+	if start.status != http.StatusFound {
+		t.Fatalf("starting a fake sign-in for %s: status %d, want a redirect to the provider: %s", app, start.status, start.body)
+	}
+	nonce := queryParam(t, start.location, "nonce")
+	state := queryParam(t, start.location, "state")
+	provider.queue(subject+"-"+app, idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute)), provider.key)
+	back := send(t, ph.browser, http.MethodGet,
+		base+"/api/v1/sign-in/return?code=fake-code&state="+url.QueryEscape(state), nil, nil)
+	created := ph.exchange(queryParam(t, back.location, "code"))
+	if created.status != http.StatusCreated {
+		t.Fatalf("the fake sign-in's device request for %s: status %d, want 201: %s", app, created.status, created.body)
+	}
+	return stringField(t, created.object(t), "credential")
 }
 
 // A provider that sends a refused person back to the server, rather than

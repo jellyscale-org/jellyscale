@@ -29,10 +29,11 @@ type reason struct {
 }
 
 type operation struct {
-	OperationID   string            `json:"operationId"`
-	WhoMayCall    string            `json:"x-who-may-call"`
-	WhyOpen       string            `json:"x-why-open"`
-	ReturnAddress map[string]string `json:"x-returnAddress"` // signIn's, by app value.
+	OperationID    string            `json:"operationId"`
+	WhoMayCall     string            `json:"x-who-may-call"`
+	WhyOpen        string            `json:"x-why-open"`
+	ReturnAddress  map[string]string `json:"x-returnAddress"` // signIn's, by app value.
+	OptionalFields []string          `json:"x-optional-fields"`
 }
 
 type fragment struct {
@@ -49,10 +50,11 @@ type route struct {
 }
 
 type joined struct {
-	document   []byte
-	routes     []route
-	reasons    map[string]reason
-	operations []string
+	document       []byte
+	routes         []route
+	reasons        map[string]reason
+	operations     []string
+	optionalFields map[string][]string
 }
 
 // knownWhoMayCall is the set the contract can name. A fragment naming anything
@@ -164,6 +166,10 @@ func join(source fs.FS) (*joined, error) {
 		result.operations = append(result.operations, item.operation.OperationID)
 	}
 	if err := mergeDocument(document, source, names); err != nil {
+		return nil, err
+	}
+	result.optionalFields, err = joinOptionalFields(document, result.routes)
+	if err != nil {
 		return nil, err
 	}
 	result.document, err = json.Marshal(document)

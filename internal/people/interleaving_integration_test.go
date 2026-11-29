@@ -175,7 +175,7 @@ func TestSignOutDuringADeviceBeingMadeEndsThatDevice(t *testing.T) {
 		device <- answered{status: response.StatusCode, credential: made.Credential}
 	}()
 	servertest.WaitUntil(t, "the device to be about to be stored", closed(held))
-	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--config", deploy.config)
+	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--all", "--config", deploy.config)
 	servertest.WaitUntil(t, "the operator's command waiting for the account", func() bool {
 		return deploy.count(`select count(*)::text from pg_stat_activity where datname = current_database()
 			and wait_event_type = 'Lock' and query like 'SELECT id FROM accounts WHERE id::text%'`) == 1

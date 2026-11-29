@@ -2,7 +2,7 @@
 
 People sign in to Octave's apps on your identity provider's own page. jellyscale has no passwords, sign-up or invitations, and keeps no list of who may sign in: the provider decides. An account is made at a person's first sign-in, and stays theirs when their name or email changes there.
 
-Only phone sign-in is offered today. Signing in on the web, approving a TV and a list of a person's devices come later.
+Only phone sign-in is offered today. Signing in on the web and approving a TV come later.
 
 ## What your provider must offer
 
@@ -102,24 +102,37 @@ These run from the deployment, write the database only, and work with the provid
 | `jellyscale account list --config FILE` | One tab-separated line for each account. |
 | `jellyscale account off --account ID --config FILE` | Turns the account off and ends its devices at once. It stays off however the person signs in at the provider. |
 | `jellyscale account on --account ID --config FILE` | Turns it on. The person signs in again. |
-| `jellyscale account sign-out --account ID --config FILE` | Ends all its devices. The account stays on. |
+| `jellyscale account devices --account ID --config FILE` | Lists the account's devices: app, name, when each signed in and when it was last used (to within five minutes). |
+| `jellyscale account sign-out --account ID --device DEVICE --config FILE` | Ends that device. The account and its other devices stay signed in. |
+| `jellyscale account sign-out --account ID --all --config FILE` | Ends all its devices. The account stays on. |
 
 The `check` column says whether a removal at the provider is being noticed: `ok`, `failing since <time>`, `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices.
 
-## A sign-in you did not expect
+## A device you don't recognise
 
-An app on a phone that poses as Octave can begin a sign-in of its own, and gets it if the person presses Allow. So can someone with developer skill at a browser still signed in to the provider: they get a lasting phone sign-in that can approve TVs. Either shows as a new device in `account list`.
+An app that poses as Octave, or someone at a browser still signed in to PocketID, can start a sign-in and get it if the person presses Allow. It shows as a device. Find it with `jellyscale account devices --account ID --config FILE`: its app, its name if it gave one, when it was made and when it was last used (to within five minutes). **Save that list before you change anything:** ending devices takes them off it.
 
-1. `jellyscale account sign-out --account ID` ends all the person's devices.
-2. End the person's session at the provider too, or whoever holds that browser can sign in again. With PocketID 2.19.3, no way for an operator to end another person's browser session was found in its source (its interface was not checked): sign out in that browser, or disable the user until the session expires.
+1. **If that browser may still be in someone else's hands, turn the account off first:** `jellyscale account off --account ID --config FILE`. Every new sign-in is refused at once, whatever the browser's session at PocketID, and every device ends, TVs included. Keep it off until step 5.
+2. **If the person has confirmed that browser is signed out at PocketID, sign out the device:** `jellyscale account sign-out --account ID --device DEVICE --config FILE`.
+3. **Check every TV signed in since the device was made** (`signedInAt` in your saved list). A TV it approved is listed like any device. If you turned the account off, every one has already ended; otherwise sign each one out.
+4. **Have the person remove any passkey they don't recognise**, in their PocketID account. Someone at a signed-in browser can add one.
+5. **Stop that browser signing in again.** You can't end its session at PocketID from here. The person can sign out of PocketID in that browser, and then it has no session to approve with. Otherwise keep the account off until the browser's session at PocketID has ended. PocketID's session settings give its length; whether use extends it is not yet checked, so this wait may not end on its own while someone uses the browser. Then turn the account on with `jellyscale account on --account ID --config FILE`; the person signs in again. This is the cost D-20261128-tv-approval-review accepted.
 
-Signing out one device, and a person's own list of devices, are not built yet.
+What PocketID 2.19.3 allows:
+
+| Step | PocketID 2.19.3 |
+|---|---|
+| Turn the account off here | Yes. Every new sign-in is refused, whatever the browser's session at PocketID. |
+| Sign the device out here, and any TV it approved | Yes. |
+| The person removes an unknown passkey | Not checked on 2.19.3. A way for the person to delete their own passkey was found in PocketID's current source. |
+| End that browser's session from here | No. No way was found in PocketID's source, and its admin screens were not checked. |
+| Disable the person at PocketID | Yes. Whether a sign-in already under way is refused was not checked, so don't rely on it alone. |
 
 ## Changing the connection
 
 | Change | Effect |
 |---|---|
 | Client secret | Update `JELLYSCALE_IDENTITY_CLIENT_SECRET` and restart. Checks resume. |
-| Client ID | Nobody is signed out. Removals don't reach older devices until each person signs in again; `account sign-out` ends them at once. |
+| Client ID | Nobody is signed out. Removals don't reach older devices until each person signs in again; `account sign-out --all` ends them at once. |
 | Seal key changed or lost | Nobody is signed out. Removals don't reach the older devices until each person signs in again. |
 | `publicAddress` or issuer | The redirect breaks until the provider and jellyscale match. |

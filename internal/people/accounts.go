@@ -92,6 +92,39 @@ func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, e
 	})
 }
 
+// AccountDevices lists one account's devices, newest sign-in first.
+func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) ([]Device, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var id string
+	err := pool.QueryRow(ctx, `SELECT id FROM accounts WHERE id::text = $1`, accountID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNoAccount
+	}
+	if err != nil {
+		return nil, err
+	}
+	return listDevices(ctx, pool, id, "")
+}
+
+// SignOutOne ends one device of an account and leaves the account on.
+func SignOutOne(ctx context.Context, pool *pgxpool.Pool, accountID, deviceID string) error {
+	if !deviceIDShape.MatchString(deviceID) {
+		return DeviceNotFound
+	}
+	_, err := changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		ended, err := endDevice(ctx, tx, accountID, deviceID)
+		if err != nil {
+			return 0, err
+		}
+		if !ended {
+			return 0, DeviceNotFound
+		}
+		return 0, nil
+	})
+	return err
+}
+
 // SignOutAll ends an account's sign-ins and leaves it on.
 func SignOutAll(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
 	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jackc/pgx/v5"
@@ -192,9 +193,10 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 
 // CreateDevice exchanges a live code and the verifier of its challenge for a
 // device credential. A wrong verifier spends nothing.
-func (service *Service) CreateDevice(ctx context.Context, code, verifier string) (string, error) {
+func (service *Service) CreateDevice(ctx context.Context, code, verifier, name string) (string, Device, error) {
 	credential := randomToken()
 	challenge := base64.RawURLEncoding.EncodeToString(hashOf(verifier))
+	device := Device{Name: cleanDeviceName(name), Current: true}
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The account is locked before the code is touched, the order in which
 		// ending an account's sign-ins takes them.
@@ -207,10 +209,9 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier string)
 		if err != nil {
 			return err
 		}
-		var app string
 		var sealed []byte
 		err = tx.QueryRow(ctx, `DELETE FROM sign_in_codes WHERE code_hash = $1 AND challenge = $2 AND expires_at > now() RETURNING app, refresh_sealed`,
-			hashOf(code), challenge).Scan(&app, &sealed)
+			hashOf(code), challenge).Scan(&device.App, &sealed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}
@@ -220,9 +221,12 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier string)
 		if state == "off" {
 			return AccountOff
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash)
-			SELECT account_id, id, $2, $3, $4, $5 FROM profiles WHERE account_id = $1 ORDER BY created_at, id LIMIT 1`,
-			accountID, app, service.settings.Issuer, service.settings.ClientID, hashOf(credential)); err != nil {
+		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name)
+			SELECT account_id, id, $2, $3, $4, $5, $6 FROM profiles WHERE account_id = $1 ORDER BY created_at, id LIMIT 1
+			RETURNING devices.id, devices.created_at, devices.last_used_at`,
+			accountID, device.App, service.settings.Issuer, service.settings.ClientID, hashOf(credential), device.Name).
+			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at)
@@ -234,7 +238,26 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier string)
 		return err
 	})
 	if err != nil {
-		return "", err
+		return "", Device{}, err
 	}
-	return credential, nil
+	return credential, device, nil
+}
+
+func cleanDeviceName(name string) *string {
+	// Trimmed last: removing an invisible character can leave spaces at an end.
+	name = strings.TrimSpace(strings.Map(func(character rune) rune {
+		if unicode.Is(unicode.Cc, character) || unicode.Is(unicode.Cf, character) {
+			return -1
+		}
+		return character
+	}, name))
+	characters := []rune(name)
+	if len(characters) > 64 {
+		characters = characters[:64]
+	}
+	if len(characters) == 0 {
+		return nil
+	}
+	cleaned := string(characters)
+	return &cleaned
 }

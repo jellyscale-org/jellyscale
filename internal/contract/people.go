@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
@@ -32,6 +33,8 @@ func init() {
 	registerIn("people.json", "signIn", (*Server).signIn)
 	registerIn("people.json", "signInReturn", (*Server).signInReturn)
 	registerIn("people.json", "createDevice", (*Server).createDevice)
+	registerIn("people.json", "listDevices", (*Server).listDevices)
+	registerIn("people.json", "signOutDevice", (*Server).signOutDevice)
 	registerIn("people.json", "me", (*Server).me)
 	registerIn("people.json", "signOut", (*Server).signOut)
 }
@@ -200,20 +203,66 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 func (server *Server) createDevice(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
 	var body struct {
-		Code     string `json:"code"`
-		Verifier string `json:"verifier"`
+		Code     string          `json:"code"`
+		Verifier string          `json:"verifier"`
+		Name     json.RawMessage `json:"name"`
 	}
 	err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, bodyLimit)).Decode(&body)
-	if err != nil || !tokenShape.MatchString(body.Code) || !unreservedShape.MatchString(body.Verifier) {
+	name, validName := requestedDeviceName(body.Name)
+	if err != nil || !validName || !tokenShape.MatchString(body.Code) || !unreservedShape.MatchString(body.Verifier) {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	credential, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier)
+	credential, device, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier, name)
 	if err != nil {
 		server.refuseError(writer, "createDevice", err)
 		return
 	}
-	writeJSON(writer, http.StatusCreated, map[string]any{"credential": credential})
+	writeJSON(writer, http.StatusCreated, map[string]any{"credential": credential, "device": deviceAnswer(device)})
+}
+
+func requestedDeviceName(raw json.RawMessage) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	name, ok := value.(string)
+	return name, ok
+}
+
+func deviceAnswer(device people.Device) map[string]any {
+	return map[string]any{
+		"id":         device.ID,
+		"app":        device.App,
+		"name":       device.Name,
+		"signedInAt": device.SignedInAt.UTC().Format(time.RFC3339Nano),
+		"lastUsedAt": device.LastUsedAt.UTC().Format(time.RFC3339Nano),
+		"current":    device.Current,
+	}
+}
+
+func (server *Server) listDevices(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	devices, err := server.deps.People.ListDevices(request.Context(), viewerOf(request))
+	if err != nil {
+		server.refuseError(writer, "listDevices", err)
+		return
+	}
+	answer := make([]map[string]any, len(devices))
+	for index, device := range devices {
+		answer[index] = deviceAnswer(device)
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"devices": answer})
+}
+
+func (server *Server) signOutDevice(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if err := server.deps.People.SignOutDevice(request.Context(), viewerOf(request), params["id"]); err != nil {
+		server.refuseError(writer, "signOutDevice", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func (server *Server) me(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
