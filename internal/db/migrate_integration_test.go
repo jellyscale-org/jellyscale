@@ -39,7 +39,7 @@ func TestReplicasCanMigrateTogether(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pool, err := OpenDSN(ctx, config.ConnString())
+			pool, err := openDSN(ctx, config.ConnString())
 			if err != nil {
 				t.Error(err)
 				return

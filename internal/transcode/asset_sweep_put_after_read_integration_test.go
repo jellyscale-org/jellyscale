@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/subtitles"
 	"jellyscale/internal/testenv"
 )
@@ -195,7 +195,7 @@ func (a *assetRace) heldSweep(where string, act func()) error {
 	hold := func() { close(reached); <-release }
 	if where == "after its state read" {
 		proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
-		pool, err := db.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
+		pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
 		if err != nil {
 			t.Fatal(err)
 		}

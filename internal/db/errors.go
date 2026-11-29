@@ -3,17 +3,29 @@ package db
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// here names the file and line where a failure was handled, as the start-up
+// messages promise. Library text is never part of it.
+func here() string {
+	_, file, line, ok := runtime.Caller(1)
+	if !ok {
+		return "an unknown location"
+	}
+	return fmt.Sprintf("%s:%d", filepath.Base(file), line)
+}
 
 // refusal is a start-up failure already named in the operator's words.
 type refusal struct {
 	message string
 }
 
-func (r *refusal) Error() string { return r.message }
+func (failure *refusal) Error() string { return failure.message }
 
 // named makes one "Not started: ..." line with its full stop.
 func named(message string) error {
@@ -69,7 +81,8 @@ func migrationRefusal(err error, settings Settings) error {
 	if strings.Contains(strings.ToLower(err.Error()), "certificate") && settings.TLS != "disable" {
 		return tlsRefusal(settings)
 	}
-	return named("an unexpected error while migrating the database. Report it with its location")
+	cause, advice := fixedCause("")
+	return named(fmt.Sprintf("%s while migrating the database. %s", cause, advice))
 }
 
 func fixedCause(code string) (string, string) {
@@ -90,5 +103,5 @@ func fixedCause(code string) (string, string) {
 	if code != "" {
 		return "SQLSTATE " + code, "Check the database, then start again."
 	}
-	return "an unexpected error", "Report it."
+	return fmt.Sprintf("an unexpected error at %s", here()), "Report it with its location."
 }

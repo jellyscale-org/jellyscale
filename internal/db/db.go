@@ -5,7 +5,9 @@ package db
 import (
 	"context"
 	"embed"
+	"net"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -30,70 +32,44 @@ type Settings struct {
 // for a process running every role (docs/engine/scale.md).
 const DefaultMaxConns = 16
 
+// startupWait bounds a connection that is accepted but never answers, and the
+// checks that follow it.
+const startupWait = 5 * time.Second
+
 // Option changes how Open sets up the pool.
 type Option func(*pgxpool.Config)
 
 // WithMaxConns sets the most connections the pool opens.
-func WithMaxConns(n int32) Option {
-	return func(cfg *pgxpool.Config) { cfg.MaxConns = n }
+func WithMaxConns(count int32) Option {
+	return func(config *pgxpool.Config) { config.MaxConns = count }
 }
 
 // Open connects with the server's settings and brings the schema up to date.
 func Open(ctx context.Context, settings Settings, options ...Option) (*pgxpool.Pool, error) {
-	cfg, err := configFrom(settings)
+	config, err := configFrom(settings)
 	if err != nil {
 		return nil, tlsRefusal(settings)
 	}
-	return open(ctx, cfg, settings, options...)
+	return OpenConfig(ctx, config, settings, options...)
 }
 
-// OpenDSN is the test's way in: it takes a connection string with the extra
-// parameters tests use, and reaches the same pool and migrator as Open.
-func OpenDSN(ctx context.Context, dsn string, options ...Option) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
+// OpenConfig opens a pool from a config a caller already made, and applies the
+// same migration checks as Open. It exists so test code can own its DSN.
+func OpenConfig(ctx context.Context, config *pgxpool.Config, settings Settings, options ...Option) (*pgxpool.Pool, error) {
+	if err := checkMigrations(); err != nil {
 		return nil, err
 	}
-	settings := Settings{
-		Host:     cfg.ConnConfig.Host,
-		Port:     cfg.ConnConfig.Port,
-		Name:     cfg.ConnConfig.Database,
-		User:     cfg.ConnConfig.User,
-		Password: cfg.ConnConfig.Password,
-		TLS:      "verify-full",
-	}
-	if cfg.ConnConfig.TLSConfig == nil {
-		settings.TLS = "disable"
-	}
-	return open(ctx, cfg, settings, options...)
-}
-
-func configFrom(settings Settings) (*pgxpool.Config, error) {
-	cfg, err := pgxpool.ParseConfig("")
-	if err != nil {
-		return nil, err
-	}
-	cfg.ConnConfig.Host = settings.Host
-	cfg.ConnConfig.Port = settings.Port
-	cfg.ConnConfig.User = settings.User
-	cfg.ConnConfig.Password = settings.Password
-	cfg.ConnConfig.Database = settings.Name
-	tlsConfig, err := buildTLS(settings.TLS, settings.Host, settings.CAFile)
-	if err != nil {
-		return nil, err
-	}
-	cfg.ConnConfig.TLSConfig = tlsConfig
-	return cfg, nil
-}
-
-func open(ctx context.Context, cfg *pgxpool.Config, settings Settings, options ...Option) (*pgxpool.Pool, error) {
-	cfg.MaxConns = DefaultMaxConns
+	config.MaxConns = DefaultMaxConns
 	for _, option := range options {
-		option(cfg)
+		option(config)
 	}
-	outage := &Outage{probe: cfg.ConnConfig.Copy()}
-	cfg.ConnConfig.Tracer = outage
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	outage := &Outage{probe: config.ConnConfig.Copy()}
+	// No v1 operation reads the database, and a start-up failure is named by
+	// its refusal, so the tracer has nothing to say yet. A domain sets its own
+	// logger when it begins to read.
+	outage.SetLog(slogDiscard())
+	config.ConnConfig.Tracer = outage
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, connectRefusal(err, settings)
 	}
@@ -108,6 +84,36 @@ func open(ctx context.Context, cfg *pgxpool.Config, settings Settings, options .
 		return nil, migrationRefusal(err, settings)
 	}
 	return pool, nil
+}
+
+func configFrom(settings Settings) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig("")
+	if err != nil {
+		return nil, err
+	}
+	// ParseConfig reads libpq defaults and builds a plaintext fallback from
+	// them. Keep only what the configuration file and its secret say.
+	connection := config.ConnConfig
+	connection.Host = settings.Host
+	connection.Port = settings.Port
+	connection.User = settings.User
+	connection.Password = settings.Password
+	connection.Database = settings.Name
+	connection.Fallbacks = nil
+	connection.RuntimeParams = map[string]string{}
+	connection.SSLCertMode = "disable"
+	connection.SSLNegotiation = ""
+	connection.KerberosSrvName = ""
+	connection.KerberosSpn = ""
+	connection.ConnectTimeout = startupWait
+	connection.DialFunc = (&net.Dialer{Timeout: startupWait}).DialContext
+
+	tlsConfig, err := buildTLS(settings.TLS, settings.Host, settings.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	connection.TLSConfig = tlsConfig
+	return config, nil
 }
 
 // CompactID writes a Postgres uuid without dashes, the form a spec names a film

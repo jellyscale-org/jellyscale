@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const release = "1.0.0"
@@ -20,6 +22,12 @@ func register(name string, answer handler) {
 	handlers[name] = answer
 }
 
+// Dependencies are the services handlers need. A lane adds a handler without
+// changing New's signature: it adds a field here and reads it from Server.
+type Dependencies struct {
+	DB *pgxpool.Pool
+}
+
 // Server answers the contract's operations and refuses everything else.
 type Server struct {
 	document   []byte
@@ -28,12 +36,15 @@ type Server struct {
 	reasons    map[string]reason
 	operations []string
 	ready      atomic.Bool
+	deps       *Dependencies
 }
 
 // New joins the fragments and checks that every operation has one handler and
-// every handler one operation. It refuses an unknown caller on the way.
-func New() (*Server, error) {
-	joined, err := join()
+// every handler one operation. It refuses an unknown caller on the way. The
+// caller may fill dependencies in while start-up checks run: no handler reads
+// them until Ready.
+func New(deps *Dependencies) (*Server, error) {
+	joined, err := join(fragments)
 	if err != nil {
 		return nil, err
 	}
@@ -54,16 +65,17 @@ func New() (*Server, error) {
 		routes:     joined.routes,
 		reasons:    joined.reasons,
 		operations: joined.operations,
+		deps:       deps,
 	}, nil
 }
 
 // Ready lets the server answer operations. Before it, every request is refused
 // as starting up.
-func (s *Server) Ready() {
-	s.ready.Store(true)
+func (server *Server) Ready() {
+	server.ready.Store(true)
 }
 
 // Versions is the list the ready line names.
-func (s *Server) Versions() string {
+func (server *Server) Versions() string {
 	return version
 }

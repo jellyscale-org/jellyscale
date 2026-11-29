@@ -21,7 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -151,7 +151,7 @@ func newStack(t *testing.T, workers int, env ...string) *stack {
 
 // replicaJobs is a stream replica of its own: the pool goes through the replica proxy.
 func (s *stack) replicaJobs() *Jobs {
-	pool, err := db.OpenDSN(context.Background(), s.replica.DSN())
+	pool, err := dbtest.OpenDSN(context.Background(), s.replica.DSN())
 	if err != nil {
 		s.t.Fatal(err)
 	}

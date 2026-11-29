@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
@@ -166,7 +167,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	dsn := testenv.DatabaseURL(t)
 	testenv.NoStrays(t, dsn) // First, so it runs after every cleanup of the rig's workers and of the test.
 	dir := film(t)
-	pool, err := db.OpenDSN(context.Background(), dsn)
+	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 // jobs is one stream replica: its own pool, as in production.
 func (r *rig) jobs(t *testing.T) *Jobs {
 	t.Helper()
-	pool, err := db.OpenDSN(context.Background(), r.dsn)
+	pool, err := dbtest.OpenDSN(context.Background(), r.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		app = "rig-worker-" + id
 		dsn = withApplicationName(t, r.dsn, app)
 	}
-	pool, err := db.OpenDSN(context.Background(), dsn)
+	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

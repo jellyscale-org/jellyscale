@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
@@ -110,7 +111,7 @@ func (m *meeting) wait() {
 func (r *rig) replicaOf(t *testing.T) (*Jobs, *testenv.DBProxy) {
 	t.Helper()
 	proxy := testenv.NewDBProxy(t, r.dsn)
-	pool, err := db.OpenDSN(context.Background(), proxy.DSN()+"&default_query_exec_mode=exec")
+	pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN()+"&default_query_exec_mode=exec")
 	if err != nil {
 		t.Fatal(err)
 	}

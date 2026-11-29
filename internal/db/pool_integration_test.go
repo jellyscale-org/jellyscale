@@ -27,7 +27,7 @@ func TestWithMaxConnsLimitsTheConnectionsPostgresSees(t *testing.T) {
 	}
 	defer watcher.Close(ctx)
 	for _, max := range []int32{3, 12} {
-		pool, err := OpenDSN(ctx, testenv.DatabaseURL(t), WithMaxConns(max))
+		pool, err := openDSN(ctx, testenv.DatabaseURL(t), WithMaxConns(max))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func max2(a, b int) int {
 }
 
 func TestOpenWithoutAnOptionUsesTheDefault(t *testing.T) {
-	pool, err := OpenDSN(context.Background(), testenv.DatabaseURL(t))
+	pool, err := openDSN(context.Background(), testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

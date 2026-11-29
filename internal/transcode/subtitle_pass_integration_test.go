@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
@@ -320,7 +320,7 @@ func apiProcessBody(trackEnv string) {
 		fail("track", err)
 	}
 	ctx := context.Background()
-	pool, err := db.OpenDSN(ctx, os.Getenv("JELLYSCALE_TEST_DATABASE_URL"))
+	pool, err := dbtest.OpenDSN(ctx, os.Getenv("JELLYSCALE_TEST_DATABASE_URL"))
 	if err != nil {
 		fail("database", err)
 	}

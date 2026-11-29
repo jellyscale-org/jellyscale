@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/testenv"
 )
 
@@ -39,7 +39,7 @@ type proxiedWorker struct {
 func (r *rig) proxiedWorker(t *testing.T) *proxiedWorker {
 	t.Helper()
 	p := &proxiedWorker{pool: testenv.NewDBProxy(t, r.dsn), live: testenv.NewDBProxy(t, r.dsn)}
-	pool, err := db.OpenDSN(context.Background(), p.pool.DSN()+"&default_query_exec_mode=exec")
+	pool, err := dbtest.OpenDSN(context.Background(), p.pool.DSN()+"&default_query_exec_mode=exec")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	playback "jellyscale/internal/spec"
 )
@@ -31,7 +31,7 @@ func TestSeveralFreeWorkersWokenForOneQueuedJobClaimItOnce(t *testing.T) {
 	const workers, rounds = 6, 200
 	var all []*Worker
 	for i := range workers {
-		pool, err := db.OpenDSN(ctx, r.dsn)
+		pool, err := dbtest.OpenDSN(ctx, r.dsn)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -67,7 +68,7 @@ func (s *refusingStore) Open(ctx context.Context, key string, offset int64) (io.
 func (r *rig) proxied(t *testing.T) (*testenv.DBProxy, func(*Worker)) {
 	t.Helper()
 	proxy := testenv.NewDBProxy(t, r.dsn)
-	pool, err := db.OpenDSN(context.Background(), proxy.DSN()+"&default_query_exec_mode=exec")
+	pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN()+"&default_query_exec_mode=exec")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -23,9 +24,7 @@ func databaseKeys() []key {
 			name:     "database.host",
 			required: true,
 			rule:     "a host name with no :, @, / or spaces, or any value that parses as an IP address, IPv4 or IPv6",
-			valid: func(value string) bool {
-				return !strings.ContainsAny(value, ":@/ ")
-			},
+			valid:    validHost,
 		},
 		{
 			name:     "database.port",
@@ -48,6 +47,15 @@ func databaseKeys() []key {
 		{name: "database.tls", rule: "verify-full or disable", valid: validTLS},
 		{name: "database.caFile", rule: "a path", valid: validPath},
 	}
+}
+
+// validHost accepts a plain host name or any IP address, IPv6 included: the
+// colons in a literal address are not part of a connection URL here.
+func validHost(value string) bool {
+	if net.ParseIP(value) != nil {
+		return true
+	}
+	return !strings.ContainsAny(value, ":@/ ")
 }
 
 func validPort(value string) bool {

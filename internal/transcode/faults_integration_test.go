@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
@@ -1299,7 +1300,7 @@ func runFaultSchedule(t *testing.T, seed uint64, index int, plan faultSchedule) 
 	c.specs, c.hashes = [2]playback.Spec{r.spec, other}, [2]string{r.hash, otherHash}
 	for i := range c.replicas {
 		proxy := testenv.NewDBProxy(t, r.dsn)
-		pool, err := db.OpenDSN(ctx, proxy.DSN())
+		pool, err := dbtest.OpenDSN(ctx, proxy.DSN())
 		if err != nil {
 			t.Fatal(err)
 		}

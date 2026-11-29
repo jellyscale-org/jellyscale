@@ -17,6 +17,10 @@ const migrationLock = 2000000000
 
 const markTable = "jellyscale_schema"
 
+// migrationSource is the set of files this release carries. Tests give it a
+// different set to check what happens to a broken one.
+var migrationSource fs.FS = migrations
+
 // migrate brings the database to this release's revision. The lock is taken
 // before the mark or any table is read and held until the checks end.
 func migrate(ctx context.Context, pool *pgxpool.Pool, database string) error {
@@ -26,9 +30,15 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, database string) error {
 	}
 	defer conn.Release()
 
-	fmt.Println("Waiting for another replica to finish migrating the database.")
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLock); err != nil {
+	var held bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", migrationLock).Scan(&held); err != nil {
 		return err
+	}
+	if !held {
+		fmt.Println("Waiting for another replica to finish migrating the database.")
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLock); err != nil {
+			return err
+		}
 	}
 	defer conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLock) //nolint:errcheck
 
@@ -94,7 +104,7 @@ func apply(ctx context.Context, conn *pgxpool.Conn, from, to int) error {
 }
 
 func migrationBody(revision int) ([]byte, error) {
-	entries, err := fs.ReadDir(migrations, "migrations")
+	entries, err := fs.ReadDir(migrationSource, "migrations")
 	if err != nil {
 		return nil, err
 	}
@@ -105,30 +115,59 @@ func migrationBody(revision int) ([]byte, error) {
 		}
 		found, err := strconv.Atoi(number)
 		if err == nil && found == revision {
-			return migrations.ReadFile("migrations/" + entry.Name())
+			return fs.ReadFile(migrationSource, "migrations/"+entry.Name())
 		}
 	}
 	return nil, fmt.Errorf("migration %d is missing", revision)
 }
 
+// checkMigrations requires one file for each revision 1..N, numbered NNNN_.
+// A repeated, missing or badly named file is refused before a connection is
+// made, so a bad tree can never half-upgrade a database.
+func checkMigrations() error {
+	entries, err := fs.ReadDir(migrationSource, "migrations")
+	if err != nil {
+		return badMigrationFiles()
+	}
+	seen := map[int]bool{}
+	latest := 0
+	for _, entry := range entries {
+		number, _, ok := strings.Cut(entry.Name(), "_")
+		if entry.IsDir() || !ok || len(number) != 4 {
+			return badMigrationFiles()
+		}
+		revision, err := strconv.Atoi(number)
+		if err != nil || revision < 1 || seen[revision] {
+			return badMigrationFiles()
+		}
+		seen[revision] = true
+		latest = max(latest, revision)
+	}
+	for revision := 1; revision <= latest; revision++ {
+		if !seen[revision] {
+			return badMigrationFiles()
+		}
+	}
+	return nil
+}
+
+func badMigrationFiles() error {
+	return named(fmt.Sprintf("an unexpected error at %s while checking the database. Report it with its location", here()))
+}
+
 func latestRevision() (int, error) {
-	entries, err := fs.ReadDir(migrations, "migrations")
+	if err := checkMigrations(); err != nil {
+		return 0, err
+	}
+	entries, err := fs.ReadDir(migrationSource, "migrations")
 	if err != nil {
 		return 0, err
 	}
 	latest := 0
 	for _, entry := range entries {
-		number, _, ok := strings.Cut(entry.Name(), "_")
-		if !ok {
-			continue
-		}
-		found, err := strconv.Atoi(number)
-		if err != nil {
-			return 0, fmt.Errorf("migration file %s is not numbered", entry.Name())
-		}
-		if found > latest {
-			latest = found
-		}
+		number, _, _ := strings.Cut(entry.Name(), "_")
+		found, _ := strconv.Atoi(number)
+		latest = max(latest, found)
 	}
 	return latest, nil
 }

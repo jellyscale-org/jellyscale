@@ -14,6 +14,8 @@ jellyscale is being rebuilt: a new plan and new server code, with only the video
 
 Nothing of the new server. This section lists each capability as it lands, in the words of PRODUCT.md.
 
+- **Sign in and watch — the API and the `api` start (JS-301):** an app can learn that jellyscale runs at an address, which versions it serves and what each version offers, without signing in; a developer can read the published contract from the running server. An operator starts the `api` role with one configuration file, and replicas agree on a database before any of them answers. No viewer data is served yet.
+
 ## What is in the tree
 
 The video engine ([engine/README.md](engine/README.md)), its tests and the scripts that run them. Of the earlier server only what the engine's tests read is left: some recorded observations in `compat/`. Some behaviour was proven only through the earlier server; [engine/gaps.md](engine/gaps.md) lists it with the task that has to prove it again. No server image is built or published.

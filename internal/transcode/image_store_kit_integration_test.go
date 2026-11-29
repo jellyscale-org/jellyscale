@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"jellyscale/internal/db"
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -176,7 +176,7 @@ func (s *scannedFilm) roleWorker(t *testing.T, role string, m meters, change ...
 func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, change ...func(*Worker)) (stop func()) {
 	t.Helper()
 	r := s.rig
-	pool, err := db.OpenDSN(context.Background(), r.dsn)
+	pool, err := dbtest.OpenDSN(context.Background(), r.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

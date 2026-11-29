@@ -1,49 +1,61 @@
 package contract
 
 import (
+	"errors"
+	"math"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 )
 
 // ServeHTTP routes only paths and methods the joined contract declares. A
 // caller the contract does not name is never served without a sign-in.
-func (s *Server) ServeHTTP(w http.ResponseWriter, request *http.Request) {
-	defer recoverRefusal(w)
-	if !s.ready.Load() {
-		s.refuse(w, "unavailable", "")
+func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if !server.ready.Load() {
+		server.refuse(writer, "unavailable", "")
+		return
+	}
+	if cleaned := path.Clean(request.URL.Path); cleaned != request.URL.Path {
+		target := cleaned
+		if request.URL.RawQuery != "" {
+			target += "?" + request.URL.RawQuery
+		}
+		http.Redirect(writer, request, target, http.StatusTemporaryRedirect)
 		return
 	}
 
-	path := strings.ToLower(request.URL.Path)
-	for _, item := range s.routes {
+	for _, item := range server.routes {
 		if !strings.EqualFold(item.method, request.Method) {
 			continue
 		}
-		params, ok := matchPath(item.path, path)
+		params, ok := matchPath(item.path, request.URL.Path)
 		if !ok {
 			continue
 		}
 		if item.operation.WhoMayCall != "anyone-with-address" {
-			s.refuse(w, "not-offered", "")
+			server.refuse(writer, "not-offered", "")
 			return
 		}
-		handlers[item.operation.OperationID](s, w, request, params)
+		operation := item.operation.OperationID
+		guard(operation, writer, func(answer http.ResponseWriter) {
+			handlers[operation](server, answer, request, params)
+		})
 		return
 	}
 
-	if strings.HasPrefix(path, "/api") {
-		s.refuse(w, "not-offered", "")
+	if request.URL.Path == "/api" || strings.HasPrefix(request.URL.Path, "/api/") {
+		server.refuse(writer, "not-offered", "")
 		return
 	}
-	s.refuse(w, "unknown-address", "")
+	server.refuse(writer, "unknown-address", "")
 }
 
 // matchPath matches path words without regard to capitals and names each
 // parameter in braces. Identifiers keep their own capitals.
-func matchPath(pattern, path string) (map[string]string, bool) {
+func matchPath(pattern, pathValue string) (map[string]string, bool) {
 	want := strings.Split(strings.Trim(pattern, "/"), "/")
-	got := strings.Split(strings.Trim(path, "/"), "/")
+	got := strings.Split(strings.Trim(pathValue, "/"), "/")
 	if len(want) != len(got) {
 		return nil, false
 	}
@@ -60,12 +72,26 @@ func matchPath(pattern, path string) (map[string]string, bool) {
 	return params, true
 }
 
+// parseVersion reads the version named in a path. A number too large for this
+// build is treated as newer than anything served: the operator must upgrade.
 func parseVersion(value string) (int, bool) {
 	value = strings.ToLower(value)
 	if !strings.HasPrefix(value, "v") {
 		return 0, false
 	}
-	number, err := strconv.Atoi(value[1:])
+	digits := value[1:]
+	if digits == "" {
+		return 0, false
+	}
+	for _, digit := range digits {
+		if digit < '0' || digit > '9' {
+			return 0, false
+		}
+	}
+	number, err := strconv.Atoi(digits)
+	if errors.Is(err, strconv.ErrRange) {
+		return math.MaxInt, true
+	}
 	if err != nil {
 		return 0, false
 	}

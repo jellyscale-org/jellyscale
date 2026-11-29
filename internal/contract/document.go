@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -58,8 +59,19 @@ type joined struct {
 // else stops the start rather than serving an operation nobody understands.
 var knownWhoMayCall = map[string]bool{"anyone-with-address": true}
 
-func join() (*joined, error) {
-	entries, err := fs.ReadDir(fragments, "v1")
+// knownSections are the top-level parts of a fragment. A section a release
+// does not know can only be a mistake: joining it would drop it quietly.
+var knownSections = map[string]bool{
+	"openapi":    true,
+	"info":       true,
+	"x-reasons":  true,
+	"x-actions":  true,
+	"paths":      true,
+	"components": true,
+}
+
+func join(source fs.FS) (*joined, error) {
+	entries, err := fs.ReadDir(source, "v1")
 	if err != nil {
 		return nil, err
 	}
@@ -76,9 +88,12 @@ func join() (*joined, error) {
 	actions := map[string]bool{}
 
 	for _, name := range names {
-		data, err := fragments.ReadFile("v1/" + name)
+		data, err := fs.ReadFile(source, "v1/"+name)
 		if err != nil {
 			return nil, err
+		}
+		if err := checkFragment(data); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		var raw map[string]any
 		if err := json.Unmarshal(data, &raw); err != nil {
@@ -132,13 +147,13 @@ func join() (*joined, error) {
 		}
 	}
 
-	sort.Slice(result.routes, func(i, j int) bool {
-		return result.routes[i].path+result.routes[i].method < result.routes[j].path+result.routes[j].method
+	sort.Slice(result.routes, func(left, right int) bool {
+		return result.routes[left].path+result.routes[left].method < result.routes[right].path+result.routes[right].method
 	})
 	for _, item := range result.routes {
 		result.operations = append(result.operations, item.operation.OperationID)
 	}
-	if err := mergeDocument(document, fragments, names); err != nil {
+	if err := mergeDocument(document, source, names); err != nil {
 		return nil, err
 	}
 	result.document, err = json.Marshal(document)
@@ -146,6 +161,71 @@ func join() (*joined, error) {
 		return nil, err
 	}
 	return result, nil
+}
+
+// checkFragment walks the tokens of one file. An object key written twice is
+// a second definition of that name, and a section at the top level that join
+// does not know would be dropped from the published document.
+func checkFragment(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	opening, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if opening != json.Delim('{') {
+		return fmt.Errorf("a fragment must be an object")
+	}
+	return walkObject(decoder, "", true)
+}
+
+func walkObject(decoder *json.Decoder, prefix string, top bool) error {
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("an object key is not a string")
+		}
+		if seen[name] {
+			return fmt.Errorf("%s%s is defined twice", prefix, name)
+		}
+		seen[name] = true
+		if top && !knownSections[name] {
+			return fmt.Errorf("%s is not a section this release knows", name)
+		}
+		next, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if err := walkValue(decoder, prefix+name+".", next); err != nil {
+			return err
+		}
+	}
+	_, err := decoder.Token()
+	return err
+}
+
+func walkValue(decoder *json.Decoder, prefix string, first json.Token) error {
+	if opening, ok := first.(json.Delim); ok && opening == '{' {
+		return walkObject(decoder, prefix, false)
+	}
+	if opening, ok := first.(json.Delim); ok && opening == '[' {
+		for decoder.More() {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			if err := walkValue(decoder, prefix, token); err != nil {
+				return err
+			}
+		}
+		_, err := decoder.Token()
+		return err
+	}
+	return nil
 }
 
 func collectReasons(all, part map[string]reason) error {
@@ -187,12 +267,12 @@ func collectRoutes(result *joined, paths map[string]map[string]json.RawMessage, 
 // mergeDocument puts each fragment's paths, schemas, reasons and actions into
 // the one document. A duplicate key there would be a second definition of a
 // name, which join has already refused.
-func mergeDocument(document map[string]any, source embed.FS, names []string) error {
+func mergeDocument(document map[string]any, source fs.FS, names []string) error {
 	for _, name := range names {
 		if name == "contract.json" {
 			continue
 		}
-		data, err := source.ReadFile("v1/" + name)
+		data, err := fs.ReadFile(source, "v1/"+name)
 		if err != nil {
 			return err
 		}

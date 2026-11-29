@@ -2,8 +2,6 @@
 
 Three lanes build side by side (D-20261128-build-lanes). These rules keep them from editing the same files; the tech lead decides them (D-20261128-lane-layout and its companions).
 
-Add a row for it to "Read first" in AGENTS.md.
-
 ## Lanes and owners
 
 | Lane | Tasks | Owns |
