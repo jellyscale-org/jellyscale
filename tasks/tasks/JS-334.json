@@ -28,5 +28,5 @@
     "JS-311",
     "JS-316"
   ],
-  "notes": "Later settings join with their own feature: storage budget (JS-318), The Movie Database (JS-331), upload share and away-from-home quality (JS-324), collections (JS-338), versions made ahead (JS-332), people and devices (JS-335), profiles, access and limits (JS-326). No setting is added that no viewer or operator outcome needs."
+  "notes": "Later settings join with their own feature: storage budget (JS-318), The Movie Database (JS-331), upload share and away-from-home quality (JS-324), collections (JS-338), versions made ahead (JS-332), people and devices (JS-335), profiles, access and limits (JS-326). No setting is added that no viewer or operator outcome needs. The proof before giving more access is JS-311's, with the same limits (D-20261128-signin-phone-proof)."
 }

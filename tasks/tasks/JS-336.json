@@ -8,10 +8,10 @@
     "An outage of the provider or of jellyscale shorter than the provider's own sign-in lifetime (30 days by PocketID's default) signs nobody out; after a longer one people sign in again, with everything as it was. The documentation states this (D-20261128-signin-answers).",
     "The server starts and serves signed-in devices with the provider unreachable or refusing it, and tells the operator plainly which of these is wrong, without showing a secret.",
     "Correcting the provider connection in the deployment is enough to sign in again, with every account, history and setting as it was.",
-    "When the provider stops saying who is an operator, whoever controls the deployment can name an operator there, and later sign-ins don't undo it until they remove it.",
+    "When the provider stops saying who is an operator, or sign-ins are refused because it no longer gives jellyscale people's groups, whoever controls the deployment can put it right there, naming operators themselves if need be, and later sign-ins don't undo that until they remove it (D-20261128-signin-phone-proof).",
     "With the provider down, whoever controls the deployment can turn an account off and sign out its devices.",
     "After the provider is replaced or rebuilt and knows people anew, the operator gives each person their old account and history back, also after the person has already signed in afresh; no one is matched by name or email without the operator saying so.",
-    "Devices signed in through an earlier provider, or an earlier client registration at the same provider, keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal made since the change doesn't reach them until that person signs in again (D-20261128-signin-answers, D-20261128-signin-design).",
+    "Devices signed in through an earlier provider, or an earlier client registration at the same provider, keep working; whoever controls the deployment sees which accounts still have such devices and can sign all of them out at once, and the documentation says that a removal made since the change doesn't reach them until that person signs in again (D-20261128-signin-answers, D-20261128-signin-phone-proof).",
     "No emergency password, code or link signs anyone in without the provider.",
     "The operator documentation says what to do for each of these."
   ],

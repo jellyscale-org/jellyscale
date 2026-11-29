@@ -1,0 +1,14 @@
+{
+  "id": "D-20261128-signin-phone-sign-in-proof",
+  "date": "2026-11-28",
+  "by": "tech-lead",
+  "task": "JS-305",
+  "brief": "The tech lead reproduced that an Allow press on an open provider session gave a lasting app sign-in that could approve a TV.",
+  "tradeoff": "A passkey tap when the browser's provider session is over a minute old; a provider must send auth_time to sign phones in at all.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Phone sign-in sends prompt=consent and max_age=60 and is refused unless auth_time is no older than 60 s before it began; showing consent and sending auth_time are requirements of the provider.",
+  "replaces": [
+    "D-20261128-signin-consent"
+  ]
+}
