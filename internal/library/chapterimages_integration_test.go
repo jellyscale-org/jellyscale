@@ -85,9 +85,7 @@ func chapterFixtureAt(t *testing.T, on bool, assetsURI string) (fixture, store.S
 // setOption turns the library's option on or off, as a changed config would.
 func setOption(t *testing.T, f fixture, on bool) {
 	t.Helper()
-	if _, err := f.pool.Exec(context.Background(), "UPDATE libraries SET chapter_images = $1", on); err != nil {
-		t.Fatal(err)
-	}
+	f.lib.ChapterImages = on
 }
 
 // brightness is the middle pixel's luma of a stored picture.
@@ -122,7 +120,7 @@ func syncImagesWith(ctx context.Context, f fixture, id string, open func(string)
 }
 
 func syncImagesLogged(ctx context.Context, f fixture, id string, open func(string) (store.Store, error), log *slog.Logger) error {
-	return library.SyncChapterImages(ctx, f.pool, id, open, log)
+	return library.SyncChapterImages(ctx, &library.Sources{Pool: f.pool, Made: f.lib.AssetsURI}, id, f.lib.ChapterImages, open, log)
 }
 
 func syncImages(t *testing.T, f fixture, id string) error {
@@ -519,7 +517,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 	}
 	row := func(rowEtag, state string, attempts int) {
 		exec("DELETE FROM chapter_images")
-		exec(`INSERT INTO chapter_images (source_id, library_id, etag, state, attempts) VALUES ($1, $2, $3, $4, $5)`, id, f.lib.ID, rowEtag, state, attempts)
+		exec(`INSERT INTO chapter_images (source_id, etag, state, attempts) VALUES ($1, $2, $3, $4)`, id, rowEtag, state, attempts)
 	}
 	cases := []struct {
 		name  string
@@ -542,7 +540,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 		}, 0},
 		{"a row with no source", func() {
 			exec("DELETE FROM chapter_images")
-			exec(`INSERT INTO chapter_images (source_id, library_id, etag, state, attempts) VALUES (gen_random_uuid(), $1, 'e', 'done', 1)`, f.lib.ID)
+			exec(`INSERT INTO chapter_images (source_id, etag, state, attempts) VALUES (gen_random_uuid(), 'e', 'done', 1)`)
 			setOption(t, f, false)
 		}, 1},
 	}
@@ -551,7 +549,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 		setOption(t, f, true)
 		exec(`UPDATE media_sources SET chapters = '[{"StartPositionTicks":0,"Name":"a"}]', streams = '[{"Type":"Video"}]'`)
 		c.setup()
-		if err := library.EnqueueChapterImages(ctx, f.pool, f.lib.ID); err != nil {
+		if err := library.EnqueueChapterImages(ctx, f.pool, f.lib.ChapterImages); err != nil {
 			t.Fatal(err)
 		}
 		if got := queued(t, f); got != c.want {
@@ -566,7 +564,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 	exec("UPDATE media_sources SET chapters = '[{\"StartPositionTicks\":0,\"Name\":\"a\"}]', streams = '[{\"Type\":\"Video\"}]'")
 	exec(`INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, attempts)
 		VALUES ('chapters/' || $1, 'chapters', $1, $1, 0, 'running', 'w1', now() + interval '1 hour', 1)`, id)
-	if err := library.EnqueueChapterImages(ctx, f.pool, f.lib.ID); err != nil {
+	if err := library.EnqueueChapterImages(ctx, f.pool, f.lib.ChapterImages); err != nil {
 		t.Fatal(err)
 	}
 	if state, worker := scalar[string](t, f.pool, "SELECT state FROM subtitle_jobs"), scalar[string](t, f.pool, "SELECT worker FROM subtitle_jobs"); state != "running" || worker != "w1" {

@@ -16,14 +16,14 @@ import (
 // delete must cost a keyed query or a Stat per object, never a read of the
 // whole library. A sweep of a store that has never been cleaned starts with
 // thousands of films' orphans; a build that re-ran readAssetState before each
-// delete would read every media_sources row, every item with an image and take
-// every library's scan lock once per object (about 37 ms of Postgres CPU and
+// delete would read every media_sources row and every item with an image once
+// per object (about 37 ms of Postgres CPU and
 // 4.5 MB on the wire per read at 5,000 films).
 //
 // The mechanism is counted, not timed: the statements the sweep sends through a
 // proxy, by what they read. A whole-library read is a statement that reads
 // media_sources or items with no WHERE on one row, that reads the streams'
-// subtitle array, or that tries every library's scan lock. Mutant it must fail
+// subtitle array. Mutant it must fail
 // every run: readAssetState called before each Delete in sweepAssetStore (here
 // 70 orphans make 70 such reads against a bound of 6 statements, two reads of three).
 //

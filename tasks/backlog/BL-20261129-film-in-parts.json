@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261129-film-in-parts",
+  "date": "2026-11-29",
+  "title": "A film kept in parts plays as one film",
+  "source": "JS-303 design",
+  "description": "A viewer would see one title and carry on into the next part with one place, instead of a title per part.",
+  "bringBack": "With the disc spike (stage 5), or a viewer is seen stopping at the end of a part or losing their place between parts; with how many films are kept in parts.",
+  "status": "open",
+  "notes": ""
+}

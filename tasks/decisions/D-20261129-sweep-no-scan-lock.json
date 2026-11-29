@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-sweep-no-scan-lock",
+  "date": "2026-11-29",
+  "by": "tech-lead",
+  "task": "JS-303",
+  "brief": "JS-303 build: three older sweep checks relied on the per-library scan lock.",
+  "tradeoff": "Until the task that first makes a picture protects it, a sweep may remove one between its put and the commit of its name, and no check tries that race. Nothing makes one today.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The sweep keeps no scan lock; whoever first makes a picture protects it until its name is committed."
+}

@@ -96,7 +96,7 @@ func (w *Worker) sweep(ctx context.Context, segments, assets bool) error {
 	if segments && w.Segments != nil {
 		w.sweepSegments(ctx)
 	}
-	if assets && w.Media != nil {
+	if assets && w.Media != nil && w.Sources != nil && w.Sources.Made != "" {
 		w.sweepAssets(ctx)
 	}
 	return nil

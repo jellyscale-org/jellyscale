@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261129-join-episodes",
+  "date": "2026-11-29",
+  "title": "An operator can make two entries for one episode into one",
+  "source": "JS-303 design review",
+  "description": "Two copies of one episode that came to read the same numbers by renaming stay two entries, with two histories.",
+  "bringBack": "Operators or viewers are seen with an episode listed twice that a renumber did not clear by itself.",
+  "status": "open",
+  "notes": ""
+}

@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"jellyscale/internal/db"
 	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
@@ -56,19 +55,15 @@ func newAssetEnv(t *testing.T, tg target) *assetEnv {
 	t.Helper()
 	st := tg.open(t)
 	r := newRig(t, store.NewPosix(t.TempDir())) // The transcode store: empty.
-	if _, err := r.pool.Exec(context.Background(), "UPDATE libraries SET asset_store_uri = $1", tg.uri); err != nil {
-		t.Fatal(err)
-	}
+	r.setMade(t, tg.uri)
 	e := &assetEnv{t: t, r: r, tg: tg, st: st, cache: &storetest.Cache{}}
 	e.log, e.logged = newLogs()
-	if err := r.pool.QueryRow(context.Background(), "SELECT id::text FROM libraries").Scan(&e.lib); err != nil {
-		t.Fatal(err)
-	}
+	e.lib = uuid.NewString()
 	return e
 }
 
 func (e *assetEnv) worker() *Worker {
-	return &Worker{Pool: e.r.pool, Segments: e.r.segments, Log: e.log, Media: e.cache.Open, Retention: 24 * time.Hour}
+	return &Worker{Pool: e.r.pool, Sources: e.r.sources, Segments: e.r.segments, Log: e.log, Media: e.cache.Open, Retention: 24 * time.Hour}
 }
 
 func (e *assetEnv) sweep() error { return e.worker().Sweep(context.Background()) }
@@ -100,7 +95,7 @@ func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) a
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.exec("INSERT INTO items (id, library_id, run_time_ticks) VALUES ($1, $2, 900000000)", id, library)
+	e.exec("INSERT INTO items (id, run_time_ticks) VALUES ($1, 900000000)", id)
 	e.exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, $2, 1, $3, 'mkv', $4)`, id, name+".mkv", etag, raw)
 	return assetFilm{id, library}
 }
@@ -271,54 +266,34 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 	}
 }
 
-// Two libraries that share one asset store: neither's current assets go, and
-// the removed film's do. A third library has a store of its own with its own
-// removed film. Each store is listed once.
-func TestTwoLibrariesSharingAnAssetStoreKeepEachOthersAssetsAndEachStoreIsListedOnce(t *testing.T) {
+// Two films at their current versions keep their assets, a removed film's go,
+// and the made location is listed once.
+func TestASweepListsTheMadeLocationOnceAndKeepsEveryFilmsAssets(t *testing.T) {
 	for _, tg := range targets(t) {
 		t.Run(tg.name, func(t *testing.T) {
 			tg := tg.fresh(t) // Its own prefix: no subtest sees another's leftovers.
 			e := newAssetEnv(t, tg)
-			shared := e.st
-			privateDir := t.TempDir()
-			private, privateURI := store.NewPosix(privateDir), "file://"+privateDir
-			other, third := uuid.NewString(), uuid.NewString()
-			e.exec(`INSERT INTO libraries (id, media_store_uri, asset_store_uri) VALUES ($1, 'file:///x', $2), ($3, 'file:///y', $4)`,
-				other, tg.uri, third, privateURI)
 
 			a := e.addFilm(e.lib, "a", "a1", streams("fp"))
 			av := e.putVersion(a, "a1", streams("fp"))
 			e.current(a, av)
-			b := e.addFilm(other, "b", "b1", streams("fp"))
+			b := e.addFilm(e.lib, "b", "b1", streams("fp"))
 			bv := e.putVersion(b, "b1", streams("fp"))
 			e.current(b, bv)
 			gone := e.addFilm(e.lib, "gone", "g1", streams("fp"))
 			goneV := e.putVersion(gone, "g1", streams("fp"))
 			e.remove(gone)
 
-			e.st = private
-			c := e.addFilm(third, "c", "c1", streams("fp"))
-			cv := e.putVersion(c, "c1", streams("fp"))
-			e.current(c, cv)
-			lost := e.addFilm(third, "lost", "l1", streams("fp"))
-			lostV := e.putVersion(lost, "l1", streams("fp"))
-			e.remove(lost)
-			e.st = shared
-
-			spyShared, spyPrivate := &spyStore{Store: shared}, &spyStore{Store: private}
-			e.cache.Put(tg.uri, spyShared)
-			e.cache.Put(privateURI, spyPrivate)
+			spy := &spyStore{Store: e.st}
+			e.cache.Put(tg.uri, spy)
 			if err := e.sweep(); err != nil {
 				t.Fatal(err)
 			}
-			e.expect(av.all(), true, "the first library's current assets")
-			e.expect(bv.all(), true, "the second library's current assets, in the same store")
-			e.expect(goneV.all(), false, "the assets of a film removed from the first library")
-			e.st = private
-			e.expect(cv.all(), true, "the third library's current assets")
-			e.expect(lostV.all(), false, "the assets of a film removed from the third library")
-			if spyShared.listCount() != 1 || spyPrivate.listCount() != 1 {
-				t.Errorf("a sweep listed the shared asset store %d times and the private one %d times, once each", spyShared.listCount(), spyPrivate.listCount())
+			e.expect(av.all(), true, "the first film's current assets")
+			e.expect(bv.all(), true, "the second film's current assets")
+			e.expect(goneV.all(), false, "the assets of the removed film")
+			if n := spy.listCount(); n != 1 {
+				t.Errorf("a sweep listed the made location %d times, want once", n)
 			}
 		})
 	}
@@ -361,7 +336,7 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 				fontless := fontSum("written before its manifest")
 				putSized(t, e.st, subtitles.FontKey(fontless), 10)
 				if tc.kind == "chapters" {
-					e.exec("INSERT INTO chapter_images (source_id, library_id, etag, state, attempts) VALUES ($1, $2, 'o1', 'making', 1)", f.id, e.lib)
+					e.exec("INSERT INTO chapter_images (source_id, etag, state, attempts) VALUES ($1, 'o1', 'making', 1)", f.id)
 				}
 				e.exec(`INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, attempts)
 					VALUES ($1, $2, $3, $3, 0, 'running', 'w', now() + interval '1 hour', 1)`, tc.key(f, old), tc.kind, f.id)
@@ -386,40 +361,24 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 	}
 }
 
-// Whoever puts an image holds the library's scan lock until it has committed
-// the item's key, and the sweep that runs meanwhile finds an object no item
-// names: it stays. Once the lock is free, an image still unnamed goes.
-func TestTheAssetSweepLeavesAnImagePutUnderTheScanLockAndNotYetCommitted(t *testing.T) {
+// A title's made picture stays while its item names it, and one no item names
+// goes.
+func TestTheAssetSweepRemovesAnImageNoItemNamesAndKeepsTheNamedOne(t *testing.T) {
 	for _, tg := range targets(t) {
 		t.Run(tg.name, func(t *testing.T) {
 			tg := tg.fresh(t) // Its own prefix: no subtest sees another's leftovers.
 			e := newAssetEnv(t, tg)
 			e.cache.Put(tg.uri, e.st)
 			film := e.addFilm(e.lib, "film", "f1", streams("fp"))
-			lock, held, err := db.TryLock(context.Background(), e.r.pool, "scan:"+e.lib)
-			if err != nil || !held {
-				t.Fatalf("the library's scan lock: held %v, %v", held, err)
-			}
-			defer func() {
-				if lock != nil {
-					lock.Release()
-				}
-			}()
-			committed, abandoned := "images/"+film.id+"/committed", "images/"+uuid.NewString()+"/abandoned"
-			putSized(t, e.st, committed, 10)
-			putSized(t, e.st, abandoned, 10)
+			named, unnamed := "images/"+film.id+"/named", "images/"+film.id+"/unnamed"
+			putSized(t, e.st, named, 10)
+			putSized(t, e.st, unnamed, 10)
+			e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", film.id, named)
 			if err := e.sweep(); err != nil {
 				t.Fatal(err)
 			}
-			e.expect([]string{committed, abandoned}, true, "images put under a scan lock that is held")
-			e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", film.id, committed)
-			lock.Release()
-			lock = nil
-			if err := e.sweep(); err != nil {
-				t.Fatal(err)
-			}
-			e.expect([]string{committed}, true, "the image the item names")
-			e.expect([]string{abandoned}, false, "an image no item names, once no scan runs")
+			e.expect([]string{named}, true, "the image the item names")
+			e.expect([]string{unnamed}, false, "an image no item names")
 		})
 	}
 }

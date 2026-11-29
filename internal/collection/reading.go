@@ -1,0 +1,160 @@
+package collection
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+)
+
+const (
+	kindFilm    = "film"
+	kindShow    = "show"
+	kindSeason  = "season"
+	kindEpisode = "episode"
+)
+
+// showName is the show an episode's file belongs to, as its names say it.
+type showName struct {
+	Name string
+	Year int
+	TMDB string // Only a show folder's: an episode file's identifier is not used.
+}
+
+// reading is what a video's names say it is.
+type reading struct {
+	Kind  string // film or episode
+	Name  string // The film's name, or the episode's title.
+	Year  int
+	Label string
+	TMDB  string // A film's.
+	IMDb  string // A film's.
+
+	Show                showName // An episode's, as are the rest.
+	Season, First, Last int
+}
+
+// nameKey is what a film or a show is matched by.
+func nameKey(kind, name string, year int, label string) string {
+	if label != "" {
+		label = fold(label)
+	}
+	return fmt.Sprintf("%s|%s|%d|%s", kind, fold(name), year, label)
+}
+
+func showKey(name string, year int) string { return nameKey(kindShow, name, year, "") }
+
+func episodeKey(show string, season, first, last int) string {
+	return fmt.Sprintf("%s|%s|%d|%d|%d", kindEpisode, show, season, first, last)
+}
+
+// showKeyOf is the part of an episode's key that names its show.
+func showKeyOf(key string) string {
+	parts := strings.Split(strings.TrimPrefix(key, kindEpisode+"|"), "|")
+	return strings.Join(parts[:max(len(parts)-3, 0)], "|")
+}
+
+// key is what a file's name reads, as a file's row stores it.
+func (read reading) key() string {
+	if read.Kind == kindFilm {
+		return nameKey(kindFilm, read.Name, read.Year, read.Label)
+	}
+	return episodeKey(showKey(read.Show.Name, read.Show.Year), read.Season, read.First, read.Last)
+}
+
+// folderOf is the folder of a key, "" for one at a location's root.
+func folderOf(key string) string {
+	if folder := path.Dir(key); folder != "." {
+		return folder
+	}
+	return ""
+}
+
+// baseOf is the last part of a folder's key, "" for a location's root.
+func baseOf(folder string) string {
+	if folder == "" {
+		return ""
+	}
+	return path.Base(folder)
+}
+
+// stemOf is a video's name without its extension. A disc folder's is its name.
+func stemOf(found video) string {
+	if found.Disc {
+		return path.Base(found.Key)
+	}
+	return strings.TrimSuffix(path.Base(found.Key), path.Ext(found.Key))
+}
+
+func readFilm(parsed titleName) reading {
+	return reading{Kind: kindFilm, Name: parsed.Name, Year: parsed.Year, Label: parsed.Label, TMDB: parsed.TMDB, IMDb: parsed.IMDb}
+}
+
+// readVideo reads a video by its names. alone says that it is its folder's only
+// video, and readBefore what the rows at its place read. reason says why one that
+// is neither a film nor an episode is not listed.
+func readVideo(found video, alone bool, readBefore []string) (read reading, reason string) {
+	stem, folder := stemOf(found), folderOf(found.Key)
+	if found.Disc {
+		return readFilm(parseName(stem)), ""
+	}
+	if code, ok := codeOf(stem, baseOf(folder)); ok {
+		return readEpisode(stem, folder, code)
+	}
+	if _, inSeason := seasonOfFolder(baseOf(folder)); inSeason {
+		return reading{}, "its name gives no episode number"
+	}
+	own := parseName(stem)
+	if own.Year != 0 || folder == "" {
+		return readFilm(own), ""
+	}
+	// A film alone in its own folder may be named by the folder.
+	named := parseName(baseOf(folder))
+	if own.TMDB != "" || own.IMDb != "" {
+		named.TMDB, named.IMDb = own.TMDB, own.IMDb
+	}
+	byFolder := readFilm(named)
+	// Once the folder has named a file it goes on naming it, whatever is added
+	// beside it: what a file reads must not turn on its neighbours.
+	if named.Year == 0 || !alone && !slices.Contains(readBefore, byFolder.key()) {
+		return readFilm(own), ""
+	}
+	return byFolder, ""
+}
+
+func readEpisode(stem, folder string, code episodeCode) (reading, string) {
+	read := reading{Kind: kindEpisode, Season: code.Season, First: code.First, Last: code.Last}
+	read.Name = episodeTitle(stem[code.End:])
+	if read.Name == "" {
+		read.Name = fmt.Sprintf("Episode %d", code.First)
+	}
+	if code.Last > code.First {
+		read.Label = fmt.Sprintf("%d-%d", code.First, code.Last)
+	}
+	read.Show = showOfEpisode(stem, folder, code)
+	if read.Show.Name == "" {
+		return reading{}, "its name gives no show"
+	}
+	return read, ""
+}
+
+// showOfEpisode names the show from the folder above the season folder, else
+// from the name before the code, else from the file's folder.
+func showOfEpisode(stem, folder string, code episodeCode) showName {
+	fromFolder := func(name string) showName {
+		parsed := parseName(name)
+		return showName{Name: parsed.Name, Year: parsed.Year, TMDB: parsed.TMDB}
+	}
+	_, inSeason := seasonOfFolder(baseOf(folder))
+	if above := folderOf(folder); inSeason && above != "" {
+		return fromFolder(baseOf(above))
+	}
+	before := parseName(stem[:code.Start])
+	if before.Name != "" {
+		return showName{Name: before.Name, Year: before.Year}
+	}
+	if inSeason {
+		return showName{}
+	}
+	return fromFolder(baseOf(folder))
+}

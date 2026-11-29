@@ -264,7 +264,7 @@ func TestTheAssetSweepRemovesAReplacedFilesAndARemovedFilmsTrackAndKeepsACurrent
 	}
 	var cache storetest.Cache
 	sweeper := func() *Worker {
-		return &Worker{Pool: s.pool, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}
+		return &Worker{Pool: s.pool, Sources: s.sources, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}
 	}
 	sweep := func() {
 		t.Helper()
@@ -383,7 +383,7 @@ func TestTheStoredTrackOfAFileChangedBackIsNeverDeletedByTheSweepThatListedItAnO
 			proxy.OnStatement(func(sent []byte) bool {
 				return len(sent) > 0 && sent[0] == 'Q' && strings.Contains(string(sent), "kind, source_id FROM subtitle_jobs")
 			}, nil, func() { close(reached); <-release })
-			w := &Worker{Pool: pool, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}
+			w := &Worker{Pool: pool, Sources: s.sources, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}
 			swept := make(chan error, 1)
 			go func() { swept <- w.Sweep(context.Background()) }()
 			select {
@@ -427,7 +427,7 @@ func TestTheStoredTrackOfAFileChangedBackIsNeverDeletedByTheSweepThatListedItAnO
 			if _, ok := s.storedObjects()[k1]; !ok {
 				t.Errorf("the sweep that listed %s an orphan deleted it after the file went back to the version it belongs to", k1)
 			}
-			if err := (&Worker{Pool: s.pool, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}).Sweep(context.Background()); err != nil {
+			if err := (&Worker{Pool: s.pool, Sources: s.sources, Segments: s.segments, Log: s.log, Media: cache.Open, Retention: 24 * time.Hour}).Sweep(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			got := s.storedObjects()

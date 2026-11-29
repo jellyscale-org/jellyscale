@@ -22,8 +22,8 @@ import (
 	"jellyscale/internal/store"
 )
 
-// A chapter picture is one frame at the chapter's start, kept in the library's
-// asset store under chapters/{source}/. One job per source (a subtitle_jobs row
+// A chapter picture is one frame at the chapter's start, kept in the made
+// location under chapters/{source}/. One job per source (a subtitle_jobs row
 // of kind chapters, claimed by workers on slots of their own) both makes the
 // pictures and deletes the ones that are not wanted; reading a collection only
 // queues it.
@@ -46,10 +46,10 @@ var chapterFrameTimeout = 2 * time.Minute
 // a frame fails. A var for the tests.
 var readableTimeout = 30 * time.Second
 
-// wantedSQL says that the source m, of library l, is to have pictures: the
-// library's option is on and the file has chapters and a video stream to take
-// frames from. Both the queueing and the job read it, so they agree.
-const wantedSQL = `(l.chapter_images AND jsonb_array_length(m.chapters) > 0 AND jsonb_path_exists(m.streams, '$[*] ? (@.Type == "Video")'))`
+// picturableSQL says that the source m has chapters and a video stream to take
+// frames from. With pictures wanted, such a source is to have them. Both the
+// queueing and the job read it, so they agree.
+const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND jsonb_path_exists(m.streams, '$[*] ? (@.Type == "Video")'))`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
 // store: the ETag is in it, so a changed file gets new pictures and the old
@@ -64,36 +64,34 @@ func ChapterKey(dir string, n int) string {
 	return fmt.Sprintf("%s/%d.jpg", dir, n)
 }
 
-// EnqueueChapterImages queues the job of each source of the library that has
-// work. It is run after the library's films have been read, the option on or
-// off. A source has work when it is wanted and has no
-// row, a row of another file version, or a row that is not done (the job itself
-// gives up once the attempts are used); when it is not wanted but has a row; or
-// when its row has no source any more (it was removed). A source whose row is done for its file
-// costs nothing. A job that is queued or running is left alone.
-func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, libraryID string) error {
+// EnqueueChapterImages queues the job of each source that has work. It is run
+// after films have been read, pictures wanted or not. A source has work when its
+// pictures are wanted and it has no row, a row of another file version, or a row
+// that is not done (the job itself gives up once the attempts are used); when
+// they are not wanted but it has a row; or when its row has no source any more
+// (it was removed). A source whose row is done for its file costs nothing. A job
+// that is queued or running is left alone.
+func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, wanted bool) error {
 	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx)
 		SELECT 'chapters/' || id, 'chapters', id, id, 0 FROM (
 			SELECT m.id::text AS id
-			FROM media_sources m JOIN items i ON i.id = m.item_id JOIN libraries l ON l.id = i.library_id
-				LEFT JOIN chapter_images c ON c.source_id = m.id
-			WHERE i.library_id = $1 AND CASE WHEN `+wantedSQL+`
+			FROM media_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
+			WHERE CASE WHEN $1 AND `+picturableSQL+`
 				THEN c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done'
 				ELSE c.source_id IS NOT NULL END
 			UNION ALL
 			SELECT c.source_id::text FROM chapter_images c LEFT JOIN media_sources m ON m.id = c.source_id
-			WHERE c.library_id = $1 AND m.id IS NULL
+			WHERE m.id IS NULL
 		) due
 		ON CONFLICT (key) DO UPDATE SET state = 'queued', worker = NULL, error = NULL, permanent = false,
 			ended_at = NULL, lease_expires_at = NULL, created_at = now(), attempts = 0
-		WHERE subtitle_jobs.state IN ('done', 'failed')`, libraryID)
+		WHERE subtitle_jobs.state IN ('done', 'failed')`, wanted)
 	return err
 }
 
 // SyncChapterImages is the job of one source, the only thing that makes or
-// deletes chapter pictures. It reads what is wanted itself, and which asset
-// store through the library of the row or the source, since a removed source
-// has no media source. It lists chapters/{source}/ once and deletes everything
+// deletes chapter pictures. wanted says whether sources are to have them. A
+// removed source has only its row. It lists chapters/{source}/ once and deletes everything
 // outside the directory of the file's current version (everything when the
 // pictures are not wanted, and then the row). When they are wanted it makes
 // the chapters in order, writing each one's outcome (its key, or "" for a skip)
@@ -115,23 +113,23 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, libraryID str
 // records the version as done with none, so nothing is left behind and nothing
 // more is read until the file changes. The cap is checked here, not in the
 // queue, so a job a worker takes over after a lapsed lease is held to it too.
-func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string, openStore func(uri string) (store.Store, error), log *slog.Logger) error {
-	var libraryID, assetURI, mediaURI, etag, key, rowEtag string
+func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, wanted bool, openStore func(uri string) (store.Store, error), log *slog.Logger) error {
+	pool := sources.Pool
+	var mediaURI, etag, key, rowEtag string
 	var size int64
 	var attempts int
 	var progress []string // Chapters handled so far for this file version, in order: a key, or "" for a skip.
-	var wanted, done bool
+	var done bool
 	var streamsJSON, chaptersJSON []byte
-	err := pool.QueryRow(ctx, `SELECT l.id::text, l.asset_store_uri, l.media_store_uri, COALESCE(`+wantedSQL+`, false),
+	err := pool.QueryRow(ctx, `SELECT COALESCE(m.location, ''), $2 AND COALESCE(`+picturableSQL+`, false),
 			COALESCE(m.object_etag, ''), COALESCE(m.store_key, ''), COALESCE(m.size, 0), COALESCE(m.streams, '[]'), COALESCE(m.chapters, '[]'),
 			COALESCE(c.state = 'done' AND c.etag = m.object_etag, false), COALESCE(c.etag, ''), COALESCE(c.attempts, 0),
 			CASE WHEN c.etag = m.object_etag THEN c.keys ELSE '{}' END
 		FROM (SELECT $1::uuid AS id) s
 		LEFT JOIN chapter_images c ON c.source_id = s.id
 		LEFT JOIN media_sources m ON m.id = s.id
-		LEFT JOIN items i ON i.id = m.item_id
-		JOIN libraries l ON l.id = COALESCE(c.library_id, i.library_id)`, sourceID).Scan(
-		&libraryID, &assetURI, &mediaURI, &wanted, &etag, &key, &size, &streamsJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress)
+		WHERE c.source_id IS NOT NULL OR m.id IS NOT NULL`, sourceID, wanted).Scan(
+		&mediaURI, &wanted, &etag, &key, &size, &streamsJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // No row and no source: nothing was made and nothing is wanted.
 	}
@@ -141,16 +139,16 @@ func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string,
 	gaveUp := wanted && !done && rowEtag == etag && attempts >= chapterAttempts
 	if wanted && !done && !gaveUp {
 		// Counted at the start, so a job that is killed or hangs is counted too.
-		if _, err := pool.Exec(ctx, `INSERT INTO chapter_images (source_id, library_id, etag, state, attempts)
-			VALUES ($1, $2, $3, 'making', 1)
-			ON CONFLICT (source_id) DO UPDATE SET library_id = excluded.library_id, etag = excluded.etag, state = 'making',
+		if _, err := pool.Exec(ctx, `INSERT INTO chapter_images (source_id, etag, state, attempts)
+			VALUES ($1, $2, 'making', 1)
+			ON CONFLICT (source_id) DO UPDATE SET etag = excluded.etag, state = 'making',
 				keys = CASE WHEN chapter_images.etag = excluded.etag THEN chapter_images.keys ELSE '{}' END,
 				attempts = CASE WHEN chapter_images.etag = excluded.etag THEN chapter_images.attempts + 1 ELSE 1 END`,
-			sourceID, libraryID, etag); err != nil {
+			sourceID, etag); err != nil {
 			return err
 		}
 	}
-	assets, err := openStore(assetURI)
+	assets, err := openStore(sources.Made)
 	if err != nil {
 		return err
 	}
@@ -175,7 +173,7 @@ func SyncChapterImages(ctx context.Context, pool *pgxpool.Pool, sourceID string,
 	if gaveUp {
 		_, err := pool.Exec(ctx, "UPDATE chapter_images SET keys = '{}', state = 'done' WHERE source_id = $1 AND etag = $2", sourceID, etag)
 		if err == nil {
-			log.Warn("chapter images given up: making started the most times allowed for this file version, whatever stopped it (a bad file, or a store that was down); to try again turn chapterImages off and on across two scans", "source", sourceID, "attempts", attempts)
+			log.Warn("chapter images given up: making started the most times allowed for this file version, whatever stopped it (a bad file, or a store that was down); to try again turn chapter pictures off and on across two queueings", "source", sourceID, "attempts", attempts)
 		}
 		return err
 	}

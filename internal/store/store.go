@@ -32,6 +32,9 @@ type Store interface {
 	Stat(ctx context.Context, key string) (Object, error)
 	// Open reads a file from an offset to its end. An empty version means any.
 	Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error)
+	// ReadRange returns exactly length bytes from from, with Open's version rule
+	// and faults. An answer with fewer bytes is ErrInterrupted.
+	ReadRange(ctx context.Context, key string, from, length int64, version string) ([]byte, error)
 	// Put writes a file, replacing any existing one.
 	Put(ctx context.Context, key string, body io.Reader) error
 	// Delete removes a file. A missing one is not an error, so a repeat or a

@@ -43,6 +43,8 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 
 ## Models
 
+**Until 2026-12-02, 9 p.m.** (D-20261129-models-sonnet-and-free), this replaces the table below: only Claude Sonnet, Claude Opus as said here, and the free `opencode/` models. Try a free model first for most work: builds, fixes, helpers, tests and drafts, in small, well-scoped jobs, with its work checked as below. Sonnet takes what they can't do well, and the Check and blind review of every task. Opus gives only the final blind review of a critical or sensitive task (sign-in, access, playback), with one re-look. Start the product owner and the tech lead in new, short Sonnet sessions with their questions batched. Run one task at a time.
+
 Use a free or discounted model wherever it can do the job; the Claude allowance is scarce (D-20261127-free-models-first, D-20261127-build-models).
 
 | Work | Model |

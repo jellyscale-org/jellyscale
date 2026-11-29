@@ -1,0 +1,89 @@
+# Films and shows
+
+For the operator: how files become films and shows, what a scan does, and what you can't undo.
+
+## Scanning
+
+The `worker` role finds your films. A scan runs when a worker starts, and when you ask. Both commands read the configuration file and the database password, as the roles do:
+
+```
+jellyscale worker --config <file>
+jellyscale scan request --config <file> [--gone <location>]...
+jellyscale scan report --config <file>
+```
+
+The report shows the latest scan: what it hid, held, left out, couldn't read and wasn't sure of, each by file.
+
+Every worker must declare the same films locations. While running workers differ, as during a rollout that changes them, scans wait and nothing is hidden. Moving the made location means stopping every worker.
+
+## Naming films
+
+| Name | Listed as |
+|---|---|
+| `Example Film (2001).mkv`, `Example.Film.2001.1080p.BluRay.mkv` | Example Film, 2001 |
+| `Example Film (2001)/movie.mkv`, the folder's only video | Example Film, 2001 |
+| `Example Film (2001) {tmdb-1234}.mkv`, `[imdbid-tt0000001]` | the identifier is used for matching |
+| `Example Film (2001) - Director's Cut.mkv` | a cut of its own, linked to the film. Also Extended, Unrated, Uncut, Theatrical, Final Cut, Special Edition, Redux, `{edition-Name}` |
+| `Example Film (2001) - Part 2.mkv`, `CD1` | one title for each part |
+| `Example Film (2001).iso`, or a `BDMV` or `VIDEO_TS` folder | a film. It can't be played yet |
+
+**Give every film a year.** Without one a film is listed by its name alone, and is never matched or joined by name.
+
+Several files with the same name and year, or the same identifier, are one film with several versions.
+
+A folder that has named a film, such as `movie.mkv` alone in it, goes on naming that file whatever you add beside it. Two cases read `movie` instead: a first scan that finds another video beside it, and renaming the folder while it holds a second video. A film renamed that way keeps its history. Name the file after the film to give it its name for good.
+
+## Naming shows
+
+Keep a show in a folder named after it, with its year, and a folder for each season: `Example Show (2009)/Season 01/Example Show - S01E02 - Title.mkv`. `1x02`, and in a season folder `02 - Title`, also work. A season folder may also be `S01`. Specials go in `Specials` or `Season 00`. A file of several episodes is named `S01E01-E02`; `S01E01-02`, `S01E01E02E03` and `1x01-1x02` also work. Two or more digits straight after a dash are a further episode, so put spaces around the dash before a title that starts with a number: `S01E02 - 24 Hours`.
+
+A folder with a year and one without are two shows, even with one name. Add the year to join them.
+
+## Trailers, extras and samples
+
+They are left out when the name **ends** by saying what they are (trailer, sample, featurette, behind the scenes, deleted scenes, interview, with a number if you like):
+
+- after a film's year: `Example Film (2001)-trailer.mkv`, `Example Film (2001) - Trailer 2.mkv`
+- attached to an episode code by a dash or brackets, **with no space**: `Example Show S01E02-trailer.mkv`
+- after the name of a video beside it: `Example Film-trailer.mkv` next to `Example Film.mkv`
+- for a sample, after the words that follow a film's year: `Example.Film.2001.1080p.x264-GRP.sample.mkv`
+
+or when they are in a folder named `Extras`, `Featurettes`, `Trailers`, `Samples`, `Sample`, `Behind the Scenes`, `Deleted Scenes` or `Interviews` inside a film's or a show's folder.
+
+Words set apart after an episode code are the episode's title, whatever they say: `S01E02 - The Interview` is an episode, and a trailer named `S01E02 - Trailer` is listed as a version of episode 2. A video named any other way is listed.
+
+## Posters
+
+A film's poster is `<file name>.jpg`, `<file name>-poster.jpg`, or `poster.jpg` in a folder that holds only that film. A show's is `poster.jpg` in its folder. `jpeg`, `png` and `webp` work too. No picture is made from a film.
+
+## Moving, renaming and replacing files
+
+A file moved or renamed, between disk and object storage too, keeps its history when its content is unchanged. So does one copied first and removed later. A new location must be declared before the scan.
+
+A re-encoded or replaced file is recognised only by its identifier, or its name **with a year**. Two nearly identical copies of one film may be taken for one file. When the server isn't sure, it lists the file as a new title and says so in the report.
+
+## What you can't undo
+
+**Joins are for good.** Two films, or two shows, that come to have the same name and year, or one identifier, become one. Renaming back does not separate them. Check the report: it names each join. Removing the cut or part word from a name joins that file into the film. When swapping or chaining the names of two films, finish before you ask for a scan, and don't start a worker meanwhile.
+
+A film or show that could be joined with two that name different identifiers is joined with neither, and every report says so until you give its files the right identifier.
+
+**Episodes are never joined.** If two files come to have the same season and episode numbers, both stay listed, each with its own history, and every report names them until one has its own number.
+
+## Missing files
+
+A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns.
+
+A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too. If they are really gone:
+
+```
+jellyscale scan request --config <file> --gone <location>
+```
+
+First fix anything the report says it **could not read**. `--gone` covers the whole location, so it also ends the wait for a file that only moved and can't be read yet, and a film could then be joined with another for good.
+
+A location you take out of the configuration is not held: its films are hidden unless a declared location has them. Copy them first.
+
+**Nothing is renamed or joined while files may only be away.** That is so while a location doesn't answer, answers empty, or has lost more than half of its files, even when their copies are elsewhere: it may be a disk that isn't mounted. It is also so for a film with a held file, or one that couldn't be read. Each film keeps its old name and plays through its copy, and the report says what is waited for. The change goes through when the files are there again, when you take the location out of the configuration, or when you confirm with `--gone`. So if you move and rename most of a location's films elsewhere, run `--gone` once you are done.
+
+For an unmounted volume to be noticed, point a disk location at a folder inside the volume, not at the mount point.

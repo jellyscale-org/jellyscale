@@ -295,7 +295,7 @@ func TestARequestThatJoinsAJobIsCountedAsHavingWaited(t *testing.T) {
 func TestAFailedJobIsCounted(t *testing.T) {
 	r := newRig(t, nil)
 	r.worker(t, nil)
-	dir := strings.TrimPrefix(mustScalar(t, r, "SELECT media_store_uri FROM libraries"), "file://")
+	dir := strings.TrimPrefix(mustScalar(t, r, "SELECT location FROM media_sources"), "file://")
 	bad := dir + "-bad"
 	if err := os.MkdirAll(bad, 0o755); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestAFailedJobIsCounted(t *testing.T) {
 	if err := os.WriteFile(bad+"/film.mkv", []byte("not a movie"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r.exec(t, "UPDATE libraries SET media_store_uri = $1", "file://"+bad)
+	r.exec(t, "UPDATE media_sources SET location = $1", "file://"+bad)
 	r.restat(t)
 	failed := jobsEnded.WithLabelValues("failed")
 	before := counterValue(t, failed)
@@ -360,7 +360,6 @@ func TestARunningExtractionIsCounted(t *testing.T) {
 func TestARunningChapterJobIsCounted(t *testing.T) {
 	r := newRig(t, nil)
 	r.exec(t, `UPDATE media_sources SET streams = '[{"Type":"Video"}]', chapters = '[{"StartPositionTicks":0,"Name":"a"}]'`)
-	r.exec(t, "UPDATE libraries SET chapter_images = true")
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *image2pipe*) exec sleep 60;; esac\nexec %q \"$@\"\n", real)
@@ -369,7 +368,7 @@ func TestARunningChapterJobIsCounted(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	stop := r.worker(t, nil)
-	if err := library.EnqueueChapterImages(context.Background(), r.pool, r.libraryID(t)); err != nil {
+	if err := library.EnqueueChapterImages(context.Background(), r.pool, true); err != nil {
 		t.Fatal(err)
 	}
 	subtitles, chapters := extractions.WithLabelValues("subtitles"), extractions.WithLabelValues("chapter_images")
