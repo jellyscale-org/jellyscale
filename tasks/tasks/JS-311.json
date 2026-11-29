@@ -5,7 +5,7 @@
   "description": "Serves PRODUCT.md: \"A TV is approved from a phone, never by typing a password with a remote\" and the road's stage 1, \"Android TV and phones first\". Without it the Android TV app can't sign in in stage 1 without breaking that promise (D-20261128-tv-approval-stage-one).",
   "acceptanceCriteria": [
     "A TV shows a short code; a person signed in on a phone or computer, or who signs in through the identity provider then, sees the same code with the device and app asking, approves it, and the TV is signed in as that person, with nothing typed on the TV.",
-    "The TV also shows a QR code that opens the approval page on the operator's server with that short code already filled in, so nothing is typed; scanning approves nothing, the same confirmations apply, and typing the short code still works for someone who can't scan.",
+    "Beside the short code, the TV is given an address to show as a QR code. It opens the approval page at the address where people sign in to Octave Web, with that code filled in, and still filled in after signing in on the way, so nothing is typed; scanning approves nothing and the same confirmations apply. For someone who can't scan, the TV also shows where to go to type the code (D-20261128-tv-approval-qr, D-20261128-tv-approval-review).",
     "Before approving, the person is asked to confirm that the TV is in front of them and is warned not to approve a code someone sent them; nothing is approved without that confirmation, and what Octave must show is stated in its issue.",
     "A code lives a short, stated time, the number waiting at once is bounded, and it approves only for the person who approves it.",
     "Guessing codes is bounded without locking the person out of approving their own TV.",

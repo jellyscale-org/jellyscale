@@ -9,7 +9,7 @@
     "Every lasting sign-in of theirs is listed; none is hidden or left out because of how it was made.",
     "Nobody sees or signs out another person's device from an app, and the list shows nothing anyone watched.",
     "Whoever controls the deployment lists an account's devices with the same facts and signs out one of them, also while the identity provider is down.",
-    "The operator documentation says what to do about a device a person doesn't recognise: sign it out and any TV it may have approved, and end the open session at the provider.",
+    "The operator documentation says what to do about a device a person doesn't recognise: sign it out and any TV it may have approved; have the person remove any passkey at the provider they don't recognise; and stop that browser signing in again, by ending its session at the provider where the operator can, and otherwise by signing out in that browser or turning the account off until the session has run out. It says plainly which of these the supported provider allows (D-20261128-tv-approval-review).",
     "Octave gets an issue saying what its phone and web apps must show."
   ],
   "domains": [
