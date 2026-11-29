@@ -114,10 +114,13 @@ func (known *catalogue) judgeMissing(confirmed []string, away map[string]bool) l
 		// added was never in a finished one: both wait for the operator.
 		case gone.State == stateHeld || gone.Identity == "" || finishedIn(gone) == "" || 2*lost[at] > decided.size[at]:
 			verdict.state = stateHeld
+		case unread[gone.Size]:
+			// An unread file may be this one, moved, at later scans too.
+			verdict.awaited = true
 		default:
 			verdict.awaited = away[at]
 		}
-		gone.mayStillBeThere = verdict.state == stateHeld || verdict.awaited || !verdict.covered && unread[gone.Size]
+		gone.mayStillBeThere = verdict.state == stateHeld || verdict.awaited
 		wasWaitedFor := gone.Awaited || gone.State == stateHeld
 		if wasWaitedFor && !gone.mayStillBeThere {
 			known.letRenameFollow(gone)
