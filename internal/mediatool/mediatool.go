@@ -48,6 +48,11 @@ type Options struct {
 	// Background runs the tool at the lowest priority (nice 19), so that it takes only the cores the jobs beside it
 	// leave: a worker's extraction holds no cores in any ledger. A transcode is never started this way.
 	Background bool
+	// AddressSpace, when above zero, caps the tool's address space in bytes once
+	// it has started. Reading probes ask for it so a hostile file can't take the
+	// machine's memory; other tools are never bounded, since a transcode needs
+	// far more than a probe.
+	AddressSpace int64
 	// OfTranscode says the tool is a step of a transcode job (the audio grid, a probe of a segment), not an extraction
 	// the worker makes beside its jobs, so that Extracting does not count it.
 	OfTranscode bool
@@ -179,12 +184,21 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 	cmd.Stderr = outputWriter{capture: captured, stderr: true}
 	err := Start(cmd)
 	if err == nil {
+		if o.AddressSpace > 0 {
+			if limitErr := limitAddressSpace(cmd.Process.Pid, o.AddressSpace); limitErr != nil {
+				cmd.Process.Kill() //nolint:errcheck // Waited below; the limit is why this run fails.
+				err = limitErr
+			}
+		}
 		if o.Stall > 0 {
 			watched := make(chan struct{})
 			defer close(watched)
 			go watchStall(watched, cmd.Process.Pid, o, func() { cancel(ErrStalled) })
 		}
-		err = cmd.Wait()
+		// Reap the tool, whether it was limited away or left to run.
+		if waitErr := cmd.Wait(); err == nil {
+			err = waitErr
+		}
 	}
 	if err != nil && errors.Is(context.Cause(ctx), ErrStalled) {
 		err = ErrStalled

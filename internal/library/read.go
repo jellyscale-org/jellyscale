@@ -38,7 +38,7 @@ func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *
 	if isMP4 {
 		hidden = description.hidden
 	}
-	probe, parsed, err := probeInput(ctx, input, isMP4, hidden)
+	probe, parsed, err := probeInput(ctx, input, isMP4, hidden, 1)
 	if failed := read.first(); err != nil && failed != nil {
 		return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
 	}
@@ -54,11 +54,14 @@ func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *
 			return Probe{}, err
 		}
 		probe.Chapters = chapterData.chapters
+		probe.noteLimit("a name", chapterData.nameCut)
 	} else {
-		probe.Chapters, err = storedChaptersOf(parsed)
+		chapters, cut, err := storedChaptersOf(parsed)
 		if err != nil {
 			return Probe{}, err
 		}
+		probe.Chapters = chapters
+		probe.noteLimit("a name", cut)
 	}
 	if probe.wantsKeyframes() {
 		fillIndex(ctx, films, object, input, &probe, log)
@@ -105,7 +108,7 @@ func fillIndex(ctx context.Context, films store.Store, object store.Object, inpu
 			// The interval begins just after its seek point. Start before the
 			// final keyframe so a frame on that boundary is still read.
 			beforeLast := max(last-ticksPerSecond/100, 0)
-			probe.VideoEnd, err = readVideoEnd(ctx, input, beforeLast, probe.PictureNumber, true)
+			probe.VideoEnd, err = readVideoEnd(ctx, input, beforeLast, probe.PictureNumber, true, 1)
 		}
 	}
 	switch {

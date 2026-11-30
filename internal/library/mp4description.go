@@ -27,6 +27,7 @@ type mp4Description struct {
 	nero        chapterSet
 	hidden      map[int]bool
 	chapterText []*mp4Track
+	nameCut     bool // A Nero chapter name was longer than it may be kept.
 }
 
 type mp4File struct {
@@ -241,7 +242,8 @@ func (description *mp4Description) addNero(body []byte) error {
 		if length > len(body)-offset {
 			return nil
 		}
-		name := cleanChapterName(string(body[offset : offset+length]))
+		name, cut := cleanChapterName(string(body[offset : offset+length]))
+		description.nameCut = description.nameCut || cut
 		offset += length
 		if err := description.nero.put(index, namedChapter{startMs: int64(start / 10_000), name: name}); err != nil {
 			return err

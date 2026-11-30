@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 )
 
 const maxChapters = 2_000
@@ -72,28 +71,29 @@ func (chapters *chapterSet) list() []map[string]any {
 
 // storedChaptersOf is the reading's form: whole milliseconds on the file's
 // clock and a null name for an untitled chapter. ffprobe remains the source for
-// containers other than MP4.
-func storedChaptersOf(parsed ffprobeOutput) ([]map[string]any, error) {
+// containers other than MP4. cut says a name was longer than it may be kept.
+func storedChaptersOf(parsed ffprobeOutput) (chapters []map[string]any, cut bool, err error) {
 	if len(parsed.Chapters) > maxChapters {
-		return nil, &ChapterLimit{What: "chapters"}
+		return nil, false, &ChapterLimit{What: "chapters"}
 	}
-	chapters := make([]namedChapter, 0, len(parsed.Chapters))
+	facts := make([]namedChapter, 0, len(parsed.Chapters))
 	for _, chapter := range parsed.Chapters {
 		start, err := strconv.ParseFloat(chapter.StartTime, 64)
 		if err != nil || math.IsNaN(start) || math.IsInf(start, 0) || start < 0 {
 			continue
 		}
-		chapters = append(chapters, namedChapter{
+		name, nameCut := cleanChapterName(chapter.Tags["title"])
+		cut = cut || nameCut
+		facts = append(facts, namedChapter{
 			startMs: int64(min(start, maxDuration) * 1000),
-			name:    cleanChapterName(chapter.Tags["title"]),
+			name:    name,
 		})
 	}
-	return chapterList(chapters), nil
+	return chapterList(facts), cut, nil
 }
 
-func cleanChapterName(name string) string {
-	if at := strings.IndexByte(name, 0); at >= 0 {
-		name = name[:at]
-	}
-	return strings.ToValidUTF8(name, "\uFFFD")
+// cleanChapterName makes a chapter's name valid text of no more than the name
+// limit; cut says a longer one was dropped.
+func cleanChapterName(name string) (string, bool) {
+	return cutName(name)
 }

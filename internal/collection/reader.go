@@ -16,12 +16,13 @@ import (
 )
 
 const (
-	readerWorkers = 2
-	readerPoll    = 2 * time.Second
-	readerAttempt = 10 * time.Minute
-	readerRetry   = time.Minute
-	readerLease   = 30 * time.Second
-	readerRenew   = 10 * time.Second
+	readerWorkers  = 2
+	readerPoll     = 2 * time.Second
+	readerAttempt  = 10 * time.Minute
+	readerRetry    = time.Minute
+	readerMaxRetry = 24 * time.Hour
+	readerLease    = 30 * time.Second
+	readerRenew    = 10 * time.Second
 )
 
 // Reader reads waiting video readings in the background. The queue holds only
@@ -76,7 +77,7 @@ func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
 		var candidate readingJob
 		err := tx.QueryRow(ctx, `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag, m.size
 			FROM readings r JOIN media_sources m ON m.reading_id = r.id
-			WHERE r.kind = 'video' AND r.state = 'waiting' AND m.state = 'present'
+			WHERE r.kind = 'video' AND r.state IN ('waiting', 'failed') AND m.state = 'present'
 				AND (r.retry_at IS NULL OR r.retry_at <= clock_timestamp())
 				AND (r.lease_expires_at IS NULL OR r.lease_expires_at < clock_timestamp())
 			ORDER BY r.retry_at NULLS FIRST, m.added_at, r.id
@@ -88,7 +89,7 @@ func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE readings SET attempts = attempts + 1, worker = $2,
+		tag, err := tx.Exec(ctx, `UPDATE readings SET attempts = attempts + 1, state = 'waiting', worker = $2,
 			lease_expires_at = clock_timestamp() + make_interval(secs => $3), retry_at = NULL
 			WHERE id = $1::uuid`, candidate.readingID, reader.Worker, readerLease.Seconds())
 		if err != nil {
@@ -123,6 +124,11 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 	}
 	probe, err := library.ReadFilm(working, films, store.Object{Key: job.key, Size: job.size, ETag: job.etag}, slog.New(slog.DiscardHandler))
 	if working.Err() != nil {
+		// The attempt's own ten minutes end it: that is our limit, not the file's.
+		if attempt.Err() == context.DeadlineExceeded {
+			reader.finish(context.WithoutCancel(ctx), job, false, "over-limit", []string{"time"}, library.Probe{})
+			slog.Warn("a film's reading passed the attempt's time limit", "location", job.location, "reading", job.readingID)
+		}
 		return
 	}
 	if err != nil {
@@ -159,6 +165,9 @@ func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, re
 }
 
 func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, reason string, limits []string, probe library.Probe) {
+	if read {
+		limits = probe.Limits
+	}
 	if limits == nil {
 		limits = []string{}
 	}
@@ -167,9 +176,10 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var worker, etag, sourceID string
 		var leaseLive bool
-		err := tx.QueryRow(ctx, `SELECT r.worker, r.lease_expires_at > clock_timestamp(), m.object_etag, m.id::text
+		var attempts int
+		err := tx.QueryRow(ctx, `SELECT r.worker, r.lease_expires_at > clock_timestamp(), m.object_etag, m.id::text, r.attempts
 			FROM readings r JOIN media_sources m ON m.reading_id = r.id
-			WHERE r.id = $1::uuid FOR UPDATE OF r`, job.readingID).Scan(&worker, &leaseLive, &etag, &sourceID)
+			WHERE r.id = $1::uuid FOR UPDATE OF r`, job.readingID).Scan(&worker, &leaseLive, &etag, &sourceID, &attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -180,23 +190,24 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 			return nil
 		}
 		if !read {
+			retry := retryDelay(attempts)
 			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'failed', reason = $2,
 				retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL,
 				container = NULL, length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL,
 				keyframes = NULL, video_end = NULL, image_cues = NULL, keyframe_state = NULL, cue_state = NULL,
 				limits_hit = $4
-				WHERE id = $1::uuid`, job.readingID, reason, readerRetry.Seconds(), limits)
+				WHERE id = $1::uuid`, job.readingID, reason, retry.Seconds(), limits)
 			if err != nil {
 				return err
 			}
 		} else {
 			reading := probe.Reading()
-			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, retry_at = NULL, limits_hit = '{}',
+			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, retry_at = NULL, limits_hit = $13,
 				worker = NULL, lease_expires_at = NULL, track_list_id = $2, container = $3, length_ms = $4,
 				start_ms = $5, tracks = $6, chapters = $7, keyframes = $8, video_end = $9, image_cues = $10,
 				keyframe_state = $11, cue_state = $12 WHERE id = $1::uuid`, job.readingID, uuid.NewString(),
 				probe.Container, probe.LengthMs, probe.StartMs, reading, probe.Chapters, probe.Keyframes, probe.VideoEnd,
-				probe.ImageCues, indexState(probe.Keyframes), imageCueState(probe.ImageCues))
+				probe.ImageCues, indexState(probe.Keyframes), imageCueState(probe.ImageCues), limits)
 			if err != nil {
 				return err
 			}
@@ -204,7 +215,7 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 		_, err = tx.Exec(ctx, `UPDATE media_sources SET checked_token = object_etag, seen_token = object_etag,
 			reason = NULLIF($2, ''), retry_at = CASE WHEN $3 THEN clock_timestamp() + make_interval(secs => $4) END,
 			worker = NULL, lease_expires_at = NULL WHERE reading_id = $1::uuid AND state = 'present'`,
-			job.readingID, reason, !read, readerRetry.Seconds())
+			job.readingID, reason, !read, retryDelay(attempts).Seconds())
 		return err
 	})
 	if err != nil && ctx.Err() == nil {
@@ -212,10 +223,25 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 	}
 }
 
+// retryDelay is how long a failed reading waits: a minute, doubling to a day, so
+// a file that takes its worker down is still tried without being hammered.
+func retryDelay(attempts int) time.Duration {
+	delay := readerRetry
+	for range min(max(attempts-1, 0), 11) {
+		delay = min(delay*2, readerMaxRetry)
+	}
+	return delay
+}
+
+type namedLimit interface{ Limit() string }
+
 func readingFailure(err error) (string, []string) {
-	var limit *library.ChapterLimit
+	var limit namedLimit
 	if errors.As(err, &limit) {
 		return "over-limit", []string{limit.Limit()}
+	}
+	if errors.Is(err, library.ErrInvalidData) {
+		return "not-a-video", nil
 	}
 	return "read-failed", nil
 }

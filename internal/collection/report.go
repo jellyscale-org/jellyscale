@@ -110,13 +110,26 @@ func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	if _, err := fmt.Fprintf(out, "Reading: %d files read, %d could not be read, %d of a kind that can't be read yet.\n", read, failed, unsupported); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location FROM media_sources m
+	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, hit FROM media_sources m
+		JOIN readings r ON r.id = m.reading_id, unnest(r.limits_hit) AS hit
+		WHERE m.state = 'present' AND r.state = 'read' ORDER BY m.location, m.store_key`)
+	if err != nil {
+		return err
+	}
+	var key, location, limit string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &limit}, func() error {
+		_, err := fmt.Fprintf(out, "Read %s in location %s: %s passes jellyscale's limit, so it was cut.\n", key, location, limit)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, `SELECT m.store_key, m.location FROM media_sources m
 		JOIN readings r ON r.id = m.reading_id
 		WHERE m.state = 'present' AND r.state = 'unsupported' ORDER BY m.location, m.store_key`)
 	if err != nil {
 		return err
 	}
-	var key, location string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location}, func() error {
 		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet.\n", key, location)
 		return err
@@ -130,9 +143,9 @@ func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var reason, limit string
-	_, err = pgx.ForEachRow(rows, []any{&key, &location, &reason, &limit}, func() error {
-		words, again := readingFailureWords(reason, limit)
+	var reason, failedLimit string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &reason, &failedLimit}, func() error {
+		words, again := readingFailureWords(reason, failedLimit)
 		if _, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n", key, location, words); err != nil {
 			return err
 		}

@@ -18,11 +18,13 @@ type chapterEntry struct {
 
 // mp4ChapterData keeps the description and entry bytes together for the later
 // fingerprint. Reads are in file order; entries are in the file's chapter order.
+// nameCut says a chapter name was longer than it may be kept.
 type mp4ChapterData struct {
 	description *mp4Description
 	reads       []chapterRead
 	entries     []chapterEntry
 	chapters    []map[string]any
+	nameCut     bool
 }
 
 func (description *mp4Description) readChapters(ctx context.Context, films store.Store, object store.Object, failure *readFailure) (*mp4ChapterData, error) {
@@ -83,7 +85,8 @@ func (description *mp4Description) readChapters(ctx context.Context, films store
 				return nil, errInvalidMP4
 			}
 		}
-		name, valid := mp4ChapterName(entry.data)
+		name, cut, valid := mp4ChapterName(entry.data)
+		result.nameCut = result.nameCut || cut
 		if !valid {
 			continue
 		}
@@ -91,29 +94,33 @@ func (description *mp4Description) readChapters(ctx context.Context, films store
 			return nil, err
 		}
 	}
+	result.nameCut = result.nameCut || description.nameCut
 	result.chapters = chapters.list()
 	return result, nil
 }
 
-func mp4ChapterName(sample []byte) (string, bool) {
+// mp4ChapterName reads one chapter entry's name. cut says a longer name was
+// dropped; valid says the entry held a name at all.
+func mp4ChapterName(sample []byte) (name string, cut, valid bool) {
 	if len(sample) < 2 {
-		return "", false
+		return "", false, false
 	}
 	length := int(binary.BigEndian.Uint16(sample))
 	if length > len(sample)-2 {
-		return "", false
+		return "", false, false
 	}
 	if length == 0 {
-		return "", true
+		return "", false, true
 	}
 	if len(sample) < 4 {
-		return cleanChapterName(string(sample[2 : 2+length])), true
+		cleaned, cut := cleanChapterName(string(sample[2 : 2+length]))
+		return cleaned, cut, true
 	}
 	marker := binary.BigEndian.Uint16(sample[2:4])
 	if marker == 0xfeff || marker == 0xfffe {
 		units := length / 2
 		if units > (len(sample)-4)/2 {
-			return "", false
+			return "", false, false
 		}
 		words := make([]uint16, units)
 		for index := range words {
@@ -123,10 +130,12 @@ func mp4ChapterName(sample []byte) (string, bool) {
 				words[index] = words[index]<<8 | words[index]>>8
 			}
 		}
-		return cleanChapterName(string(utf16.Decode(words))), true
+		cleaned, cut := cleanChapterName(string(utf16.Decode(words)))
+		return cleaned, cut, true
 	}
 	if length > len(sample)-2 {
-		return "", false
+		return "", false, false
 	}
-	return cleanChapterName(string(sample[2 : 2+length])), true
+	cleaned, cut := cleanChapterName(string(sample[2 : 2+length]))
+	return cleaned, cut, true
 }
