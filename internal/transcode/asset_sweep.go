@@ -26,10 +26,11 @@ import (
 // has listed it, so that whatever is in the listing was put before the state
 // that judges it.
 type assetState struct {
-	began time.Time       // When the sweep began, before it listed anything.
-	keep  map[string]bool // The keys, and chapter directories, of every current version.
-	busy  []string        // Key prefixes that a queued or running job may be writing.
-	fonts bool            // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
+	began     time.Time       // When the sweep began, before it listed anything.
+	keep      map[string]bool // The keys, and chapter directories, of every current version.
+	busy      []string        // Key prefixes that a queued or running job may be writing.
+	unchecked []string        // Key prefixes of copies whose tracks are unknown.
+	fonts     bool            // No font is judged: a fonts job may still name them, or an unchecked copy may need any font.
 }
 
 // listing is what a listing of the made location gave.
@@ -75,23 +76,45 @@ func (w *Worker) sweepAssets(ctx context.Context) {
 	}
 }
 
+// tracksKnown are the states of a checked copy's reading that say what its tracks
+// are. A copy in any other state, or unchecked, loses nothing to the sweep.
+const tracksKnown = `('read', 'unsupported')`
+
 func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetState, error) {
 	state := assetState{began: began, keep: map[string]bool{}}
-	rows, err := w.Pool.Query(ctx, `SELECT id::text, object_etag,
-			COALESCE(jsonb_path_query_array(streams, '$[*] ? (@.Type == "Subtitle")'), '[]'::jsonb)
-		FROM media_sources`)
+	rows, err := w.Pool.Query(ctx, `SELECT m.id::text, m.object_etag, m.item_id::text,
+			c.id IS NOT NULL, COALESCE(c.tracks, '{}'::jsonb)
+		FROM media_sources m
+		LEFT JOIN checked_sources c ON c.id = m.id AND c.reading_state IN `+tracksKnown)
 	if err != nil {
 		return state, err
 	}
 	for rows.Next() {
 		var src media.Source
-		var streams []media.MediaStream
-		if err := rows.Scan(&src.ID, &src.ETag, &streams); err != nil {
+		var itemID string
+		var checked bool
+		var reading media.Reading
+		if err := rows.Scan(&src.ID, &src.ETag, &itemID, &checked, &reading); err != nil {
 			rows.Close()
 			return state, err
 		}
-		src.Streams = streams
-		for _, stream := range streams {
+		if !checked {
+			state.unchecked = append(state.unchecked,
+				"subtitles/"+src.ID+"/",
+				"attachments/"+src.ID+"/",
+				"chapters/"+src.ID+"/",
+				"images/"+itemID+"/",
+			)
+			// A font names no source, so an unchecked copy may need any font.
+			state.fonts = true
+			continue
+		}
+		// A file beside the film is named by its fingerprint, which the key takes from here.
+		src.Streams = reading.Streams()
+		for _, stream := range src.Streams {
+			if stream.Type != "Subtitle" {
+				continue
+			}
 			state.keep[subtitles.Key(src, stream.Index)] = true
 			state.keep[subtitles.SupKey(src, stream.Index)] = true
 			state.keep[subtitles.ImageKey(src, stream.Index)] = true
@@ -182,7 +205,7 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 	var fonts []store.Object
 	for _, object := range found.objects {
 		kind := assetKind(object.Key)
-		if kind == "" || busyKey(state.busy, object.Key) {
+		if kind == "" || keyUnder(state.busy, object.Key) || keyUnder(state.unchecked, object.Key) {
 			if kind == "manifests" {
 				kept = append(kept, object.Key)
 			}
@@ -379,24 +402,35 @@ func (a *assetLocks) close() {
 	}
 }
 
-// assetWanted asks Postgres about one object: whether the item names the image,
-// whether the source's current version has the object, and whether a job of the
-// source (for a font, any fonts job) is writing it or ended since the sweep began.
+// assetWanted asks Postgres about one object: whether its copy is unchecked,
+// whether the item names the image, whether the source's current version has the
+// object, and whether a job of the source (for a font, any fonts job) is writing
+// it or ended since the sweep began.
 func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began time.Time) (bool, error) {
 	if kind == "fonts" {
-		var running bool
-		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'fonts'
-			AND (state IN ('queued', 'running') OR ended_at >= $1))`, began).Scan(&running)
-		return running, err
+		var wanted bool
+		err := w.Pool.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'fonts'
+				AND (state IN ('queued', 'running') OR ended_at >= $1))
+			OR EXISTS (SELECT 1 FROM media_sources source
+				WHERE NOT EXISTS (SELECT 1 FROM checked_sources checked WHERE checked.id = source.id
+					AND checked.reading_state IN `+tracksKnown+`))`, began).Scan(&wanted)
+		return wanted, err
 	}
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return false, nil // No item or source has this id.
 	}
 	if kind == "images" {
-		var named bool
-		err := w.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM items WHERE id = $1 AND primary_image_key = $2)", uid, key).Scan(&named)
-		return named, err
+		var wanted bool
+		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM items WHERE id = $1 AND (
+			primary_image_key = $2 OR EXISTS (
+				SELECT 1 FROM media_sources source WHERE source.item_id = items.id
+				AND NOT EXISTS (SELECT 1 FROM checked_sources checked WHERE checked.id = source.id
+					AND checked.reading_state IN `+tracksKnown+`)
+			)
+		))`, uid, key).Scan(&wanted)
+		return wanted, err
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT kind FROM subtitle_jobs WHERE source_id = $1
 		AND (state IN ('queued', 'running') OR (kind = 'fonts' AND ended_at >= $2))`, uid, began)
@@ -413,15 +447,24 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		}
 	}
 	src := media.Source{ID: id}
-	var reading media.Reading
-	err = w.Pool.QueryRow(ctx, "SELECT object_etag, tracks FROM checked_sources WHERE id = $1", uid).Scan(&src.ETag, &reading)
+	// One statement: asked in two, a copy checked in between would answer no to
+	// both. No reading means its tracks are unknown.
+	var reading *media.Reading
+	err = w.Pool.QueryRow(ctx, `SELECT object_etag,
+			(SELECT COALESCE(checked.tracks, '{}'::jsonb) FROM checked_sources checked
+				WHERE checked.id = media_sources.id AND checked.reading_state IN `+tracksKnown+`)
+		FROM media_sources WHERE id = $1`, uid).Scan(&src.ETag, &reading)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	for _, stream := range reading.Streams() {
+	if reading == nil {
+		return true, nil
+	}
+	src.Streams = reading.Streams()
+	for _, stream := range src.Streams {
 		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
 			return true, nil
 		}
@@ -429,7 +472,7 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	return key == subtitles.FontsKey(src.ID, src.ETag) || path.Dir(key) == library.ChapterDir(src.ID, src.ETag), nil
 }
 
-func busyKey(prefixes []string, key string) bool {
+func keyUnder(prefixes []string, key string) bool {
 	for _, prefix := range prefixes {
 		if strings.HasPrefix(key, prefix) {
 			return true
