@@ -96,3 +96,18 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - Seen on the tree before the storage change: 1 failure in 15 runs of the test in one process, the first. On a later tree it failed alone and passed after one earlier test that uses the counter.
 - It reached CI when added tests changed how `test/shard.sh` deals the package: no test before it in its process used the counter any more.
 - Changed: `watchedBy` numbers its viewers from 2^32, which `psid` does not reach. It then passed alone.
+
+### 2026-11-30: a UTF-16 chapter fixture hid names that were dropped
+
+Chapter names written as QuickTime writes UTF-16, whose length counts the byte order mark, were all dropped, while the UTF-16 parity tests passed.
+
+- Cause: the fixture wrote the number of UTF-16 units as the length, half the bytes a real entry states, so no fixture had a length that reached the end of its entry.
+- Changed: a test writes the length as QuickTime does. ffmpeg reads that many bytes after the mark, two past the text, and stops at a NUL; the `encd` box Apple's tools append supplies one. Without it ffprobe adds a stray character from the next entry, which jellyscale does not copy.
+
+### 2026-11-30: writing a row again did not change the order it is found in
+
+A test of two copies of one reading meant to have the database give the second copy first, and passed against code that depended on the order.
+
+- Cause: an update that changes no indexed column leaves the row's index entry where it was.
+- Changed: the test takes the copy off the reading and puts it back, which makes a new index entry.
+

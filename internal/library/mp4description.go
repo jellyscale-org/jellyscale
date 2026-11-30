@@ -31,22 +31,22 @@ type mp4Description struct {
 }
 
 type mp4File struct {
-	ctx     context.Context
 	store   store.Store
 	object  store.Object
 	failure *readFailure
 }
 
-func (file *mp4File) at(offset, length int64) ([]byte, error) {
+func (file *mp4File) at(ctx context.Context, offset, length int64) ([]byte, error) {
 	if offset < 0 || length < 0 || offset > file.object.Size || length > file.object.Size-offset {
 		return nil, errInvalidMP4
 	}
 	if length > maxMP4DescriptionBytes {
 		return nil, &ChapterLimit{What: "bytes"}
 	}
-	data, err := file.store.ReadRange(file.ctx, file.object.Key, offset, length, file.object.ETag)
+	data, err := file.store.ReadRange(ctx, file.object.Key, offset, length, file.object.ETag)
 	if err != nil {
-		if file.failure != nil {
+		// A read we cancelled ourselves is not why the reading failed.
+		if file.failure != nil && ctx.Err() == nil {
 			file.failure.record(err)
 		}
 		return nil, err
@@ -57,7 +57,7 @@ func (file *mp4File) at(offset, length int64) ([]byte, error) {
 // readMP4Description reads only the index needed to find chapter text. Its
 // bytes stay with the result so a later fingerprint can hash the same moov.
 func readMP4Description(ctx context.Context, films store.Store, object store.Object, failure *readFailure) (*mp4Description, bool, error) {
-	file := &mp4File{ctx: ctx, store: films, object: object, failure: failure}
+	file := &mp4File{store: films, object: object, failure: failure}
 	if object.Size < 8 {
 		return nil, false, nil
 	}
@@ -67,7 +67,7 @@ func readMP4Description(ctx context.Context, films store.Store, object store.Obj
 		if headers >= maxMP4Tracks {
 			return nil, false, errInvalidMP4
 		}
-		prefix, err := file.at(offset, min(16, object.Size-offset))
+		prefix, err := file.at(ctx, offset, min(16, object.Size-offset))
 		if err != nil {
 			return nil, false, err
 		}
@@ -88,7 +88,7 @@ func readMP4Description(ctx context.Context, films store.Store, object store.Obj
 			if size > maxMP4DescriptionBytes {
 				return nil, true, &ChapterLimit{What: "bytes"}
 			}
-			whole, err := file.at(offset, header+size)
+			whole, err := file.at(ctx, offset, header+size)
 			if err != nil {
 				return nil, true, err
 			}

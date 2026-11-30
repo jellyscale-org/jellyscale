@@ -18,7 +18,16 @@ Every worker must declare the same films locations. While running workers differ
 
 ## Reading files
 
-A scan lists a film before it is read. Workers read each video's picture, sound, subtitle tracks and chapters in the background; there is no switch to turn reading on. The report says what could not be read and why.
+A scan lists a film before it is read. Workers read each video's picture, sound, subtitle tracks and chapters in the background; there is no switch to turn reading on. After an upgrade, the films already listed are read without a scan having to find them again. The report says how many wait, what could not be read and why.
+
+A film is read whole or not at all.
+
+- **A file that is not a video, or has no picture,** is not read again until its content changes.
+- **A store that refuses, times out or cuts a read** is never held against the film. That copy is tried again, and another copy of the film is read meanwhile.
+- **A read that fails for no known reason, or passes the time or memory limit,** is tried again after a minute, then after twice as long each time, up to once a day. So is one whose worker died during it. A new version of the file is tried at once. A worker that stops cleanly gives its read back, to be taken at once.
+- **Past any other limit** (tracks, chapters, tool output), the file waits for a version of jellyscale that raises the limit. This does not mean it is damaged. A keyframe index or subtitle positions past their limit are left out, and the rest of the film is read.
+
+Nothing made from a film, such as chapter pictures, is removed because the film waits to be checked or read. While workers declare different films locations, nothing is read.
 
 MP4 chapter names are read by jellyscale rather than by the media tool. They have their own bound: at most 2,000 entries and 16 MiB, with at most eight reads at once. A file past that bound is reported as passing jellyscale's limit, not as damaged, and is read again when the limit is raised.
 

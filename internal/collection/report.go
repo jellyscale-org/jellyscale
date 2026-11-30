@@ -1,7 +1,6 @@
 package collection
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,7 +55,8 @@ func Report(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.Write
 				return err
 			}
 		}
-		return nil
+		// What was read of the films is as it is now, whichever scan listed them.
+		return printReadings(ctx, tx, out)
 	})
 }
 
@@ -94,88 +94,5 @@ func (scan reported) print(ctx context.Context, tx pgx.Tx, disagree bool, out io
 		_, err := fmt.Fprintln(out, line)
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	return printReadings(ctx, tx, out)
-}
-
-func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
-	var read, failed, unsupported int
-	err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE r.state = 'read'),
-			count(*) FILTER (WHERE r.state = 'failed' OR m.reason <> ''),
-			count(*) FILTER (WHERE r.state = 'unsupported')
-		FROM media_sources m JOIN readings r ON r.id = m.reading_id WHERE m.state = 'present'`).Scan(&read, &failed, &unsupported)
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(out, "Reading: %d files read, %d could not be read, %d of a kind that can't be read yet.\n", read, failed, unsupported); err != nil {
-		return err
-	}
-	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, hit FROM media_sources m
-		JOIN readings r ON r.id = m.reading_id, unnest(r.limits_hit) AS hit
-		WHERE m.state = 'present' AND r.state = 'read' ORDER BY m.location, m.store_key`)
-	if err != nil {
-		return err
-	}
-	var key, location, limit string
-	_, err = pgx.ForEachRow(rows, []any{&key, &location, &limit}, func() error {
-		_, err := fmt.Fprintf(out, "Read %s in location %s: %s passes jellyscale's limit, so it was cut.\n", key, location, limit)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	rows, err = tx.Query(ctx, `SELECT m.store_key, m.location FROM media_sources m
-		JOIN readings r ON r.id = m.reading_id
-		WHERE m.state = 'present' AND r.state = 'unsupported' ORDER BY m.location, m.store_key`)
-	if err != nil {
-		return err
-	}
-	_, err = pgx.ForEachRow(rows, []any{&key, &location}, func() error {
-		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet.\n", key, location)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	rows, err = tx.Query(ctx, `SELECT m.store_key, m.location, COALESCE(r.reason, ''), COALESCE(r.limits_hit[1], ''), COALESCE(m.reason, '')
-		FROM media_sources m JOIN readings r ON r.id = m.reading_id
-		WHERE m.state = 'present' AND (r.state = 'failed' OR m.reason <> '') ORDER BY m.location, m.store_key`)
-	if err != nil {
-		return err
-	}
-	var reason, failedLimit, storeReason string
-	_, err = pgx.ForEachRow(rows, []any{&key, &location, &reason, &failedLimit, &storeReason}, func() error {
-		fault := cmp.Or(reason, storeReason)
-		words, again := readingFailureWords(fault, failedLimit)
-		if _, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n", key, location, words); err != nil {
-			return err
-		}
-		_, err := fmt.Fprintln(out, again)
-		return err
-	})
 	return err
-}
-
-func readingFailureWords(reason, limit string) (string, string) {
-	switch reason {
-	case "not-a-video":
-		return "it is not a video that can be read", "It is not read again until the file changes."
-	case "no-picture":
-		return "it has no picture", "It is not read again until the file changes."
-	case "over-limit":
-		words := "reading it passes jellyscale's limit"
-		if limit != "" {
-			words += " on " + limit
-		}
-		words += "; this does not mean the file is damaged"
-		if limit == "time" || limit == "memory" {
-			return words, "It is tried again."
-		}
-		return words, "It is read again when the limit is raised."
-	case "store-refused", "store-timeout", "cut-short", "changed", "store-failed":
-		return storeWords(reason), "It is tried again."
-	}
-	return "reading it failed", "It is tried again."
 }

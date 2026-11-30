@@ -49,6 +49,8 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 
 ## Chapter pictures
 
+- **A copy that waits keeps its pictures.** While a copy is unchecked, or its reading is waiting or failed, no chapter job is queued for it and a job already queued neither makes nor removes anything. Turning pictures off still removes them.
+
 - **Off in the server, and made by a worker job, never while films are read.** 1000 films with 30 chapters each is 30,000 seeks. Whether pictures are wanted is an argument (`library.EnqueueChapterImages`, `transcode.Worker.ChapterImages`), which nothing in the server sets. Whoever reads the films only queues the jobs.
 - **One job per film does everything:** it makes missing pictures and removes those that are no longer wanted. Its state has no link to the film's own rows, because reading a film again can rewrite those and the job must still know what to delete after a film is gone.
 - **Slots of their own (2):** a library's backlog must never make a viewer's subtitle wait.

@@ -66,9 +66,9 @@ func (description *mp4Description) readChapters(ctx context.Context, films store
 	if err != nil {
 		return nil, err
 	}
-	file := &mp4File{ctx: ctx, store: films, object: object, failure: failure}
+	file := &mp4File{store: films, object: object, failure: failure}
 	result.reads, err = readChapterRanges(ctx, planned, func(ctx context.Context, wanted byteRange) ([]byte, error) {
-		return file.at(wanted.start, wanted.length)
+		return file.at(ctx, wanted.start, wanted.length)
 	})
 	if err != nil {
 		return nil, err
@@ -118,11 +118,10 @@ func mp4ChapterName(sample []byte) (name string, cut, valid bool) {
 	}
 	marker := binary.BigEndian.Uint16(sample[2:4])
 	if marker == 0xfeff || marker == 0xfffe {
-		units := length / 2
-		if units > (len(sample)-4)/2 {
-			return "", false, false
-		}
-		words := make([]uint16, units)
+		// ffmpeg reads up to length bytes after the mark and stops at a NUL. A
+		// length that counts the mark itself reaches two bytes further than the
+		// text, so we stop where the entry ends.
+		words := make([]uint16, min(length/2, (len(sample)-4)/2))
 		for index := range words {
 			at := 4 + 2*index
 			words[index] = binary.BigEndian.Uint16(sample[at:])
@@ -132,9 +131,6 @@ func mp4ChapterName(sample []byte) (name string, cut, valid bool) {
 		}
 		cleaned, cut := cleanChapterName(string(utf16.Decode(words)))
 		return cleaned, cut, true
-	}
-	if length > len(sample)-2 {
-		return "", false, false
 	}
 	cleaned, cut := cleanChapterName(string(sample[2 : 2+length]))
 	return cleaned, cut, true

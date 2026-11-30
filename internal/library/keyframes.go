@@ -32,11 +32,13 @@ const maxIndexBytes = 64 << 20
 // where listing the keyframes with ffprobe reads the whole of it, which from
 // S3 is the whole object. A file without such an index gives ErrNoIndex.
 func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, container string) ([]int64, error) {
-	return readKeyframes(ctx, s, key, size, container, 0)
+	return readKeyframes(ctx, s, store.Object{Key: key, Size: size}, container, 0)
 }
 
-func readKeyframes(ctx context.Context, s store.Store, key string, size int64, container string, pictureNumber int) ([]int64, error) {
-	file := indexFile{ctx: ctx, store: s, key: key, size: size}
+// readKeyframes pins every read to object's version, when it names one, so an
+// index is never joined from two versions of a file.
+func readKeyframes(ctx context.Context, s store.Store, object store.Object, container string, pictureNumber int) ([]int64, error) {
+	file := indexFile{ctx: ctx, store: s, key: object.Key, size: object.Size, version: object.ETag}
 	var keyframes []int64
 	var err error
 	switch container {
@@ -59,10 +61,11 @@ func readKeyframes(ctx context.Context, s store.Store, key string, size int64, c
 }
 
 type indexFile struct {
-	ctx   context.Context
-	store store.Store
-	key   string
-	size  int64
+	ctx     context.Context
+	store   store.Store
+	key     string
+	size    int64
+	version string // Asked of every read; empty for a file the server made.
 	// head is the start of the file, read once, since headers usually sit in it.
 	head []byte
 	// headSize is how much of the start is read: 0 for 64 KiB, which a film's
@@ -83,13 +86,17 @@ func (f *indexFile) at(off, n int64) ([]byte, error) {
 	// The stream is cut off once n bytes are read, which ends an S3 GET.
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	body, _, err := f.store.Open(ctx, f.key, off, "")
+	body, _, err := f.store.Open(ctx, f.key, off, f.version)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(body, buf); err != nil {
+		// A body that ends early is a read that was cut, not a short index.
+		if !storeFault(err) {
+			err = fmt.Errorf("%w: %w", store.ErrInterrupted, err)
+		}
 		return nil, err
 	}
 	return buf, nil
@@ -329,10 +336,16 @@ func (f *indexFile) matroskaKeyframes() ([]int64, error) {
 			tooLarge = true
 			return
 		}
-		keyframes = append(keyframes, int64(time)*unit/100)
+		// One past the limit is enough to know it is passed.
+		if len(keyframes) <= maxKeyframes {
+			keyframes = append(keyframes, int64(time)*unit/100)
+		}
 	})
 	if tooLarge {
 		return nil, noIndex("a cue time is too large to count in ticks")
+	}
+	if len(keyframes) > maxKeyframes {
+		return nil, &Limit{What: keyframeLimit}
 	}
 	return keyframes, nil
 }
@@ -478,6 +491,9 @@ func (f *indexFile) mp4Keyframes(pictureNumber int) ([]int64, error) {
 	sync := binary.BigEndian.Uint32(stss[4:])
 	if int(sync) > (len(stss)-8)/4 {
 		return nil, noIndex("stss is shorter than it says")
+	}
+	if int(sync) > maxKeyframes {
+		return nil, &Limit{What: keyframeLimit}
 	}
 	// Sample numbers, from 1, ascending and no more than the file has: a
 	// table that says otherwise is not one to walk.

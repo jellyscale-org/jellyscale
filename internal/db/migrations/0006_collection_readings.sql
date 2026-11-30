@@ -11,11 +11,13 @@ CREATE TABLE readings (
     track_list_id uuid,
     state text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'read', 'failed', 'unsupported')),
     reason text,
+    failed_limit text, -- The limit that ended the last attempt.
     limits_hit text[] NOT NULL DEFAULT '{}',
     limits_revision bigint NOT NULL DEFAULT 0,
     keyframe_state text CHECK (keyframe_state IN ('read', 'none', 'over-limit')),
     cue_state text CHECK (cue_state IN ('read', 'none', 'over-limit')),
-    reader bigint NOT NULL DEFAULT 1,
+    reader bigint NOT NULL DEFAULT 0, -- The reader that last concluded it.
+    claimed_reader bigint NOT NULL DEFAULT 0, -- The newest that has tried it.
     attempts integer NOT NULL DEFAULT 0,
     retry_at timestamptz,
     worker text,
@@ -36,6 +38,7 @@ CREATE UNIQUE INDEX readings_identity_idx
 CREATE UNIQUE INDEX readings_copy_idx
     ON readings (kind, media_source_id, token) WHERE content_identity = '';
 CREATE INDEX readings_waiting_idx ON readings (retry_at, id) WHERE state = 'waiting';
+CREATE INDEX readings_leased_idx ON readings (lease_expires_at) WHERE worker IS NOT NULL;
 
 ALTER TABLE media_sources
     ADD COLUMN reading_id uuid REFERENCES readings,
@@ -56,8 +59,6 @@ ALTER TABLE media_sources
     DROP COLUMN chapters,
     DROP COLUMN image_cues;
 
-ALTER TABLE readings
-    ADD CONSTRAINT readings_media_source_fk FOREIGN KEY (media_source_id) REFERENCES media_sources (id);
 CREATE INDEX media_sources_reading_idx ON media_sources (reading_id);
 
 -- Side files have their own readings, so changing one never rereads the film.
@@ -80,14 +81,33 @@ CREATE TABLE side_files (
 );
 CREATE INDEX side_files_reading_idx ON side_files (reading_id);
 
--- The one gate for facts: an unchecked copy contributes no reading.
+-- Every file already held gets its reading here, so that all are read after an
+-- upgrade whether or not the next scan lists them. A disc image or folder is of
+-- a kind that can't be read yet.
+INSERT INTO readings (id, kind, content_identity, media_source_id, token, state)
+SELECT DISTINCT ON (content_identity, CASE WHEN content_identity = '' THEN id END)
+    gen_random_uuid(), 'video', content_identity, id, object_etag,
+    CASE WHEN lower(store_key) ~ '\.(mkv|mp4|m4v|mov|avi|wmv|webm|mpg|mpeg|ts|m2ts|vob)$' THEN 'waiting' ELSE 'unsupported' END
+FROM media_sources
+ORDER BY content_identity, CASE WHEN content_identity = '' THEN id END, added_at, id;
+
+UPDATE media_sources m SET reading_id = r.id, seen_token = m.object_etag,
+    checked_token = CASE WHEN r.state = 'unsupported' THEN m.object_etag END
+FROM readings r
+WHERE CASE WHEN m.content_identity <> '' THEN r.content_identity = m.content_identity
+    ELSE r.content_identity = '' AND r.media_source_id = m.id END;
+
+-- The one gate for facts: a copy contributes a reading only while it is checked
+-- and holds the content that was read.
 CREATE VIEW checked_sources AS
 SELECT m.*, r.kind AS reading_kind, r.state AS reading_state, r.reason AS reading_reason,
     r.track_list_id, r.container, r.length_ms, r.start_ms, r.tracks, r.tracks AS streams,
     r.chapters, r.keyframes, r.video_end, r.dropped_keyframes, r.image_cues
 FROM media_sources m
 JOIN readings r ON r.id = m.reading_id
-WHERE m.checked_token = m.object_etag;
+WHERE m.checked_token = m.object_etag
+    AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
+        ELSE r.media_source_id = m.id AND r.token = m.object_etag END;
 
 ALTER TABLE scans DROP CONSTRAINT scans_trigger_check;
 ALTER TABLE scans ADD CONSTRAINT scans_trigger_check CHECK (trigger IN ('start', 'request', 'check'));

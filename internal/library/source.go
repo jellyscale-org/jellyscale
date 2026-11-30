@@ -22,7 +22,8 @@ type Sources struct {
 }
 
 // Source finds an item's checked media source, a specific one if mediaSourceID
-// is set. With none named it picks a present copy.
+// is set. With none named it picks a present copy, one that has been read
+// before any other.
 func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string) (media.Source, bool, error) {
 	var source media.Source
 	var readingID, container, streams sql.NullString
@@ -35,7 +36,7 @@ func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string
 		WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held')
 			AND ($2 <> '' OR m.state = 'present')
 			AND ($2 = '' OR m.id = NULLIF($2, '')::uuid)
-		ORDER BY m.added_at, m.id
+		ORDER BY COALESCE(c.reading_state = 'read', false) DESC, m.added_at, m.id
 		LIMIT 1`, itemID, mediaSourceID).
 		Scan(&source.ID, &readingID, &source.Key, &source.ETag, &source.StoreURI, &source.Size, &container, &streams, &length)
 	if errors.Is(err, pgx.ErrNoRows) {

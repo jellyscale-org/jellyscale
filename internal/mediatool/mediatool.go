@@ -81,6 +81,10 @@ var ErrOutput = errors.New("the tool wrote more than 8 MiB of output")
 const (
 	outputLimit    = 8 << 20
 	errorTailLimit = 64 << 10
+	// floodLimit is how much is drained past outputLimit, so that a tool close
+	// to its end gets to say why. One that writes more is ended: its writing
+	// would pass for progress for ever.
+	floodLimit = 1 << 20
 )
 
 // Result is what the tool wrote. Combined is both, interleaved as they came.
@@ -179,7 +183,7 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 	}
 	cmd := Command(ctx, tool, args...)
 	cmd.Dir, cmd.Stdin, cmd.WaitDelay = o.Dir, o.Stdin, o.WaitDelay
-	captured := &outputCapture{}
+	captured := &outputCapture{flooded: func() { cancel(ErrOutput) }}
 	cmd.Stdout = outputWriter{capture: captured}
 	cmd.Stderr = outputWriter{capture: captured, stderr: true}
 	err := Start(cmd)
@@ -222,6 +226,8 @@ type outputCapture struct {
 	combined       []byte
 	total          int
 	outputExceeded bool
+	drained        int    // Bytes written since the bound was passed.
+	flooded        func() // Ends the run.
 }
 
 func (capture *outputCapture) write(stderr bool, data []byte) {
@@ -233,6 +239,8 @@ func (capture *outputCapture) write(stderr bool, data []byte) {
 	}
 	if !capture.outputExceeded {
 		capture.total += len(data)
+	} else if capture.drained += len(data); capture.drained > floodLimit {
+		capture.flooded()
 	}
 	if stderr {
 		capture.stderr = keepTail(capture.stderr, data, errorTailLimit)

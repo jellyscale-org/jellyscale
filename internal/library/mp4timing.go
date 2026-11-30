@@ -89,12 +89,15 @@ func mp4ChapterIndex(trak []byte, count int, scale, movieScale int64) ([]indexed
 			}
 			insideEdit := cts >= edit.mediaTime && cts < editEnd
 			if insideEdit && !encountered {
+				// The samples before the edit count back from its start, and
+				// leave the edit's own clock where it was.
+				back := counter
 				for position := len(discarded) - 1; position >= 0; position-- {
-					if durations[position] > 0 && counter < math.MinInt64+durations[position] {
+					if durations[position] > 0 && back < math.MinInt64+durations[position] {
 						return nil, errInvalidMP4
 					}
-					counter -= durations[position]
-					index[discarded[position]].timestamp = counter
+					back -= durations[position]
+					index[discarded[position]].timestamp = back
 				}
 				encountered = true
 			}

@@ -25,6 +25,22 @@ func (limit *Limit) Error() string {
 // Limit names the bound for the reading the collection stores.
 func (limit *Limit) Limit() string { return limit.What }
 
+const (
+	// maxTracks is the most streams, tracks and attachments together, a file
+	// may hold.
+	maxTracks = 1_024
+
+	// An index past its limit is not kept, and everything else of the film is.
+	keyframeLimit = "keyframes"
+	imageCueLimit = "image cue points"
+)
+
+// The most entries each index may hold. Variables for the tests.
+var (
+	maxKeyframes      = 2_000_000
+	maxImageCuePoints = 2_000_000
+)
+
 // maxNameBytes is the most of a title, name, language or attachment name that is
 // kept; the rest is cut at a character boundary and reported.
 const maxNameBytes = 1 << 10
@@ -51,6 +67,9 @@ func readingRun(tool string, res mediatool.Result, err error) error {
 		return &Limit{What: "tool output"}
 	case err != nil && errors.Is(err, mediatool.ErrStalled):
 		return &Limit{What: "time"}
+	case strings.Contains(string(res.Stderr), "exceeds max_streams"):
+		// Said before ffmpeg's "Cannot allocate memory", which is not why.
+		return &Limit{What: "tracks"}
 	case outOfMemory(res):
 		return &Limit{What: "memory"}
 	case invalidData(err, res):
@@ -59,6 +78,12 @@ func readingRun(tool string, res mediatool.Result, err error) error {
 		return fmt.Errorf("%s: %w: %s", tool, err, strings.TrimSpace(string(res.Stderr)))
 	}
 	return nil
+}
+
+// pastLimit says whether err is our limit on what, and not any other bound.
+func pastLimit(err error, what string) bool {
+	var limit *Limit
+	return errors.As(err, &limit) && limit.What == what
 }
 
 // outOfMemory says whether the tool said it could not allocate, whatever its
