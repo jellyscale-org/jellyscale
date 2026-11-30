@@ -152,7 +152,7 @@ func (c cutCase) plan(t *testing.T, r *rig) cutPlan {
 	var p cutPlan
 	if c.copied {
 		var kf []int64
-		if err := r.pool.QueryRow(context.Background(), "SELECT keyframes FROM media_sources").Scan(&kf); err != nil {
+		if err := r.pool.QueryRow(context.Background(), "SELECT keyframes FROM checked_sources").Scan(&kf); err != nil {
 			t.Fatal(err)
 		}
 		for _, k := range kf {

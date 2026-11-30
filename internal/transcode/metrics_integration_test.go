@@ -359,7 +359,7 @@ func TestARunningExtractionIsCounted(t *testing.T) {
 // and cuts it off still takes it out.
 func TestARunningChapterJobIsCounted(t *testing.T) {
 	r := newRig(t, nil)
-	r.exec(t, `UPDATE media_sources SET streams = '[{"Type":"Video"}]', chapters = '[{"StartPositionTicks":0,"Name":"a"}]'`)
+	r.updateReadings(t, `tracks = '{"Picture":{"Type":"Video"}}', chapters = '[{"StartMs":0,"Name":"a"}]'`)
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *image2pipe*) exec sleep 60;; esac\nexec %q \"$@\"\n", real)

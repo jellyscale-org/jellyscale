@@ -61,10 +61,8 @@ func TestAFilmWhoseTracksAreStoredOrLeftOutIsNotReadWholeAgainAfterTheSweepOfJob
 			cueFilm{codec: "copy", seconds: 30, noise: "1M", cues: []testenv.Cue{top(6, 25)}}.write(t, media, "film")
 			s := newScanned(t, media, t.TempDir())
 			if phantom { // A track the film has no stream for, which ffmpeg names and the job leaves out.
-				if _, err := s.pool.Exec(context.Background(), `UPDATE media_sources SET streams = streams || jsonb_build_array((SELECT elem || '{"Index": 9}'::jsonb
-					FROM jsonb_array_elements(streams) elem WHERE elem->>'Index' = '2'))`); err != nil {
-					t.Fatal(err)
-				}
+				s.updateReadings(t, `tracks = jsonb_set(tracks, '{Tracks}', tracks->'Tracks' || jsonb_build_array((SELECT elem || '{"Index": 9}'::jsonb
+					FROM jsonb_array_elements(tracks->'Tracks') elem WHERE elem->>'Index' = '2')))`)
 			}
 			s.fresh(t)
 			s.burnt()

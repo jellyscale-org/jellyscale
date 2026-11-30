@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/testenv"
 )
 
@@ -34,9 +35,7 @@ func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	made := filmVersion(t)
 	for range films {
 		id := uuid.NewString()
-		r.exec(t, `INSERT INTO items (id) VALUES ($1)`, id)
-		r.exec(t, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams, chapters)
-			VALUES ($1, $1, (SELECT location FROM media_sources LIMIT 1), 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
+		r.addFilm(t, id, made, media.Reading{Picture: media.MediaStream{Type: "Video"}}, []byte(`[{"StartMs":0,"Name":"a"}]`))
 	}
 
 	// Every chapter job's ffmpeg waits for a file the test writes, so the jobs
@@ -115,7 +114,7 @@ func TestChapterImageFailureIsLoggedAsOne(t *testing.T) {
 	var logged bytes.Buffer
 	r.log = slog.New(slog.NewTextHandler(&logged, nil))
 	item := r.spec.Item
-	r.exec(t, `UPDATE media_sources SET streams = '[{"Type":"Video"}]', chapters = '[{"StartPositionTicks":0,"Name":"a"}]'`)
+	r.updateReadings(t, `tracks = '{"Picture":{"Type":"Video"}}', chapters = '[{"StartMs":0,"Name":"a"}]'`)
 	// A file where the pictures' directory should be: the asset store can't write.
 	assets := strings.TrimPrefix(r.sources.Made, "file://")
 	// The directory is shared with other tests: put it back as it was.
@@ -154,7 +153,7 @@ func (r *rig) stringOf(t *testing.T, sql string) string {
 // it cut off, or restarts would make starts unbounded; the job is queued again.
 func TestStoppingAWorkerKeepsTheChapterAttempt(t *testing.T) {
 	r := newRig(t, nil)
-	r.exec(t, `UPDATE media_sources SET streams = '[{"Type":"Video"}]', chapters = '[{"StartPositionTicks":0,"Name":"a"}]'`)
+	r.updateReadings(t, `tracks = '{"Picture":{"Type":"Video"}}', chapters = '[{"StartMs":0,"Name":"a"}]'`)
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *image2pipe*) exec sleep 60;; esac\nexec %q \"$@\"\n", real)

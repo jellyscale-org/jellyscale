@@ -24,6 +24,7 @@ import (
 	"jellyscale/internal/db"
 	"jellyscale/internal/dbtest"
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -200,16 +201,41 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	item := uuid.NewString()
 	r.user = uuid.NewString()
 	r.setMade(t, "file://"+dir)
-	exec(`INSERT INTO items (id, run_time_ticks) VALUES ($1, 900000000)`, item)
+	exec(`INSERT INTO items (id) VALUES ($1)`, item)
 	made, err := store.NewPosix(dir).Stat(context.Background(), "film.mkv")
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec(`INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams) VALUES ($1, $1, $4, 'film.mkv', $2, $3, 'mkv', '[]')`, item, made.Size, made.ETag, "file://"+dir)
+	exec(`INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag)
+		VALUES ($1, $1, $4, 'film.mkv', $2, $3)`, item, made.Size, made.ETag, "file://"+dir)
+	readingID := uuid.NewString()
+	exec(`INSERT INTO readings (id, kind, media_source_id, token, state, container, length_ms, tracks)
+		VALUES ($1, 'video', $2, $3, 'read', 'mkv', 90000, '{}')`, readingID, item, made.ETag)
+	exec(`UPDATE media_sources SET reading_id = $2, checked_token = object_etag WHERE id = $1`, item, readingID)
 	r.spec = playback.Spec{Item: db.CompactID(item), Source: db.CompactID(item), ETag: made.ETag, AudioIndex: 1,
 		VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 1280, Height: 720}
 	r.hash = r.spec.Hash()
 	return r
+}
+
+// addFilm adds another checked copy of the rig's film, with the reading a scan
+// would have stored for it.
+func (testRig *rig) addFilm(test *testing.T, id string, made store.Object, reading media.Reading, chapters []byte) {
+	test.Helper()
+	testRig.exec(test, `INSERT INTO items (id) VALUES ($1)`, id)
+	testRig.exec(test, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag)
+		VALUES ($1, $1, (SELECT location FROM media_sources LIMIT 1), 'film.mkv', $2, $3)`, id, made.Size, made.ETag)
+	readingID := uuid.NewString()
+	testRig.exec(test, `INSERT INTO readings (id, kind, media_source_id, token, state, container, tracks, chapters)
+		VALUES ($1, 'video', $2, $3, 'read', 'mkv', $4, $5)`, readingID, id, made.ETag, reading, chapters)
+	testRig.exec(test, `UPDATE media_sources SET reading_id = $2, checked_token = object_etag WHERE id = $1`, id, readingID)
+}
+
+// updateReadings changes stored facts as the tests' former unfiltered
+// media_sources updates did.
+func (testRig *rig) updateReadings(test *testing.T, assignment string, args ...any) {
+	test.Helper()
+	testRig.exec(test, "UPDATE readings SET "+assignment, args...)
 }
 
 // setMade names the location for what the rig's workers make, those in
@@ -252,9 +278,10 @@ func (testRig *rig) restatFrom(test *testing.T, films store.Store) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if _, err := testRig.pool.Exec(context.Background(), "UPDATE media_sources SET size = $2, object_etag = $3 WHERE id = $1::uuid", testRig.spec.Source, found.Size, found.ETag); err != nil {
+	if _, err := testRig.pool.Exec(context.Background(), "UPDATE media_sources SET size = $2, object_etag = $3, checked_token = $3 WHERE id = $1::uuid", testRig.spec.Source, found.Size, found.ETag); err != nil {
 		test.Fatal(err)
 	}
+	testRig.updateReadings(test, "token = $1 WHERE id = (SELECT reading_id FROM media_sources WHERE id = $2::uuid)", found.ETag, testRig.spec.Source)
 	testRig.spec.ETag = found.ETag
 	testRig.hash = testRig.spec.Hash()
 }

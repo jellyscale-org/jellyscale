@@ -28,12 +28,11 @@ func (r *rig) useFile(t *testing.T, name string) playback.Source {
 		t.Fatal(err)
 	}
 	streams, _ := json.Marshal(probe.Streams)
-	if _, err := r.pool.Exec(context.Background(), "UPDATE items SET run_time_ticks = $1", probe.RunTimeTicks); err != nil {
+	reading, _ := json.Marshal(probe.Reading())
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = $1 WHERE id = $2::uuid", name, r.spec.Source); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = $1, streams = $2", name, streams); err != nil {
-		t.Fatal(err)
-	}
+	r.updateReadings(t, "container = $1, length_ms = $2, tracks = $3", probe.Container, probe.LengthMs, reading)
 	r.restat(t)
 	parsed, err := playback.ParseStreams(streams)
 	if err != nil {

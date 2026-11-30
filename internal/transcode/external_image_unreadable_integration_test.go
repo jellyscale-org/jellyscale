@@ -46,16 +46,14 @@ func (r *rig) useBesideImage(t *testing.T, entry string, files map[string][]byte
 		t.Cleanup(func() { os.Remove(path) })
 	}
 	r.useFile(t, "film.mkv")
-	if _, err := r.pool.Exec(context.Background(), `UPDATE media_sources SET streams = streams || $1::jsonb`, "["+entry+"]"); err != nil {
-		t.Fatal(err)
-	}
+	r.updateReadings(t, `tracks = jsonb_set(tracks, '{Tracks}', COALESCE(tracks->'Tracks', '[]') || $1::jsonb)`, "["+entry+"]")
 }
 
 // marked says whether the film's media source marks stream 2 Unreadable.
 func (r *rig) marked(t *testing.T) bool {
 	t.Helper()
 	var marked bool
-	if err := r.pool.QueryRow(context.Background(), `SELECT streams @> '[{"Index": 2, "Type": "Subtitle", "Unreadable": true}]' FROM media_sources`).Scan(&marked); err != nil {
+	if err := r.pool.QueryRow(context.Background(), `SELECT tracks->'Tracks' @> '[{"Index": 2, "Type": "Subtitle", "Unreadable": true}]' FROM checked_sources`).Scan(&marked); err != nil {
 		t.Fatal(err)
 	}
 	return marked

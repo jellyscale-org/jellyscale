@@ -593,7 +593,8 @@ func TestAFallbackOverAReplacedVersionMarksNothingOnTheNewOne(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := r.pick(t, j, assets, r.source(t), 2); done <- err }()
 	waitFor(t, "the fallback's run for track 3 alone", 60*time.Second, func() bool { return shim.alone(3) == 1 })
-	r.exec(t, "UPDATE media_sources SET object_etag = 'v2'")
+	r.exec(t, "UPDATE media_sources SET object_etag = 'v2', checked_token = 'v2'")
+	r.updateReadings(t, "token = 'v2'")
 	if err := <-done; err != nil {
 		t.Fatalf("the pick during the fallback over v1: %v", err)
 	}
