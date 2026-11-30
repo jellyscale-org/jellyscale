@@ -5,8 +5,8 @@ jellyscale is being rebuilt: a new plan and new server code, with only the video
 | | State |
 |---|---|
 | The new server | Nothing built. The plan is in `tasks/`, in `tasks/order.txt` order |
-| The video engine | In the tree, with its tests. It still carries some of the earlier server's shapes, and no program runs it ([engine/gaps.md](engine/gaps.md)) |
-| The earlier server | Removed from the tree (D-20261128-remove-old-server). The tag `pre-rebuild` keeps it, with its documents, and builds it. `main` builds no server that can be run |
+| The video engine | In the tree, with its tests. It still carries some of the earlier server's shapes; the new worker scans and reads films, but playback jobs are not wired ([engine/gaps.md](engine/gaps.md)) |
+| The earlier server | Removed from the tree (D-20261128-remove-old-server). The tag `pre-rebuild` keeps it, with its documents, and builds it. `main` builds the new API and worker roles, but no playback is served |
 | Octave | Asked to pause building against the earlier contract until a new one is published |
 | The owner's test installation | Runs the `pre-rebuild` build until the new server can replace it |
 
@@ -20,7 +20,7 @@ Nothing of the new server. This section lists each capability as it lands, in th
 ### Collection
 
 - **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operating/collection.md](operating/collection.md)). Nothing serves the titles yet.
-- **Sign in and watch — what a video file holds:** after a scan, workers read each video's length, real picture, audio and subtitle tracks, keyframes and video end in the background. Disc images and folders are reported as a kind that cannot be read yet. Fingerprints, chapters and files beside a film are not attached yet.
+- **Sign in and watch — what a video file holds:** after a scan, workers read each video's length, real picture, audio and subtitle tracks, chapters, keyframes and video end in the background. MP4 chapter names are parsed within their own read bounds, and chapter tracks are not offered as subtitles. Disc images and folders are reported as a kind that cannot be read yet. Fingerprints and files beside a film are not attached yet.
 
 ### People
 

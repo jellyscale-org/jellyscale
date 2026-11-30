@@ -32,6 +32,10 @@ const maxIndexBytes = 64 << 20
 // where listing the keyframes with ffprobe reads the whole of it, which from
 // S3 is the whole object. A file without such an index gives ErrNoIndex.
 func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, container string) ([]int64, error) {
+	return readKeyframes(ctx, s, key, size, container, 0)
+}
+
+func readKeyframes(ctx context.Context, s store.Store, key string, size int64, container string, pictureNumber int) ([]int64, error) {
 	file := indexFile{ctx: ctx, store: s, key: key, size: size}
 	var keyframes []int64
 	var err error
@@ -39,7 +43,7 @@ func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, c
 	case "mkv":
 		keyframes, err = file.matroskaKeyframes()
 	case "mp4":
-		keyframes, err = file.mp4Keyframes()
+		keyframes, err = file.mp4Keyframes(pictureNumber)
 	default:
 		return nil, noIndex("the container is " + container)
 	}
@@ -388,7 +392,7 @@ func inside(b []byte, kind string) []byte {
 // conversion to ticks to fit an int64: far past any film.
 const maxMediaTicks = math.MaxInt64 / ticksPerSecond
 
-func (f *indexFile) mp4Keyframes() ([]int64, error) {
+func (f *indexFile) mp4Keyframes(pictureNumber int) ([]int64, error) {
 	if err := f.readHead(); err != nil {
 		return nil, err
 	}
@@ -426,11 +430,16 @@ func (f *indexFile) mp4Keyframes() ([]int64, error) {
 
 	movieScale := timescale(inside(moov, "mvhd"))
 	var video []byte
+	videoNumber := 0
 	boxes(moov, func(kind uint32, trak []byte) {
-		if kind == fourcc("trak") && video == nil {
-			if hdlr := inside(inside(trak, "mdia"), "hdlr"); len(hdlr) >= 12 && string(hdlr[8:12]) == "vide" {
+		if kind != fourcc("trak") {
+			return
+		}
+		if hdlr := inside(inside(trak, "mdia"), "hdlr"); len(hdlr) >= 12 && string(hdlr[8:12]) == "vide" {
+			if videoNumber == pictureNumber {
 				video = trak
 			}
+			videoNumber++
 		}
 	})
 	if video == nil || movieScale == 0 {

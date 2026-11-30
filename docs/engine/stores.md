@@ -18,6 +18,7 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **Every request is bounded** (`docs/design/JS-302.md`, Time). The store retries, the SDK does not. On disk each call runs on its own goroutine in one of 512 slots per location: a call that never returns keeps its slot and its thread.
 - **Every media tool reads its film through the loopback input** the store serves (`store.InputWithFailure`), on disk too: no tool is given a path or a presigned link, so no credential reaches its arguments. The input is for one key, size and version, so a row whose size or version is not the file's fails as the store's `changed`. A tool's failure is the store's when the input's reader gave up on a read during the run, and the file's otherwise. What the extra hop costs a read from disk was not measured.
 - **On disk too, a film replaced, or only re-stamped, under a running read ends it** at the read's next request, as `changed`. What a viewer sees then is for Playback's design to say.
+- **MP4 chapter text has its own pinned range reads.** A worker plans at most 2,000 entries before reading one, joins ranges across gaps of at most 4 KiB, caps them at 16 MiB, and runs at most eight at once. Every range carries the copy's version token; a first read failure cancels and waits for the others.
 
 ## What S3 does
 

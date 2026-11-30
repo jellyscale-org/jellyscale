@@ -27,12 +27,38 @@ func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *
 		return Probe{}, fmt.Errorf("open input: %w", err)
 	}
 	defer closeInput()
-	probe, err := ProbeInput(ctx, input)
+	description, isMP4, err := readMP4Description(ctx, films, object, &read)
 	if failed := read.first(); err != nil && failed != nil {
 		return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
 	}
 	if err != nil {
 		return Probe{}, err
+	}
+	var hidden map[int]bool
+	if isMP4 {
+		hidden = description.hidden
+	}
+	probe, parsed, err := probeInput(ctx, input, isMP4, hidden)
+	if failed := read.first(); err != nil && failed != nil {
+		return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
+	}
+	if err != nil {
+		return Probe{}, err
+	}
+	if isMP4 {
+		chapterData, err := description.readChapters(ctx, films, object, &read)
+		if failed := read.first(); err != nil && failed != nil {
+			return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
+		}
+		if err != nil {
+			return Probe{}, err
+		}
+		probe.Chapters = chapterData.chapters
+	} else {
+		probe.Chapters, err = storedChaptersOf(parsed)
+		if err != nil {
+			return Probe{}, err
+		}
 	}
 	if probe.wantsKeyframes() {
 		fillIndex(ctx, films, object, input, &probe, log)
@@ -68,7 +94,7 @@ func (probe Probe) Reading() media.Reading {
 // gets an empty one and is re-encoded; a failed read leaves it unset, to be
 // tried again.
 func fillIndex(ctx context.Context, films store.Store, object store.Object, input string, probe *Probe, log *slog.Logger) {
-	keyframes, err := ReadKeyframes(ctx, films, object.Key, object.Size, probe.Container)
+	keyframes, err := readKeyframes(ctx, films, object.Key, object.Size, probe.Container, probe.PictureNumber)
 	if err == nil {
 		// Reading the video's end costs the film from the last keyframe on,
 		// twice. A longer gap can't be cut into segments, so don't pay for it.
@@ -79,7 +105,7 @@ func fillIndex(ctx context.Context, films store.Store, object store.Object, inpu
 			// The interval begins just after its seek point. Start before the
 			// final keyframe so a frame on that boundary is still read.
 			beforeLast := max(last-ticksPerSecond/100, 0)
-			probe.VideoEnd, err = readVideoEnd(ctx, input, beforeLast, probe.PictureNumber)
+			probe.VideoEnd, err = readVideoEnd(ctx, input, beforeLast, probe.PictureNumber, true)
 		}
 	}
 	switch {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -49,7 +50,7 @@ var readableTimeout = 30 * time.Second
 // picturableSQL says that the source m has chapters and a video stream to take
 // frames from. With pictures wanted, such a source is to have them. Both the
 // queueing and the job read it, so they agree.
-const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND jsonb_path_exists(m.streams, '$[*] ? (@.Type == "Video")'))`
+const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND m.tracks->'Picture'->>'Type' = 'Video')`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
 // store: the ETag is in it, so a changed file gets new pictures and the old
@@ -120,16 +121,16 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 	var attempts int
 	var progress []string // Chapters handled so far for this file version, in order: a key, or "" for a skip.
 	var done bool
-	var streamsJSON, chaptersJSON []byte
+	var tracksJSON, chaptersJSON []byte
 	err := pool.QueryRow(ctx, `SELECT COALESCE(m.location, ''), $2 AND COALESCE(`+picturableSQL+`, false),
-			COALESCE(m.object_etag, ''), COALESCE(m.store_key, ''), COALESCE(m.size, 0), COALESCE(m.streams, '[]'), COALESCE(m.chapters, '[]'),
+			COALESCE(m.object_etag, ''), COALESCE(m.store_key, ''), COALESCE(m.size, 0), COALESCE(m.tracks, '{}'), COALESCE(m.chapters, '[]'),
 			COALESCE(c.state = 'done' AND c.etag = m.object_etag, false), COALESCE(c.etag, ''), COALESCE(c.attempts, 0),
 			CASE WHEN c.etag = m.object_etag THEN c.keys ELSE '{}' END
 		FROM (SELECT $1::uuid AS id) s
 		LEFT JOIN chapter_images c ON c.source_id = s.id
 		LEFT JOIN checked_sources m ON m.id = s.id
 		WHERE c.source_id IS NOT NULL OR m.id IS NOT NULL`, sourceID, wanted).Scan(
-		&mediaURI, &wanted, &etag, &key, &size, &streamsJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress)
+		&mediaURI, &wanted, &etag, &key, &size, &tracksJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // No row and no source: nothing was made and nothing is wanted.
 	}
@@ -181,15 +182,15 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		return nil
 	}
 
-	var chapters []struct{ StartPositionTicks int64 }
+	var chapters []struct{ StartMs int64 }
 	if err := json.Unmarshal(chaptersJSON, &chapters); err != nil {
 		return err
 	}
-	streams, err := playback.ParseStreams(streamsJSON)
-	if err != nil {
+	var reading media.Reading
+	if err := json.Unmarshal(tracksJSON, &reading); err != nil {
 		return err
 	}
-	toneMap := playback.Source{Streams: streams}.ToneMap()
+	toneMap := playback.Source{Streams: reading.Streams()}.ToneMap()
 	media, err := openStore(mediaURI)
 	if err != nil {
 		return err
@@ -218,7 +219,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 			keys[i] = picture
 			continue
 		}
-		frame, err := chapterFrame(ctx, input, chapter.StartPositionTicks, toneMap)
+		frame, err := chapterFrame(ctx, input, chapter.StartMs*10_000, toneMap)
 		if ctx.Err() != nil {
 			return ctx.Err() // The job was cut off, or its lease lost.
 		}

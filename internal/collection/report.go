@@ -121,5 +121,44 @@ func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet.\n", key, location)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, `SELECT m.store_key, m.location, COALESCE(r.reason, ''), COALESCE(r.limits_hit[1], '')
+		FROM media_sources m JOIN readings r ON r.id = m.reading_id
+		WHERE m.state = 'present' AND r.state = 'failed' ORDER BY m.location, m.store_key`)
+	if err != nil {
+		return err
+	}
+	var reason, limit string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &reason, &limit}, func() error {
+		words, again := readingFailureWords(reason, limit)
+		if _, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n", key, location, words); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(out, again)
+		return err
+	})
 	return err
+}
+
+func readingFailureWords(reason, limit string) (string, string) {
+	switch reason {
+	case "not-a-video":
+		return "it is not a video that can be read", "It is not read again until the file changes."
+	case "no-picture":
+		return "it has no picture", "It is not read again until the file changes."
+	case "over-limit":
+		words := "reading it passes jellyscale's limit"
+		if limit != "" {
+			words += " on " + limit
+		}
+		words += "; this does not mean the file is damaged"
+		if limit == "time" || limit == "memory" {
+			return words, "It is tried again."
+		}
+		return words, "It is read again when the limit is raised."
+	default:
+		return "reading it failed", "It is tried again."
+	}
 }

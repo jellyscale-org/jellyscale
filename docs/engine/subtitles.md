@@ -5,6 +5,7 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 ## Text tracks inside a film
 
 - **Read out of the file once, by a worker**, whatever the number of requests and replicas. The first request queues one job and waits on the result in the asset store. Only workers run media tools.
+- **An MP4 text track named by a video track's `tref`/`chap` link is a chapter track, not a subtitle.** Reading hides it from the track list and parses its samples as chapters. The same text track without the link remains an ordinary subtitle.
 - **One ffmpeg writes every text track of the film** into every format, stored as one object per track, so a reader never sees half of one. The key includes the file's revision, so a changed file gets fresh text.
 - **Its own table and slots (4 per worker)**, never the transcode slots: an extraction must proceed while every transcode slot is busy, because a player may fetch a subtitle once and not retry.
 - **A killed worker's extraction is taken over** about a second later, up to three attempts.

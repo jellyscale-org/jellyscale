@@ -16,6 +16,12 @@ The report shows the latest scan: what it hid, held, left out, couldn't read and
 
 Every worker must declare the same films locations. While running workers differ, as during a rollout that changes them, scans wait and nothing is hidden. Moving the made location means stopping every worker.
 
+## Reading files
+
+A scan lists a film before it is read. Workers read each video's picture, sound, subtitle tracks and chapters in the background; there is no switch to turn reading on. The report says what could not be read and why.
+
+MP4 chapter names are read by jellyscale rather than by the media tool. They have their own bound: at most 2,000 entries and 16 MiB, with at most eight reads at once. A file past that bound is reported as passing jellyscale's limit, not as damaged, and is read again when the limit is raised.
+
 ## Naming films
 
 | Name | Listed as |

@@ -118,7 +118,7 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 		}
 	}
 	if films == nil {
-		reader.finish(context.WithoutCancel(ctx), job, false, "read-failed", library.Probe{})
+		reader.finish(context.WithoutCancel(ctx), job, false, "read-failed", nil, library.Probe{})
 		return
 	}
 	probe, err := library.ReadFilm(working, films, store.Object{Key: job.key, Size: job.size, ETag: job.etag}, slog.New(slog.DiscardHandler))
@@ -126,15 +126,16 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 		return
 	}
 	if err != nil {
-		reader.finish(context.WithoutCancel(ctx), job, false, "read-failed", library.Probe{})
-		slog.Warn("a film could not be read", "location", job.location, "reading", job.readingID, "reason", "read-failed")
+		reason, limits := readingFailure(err)
+		reader.finish(context.WithoutCancel(ctx), job, false, reason, limits, library.Probe{})
+		slog.Warn("a film could not be read", "location", job.location, "reading", job.readingID, "reason", reason)
 		return
 	}
 	if probe.Picture.Type == "" {
-		reader.finish(context.WithoutCancel(ctx), job, false, "no-picture", probe)
+		reader.finish(context.WithoutCancel(ctx), job, false, "no-picture", nil, probe)
 		return
 	}
-	reader.finish(context.WithoutCancel(ctx), job, true, "", probe)
+	reader.finish(context.WithoutCancel(ctx), job, true, "", nil, probe)
 }
 
 func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, readingID string) {
@@ -157,7 +158,10 @@ func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, re
 	}
 }
 
-func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, reason string, probe library.Probe) {
+func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, reason string, limits []string, probe library.Probe) {
+	if limits == nil {
+		limits = []string{}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
@@ -179,18 +183,19 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'failed', reason = $2,
 				retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL,
 				container = NULL, length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL,
-				keyframes = NULL, video_end = NULL, image_cues = NULL, keyframe_state = NULL, cue_state = NULL
-				WHERE id = $1::uuid`, job.readingID, reason, readerRetry.Seconds())
+				keyframes = NULL, video_end = NULL, image_cues = NULL, keyframe_state = NULL, cue_state = NULL,
+				limits_hit = $4
+				WHERE id = $1::uuid`, job.readingID, reason, readerRetry.Seconds(), limits)
 			if err != nil {
 				return err
 			}
 		} else {
 			reading := probe.Reading()
-			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, retry_at = NULL,
+			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, retry_at = NULL, limits_hit = '{}',
 				worker = NULL, lease_expires_at = NULL, track_list_id = $2, container = $3, length_ms = $4,
-				start_ms = $5, tracks = $6, keyframes = $7, video_end = $8, image_cues = $9,
-				keyframe_state = $10, cue_state = $11 WHERE id = $1::uuid`, job.readingID, uuid.NewString(),
-				probe.Container, probe.LengthMs, probe.StartMs, reading, probe.Keyframes, probe.VideoEnd,
+				start_ms = $5, tracks = $6, chapters = $7, keyframes = $8, video_end = $9, image_cues = $10,
+				keyframe_state = $11, cue_state = $12 WHERE id = $1::uuid`, job.readingID, uuid.NewString(),
+				probe.Container, probe.LengthMs, probe.StartMs, reading, probe.Chapters, probe.Keyframes, probe.VideoEnd,
 				probe.ImageCues, indexState(probe.Keyframes), imageCueState(probe.ImageCues))
 			if err != nil {
 				return err
@@ -205,6 +210,14 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("storing a film reading failed", "location", job.location, "reading", job.readingID, "error", err)
 	}
+}
+
+func readingFailure(err error) (string, []string) {
+	var limit *library.ChapterLimit
+	if errors.As(err, &limit) {
+		return "over-limit", []string{limit.Limit()}
+	}
+	return "read-failed", nil
 }
 
 func indexState[T any](values []T) *string {

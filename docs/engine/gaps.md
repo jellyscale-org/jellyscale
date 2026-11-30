@@ -18,16 +18,14 @@ Known gaps of the carried-over code, as facts for whoever plans and designs. Not
 - **A spec is built from a request's query string** (`playback.ParseParams`, `Query`, `MasterURL`), validated every time. The product wants it built from a stored plan.
 - **The decision reads another server's device statement** (`playback.ParseRequest`, `Decide`) and answers in its shapes and reason names.
 - **Viewers and stops are keyed by a play session, a user and a device** as the earlier API named them (`transcode_viewers`).
-- **Stored tracks and chapters keep the earlier server's field names** (`media_sources.streams` and `.chapters`), labels such as `VideoRangeType` and menu titles included.
+- **Stored tracks and chapters keep the earlier server's field names** (`readings.tracks` and `.chapters`), labels such as `VideoRangeType` and menu titles included. Chapter starts are now milliseconds and an absent name is null.
 - **Tests replay recorded observations in `compat/captures/`**, including the device statement most transcode tests use.
 - **The engine's log lines, metrics and refusal reasons** use the earlier API's words.
-- **The engine still takes one file to a title.** A title may now have several `media_sources` rows (versions, copies, hidden ones): `library.Sources.Source` takes the first by ID, hidden or not, when none is named, and `library.MarkUnreadable` writes every row of the item.
-- **What was read of a file is not cleared when its content changes.** A scan gives a replaced file's row its new version and leaves `streams`, `keyframes`, `chapters` and `image_cues` as they were. A new row has none: nothing reads a film a scan finds.
 - A database of the earlier server is not migrated.
 
-## No program runs it
+## Playback work is not wired
 
-The earlier server's command went with it, and with it the wiring of a worker: registering and showing itself (`Worker.Present`, `Run`, `RunSubtitles`, `RunChapterImages`), the liveness connection's own URL, serving metrics, pool size, capacity and budget settings, and queueing chapter pictures after films are read. The tag `pre-rebuild` has it (`cmd/jellyscale/main.go`). Nothing decides when a film is read, or read again, either: `library.ReadFilm` and `ListSidecars` read one film when asked.
+The new worker role scans films and reads their facts in the background. It does not yet run the carried-over transcode, subtitle or chapter-picture jobs: registering and showing a transcode worker (`Worker.Present`, `Run`, `RunSubtitles`, `RunChapterImages`), the liveness connection's own URL, serving metrics, pool size, capacity and budget settings, and choosing when chapter pictures are wanted are not wired. The tag `pre-rebuild` has the earlier command (`cmd/jellyscale/main.go`).
 
 Some of the engine now has **no caller and no test**, because only the earlier server called it: `transcode.Register` (a process that is no worker showing itself), `LivenessHeartbeat`, `WorkerAlive` and `ReadWorkers` (what a play can be offered), and `Jobs.Init` and `playback.CanRecode` (the fallback of a copy).
 
