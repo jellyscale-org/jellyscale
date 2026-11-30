@@ -116,7 +116,8 @@ func TestMissingFilesThatConfirmingEndsAreSuggestedAsGoneAndEndWhenConfirmed(t *
 
 func TestWithSomethingUnreadableTheReportSaysToFixItBeforeConfirming(t *testing.T) {
 	onDiskFilms(t, steps(
-		filmSet("films", "Wf", 4),
+		// Three of the five go, more than half, so they are held.
+		filmSet("films", "Wf", 3),
 		[]op{
 			put("films", "sub/Wg 01 (2001).mkv", content("wg-1", 2048)),
 			put("films", "sub/Wg 02 (2001).mkv", content("wg-2", 2048)),

@@ -74,16 +74,20 @@ A film or show that could be joined with two that name different identifiers is 
 
 A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns.
 
-A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too. If they are really gone:
+A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too.
+
+The report groups waiting files by what would end their wait. Files in a location that didn't answer wait for it to answer again, or for you to take it out of the configuration. Files in a folder that couldn't be read, or that couldn't be read themselves, wait for you to fix access. Files behind a skipped link wait for the files to be there without the link, or for you to take the location out of the configuration. Confirming files gone ends none of these waits.
+
+For missing files that a scan looked for and didn't find, the report offers:
 
 ```
 jellyscale scan request --config <file> --gone <location>
 ```
 
-First fix anything the report says it **could not read**. `--gone` covers the whole location, so it also ends the wait for a file that only moved and can't be read yet, and a film could then be joined with another for good.
+First fix anything the report says **could not be read**. A folder or file that couldn't be read in the same location may hold a missing file. An unread video in another location may be a missing file of the same size that moved. Until those are fixed, confirming files gone could hide the wrong title, and a film could then be joined with another for good.
 
 A location you take out of the configuration is not held: its films are hidden unless a declared location has them. Copy them first.
 
-**Nothing is renamed or joined while files may only be away.** That is so while a location doesn't answer, answers empty, or has lost more than half of its files, even when their copies are elsewhere: it may be a disk that isn't mounted. It is also so for a film with a held file, or one that couldn't be read. Each film keeps its old name and plays through its copy, and the report says what is waited for. The change goes through when the files are there again, when you take the location out of the configuration, or when you confirm with `--gone`. So if you move and rename most of a location's films elsewhere, run `--gone` once you are done.
+**Nothing is renamed or joined while files may only be away.** That is so while a location doesn't answer, answers empty, or has lost more than half of its files, even when their copies are elsewhere: it may be a disk that isn't mounted. It is also so for a film with a held file, or one that couldn't be read. Each film keeps its old name and plays through its copy, and the report says what is waited for. The change goes through when the files are there again, when you take the location out of the configuration, or, for missing files the report offers it for, when you confirm with `--gone` after fixing anything it names. So if you move and rename most of a location's films elsewhere, run `--gone` once you are done and have fixed anything the report names.
 
 For an unmounted volume to be noticed, point a disk location at a folder inside the volume, not at the mount point.
