@@ -37,6 +37,7 @@ type Reader struct {
 type readingJob struct {
 	sourceID, readingID, location, key, etag string
 	size                                     int64
+	changes                                  int64
 }
 
 // Run keeps two readers busy until ctx ends.
@@ -75,23 +76,32 @@ func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
 	var job *readingJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var candidate readingJob
-		err := tx.QueryRow(ctx, `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag, m.size
+		var attempts int
+		err := tx.QueryRow(ctx, `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag, m.size, m.changes, r.attempts
 			FROM readings r JOIN media_sources m ON m.reading_id = r.id
-			WHERE r.kind = 'video' AND r.state IN ('waiting', 'failed') AND m.state = 'present'
+			WHERE r.kind = 'video' AND m.state = 'present'
 				AND (r.retry_at IS NULL OR r.retry_at <= clock_timestamp())
+				AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())
 				AND (r.lease_expires_at IS NULL OR r.lease_expires_at < clock_timestamp())
+				AND (r.state = 'waiting' OR (r.state = 'failed' AND r.retry_at IS NOT NULL))
 			ORDER BY r.retry_at NULLS FIRST, m.added_at, r.id
 			FOR UPDATE OF r SKIP LOCKED LIMIT 1`).Scan(
-			&candidate.sourceID, &candidate.readingID, &candidate.location, &candidate.key, &candidate.etag, &candidate.size)
+			&candidate.sourceID, &candidate.readingID, &candidate.location, &candidate.key, &candidate.etag,
+			&candidate.size, &candidate.changes, &attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		// The claim counts the attempt and sets the next retry time, so a
+		// worker that dies leaves the reading to wait rather than to be taken
+		// again at once.
+		delay := retryDelay(attempts + 1)
 		tag, err := tx.Exec(ctx, `UPDATE readings SET attempts = attempts + 1, state = 'waiting', worker = $2,
-			lease_expires_at = clock_timestamp() + make_interval(secs => $3), retry_at = NULL
-			WHERE id = $1::uuid`, candidate.readingID, reader.Worker, readerLease.Seconds())
+			lease_expires_at = clock_timestamp() + make_interval(secs => $3),
+			retry_at = clock_timestamp() + make_interval(secs => $4)
+			WHERE id = $1::uuid`, candidate.readingID, reader.Worker, readerLease.Seconds(), delay.Seconds())
 		if err != nil {
 			return err
 		}
@@ -132,6 +142,12 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 		return
 	}
 	if err != nil {
+		if reason := storeReason(err); reason != "" {
+			// The store's fault is the copy's, never the file's.
+			reader.finishStoreFault(context.WithoutCancel(ctx), job, reason)
+			slog.Warn("a store could not give a film", "location", job.location, "reading", job.readingID, "reason", reason)
+			return
+		}
 		reason, limits := readingFailure(err)
 		reader.finish(context.WithoutCancel(ctx), job, false, reason, limits, library.Probe{})
 		slog.Warn("a film could not be read", "location", job.location, "reading", job.readingID, "reason", reason)
@@ -164,6 +180,8 @@ func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, re
 	}
 }
 
+// finish records what an attempt found: the reading's facts, or why the file
+// could not be read.
 func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, reason string, limits []string, probe library.Probe) {
 	if read {
 		limits = probe.Limits
@@ -174,29 +192,19 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
-		var worker, etag, sourceID string
-		var leaseLive bool
-		var attempts int
-		err := tx.QueryRow(ctx, `SELECT r.worker, r.lease_expires_at > clock_timestamp(), m.object_etag, m.id::text, r.attempts
-			FROM readings r JOIN media_sources m ON m.reading_id = r.id
-			WHERE r.id = $1::uuid FOR UPDATE OF r`, job.readingID).Scan(&worker, &leaseLive, &etag, &sourceID, &attempts)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		attempts, ok, err := reader.claimable(ctx, tx, job)
+		if err != nil || !ok {
 			return err
-		}
-		if worker != reader.Worker || !leaseLive || etag != job.etag || sourceID != job.sourceID {
-			return nil
 		}
 		if !read {
 			retry := retryDelay(attempts)
 			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'failed', reason = $2,
-				retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL,
+				retry_at = CASE WHEN $5 THEN clock_timestamp() + make_interval(secs => $3) END,
+				worker = NULL, lease_expires_at = NULL,
 				container = NULL, length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL,
 				keyframes = NULL, video_end = NULL, image_cues = NULL, keyframe_state = NULL, cue_state = NULL,
 				limits_hit = $4
-				WHERE id = $1::uuid`, job.readingID, reason, retry.Seconds(), limits)
+				WHERE id = $1::uuid`, job.readingID, reason, retry.Seconds(), limits, retriedOnItsOwn(reason, limits))
 			if err != nil {
 				return err
 			}
@@ -212,15 +220,65 @@ func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, rea
 				return err
 			}
 		}
+		// The copy was checked: the reading holds what was found, and the copy
+		// holds no reason of its own. A store's fault is the copy's, and the
+		// copy's retry says when it is asked again.
 		_, err = tx.Exec(ctx, `UPDATE media_sources SET checked_token = object_etag, seen_token = object_etag,
-			reason = NULLIF($2, ''), retry_at = CASE WHEN $3 THEN clock_timestamp() + make_interval(secs => $4) END,
-			worker = NULL, lease_expires_at = NULL WHERE reading_id = $1::uuid AND state = 'present'`,
-			job.readingID, reason, !read, retryDelay(attempts).Seconds())
+			reason = NULL, retry_at = NULL, worker = NULL, lease_expires_at = NULL
+			WHERE reading_id = $1::uuid AND state = 'present'`, job.readingID)
 		return err
 	})
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("storing a film reading failed", "location", job.location, "reading", job.readingID, "error", err)
 	}
+}
+
+// finishStoreFault records a store's fault on the copy, not on the file: the
+// reading is left as it was, and the copy waits for its retry.
+func (reader *Reader) finishStoreFault(ctx context.Context, job readingJob, reason string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		attempts, ok, err := reader.claimable(ctx, tx, job)
+		if err != nil || !ok {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE readings SET retry_at = NULL, worker = NULL, lease_expires_at = NULL
+			WHERE id = $1::uuid`, job.readingID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE media_sources SET reason = $2,
+			retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL
+			WHERE reading_id = $1::uuid AND state = 'present'`, job.readingID, reason, retryDelay(attempts).Seconds())
+		return err
+	})
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("recording a store's fault failed", "location", job.location, "reading", job.readingID, "error", err)
+	}
+}
+
+// claimable says whether this attempt may still commit: it holds the lease,
+// the copy is the one it started from, and nothing else has seen the copy
+// since. It returns how many attempts the reading has had.
+func (reader *Reader) claimable(ctx context.Context, tx pgx.Tx, job readingJob) (int, bool, error) {
+	var worker, etag, sourceID string
+	var leaseLive bool
+	var attempts int
+	var changes int64
+	err := tx.QueryRow(ctx, `SELECT r.worker, r.lease_expires_at > clock_timestamp(), m.object_etag, m.id::text, r.attempts, m.changes
+		FROM readings r JOIN media_sources m ON m.reading_id = r.id
+		WHERE r.id = $1::uuid FOR UPDATE OF r`, job.readingID).Scan(&worker, &leaseLive, &etag, &sourceID, &attempts, &changes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if worker != reader.Worker || !leaseLive || etag != job.etag || sourceID != job.sourceID || changes != job.changes {
+		return 0, false, nil
+	}
+	return attempts, true, nil
 }
 
 // retryDelay is how long a failed reading waits: a minute, doubling to a day, so
@@ -244,6 +302,53 @@ func readingFailure(err error) (string, []string) {
 		return "not-a-video", nil
 	}
 	return "read-failed", nil
+}
+
+// retriedOnItsOwn says whether a failure is tried again without the file
+// changing: a tool that failed for no reason we know, and our own time and
+// memory limits. A file that cannot be read is remembered until the file
+// changes, and a limit that is ours until it is raised.
+func retriedOnItsOwn(reason string, limits []string) bool {
+	switch reason {
+	case "read-failed":
+		return true
+	case "over-limit":
+		return len(limits) > 0 && (limits[0] == "time" || limits[0] == "memory")
+	}
+	return false
+}
+
+// storeReason is a store's fault in the reason a copy holds, or "" when the
+// failure was not the store's.
+func storeReason(err error) string {
+	switch {
+	case errors.Is(err, store.ErrRefused):
+		return "store-refused"
+	case errors.Is(err, store.ErrTimeout):
+		return "store-timeout"
+	case errors.Is(err, store.ErrInterrupted):
+		return "cut-short"
+	case errors.Is(err, store.ErrChanged), errors.Is(err, store.ErrNotFound):
+		return "changed"
+	case errors.Is(err, store.ErrFailed), errors.Is(err, store.ErrUnreachable):
+		return "store-failed"
+	}
+	return ""
+}
+
+// storeWords are a store's fault in the operator's words.
+func storeWords(reason string) string {
+	switch reason {
+	case "store-refused":
+		return "the store refused access"
+	case "store-timeout":
+		return "the store did not answer in time"
+	case "cut-short":
+		return "the read was cut short"
+	case "changed":
+		return "it changed while it was read"
+	}
+	return "the store failed"
 }
 
 func indexState[T any](values []T) *string {

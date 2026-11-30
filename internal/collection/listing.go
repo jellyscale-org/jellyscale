@@ -3,7 +3,6 @@ package collection
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -257,15 +256,5 @@ func inExtrasFolder(candidate video, holders map[string]bool) bool {
 
 // faultWords are a store's fault in the operator's words.
 func faultWords(err error) string {
-	switch {
-	case errors.Is(err, store.ErrRefused):
-		return "the store refused access"
-	case errors.Is(err, store.ErrTimeout):
-		return "the store did not answer in time"
-	case errors.Is(err, store.ErrInterrupted):
-		return "the read was cut short"
-	case errors.Is(err, store.ErrChanged), errors.Is(err, store.ErrNotFound):
-		return "it changed while it was read"
-	}
-	return "the store failed"
+	return storeWords(storeReason(err))
 }

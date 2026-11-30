@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -102,7 +103,8 @@ func (scan reported) print(ctx context.Context, tx pgx.Tx, disagree bool, out io
 func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	var read, failed, unsupported int
 	err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE r.state = 'read'),
-			count(*) FILTER (WHERE r.state = 'failed'), count(*) FILTER (WHERE r.state = 'unsupported')
+			count(*) FILTER (WHERE r.state = 'failed' OR m.reason <> ''),
+			count(*) FILTER (WHERE r.state = 'unsupported')
 		FROM media_sources m JOIN readings r ON r.id = m.reading_id WHERE m.state = 'present'`).Scan(&read, &failed, &unsupported)
 	if err != nil {
 		return err
@@ -137,15 +139,16 @@ func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	rows, err = tx.Query(ctx, `SELECT m.store_key, m.location, COALESCE(r.reason, ''), COALESCE(r.limits_hit[1], '')
+	rows, err = tx.Query(ctx, `SELECT m.store_key, m.location, COALESCE(r.reason, ''), COALESCE(r.limits_hit[1], ''), COALESCE(m.reason, '')
 		FROM media_sources m JOIN readings r ON r.id = m.reading_id
-		WHERE m.state = 'present' AND r.state = 'failed' ORDER BY m.location, m.store_key`)
+		WHERE m.state = 'present' AND (r.state = 'failed' OR m.reason <> '') ORDER BY m.location, m.store_key`)
 	if err != nil {
 		return err
 	}
-	var reason, failedLimit string
-	_, err = pgx.ForEachRow(rows, []any{&key, &location, &reason, &failedLimit}, func() error {
-		words, again := readingFailureWords(reason, failedLimit)
+	var reason, failedLimit, storeReason string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &reason, &failedLimit, &storeReason}, func() error {
+		fault := cmp.Or(reason, storeReason)
+		words, again := readingFailureWords(fault, failedLimit)
 		if _, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n", key, location, words); err != nil {
 			return err
 		}
@@ -171,7 +174,8 @@ func readingFailureWords(reason, limit string) (string, string) {
 			return words, "It is tried again."
 		}
 		return words, "It is read again when the limit is raised."
-	default:
-		return "reading it failed", "It is tried again."
+	case "store-refused", "store-timeout", "cut-short", "changed", "store-failed":
+		return storeWords(reason), "It is tried again."
 	}
+	return "reading it failed", "It is tried again."
 }

@@ -78,16 +78,27 @@ const readingStall = 60 * time.Second
 // stream needs, low enough that a hostile file can't take the machine.
 const readingAddressSpace = 2 << 30
 
-// runReadingProbe runs ffprobe for a reading: at the lowest priority, with the
-// address-space bound, and ended when it stalls. A reading passes one decode
-// thread so its memory does not grow with the machine's cores.
-func runReadingProbe(ctx context.Context, args []string, threads int) (mediatool.Result, error) {
-	if threads > 0 {
-		args = append([]string{"-threads", strconv.Itoa(threads)}, args...)
+// runProbe runs ffprobe. A reading's probe runs at the lowest priority, with
+// the address-space bound, and ended when it stalls; a plain probe of a file
+// the engine made runs as it always did. threads is how many decode threads
+// the probe may use: one for a reading, so its memory does not grow with the
+// machine's cores, and none for a plain probe.
+func runProbe(ctx context.Context, args []string, threads int) (mediatool.Result, error) {
+	if threads == 0 {
+		res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{})
+		if err != nil {
+			return res, fmt.Errorf("ffprobe: %w: %s", err, strings.TrimSpace(string(res.Stderr)))
+		}
+		return res, nil
 	}
-	return mediatool.Run(ctx, "ffprobe", args, mediatool.Options{
+	args = append([]string{"-threads", strconv.Itoa(threads)}, args...)
+	res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{
 		Background: true, Stall: readingStall, AddressSpace: readingAddressSpace,
 	})
+	if err := readingRun("ffprobe", res, err); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // wantsKeyframes: only the codecs playback copies need an index, and only
@@ -174,8 +185,8 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 		args = append(args, "-ignore_chapters", "1")
 	}
 	args = append(args, "-show_format", "-show_streams", "-show_chapters", "-of", "json", "--", input)
-	res, err := runReadingProbe(ctx, args, threads)
-	if err := readingRun("ffprobe", res, err); err != nil {
+	res, err := runProbe(ctx, args, threads)
+	if err != nil {
 		return Probe{}, ffprobeOutput{}, err
 	}
 	var parsed ffprobeOutput
@@ -491,8 +502,8 @@ func readHDR10PlusInput(ctx context.Context, input string, videoNumber int, igno
 	}
 	args = append(args, "-select_streams", "v:"+strconv.Itoa(videoNumber), "-read_intervals", "%+#1",
 		"-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", "--", input)
-	res, err := runReadingProbe(ctx, args, threads)
-	if err := readingRun("ffprobe", res, err); err != nil {
+	res, err := runProbe(ctx, args, threads)
+	if err != nil {
 		return false, err
 	}
 	var frames struct {
@@ -620,8 +631,8 @@ func readVideoEnd(ctx context.Context, input string, lastKeyframe int64, videoNu
 	}
 	args = append(args, "-select_streams", "v:"+strconv.Itoa(videoNumber), "-read_intervals", from+"%",
 		"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", "--", input)
-	res, err := runReadingProbe(ctx, args, threads)
-	if err := readingRun("ffprobe", res, err); err != nil {
+	res, err := runProbe(ctx, args, threads)
+	if err != nil {
 		return 0, err
 	}
 	// The last frame shown ends the video. A packet without a duration is
