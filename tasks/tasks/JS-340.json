@@ -1,0 +1,29 @@
+{
+  "id": "JS-340",
+  "title": "Sign-in stays dependable, and what the operator sees about accounts can be relied on",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"Only the people the operator lets in can sign in\", \"Access is enforced everywhere\" and \"Nothing breaks the viewers' evening\".",
+  "acceptanceCriteria": [
+    "Who is an operator follows the newest thing the server has learned from the provider, on every device and replica; nothing learned earlier ever replaces it, however sign-ins and checks overlap.",
+    "Nothing someone who isn't signed in sends, however slowly or however much, keeps others from reaching the server, browsing or playing. This holds with no proxy in front, and a phone on a weak connection can still sign in. The limits are stated.",
+    "What people who aren't signed in can make the server ask of the identity provider stays within a stated bound, also while the provider is slow or down and just after a start, and when a request is repeated. A real person isn't locked out, and the operator is told when the bound is reached.",
+    "The server talks to the identity provider only over HTTPS, plain HTTP being only for the server's own device, whatever answer it gets. It sends nothing otherwise, and tells the operator why without showing a secret.",
+    "The operator's account commands accept an account's ID in capitals or small letters.",
+    "A person's or device's name, wherever the operator sees it, can't change how its line or anything around it reads. Ordinary names in any script, right-to-left included, read correctly."
+  ],
+  "domains": [
+    "People",
+    "Contract",
+    "Platform"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-305",
+    "JS-339"
+  ],
+  "notes": "Done before web sign-in is built and before the test installation is replaced."
+}

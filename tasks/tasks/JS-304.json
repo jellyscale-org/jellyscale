@@ -5,15 +5,22 @@
   "description": "Serves PRODUCT.md: \"Any film plays, and plays well ... with the audio and subtitles they chose. No codec, HDR format or subtitle kind is second-class.\" Playback can't decide how a film plays, and a viewer can't pick a track, until what each file holds has been read. The engine's file reading is carried over here, with the audit's findings on reading film files addressed (D-20261128-audit-findings).",
   "acceptanceCriteria": [
     "For each version that is a video file, the server knows its length, its picture (codec, size, HDR kind) and every audio and subtitle track inside it or kept beside it as a file, each with its language and its marks as the file gives them: default, forced, for the deaf or hard of hearing, audio description, commentary.",
-    "For each version that is a video file, the server knows its chapters where the file has them, each with its start and its name as the file gives it; a chapter the file does not name is known to have none, and a file without chapters is told apart from one not yet read (D-20261128-octave-triage-324-328).",
+    "For each version that is a video file, the server knows its chapters where the file has them, each with its start and its name as the file gives it; a chapter the file does not name is known to have none, and a file without chapters is told apart from one not yet read (D-20261128-octave-triage-324-328). Chapter times and names are right for every kind of file and text encoding the design states it reads.",
     "It knows what it needs to send the picture as it is where a device plays it, read without reading the whole film.",
-    "Reading any one file takes bounded time and memory; a file that can't be read is reported with its reason and never holds up the others.",
+    "Reading any one file takes bounded time and memory, and a read that fails or is stopped leaves nothing running; a file that can't be read is reported with its reason and never holds up the others.",
     "Reading a film's index from object storage costs a bounded number of requests, whatever the file's structure.",
     "A file is read once per revision: a rescan of an unchanged file reads nothing of it again.",
     "After a file is replaced, a track identity from the old file is refused with a reason; it never names another track.",
     "The design states what reading costs per film, on each kind of storage.",
     "The scan report suggests confirming files gone only where that would end their wait; for other waiting files it says what would. Where something in that location couldn't be read, it says to fix that before confirming.",
-    "A disc image or disc folder is said to be a kind that can't be read yet."
+    "A disc image or disc folder is said to be a kind that can't be read yet.",
+    "After an upgrade, every film the server already holds that needs reading is read, with nothing for the operator to do.",
+    "What the server says a file holds was read from the content that file has now; one copy's reading stands for another only where their content is known to be the same.",
+    "While one copy of a version waits to be read, another copy that is ready is used.",
+    "Nothing made from a film is removed only because the film waits to be read again.",
+    "A fault of the store or the server is never recorded against a film or leaves it partly read for good: it is read again once the fault clears. A film that can't be read because of the file itself is not retried without end; it is read again when the file or the server's way of reading changes.",
+    "Reading a film reaches only the files the server gave it to read, and no network address.",
+    "When the server starts a scan nobody asked for, the report says so and why, and the operator documentation says when this happens. One cause never makes it scan again and again."
   ],
   "domains": [
     "Collection",

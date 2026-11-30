@@ -12,7 +12,8 @@
     "Films, pictures and subtitles play in Chromium and Firefox with this sign-in, directly and behind a proxy that ends HTTPS.",
     "A web sign-in is in the person's list of devices and is signed out from it like any other (JS-339) (D-20261128-signin-allow-only-plan).",
     "Proven with PocketID in Chromium and Firefox, on a computer and at a phone's screen size.",
-    "The operator documentation says what addresses the server and the identity provider need, and what a proxy must pass. Both are HTTPS, plain HTTP being only for the server's own device; the server sends no phone or browser to a plain-HTTP address elsewhere, and says why it won't (D-20261129-octave-triage-2)."
+    "The operator documentation says what addresses the server and the identity provider need, and what a proxy must pass. Both are HTTPS, plain HTTP being only for the server's own device; the server sends no phone or browser to a plain-HTTP address elsewhere, and says why it won't (D-20261129-octave-triage-2).",
+    "No answer about who a person is, or about their devices, is kept by a browser or anything in between to be shown again."
   ],
   "domains": [
     "People",
@@ -25,7 +26,8 @@
   "status": "todo",
   "dependsOn": [
     "JS-305",
-    "JS-339"
+    "JS-339",
+    "JS-340"
   ],
   "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339. Add first the tests for the sign-in redirect loop guard and the five-grant cap (a sixth sign-in keeps five grants, all six devices work, removal is still noticed), shown able to fail (tech lead)."
 }
