@@ -6,7 +6,6 @@ package librarytest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -21,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/library"
-	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
 
@@ -36,7 +34,7 @@ type Library struct {
 	// ChapterImages says whether the films are to have chapter pictures.
 	ChapterImages bool
 	pool          *pgxpool.Pool
-	// folders is what each film's folder held when the film was last read.
+	// folders is what each film's folder and version held when it was last read.
 	folders map[string]string
 }
 
@@ -56,8 +54,9 @@ func New(t testing.TB, pool *pgxpool.Pool, mediaURI, assetsURI string, chapterIm
 }
 
 // Read brings the rows up to date with the media store and queues the chapter
-// image jobs. A film is read when its row is gone or its folder has changed. A
-// film keeps its id, which is its item's and its source's, while its key stays.
+// image jobs. A film is read when its row is gone or its folder or version has
+// changed. A film keeps its id, which is its item's and its source's, while its
+// key stays.
 func (l *Library) Read(t testing.TB) {
 	t.Helper()
 	if err := l.read(context.Background()); err != nil {
@@ -85,21 +84,21 @@ func (l *Library) read(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", object.Key, err)
 		}
 	}
-	if _, err := l.pool.Exec(ctx, "DELETE FROM items WHERE id IN (SELECT item_id FROM media_sources WHERE location = $1) AND id::text <> ALL($2)", l.MediaURI, ids); err != nil {
+	_, err = l.pool.Exec(ctx, `DELETE FROM readings WHERE media_source_id IN (
+		SELECT id FROM media_sources WHERE location = $1 AND id::text <> ALL($2))`, l.MediaURI, ids)
+	if err != nil {
+		return err
+	}
+	_, err = l.pool.Exec(ctx, "DELETE FROM items WHERE id IN (SELECT item_id FROM media_sources WHERE location = $1) AND id::text <> ALL($2)", l.MediaURI, ids)
+	if err != nil {
 		return err
 	}
 	return library.EnqueueChapterImages(ctx, l.pool, l.ChapterImages)
 }
 
 func (l *Library) readFilm(ctx context.Context, id string, film store.Object, folder []store.Object) error {
-	var old []media.MediaStream
-	var counter int
-	err := l.pool.QueryRow(ctx, "SELECT streams, next_index FROM media_sources WHERE id = $1", id).Scan(&old, &counter)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	held := fmt.Sprint(folder)
-	if err == nil && l.folders[film.Key] == held {
+	held := fmt.Sprint(folder) + "\x00" + film.ETag
+	if l.folders[film.Key] == held {
 		return nil
 	}
 	log := slog.New(slog.DiscardHandler)
@@ -107,18 +106,47 @@ func (l *Library) readFilm(ctx context.Context, id string, film store.Object, fo
 	if err != nil {
 		return err
 	}
-	streams, next, _ := library.ListSidecars(ctx, l.Media, film, folder, probe.Streams, old, counter, log)
+	readingID := uuid.NewString()
+	identity := fmt.Sprintf("%s:%s:%s", l.ID, film.Key, film.ETag)
+	var keyframeState, cueState *string
+	if probe.Keyframes != nil {
+		state := "none"
+		if len(probe.Keyframes) > 0 {
+			state = "read"
+		}
+		keyframeState = &state
+	}
+	if probe.ImageCues != nil {
+		state := "none"
+		if len(probe.ImageCues) > 0 {
+			state = "read"
+		}
+		cueState = &state
+	}
 	err = pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO items (id, run_time_ticks) VALUES ($1, $2)
-			ON CONFLICT (id) DO UPDATE SET run_time_ticks = excluded.run_time_ticks`, id, probe.RunTimeTicks); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO items (id, kind) VALUES ($1, 'film') ON CONFLICT (id) DO NOTHING", id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM media_sources WHERE id = $1", id); err != nil {
+		_, err := tx.Exec(ctx, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size,
+				content_identity, read_key, state, seen_token)
+			VALUES ($1, $1, $2, $3, $4, $5, $6, $3, 'present', $4)
+			ON CONFLICT (id) DO UPDATE SET item_id = excluded.item_id, location = excluded.location,
+				store_key = excluded.store_key, object_etag = excluded.object_etag, size = excluded.size,
+				content_identity = excluded.content_identity, read_key = excluded.read_key, state = 'present',
+				reading_id = NULL, checked_token = NULL, seen_token = excluded.seen_token`,
+			id, l.MediaURI, film.Key, film.ETag, film.Size, identity)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams, keyframes, video_end, next_index, chapters, image_cues, location)
-			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			id, film.Key, film.Size, film.ETag, probe.Container, streams, probe.Keyframes, probe.VideoEnd, next, probe.Chapters, probe.ImageCues, l.MediaURI)
+		if _, err := tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, media_source_id, token,
+				track_list_id, state, container, length_ms, start_ms, tracks, keyframes, video_end, image_cues,
+				keyframe_state, cue_state)
+			VALUES ($1, 'video', $2, $3, $4, $5, 'read', $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			readingID, identity, id, film.ETag, uuid.NewString(), probe.Container, probe.LengthMs, probe.StartMs,
+			probe.Reading(), probe.Keyframes, probe.VideoEnd, probe.ImageCues, keyframeState, cueState); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE media_sources SET reading_id = $2, checked_token = object_etag WHERE id = $1", id, readingID)
 		return err
 	})
 	if err == nil {

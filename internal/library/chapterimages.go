@@ -75,7 +75,7 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, wanted bool) 
 	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx)
 		SELECT 'chapters/' || id, 'chapters', id, id, 0 FROM (
 			SELECT m.id::text AS id
-			FROM media_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
+			FROM checked_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
 			WHERE CASE WHEN $1 AND `+picturableSQL+`
 				THEN c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done'
 				ELSE c.source_id IS NOT NULL END
@@ -127,7 +127,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 			CASE WHEN c.etag = m.object_etag THEN c.keys ELSE '{}' END
 		FROM (SELECT $1::uuid AS id) s
 		LEFT JOIN chapter_images c ON c.source_id = s.id
-		LEFT JOIN media_sources m ON m.id = s.id
+		LEFT JOIN checked_sources m ON m.id = s.id
 		WHERE c.source_id IS NOT NULL OR m.id IS NOT NULL`, sourceID, wanted).Scan(
 		&mediaURI, &wanted, &etag, &key, &size, &streamsJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress)
 	if errors.Is(err, pgx.ErrNoRows) {

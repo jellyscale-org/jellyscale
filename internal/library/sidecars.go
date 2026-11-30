@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -288,41 +287,38 @@ func externalStreams(video store.Object, set sidecarSet, old []media.MediaStream
 	return streams, next
 }
 
-// MarkUnreadable hides the subtitle that is stream index of the film's media
-// source, if it is still the version with that fingerprint (empty for a track
-// inside the film) and, when etag is not empty, the version of the file with
-// that ETag, compared under the row lock the update is made in: a worker found it can't be read, and reading it again would
-// only find that again. The mark stays until the file changes, which a scan
-// shows as a new fingerprint or a new ETag.
-func MarkUnreadable(ctx context.Context, pool *pgxpool.Pool, itemID string, index int, fingerprint, etag string) error {
+// MarkUnreadable hides one track of the source's reading if that source is
+// still checked at the version the worker read. A stale worker changes nothing.
+func MarkUnreadable(ctx context.Context, pool *pgxpool.Pool, source media.Source, index int, fingerprint string) error {
+	if source.ReadingID == "" {
+		return nil
+	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var raw []byte
-		var have string
-		err := tx.QueryRow(ctx, "SELECT streams, COALESCE(object_etag, '') FROM media_sources WHERE item_id = $1 FOR UPDATE", itemID).Scan(&raw, &have)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		var checked bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM checked_sources
+			WHERE id = $1::uuid AND reading_id = $2::uuid AND object_etag = $3)`, source.ID, source.ReadingID, source.ETag).Scan(&checked)
+		if err != nil || !checked {
 			return err
 		}
-		if etag != "" && have != etag {
-			return nil
+		var raw []byte
+		if err := tx.QueryRow(ctx, "SELECT tracks FROM readings WHERE id = $1::uuid FOR UPDATE", source.ReadingID).Scan(&raw); err != nil {
+			return err
 		}
-		var streams []media.MediaStream
-		if err := json.Unmarshal(raw, &streams); err != nil {
+		var reading media.Reading
+		if err := json.Unmarshal(raw, &reading); err != nil {
 			return err
 		}
 		changed := false
-		for i, stream := range streams {
+		for position, stream := range reading.Tracks {
 			if stream.Index == index && stream.Fingerprint == fingerprint && !stream.Unreadable {
-				streams[i].Unreadable = true
+				reading.Tracks[position].Unreadable = true
 				changed = true
 			}
 		}
 		if !changed {
 			return nil
 		}
-		_, err = tx.Exec(ctx, "UPDATE media_sources SET streams = $2 WHERE item_id = $1", itemID, streams)
+		_, err = tx.Exec(ctx, "UPDATE readings SET tracks = $2 WHERE id = $1::uuid", source.ReadingID, reading)
 		return err
 	})
 }

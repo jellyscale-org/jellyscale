@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,12 +32,16 @@ var imageSubtitleCodecs = map[string]string{"hdmv_pgs_subtitle": "PGSSUB", "dvd_
 
 // Probe is what a media file says about itself.
 type Probe struct {
-	Container    string
-	RunTimeTicks int64
-	Bitrate      int64
-	Width        int
-	Height       int
-	Streams      []media.MediaStream
+	Container     string
+	RunTimeTicks  int64
+	Bitrate       int64
+	Width         int
+	Height        int
+	Picture       media.MediaStream
+	PictureNumber int
+	LengthMs      *int64
+	StartMs       *int64
+	Streams       []media.MediaStream
 	// Chapters are the file's, as the item DTO lists them. Never nil once
 	// probed: an empty list means the file has none.
 	Chapters []map[string]any
@@ -59,12 +64,7 @@ func (p Probe) wantsKeyframes() bool {
 	if p.Container != "mkv" && p.Container != "mp4" {
 		return false
 	}
-	for _, stream := range p.Streams {
-		if stream.Type == "Video" {
-			return playback.CopyCodec(stream.Codec)
-		}
-	}
-	return false
+	return p.Picture.Type == "Video" && playback.CopyCodec(p.Picture.Codec)
 }
 
 // sideData is what a stream says in its configuration; a Dolby Vision file's
@@ -91,6 +91,7 @@ type ffprobeOutput struct {
 	Format struct {
 		FormatName string `json:"format_name"`
 		Duration   string `json:"duration"`
+		StartTime  string `json:"start_time"`
 		BitRate    string `json:"bit_rate"`
 	} `json:"format"`
 	Streams []struct {
@@ -113,8 +114,12 @@ type ffprobeOutput struct {
 		AvgFrame    string            `json:"avg_frame_rate"`
 		Tags        map[string]string `json:"tags"`
 		Disposition struct {
-			Default int `json:"default"`
-			Forced  int `json:"forced"`
+			Default         int `json:"default"`
+			Forced          int `json:"forced"`
+			HearingImpaired int `json:"hearing_impaired"`
+			VisualImpaired  int `json:"visual_impaired"`
+			Comment         int `json:"comment"`
+			AttachedPic     int `json:"attached_pic"`
 		} `json:"disposition"`
 	} `json:"streams"`
 	Chapters []struct {
@@ -150,10 +155,17 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 		Streams:      []media.MediaStream{},
 		Chapters:     chaptersOf(parsed),
 	}
+	if duration > 0 {
+		probe.LengthMs = media.Ptr(int64(duration * 1000))
+	}
+	if start, err := strconv.ParseFloat(parsed.Format.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
+		start = max(min(start, maxDuration), -maxDuration)
+		probe.StartMs = media.Ptr(int64(start * 1000))
+	}
+	videoNumber := 0
 	for _, stream := range parsed.Streams {
-		if stream.CodecType == "attachment" {
-			// Fonts, mostly. The scan lists them; a worker takes them out when
-			// somebody asks (subtitles.FillFonts).
+		if stream.CodecType == "attachment" || stream.Disposition.AttachedPic == 1 {
+			// A cover is an attachment, never the film's picture.
 			probe.Streams = append(probe.Streams, media.MediaStream{
 				Index: stream.Index, Type: "Attachment", FileName: stream.Tags["filename"], MimeType: stream.Tags["mimetype"],
 			})
@@ -164,12 +176,16 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 			continue
 		}
 		entry := media.MediaStream{
-			Index:     stream.Index,
-			Type:      kind,
-			Codec:     stream.CodecName,
-			IsDefault: stream.Disposition.Default == 1,
-			IsForced:  stream.Disposition.Forced == 1,
-			Profile:   stream.Profile,
+			Index:              stream.Index,
+			Type:               kind,
+			Codec:              stream.CodecName,
+			IsDefault:          stream.Disposition.Default == 1,
+			IsForced:           stream.Disposition.Forced == 1,
+			IsHearingImpaired:  stream.Disposition.HearingImpaired == 1,
+			IsAudioDescription: stream.Disposition.VisualImpaired == 1,
+			IsCommentary:       stream.Disposition.Comment == 1,
+			Profile:            stream.Profile,
+			Title:              stream.Tags["title"],
 		}
 		if language := stream.Tags["language"]; language != "" && language != "und" {
 			entry.Language = language
@@ -193,8 +209,14 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 			// HDR10+ is in the frames, not the stream, so one is read, for
 			// the films that can have it.
 			side := stream.SideData
-			if stream.CodecName == "hevc" && stream.Transfer == playback.PQ && hasHDR10Plus(ctx, input) {
-				side = append(side, sideData{Type: hdr10PlusSideData})
+			if (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
+				plus, err := readHDR10Plus(ctx, input, videoNumber)
+				if err != nil {
+					return Probe{}, err
+				}
+				if plus {
+					side = append(side, sideData{Type: hdr10PlusSideData})
+				}
 			}
 			addRangeLabels(&entry, stream.Transfer, side)
 			entry.BitDepth = bitDepth(stream.PixFmt)
@@ -219,9 +241,12 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 				// jellyfin-web divides a transcode's frame rate by this to show its speed.
 				entry.ReferenceFrameRate = fps
 			}
-			if probe.Width == 0 {
+			if probe.Picture.Type == "" {
+				probe.Picture = entry
+				probe.PictureNumber = videoNumber
 				probe.Width, probe.Height = stream.Width, stream.Height
 			}
+			videoNumber++
 		case "Audio":
 			// Jellyfin gives the audio stream the range keys too.
 			entry.VideoRange, entry.VideoRangeType = "Unknown", "Unknown"
@@ -243,7 +268,7 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 			entry.DisplayTitle = displaySubtitle(stream.Tags["language"], cmp.Or(name, stream.CodecName), stream.Disposition.Default == 1, stream.Disposition.Forced == 1)
 			// Text tracks are extracted and PGS ones copied out for the client;
 			// VobSub and DVB are only drawn into a transcode, and every other
-			// image codec stays in media_sources.streams alone.
+			// image codec stays in the reading's track list alone.
 			entry.IsTextSubtitleStream, entry.IsImageSubtitleStream = text, media.Ptr(image)
 			entry.SupportsExternalStream = text || stream.CodecName == "hdmv_pgs_subtitle"
 		}
@@ -395,12 +420,21 @@ func dolbyVisionTitle(dv sideData) string {
 	return title
 }
 
-// hasHDR10Plus reads the first frame of the video for HDR10+ metadata. A failed
-// read counts as none: the label is then HDR10, as it was before.
+// hasHDR10Plus keeps the carried-over helper's shape for its tool checks.
 func hasHDR10Plus(ctx context.Context, input string) bool {
-	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+	found, err := readHDR10Plus(ctx, input, 0)
+	return err == nil && found
+}
+
+// readHDR10Plus names the real picture's video stream, not a cover that may be
+// the first video stream in the container.
+func readHDR10Plus(ctx context.Context, input string, videoNumber int) (bool, error) {
+	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-select_streams", "v:" + strconv.Itoa(videoNumber), "-read_intervals", "%+#1",
 		"-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", "--", input}, mediatool.Options{})
-	return err == nil && strings.Contains(string(res.Stdout), "HDR10+")
+	if err != nil {
+		return false, fmt.Errorf("ffprobe HDR10+ frame: %w: %s", err, strings.TrimSpace(string(res.Stderr)))
+	}
+	return strings.Contains(string(res.Stdout), "HDR10+"), nil
 }
 
 // streamTicks reads a stream's duration from ffprobe's "12.5" or a Matroska
@@ -504,9 +538,13 @@ func displaySubtitle(language, codec string, isDefault, isForced bool) string {
 // keyframe's distance to the end (at most MaxCopySegment of film; 120 MB at
 // 40 Mbps), whatever the length of the film. Matroska and MP4 alike.
 func ReadVideoEnd(ctx context.Context, input string, lastKeyframe int64) (int64, error) {
+	return readVideoEnd(ctx, input, lastKeyframe, 0)
+}
+
+func readVideoEnd(ctx context.Context, input string, lastKeyframe int64, videoNumber int) (int64, error) {
 	// A little past the keyframe: the seek goes to the last one at or before it.
 	from := strconv.FormatFloat(float64(lastKeyframe)/ticksPerSecond+0.005, 'f', 3, 64)
-	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-select_streams", "v:0", "-read_intervals", from + "%",
+	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-select_streams", "v:" + strconv.Itoa(videoNumber), "-read_intervals", from + "%",
 		"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", "--", input}, mediatool.Options{})
 	if err != nil {
 		return 0, fmt.Errorf("ffprobe: %w: %s", err, strings.TrimSpace(string(res.Stderr)))

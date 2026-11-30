@@ -39,10 +39,18 @@ func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error 
 		changed.Identity, changed.ReadKey, changed.State, changed.Awaited, scanID}
 	if changed.stored == nil {
 		_, err := tx.Exec(ctx, insertRow, append(values, changed.addedAt)...)
-		return err
+		if err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, updateRow, values...); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(ctx, updateRow, values...)
-	return err
+	if changed.file != nil {
+		return attachReading(ctx, tx, changed)
+	}
+	return nil
 }
 
 func writeNotes(ctx context.Context, tx pgx.Tx, scanID int64, lines []string) error {

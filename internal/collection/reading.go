@@ -80,10 +80,11 @@ func baseOf(folder string) string {
 
 // stemOf is a video's name without its extension. A disc folder's is its name.
 func stemOf(found video) string {
-	if found.Disc {
-		return path.Base(found.Key)
+	name := path.Base(found.Key)
+	if !found.Disc || strings.EqualFold(path.Ext(name), ".iso") {
+		name = strings.TrimSuffix(name, path.Ext(name))
 	}
-	return strings.TrimSuffix(path.Base(found.Key), path.Ext(found.Key))
+	return name
 }
 
 func readFilm(parsed titleName) reading {

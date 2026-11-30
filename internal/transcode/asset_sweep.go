@@ -413,15 +413,15 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		}
 	}
 	src := media.Source{ID: id}
-	var streams []media.MediaStream
-	err = w.Pool.QueryRow(ctx, "SELECT object_etag, streams FROM media_sources WHERE id = $1", uid).Scan(&src.ETag, &streams)
+	var reading media.Reading
+	err = w.Pool.QueryRow(ctx, "SELECT object_etag, tracks FROM checked_sources WHERE id = $1", uid).Scan(&src.ETag, &reading)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	for _, stream := range streams {
+	for _, stream := range reading.Streams() {
 		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
 			return true, nil
 		}

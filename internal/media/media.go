@@ -2,7 +2,7 @@
 // engine shares: what the probe finds in it, what is stored and what the
 // playback decision reads.
 //
-// The JSON names are how a track is stored in media_sources.streams.
+// The JSON names are how a track is stored in a reading's tracks column.
 package media
 
 import "io"
@@ -16,6 +16,9 @@ type MediaStream struct {
 	IsDefault              bool `json:"IsDefault"`
 	IsForced               bool `json:"IsForced"`
 	IsHearingImpaired      bool `json:"IsHearingImpaired"`
+	IsAudioDescription     bool `json:"IsAudioDescription"`
+	IsCommentary           bool `json:"IsCommentary"`
+	IsBeside               bool `json:"IsBeside"`
 	IsExternal             bool `json:"IsExternal"`
 	IsInterlaced           bool `json:"IsInterlaced"`
 	IsTextSubtitleStream   bool `json:"IsTextSubtitleStream"`
@@ -94,6 +97,25 @@ type MediaStream struct {
 	// ffmpeg. The run then opens the film at its cut and no earlier. Nil: the run
 	// reads the track from the film (OpenAt). It is never stored.
 	Stored func(t float64) (io.ReadCloser, error) `json:"-"`
+}
+
+// Reading is the stored track form of one reading: the real picture, its audio
+// and subtitle tracks, and attachments apart from them.
+type Reading struct {
+	Picture     MediaStream   `json:"Picture"`
+	Tracks      []MediaStream `json:"Tracks"`
+	Attachments []MediaStream `json:"Attachments"`
+}
+
+// Streams is the full list the playback engine reads, in the file's order.
+func (reading Reading) Streams() []MediaStream {
+	streams := make([]MediaStream, 0, len(reading.Tracks)+len(reading.Attachments)+1)
+	if reading.Picture.Type == "Video" {
+		streams = append(streams, reading.Picture)
+	}
+	streams = append(streams, reading.Tracks...)
+	streams = append(streams, reading.Attachments...)
+	return streams
 }
 
 // IsImage says whether the stream is a bitmap subtitle track.

@@ -75,7 +75,14 @@ func runWorker(args []string) {
 			return transcode.FilmsDisagree(ctx, tx, node.Films)
 		},
 	}
+	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID}
+	reading := make(chan struct{})
+	go func() {
+		defer close(reading)
+		readers.Run(ctx)
+	}()
 	scanner.Run(ctx)
+	<-reading
 
 	<-reporting
 	leaving, cancel := context.WithTimeout(context.Background(), removeBound)

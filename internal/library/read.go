@@ -48,6 +48,22 @@ func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *
 	return probe, nil
 }
 
+// Reading is the probe in the stored track form: the real picture, its audio
+// and subtitle tracks, and attachments apart from them.
+func (probe Probe) Reading() media.Reading {
+	reading := media.Reading{Picture: probe.Picture, Tracks: []media.MediaStream{}, Attachments: []media.MediaStream{}}
+	for _, stream := range probe.Streams {
+		switch stream.Type {
+		case "Video":
+		case "Attachment":
+			reading.Attachments = append(reading.Attachments, stream)
+		default:
+			reading.Tracks = append(reading.Tracks, stream)
+		}
+	}
+	return reading
+}
+
 // fillIndex fills in what a copied stream is cut from. A file with no index
 // gets an empty one and is re-encoded; a failed read leaves it unset, to be
 // tried again.
@@ -60,7 +76,10 @@ func fillIndex(ctx context.Context, films store.Store, object store.Object, inpu
 		if probe.RunTimeTicks-last > playback.MaxCopySegment {
 			err = noIndex("the last keyframe is more than 12 seconds before the end")
 		} else {
-			probe.VideoEnd, err = ReadVideoEnd(ctx, input, last)
+			// The interval begins just after its seek point. Start before the
+			// final keyframe so a frame on that boundary is still read.
+			beforeLast := max(last-ticksPerSecond/100, 0)
+			probe.VideoEnd, err = readVideoEnd(ctx, input, beforeLast, probe.PictureNumber)
 		}
 	}
 	switch {

@@ -543,7 +543,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 				defer stop()
 				for _, index := range refused.Tracks {
 					log.Warn("track not listed: ffmpeg can't decode it", "track", index)
-					if markErr := library.MarkUnreadable(marked, w.Pool, job.Item, index, "", source.ETag); markErr != nil {
+					if markErr := library.MarkUnreadable(marked, w.Pool, source, index, ""); markErr != nil {
 						return markErr
 					}
 				}
@@ -564,7 +564,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 				continue
 			}
 			log.Warn("track not listed: ffmpeg can't extract it", "track", index)
-			if err := library.MarkUnreadable(marked, w.Pool, job.Item, index, "", source.ETag); err != nil {
+			if err := library.MarkUnreadable(marked, w.Pool, source, index, ""); err != nil {
 				return err
 			}
 		}
@@ -580,7 +580,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		// Not the job's context, which ends with the job.
 		marked, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		if markErr := library.MarkUnreadable(marked, w.Pool, job.Item, job.Index, file.Fingerprint, ""); markErr != nil {
+		if markErr := library.MarkUnreadable(marked, w.Pool, source, job.Index, file.Fingerprint); markErr != nil {
 			err = errors.Join(err, markErr)
 		}
 	}

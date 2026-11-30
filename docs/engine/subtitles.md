@@ -17,14 +17,14 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 ## Subtitle files beside a film
 
-- **Reading a film only lists them** (`library.ListSidecars`): from the names in a listing of the film's folder, reading only the image subtitle files, converting nothing and writing nothing to the asset store.
+- **The carried-over `library.ListSidecars` helper lists them** from the names in a listing of the film's folder, reading only image subtitle files. The new background reader does not call it yet; side files are not attached to readings.
 - **From the name:** language, forced, default, for the deaf or hard of hearing, and a title from the remaining words.
 - **A worker converts a file when it is first asked for**, one job per version of the file.
 - **Text encoding:** UTF-16 is converted by the engine (ffmpeg reads it unreliably); UTF-8 passes; anything else goes to a detector, and the first candidate that decodes the bytes wins. The language in the file's name breaks a near-tie only. Stray control bytes are removed first: ffmpeg refuses a file that starts with one and loses the cues after one.
 - **The detector is wrong for some files**, accepted and not worked around: Central European text is read as Western, and Thai as a CJK set. The remedy is converting the file to UTF-8.
 - **A file that can never be read is remembered** against its version, so it costs one job, and is no longer offered. A failure that is not the file's (the store, a timeout, a signal, a full disk) marks nothing.
 - **Track numbers are never reused.** The film's own tracks keep theirs; a file takes the next number from a counter that only grows, and keeps it while it exists. A viewer who holds a number never finds another file's text under it.
-- **A new or changed subtitle file costs nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; noticing it is the collection's ([gaps.md](gaps.md)).
+- **A new or changed subtitle file need cost nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; the scan does not use it yet ([gaps.md](gaps.md)).
 
 ## Fonts
 

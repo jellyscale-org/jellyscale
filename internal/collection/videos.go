@@ -73,7 +73,8 @@ func splitDiscs(objects []store.Object) (videos []video, discs []discFolder) {
 		disc, part, inDisc := discPart(object.Key)
 		if !inDisc {
 			if isVideo(object.Key) {
-				videos = append(videos, video{Key: object.Key, Token: object.ETag, Size: object.Size})
+				videos = append(videos, video{Key: object.Key, Token: object.ETag, Size: object.Size,
+					Disc: strings.EqualFold(path.Ext(object.Key), ".iso")})
 			}
 			continue
 		}

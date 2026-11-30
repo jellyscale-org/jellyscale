@@ -20,9 +20,9 @@ A copy is never capped: with no cap it carries the file's whole bitrate and size
 
 ## The keyframe index
 
-- **Read once, when a film is read (`library.ReadFilm`), from the file's own index, and stored**, so every replica and worker agrees. For Matroska it is the Cues of the first video track; for MP4, the sync sample table with one edit list.
+- **Read once, when a film is read (`library.ReadFilm`), from the file's own index, and stored on its reading**, so every replica and worker agrees. For Matroska it is the Cues of the first video track; for MP4, the sync sample table with one edit list.
 - **It reads little:** bounded by tests at 2% of a small file from disk and 5% from S3. A Matroska index has one entry per keyframe. An MP4's lives in a table with an entry for every frame, so a large MP4 costs megabytes and grows with length. Listing keyframes by reading packets reads the whole file.
-- **Three states:** never read, or the read failed (it is to be read again); empty, meaning the file has no usable index (Matroska without Cues, fragmented MP4, tables that disagree); or the list. An empty index is not to be tried again until the file changes. Deciding when to read a film again is the collection's, which nothing in the tree does yet ([gaps.md](gaps.md)).
+- **Three stored states:** no state while a reading waits or fails; `none`, meaning the file has no usable index (Matroska without Cues, fragmented MP4, tables that disagree); or `read` with the list. An empty index is not tried again while that reading stands. Deciding when a changed file is read again is the collection's ([gaps.md](gaps.md)).
 - **Where the video ends is read from the packets**, not from the container's duration or tags: those count from the file's first stream and can be the audio's end. The read is the last stretch from the last keyframe, at most 12 s of film read up to twice (120 MB at 40 Mbps).
 - **An open-GOP film can list entries that are not clean starts.** Tested for HEVC and AV1 in both containers; a bad entry is caught when a job runs (below).
 - **Crafted files end quickly:** tables are walked by runs, and refused unless sync samples ascend within the file's sample count.

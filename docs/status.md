@@ -19,7 +19,8 @@ Nothing of the new server. This section lists each capability as it lands, in th
 
 ### Collection
 
-- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operating/collection.md](operating/collection.md)). Nothing serves the titles yet, and the worker role only scans.
+- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operating/collection.md](operating/collection.md)). Nothing serves the titles yet.
+- **Sign in and watch — what a video file holds:** after a scan, workers read each video's length, real picture, audio and subtitle tracks, keyframes and video end in the background. Disc images and folders are reported as a kind that cannot be read yet. Fingerprints, chapters and files beside a film are not attached yet.
 
 ### People
 

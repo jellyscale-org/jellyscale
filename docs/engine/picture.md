@@ -41,7 +41,7 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 
 ## Chapters
 
-- **Read by the same probe that lists a file's streams**, never a second read. Stored so that "never read" (NULL) is told from "has none" (an empty list), so that a film without chapters need not be probed again.
+- **The carried-over probe reads them with the file's streams**, never a second read. The new reading table has a chapters column, but the background reader does not fill it yet; chapter storage is not wired.
 - **Times are the file's own clock and are not shifted** by when its streams start, because a transcode keeps the file's clock too. A film whose streams start 2 s late seeks to the right place either way.
 - An untitled chapter is named by its number. MP4 chapters kept in a text track are read as chapters and never listed as a subtitle.
 

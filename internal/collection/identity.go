@@ -87,6 +87,9 @@ func identify(ctx context.Context, found *listing, locations []Location, known *
 	failures := make([]error, len(found.files))
 	var reading sync.WaitGroup
 	for index, file := range found.files {
+		if file.Disc {
+			continue
+		}
 		if identity, same := known.identityAt(file); same {
 			file.Identity = identity
 			continue

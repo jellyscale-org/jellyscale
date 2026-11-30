@@ -424,7 +424,7 @@ func (s Source) Ticks() int64 {
 	return s.RunTimeTicks
 }
 
-// ParseStreams reads media_sources.streams.
+// ParseStreams reads the stored track list of a checked reading.
 func ParseStreams(raw []byte) ([]media.MediaStream, error) {
 	var streams []media.MediaStream
 	err := json.Unmarshal(raw, &streams)

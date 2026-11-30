@@ -93,5 +93,33 @@ func (scan reported) print(ctx context.Context, tx pgx.Tx, disagree bool, out io
 		_, err := fmt.Fprintln(out, line)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return printReadings(ctx, tx, out)
+}
+
+func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	var read, failed, unsupported int
+	err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE r.state = 'read'),
+			count(*) FILTER (WHERE r.state = 'failed'), count(*) FILTER (WHERE r.state = 'unsupported')
+		FROM media_sources m JOIN readings r ON r.id = m.reading_id WHERE m.state = 'present'`).Scan(&read, &failed, &unsupported)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Reading: %d files read, %d could not be read, %d of a kind that can't be read yet.\n", read, failed, unsupported); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location FROM media_sources m
+		JOIN readings r ON r.id = m.reading_id
+		WHERE m.state = 'present' AND r.state = 'unsupported' ORDER BY m.location, m.store_key`)
+	if err != nil {
+		return err
+	}
+	var key, location string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location}, func() error {
+		_, err := fmt.Fprintf(out, "%s in location %s is a disc: this kind can't be read yet.\n", key, location)
+		return err
+	})
 	return err
 }

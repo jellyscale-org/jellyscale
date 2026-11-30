@@ -61,6 +61,7 @@ type row struct {
 	stored           *rowData // nil for one not written yet.
 
 	file    *foundFile // The listed video this row took in this scan.
+	disc    bool       // The listed video is a disc image or folder.
 	renamed bool       // It took a file of the same bytes that reads otherwise.
 	// mayStillBeThere marks a file not listed that can't be believed gone.
 	mayStillBeThere bool
@@ -140,6 +141,7 @@ func (known *catalogue) take(file *foundFile, taken *row) {
 	taken.Location, taken.Key = file.Location, file.Key
 	taken.Token, taken.Size, taken.Identity = file.Token, file.Size, file.Identity
 	taken.ReadKey, taken.State, taken.Awaited = file.read.key(), statePresent, false
+	taken.disc = file.Disc
 }
 
 func (known *catalogue) moveRow(moved *row, to string) {

@@ -1,0 +1,230 @@
+package collection
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/library"
+	"jellyscale/internal/store"
+)
+
+const (
+	readerWorkers = 2
+	readerPoll    = 2 * time.Second
+	readerAttempt = 10 * time.Minute
+	readerRetry   = time.Minute
+	readerLease   = 30 * time.Second
+	readerRenew   = 10 * time.Second
+)
+
+// Reader reads waiting video readings in the background. The queue holds only
+// the lease and retry facts this piece needs; later work can add classes and
+// limits without changing how a scan lists a film.
+type Reader struct {
+	Pool      *pgxpool.Pool
+	Locations []Location
+	Worker    string
+}
+
+type readingJob struct {
+	sourceID, readingID, location, key, etag string
+	size                                     int64
+}
+
+// Run keeps two readers busy until ctx ends.
+func (reader *Reader) Run(ctx context.Context) {
+	var workers sync.WaitGroup
+	for range readerWorkers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			reader.work(ctx)
+		}()
+	}
+	workers.Wait()
+}
+
+func (reader *Reader) work(ctx context.Context) {
+	ticker := time.NewTicker(readerPoll)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		job, err := reader.claim(ctx)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			slog.Warn("taking a film reading from the queue failed", "error", err)
+		case err == nil && job != nil:
+			reader.read(ctx, *job)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
+	var job *readingJob
+	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		var candidate readingJob
+		err := tx.QueryRow(ctx, `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag, m.size
+			FROM readings r JOIN media_sources m ON m.reading_id = r.id
+			WHERE r.kind = 'video' AND r.state = 'waiting' AND m.state = 'present'
+				AND (r.retry_at IS NULL OR r.retry_at <= clock_timestamp())
+				AND (r.lease_expires_at IS NULL OR r.lease_expires_at < clock_timestamp())
+			ORDER BY r.retry_at NULLS FIRST, m.added_at, r.id
+			FOR UPDATE OF r SKIP LOCKED LIMIT 1`).Scan(
+			&candidate.sourceID, &candidate.readingID, &candidate.location, &candidate.key, &candidate.etag, &candidate.size)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE readings SET attempts = attempts + 1, worker = $2,
+			lease_expires_at = clock_timestamp() + make_interval(secs => $3), retry_at = NULL
+			WHERE id = $1::uuid`, candidate.readingID, reader.Worker, readerLease.Seconds())
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		job = &candidate
+		return nil
+	})
+	return job, err
+}
+
+func (reader *Reader) read(ctx context.Context, job readingJob) {
+	attempt, cancel := context.WithTimeout(ctx, readerAttempt)
+	defer cancel()
+	working, lost := context.WithCancelCause(attempt)
+	defer lost(nil)
+	go reader.keep(working, lost, job.readingID)
+
+	var films store.Store
+	for _, location := range reader.Locations {
+		if location.Name == job.location {
+			films = location.Files
+			break
+		}
+	}
+	if films == nil {
+		reader.finish(context.WithoutCancel(ctx), job, false, "read-failed", library.Probe{})
+		return
+	}
+	probe, err := library.ReadFilm(working, films, store.Object{Key: job.key, Size: job.size, ETag: job.etag}, slog.New(slog.DiscardHandler))
+	if working.Err() != nil {
+		return
+	}
+	if err != nil {
+		reader.finish(context.WithoutCancel(ctx), job, false, "read-failed", library.Probe{})
+		slog.Warn("a film could not be read", "location", job.location, "reading", job.readingID, "reason", "read-failed")
+		return
+	}
+	if probe.Picture.Type == "" {
+		reader.finish(context.WithoutCancel(ctx), job, false, "no-picture", probe)
+		return
+	}
+	reader.finish(context.WithoutCancel(ctx), job, true, "", probe)
+}
+
+func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, readingID string) {
+	ticker := time.NewTicker(readerRenew)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		tag, err := reader.Pool.Exec(ctx, `UPDATE readings
+			SET lease_expires_at = clock_timestamp() + make_interval(secs => $3)
+			WHERE id = $1::uuid AND worker = $2 AND state = 'waiting' AND lease_expires_at > clock_timestamp()`,
+			readingID, reader.Worker, readerLease.Seconds())
+		if err == nil && tag.RowsAffected() == 0 {
+			lost(errLeaseLost)
+			return
+		}
+	}
+}
+
+func (reader *Reader) finish(ctx context.Context, job readingJob, read bool, reason string, probe library.Probe) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		var worker, etag, sourceID string
+		var leaseLive bool
+		err := tx.QueryRow(ctx, `SELECT r.worker, r.lease_expires_at > clock_timestamp(), m.object_etag, m.id::text
+			FROM readings r JOIN media_sources m ON m.reading_id = r.id
+			WHERE r.id = $1::uuid FOR UPDATE OF r`, job.readingID).Scan(&worker, &leaseLive, &etag, &sourceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if worker != reader.Worker || !leaseLive || etag != job.etag || sourceID != job.sourceID {
+			return nil
+		}
+		if !read {
+			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'failed', reason = $2,
+				retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL,
+				container = NULL, length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL,
+				keyframes = NULL, video_end = NULL, image_cues = NULL, keyframe_state = NULL, cue_state = NULL
+				WHERE id = $1::uuid`, job.readingID, reason, readerRetry.Seconds())
+			if err != nil {
+				return err
+			}
+		} else {
+			reading := probe.Reading()
+			_, err = tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, retry_at = NULL,
+				worker = NULL, lease_expires_at = NULL, track_list_id = $2, container = $3, length_ms = $4,
+				start_ms = $5, tracks = $6, keyframes = $7, video_end = $8, image_cues = $9,
+				keyframe_state = $10, cue_state = $11 WHERE id = $1::uuid`, job.readingID, uuid.NewString(),
+				probe.Container, probe.LengthMs, probe.StartMs, reading, probe.Keyframes, probe.VideoEnd,
+				probe.ImageCues, indexState(probe.Keyframes), imageCueState(probe.ImageCues))
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE media_sources SET checked_token = object_etag, seen_token = object_etag,
+			reason = NULLIF($2, ''), retry_at = CASE WHEN $3 THEN clock_timestamp() + make_interval(secs => $4) END,
+			worker = NULL, lease_expires_at = NULL WHERE reading_id = $1::uuid AND state = 'present'`,
+			job.readingID, reason, !read, readerRetry.Seconds())
+		return err
+	})
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("storing a film reading failed", "location", job.location, "reading", job.readingID, "error", err)
+	}
+}
+
+func indexState[T any](values []T) *string {
+	if values == nil {
+		return nil
+	}
+	state := "read"
+	if len(values) == 0 {
+		state = "none"
+	}
+	return &state
+}
+
+func imageCueState(cues library.ImageCues) *string {
+	if cues == nil {
+		return nil
+	}
+	state := "read"
+	if len(cues) == 0 {
+		state = "none"
+	}
+	return &state
+}

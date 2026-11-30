@@ -522,7 +522,7 @@ func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, tra
 // an error status, or read the file and found no packets. A probe that was
 // killed by a signal, timed out or could not start says nothing about the file,
 // so the burn goes on and ffmpeg judges it.
-func (w *Worker) checkImageFile(ctx context.Context, job claimed, track playback.Stream, log *slog.Logger) error {
+func (w *Worker) checkImageFile(ctx context.Context, job claimed, source media.Source, track playback.Stream, log *slog.Logger) error {
 	probed, stopProbe := context.WithTimeout(ctx, 10*time.Second)
 	defer stopProbe()
 	defer w.turnWhile(ctx)() // The probe is bounded by its own timeout; a long one is no stall.
@@ -542,7 +542,7 @@ func (w *Worker) checkImageFile(ctx context.Context, job claimed, track playback
 	// Not the job's context, which ends with the job.
 	marked, stopMark := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stopMark()
-	if markErr := library.MarkUnreadable(marked, w.Pool, job.Spec.Item, *job.Spec.Subtitle, track.Fingerprint, ""); markErr != nil {
+	if markErr := library.MarkUnreadable(marked, w.Pool, source, *job.Spec.Subtitle, track.Fingerprint); markErr != nil {
 		err = errors.Join(err, markErr)
 	}
 	return err
@@ -660,7 +660,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 		image = &local
-		if err := w.checkImageFile(ctx, job, local, log); err != nil {
+		if err := w.checkImageFile(ctx, job, source, local, log); err != nil {
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 	}
@@ -725,8 +725,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 	// mid-film reads the packet of the cue showing at its cut (a few small reads
 	// of the film, under the job's lease), and opens early enough to see it.
 	if image != nil && image.Fingerprint == "" && !stored {
-		var cues library.ImageCues
-		if err := w.Pool.QueryRow(ctx, "SELECT image_cues FROM media_sources WHERE id = $1::uuid", source.ID).Scan(&cues); err != nil {
+		cues, err := w.Sources.ImageCues(ctx, source.ID)
+		if err != nil {
 			return fromPool(err)
 		}
 		if track, ok := cues[image.Index]; ok {
