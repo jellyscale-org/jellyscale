@@ -50,6 +50,7 @@ const uncheckedWhereSQL = `m.unchecked AND m.state = 'present' AND m.location = 
 		AND r.state IS DISTINCT FROM 'unsupported' AND m.worker IS NULL
 		AND ` + copyDueSQL + `
 		AND NOT EXISTS (SELECT 1 FROM readings first WHERE first.worker IS NOT NULL
+			AND first.fingerprint = ''
 			AND CASE WHEN m.content_identity <> '' THEN first.content_identity = m.content_identity
 				ELSE first.content_identity = '' AND first.media_source_id = m.id END)`
 
