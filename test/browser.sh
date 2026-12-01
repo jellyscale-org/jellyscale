@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the browser tier (build tag browser): Go tests that start the real server, a
 # disposable PocketID and Postgres, and drive Chromium and Firefox with Playwright
-# (test/browser) through a test proxy. Needs Docker, Go, Node 20 or later with npm, and the
-# browsers installed for the Playwright version of test/browser/package-lock.json.
+# (test/browser) through a test proxy. Needs Docker, Go, Node 20 or later with npm, the
+# browsers installed for the Playwright version of test/browser/package-lock.json, and the
+# system libraries they load (a browser that can't start says which is missing).
 # A test that lacks any of them fails; none is skipped, and this script says exactly
 # what is missing.
 # JELLYSCALE_BROWSERS names the browsers to run (default: chromium firefox). CI runs one

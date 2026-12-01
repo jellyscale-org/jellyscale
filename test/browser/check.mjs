@@ -1,5 +1,5 @@
-// node check.mjs <browser>...: fails naming each browser that cannot start,
-// with the command that installs it.
+// node check.mjs <browser>...: fails naming each browser that cannot start, with what
+// the browser said (a missing library is named there) and the commands that put it right.
 import { chromium, firefox } from "playwright-core";
 
 const engines = { chromium, firefox };
@@ -14,8 +14,11 @@ for (const name of process.argv.slice(2)) {
   try {
     await (await engine.launch()).close();
   } catch (error) {
-    const reason = String(error.message).split("\n")[0];
-    missing.push(`${name}: cannot start (${reason}); to install it run: npx playwright-core install ${installNames[name]}`);
+    missing.push(
+      `${name}: cannot start:\n${error.message}\n` +
+        `If the browser is not installed: npx playwright-core install ${installNames[name]}\n` +
+        `If the message names a missing library: npx playwright-core install-deps ${name} (needs apt and root)`,
+    );
   }
 }
 if (missing.length > 0) {
