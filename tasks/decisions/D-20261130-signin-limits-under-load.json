@@ -1,0 +1,11 @@
+{
+  "id": "D-20261130-signin-limits-under-load",
+  "date": "2026-11-30",
+  "by": "product-owner",
+  "task": "JS-340",
+  "brief": "What sign-in promises under heavy traffic, weak connections, unconfirmed answers and upgrades.",
+  "tradeoff": "Heavy traffic from people who aren't signed in may delay or stop new sign-ins while it lasts, and retrying may not succeed. In a large enough flood, new connections may fail, including signed-in viewers', which may interrupt browsing or playing, and requests may be slow. The identity provider may limit the server, delaying sign-ins and account checks. A very weak connection may have to try again, perhaps from the start. Operator status may stay old, and a removed operator keep access, until it can be confirmed. During the upgrade that brings this in, operator status may be old and one sign-in may reach the provider more than once. When a provider's answer can't be matched to a sign-in, the browser doesn't return to the app by itself.",
+  "serves": "PRODUCT.md: \"Only the people the operator lets in can sign in\" and \"What can't be done is said plainly\".",
+  "decision": "change",
+  "entry": "These outcomes are accepted. Ordinary use locks no real person out. The server states its limits, tells the operator when one is reached or an account check is delayed, and requires no protection in front of it. A refused viewer who gets an answer is told to try again. Unconfirmed operator status is reported and settles at the next clear answer. The upgrade allowance applies only to the upgrade that brings this in. Only an answer that belongs to a sign-in ends it; one that can't be matched shows \"This sign-in has ended. Go back to Octave and start again.\" and the operator is told why."
+}

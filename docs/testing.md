@@ -81,6 +81,14 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 - Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
 - Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
 
+### 2026-12-01: a seek's count of film bytes grew with how late ffmpeg's next request was answered
+
+`TestWithTheTrackStoredASeekIntoALongCueReadsNoMoreOfTheFilmThanAnySeek/DVB` failed in a merge-queue run: with the track stored, a seek read 6,342,770 bytes of the film before its first segment, and three seeks without it 5,982,322 each. It had failed the same way once before, cause then unknown ([engine/test-history.md](engine/test-history.md)).
+
+- Cause: ffmpeg leaves a request on the loopback input by making the next one, and the store goes on serving the first until it closes. The bytes counted include what was served meanwhile. All of the failure's extra 360,448 bytes were in reads of the file's head that ffmpeg left this way. Plain and stored-track seeks open the film at the same places.
+- Forced: answering each later request 100 ms late took the count from 5,965,724 to 11,995,036 for both kinds. A 40 ms delay on the stored-track seeks alone failed all five cases of the unchanged server. With no delay, 30 seeks on 2 busy CPUs read from 6,057,142 to 7,040,694 bytes.
+- Changed: the three checks of a seek, a failover restart and a helper's chunk inside a long cue now fail if the film's byte where the cue begins was served by the first segment. They failed on a server that stored the track and still opened the film at the cue. The new check misses extra reads elsewhere in the film. Other tests still compare byte totals.
+
 ### 2026-11-29: a crash's log line was taken for another test's
 
 `TestPanicAfterPartialWriteIsARefusalAndAFailureLine` (`internal/contract`) failed once in a whole run with `no failure line naming the operation`. Its log held only `Failed a crash at long_answer_test.go:19 in stream-long`.

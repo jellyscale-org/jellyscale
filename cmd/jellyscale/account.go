@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -124,7 +123,7 @@ func listAccountDevices(pool *pgxpool.Pool, accountID string) {
 			device.SignedInAt.UTC().Format(time.RFC3339Nano), device.LastUsedAt.UTC().Format(time.RFC3339Nano),
 		}
 		for index, value := range columns {
-			columns[index] = printable(value)
+			columns[index] = people.Printable(value)
 		}
 		fmt.Println(strings.Join(columns, "\t"))
 	}
@@ -169,21 +168,10 @@ func listAccounts(pool *pgxpool.Pool, identity config.Identity) {
 			strconv.FormatBool(account.IsOperator), strconv.Itoa(account.Devices), account.Check,
 		}
 		for index, value := range columns {
-			columns[index] = printable(value)
+			columns[index] = people.Printable(value)
 		}
 		fmt.Println(strings.Join(columns, "\t"))
 	}
-}
-
-// printable keeps what the provider sent from breaking the list's columns or
-// driving the operator's terminal.
-func printable(value string) string {
-	return strings.Map(func(letter rune) rune {
-		if unicode.IsControl(letter) {
-			return ' '
-		}
-		return letter
-	}, value)
 }
 
 func notDone(err error) {

@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261130-limits-per-address-behind-proxy",
+  "date": "2026-11-30",
+  "title": "Request limits per network address behind a proxy the operator names",
+  "source": "product owner (JS-340)",
+  "description": "Limits would count each viewer's own address when the operator says which proxy to trust. Without that, everyone behind one proxy would share a limit.",
+  "bringBack": "Real sign-ins are refused on an installation, a run shows modest traffic is enough to stop them, or the identity provider throttles the server; get a cost from the tech lead then. Look at how little traffic stops sign-ins before the test installation is replaced.",
+  "status": "open",
+  "notes": ""
+}

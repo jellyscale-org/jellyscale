@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,6 +58,7 @@ func report(message string, err error) {
 }
 
 func (service *Service) pass(ctx context.Context) error {
+	started := time.Now()
 	lease, held, err := db.TryLock(ctx, service.pool, "identity-refresh")
 	if err != nil || !held {
 		return err
@@ -86,6 +88,9 @@ func (service *Service) pass(ctx context.Context) error {
 		})
 	}
 	running.Wait()
+	if time.Since(started) > passEvery {
+		slog.Warn("Account checks are delayed", "due", len(due))
+	}
 	return nil
 }
 
@@ -93,6 +98,9 @@ func (service *Service) pass(ctx context.Context) error {
 // doesn't open.
 func (service *Service) tidy(ctx context.Context) error {
 	if _, err := service.pool.Exec(ctx, `DELETE FROM sign_in_codes WHERE expires_at <= now()`); err != nil {
+		return err
+	}
+	if _, err := service.pool.Exec(ctx, `DELETE FROM used_sign_ins WHERE expires_at <= now()`); err != nil {
 		return err
 	}
 	if _, err := service.pool.Exec(ctx, `DELETE FROM provider_grants WHERE NOT EXISTS (SELECT 1 FROM devices WHERE devices.account_id = provider_grants.account_id)`); err != nil {
@@ -107,7 +115,7 @@ func (service *Service) tidy(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE groups <> '{}' FOR UPDATE`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE accounts SET groups = '{}' WHERE groups <> '{}'
+		_, err := tx.Exec(ctx, `UPDATE accounts SET groups = '{}', groups_recheck = false WHERE groups <> '{}'
 			AND NOT EXISTS (SELECT 1 FROM provider_grants WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2 AND NOT unopened)
 			AND NOT EXISTS (SELECT 1 FROM sign_in_codes WHERE account_id = accounts.id)`, service.settings.Issuer, service.settings.ClientID)
 		return err
@@ -200,9 +208,9 @@ func (service *Service) checkAccount(ctx context.Context, accountID string) erro
 // checkGrant renews one grant and acts on the answer. again is true when the
 // account's newest grant should be checked now.
 func (service *Service) checkGrant(ctx context.Context, checked grant) (again bool, err error) {
-	fresh, err := service.renew(ctx, checked.token)
+	fresh, startOrder, orderKnown, err := service.renew(ctx, checked.token)
 	if err == nil {
-		return false, service.keep(ctx, checked, fresh)
+		return false, service.keep(ctx, checked, fresh, startOrder, orderKnown)
 	}
 	switch verdictCode(err) {
 	case "access_denied":
@@ -211,9 +219,7 @@ func (service *Service) checkGrant(ctx context.Context, checked grant) (again bo
 		return service.applyVerdict(ctx, checked, service.dropGrant)
 	}
 	slog.Warn("Could not check a sign-in at the provider", "account", checked.accountID, "cause", failureWords(err))
-	_, err = service.pool.Exec(ctx, `UPDATE provider_grants SET check_at = now() + $2::interval, failing_since = coalesce(failing_since, now()) WHERE id = $1`,
-		checked.id, retryInterval)
-	return false, err
+	return false, service.markRenewalFailed(ctx, checked)
 }
 
 // verdictCode is the OAuth error the provider answered a token request with, or
@@ -227,20 +233,39 @@ func verdictCode(err error) string {
 	return ""
 }
 
-// renew presents the token to the provider. Without its verdict, the provider
-// may have rotated the token and the answer been lost, so the same token is sent
-// again while the provider still takes it.
-func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token, error) {
-	provider, err := service.discover()
+// tryGroupsOrder allocates a sequence order without stalling a renewal retry
+// during a brief database outage.
+func (service *Service) tryGroupsOrder(ctx context.Context) (int64, bool) {
+	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var order int64
+	if err := service.pool.QueryRow(queryCtx, `SELECT nextval('accounts_groups_order_seq')`).Scan(&order); err != nil {
+		return 0, false
+	}
+	return order, true
+}
+
+// renew presents the token to the provider, allocating a fresh start order
+// before each attempt so a retry after a lost answer carries its true attempt
+// interval. A brief database outage does not prevent retrying within the
+// provider's rotation grace; when the start order could not be allocated,
+// orderKnown is false so groups are treated as unconfirmed.
+func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token, int64, bool, error) {
+	provider, err := service.discover(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	oauth := service.oauth(provider)
 	started := time.Now()
 	for {
+		var startOrder int64
+		var orderKnown bool
+		if service.settings.OperatorGroup != "" {
+			startOrder, orderKnown = service.tryGroupsOrder(ctx)
+		}
 		fresh, err := oauth.TokenSource(service.withClient(ctx), &oauth2.Token{RefreshToken: token}).Token()
 		if err == nil || verdictCode(err) != "" || time.Since(started)+lostRetryPause >= answerGrace {
-			return fresh, err
+			return fresh, startOrder, orderKnown, err
 		}
 		time.Sleep(lostRetryPause)
 	}
@@ -249,6 +274,9 @@ func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token,
 // failureWords names a failed request to the provider without its text or a
 // library's.
 func failureWords(err error) string {
+	if cause, ok := transportCause(err); ok {
+		return cause
+	}
 	var failure Failure
 	if errors.As(err, &failure) {
 		return failure.Cause
@@ -265,15 +293,19 @@ func failureWords(err error) string {
 }
 
 // keep stores the token the provider gave, before anything else: the one sent
-// is spent. Then it takes the groups the provider says now.
-func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.Token) error {
+// is spent. Then it confirms and applies the groups the provider says now.
+func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.Token, startOrder int64, orderKnown bool) error {
 	sealed := service.seal([]byte(fresh.RefreshToken), service.grantPurpose(checked.accountID)...)
+	grantPresent := true
 	for {
 		attempt, cancel := context.WithTimeout(ctx, databaseWait)
 		stored, err := service.pool.Exec(attempt, `UPDATE provider_grants SET refresh_sealed = $2 WHERE id = $1`, checked.id, sealed)
 		cancel()
 		if err == nil && stored.RowsAffected() == 0 {
-			return nil // The sign-in has ended meanwhile.
+			// The grant row ended meanwhile; still apply learned groups below in
+			// case another sign-in code is pending for the account.
+			grantPresent = false
+			break
 		}
 		if err == nil {
 			break
@@ -284,43 +316,226 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 		report("Could not store a renewed sign-in; trying again", err)
 		time.Sleep(storePause)
 	}
-	if err := service.takeGroups(ctx, checked.accountID, fresh); err != nil {
-		slog.Warn("Could not read a person's groups; they are left as they were", "account", checked.accountID)
-	}
-	_, err := service.pool.Exec(ctx, `UPDATE provider_grants SET check_at = now() + $2::interval, failing_since = NULL WHERE id = $1`,
-		checked.id, checkInterval)
-	return err
-}
 
-// takeGroups records the groups of a renewal, only when it is about the same
-// person. A renewal need not carry an ID token.
-func (service *Service) takeGroups(ctx context.Context, accountID string, fresh *oauth2.Token) error {
-	var subject string
-	if err := service.pool.QueryRow(ctx, `SELECT subject FROM accounts WHERE id = $1`, accountID).Scan(&subject); err != nil {
-		return err
+	if service.settings.OperatorGroup == "" {
+		if !grantPresent {
+			return nil
+		}
+		return service.clearNoOperatorGroupRenewal(ctx, checked)
 	}
-	provider, err := service.discover()
+	if !orderKnown {
+		if !grantPresent {
+			return nil
+		}
+		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+			"account", checked.accountID, "cause", "the database could not order the check")
+		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
+		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
+	}
+
+	var subject string
+	err := service.pool.QueryRow(ctx, `SELECT subject FROM accounts WHERE id = $1`, checked.accountID).Scan(&subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	groups, confirmed, confirmErr := service.readRenewalGroups(ctx, subject, fresh)
+	if !confirmed {
+		if !grantPresent {
+			return nil
+		}
+		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+			"account", checked.accountID, "cause", renewalGroupsCause(confirmErr))
+		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
+		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
+	}
+
+	endOrder, err := service.nextGroupsOrder(ctx)
+	if err != nil {
+		return err
+	}
+	return service.applyRenewalGroups(ctx, checked, groups, startOrder, endOrder)
+}
+
+// markRenewalFailed schedules a retry under the account lock so a concurrent
+// disagreement's groups_recheck flag is never overwritten as "failing since".
+func (service *Service) markRenewalFailed(ctx context.Context, checked grant) error {
+	return pgx.BeginFunc(ctx, service.pool, func(tx pgx.Tx) error {
+		if err := lockAccount(ctx, tx, checked.accountID); err != nil {
+			return err
+		}
+		var groupsRecheck bool
+		err := tx.QueryRow(ctx, `SELECT groups_recheck FROM accounts WHERE id = $1`, checked.accountID).Scan(&groupsRecheck)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE provider_grants
+			SET check_at = now() + $2::interval, failing_since = coalesce(failing_since, now()), groups_unconfirmed = $3
+			WHERE id = $1`, checked.id, retryInterval, groupsRecheck)
+		return err
+	})
+}
+
+// markRenewalUnconfirmed records an unconfirmed renewal under the account lock
+// unless a strictly newer clear answer already settled operator status.
+func (service *Service) markRenewalUnconfirmed(ctx context.Context, checked grant, endOrder int64, endOrderKnown bool) error {
+	return pgx.BeginFunc(ctx, service.pool, func(tx pgx.Tx) error {
+		if err := lockAccount(ctx, tx, checked.accountID); err != nil {
+			return err
+		}
+		var curStart int64
+		var groupsRecheck bool
+		err := tx.QueryRow(ctx, `SELECT groups_start_order, groups_recheck FROM accounts WHERE id = $1`,
+			checked.accountID).Scan(&curStart, &groupsRecheck)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if endOrderKnown && endOrder < curStart {
+			return scheduleAfterUnchangedGroups(ctx, tx, checked.id, groupsRecheck)
+		}
+		_, err = tx.Exec(ctx, `UPDATE provider_grants
+			SET check_at = now() + $2::interval, failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
+			WHERE id = $1`, checked.id, retryInterval)
+		return err
+	})
+}
+
+// clearNoOperatorGroupRenewal schedules the next check and clears any prior
+// recheck or unconfirmed marks under the account lock when no operatorGroup is
+// configured.
+func (service *Service) clearNoOperatorGroupRenewal(ctx context.Context, checked grant) error {
+	return pgx.BeginFunc(ctx, service.pool, func(tx pgx.Tx) error {
+		if err := lockAccount(ctx, tx, checked.accountID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET groups_recheck = false WHERE id = $1`, checked.accountID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE provider_grants
+			SET check_at = now() + $2::interval, failing_since = NULL, groups_unconfirmed = false
+			WHERE id = $1`, checked.id, checkInterval)
+		return err
+	})
+}
+
+func renewalGroupsCause(err error) string {
+	if cause, ok := transportCause(err); ok {
+		return cause
+	}
+	var failure Failure
+	if errors.As(err, &failure) {
+		return failure.Cause
+	}
+	return "the provider's userinfo could not be read"
+}
+
+// readRenewalGroups verifies any renewed ID token and reads the person's
+// groups when operatorGroup is configured.
+func (service *Service) readRenewalGroups(ctx context.Context, subject string, fresh *oauth2.Token) ([]string, bool, error) {
+	provider, err := service.discover(ctx)
+	if err != nil {
+		return nil, false, err
 	}
 	claims := map[string]any{}
 	if raw, ok := fresh.Extra("id_token").(string); ok {
 		idToken, err := service.verify(ctx, provider, raw)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		if idToken.Subject != subject {
-			return errors.New("the renewed ID token names another person")
+			return nil, false, Failure{Refusal: ProviderRefused, Cause: "the renewed ID token names another person"}
 		}
 		if err := idToken.Claims(&claims); err != nil {
-			return err
+			return nil, false, unavailable("the ID token could not be read")
 		}
 	}
 	groups, known, err := service.groups(ctx, provider, claims, fresh, subject)
-	if err != nil || !known {
+	if err != nil {
+		return nil, false, err
+	}
+	if !known {
+		return nil, false, unavailable("the provider gave no groups and has no userinfo endpoint")
+	}
+	return normalizeGroups(groups), true, nil
+}
+
+// applyRenewalGroups applies the renewal's learned [startOrder, endOrder]
+// interval under the account lock.
+func (service *Service) applyRenewalGroups(ctx context.Context, checked grant, groups []string, startOrder, endOrder int64) error {
+	return pgx.BeginFunc(ctx, service.pool, func(tx pgx.Tx) error {
+		if err := lockAccount(ctx, tx, checked.accountID); err != nil {
+			return err
+		}
+		var curGroups []string
+		var curStart, curEnd int64
+		var groupsRecheck bool
+		err := tx.QueryRow(ctx, `SELECT groups, groups_start_order, groups_end_order, groups_recheck FROM accounts WHERE id = $1`,
+			checked.accountID).Scan(&curGroups, &curStart, &curEnd, &groupsRecheck)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case startOrder > curEnd:
+			if _, err := tx.Exec(ctx, `UPDATE accounts
+				SET groups = $2, groups_start_order = $3, groups_end_order = $4, groups_recheck = false, updated_at = now()
+				WHERE id = $1`, checked.accountID, groups, startOrder, endOrder); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE provider_grants
+				SET failing_since = NULL, groups_unconfirmed = false
+				WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened AND groups_unconfirmed`,
+				checked.accountID, service.settings.Issuer, service.settings.ClientID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE provider_grants
+				SET check_at = now() + $2::interval, failing_since = NULL, groups_unconfirmed = false
+				WHERE id = $1`, checked.id, checkInterval)
+			return err
+		case endOrder < curStart:
+			return scheduleAfterUnchangedGroups(ctx, tx, checked.id, groupsRecheck)
+		case slices.Equal(normalizeGroups(curGroups), groups):
+			if _, err := tx.Exec(ctx, `UPDATE accounts
+				SET groups_start_order = GREATEST(groups_start_order, $2), groups_end_order = GREATEST(groups_end_order, $3), updated_at = now()
+				WHERE id = $1`, checked.accountID, startOrder, endOrder); err != nil {
+				return err
+			}
+			return scheduleAfterUnchangedGroups(ctx, tx, checked.id, groupsRecheck)
+		default:
+			if _, err := tx.Exec(ctx, `UPDATE accounts
+				SET groups_end_order = GREATEST(groups_end_order, $2), groups_recheck = true, updated_at = now()
+				WHERE id = $1`, checked.accountID, endOrder); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE provider_grants
+				SET check_at = now(), failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
+				WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened`,
+				checked.accountID, service.settings.Issuer, service.settings.ClientID)
+			return err
+		}
+	})
+}
+
+func scheduleAfterUnchangedGroups(ctx context.Context, tx pgx.Tx, grantID int64, groupsRecheck bool) error {
+	if groupsRecheck {
+		_, err := tx.Exec(ctx, `UPDATE provider_grants
+			SET check_at = now(), failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
+			WHERE id = $1`, grantID)
 		return err
 	}
-	_, err = service.pool.Exec(ctx, `UPDATE accounts SET groups = $2, updated_at = now() WHERE id = $1`, accountID, groups)
+	_, err := tx.Exec(ctx, `UPDATE provider_grants
+		SET check_at = now() + $2::interval, failing_since = NULL, groups_unconfirmed = false
+		WHERE id = $1`, grantID, checkInterval)
 	return err
 }
 

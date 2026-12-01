@@ -80,6 +80,10 @@ func TestProviderOutageIsLoggedAsThat(t *testing.T) {
 
 	base, process := deploy.serve()
 	awaitLines(t, process, "Could not check a sign-in at the provider", `"cause":"the provider did not answer"`)
-	newPhone(t, base).open()
-	awaitLines(t, process, "Failed the provider did not answer in signIn")
+	// A sign-in soon after another try at the provider is refused without a try
+	// of its own, so people go on signing in until one is tried.
+	waitFor(t, "the log to say the provider did not answer a sign-in", func() bool {
+		newPhone(t, base).open()
+		return strings.Contains(process.Out().String(), "Failed the provider did not answer in signIn")
+	})
 }

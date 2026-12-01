@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,6 +220,21 @@ func (m *meter) describeReads() string {
 		out.WriteString("\n\tnone")
 	}
 	return out.String()
+}
+
+// servedSoFar tells whether a byte of the film had been served when it was called.
+func (m *meter) servedSoFar() func(position int64) bool {
+	m.readsMu.Lock()
+	defer m.readsMu.Unlock()
+	var served []filmRead
+	for _, read := range m.reads {
+		served = append(served, *read)
+	}
+	return func(position int64) bool {
+		return slices.ContainsFunc(served, func(read filmRead) bool {
+			return read.offset <= position && position < read.offset+read.bytes
+		})
+	}
 }
 
 func newMeter(dir string, rate int) *meter {

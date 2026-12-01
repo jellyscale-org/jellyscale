@@ -175,10 +175,16 @@ func TestSignOutDuringADeviceBeingMadeEndsThatDevice(t *testing.T) {
 		device <- answered{status: response.StatusCode, credential: made.Credential}
 	}()
 	servertest.WaitUntil(t, "the device to be about to be stored", closed(held))
-	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--all", "--config", deploy.config)
-	servertest.WaitUntil(t, "the operator's command waiting for the account", func() bool {
-		return deploy.count(`select count(*)::text from pg_stat_activity where datname = current_database()
-			and wait_event_type = 'Lock' and query like 'SELECT id FROM accounts WHERE id::text%'`) == 1
+	// The command signs in to the database as a user of its own, with the
+	// server's rights, which tells its sessions from every other.
+	user, password := servertest.NewRole(t)
+	servertest.RunSQL(t, "postgres", "GRANT "+servertest.Quote(deploy.db.User)+" TO "+servertest.Quote(user))
+	env := servertest.WithEnv(t, deploy.env, "JELLYSCALE_DATABASE_PASSWORD", password)
+	lines := servertest.WithSetting(t, deploy.lines, "database.user", user)
+	command := servertest.Start(t, env, "account", "sign-out", "--account", account, "--all", "--config", servertest.ConfigFile(t, lines))
+	servertest.WaitUntil(t, "the operator's command waiting for the account's row", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, `select count(*) from pg_stat_activity where usename = $1
+			and wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple')`, user) == 1
 	})
 	release()
 
