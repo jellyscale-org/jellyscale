@@ -416,7 +416,7 @@ func holdAccountApply(t *testing.T, proxy *testenv.DBProxy) (<-chan struct{}, fu
 		if !bytes.Contains(lower, []byte("accounts")) {
 			return false
 		}
-		for _, words := range []string{"for update", "for no key update", "update accounts set"} {
+		for _, words := range []string{"for update", "for no key update", "update accounts set", "insert into accounts"} {
 			if bytes.Contains(lower, []byte(words)) {
 				return true
 			}

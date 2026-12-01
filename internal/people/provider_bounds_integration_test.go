@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,14 +193,19 @@ func TestTheProviderIsAskedAboutNoMoreThanEightSignInsAtOnce(t *testing.T) {
 		answer inFlight
 	}
 	answers := make(chan returned, asking)
+	var givenUp atomic.Int32 // Held exchanges the server gave up on.
 	var begun []attempt
 	for index := range asking {
 		one := beginAt(t, base)
 		code := fmt.Sprintf("gated-%d", index)
 		right := issuer.grants(code, issuer.claimsFor("gated-"+code, one.nonce, nil))
 		issuer.on(code, func(writer http.ResponseWriter, request *http.Request) {
-			<-gate
-			right(writer, request)
+			select {
+			case <-gate:
+				right(writer, request)
+			case <-request.Context().Done():
+				givenUp.Add(1)
+			}
 		})
 		begun = append(begun, one)
 	}
@@ -212,16 +218,16 @@ func TestTheProviderIsAskedAboutNoMoreThanEightSignInsAtOnce(t *testing.T) {
 	bound, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	settled := eventually(bound, func() bool {
-		select {
-		case got := <-answers:
-			refused = append(refused, got)
-		default:
+		// Every answer waiting is read at once: the provider holds the exchanges
+		// only as long as the server waits for it.
+		for len(answers) > 0 {
+			refused = append(refused, <-answers)
 		}
-		return len(refused) == asking-exchangesAtOnce || issuer.exchanges()-signedInExchanges > exchangesAtOnce
+		return len(refused) >= asking-exchangesAtOnce || issuer.exchanges()-signedInExchanges > exchangesAtOnce
 	})
 	if got := issuer.exchanges() - signedInExchanges; got != exchangesAtOnce || !settled {
-		t.Fatalf("with the provider holding them, %d of %d returns reached it and %d were answered; want %d and %d",
-			got, asking, len(refused), exchangesAtOnce, asking-exchangesAtOnce)
+		t.Fatalf("with the provider holding them, %d of %d returns reached it and %d were answered; want %d and %d (held exchanges run out: %d)",
+			got, asking, len(refused), exchangesAtOnce, asking-exchangesAtOnce, givenUp.Load())
 	}
 	for _, got := range refused {
 		if got.answer.err != nil {
@@ -259,19 +265,32 @@ type person struct {
 	credential string
 }
 
-// tryOnce is one whole try of a person's sign-in, from the app to its device.
-// tooBusy is true when the server asked for another try.
-func (someone *person) tryOnce(ph *phone, issuer *scriptedIssuer, code string, gate <-chan struct{}, returned func(reply)) (tooBusy bool, err error) {
+// try is one person's try: a sign-in begun, with the code the provider will
+// answer it with.
+type try struct {
+	someone *person
+	begun   attempt
+	code    string
+}
+
+// beginTry starts a try, whose exchange the provider answers once gate is open.
+func (someone *person) beginTry(ph *phone, issuer *scriptedIssuer, code string, gate <-chan struct{}) (try, error) {
 	begun, err := begin(ph)
 	if err != nil {
-		return false, err
+		return try{}, err
 	}
 	right := issuer.grants(code, issuer.claimsFor(someone.subject, begun.nonce, nil))
 	issuer.on(code, func(writer http.ResponseWriter, request *http.Request) {
 		<-gate
 		right(writer, request)
 	})
-	back := <-begun.returning(ph.base, code)
+	return try{someone: someone, begun: begun, code: code}, nil
+}
+
+// finish takes a try from the provider's answer to the person's device. tooBusy
+// is true when the server asked for another try.
+func (one try) finish(returned func(reply)) (tooBusy bool, err error) {
+	back := <-one.begun.returning(one.begun.ph.base, one.code)
 	if back.err != nil {
 		return false, back.err
 	}
@@ -284,7 +303,7 @@ func (someone *person) tryOnce(ph *phone, issuer *scriptedIssuer, code string, g
 		return false, fmt.Errorf("a return answered %d to %q: %s", back.answer.status, back.answer.location, back.answer.body)
 	}
 	oneTime, _, _ = strings.Cut(oneTime, "&")
-	status, body, err := postDevice(ph.base, oneTime, ph.verifier)
+	status, body, err := postDevice(one.begun.ph.base, oneTime, one.begun.ph.verifier)
 	if err != nil {
 		return false, err
 	}
@@ -295,7 +314,7 @@ func (someone *person) tryOnce(ph *phone, issuer *scriptedIssuer, code string, g
 	if status != http.StatusCreated || !ok {
 		return false, fmt.Errorf("the device request answered %d: %v", status, body)
 	}
-	someone.credential = credential
+	one.someone.credential = credential
 	return false, nil
 }
 
@@ -346,18 +365,32 @@ func TestTwoHundredPeopleSigningInTogetherAllGetIn(t *testing.T) {
 	for wave := 1; len(waiting) > 0; wave++ {
 		var again []*person
 		var wait sync.WaitGroup
-		failures := make(chan error, len(waiting))
+		failures := make(chan error, 2*len(waiting))
+		tries := make([]try, len(waiting))
 		for index, someone := range waiting {
 			ph := newPhone(t, base)
 			code := fmt.Sprintf("wave-%d-%d", wave, index)
 			wait.Go(func() {
-				tooBusy, err := someone.tryOnce(ph, issuer, code, gate, returned)
+				one, err := someone.beginTry(ph, issuer, code, gate)
+				if err != nil {
+					failures <- err
+				}
+				tries[index] = one
+			})
+		}
+		wait.Wait()
+		if len(failures) > 0 {
+			t.Fatalf("wave %d, starting the sign-ins: %v", wave, <-failures)
+		}
+		for _, one := range tries {
+			wait.Go(func() {
+				tooBusy, err := one.finish(returned)
 				if err != nil {
 					failures <- err
 				}
 				if tooBusy {
 					mu.Lock()
-					again = append(again, someone)
+					again = append(again, one.someone)
 					mu.Unlock()
 				}
 			})

@@ -125,6 +125,7 @@ func stall(t *testing.T, base string, count int) []connection {
 // A full replica makes room for each newcomer by dropping the oldest unfinished
 // request, so two honest connections that arrive back to back both get in.
 func TestAFullReplicaDropsTheOldestUnfinishedRequestAndNeverTheNewcomer(t *testing.T) {
+	t.Parallel()
 	_, process, base := plainServer(t)
 	stalled := stall(t, base, connectionBound)
 	stalled[0].wantOpen(t, "the oldest of exactly the bound")
@@ -162,16 +163,7 @@ func TestAReusedConnectionIsAsYoungAsItsNewRequest(t *testing.T) {
 	reused := dial(t, base, "")
 	reused.wantServed(t, "the first request")
 	others := stall(t, base, connectionBound-1)
-	reused.write(t, strings.Replace(stalledBody, "Content-Length", "Expect: 100-continue\r\nContent-Length", 1))
-	// The server asks for the body once it has begun the new request.
-	if err := reused.SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"HTTP/1.1 100 Continue\r\n", "\r\n"} {
-		if line, err := reused.reader.ReadString('\n'); err != nil || line != want {
-			t.Fatalf("the server did not ask for the body: %q, %v", line, err)
-		}
-	}
+	reused.beginStalled(t)
 	newcomer := dial(t, base, "")
 	others[0].wantClosedUnanswered(t, "the oldest request")
 	reused.wantOpen(t, "the reused connection's new request")
@@ -219,6 +211,7 @@ func TestAFullReplicaNeverDropsAVerifiedRequest(t *testing.T) {
 	credential := issuer.signInAsSubject(t, deploy.publicAddress, "verified-viewer", "first", nil)
 	// A replica of its own, so that it holds only the connections opened here.
 	base, _ := deploy.replica()
+	deploy.holdPeriodicChecks()
 	// The sign-out is verified, then waits for the account the check holds.
 	blocked, release := lockIn(t, deploy, "select 1 from accounts for update")
 	verified := dial(t, base, "POST /api/v1/sign-out HTTP/1.1\r\nHost: server\r\nAuthorization: Bearer "+credential+"\r\nContent-Length: 0\r\n\r\n")
@@ -340,6 +333,7 @@ func TestADeviceRequestOverItsBodyLimitIsRefused(t *testing.T) {
 // is still arriving: with those places taken another is told to try again and
 // the operator is told, while signed-in viewers are served.
 func TestDeviceRequestsTakeFewDatabasePlacesAndLeaveViewersServed(t *testing.T) {
+	t.Parallel()
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
 	base, process := deploy.serve()
@@ -348,6 +342,7 @@ func TestDeviceRequestsTakeFewDatabasePlacesAndLeaveViewersServed(t *testing.T) 
 	// A device is made while eight bodies are still arriving.
 	issuer.signInAsSubject(t, base, "second-viewer", "second", nil)
 
+	deploy.holdPeriodicChecks()
 	// Every device request's transaction reads the codes, which the check holds.
 	blocked, release := lockIn(t, deploy, "lock table sign_in_codes in access exclusive mode")
 	request := func() <-chan inFlight {
@@ -400,10 +395,11 @@ func TestAValueThatCantBeACredentialNeedsNoDatabase(t *testing.T) {
 
 // A phone on a weak connection still signs in, its requests arriving in pieces
 // with pauses well inside the limits, while others hold requests open. The
-// pauses run at the production limits.
+// pauses run at the production limits: four of the ten seconds for a request's
+// headers, and six of the fifteen for a whole request.
 func TestAPhoneOnAWeakConnectionSignsIn(t *testing.T) {
 	t.Parallel()
-	const pause = 3 * time.Second
+	const pause = 2 * time.Second
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
 	base, _ := deploy.serve()
@@ -431,7 +427,7 @@ func TestAPhoneOnAWeakConnectionSignsIn(t *testing.T) {
 	posting := dial(t, base, head[:30])
 	time.Sleep(pause)
 	posting.write(t, head[30:]+body[:20])
-	time.Sleep(pause)
+	time.Sleep(2 * pause)
 	posting.write(t, body[20:])
 	if response, answer := posting.answer(t, time.Minute); response.StatusCode != http.StatusCreated {
 		t.Fatalf("a slow device request: status %d, want 201: %s", response.StatusCode, answer)
