@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-browser-tier",
+  "date": "2026-12-01",
+  "by": "tech-lead",
+  "task": "JS-346; JS-310, JS-317, JS-306, JS-308, JS-314, JS-327",
+  "brief": "How tests drive a real browser through the identity provider's passkey step.",
+  "tradeoff": "The repository's first non-Go dependency, and a CI job of about 6 to 8 runner-minutes per browser (estimated).",
+  "serves": "",
+  "decision": "change",
+  "entry": "Browser checks use playwright-core (exact version 1.64 or later, committed lockfile, the repository's first non-Go dependency) driven by Go tests tagged browser, as a third tier with its own required CI check; it is its own task built before JS-310 can finish, by a builder other than JS-310's, with JS-310's browser scenarios kept on its unfinished list."
+}

@@ -28,7 +28,8 @@
   "dependsOn": [
     "JS-305",
     "JS-339",
-    "JS-340"
+    "JS-340",
+    "JS-346"
   ],
-  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339. A web sign-in's return gives the page a single-use code, not a session (the design). Telling a viewer that a sign-in most likely ended by time is Octave's (D-20261201-web-signin-times)."
+  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339. A web sign-in's return gives the page a single-use code, not a session (the design). Telling a viewer that a sign-in most likely ended by time is Octave's (D-20261201-web-signin-times). Its server part and Go checks proceed before JS-346 lands, as the owner's second builder's work; it is not done until its browser checks pass on JS-346's tier (D-20261201-browser-checks-first)."
 }

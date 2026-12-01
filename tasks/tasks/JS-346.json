@@ -1,0 +1,28 @@
+{
+  "id": "JS-346",
+  "title": "Tests can drive a real browser through the identity provider's passkey step",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"A viewer signs in through the operator's identity provider\" and \"passkeys and other strong sign-in come from that provider\", and the rule to call nothing working until a real player has exercised it. Web sign-in (JS-310) and every later check of Octave Web in Chromium and Firefox need a browser a test can drive, signing in with a passkey at PocketID, without a person (D-20261201-browser-checks-first).",
+  "acceptanceCriteria": [
+    "A test can open a page at the server's address in Chromium and in Firefox, on a computer and at a phone's size with touch, over HTTPS behind a proxy that rewrites the host, and over plain HTTP on localhost.",
+    "In both browsers a test registers a passkey at PocketID and signs in with it, with no person at either browser, and can tell whether PocketID asked for the passkey.",
+    "A test can change the server's or the provider's state between browser steps.",
+    "A failed check leaves a screenshot, the browser's console and network record, and the server's log.",
+    "The checks run in the merge queue as a required check beside the integration tier; the check fails when a browser or a scenario did not run, and a missing browser fails it, never skips it. Locally one command runs them and names what is missing.",
+    "Shown once, and reported rather than kept as a test: a run against a deliberately wrong server fails in both browsers.",
+    "docs/testing.md states the tool, its exact version, what CI downloads and how it is updated, and what the checks cost in runner time, download size and storage.",
+    "Nothing in a browser check passes or fails on a measured time; a failure is not fixed by a retry, a skip or a longer timeout."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-305"
+  ],
+  "notes": "The tech lead's ruling: Playwright (playwright-core, exact version, committed lockfile; the repository's first non-Go dependency), driven from Go tests tagged browser, a third test tier. Built by a builder other than JS-310's, before JS-310 can finish. Which tool and how it is wired are the tech lead's; the outcomes are the product owner's. The passkeys it registers are throwaway ones at a disposable PocketID; no credential or real name goes in the repository."
+}
