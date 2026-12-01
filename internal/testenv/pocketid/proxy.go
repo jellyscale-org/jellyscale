@@ -48,7 +48,12 @@ type Proxy struct {
 	seen   []Request
 	script []scripted
 	tokens []string // The refresh tokens PocketID issued, in order.
+
+	redirects atomic.Int32 // How many of the server's requests PocketID redirected.
 }
+
+// Redirects is how many of the server's requests PocketID answered with a redirect.
+func (proxy *Proxy) Redirects() int { return int(proxy.redirects.Load()) }
 
 func newProxy(t *testing.T) *Proxy {
 	t.Helper()
@@ -180,6 +185,10 @@ func (proxy *Proxy) nextScripted() (scripted, bool) {
 
 // keepRefreshToken reads a token answer the provider gave and keeps its refresh token.
 func (proxy *Proxy) keepRefreshToken(response *http.Response) error {
+	agent := response.Request.UserAgent()
+	if response.StatusCode/100 == 3 && agent != toolAgent && agent != personAgent {
+		proxy.redirects.Add(1)
+	}
 	if response.Request.URL.Path != tokenPath || response.StatusCode != http.StatusOK {
 		return nil
 	}

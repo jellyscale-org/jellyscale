@@ -5,11 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jackc/pgx/v5"
@@ -19,7 +19,11 @@ import (
 const (
 	// PendingLife is how long a person has at the provider.
 	PendingLife = 10 * time.Minute
-	codeLife    = 60 * time.Second
+	// usedSignInLife adds a 1-minute clock-skew margin over PendingLife, applied
+	// using Postgres's clock on both insert and tidy deletion.
+	usedSignInLife       = 11 * time.Minute
+	codeLife             = 60 * time.Second
+	maxProviderCodeBytes = 4096
 	// grantsKept is the most provider tokens kept for one account.
 	grantsKept = 5
 )
@@ -38,8 +42,8 @@ type Pending struct {
 
 // Begin starts a sign-in. It returns the provider address to send the browser
 // to, and the sealed pending sign-in for that browser to keep.
-func (service *Service) Begin(app, challenge, appState string) (authorize, sealed string, err error) {
-	provider, err := service.discover()
+func (service *Service) Begin(ctx context.Context, app, challenge, appState string) (authorize, sealed string, err error) {
+	provider, err := service.discover(ctx)
 	if err != nil {
 		return "", "", err
 	}
@@ -86,31 +90,119 @@ type signedIn struct {
 	name         string
 	email        string
 	groups       []string
+	groupsKnown  bool
 	refreshToken string
 }
 
+// singleQueryParam returns the single value for a query parameter matched
+// across all letter cases. ok is false when the parameter appears more than once.
+func singleQueryParam(values url.Values, name string) (string, bool) {
+	var found []string
+	for key, items := range values {
+		if strings.EqualFold(key, name) {
+			found = append(found, items...)
+		}
+	}
+	if len(found) > 1 {
+		return "", false
+	}
+	if len(found) == 0 {
+		return "", true
+	}
+	return found[0], true
+}
+
+// MatchPendingReturn reports whether the provider's answer has single-valued
+// sign-in parameters and a state matching the pending sign-in.
+func MatchPendingReturn(pending Pending, answer url.Values) (cause string, matched bool) {
+	state, stateOK := singleQueryParam(answer, "state")
+	_, errorOK := singleQueryParam(answer, "error")
+	_, codeOK := singleQueryParam(answer, "code")
+	if !stateOK || !errorOK || !codeOK {
+		return "the provider answer repeated a sign-in parameter", false
+	}
+	if pending.State == "" || state != pending.State {
+		return "the provider answer's state did not match the pending sign-in", false
+	}
+	return "", true
+}
+
 // Finish takes the provider's return for a pending sign-in, and returns the
-// one-time code the app exchanges for its credential.
-func (service *Service) Finish(ctx context.Context, pending Pending, answer url.Values) (string, error) {
-	if time.Now().After(pending.Expires) || answer.Get("state") != pending.State {
-		return "", SignInEnded
+// one-time code the app exchanges for its credential, plus whether the caller
+// had to wait at the provider sign-in bound.
+func (service *Service) Finish(ctx context.Context, pending Pending, answer url.Values) (string, bool, error) {
+	if _, matched := MatchPendingReturn(pending, answer); !matched {
+		return "", false, SignInEnded
 	}
-	if failed := answer.Get("error"); failed != "" {
-		return "", Failure{Refusal: refusalFor(failed), Cause: "the provider sent the browser back with " + codeWords(failed)}
+	if time.Now().After(pending.Expires) {
+		return "", false, SignInEnded
 	}
-	if answer.Get("code") == "" {
-		return "", unavailable("the provider sent the browser back with no code")
+	failed, _ := singleQueryParam(answer, "error")
+	code, _ := singleQueryParam(answer, "code")
+	if failed != "" {
+		return "", false, Failure{Refusal: refusalFor(failed), Cause: "the provider sent the browser back with " + codeWords(failed)}
 	}
-	person, err := service.exchange(ctx, pending, answer.Get("code"))
+	if code == "" {
+		return "", false, unavailable("the provider sent the browser back with no code")
+	}
+	if len(code) > maxProviderCodeBytes {
+		return "", false, SignInEnded
+	}
+
+	release, acquired, waited := service.exchangeGate.acquire(ctx, exchangeQueueWait)
+	if !acquired {
+		if ctx.Err() != nil {
+			if waited {
+				return "", false, Failure{
+					Refusal: TooBusy,
+					Cause:   "the sign-in stopped while waiting at the provider sign-in bound",
+					Bound:   "the provider sign-in bound was reached",
+				}
+			}
+			return "", false, ctx.Err()
+		}
+		return "", false, Failure{Refusal: TooBusy, Cause: "the provider sign-in bound was reached"}
+	}
+	defer release()
+
+	startOrder, err := service.claimPending(ctx, pending.State)
 	if err != nil {
-		return "", err
+		return "", waited, err
 	}
-	return service.issueCode(ctx, pending, person)
+	person, err := service.exchange(ctx, pending, code)
+	if err != nil {
+		return "", waited, err
+	}
+	endOrder, err := service.nextGroupsOrder(ctx)
+	if err != nil {
+		return "", waited, err
+	}
+	issued, err := service.issueCode(ctx, pending, person, startOrder, endOrder)
+	return issued, waited, err
+}
+
+// claimPending records the pending sign-in's state hash once cluster-wide and
+// allocates the start order of this provider exchange in one round-trip.
+func (service *Service) claimPending(ctx context.Context, pendingState string) (int64, error) {
+	if pendingState == "" {
+		return 0, SignInEnded
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var startOrder int64
+	err := service.pool.QueryRow(queryCtx, `INSERT INTO used_sign_ins (pending_hash, expires_at)
+		VALUES ($1, now() + $2::interval)
+		ON CONFLICT DO NOTHING
+		RETURNING nextval('accounts_groups_order_seq')`, hashOf(pendingState), usedSignInLife).Scan(&startOrder)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, SignInEnded
+	}
+	return startOrder, err
 }
 
 // exchange redeems the provider's code, once, and checks what it gives.
 func (service *Service) exchange(ctx context.Context, pending Pending, code string) (signedIn, error) {
-	provider, err := service.discover()
+	provider, err := service.discover(ctx)
 	if err != nil {
 		return signedIn{}, err
 	}
@@ -146,33 +238,67 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	if err := idToken.Claims(&claims); err != nil || idToken.Subject == "" {
 		return signedIn{}, unavailable("the ID token names nobody")
 	}
-	groups, _, err := service.groups(ctx, provider, claims, token, idToken.Subject)
+	groups, known, err := service.groups(ctx, provider, claims, token, idToken.Subject)
 	if err != nil {
+		var failure Failure
+		if errors.As(err, &failure) {
+			return signedIn{}, failure
+		}
 		return signedIn{}, unavailable("the provider's userinfo could not be read")
 	}
 	name, _ := claims["name"].(string)
 	email, _ := claims["email"].(string)
 	return signedIn{
 		subject:      idToken.Subject,
-		name:         name,
-		email:        email,
-		groups:       append([]string{}, groups...), // Never NULL.
+		name:         cleanAccountText(name, maxAccountNameRunes),
+		email:        cleanAccountText(email, maxEmailRunes),
+		groups:       normalizeGroups(groups),
+		groupsKnown:  known,
 		refreshToken: token.RefreshToken,
 	}, nil
 }
 
-// issueCode finds or makes the person's account and profile, and stores the
-// one-time code with the sealed provider token.
-func (service *Service) issueCode(ctx context.Context, pending Pending, person signedIn) (string, error) {
+// issueCode finds or makes the person's account and profile, applies the
+// learned interval under the account lock, and stores the one-time code.
+func (service *Service) issueCode(ctx context.Context, pending Pending, person signedIn, startOrder, endOrder int64) (string, error) {
 	code := randomToken()
+	unknownGroups := service.settings.OperatorGroup != "" && !person.groupsKnown
+	var warnAccountID string
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The update locks the row, so two first sign-ins make one profile.
 		var accountID, state string
-		err := tx.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name, email, groups) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (issuer, subject) DO UPDATE SET name = excluded.name, email = excluded.email, groups = excluded.groups, updated_at = now()
-			RETURNING id, state`, service.settings.Issuer, person.subject, person.name, person.email, person.groups).Scan(&accountID, &state)
-		if err != nil {
+		insertStart, insertEnd, insertRecheck := startOrder, endOrder, false
+		if unknownGroups {
+			insertStart, insertEnd, insertRecheck = 0, 0, true
+		}
+		err := tx.QueryRow(ctx, `INSERT INTO accounts (issuer, subject, name, email, groups, groups_start_order, groups_end_order, groups_recheck)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (issuer, subject) DO NOTHING
+			RETURNING id, state`,
+			service.settings.Issuer, person.subject, person.name, person.email, person.groups, insertStart, insertEnd, insertRecheck).
+			Scan(&accountID, &state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var curGroups []string
+			var curStart, curEnd int64
+			err = tx.QueryRow(ctx, `SELECT id, state, groups, groups_start_order, groups_end_order
+				FROM accounts WHERE issuer = $1 AND subject = $2 FOR UPDATE`,
+				service.settings.Issuer, person.subject).Scan(&accountID, &state, &curGroups, &curStart, &curEnd)
+			if err != nil {
+				return err
+			}
+			if state == "off" {
+				return AccountOff
+			}
+			markedUnconfirmed, applyErr := service.applySignInInterval(ctx, tx, accountID, person, unknownGroups, curGroups, curStart, curEnd, startOrder, endOrder)
+			if applyErr != nil {
+				return applyErr
+			}
+			if markedUnconfirmed {
+				warnAccountID = accountID
+			}
+		} else if err != nil {
 			return err
+		} else if unknownGroups {
+			warnAccountID = accountID
 		}
 		if state == "off" {
 			return AccountOff
@@ -188,12 +314,95 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 	if err != nil {
 		return "", err
 	}
+	if warnAccountID != "" {
+		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+			"account", warnAccountID, "cause", "the provider gave no groups and has no userinfo endpoint")
+	}
 	return code, nil
 }
 
+func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, accountID string, person signedIn, unknownGroups bool, curGroups []string, curStart, curEnd, startOrder, endOrder int64) (bool, error) {
+	if unknownGroups {
+		if endOrder < curStart {
+			return false, nil
+		}
+		if startOrder > curEnd {
+			if _, err := tx.Exec(ctx, `UPDATE accounts
+				SET name = $2, email = $3, groups_recheck = true, updated_at = now()
+				WHERE id = $1`, accountID, person.name, person.email); err != nil {
+				return false, err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, `UPDATE accounts
+				SET groups_recheck = true, updated_at = now()
+				WHERE id = $1`, accountID); err != nil {
+				return false, err
+			}
+		}
+		_, err := tx.Exec(ctx, `UPDATE provider_grants
+			SET failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
+			WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened`,
+			accountID, service.settings.Issuer, service.settings.ClientID)
+		return err == nil, err
+	}
+	if startOrder > curEnd {
+		if _, err := tx.Exec(ctx, `UPDATE accounts
+			SET name = $2, email = $3, groups = $4, groups_start_order = $5, groups_end_order = $6, groups_recheck = false, updated_at = now()
+			WHERE id = $1`, accountID, person.name, person.email, person.groups, startOrder, endOrder); err != nil {
+			return false, err
+		}
+		_, err := tx.Exec(ctx, `UPDATE provider_grants SET failing_since = NULL, groups_unconfirmed = false
+			WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened AND groups_unconfirmed`,
+			accountID, service.settings.Issuer, service.settings.ClientID)
+		return false, err
+	}
+	if endOrder < curStart {
+		return false, nil
+	}
+	if slices.Equal(normalizeGroups(curGroups), person.groups) {
+		_, err := tx.Exec(ctx, `UPDATE accounts
+			SET groups_start_order = GREATEST(groups_start_order, $2), groups_end_order = GREATEST(groups_end_order, $3), updated_at = now()
+			WHERE id = $1`, accountID, startOrder, endOrder)
+		return false, err
+	}
+	if service.settings.OperatorGroup == "" {
+		_, err := tx.Exec(ctx, `UPDATE accounts
+			SET groups_end_order = GREATEST(groups_end_order, $2), updated_at = now()
+			WHERE id = $1`, accountID, endOrder)
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE accounts
+		SET groups_end_order = GREATEST(groups_end_order, $2), groups_recheck = true, updated_at = now()
+		WHERE id = $1`, accountID, endOrder); err != nil {
+		return false, err
+	}
+	_, err := tx.Exec(ctx, `UPDATE provider_grants
+		SET check_at = now(), failing_since = coalesce(failing_since, now()), groups_unconfirmed = true
+		WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened`,
+		accountID, service.settings.Issuer, service.settings.ClientID)
+	return false, err
+}
+
 // CreateDevice exchanges a live code and the verifier of its challenge for a
-// device credential. A wrong verifier spends nothing.
-func (service *Service) CreateDevice(ctx context.Context, code, verifier, name string) (string, Device, error) {
+// device credential, plus whether the caller had to wait at the sign-in request
+// bound. A wrong verifier spends nothing.
+func (service *Service) CreateDevice(ctx context.Context, code, verifier, name string) (string, Device, bool, error) {
+	release, acquired, waited := service.createDeviceGate.acquire(ctx, createDeviceWait)
+	if !acquired {
+		if ctx.Err() != nil {
+			if waited {
+				return "", Device{}, false, Failure{
+					Refusal: TooBusy,
+					Cause:   "the sign-in stopped while waiting at the sign-in request bound",
+					Bound:   "the sign-in request bound was reached",
+				}
+			}
+			return "", Device{}, false, ctx.Err()
+		}
+		return "", Device{}, false, Failure{Refusal: TooBusy, Cause: "the sign-in request bound was reached"}
+	}
+	defer release()
+
 	credential := randomToken()
 	challenge := base64.RawURLEncoding.EncodeToString(hashOf(verifier))
 	device := Device{Name: cleanDeviceName(name), Current: true}
@@ -201,8 +410,9 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 		// The account is locked before the code is touched, the order in which
 		// ending an account's sign-ins takes them.
 		var accountID, state string
-		err := tx.QueryRow(ctx, `SELECT id, state FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
-			hashOf(code)).Scan(&accountID, &state)
+		var groupsRecheck bool
+		err := tx.QueryRow(ctx, `SELECT id, state, groups_recheck FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
+			hashOf(code)).Scan(&accountID, &state, &groupsRecheck)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}
@@ -229,35 +439,23 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at)
-			VALUES ($1, $2, $3, $4, now() + $5::interval)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed, checkInterval); err != nil {
-			return err
+		if groupsRecheck {
+			if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at, failing_since, groups_unconfirmed)
+				VALUES ($1, $2, $3, $4, now(), now(), true)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at)
+				VALUES ($1, $2, $3, $4, now() + $5::interval)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed, checkInterval); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND id NOT IN
 			(SELECT id FROM provider_grants WHERE account_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2)`, accountID, grantsKept)
 		return err
 	})
 	if err != nil {
-		return "", Device{}, err
+		return "", Device{}, waited, err
 	}
-	return credential, device, nil
-}
-
-func cleanDeviceName(name string) *string {
-	// Trimmed last: removing an invisible character can leave spaces at an end.
-	name = strings.TrimSpace(strings.Map(func(character rune) rune {
-		if unicode.Is(unicode.Cc, character) || unicode.Is(unicode.Cf, character) {
-			return -1
-		}
-		return character
-	}, name))
-	characters := []rune(name)
-	if len(characters) > 64 {
-		characters = characters[:64]
-	}
-	if len(characters) == 0 {
-		return nil
-	}
-	cleaned := string(characters)
-	return &cleaned
+	return credential, device, waited, nil
 }

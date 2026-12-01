@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -16,14 +18,15 @@ import (
 )
 
 const (
-	pendingCookie     = "jellyscale_sign_in"
-	pendingCookiePath = "/api/v1/sign-in"
-	signInEndedLine   = "This sign-in has ended. Go back to Octave and start again."
-	bodyLimit         = 4 << 10
+	pendingCookie         = "jellyscale_sign_in"
+	pendingCookiePath     = "/api/v1/sign-in"
+	signInEndedLine       = "This sign-in has ended. Go back to Octave and start again."
+	bodyLimit             = 4 << 10
+	signInReturnWorkLimit = 20 * time.Second
 )
 
 var (
-	// A challenge and a code are 32 bytes as unpadded base64url.
+	// A challenge, a code, and a device credential are 32 bytes as unpadded base64url.
 	tokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	// A verifier and an app's state are RFC 7636's unreserved characters.
 	unreservedShape = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
@@ -51,7 +54,7 @@ func viewerOf(request *http.Request) people.Viewer {
 // else, and gives the request its viewer. It answers a request it refuses.
 func (server *Server) signedIn(writer http.ResponseWriter, request *http.Request, operation string) (*http.Request, bool) {
 	scheme, credential, _ := strings.Cut(request.Header.Get("Authorization"), " ")
-	if !strings.EqualFold(scheme, "Bearer") || credential == "" {
+	if !strings.EqualFold(scheme, "Bearer") || !tokenShape.MatchString(credential) {
 		server.refuse(writer, string(people.NotSignedIn), "")
 		return nil, false
 	}
@@ -60,6 +63,7 @@ func (server *Server) signedIn(writer http.ResponseWriter, request *http.Request
 		server.refuseError(writer, operation, err)
 		return nil, false
 	}
+	markConnPhase(request.Context(), phaseVerified)
 	return request.WithContext(context.WithValue(request.Context(), viewerKey{}, viewer)), true
 }
 
@@ -78,6 +82,19 @@ func reasonFor(operation string, err error) string {
 	return "failed"
 }
 
+func logPeopleFailure(operation string, err error) {
+	var failure people.Failure
+	if !errors.As(err, &failure) {
+		return
+	}
+	if failure.Refusal == people.ProviderUnavailable || failure.Refusal == people.ProviderRefused || failure.Refusal == people.TooBusy {
+		LogFailure(operation, failure.Cause)
+	}
+	if failure.Bound != "" {
+		LogFailure(operation, failure.Bound)
+	}
+}
+
 func (server *Server) refuseError(writer http.ResponseWriter, operation string, err error) {
 	name := reasonFor(operation, err)
 	if name == "failed" {
@@ -85,6 +102,7 @@ func (server *Server) refuseError(writer http.ResponseWriter, operation string, 
 		writeRefusal(writer, http.StatusInternalServerError, "failed", "retry")
 		return
 	}
+	logPeopleFailure(operation, err)
 	server.refuse(writer, name, "")
 }
 
@@ -101,12 +119,9 @@ func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.
 	if name != "failed" {
 		logRefusal(name)
 	}
-	// A refusal for the provider or the connection to it also says why, for the
-	// operator: an outage, a wrong issuer and a forged token look alike to the app.
-	var failure people.Failure
-	if errors.As(err, &failure) && (failure.Refusal == people.ProviderUnavailable || failure.Refusal == people.ProviderRefused) {
-		LogFailure(operation, failure.Cause)
-	}
+	// A refusal for the provider, the connection to it, or a reached bound also
+	// says why, for the operator.
+	logPeopleFailure(operation, err)
 	returnTo(writer, request, returnAddress, appState, url.Values{"reason": {name}, "action": {server.reasons[name].Action}})
 }
 
@@ -122,35 +137,37 @@ func queryValues(request *http.Request, name string) []string {
 	return found
 }
 
-// queryValue reads a parameter's first value, or "".
-func queryValue(request *http.Request, name string) string {
-	values := queryValues(request, name)
-	if len(values) == 0 {
-		return ""
-	}
-	return values[0]
-}
-
 func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
-	app, challenge, states := queryValue(request, "app"), queryValue(request, "challenge"), queryValues(request, "state")
+	apps := queryValues(request, "app")
+	challenges := queryValues(request, "challenge")
+	states := queryValues(request, "state")
+	redirecteds := queryValues(request, "redirected")
+	if len(apps) != 1 || len(challenges) != 1 || len(states) != 1 || len(redirecteds) > 1 {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	app, challenge, state := apps[0], challenges[0], states[0]
+	redirected := ""
+	if len(redirecteds) == 1 {
+		redirected = redirecteds[0]
+	}
 	returnAddress, known := server.returnAddresses[app]
-	// The state is echoed to the app, so only one well-formed value is taken.
-	if !known || !tokenShape.MatchString(challenge) || len(states) != 1 || !unreservedShape.MatchString(states[0]) {
+	if !known || !tokenShape.MatchString(challenge) || !unreservedShape.MatchString(state) {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
 	// The cookie must be set on the host the provider returns to. Once only, so
 	// that a proxy that rewrites Host can't loop the browser.
 	public, _ := url.Parse(server.deps.PublicAddress) // Checked with the configuration.
-	if !strings.EqualFold(request.Host, public.Host) && queryValue(request, "redirected") != "1" {
-		query := url.Values{"app": {app}, "challenge": {challenge}, "state": {states[0]}, "redirected": {"1"}}
+	if !strings.EqualFold(request.Host, public.Host) && redirected != "1" {
+		query := url.Values{"app": {app}, "challenge": {challenge}, "state": {state}, "redirected": {"1"}}
 		http.Redirect(writer, request, server.deps.PublicAddress+request.URL.EscapedPath()+"?"+query.Encode(), http.StatusFound)
 		return
 	}
-	authorize, sealed, err := server.deps.People.Begin(app, challenge, states[0])
+	authorize, sealed, err := server.deps.People.Begin(request.Context(), app, challenge, state)
 	if err != nil {
-		server.redirectRefusal(writer, request, returnAddress, states[0], "signIn", err)
+		server.redirectRefusal(writer, request, returnAddress, state, "signIn", err)
 		return
 	}
 	http.SetCookie(writer, &http.Cookie{
@@ -179,20 +196,42 @@ func (server *Server) pendingOf(request *http.Request) (people.Pending, string, 
 	return pending, returnAddress, known
 }
 
+func writeUnmatchedSignInReturn(writer http.ResponseWriter, cause string) {
+	logRefusal(string(people.SignInEnded))
+	LogFailure("signInReturn", cause)
+	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	writer.WriteHeader(http.StatusBadRequest)
+	_, _ = io.WriteString(writer, signInEndedLine+"\n")
+}
+
 func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Referrer-Policy", "no-referrer")
 	pending, returnAddress, found := server.pendingOf(request)
 	if !found {
-		// Nothing says which app this was, so there is nowhere to send it.
-		logRefusal(string(people.SignInEnded))
-		writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		writer.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(writer, signInEndedLine+"\n")
+		writeUnmatchedSignInReturn(writer, "no pending sign-in matched the answer")
 		return
 	}
-	http.SetCookie(writer, &http.Cookie{Name: pendingCookie, Path: pendingCookiePath, MaxAge: -1, HttpOnly: true})
-	code, err := server.deps.People.Finish(request.Context(), pending, request.URL.Query())
+	query := request.URL.Query()
+	if cause, matched := people.MatchPendingReturn(pending, query); !matched {
+		writeUnmatchedSignInReturn(writer, cause)
+		return
+	}
+	public, _ := url.Parse(server.deps.PublicAddress)
+	http.SetCookie(writer, &http.Cookie{
+		Name:     pendingCookie,
+		Path:     pendingCookiePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   public.Scheme == "https",
+	})
+	workCtx, cancel := context.WithTimeout(request.Context(), signInReturnWorkLimit)
+	defer cancel()
+	code, waited, err := server.deps.People.Finish(workCtx, pending, query)
+	if waited {
+		LogFailure("signInReturn", "the provider sign-in bound was reached")
+	}
 	if err != nil {
 		server.redirectRefusal(writer, request, returnAddress, pending.AppState, "signInReturn", err)
 		return
@@ -200,20 +239,45 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 	returnTo(writer, request, returnAddress, pending.AppState, url.Values{"code": {code}})
 }
 
+func isReadTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func (server *Server) createDevice(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
+	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, bodyLimit))
+	if isReadTimeout(err) {
+		LogFailure("createDevice", "a request timed out")
+		writer.Header().Set("Connection", "close")
+		server.refuse(writer, "request-timed-out", "")
+		return
+	}
+	if err != nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
 	var body struct {
 		Code     string          `json:"code"`
 		Verifier string          `json:"verifier"`
 		Name     json.RawMessage `json:"name"`
 	}
-	err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, bodyLimit)).Decode(&body)
+	err = json.Unmarshal(raw, &body)
 	name, validName := requestedDeviceName(body.Name)
 	if err != nil || !validName || !tokenShape.MatchString(body.Code) || !unreservedShape.MatchString(body.Verifier) {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	credential, device, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier, name)
+	credential, device, waited, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier, name)
+	if waited {
+		LogFailure("createDevice", "the sign-in request bound was reached")
+	}
 	if err != nil {
 		server.refuseError(writer, "createDevice", err)
 		return

@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// A name the app sends at sign-in is shown as cleaned: without control and
-// format characters, its ends trimmed, cut to 64 characters, and none when
+// A name the app sends at sign-in is shown as cleaned: without characters that
+// would change how it reads, its ends trimmed, cut to 64 characters, and none when
 // nothing is left. A name is cleaned, never refused.
 func TestTheNameAnAppSendsIsCleanedCutAndNoneWhenNothingIsLeft(t *testing.T) {
 	deploy := newDeployment(t)
