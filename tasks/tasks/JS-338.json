@@ -26,5 +26,5 @@
     "JS-334",
     "JS-337"
   ],
-  "notes": "From stage 5 (#319, in part). After the playback stages, which come first (goal 1). Everyone's own list, franchises and saved rules stay in JS-327. Title search is also JS-327, so until then Octave helps the operator pick titles from the lists."
+  "notes": "From stage 5 (#319, in part). After the playback stages, which come first (goal 1). Everyone's own list and franchises stay in JS-327; saved filters and moods are JS-343 and JS-344. Title search is also JS-327, so until then Octave helps the operator pick titles from the lists."
 }

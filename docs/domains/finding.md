@@ -6,6 +6,7 @@ Every read of titles for a viewer: Films, Shows, details, search, filters and li
 
 - **Home:** the short first screen, the same on every device.
 - **My list:** titles a viewer saved.
+- **Mood:** a name for a saved filter: genres, how long, how old, a time to finish by.
 - **Collection:** a set of titles of one kind: a franchise in watch order, a list someone made, a saved rule.
 - **Filter:** a fact a viewer narrows a list by, such as unwatched, language, 4K or HDR.
 

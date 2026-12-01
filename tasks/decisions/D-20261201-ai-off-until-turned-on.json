@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-ai-off-until-turned-on",
+  "date": "2026-12-01",
+  "by": "owner",
+  "task": "BL-20261201-ai-help-choosing",
+  "brief": "Is the AI on for everyone once the operator connects it, or off until each viewer turns it on?",
+  "tradeoff": "Fewer viewers use it than if it were on by default.",
+  "serves": "PRODUCT.md: \"What they watch stays theirs\".",
+  "decision": "accept",
+  "entry": "The owner chose (record by the lead): off until the viewer turns it on."
+}
