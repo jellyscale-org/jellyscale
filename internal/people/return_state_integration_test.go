@@ -109,6 +109,20 @@ func TestEveryReturnCarriesTheAppsState(t *testing.T) {
 // expiredCookie is the pending sign-in a phone's browser holds, run out.
 func (deploy *deployment) expiredCookie(ph *phone) string {
 	deploy.t.Helper()
+	address, err := url.Parse(deploy.publicAddress + "/api/v1/sign-in/return")
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	cookies := ph.browser.Jar.Cookies(address)
+	if len(cookies) != 1 {
+		deploy.t.Fatalf("the browser holds %d cookies, want the pending sign-in", len(cookies))
+	}
+	return cookies[0].Name + "=" + deploy.expired(cookies[0].Value)
+}
+
+// expired is a sealed pending sign-in, run out.
+func (deploy *deployment) expired(sealed string) string {
+	deploy.t.Helper()
 	var key []byte
 	for _, entry := range deploy.env {
 		if encoded, found := strings.CutPrefix(entry, "JELLYSCALE_IDENTITY_SEAL_KEY="); found {
@@ -123,19 +137,11 @@ func (deploy *deployment) expiredCookie(ph *phone) string {
 	if err != nil {
 		deploy.t.Fatal(err)
 	}
-	address, err := url.Parse(deploy.publicAddress + "/api/v1/sign-in/return")
+	expired, err := sealer.Expired(sealed)
 	if err != nil {
 		deploy.t.Fatal(err)
 	}
-	cookies := ph.browser.Jar.Cookies(address)
-	if len(cookies) != 1 {
-		deploy.t.Fatalf("the browser holds %d cookies, want the pending sign-in", len(cookies))
-	}
-	expired, err := sealer.Expired(cookies[0].Value)
-	if err != nil {
-		deploy.t.Fatal(err)
-	}
-	return cookies[0].Name + "=" + expired
+	return expired
 }
 
 // Two sign-ins each get their own state back.

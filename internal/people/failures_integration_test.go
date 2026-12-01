@@ -73,9 +73,9 @@ func TestUnfinishedSignInsLockNobodyOut(t *testing.T) {
 	}
 }
 
-// Another site's browser can't finish a sign-in it did not start, a changed
-// state is refused on the browser that began the sign-in, and a wrong verifier
-// deletes nothing: the browser and verifier that started it still finish.
+// Another site's browser can't finish a sign-in it did not start, an answer with
+// a changed state ends nothing on the browser that began the sign-in, and a wrong
+// verifier deletes nothing: the browser and verifier that started it still finish.
 func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -93,8 +93,14 @@ func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	alteredStart := alteredPhone.open()
 	alteredLanding := deploy.provider.Person(subject).Authorize(t, alteredStart.location, allScopes)
 	altered := send(t, alteredPhone.browser, http.MethodGet, withQuery(t, alteredLanding.Address, "state", "changed-state-value-0001"), nil, nil)
-	if altered.status != http.StatusBadRequest || altered.location != "" {
-		t.Fatalf("a changed state: status %d, location %q; want a plain-text refusal with no redirect", altered.status, altered.location)
+	const ended = "This sign-in has ended. Go back to Octave and start again."
+	if altered.status != http.StatusBadRequest || altered.location != "" || strings.TrimSpace(string(altered.body)) != ended {
+		t.Fatalf("a changed state: status %d, location %q, body %q; want 400, no redirect and %q",
+			altered.status, altered.location, altered.body, ended)
+	}
+	unaltered := send(t, alteredPhone.browser, http.MethodGet, alteredLanding.Address, nil, nil)
+	if made := alteredPhone.exchange(queryParam(t, unaltered.location, "code")); made.status != http.StatusCreated {
+		t.Fatalf("the real answer after a changed state: status %d, want 201: %s", made.status, made.body)
 	}
 	alteredReal := send(t, alteredPhone.browser, http.MethodGet, alteredLanding.Address, nil, nil)
 	_ = queryParam(t, alteredReal.location, "code")

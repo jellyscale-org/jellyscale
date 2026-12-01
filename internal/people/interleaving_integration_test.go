@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -152,6 +153,9 @@ func TestSignOutDuringADeviceBeingMadeEndsThatDevice(t *testing.T) {
 	account := deploy.accountOf(subject)["id"]
 
 	held, release := holdStatement(t, replica, "INSERT INTO devices")
+	// The command reaches the database through a proxy of its own, which tells
+	// its session's statements from the server's.
+	commandProxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
 	body, err := json.Marshal(map[string]string{"code": code, "verifier": ph.verifier})
 	if err != nil {
 		t.Fatal(err)
@@ -175,10 +179,21 @@ func TestSignOutDuringADeviceBeingMadeEndsThatDevice(t *testing.T) {
 		device <- answered{status: response.StatusCode, credential: made.Credential}
 	}()
 	servertest.WaitUntil(t, "the device to be about to be stored", closed(held))
-	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--all", "--config", deploy.config)
+	host, port, err := net.SplitHostPort(commandProxy.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := servertest.WithSetting(t, deploy.lines, "database.host", host)
+	lines = servertest.WithSetting(t, lines, "database.port", port)
+	started := deploy.row("select clock_timestamp()::text")
+	command := servertest.Start(t, deploy.env, "account", "sign-out", "--account", account, "--all", "--config", servertest.ConfigFile(t, lines))
+	// Waiting on a lock, in a session begun for the command, once the command has
+	// asked for a row's lock: however its query is worded.
 	servertest.WaitUntil(t, "the operator's command waiting for the account", func() bool {
-		return deploy.count(`select count(*)::text from pg_stat_activity where datname = current_database()
-			and wait_event_type = 'Lock' and query like 'SELECT id FROM accounts WHERE id = $1::uuid%'`) == 1
+		return slices.ContainsFunc(commandProxy.Statements(), func(statement string) bool {
+			return strings.Contains(strings.ToUpper(statement), "FOR UPDATE")
+		}) && deploy.count(fmt.Sprintf(`select count(*)::text from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and backend_start > '%s'`, started)) >= 1
 	})
 	release()
 
