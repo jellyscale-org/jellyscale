@@ -343,7 +343,13 @@ func TestSubjectChangedOnRefreshKeepsTheAccount(t *testing.T) {
 	start := ph.open()
 	nonce := queryParam(t, start.location, "nonce")
 	state := queryParam(t, start.location, "state")
-	provider.queue("first", idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute)), provider.key)
+	// The sign-in names its groups: a claim that is present, even empty, is known
+	// to the server. Without it the server can't tell who is an operator, so it makes the grant due at once and
+	// the server's first check, which can run at any time, renews it before the
+	// answer below is queued or after this check has made it due itself.
+	firstClaims := idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute))
+	firstClaims["groups"] = []string{}
+	provider.queue("first", firstClaims, provider.key)
 	back := send(t, ph.browser, http.MethodGet,
 		deploy.publicAddress+"/api/v1/sign-in/return?code=fake-code&state="+url.QueryEscape(state), nil, nil)
 	created := ph.exchange(queryParam(t, back.location, "code"))

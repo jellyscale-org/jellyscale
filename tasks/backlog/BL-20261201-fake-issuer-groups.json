@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-fake-issuer-groups",
+  "date": "2026-12-01",
+  "title": "Sign-in tests on the fake provider run with the server's own check free-running",
+  "source": "tech lead",
+  "description": "Tests that sign in on the fake provider without a groups claim and then count or queue renewals leave the grant due at once, so the server's own check, which runs every minute, can renew it at any moment. Seen once, in the refresh test. A candidate fix: the fake's default ID token names its groups, with tests that need a missing claim opting out. It is a rig-level change and needs a survey of the tests that rely on unknown groups (49 sign-in sites).",
+  "bringBack": "After the owner's pattern review of recurring test failures.",
+  "status": "open",
+  "notes": ""
+}
