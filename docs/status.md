@@ -33,4 +33,4 @@ The video engine ([engine/README.md](engine/README.md)), its tests and the scrip
 
 ## What runs on a change
 
-A code change runs the video engine's tests against real Postgres, both kinds of S3 storage and real ffmpeg: `lint-and-unit` and `integration` ([testing.md](testing.md)). The earlier server's gates (routes, sign-in, web client, roles) are retired.
+A code change runs the video engine's tests against real Postgres, both kinds of S3 storage and real ffmpeg: `lint-and-unit`, `integration` and `browser`, which drives Chromium and Firefox through the identity provider's passkey step ([testing.md](testing.md)). The earlier server's gates (routes, sign-in, web client, roles) are retired.

@@ -31,6 +31,7 @@ type Provider struct {
 	t      *testing.T
 	Issuer string // The proxy's address: PocketID's APP_URL, the issuer and identity.issuer.
 	proxy  *Proxy
+	name   string // The container's name.
 }
 
 // Start runs PocketID for one check, and removes it when the check ends. A
@@ -62,7 +63,7 @@ func Start(t *testing.T) *Provider {
 	}
 	proxy.SetTarget(t, "http://"+strings.TrimSpace(strings.Split(string(port), "\n")[0]))
 	proxy.waitReady(t, name)
-	return &Provider{t: t, Issuer: proxy.URL, proxy: proxy}
+	return &Provider{t: t, Issuer: proxy.URL, proxy: proxy, name: name}
 }
 
 // Proxy returns the proxy in front of the provider.

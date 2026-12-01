@@ -4,7 +4,7 @@
 # an annotation with file and line for each failure, which `gh run view` shows.
 # Outside CI ($GITHUB_ACTIONS unset) it prints plain text, with no summary or annotations.
 #
-#   report.sh go <gotestsum.json> <title> [plain|integration|integration:<shard>[ <k>/<m>|alone]]
+#   report.sh go <gotestsum.json> <title> [plain|integration|browser|integration:<shard>[ <k>/<m>|alone]]
 #       Runs cmd/testreport on `go test -json` output. Any skipped test is a
 #       failure, and so is a count different from what `go test -list` finds
 #       for the tier named (a run that stopped partway), or from what
@@ -54,9 +54,10 @@ go)
     # shellcheck disable=SC2086
     want=$(bash test/shard.sh count ${tier#integration:}) || exit 1
   elif [[ -n $tier ]]; then
-    tags=(); [[ $tier == integration ]] && tags=(-tags integration)
+    tags=(); [[ $tier == integration || $tier == browser ]] && tags=(-tags "$tier")
     # The compiler says which tests the tier has, so no regex has to.
-    want=$(go test "${tags[@]}" -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+    pkgs=(./...); [[ $tier == browser ]] && mapfile -t pkgs < <(bash test/browser-list.sh packages)
+    want=$(go test "${tags[@]}" -list '.*' "${pkgs[@]}" 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
   fi
   go run ./cmd/testreport -json "$json" -title "$title" -want "$want" -log "$(dirname "$json")/failures.log"
   _status=$?

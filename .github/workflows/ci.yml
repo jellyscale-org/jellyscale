@@ -17,14 +17,20 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Branch protection requires two checks, lint-and-unit and integration, and both
-# report on every pull request.
+# Branch protection requires three checks, lint-and-unit, integration and browser, and all
+# report on every pull request. (Adding browser to the required checks is a repository
+# setting, not a file: the owner of the settings makes it, as it did for the other two.)
 # Every job runs on ubuntu-24.04, pinned: its ffmpeg 6.1 is the oldest jellyscale
 # supports, which ubuntu-latest would stop testing silently.
 # integration is the last job of a fan-out: its shards (the "integration shard"
 # jobs) run the video engine's tests side by side, and the job named integration
 # fails if any shard failed or was cancelled, or if the shards did not add up to
 # every test (test/check-shards.sh).
+#
+# browser is the last job of a smaller fan-out: its two jobs (the "browser run" jobs, one for
+# each of Chromium and Firefox) run Go tests that drive the browser (test/browser.sh), and the
+# job named browser fails if either failed, was cancelled, or left no record that its passes ran
+# (test/check-browsers.sh). It runs when the integration shards do, and passes at once when they don't.
 #
 # The integration shards run once per change, in the merge queue, which tests the
 # exact commit that lands. A pull request runs lint-and-unit, and its
@@ -101,6 +107,9 @@ jobs:
       # command links its test binaries, so a tagged file can't rot unseen.
       - run: go vet -tags integration ./...
       - run: go test -tags integration -count=1 -run '^$' ./...
+      # The same for the browser tier, so that a file of it can't rot unseen between merge queue runs.
+      - run: go vet -tags browser ./...
+      - run: go test -tags browser -count=1 -run '^$' ./...
       - name: Tests that need nothing outside Go
         run: bash test/unit.sh
         env:
@@ -259,6 +268,100 @@ jobs:
         continue-on-error: true
         run: bash test/shard-summary.sh shard-logs 0of6 1of6 2of6 3of6 4of6 5of6 rest | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The browser tier (test/browser.sh): the server, a disposable PocketID and Playwright's
+  # Chromium or Firefox, driven by Go tests tagged browser. One job for each browser. The
+  # browsers are cached by Playwright's version (the lockfile's), the libraries they need as
+  # .deb files like ffmpeg's (test/apt.sh). A browser that is missing or can't start fails
+  # the job, naming it.
+  browser-run:
+    name: browser run (${{ matrix.browser }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chromium
+            install: chromium-headless-shell
+            packages: libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 fonts-liberation
+          - browser: firefox
+            install: firefox
+            packages: libasound2t64 libatk1.0-0t64 libavcodec60 libcairo-gobject2 libcairo2 libdbus-1-3 libfontconfig1 libfreetype6 libgdk-pixbuf-2.0-0 libglib2.0-0t64 libgtk-3-0t64 libpango-1.0-0 libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcb-shm0 libxcb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxrender1 fonts-liberation
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/playwright-browsers
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - id: image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - id: playwright
+        run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: /home/runner/apt-debs
+          key: apt-debs-browser-${{ matrix.browser }}-on-${{ steps.image.outputs.ImageVersion }}
+          restore-keys: apt-debs-browser-${{ matrix.browser }}-on-
+      - run: bash test/apt.sh ${{ matrix.packages }}
+        env:
+          APT_DEBS: /home/runner/apt-debs
+        timeout-minutes: 5 # A stalled mirror fails in minutes, not at the job's limit.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}-ubuntu-24.04
+      # On a cache hit the install finds the browser and downloads nothing.
+      - run: cd test/browser && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install ${{ matrix.install }}
+        timeout-minutes: 5
+      - run: bash test/browser.sh
+        env:
+          JELLYSCALE_BROWSERS: ${{ matrix.browser }}
+          JELLYSCALE_LOG_DIR: ${{ runner.temp }}/logs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-record-${{ matrix.browser }}
+          path: ${{ runner.temp }}/logs/browser-*.txt
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-logs-${{ matrix.browser }}
+          path: ${{ runner.temp }}/logs
+
+  # The required check "browser". It passes when both browsers passed and each left a record that
+  # its passes ran to the end, or when the browser jobs did not run (see changes).
+  browser:
+    needs: [changes, browser-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - id: decide
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          WHY: ${{ needs.changes.outputs.why }}
+          RUNS: ${{ needs.browser-run.result }}
+        run: |
+          if [ "$CHANGES" != success ]; then echo "the changes job: $CHANGES"; exit 1; fi
+          if [ "$CODE" = false ]; then echo "the browser jobs did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$RUNS" != success ]; then echo "the browser jobs: $RUNS"; exit 1; fi
+          echo run=true >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.decide.outputs.run == 'true'
+      - uses: actions/download-artifact@v8
+        if: steps.decide.outputs.run == 'true'
+        with:
+          pattern: browser-record-*
+          merge-multiple: true
+          path: records
+      - if: steps.decide.outputs.run == 'true'
+        run: bash test/check-browsers.sh records chromium firefox
+
   # When lint-and-unit fails in a run whose media jobs run, they would go on for up to an hour
   # for a run that can't be merged: cancel the run. Only this run (its own id) is cancelled; the
   # check job integration still reports, as a failure, since its shards were cancelled.
@@ -302,3 +405,44 @@ jobs:
         env:
           APT_DEBS: /home/runner/apt-debs
         timeout-minutes: 5 # A stalled mirror fails in minutes, not at the job's limit.
+
+  # A push to main downloads the browsers and the libraries they need into main's caches,
+  # which every branch can read (a cache saved in a merge group is seen only there).
+  browser-cache:
+    if: github.event_name == 'push'
+    name: browser cache (${{ matrix.browser }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chromium
+            install: chromium-headless-shell
+            packages: libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 fonts-liberation
+          - browser: firefox
+            install: firefox
+            packages: libasound2t64 libatk1.0-0t64 libavcodec60 libcairo-gobject2 libcairo2 libdbus-1-3 libfontconfig1 libfreetype6 libgdk-pixbuf-2.0-0 libglib2.0-0t64 libgtk-3-0t64 libpango-1.0-0 libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcb-shm0 libxcb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxrender1 fonts-liberation
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/playwright-browsers
+    steps:
+      - uses: actions/checkout@v7
+      - id: image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - id: playwright
+        run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: /home/runner/apt-debs
+          key: apt-debs-browser-${{ matrix.browser }}-on-${{ steps.image.outputs.ImageVersion }}
+          restore-keys: apt-debs-browser-${{ matrix.browser }}-on-
+      - run: bash test/apt.sh ${{ matrix.packages }}
+        env:
+          APT_DEBS: /home/runner/apt-debs
+        timeout-minutes: 5
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}-ubuntu-24.04
+      - run: cd test/browser && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install ${{ matrix.install }}
+        timeout-minutes: 5
