@@ -180,6 +180,8 @@ type ffprobeOutput struct {
 			VisualImpaired  int `json:"visual_impaired"`
 			Comment         int `json:"comment"`
 			AttachedPic     int `json:"attached_pic"`
+			// ffmpeg marks a video track that thumbnails the chapters.
+			TimedThumbnails int `json:"timed_thumbnails"`
 		} `json:"disposition"`
 	} `json:"streams"`
 	Chapters []struct {
@@ -238,7 +240,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 		if stream.CodecType == "video" {
 			videoNumber++
 		}
-		if hidden[stream.Index] {
+		if hidden[stream.Index] || stream.Disposition.TimedThumbnails == 1 {
 			continue
 		}
 		title, titleCut := cutName(stream.Tags["title"])

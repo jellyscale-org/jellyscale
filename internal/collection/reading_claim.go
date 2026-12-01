@@ -19,32 +19,87 @@ type readingJob struct {
 const raisedLimitSQL = `EXISTS (SELECT 1 FROM unnest(array_append(r.limits_hit, r.failed_limit)) AS hit
 	WHERE COALESCE(($3::jsonb ->> hit)::bigint, 0) > r.limits_revision)`
 
-// claimableFromSQL is every film reading that may be attempted now, each with a
-// copy to read it from: one checked at the version that is read, in a location
-// this worker declares. $1 is those locations, $2 the reader's version, $3 the
-// raised limits and $4 the latest raise. A reading is wanted while it waits,
-// while an older reader concluded it, after a limit it hit was raised, or while
-// its failure is one that is tried again; it is due at once for a reader that
-// has not tried it, else at its retry time. Another copy stands in for one the
-// store would not give.
-const claimableFromSQL = ` FROM readings r JOIN media_sources m ON m.reading_id = r.id
-	WHERE r.id = ANY(` + dueReadingsSQL + `)
-		AND r.kind = 'video' AND m.state = 'present' AND m.location = ANY($1)
-		AND NOT m.unchecked
-		AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
-			ELSE r.media_source_id = m.id AND r.token = m.object_etag END
-		AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())
-		AND r.worker IS NULL
+// readingWantedSQL says which film readings may be attempted now. $2 is the
+// reader's version and $3 the raised limits. A reading is wanted while it
+// waits, while an older reader concluded it, after a limit it hit was raised,
+// or while its failure is one that is tried again; it is due at once for a
+// reader that has not tried it, else at its retry time.
+const readingWantedSQL = `r.kind = 'video' AND r.worker IS NULL
 		AND (r.state = 'waiting' OR r.state = 'read' AND r.reader < $2
 			OR r.state = 'failed' AND (r.reader < $2 OR r.retry_at IS NOT NULL)
 			OR r.state IN ('read', 'failed') AND ` + raisedLimitSQL + `)
 		AND (r.claimed_reader < $2 OR r.retry_at IS NULL OR r.retry_at <= clock_timestamp())`
 
-// claimableSQL picks the next of them. Rereads come after films not read yet.
-const claimableSQL = `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag, m.content_identity,
-		m.size, m.changes, r.attempts, r.claimed_reader` + claimableFromSQL + `
-	ORDER BY r.state = 'read', r.attempts, m.added_at DESC, m.id
+// copyWantedSQL says which copy a film reading is read from: one checked at the
+// version that is read, in a location this worker declares ($1). Another copy
+// stands in for one the store would not give.
+const copyWantedSQL = `m.state = 'present' AND m.location = ANY($1)
+		AND NOT m.unchecked
+		AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
+			ELSE r.media_source_id = m.id AND r.token = m.object_etag END
+		AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())`
+
+// claimableFromSQL is every film reading that may be attempted now, gathered
+// from the few that can be due, with $4 the latest raise. Only the question
+// whether there is any asks it.
+const claimableFromSQL = ` FROM readings r JOIN media_sources m ON m.reading_id = r.id
+	WHERE r.id = ANY(` + dueReadingsSQL + `) AND ` + readingWantedSQL + ` AND ` + copyWantedSQL
+
+const claimedReadingSQL = `SELECT holder.id::text, r.id::text, holder.location, holder.store_key, holder.object_etag,
+		holder.content_identity, holder.size, holder.changes, r.attempts, r.claimed_reader
+	FROM readings r CROSS JOIN LATERAL (
+		SELECT m.id, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes
+		FROM media_sources m WHERE m.reading_id = r.id AND ` + copyWantedSQL + `
+		LIMIT 1) AS holder
+	WHERE `
+
+const claimOrderSQL = `
+	ORDER BY r.attempts, r.queued_at DESC, r.id
 	FOR UPDATE OF r SKIP LOCKED LIMIT 1`
+
+// queuedSQL picks the next film waiting to be read, or failed and tried again.
+// It walks readings_queue_idx in the order it claims by and stops at the first
+// it can take: its copy is looked for for that reading alone, so that no plan
+// starts from the copies.
+const queuedSQL = claimedReadingSQL + `r.kind = 'video' AND (r.state = 'waiting' OR r.state = 'failed' AND r.retry_at IS NOT NULL)
+		AND (r.content_identity = '' OR r.fingerprint <> '') AND ` + readingWantedSQL + claimOrderSQL
+
+// rereadSQL picks the next film an older reader concluded, or that hit a limit
+// that was raised since. Films not read yet come first (claim).
+//
+// shortcut: this gathers and sorts every reading a newer reader or a raised
+// limit made due, so it grows with them; give them a stored claim order, as the
+// waiting films have, before a build first raises a reader version or a limit.
+const rereadSQL = claimedReadingSQL + `r.id = ANY(` + dueRereadsSQL + `) AND ` + readingWantedSQL + claimOrderSQL
+
+// claimedReading is the reading a claim picked, with the attempts it has had.
+type claimedReading struct {
+	readingJob
+	attempts, claimedBy int
+}
+
+// pick takes the next reading to attempt: a film not read yet, else one to be
+// read again. It returns nil when there is none.
+func (reader *Reader) pick(ctx context.Context, tx pgx.Tx) (*claimedReading, error) {
+	arguments := reader.queueArguments()
+	queries := []struct {
+		sql       string
+		arguments []any
+	}{{queuedSQL, arguments[:3]}, {rereadSQL, arguments}}
+	for _, query := range queries {
+		var next claimedReading
+		err := tx.QueryRow(ctx, query.sql, query.arguments...).Scan(&next.sourceID, &next.readingID,
+			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.claimedBy)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &next, nil
+	}
+	return nil, nil
+}
 
 // claim takes a reading from the queue, or nil when there is none to take. The
 // claim counts the attempt and sets the next retry time, so that a file which
@@ -52,21 +107,16 @@ const claimableSQL = `SELECT m.id::text, r.id::text, m.location, m.store_key, m.
 func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
 	var job *readingJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
-		var next readingJob
-		var attempts, claimedBy int
-		err := tx.QueryRow(ctx, claimableSQL, reader.queueArguments()...).Scan(&next.sourceID, &next.readingID,
-			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &attempts, &claimedBy)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		next, err := reader.pick(ctx, tx)
+		if err != nil || next == nil {
 			return err
 		}
 		disagree, err := reader.Disagree(ctx, tx)
 		if err != nil || disagree {
 			return err
 		}
-		if claimedBy < readerVersion {
+		attempts := next.attempts
+		if next.claimedBy < readerVersion {
 			attempts = 0
 		}
 		attempts++
@@ -75,7 +125,7 @@ func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
 			retry_at = clock_timestamp() + make_interval(secs => $6)
 			WHERE id = $1::uuid`, next.readingID, attempts, readerVersion, reader.Worker,
 			readerLease.Seconds(), retryDelay(attempts).Seconds())
-		job = &next
+		job = &next.readingJob
 		return err
 	})
 	if err != nil {

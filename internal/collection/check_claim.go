@@ -37,32 +37,46 @@ const claimLock = 0x6A735F636865636B
 const copyDueSQL = `(m.retry_at IS NULL OR m.retry_at <= clock_timestamp() OR m.claimed_reader BETWEEN 1 AND $2 - 1)`
 
 // seenSQL says whether a reading with a fingerprint is of this copy's content.
-const seenSQL = `(m.content_identity <> '' AND EXISTS (SELECT 1 FROM readings k
-	WHERE k.content_identity = m.content_identity AND k.fingerprint <> ''))`
+// It is a scalar subquery so that the planner looks the content up for the one
+// copy asked about, and doesn't gather every fingerprinted reading to hash.
+const seenSQL = `(m.content_identity <> '' AND COALESCE((SELECT true FROM readings k
+	WHERE k.content_identity = m.content_identity AND k.content_identity <> '' AND k.fingerprint <> '' LIMIT 1), false))`
 
-// uncheckedFromSQL is every unchecked copy a reader may check now, of content
-// never seen only while nobody is reading it for the first time. $1 is this
-// worker's locations and $2 the reader's version.
-const uncheckedFromSQL = ` FROM media_sources m LEFT JOIN readings r ON r.id = m.reading_id
-	WHERE m.id = ANY(` + dueCopiesSQL + `)
-		AND m.unchecked AND m.state = 'present' AND m.location = ANY($1)
+// uncheckedWhereSQL says which unchecked copies a reader may check now, while
+// nobody is reading its content for the first time. $1 is this worker's
+// locations and $2 the reader's version. The retry time is held to the clock,
+// which no index can bound, so that a claim walks its own index.
+const uncheckedWhereSQL = `m.unchecked AND m.state = 'present' AND m.location = ANY($1)
 		AND r.state IS DISTINCT FROM 'unsupported' AND m.worker IS NULL
 		AND ` + copyDueSQL + `
-		AND (` + seenSQL + ` OR NOT EXISTS (SELECT 1 FROM readings first WHERE first.worker IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM readings first WHERE first.worker IS NOT NULL
 			AND CASE WHEN m.content_identity <> '' THEN first.content_identity = m.content_identity
-				ELSE first.content_identity = '' AND first.media_source_id = m.id END))`
+				ELSE first.content_identity = '' AND first.media_source_id = m.id END)`
 
-// uncheckedSQL picks the next of them to check, of content that has a reading if
-// $3 is true and else of content never seen.
+// uncheckedFromSQL is every unchecked copy a reader may check now, gathered
+// from the few that can be due. Only the question whether there is any asks it.
+const uncheckedFromSQL = ` FROM media_sources m LEFT JOIN readings r ON r.id = m.reading_id
+	WHERE m.id = ANY(` + dueCopiesSQL + `) AND ` + uncheckedWhereSQL
+
+// uncheckedSQL picks the next of them to check, of content that has a reading
+// if $3 is true and else of content never seen. It walks media_sources_claim_idx
+// in the order it claims by and stops at the first it can take. The stored
+// class only orders: whether the check reads in full is decided from the
+// readings there are, so a stale one never leaves a copy out of both claims.
 const uncheckedSQL = `SELECT m.id::text, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes,
-		m.attempts, m.claimed_reader, NOT ` + seenSQL + uncheckedFromSQL + `
-		AND ` + seenSQL + ` = $3
+		m.attempts, m.claimed_reader, NOT ` + seenSQL + `
+	FROM media_sources m LEFT JOIN readings r ON r.id = m.reading_id
+	WHERE m.seen = $3 AND ` + uncheckedWhereSQL + `
 	ORDER BY m.attempts, m.added_at DESC, m.id
 	FOR UPDATE OF m SKIP LOCKED LIMIT 1`
 
 // recheckFromSQL is every checked copy that has no fingerprint because of a
 // limit of ours that has been raised since, and is due to be checked again. $3
 // is the raised limits and $4 the latest raise.
+//
+// shortcut: a claim of these gathers and sorts every copy a raised limit made
+// due, so it grows with them; give them a stored claim order, as the unchecked
+// copies have, before a build first raises a limit.
 const recheckFromSQL = ` FROM media_sources m JOIN readings r ON r.id = m.reading_id
 	WHERE r.id = ANY(ARRAY(SELECT id FROM readings
 			WHERE unfingerprinted_limit IS NOT NULL AND content_identity = '' AND unfingerprinted_revision < $4))
@@ -144,8 +158,8 @@ const firstReadingSQL = `CASE WHEN $1 <> '' THEN content_identity = $1 AND finge
 // leaseFirstReading claims that reading, made here if there is none. It counts
 // the attempts at reading the content.
 func (reader *Reader) leaseFirstReading(ctx context.Context, tx pgx.Tx, job copyJob) (id string, err error) {
-	_, err = tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, media_source_id, token)
-		VALUES ($1, 'video', $2, $3, $4) ON CONFLICT DO NOTHING`, uuid.NewString(), job.identity, job.sourceID, job.etag)
+	_, err = tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, media_source_id, token, queued_at)
+		VALUES ($1, 'video', $2, $3, $4, (SELECT added_at FROM media_sources WHERE id = $3::uuid)) ON CONFLICT DO NOTHING`, uuid.NewString(), job.identity, job.sourceID, job.etag)
 	if err != nil {
 		return "", err
 	}

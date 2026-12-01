@@ -7,10 +7,25 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ownReadings are the video readings a copy has of its own: for the copy and
+// one version of its file, not shared with any other copy.
+const ownReadings = `content_identity = '' AND kind = 'video' AND media_source_id = $1::uuid`
+
 // attachDisc gives a disc image or folder its reading, of a kind that can't be
-// read yet. Nothing of it is read, so it is checked at once.
+// read yet. Nothing of it is read, so it is checked at once. What the copy
+// read of itself while it was a plain video is of another kind of file and is
+// deleted, never reused.
 func attachDisc(ctx context.Context, tx pgx.Tx, changed *row) error {
-	_, err := tx.Exec(ctx, `INSERT INTO readings (id, kind, media_source_id, token, state)
+	const readOfAPlainVideo = ` FROM readings WHERE ` + ownReadings + ` AND state <> 'unsupported'`
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET reading_id = NULL
+		WHERE id = $1::uuid AND reading_id IN (SELECT id`+readOfAPlainVideo+`)`, changed.ID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE"+readOfAPlainVideo, changed.ID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO readings (id, kind, media_source_id, token, state)
 		VALUES ($1, 'video', $2, $3, 'unsupported') ON CONFLICT DO NOTHING`, uuid.NewString(), changed.ID, changed.Token)
 	if err != nil {
 		return err
@@ -23,12 +38,17 @@ func attachDisc(ctx context.Context, tx pgx.Tx, changed *row) error {
 }
 
 // detachDisc takes a disc's reading off a row that is now a plain video, one
-// that followed the same bytes. It is checked as a new copy is: nothing ever
-// checks a copy of a kind that can't be read.
+// that followed the same bytes, and deletes it: a plain video is checked as a
+// new copy is, and never takes up what was said of a kind that can't be read.
 func detachDisc(ctx context.Context, tx pgx.Tx, mediaSourceID string) error {
-	_, err := tx.Exec(ctx, `UPDATE media_sources m SET reading_id = NULL, checked_token = NULL, changes = m.changes + 1,
+	const readOfADisc = ` FROM readings WHERE ` + ownReadings + ` AND state = 'unsupported'`
+	tag, err := tx.Exec(ctx, `UPDATE media_sources SET reading_id = NULL, checked_token = NULL, changes = changes + 1,
 			reason = NULL, attempts = 0, retry_at = NULL
-		FROM readings r WHERE m.id = $1::uuid AND r.id = m.reading_id AND r.state = 'unsupported'`, mediaSourceID)
+		WHERE id = $1::uuid AND reading_id IN (SELECT id`+readOfADisc+`)`, mediaSourceID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, "DELETE"+readOfADisc, mediaSourceID)
 	return err
 }
 

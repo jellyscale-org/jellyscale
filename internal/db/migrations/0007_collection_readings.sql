@@ -36,7 +36,10 @@ CREATE TABLE readings (
     keyframes bigint[],
     video_end bigint,
     dropped_keyframes bigint[] NOT NULL DEFAULT '{}',
-    image_cues jsonb
+    image_cues jsonb,
+    -- Where the reading sorts among those that wait, copied from the film's
+    -- added_at when the reading is made.
+    queued_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE UNIQUE INDEX readings_identity_idx
@@ -56,12 +59,22 @@ CREATE INDEX readings_retry_idx ON readings (retry_at)
 -- reading that waits by readings_retry_idx instead.
 CREATE INDEX readings_retry_reader_idx ON readings (claimed_reader, id)
     WHERE retry_at IS NOT NULL AND (content_identity = '' OR fingerprint <> '');
+-- What was read and waits to be read again, which a store's fault leaves with a retry time.
+CREATE INDEX readings_reread_idx ON readings (retry_at) WHERE state = 'read' AND retry_at IS NOT NULL;
 CREATE INDEX readings_concluded_idx ON readings (reader) WHERE state IN ('read', 'failed') AND retry_at IS NULL;
 CREATE INDEX readings_limited_idx ON readings (limits_revision)
     WHERE limits_hit <> '{}' OR failed_limit IS NOT NULL;
 CREATE INDEX readings_unfingerprinted_idx ON readings (unfingerprinted_revision)
     WHERE unfingerprinted_limit IS NOT NULL AND content_identity = '';
 CREATE INDEX readings_leased_idx ON readings (lease_expires_at) WHERE worker IS NOT NULL;
+-- The order readers claim a reading in, one index for films and one for what
+-- is beside them: a claim walks one and stops at the first it can take.
+CREATE INDEX readings_queue_idx ON readings (attempts, queued_at DESC, id)
+    WHERE kind = 'video' AND (state = 'waiting' OR state = 'failed' AND retry_at IS NOT NULL)
+        AND (content_identity = '' OR fingerprint <> '');
+CREATE INDEX readings_beside_queue_idx ON readings (attempts, queued_at DESC, id)
+    WHERE kind <> 'video' AND (state = 'waiting' OR state = 'failed' AND retry_at IS NOT NULL)
+        AND (content_identity = '' OR fingerprint <> '');
 
 ALTER TABLE media_sources
     ADD COLUMN reading_id uuid REFERENCES readings,
@@ -77,6 +90,9 @@ ALTER TABLE media_sources
     ADD COLUMN worker text,
     ADD COLUMN lease_expires_at timestamptz,
     ADD COLUMN claimed_reader bigint NOT NULL DEFAULT 0, -- The newest that has tried to check it.
+    -- The copy's content has a reading with a fingerprint, so its check is of
+    -- the first class. It only orders: a check decides from the readings there are.
+    ADD COLUMN seen boolean NOT NULL DEFAULT false,
     DROP COLUMN container,
     DROP COLUMN streams,
     DROP COLUMN keyframes,
@@ -94,6 +110,11 @@ CREATE INDEX media_sources_reading_idx ON media_sources (reading_id);
 CREATE INDEX media_sources_unchecked_idx ON media_sources (retry_at) WHERE unchecked AND state = 'present';
 CREATE INDEX media_sources_unchecked_reader_idx ON media_sources (claimed_reader, id) WHERE unchecked AND state = 'present';
 CREATE INDEX media_sources_leased_idx ON media_sources (lease_expires_at) WHERE worker IS NOT NULL;
+-- The order readers claim a check in: seen content first, then the fewest
+-- attempts, then the newest.
+CREATE INDEX media_sources_claim_idx ON media_sources (seen, attempts, added_at DESC, id) WHERE unchecked AND state = 'present';
+-- The copies of content that a first fingerprinted reading makes seen.
+CREATE INDEX media_sources_unseen_idx ON media_sources (content_identity) WHERE NOT seen AND content_identity <> '';
 
 -- Side files have their own readings, so changing one never rereads the film.
 CREATE TABLE side_files (
@@ -111,11 +132,16 @@ CREATE TABLE side_files (
     worker text,
     lease_expires_at timestamptz,
     numbers integer[] NOT NULL DEFAULT '{}',
+    -- Where the file sorts among those to check: its film's added_at, copied
+    -- when the row is made.
+    queued_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (media_source_id, key)
 );
 CREATE INDEX side_files_reading_idx ON side_files (reading_id);
 -- One range holds what is due, a file never tried included.
 CREATE INDEX side_files_unchecked_idx ON side_files ((COALESCE(retry_at, '-infinity'))) WHERE checked_token IS NULL;
+-- The order readers claim a check in: the fewest attempts, then the newest.
+CREATE INDEX side_files_claim_idx ON side_files (attempts, queued_at DESC, media_source_id, key) WHERE checked_token IS NULL;
 CREATE INDEX side_files_leased_idx ON side_files (lease_expires_at) WHERE worker IS NOT NULL;
 
 -- Every file already held is unchecked, so a worker checks and reads each after

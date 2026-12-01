@@ -32,8 +32,8 @@ func attachBeside(ctx context.Context, tx pgx.Tx, mediaSourceID string, seen lib
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO side_files (media_source_id, key, partner_key, reading_id, checked_token, seen_token)
-		VALUES ($1::uuid, $2, $3, $4::uuid, $5, $5)
+	_, err = tx.Exec(ctx, `INSERT INTO side_files (media_source_id, key, partner_key, reading_id, checked_token, seen_token, queued_at)
+		VALUES ($1::uuid, $2, $3, $4::uuid, $5, $5, (SELECT added_at FROM media_sources WHERE id = $1::uuid))
 		ON CONFLICT (media_source_id, key) DO UPDATE SET partner_key = excluded.partner_key,
 			numbers = CASE WHEN side_files.reading_id IS DISTINCT FROM excluded.reading_id THEN '{}' ELSE side_files.numbers END,
 			reading_id = excluded.reading_id, checked_token = excluded.checked_token, seen_token = excluded.seen_token,
@@ -57,7 +57,7 @@ func attachBeside(ctx context.Context, tx pgx.Tx, mediaSourceID string, seen lib
 // besideReading is the reading of one version of a file beside a copy.
 func besideReading(ctx context.Context, tx pgx.Tx, mediaSourceID string, seen library.Beside) (targetedReading, error) {
 	kind := library.BesideKind(seen.File.Key)
-	_, err := tx.Exec(ctx, `INSERT INTO readings (id, kind, media_source_id, token) VALUES ($1, $2, $3::uuid, $4)
+	_, err := tx.Exec(ctx, `INSERT INTO readings (id, kind, media_source_id, token, queued_at) VALUES ($1, $2, $3::uuid, $4, (SELECT added_at FROM media_sources WHERE id = $3::uuid))
 		ON CONFLICT DO NOTHING`, uuid.NewString(), kind, mediaSourceID, seen.Version())
 	if err != nil {
 		return targetedReading{}, err

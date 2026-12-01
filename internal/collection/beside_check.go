@@ -31,16 +31,25 @@ type besideJob struct {
 	attempts                         int
 }
 
+// uncheckedBesideWhereSQL says which unchecked files beside a copy may be
+// checked now. $1 is this worker's locations.
+const uncheckedBesideWhereSQL = `s.checked_token IS NULL AND m.state = 'present' AND m.location = ANY($1) AND s.worker IS NULL`
+
 // uncheckedBesideFromSQL is every unchecked file beside a copy that may be
-// checked now. $1 is this worker's locations. The retry time is one expression,
-// which side_files_unchecked_idx bounds.
+// checked now. The retry time is one expression, which side_files_unchecked_idx
+// bounds. Only the question whether there is any asks it.
 const uncheckedBesideFromSQL = ` FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
-	WHERE s.checked_token IS NULL AND m.state = 'present' AND m.location = ANY($1) AND s.worker IS NULL
+	WHERE ` + uncheckedBesideWhereSQL + `
 		AND COALESCE(s.retry_at, '-infinity') <= statement_timestamp()`
 
-const uncheckedBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes, s.attempts` +
-	uncheckedBesideFromSQL + `
-	ORDER BY s.attempts, m.added_at DESC, s.media_source_id, s.key
+// uncheckedBesideSQL picks the next of them. It walks side_files_claim_idx in
+// the order it claims by and stops at the first it can take; the retry time is
+// held to the clock, which no index can bound.
+const uncheckedBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes, s.attempts
+	FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
+	WHERE ` + uncheckedBesideWhereSQL + `
+		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
+	ORDER BY s.attempts, s.queued_at DESC, s.media_source_id, s.key
 	FOR UPDATE OF s SKIP LOCKED LIMIT 1`
 
 // claimBesideCheck takes an unchecked file beside a copy, or nil when there is

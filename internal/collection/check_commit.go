@@ -124,8 +124,8 @@ func targetReading(ctx context.Context, tx pgx.Tx, job checkJob, found examined)
 	if err != nil {
 		return targetedReading{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token)
-		VALUES ($5, 'video', $1, $2, $3, $4) ON CONFLICT DO NOTHING`, append(key, uuid.NewString())...)
+	_, err = tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token, queued_at)
+		VALUES ($5, 'video', $1, $2, $3, $4, (SELECT added_at FROM media_sources WHERE id = $3::uuid)) ON CONFLICT DO NOTHING`, append(key, uuid.NewString())...)
 	if err != nil {
 		return targetedReading{}, err
 	}
@@ -148,8 +148,20 @@ func targetReading(ctx context.Context, tx pgx.Tx, job checkJob, found examined)
 	if identity == "" {
 		_, err = tx.Exec(ctx, `UPDATE readings SET unfingerprinted_limit = NULLIF($2, ''), unfingerprinted_revision = $3
 			WHERE id = $1::uuid`, target.id, found.ourLimit, limitsRevision())
+		return target, err
 	}
-	return target, err
+	return target, noteSeen(ctx, tx, identity)
+}
+
+// noteSeen has the copies of content that now has a reading with a fingerprint
+// sort as checks. It leaves a copy another transaction holds, a scan that is
+// writing it, so that two never wait for each other: a copy left so is still
+// claimed, and what it needs is decided from the readings there are.
+func noteSeen(ctx context.Context, tx pgx.Tx, identity string) error {
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET seen = true WHERE id IN (
+			SELECT id FROM media_sources WHERE content_identity = $1 AND NOT seen AND content_identity <> ''
+			FOR UPDATE SKIP LOCKED)`, identity)
+	return err
 }
 
 // storeAttempt stores what the check's full read of the film came to.

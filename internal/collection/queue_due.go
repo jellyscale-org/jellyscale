@@ -31,6 +31,16 @@ const dueReadingsSQL = `ARRAY(
 	UNION ALL SELECT id FROM readings WHERE state IN ('read', 'failed') AND retry_at IS NULL AND reader < $2
 	UNION ALL SELECT id FROM readings WHERE (limits_hit <> '{}' OR failed_limit IS NOT NULL) AND limits_revision < $4)`
 
+// dueRereadsSQL are the readings that were read and may be read again: those an
+// older reader concluded, those a store's fault interrupted, and those that hit
+// a limit before the latest raise. $2 is the reader's version and $4 the latest
+// raise.
+const dueRereadsSQL = `ARRAY(
+	SELECT id FROM readings WHERE state IN ('read', 'failed') AND retry_at IS NULL AND reader < $2
+	UNION ALL SELECT id FROM readings WHERE state = 'read' AND retry_at <= statement_timestamp()
+	UNION ALL SELECT id FROM readings WHERE state = 'read' AND retry_at IS NOT NULL AND claimed_reader < $2
+	UNION ALL SELECT id FROM readings WHERE (limits_hit <> '{}' OR failed_limit IS NOT NULL) AND limits_revision < $4)`
+
 // anyDueSQL says whether there is anything for a reader to do: a lease that
 // lapsed, or anything one of the claims could pick. It is made of the claims'
 // own conditions, and its parameters are queueArguments.

@@ -22,26 +22,58 @@ type besideReadingJob struct {
 	readingID, video, checked string
 }
 
-// claimableBesideFromSQL is every reading of a file beside a copy that may be
-// attempted now, while the file and its copy are checked. Its parameters are
-// those of claimableFromSQL.
-const claimableBesideFromSQL = ` FROM readings r JOIN side_files s ON s.reading_id = r.id
-		JOIN checked_sources m ON m.id = s.media_source_id
-	WHERE r.id = ANY(` + dueReadingsSQL + `)
-		AND r.kind <> 'video' AND s.checked_token IS NOT NULL AND m.state = 'present' AND m.location = ANY($1)
-		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
-		AND r.worker IS NULL
+// readingWantedBesideSQL says which readings of a file beside a copy may be
+// attempted now. Its parameters are those of readingWantedSQL.
+const readingWantedBesideSQL = `r.kind <> 'video' AND r.worker IS NULL
 		AND (r.state = 'waiting' OR r.state = 'read' AND r.reader < $2
 			OR r.state = 'failed' AND (r.reader < $2 OR r.retry_at IS NOT NULL)
 			OR r.state IN ('read', 'failed') AND ` + raisedLimitSQL + `)
 		AND (r.claimed_reader < $2 OR r.retry_at IS NULL OR r.retry_at <= clock_timestamp())`
 
-// claimableBesideSQL picks the next of them: with $5 one to be read again.
-const claimableBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes,
-		r.id::text, m.store_key, s.checked_token, r.attempts, r.claimed_reader` + claimableBesideFromSQL + `
-		AND (r.state = 'read') = $5
-	ORDER BY r.attempts, m.added_at DESC, s.media_source_id, s.key
+// besideFileWantedSQL says which file a reading is of: one checked, with its
+// copy, while the copy holds the content that was read and is in a location
+// this worker declares ($1).
+const besideFileWantedSQL = `s.checked_token IS NOT NULL AND m.state = 'present' AND m.location = ANY($1)
+		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())`
+
+// claimableBesideFromSQL is every reading of a file beside a copy that may be
+// attempted now, gathered from the few that can be due. Only the question
+// whether there is any asks it.
+const claimableBesideFromSQL = ` FROM readings r JOIN side_files s ON s.reading_id = r.id
+		JOIN checked_sources m ON m.id = s.media_source_id
+	WHERE r.id = ANY(` + dueReadingsSQL + `) AND ` + readingWantedBesideSQL + ` AND ` + besideFileWantedSQL
+
+// claimedBesideSQL finds the file of each reading for that reading alone, as
+// checked_sources does, so that no plan starts from the files or the copies.
+const claimedBesideSQL = `SELECT holder.media_source_id::text, holder.location, holder.key, holder.partner_key, holder.changes,
+		r.id::text, holder.store_key, holder.checked_token, r.attempts, r.claimed_reader
+	FROM readings r CROSS JOIN LATERAL (
+		SELECT s.media_source_id, m.location, s.key, s.partner_key, s.changes, m.store_key, s.checked_token
+		FROM side_files s JOIN media_sources m ON m.id = s.media_source_id AND NOT m.unchecked
+			JOIN readings held ON held.id = m.reading_id
+				AND CASE WHEN held.content_identity <> '' THEN m.content_identity = held.content_identity
+					ELSE held.media_source_id = m.id AND held.token = m.object_etag END
+		WHERE s.reading_id = r.id AND ` + besideFileWantedSQL + `
+		LIMIT 1) AS holder
+	WHERE `
+
+const besideOrderSQL = `
+	ORDER BY r.attempts, r.queued_at DESC, r.id
 	FOR UPDATE OF r SKIP LOCKED LIMIT 1`
+
+// queuedBesideSQL picks the next file beside a copy waiting to be read, or
+// failed and tried again. It walks readings_beside_queue_idx in the order it
+// claims by and stops at the first it can take.
+const queuedBesideSQL = claimedBesideSQL + `r.kind <> 'video' AND (r.state = 'waiting' OR r.state = 'failed' AND r.retry_at IS NOT NULL)
+		AND (r.content_identity = '' OR r.fingerprint <> '') AND ` + readingWantedBesideSQL + besideOrderSQL
+
+// rereadBesideSQL picks the next file beside a copy that an older reader
+// concluded, or that hit a limit that was raised since.
+//
+// shortcut: this gathers and sorts every reading a newer reader or a raised
+// limit made due, so it grows with them; give them a stored claim order, as the
+// waiting ones have, before a build first raises a reader version or a limit.
+const rereadBesideSQL = claimedBesideSQL + `r.id = ANY(` + dueRereadsSQL + `) AND ` + readingWantedBesideSQL + besideOrderSQL
 
 // claimBeside takes a reading of a file beside a copy: one not read yet, or
 // with reread one to be read again. It returns nil when there is none.
@@ -50,7 +82,11 @@ func (reader *Reader) claimBeside(ctx context.Context, reread bool) (*besideRead
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var next besideReadingJob
 		var claimedBy int
-		err := tx.QueryRow(ctx, claimableBesideSQL, append(reader.queueArguments(), reread)...).Scan(
+		query, arguments := queuedBesideSQL, reader.queueArguments()[:3]
+		if reread {
+			query, arguments = rereadBesideSQL, reader.queueArguments()
+		}
+		err := tx.QueryRow(ctx, query, arguments...).Scan(
 			&next.sourceID, &next.location, &next.key, &next.partner, &next.changes,
 			&next.readingID, &next.video, &next.checked, &next.attempts, &claimedBy)
 		if errors.Is(err, pgx.ErrNoRows) {
