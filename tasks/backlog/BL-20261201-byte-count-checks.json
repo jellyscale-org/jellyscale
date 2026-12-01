@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-byte-count-checks",
+  "date": "2026-12-01",
+  "title": "Engine checks that compare how many film bytes were read can fail on timing",
+  "source": "tech lead",
+  "description": "A count of film bytes includes what the store served on a request the media tool had already left, so it varies with how soon each request is answered. Still comparing totals with a small margin: the same-in-a-film-four-times-as-long check (image_store_reads), image_store_runs line 122, image_store_extract lines 196 and 434, and the mid-film run in image_burn_reads (line 222); other limits there have 1 MiB or more of slack. Each gets a check of what was read where, proven against a wrong build of its own. Whether dropped requests cost a real object store extra traffic is unmeasured.",
+  "bringBack": "Before the next change to the video engine, or at once if one fails in the merge queue; fix its cause, never retry or widen its margin.",
+  "status": "open",
+  "notes": ""
+}
