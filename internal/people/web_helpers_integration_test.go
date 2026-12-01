@@ -100,7 +100,7 @@ type webServer struct {
 	issuer  *scriptedIssuer
 	process *servertest.Process
 	base    string // The server's address, where Octave Web is served.
-	sign    atomic.Int32
+	sign    *atomic.Int32
 }
 
 func newWebServer(t *testing.T) *webServer {
@@ -108,7 +108,18 @@ func newWebServer(t *testing.T) *webServer {
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
 	base, process := deploy.serve()
-	return &webServer{t: t, deploy: deploy, issuer: issuer, process: process, base: base}
+	return &webServer{t: t, deploy: deploy, issuer: issuer, process: process, base: base, sign: new(atomic.Int32)}
+}
+
+// at is the same server for a subtest: every helper that fails a check fails the
+// subtest's own, never its parent's.
+func (web *webServer) at(t *testing.T) *webServer {
+	same := *web
+	same.t = t
+	deploy := *web.deploy
+	deploy.t = t
+	same.deploy = &deploy
+	return &same
 }
 
 // webBrowser is one person's browser at the server: its cookies are shared by
@@ -306,6 +317,9 @@ func (web *webServer) promise(asked authorizeRequest, subject, providerCode stri
 
 // newTag is a provider code and refresh token name no other sign-in of this server uses.
 func (web *webServer) newTag() string { return fmt.Sprintf("web-%d", web.sign.Add(1)) }
+
+// lastTag is the tag newTag gave last.
+func (web *webServer) lastTag() string { return fmt.Sprintf("web-%d", web.sign.Load()) }
 
 // fragmentOf reads the values after the # of an address the server sent the browser to.
 func fragmentOf(t *testing.T, location string) url.Values {
@@ -515,4 +529,47 @@ func (web *webServer) anyDevices() int {
 func (web *webServer) ago(column, interval string) {
 	web.t.Helper()
 	servertest.RunSQL(web.t, web.deploy.db.Name, "UPDATE devices SET "+column+" = now() - $1::interval WHERE app = 'web'", interval)
+}
+
+// wantCodeAt fails unless the answer sends the browser to the return address with
+// a code and the page's state in the fragment, whatever their order, and
+// nothing else, and returns the code.
+func wantCodeAt(t *testing.T, label string, answer webReply, returnPath, base, state string) string {
+	t.Helper()
+	wantRedirectTo(t, label, answer, base+returnPath+"#")
+	if strings.Count(answer.location, "#") != 1 {
+		t.Fatalf("%s: the address %q has more than one #", label, answer.location)
+	}
+	values := fragmentOf(t, answer.location)
+	if len(values) != 2 || values.Get("state") != state || !tokenText.MatchString(values.Get("code")) {
+		t.Fatalf("%s: the fragment of %s, want only the page's state and a code", label, answer.location)
+	}
+	return values.Get("code")
+}
+
+// wantEnded fails unless the cookie is the named one, told to go at once: by
+// Max-Age or by an Expires in the past, which the design leaves open for the
+// pending cookie. The path must be the one it was set with, or it would not go.
+func wantEnded(t *testing.T, label string, cookie *http.Cookie, name string, secure bool) {
+	t.Helper()
+	if cookie == nil {
+		t.Fatalf("%s: no %s cookie is cleared", label, name)
+	}
+	gone := cookie.MaxAge < 0 || (!cookie.Expires.IsZero() && cookie.Expires.Before(time.Now()))
+	if !gone || cookie.Path != "/" || cookie.Domain != "" || cookie.Secure != secure {
+		t.Fatalf("%s: the cleared cookie is %q, want it ended at once with Path=/ and no Domain", label, cookie.String())
+	}
+}
+
+// wantCookiesKept fails when the answer sets a session cookie or ends the
+// browser's pending sign-in: the browser's cookies stay as they are. The
+// design leaves open whether the pending cookie is sent again unchanged.
+func wantCookiesKept(t *testing.T, label string, answer webReply) {
+	t.Helper()
+	for _, cookie := range answer.cookies() {
+		ended := cookie.MaxAge < 0 || (!cookie.Expires.IsZero() && cookie.Expires.Before(time.Now()))
+		if cookie.Name == loopbackSessionCookie || cookie.Name == secureSessionCookie || ended {
+			t.Fatalf("%s: the answer sets or clears the cookie %q, want the browser's cookies kept", label, cookie.String())
+		}
+	}
 }

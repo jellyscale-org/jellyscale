@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,7 +61,16 @@ func TestThePageKeyAloneTheCookieAloneAndAnotherKeyAreNotSignedIn(t *testing.T) 
 		wantNoCookies(t, name, answer)
 		wantUncached(t, name, answer)
 	}
-	// A phone's own credential still works as a bearer credential beside a cookie that is not its own.
+	// A phone's own credential is served as it always was, also when the request
+	// carries a stale cookie and a wrong page key and names no origin: a native
+	// app with a browser's leftovers is not a browser request.
+	leftovers := http.Header{}
+	leftovers.Set("Authorization", "Bearer "+phone)
+	leftovers.Set("Cookie", loopbackSessionCookie+"="+randomToken(t, 32))
+	leftovers.Set(pageKeyHeader, randomToken(t, 32))
+	if got := webSend(t, appClient, http.MethodGet, web.base+"/api/v1/me", leftovers, nil); got.status != http.StatusOK {
+		t.Fatalf("a phone's credential beside a stale cookie and a wrong page key: status %d, want 200: %s", got.status, got.body)
+	}
 	if got := me(t, web.base, phone); got.status != http.StatusOK {
 		t.Fatalf("a phone's credential: status %d, want 200: %s", got.status, got.body)
 	}
@@ -183,7 +193,7 @@ func TestAMalformedBrowserSignInNeedsNoDatabase(t *testing.T) {
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
 	base, proxy := deploy.servePublicThroughProxy()
-	web := &webServer{t: t, deploy: deploy, issuer: issuer, base: base}
+	web := &webServer{t: t, deploy: deploy, issuer: issuer, base: base, sign: new(atomic.Int32)}
 	visitor := web.browser()
 	tab, _ := web.signIn(visitor, "no-query-viewer", "")
 	cookie := loopbackSessionCookie + "=" + visitor.holds(loopbackSessionCookie)
@@ -280,7 +290,7 @@ func TestAnOldCookiesRefusalAfterANewSignInLeavesTheNewCookie(t *testing.T) {
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
 	base, proxy := deploy.servePublicThroughProxy()
-	web := &webServer{t: t, deploy: deploy, issuer: issuer, base: base}
+	web := &webServer{t: t, deploy: deploy, issuer: issuer, base: base, sign: new(atomic.Int32)}
 	visitor := web.browser()
 	oldTab, _ := web.signIn(visitor, "two-tabs-viewer", "")
 	oldCookie := visitor.holds(loopbackSessionCookie)

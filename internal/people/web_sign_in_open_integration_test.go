@@ -36,8 +36,7 @@ func TestAStaleForeignOrMalformedSignInNeverRefusesASignIn(t *testing.T) {
 		web.promise(asked, "stale-viewer", tag, time.Now())
 		back := webSend(t, visitor.client, http.MethodGet, web.base+"/api/v1/sign-in/return?code="+tag+"&state="+asked.state,
 			bad(http.Header{"Sec-Fetch-Site": {"cross-site"}}), nil)
-		wantRedirectTo(t, name+": the return", back, web.base+"/#state="+tab.state+"&code=")
-		code := fragmentOf(t, back.location).Get("code")
+		code := wantCodeAt(t, name+": the return", back, "/", web.base, tab.state)
 		done := tab.finishWith(bad(tab.finishHeader()), tab.finishBody(code, ""))
 		if done.status != http.StatusCreated {
 			t.Fatalf("%s: the finish: status %d, want 201: %s", name, done.status, done.body)

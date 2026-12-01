@@ -56,7 +56,7 @@ func TestAWebCodeFinishesOnlyWithItsOwnKeyAndItsOwnPendingSignIn(t *testing.T) {
 	for name, answer := range wrong {
 		wantRefusal(t, name, answer.reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
 		wantUncached(t, name, answer)
-		wantNoCookies(t, name, answer)
+		wantCookiesKept(t, name, answer)
 		if first.body == nil {
 			first = answer
 		} else if string(answer.body) != string(first.body) {
@@ -82,7 +82,7 @@ func TestAWebCodeFinishesOnlyWithItsOwnKeyAndItsOwnPendingSignIn(t *testing.T) {
 	for name, answer := range badShapes {
 		wantRefusal(t, name, answer.reply, http.StatusBadRequest, "invalid-request", "update-app")
 		wantUncached(t, name, answer)
-		wantNoCookies(t, name, answer)
+		wantCookiesKept(t, name, answer)
 	}
 
 	// None of those used the code up, and a name is cut to 64 characters, never refused.
@@ -259,4 +259,58 @@ func TestAWebSignInLeavesNoCodeCookieOrKeyInTheServersLog(t *testing.T) {
 		t.Fatalf("finish: status %d: %s", done.status, done.body)
 	}
 	wantUnlogged(t, web.process, got.code, tab.key, got.pending, visitor.holds(loopbackSessionCookie))
+}
+
+// A finish from another origin is refused, whatever the code, key and pending
+// sign-in it carries, and uses nothing up: the page's own finish, with the same
+// code, key and pending cookie, still makes the sign-in.
+func TestAFinishFromAnotherOriginIsRefusedAndConsumesNothing(t *testing.T) {
+	web := newWebServer(t)
+	got := web.reach(web.browser(), "origin-finishing-viewer", "/")
+	rows := []struct {
+		name   string
+		header map[string]string
+		action string
+	}{
+		{"another site", map[string]string{"Sec-Fetch-Site": "cross-site"}, "ask-operator"},
+		{"another site naming a foreign origin", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://elsewhere.test"}, "ask-operator"},
+		{"another site naming the server's origin", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": web.base}, "ask-operator"},
+		{"another port or name of the host", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "http://127.0.0.1:1"}, "ask-operator"},
+		{"another port that says it is the same origin", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "http://127.0.0.1:1"}, "ask-operator"},
+		{"another port, in an old browser", map[string]string{"Origin": "http://127.0.0.1:1"}, "ask-operator"},
+		{"an origin of null", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "null"}, "ask-operator"},
+		{"a browser that says nothing", map[string]string{}, "update-app"},
+	}
+	for _, row := range rows {
+		header := http.Header{"Content-Type": {"application/json"}}
+		for name, value := range row.header {
+			header.Set(name, value)
+		}
+		answer := got.tab.finishWith(header, got.tab.finishBody(got.code, ""))
+		wantRefusal(t, row.name, answer.reply, http.StatusForbidden, "wrong-origin", row.action)
+		wantUncached(t, row.name, answer)
+		wantCookiesKept(t, row.name, answer)
+	}
+	if web.anyDevices() != 0 {
+		t.Fatalf("a finish from another origin made %d sign-ins", web.anyDevices())
+	}
+	if done := got.tab.finish(got.code, ""); done.status != http.StatusCreated {
+		t.Fatalf("the page's own finish after the refused ones: status %d, want 201: %s", done.status, done.body)
+	}
+}
+
+// A finish while the account is off is refused as that, makes no sign-in, and
+// the person is not signed in by turning the account on.
+func TestAFinishForAnAccountTurnedOffMakesNoSignIn(t *testing.T) {
+	web := newWebServer(t)
+	got := web.reach(web.browser(), "turned-off-finishing-viewer", "/")
+	if out, code := web.deploy.operate("account", "off", "--account", web.deploy.accountOf("turned-off-finishing-viewer")["id"]); code != 0 {
+		t.Fatalf("account off exited %d:\n%s", code, out)
+	}
+	answer := got.tab.finish(got.code, "")
+	wantRefusal(t, "a finish for an account turned off", answer.reply, http.StatusForbidden, "account-off", "ask-operator")
+	wantCookiesKept(t, "a finish for an account turned off", answer)
+	if web.anyDevices() != 0 {
+		t.Fatalf("a finish for an account turned off made a sign-in")
+	}
 }

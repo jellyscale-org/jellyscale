@@ -5,6 +5,7 @@ package people_test
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +86,59 @@ func TestTheContractPublishesTheWebSignInTheNewReasonsAndBothFormsOfSignIn(t *te
 		if !bearer || !browser {
 			t.Fatalf("the contract's %s %s security is %v, want the bearer credential, or the cookie together with the page key", call.method, call.path, security)
 		}
+	}
+}
+
+// textOf is every string a part of the contract holds, as one text.
+func textOf(part any) string {
+	switch value := part.(type) {
+	case string:
+		return value + "\n"
+	case []any:
+		out := ""
+		for _, item := range value {
+			out += textOf(item)
+		}
+		return out
+	case map[string]any:
+		out := ""
+		for key, item := range value {
+			out += key + "\n" + textOf(item)
+		}
+		return out
+	}
+	return ""
+}
+
+// The contract an app is built from says when a web sign-in ends by time, and
+// from which time an app tells that it did (the sign-in time the finish answer
+// gives), and the rule that media, subtitle and picture links read no credential.
+// The words are the contract's own and are judged by a reviewer reading them; this
+// keeps them from being left out, looking only for the figures and the names.
+func TestTheContractStatesTheTwoLimitsAndTheMediaLinkRule(t *testing.T) {
+	_, _, base := plainServer(t)
+	response, err := appClient.Get(base + "/api/v1/contract")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var document map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
+		t.Fatalf("the published contract: %v", err)
+	}
+	paths, _ := document["paths"].(map[string]any)
+	web, _ := paths["/api/{version}/sign-in/web"].(map[string]any)
+	finish := strings.ToLower(textOf(web["post"]))
+	for _, want := range []string{"14 days", "30 days", "signedinat"} {
+		if !strings.Contains(finish, want) {
+			t.Fatalf("the contract's finish of a web sign-in doesn't say %q: an app can't tell a sign-in that ended by time", want)
+		}
+	}
+	rule := false
+	for _, text := range strings.Split(strings.ToLower(textOf(document)), "\n") {
+		rule = rule || (strings.Contains(text, "media") && strings.Contains(text, "subtitle") && strings.Contains(text, "picture") && strings.Contains(text, "credential"))
+	}
+	if !rule {
+		t.Fatalf("no text of the contract says what media, subtitle and picture links read: a browser's player can't be built from it")
 	}
 }

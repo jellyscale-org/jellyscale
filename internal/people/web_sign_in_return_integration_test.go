@@ -37,12 +37,12 @@ func TestAProviderThatDidNotAskAgainSignsNoOneInAndKeepsNothing(t *testing.T) {
 		codes := web.deploy.count("select count(*)::text from sign_in_codes")
 		back := tab.providerReturn(asked, tag)
 		if row.signedIn {
-			wantRedirectTo(t, row.name, back, web.base+"/titles/1#state="+tab.state+"&code=")
+			wantCodeAt(t, row.name, back, "/titles/1", web.base, tab.state)
 			continue
 		}
 		wantInFragment(t, row.name, back, web.base+"/titles/1", tab.state, "provider-did-not-ask", "ask-operator")
 		wantUncached(t, row.name, back)
-		wantExpired(t, row.name, back.cookie(loopbackPendingCookie), loopbackPendingCookie, http.SameSiteLaxMode, false)
+		wantEnded(t, row.name, back.cookie(loopbackPendingCookie), loopbackPendingCookie, false)
 		if got := web.deploy.count("select count(*)::text from accounts"); got != accounts {
 			t.Fatalf("%s: an account was made for a sign-in that was not fresh (%d accounts, was %d)", row.name, got, accounts)
 		}
@@ -80,7 +80,7 @@ func TestAServiceOnAnotherPortCannotTurnAPersonsSignInIntoItsOwn(t *testing.T) {
 	web.promise(asked, "the-person", tag, time.Now())
 	back := personsPage.providerReturn(asked, tag)
 
-	wantNoCookies(t, "the return the person's browser followed", back)
+	wantCookiesKept(t, "the return the person's browser followed", back)
 	if person.holds(loopbackSessionCookie) != "" || web.anyDevices() != 0 {
 		t.Fatalf("a session exists after the person proved who they are for the service's sign-in: cookie %q, %d devices", person.holds(loopbackSessionCookie), web.anyDevices())
 	}
@@ -146,7 +146,7 @@ func TestAReturnOpensWhicheverPendingSignInItsStateNames(t *testing.T) {
 	if neither.status != http.StatusBadRequest || string(neither.body) != endedSignInLine+"\n" {
 		t.Fatalf("a state of neither: status %d %q, want the page that says the sign-in has ended", neither.status, neither.body)
 	}
-	wantNoCookies(t, "a state of neither", neither)
+	wantCookiesKept(t, "a state of neither", neither)
 
 	webTag := web.newTag()
 	web.promise(webAsked, "both-pending", webTag, time.Now())
@@ -230,7 +230,7 @@ func TestTheWebPendingCookieStaysInsideWhatABrowserKeepsForTheLongestReturn(t *t
 		tag := web.newTag()
 		web.promise(asked, "long-return-viewer", tag, time.Now())
 		back := tab.providerReturn(asked, tag)
-		wantRedirectTo(t, name, back, web.base+returnPath+"#state="+state+"&code=")
+		wantCodeAt(t, name, back, returnPath, web.base, state)
 	}
 }
 
@@ -246,5 +246,5 @@ func TestAWebReturnThatIsRefusedGoesToTheReturnAddressWithItsReason(t *testing.T
 	answer := webSend(t, denied.browser.client, http.MethodGet, web.base+"/api/v1/sign-in/return?"+query, header, nil)
 	wantInFragment(t, "a person the provider refused", answer, web.base+"/titles/9?x=1", denied.state, "no-access", "ask-operator")
 	wantUncached(t, "a person the provider refused", answer)
-	wantExpired(t, "a person the provider refused", answer.cookie(loopbackPendingCookie), loopbackPendingCookie, http.SameSiteLaxMode, false)
+	wantEnded(t, "a person the provider refused", answer.cookie(loopbackPendingCookie), loopbackPendingCookie, false)
 }

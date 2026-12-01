@@ -68,7 +68,7 @@ func TestAWebSignInBehindAProxyThatEndsHTTPSWorksAndTheProxyLogsNoCode(t *testin
 	deploy.publicAddress = proxy.server.URL
 	_, process := deploy.serve()
 	proxy.target.Store(&url.URL{Scheme: "http", Host: backend})
-	web := &webServer{t: t, deploy: deploy, issuer: issuer, process: process, base: proxy.server.URL}
+	web := &webServer{t: t, deploy: deploy, issuer: issuer, process: process, base: proxy.server.URL, sign: new(atomic.Int32)}
 	client := browser(t)
 	client.Transport = proxy.server.Client().Transport
 	visitor := &webBrowser{t: t, base: proxy.server.URL, client: client}
@@ -80,14 +80,13 @@ func TestAWebSignInBehindAProxyThatEndsHTTPSWorksAndTheProxyLogsNoCode(t *testin
 	tag := web.newTag()
 	web.promise(asked, "proxied-viewer", tag, time.Now())
 	back := tab.providerReturn(asked, tag)
-	wantRedirectTo(t, "the return", back, proxy.server.URL+"/titles/3#state="+tab.state+"&code=")
-	code := fragmentOf(t, back.location).Get("code")
+	code := wantCodeAt(t, "the return", back, "/titles/3", proxy.server.URL, tab.state)
 	done := tab.finish(code, "Chrome")
 	if done.status != http.StatusCreated {
 		t.Fatalf("finishing behind the proxy: status %d, want 201: %s", done.status, done.body)
 	}
 	wantWebSessionCookie(t, "the finish", done.cookie(secureSessionCookie), secureSessionCookie, true)
-	wantExpired(t, "the finish", done.cookie(securePendingCookie), securePendingCookie, http.SameSiteLaxMode, true)
+	wantEnded(t, "the finish", done.cookie(securePendingCookie), securePendingCookie, true)
 	if got := tab.me(); got.status != http.StatusOK {
 		t.Fatalf("a request through the proxy: status %d, want 200: %s", got.status, got.body)
 	}
@@ -97,6 +96,18 @@ func TestAWebSignInBehindAProxyThatEndsHTTPSWorksAndTheProxyLogsNoCode(t *testin
 	wantUnlogged(t, process, code, tab.key, visitor.holds(secureSessionCookie))
 
 	// The proxy drops the headers a browser says where a request came from.
+	// The longest return, with the longer __Host- name: still a cookie the browser keeps.
+	longest := visitor.tab()
+	longest.state = strings.Repeat("s", 128)
+	returnPath := "/" + strings.Repeat("&", 1023)
+	longStart := longest.startWith(longest.startQuery(returnPath), longest.navigation())
+	wantRedirectTo(t, "the longest return through the proxy", longStart, issuer.URL+"/authorize?")
+	wantWebPendingCookie(t, "the longest return", longStart.cookie(securePendingCookie), securePendingCookie, true)
+	longAsked := parseAuthorize(t, longStart.location)
+	longTag := web.newTag()
+	web.promise(longAsked, "proxied-viewer", longTag, time.Now())
+	wantCodeAt(t, "the longest return's return", longest.providerReturn(longAsked, longTag), returnPath, proxy.server.URL, longest.state)
+
 	proxy.dropped.Store(true)
 	wantRefusal(t, "a request through a proxy that drops the origin headers", tab.me().reply, http.StatusForbidden, "wrong-origin", "update-app")
 	dropped := tab.startWith(tab.startQuery("/"), tab.navigation())

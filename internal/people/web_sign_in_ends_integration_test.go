@@ -34,38 +34,39 @@ func TestAWebSignInEndsAtItsNextRequestOnEveryReplicaHoweverItEnded(t *testing.T
 	replica, _ := web.deploy.replica()
 	ways := []struct {
 		name       string
-		end        func(t *testing.T, tab *webTab, deviceID, phone, subject string)
+		end        func(t *testing.T, web *webServer, tab *webTab, deviceID, phone, subject string)
 		phoneStays bool
 	}{
-		{"signed out there", func(t *testing.T, tab *webTab, _, _, _ string) {
+		{"signed out there", func(t *testing.T, web *webServer, tab *webTab, _, _, _ string) {
 			if got := tab.request(http.MethodPost, "/api/v1/sign-out"); got.status != http.StatusNoContent {
 				t.Fatalf("signing out: status %d, want 204: %s", got.status, got.body)
 			}
 		}, true},
-		{"signed out from a phone's device list", func(t *testing.T, _ *webTab, id, phone, _ string) {
+		{"signed out from a phone's device list", func(t *testing.T, web *webServer, _ *webTab, id, phone, _ string) {
 			if got := deleteDevice(t, web.base, phone, id); got.status != http.StatusNoContent {
 				t.Fatalf("signing the browser out from the phone: status %d, want 204: %s", got.status, got.body)
 			}
 		}, true},
-		{"signed out by the operator", func(t *testing.T, _ *webTab, _, _, subject string) {
+		{"signed out by the operator", func(t *testing.T, web *webServer, _ *webTab, _, _, subject string) {
 			if out, code := web.deploy.operate("account", "sign-out", "--account", web.deploy.accountOf(subject)["id"], "--all"); code != 0 {
 				t.Fatalf("the operator's sign-out: exit %d: %s", code, out)
 			}
 		}, false},
-		{"the account turned off", func(t *testing.T, _ *webTab, _, _, subject string) {
+		{"the account turned off", func(t *testing.T, web *webServer, _ *webTab, _, _, subject string) {
 			if out, code := web.deploy.operate("account", "off", "--account", web.deploy.accountOf(subject)["id"]); code != 0 {
 				t.Fatalf("turning the account off: exit %d: %s", code, out)
 			}
 		}, false},
-		{"unused for 14 days", func(t *testing.T, _ *webTab, id, _, _ string) {
+		{"unused for 14 days", func(t *testing.T, web *webServer, _ *webTab, id, _, _ string) {
 			servertest.RunSQL(t, web.deploy.db.Name, "UPDATE devices SET last_used_at = now() - interval '14 days 1 hour' WHERE id = $1", id)
 		}, true},
-		{"30 days after it began", func(t *testing.T, _ *webTab, id, _, _ string) {
+		{"30 days after it began", func(t *testing.T, web *webServer, _ *webTab, id, _, _ string) {
 			servertest.RunSQL(t, web.deploy.db.Name, "UPDATE devices SET created_at = now() - interval '30 days 1 hour' WHERE id = $1", id)
 		}, true},
 	}
 	for _, way := range ways {
 		t.Run(way.name, func(t *testing.T) {
+			web := web.at(t)
 			subject := "ending-viewer-" + web.newTag()
 			tab, done := web.signIn(web.browser(), subject, "Chrome on Linux")
 			phone := web.phone(subject)
@@ -73,7 +74,7 @@ func TestAWebSignInEndsAtItsNextRequestOnEveryReplicaHoweverItEnded(t *testing.T
 			if got := tab.requestAt(replica, http.MethodGet, "/api/v1/me"); got.status != http.StatusOK {
 				t.Fatalf("before it ended, on the other replica: status %d, want 200: %s", got.status, got.body)
 			}
-			way.end(t, tab, id, phone, subject)
+			way.end(t, web, tab, id, phone, subject)
 			wantNotSignedIn(t, "the next request", tab.me())
 			wantNotSignedIn(t, "the next request on another replica", tab.requestAt(replica, http.MethodGet, "/api/v1/me"))
 			wantNotSignedIn(t, "the list on another replica", tab.requestAt(replica, http.MethodGet, "/api/v1/devices"))

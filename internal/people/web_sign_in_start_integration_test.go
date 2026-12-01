@@ -3,6 +3,7 @@
 package people_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
 	"strings"
@@ -40,6 +41,7 @@ func TestAPersonSignsInOnTheWebAndComesBackToThePageTheyWereOn(t *testing.T) {
 		t.Fatalf("the start sets %d cookies %q, want only the pending sign-in", len(lines), lines)
 	}
 	wantWebPendingCookie(t, "the start", start.cookie(loopbackPendingCookie), loopbackPendingCookie, false)
+	wantReturnNotInTheClear(t, start.cookie(loopbackPendingCookie).Value, returnPath)
 
 	tag := web.newTag()
 	web.promise(asked, "web-viewer", tag, time.Now())
@@ -47,7 +49,7 @@ func TestAPersonSignsInOnTheWebAndComesBackToThePageTheyWereOn(t *testing.T) {
 	// The return makes no sign-in: no cookie of any kind is set or cleared, and
 	// the code is in the fragment, never the query.
 	wantRedirectTo(t, "the return", back, web.base+returnPath+"#")
-	wantNoCookies(t, "the return", back)
+	wantCookiesKept(t, "the return", back)
 	if got := back.header.Get("Cache-Control"); !strings.Contains(got, "no-store") || back.header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("the return's Cache-Control %q and Referrer-Policy %q, want no-store and no-referrer", got, back.header.Get("Referrer-Policy"))
 	}
@@ -72,7 +74,7 @@ func TestAPersonSignsInOnTheWebAndComesBackToThePageTheyWereOn(t *testing.T) {
 		t.Fatalf("the finish sets %d cookies %q, want the session and the pending sign-in's end", len(lines), lines)
 	}
 	wantWebSessionCookie(t, "the finish", done.cookie(loopbackSessionCookie), loopbackSessionCookie, false)
-	wantExpired(t, "the finish", done.cookie(loopbackPendingCookie), loopbackPendingCookie, http.SameSiteLaxMode, false)
+	wantEnded(t, "the finish", done.cookie(loopbackPendingCookie), loopbackPendingCookie, false)
 	body := done.object(t)
 	device, _ := body["device"].(map[string]any)
 	if len(body) != 1 || device == nil {
@@ -161,6 +163,9 @@ func TestAWebSignInStartRefusesWhatCouldLeadSomewhereElse(t *testing.T) {
 		"a space":                                good("/x y"),
 		"a delete character":                     good("/x\x7f"),
 		"a null byte":                            good("/x\x00"),
+		"a backslash in the middle":              good(`/a\b`),
+		"a malformed escape":                     good("/a%zz"),
+		"a lone percent":                         good("/a%"),
 		"a non-ASCII byte":                       good("/é"),
 		"a double quote":                         good(`/"`),
 		"an angle bracket":                       good("/<"),
@@ -197,7 +202,7 @@ func TestAWebSignInStartRefusesWhatCouldLeadSomewhereElse(t *testing.T) {
 		tag := web.newTag()
 		web.promise(asked, "return-viewer", tag, time.Now())
 		back := tab.providerReturn(asked, tag)
-		wantRedirectTo(t, "a return to "+returnPath[:min(len(returnPath), 30)], back, web.base+returnPath+"#state="+tab.state+"&code=")
+		wantCodeAt(t, "a return to "+returnPath[:min(len(returnPath), 30)], back, returnPath, web.base, tab.state)
 	}
 }
 
@@ -213,7 +218,7 @@ func TestAWebSignInThatCannotReachTheProviderComesBackWithAReason(t *testing.T) 
 	answer := tab.startWith(tab.startQuery("/watch?x=1"), tab.navigation())
 	wantInFragment(t, "the provider down", answer, web.base+"/watch?x=1", tab.state, "provider-unavailable", "retry")
 	wantUncached(t, "the provider down", answer)
-	wantNoCookies(t, "the provider down", answer)
+	wantCookiesKept(t, "the provider down", answer)
 
 	plain, reached := bystander(t, "127.0.0.2")
 	// The server keeps the discovery it read for a time, so a fresh server reads the plain address.
@@ -236,4 +241,49 @@ func mustQuery(t *testing.T, location string) url.Values {
 		t.Fatalf("parse %q: %v", location, err)
 	}
 	return parsed.Query()
+}
+
+// wantReturnNotInTheClear fails when the pending cookie holds the page the person
+// was on, in the clear or as plain base64, where anything between could read it.
+func wantReturnNotInTheClear(t *testing.T, value, returnPath string) {
+	t.Helper()
+	seen := []string{value}
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if decoded, err := encoding.DecodeString(value); err == nil {
+			seen = append(seen, string(decoded))
+		}
+	}
+	for _, text := range seen {
+		for _, secret := range []string{returnPath, "titles", "season"} {
+			if strings.Contains(text, secret) {
+				t.Fatalf("the pending cookie holds %q in the clear", secret)
+			}
+		}
+	}
+}
+
+// Starting a web sign-in writes nothing: not an account, a sign-in, a grant or a
+// code, whether it is sent to the provider or refused, and nothing already stored
+// is changed.
+func TestStartingAWebSignInWritesNothing(t *testing.T) {
+	web := newWebServer(t)
+	web.signIn(web.browser(), "stored-viewer", "")
+	tables := []string{"accounts", "profiles", "devices", "provider_grants", "sign_in_codes", "used_sign_ins"}
+	snapshot := func() []string {
+		var out []string
+		for _, table := range tables {
+			out = append(out, web.deploy.row("select count(*)::text || ' ' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from "+table+" t"))
+		}
+		return out
+	}
+	before := snapshot()
+	tab := web.browser().tab()
+	tab.start("/titles/1")
+	tab.startWith(tab.startQuery("/"), http.Header{"Sec-Fetch-Site": {"cross-site"}})
+	tab.startWith("challenge=x&state=y", tab.navigation())
+	for index, after := range snapshot() {
+		if after != before[index] {
+			t.Fatalf("starting web sign-ins changed %s: %s, was %s", tables[index], after, before[index])
+		}
+	}
 }
