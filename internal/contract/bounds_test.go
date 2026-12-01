@@ -52,15 +52,15 @@ func TestSignInRejectsRepeatedQueryParameters(t *testing.T) {
 	server := testSignInServer(t, "https://films.example.test", "https://id.example.test")
 
 	cases := map[string]string{
-		"repeated app":               "app=android-mobile&app=apple-mobile&challenge=" + challenge + "&state=" + state,
-		"mixed-case app":             "app=android-mobile&APP=bogus&challenge=" + challenge + "&state=" + state,
-		"repeated challenge":         "app=android-mobile&challenge=" + challenge + "&challenge=bad&state=" + state,
-		"mixed-case challenge":       "app=android-mobile&challenge=" + challenge + "&CHALLENGE=" + challenge + "&state=" + state,
-		"repeated state":             "app=android-mobile&challenge=" + challenge + "&state=" + state + "&STATE=" + state,
-		"repeated redirected":        "app=android-mobile&challenge=" + challenge + "&state=" + state + "&redirected=1&redirected=0",
-		"mixed-case redirected":      "app=android-mobile&challenge=" + challenge + "&state=" + state + "&redirected=1&REDIRECTED=0",
-		"missing app":                "challenge=" + challenge + "&state=" + state,
-		"missing challenge":          "app=android-mobile&state=" + state,
+		"repeated app":          "app=android-mobile&app=apple-mobile&challenge=" + challenge + "&state=" + state,
+		"mixed-case app":        "app=android-mobile&APP=bogus&challenge=" + challenge + "&state=" + state,
+		"repeated challenge":    "app=android-mobile&challenge=" + challenge + "&challenge=bad&state=" + state,
+		"mixed-case challenge":  "app=android-mobile&challenge=" + challenge + "&CHALLENGE=" + challenge + "&state=" + state,
+		"repeated state":        "app=android-mobile&challenge=" + challenge + "&state=" + state + "&STATE=" + state,
+		"repeated redirected":   "app=android-mobile&challenge=" + challenge + "&state=" + state + "&redirected=1&redirected=0",
+		"mixed-case redirected": "app=android-mobile&challenge=" + challenge + "&state=" + state + "&redirected=1&REDIRECTED=0",
+		"missing app":           "challenge=" + challenge + "&state=" + state,
+		"missing challenge":     "app=android-mobile&state=" + state,
 	}
 	for name, query := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -301,7 +301,7 @@ func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, acco
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE provider_grants SET failing_since = NULL, groups_unconfirmed = false
-			WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND groups_unconfirmed`,
+			WHERE account_id = $1 AND issuer = $2 AND client_id = $3 AND NOT unopened AND groups_unconfirmed`,
 			accountID, service.settings.Issuer, service.settings.ClientID)
 		return err
 	}

@@ -108,7 +108,7 @@ These run from the deployment, write the database only, and work with the provid
 | `jellyscale account sign-out --account ID --device DEVICE --config FILE` | Ends that device. The account and its other devices stay signed in. |
 | `jellyscale account sign-out --account ID --all --config FILE` | Ends all its devices. The account stays on. |
 
-The `check` column says whether removals and operator status at the provider are being confirmed: `ok`, `failing since <time>`, `unconfirmed since <time> (operator status)`, `delayed since <time>`, `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices. Account commands accept account IDs in capitals or small letters.
+The `check` column says whether removals and operator status at the provider are being confirmed: `ok`, `failing since <time>` (when `identity.operatorGroup` is set, operator status is also unconfirmed), `unconfirmed since <time> (operator status)`, `delayed since <time>` (when `identity.operatorGroup` is set, operator status is also unconfirmed), `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices. Account commands accept account IDs in capitals or small letters.
 
 ## A device you don't recognise
 

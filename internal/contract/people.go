@@ -249,18 +249,23 @@ func isReadTimeout(err error) bool {
 
 func (server *Server) createDevice(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
-	var body struct {
-		Code     string          `json:"code"`
-		Verifier string          `json:"verifier"`
-		Name     json.RawMessage `json:"name"`
-	}
-	err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, bodyLimit)).Decode(&body)
+	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, bodyLimit))
 	if isReadTimeout(err) {
 		LogFailure("createDevice", "a request timed out")
 		writer.Header().Set("Connection", "close")
 		server.refuse(writer, "request-timed-out", "")
 		return
 	}
+	if err != nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	var body struct {
+		Code     string          `json:"code"`
+		Verifier string          `json:"verifier"`
+		Name     json.RawMessage `json:"name"`
+	}
+	err = json.Unmarshal(raw, &body)
 	name, validName := requestedDeviceName(body.Name)
 	if err != nil || !validName || !tokenShape.MatchString(body.Code) || !unreservedShape.MatchString(body.Verifier) {
 		server.refuse(writer, "invalid-request", "")

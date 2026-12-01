@@ -124,14 +124,27 @@ func (pool *ConnPool) connState(conn net.Conn, state http.ConnState) {
 	case http.StateNew:
 		pool.setPhase(tracked, phasePreHeader, false)
 	case http.StateActive:
-		// A new request began (possibly on a reused keep-alive connection):
-		// reset age to now and mark preHeader until ServeHTTP runs.
-		pool.setPhase(tracked, phasePreHeader, true)
+		// A reused idle connection began a new request: reset age to now and
+		// mark preHeader until ServeHTTP runs. Fresh connections keep their
+		// accept age so header read timing cannot reorder them.
+		pool.activate(tracked)
 	case http.StateIdle:
 		pool.setPhase(tracked, phaseIdle, true)
 	case http.StateHijacked, http.StateClosed:
 		pool.remove(tracked)
 	}
+}
+
+func (pool *ConnPool) activate(tracked *trackedConn) {
+	pool.mu.Lock()
+	if _, ok := pool.conns[tracked]; ok {
+		wasIdle := connPhase(tracked.phase.Swap(int32(phasePreHeader))) == phaseIdle
+		if wasIdle {
+			pool.nextSeq++
+			tracked.enteredSeq = pool.nextSeq
+		}
+	}
+	pool.mu.Unlock()
 }
 
 func (pool *ConnPool) setPhase(tracked *trackedConn, phase connPhase, resetAge bool) {
@@ -257,6 +270,13 @@ func (conn *trackedConn) Write(buffer []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+func (conn *trackedConn) CloseWrite() error {
+	if cw, ok := conn.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func (conn *trackedConn) Close() error {
