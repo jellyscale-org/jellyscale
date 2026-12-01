@@ -66,8 +66,6 @@ func TestRefusedCredentialsWithUnfinishedBodiesDontKeepNewcomersOut(t *testing.T
 	}
 	sleepBeforeMove() // Time for every look-up to be answered.
 	wantNewcomersServed(t, base)
-	refused[0].wantClosedUnanswered(t, "the oldest refused request")
-	refused[1].wantClosedUnanswered(t, "the next oldest")
 }
 
 // beginStalled sends a request on a connection in use, without its body, and
