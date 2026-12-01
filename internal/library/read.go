@@ -156,7 +156,7 @@ func fillIndexWith(ctx context.Context, file *indexFile, input string, probe *Pr
 		probe.Keyframes = []int64{}
 		log.Info("the film has no keyframe index to copy from and is re-encoded", "key", file.key, "why", err)
 	case pastLimit(err, keyframeLimit), pastDescriptionBounds(err):
-		probe.Keyframes, probe.KeyframesOverLimit = []int64{}, true
+		probe.Keyframes, probe.KeyframesOverLimit, probe.KeyframesLimit = []int64{}, true, limitName(err)
 		probe.noteLimit(keyframeLimit, true)
 	case err != nil:
 		return fmt.Errorf("reading the keyframe index: %w", err)
@@ -195,7 +195,7 @@ func fillImageCues(ctx context.Context, file *indexFile, probe *Probe, log *slog
 	case errors.Is(err, ErrNoIndex):
 		log.Info("the film's image tracks have no cue points that can be read", "key", file.key, "why", err)
 	case pastLimit(err, imageCueLimit), pastDescriptionBounds(err):
-		probe.ImageCuesOverLimit = true
+		probe.ImageCuesOverLimit, probe.ImageCuesLimit = true, limitName(err)
 		probe.noteLimit(imageCueLimit, true)
 	case err != nil:
 		return fmt.Errorf("reading the image tracks' cue points: %w", err)

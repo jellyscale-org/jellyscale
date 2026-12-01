@@ -55,7 +55,14 @@ func TestAFolderThatNamedAFileGoesOnNamingIt(t *testing.T) {
 				expectNoLine(joinedOrSplit),
 				expectRow(&row, movie),
 
-				func(scene *scenario) { marks = marksOf(scene.deploy) },
+				func(scene *scenario) {
+					// Reading goes on behind the scans, and writes the rows too.
+					scene.deploy.awaitNumber("the readers with nothing left to do", 0, `SELECT
+						(SELECT count(*) FROM media_sources WHERE state = 'present'
+							AND (checked_token IS DISTINCT FROM object_etag OR worker IS NOT NULL)) +
+						(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL)`)
+					marks = marksOf(scene.deploy)
+				},
 				scanNow(),
 				func(scene *scenario) {
 					scene.t.Helper()

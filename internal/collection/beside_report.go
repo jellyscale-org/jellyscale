@@ -14,7 +14,10 @@ import (
 func printReplaced(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	return printKeys(ctx, tx, out, `SELECT store_key, location,
 			'was replaced: it waits for a scan to be checked. A scan is queued; it confirms nothing gone.'
-		FROM media_sources WHERE state = 'present' AND checked_token IS NULL AND scan_token <> object_etag
+		FROM media_sources WHERE state = 'present' AND checked_token IS NULL AND scan_token <> object_etag AND NOT missing
+		UNION ALL
+		SELECT store_key, location, 'is no longer there: a scan is queued. It confirms nothing gone.'
+		FROM media_sources WHERE state = 'present' AND checked_token IS NULL AND missing
 		UNION ALL
 		SELECT CASE s.reason WHEN '`+besidePartnerMissing+`' THEN s.partner_key ELSE s.key END, m.location,
 			NULL
@@ -57,7 +60,7 @@ func printBesideFailures(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	}
 	var key, location, storeFault, reason, limit string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location, &storeFault, &reason, &limit}, func() error {
-		words, next := failureWords(cmp.Or(storeFault, reason), limit)
+		words, next := failureWords(cmp.Or(storeFault, reason), cmp.Or(faultLimit(storeFault), limit))
 		if cmp.Or(storeFault, reason) == "not-a-video" {
 			words = "it is not a file of its kind that can be read"
 		}
@@ -79,7 +82,7 @@ func printBesideLimits(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	}
 	var key, location, limit string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location, &limit}, func() error {
-		_, err := fmt.Fprintln(out, limitLine(key, location, limit))
+		_, err := fmt.Fprintln(out, limitLine(key, location, limit, limit))
 		return err
 	})
 	return err

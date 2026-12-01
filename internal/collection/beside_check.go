@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -87,8 +88,10 @@ func (reader *Reader) checkBeside(ctx context.Context, job besideJob) {
 		reader.commitBesideCheck(record, job, func(ctx context.Context, tx pgx.Tx, before string) error {
 			return leaveBesideToScan(ctx, tx, job, reason)
 		})
+	case errors.Is(attempt.Err(), context.DeadlineExceeded):
+		reader.finishBesideFault(record, job, "over-limit")
 	case err != nil:
-		reader.finishBesideFault(record, job, err)
+		reader.finishBesideFault(record, job, cmp.Or(storeReason(err), "read-failed"))
 	default:
 		reader.commitBesideCheck(record, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
 			return attachBeside(ctx, tx, job.sourceID, seen)
@@ -138,18 +141,15 @@ func leaveBesideToScan(ctx context.Context, tx pgx.Tx, job besideJob, reason str
 	return err
 }
 
-// finishBesideFault records a store's fault, which is retried and queues no
-// scan.
-func (reader *Reader) finishBesideFault(ctx context.Context, job besideJob, fault error) {
-	reason := storeReason(fault)
-	if reason == "" {
-		reason = "read-failed"
-	}
+// finishBesideFault records why a check came to nothing, which is retried and
+// queues no scan.
+func (reader *Reader) finishBesideFault(ctx context.Context, job besideJob, reason string) {
 	reader.commitBesideCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, before string) error {
 		_, err := tx.Exec(ctx, `UPDATE side_files SET reason = $3, worker = NULL, lease_expires_at = NULL
 			WHERE media_source_id = $1::uuid AND key = $2`, job.sourceID, job.key, reason)
 		if err == nil && reason != before {
-			slog.Warn("a file beside a film could not be checked", "location", job.location, "copy", job.sourceID, "reason", reason)
+			slog.Warn("a file beside a film could not be checked", "location", job.location, "copy", job.sourceID, "reason", reason,
+				"limit", faultLimit(reason))
 		}
 		return err
 	})

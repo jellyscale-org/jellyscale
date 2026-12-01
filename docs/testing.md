@@ -41,6 +41,15 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-01: a further scan was blamed for the readers' first checks
+
+`TestAFolderThatNamedAFileGoesOnNamingIt/disk` failed again with `a further scan rewrote rows`.
+
+- Cause: its scenario runs faster than the readers' 2 s poll. In 25 instrumented runs none of its three films had been claimed when the marks were taken, so whether the first checks fell between the marks and the comparison turned on timing. Forced between them, with a trigger logging every update of a file's row, the only writes were the three checks' commits; the scan wrote nothing.
+- Changed: the test waits until no copy is unchecked or leased and no reading waits or is leased before it takes the marks.
+- `TestARescanWritesNoTitleOrFileRowThatDidNotChange` takes marks the same way with no such wait. It has not been seen to fail.
+- An instrument that writes has to be allowed to: the first trigger logged to a table the server's user could not write, so every check rolled back and looked like a reader that never ran.
+
 ### 2026-11-30: a check of a disguised subtitle file passed without the fix
 
 A check that a manifest under a subtitle's name opens no other file passed on a build that didn't confine ffmpeg.

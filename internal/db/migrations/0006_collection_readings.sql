@@ -19,6 +19,9 @@ CREATE TABLE readings (
     unfingerprinted_revision bigint NOT NULL DEFAULT 0,
     keyframe_state text CHECK (keyframe_state IN ('read', 'none', 'over-limit')),
     cue_state text CHECK (cue_state IN ('read', 'none', 'over-limit')),
+    -- The limit an over-limit index passed: its entries, or what a reading takes.
+    keyframe_limit text,
+    cue_limit text,
     reader bigint NOT NULL DEFAULT 0, -- The reader that last concluded it.
     claimed_reader bigint NOT NULL DEFAULT 0, -- The newest that has tried it.
     attempts integer NOT NULL DEFAULT 0,
@@ -49,6 +52,8 @@ ALTER TABLE media_sources
     ADD COLUMN changes bigint NOT NULL DEFAULT 0,
     ADD COLUMN seen_token text,
     ADD COLUMN scan_token text,
+    -- A check found no file here and queued a scan; cleared when a check finds it.
+    ADD COLUMN missing boolean NOT NULL DEFAULT false,
     ADD COLUMN reason text,
     ADD COLUMN attempts integer NOT NULL DEFAULT 0,
     ADD COLUMN retry_at timestamptz,
@@ -115,6 +120,6 @@ WHERE m.checked_token = m.object_etag
         ELSE r.media_source_id = m.id AND r.token = m.object_etag END;
 
 ALTER TABLE scans DROP CONSTRAINT scans_trigger_check;
-ALTER TABLE scans ADD CONSTRAINT scans_trigger_check CHECK (trigger IN ('start', 'request', 'check'));
+ALTER TABLE scans ADD CONSTRAINT scans_trigger_check CHECK (trigger IN ('start', 'request', 'check', 'missing'));
 
 ALTER TABLE items DROP COLUMN run_time_ticks;

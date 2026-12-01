@@ -87,6 +87,6 @@ These were proven only through the earlier server's routes, command or scanner, 
 ## In the tests
 
 - No test in the merge queue fails if subtitle files beside a film on S3 are refused, or if a drawn image subtitle draws nothing.
-- Tests put films' rows in the database with `internal/library/librarytest`, which reads each film with the engine and keeps none of a collection's rules. It proves nothing about reading a collection.
+- Tests put films' rows in the database with `internal/library/librarytest`, which reads each film, and the subtitle files beside it, with the engine and keeps none of a collection's rules. It proves nothing about reading a collection.
 - A fresh install logs an error on every asset sweep because the assets location does not exist yet.
 - [test-history.md](test-history.md) lists failures seen once and never explained.

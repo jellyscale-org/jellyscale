@@ -102,31 +102,34 @@ func printUnfingerprinted(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 
 // printReadingLimits names each film that was read, but not all of it kept.
 func printReadingLimits(ctx context.Context, tx pgx.Tx, out io.Writer) error {
-	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, hit FROM checked_sources m
-		JOIN readings r ON r.id = m.reading_id, unnest(r.limits_hit) AS hit
+	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, hit,
+			COALESCE(CASE hit WHEN 'keyframes' THEN r.keyframe_limit WHEN 'image cue points' THEN r.cue_limit END, hit)
+		FROM checked_sources m JOIN readings r ON r.id = m.reading_id, unnest(r.limits_hit) AS hit
 		WHERE m.state = 'present' AND r.state = 'read' ORDER BY m.location, m.store_key, hit`)
 	if err != nil {
 		return err
 	}
-	var key, location, limit string
-	_, err = pgx.ForEachRow(rows, []any{&key, &location, &limit}, func() error {
-		_, err := fmt.Fprintln(out, limitLine(key, location, limit))
+	var key, location, hit, passed string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &hit, &passed}, func() error {
+		_, err := fmt.Fprintln(out, limitLine(key, location, hit, passed))
 		return err
 	})
 	return err
 }
 
-func limitLine(key, location, limit string) string {
+// limitLine says what of a read file was left out or cut: hit names that, and
+// passed the limit it passed, which for an index may be what a reading takes.
+func limitLine(key, location, hit, passed string) string {
 	const index = "Read %s in location %s, but its %s jellyscale's limit on %s; this does not mean the file is damaged. %s"
-	switch limit {
+	switch hit {
 	case "keyframes":
-		return fmt.Sprintf(index, key, location, "keyframe index passes", limit,
+		return fmt.Sprintf(index, key, location, "keyframe index passes", passed,
 			"Devices that can't play the original may get a re-encoded picture.")
 	case "image cue points":
-		return fmt.Sprintf(index, key, location, "subtitle positions pass", limit,
+		return fmt.Sprintf(index, key, location, "subtitle positions pass", passed,
 			"After a seek, an image subtitle drawn into the picture may be missing until the next one.")
 	}
-	return fmt.Sprintf("Read %s in location %s: %s passes jellyscale's limit, so it was cut.", key, location, limit)
+	return fmt.Sprintf("Read %s in location %s: %s passes jellyscale's limit, so it was cut.", key, location, hit)
 }
 
 func printDiscs(ctx context.Context, tx pgx.Tx, out io.Writer) error {
@@ -156,10 +159,7 @@ func printReadingFailures(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	}
 	var key, location, storeFault, reason, limit string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location, &storeFault, &reason, &limit}, func() error {
-		// The one limit that can end a check before anything is read is its time.
-		if storeFault == "over-limit" {
-			limit = "time"
-		}
+		limit = cmp.Or(faultLimit(storeFault), limit)
 		words, next := failureWords(cmp.Or(storeFault, reason), limit)
 		_, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n%s\n", key, location, words, next)
 		return err

@@ -84,6 +84,12 @@ func (l *Library) read(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", object.Key, err)
 		}
 	}
+	// The files beside a film go before the readings they name.
+	_, err = l.pool.Exec(ctx, `DELETE FROM side_files WHERE media_source_id IN (
+		SELECT id FROM media_sources WHERE location = $1 AND id::text <> ALL($2))`, l.MediaURI, ids)
+	if err != nil {
+		return err
+	}
 	_, err = l.pool.Exec(ctx, `DELETE FROM readings WHERE media_source_id IN (
 		SELECT id FROM media_sources WHERE location = $1 AND id::text <> ALL($2))`, l.MediaURI, ids)
 	if err != nil {
@@ -103,6 +109,10 @@ func (l *Library) readFilm(ctx context.Context, id string, film store.Object, fo
 	}
 	log := slog.New(slog.DiscardHandler)
 	probe, err := library.ReadFilm(ctx, l.Media, film, log)
+	if err != nil {
+		return err
+	}
+	besides, err := l.readBesides(ctx, film, folder)
 	if err != nil {
 		return err
 	}
@@ -150,7 +160,10 @@ func (l *Library) readFilm(ctx context.Context, id string, film store.Object, fo
 		}
 		_, err = tx.Exec(ctx, `UPDATE media_sources SET checked_token = object_etag,
 			reading_id = (SELECT id FROM readings WHERE content_identity = $2) WHERE id = $1`, id, identity)
-		return err
+		if err != nil {
+			return err
+		}
+		return storeBesides(ctx, tx, id, besides)
 	})
 	if err == nil {
 		l.folders[film.Key] = held

@@ -60,6 +60,8 @@ type Probe struct {
 	ImageCues ImageCues
 	// An index past our limit is left empty, and says so.
 	KeyframesOverLimit, ImageCuesOverLimit bool
+	// And which limit it passed: its own on entries, or what a reading may take.
+	KeyframesLimit, ImageCuesLimit string
 	// Limits are jellyscale's bounds the reading hit while still succeeding,
 	// such as a name cut to fit. Each is reported to the operator.
 	Limits []string

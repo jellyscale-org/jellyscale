@@ -95,7 +95,7 @@ func (reader *Reader) finishCheck(ctx context.Context, job checkJob, found exami
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE media_sources SET reading_id = $2::uuid, object_etag = $3, size = $4,
-			checked_token = $3, seen_token = $3, scan_token = NULL, reason = NULL, attempts = 0, retry_at = NULL,
+			checked_token = $3, seen_token = $3, scan_token = NULL, missing = false, reason = NULL, attempts = 0, retry_at = NULL,
 			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.sourceID, target.id, found.token, found.size)
 		return err
 	})
@@ -197,24 +197,21 @@ func (reader *Reader) finishCheckFault(ctx context.Context, job checkJob, reason
 			retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL
 			WHERE id = $1::uuid`, job.sourceID, reason, retryDelay(job.attempts).Seconds(), job.attempts, readerVersion)
 		if err == nil && reason != before {
-			slog.Warn("a file could not be checked", "location", job.location, "copy", job.sourceID, "reason", reason)
+			slog.Warn("a file could not be checked", "location", job.location, "copy", job.sourceID, "reason", reason,
+				"limit", faultLimit(reason))
 		}
 		return err
 	})
 }
 
 // leaveToScan leaves a copy whose file now holds other content, seen with
-// token, unchecked: only a scan can match it, and one is queued. It is looked
-// at again after the usual wait.
+// token, unchecked: only a scan can match it, and one is queued.
 func (reader *Reader) leaveToScan(ctx context.Context, job checkJob, token string) {
 	reader.commitCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
-		if err := reader.returnFirstReading(ctx, tx, job); err != nil {
+		if err := reader.leaveUnchecked(ctx, tx, job); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, reason = NULL, attempts = $3, claimed_reader = $4,
-			retry_at = clock_timestamp() + make_interval(secs => $2), worker = NULL, lease_expires_at = NULL
-			WHERE id = $1::uuid`, job.sourceID, retryDelay(job.attempts).Seconds(), job.attempts, readerVersion)
-		if err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE media_sources SET missing = false WHERE id = $1::uuid AND missing", job.sourceID); err != nil {
 			return err
 		}
 		queued, err := queueForReplaced(ctx, tx, job.sourceID, token)
@@ -223,6 +220,33 @@ func (reader *Reader) leaveToScan(ctx context.Context, job checkJob, token strin
 		}
 		return err
 	})
+}
+
+// leaveMissingToScan leaves a copy whose file is no longer there unchecked: only
+// a scan can say whether it moved or went, and one is queued.
+func (reader *Reader) leaveMissingToScan(ctx context.Context, job checkJob) {
+	reader.commitCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
+		if err := reader.leaveUnchecked(ctx, tx, job); err != nil {
+			return err
+		}
+		queued, err := queueForMissingFilm(ctx, tx, job.sourceID)
+		if queued {
+			slog.Info("a file is no longer there: a scan is queued", "location", job.location, "copy", job.sourceID)
+		}
+		return err
+	})
+}
+
+// leaveUnchecked ends a check that only a scan can settle. The copy is looked
+// at again after the usual wait.
+func (reader *Reader) leaveUnchecked(ctx context.Context, tx pgx.Tx, job checkJob) error {
+	if err := reader.returnFirstReading(ctx, tx, job); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, reason = NULL, attempts = $3, claimed_reader = $4,
+		retry_at = clock_timestamp() + make_interval(secs => $2), worker = NULL, lease_expires_at = NULL
+		WHERE id = $1::uuid`, job.sourceID, retryDelay(job.attempts).Seconds(), job.attempts, readerVersion)
+	return err
 }
 
 // releaseCheck gives back a check that a stopping worker cut short. It is not

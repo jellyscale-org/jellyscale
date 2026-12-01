@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,12 +17,14 @@ import (
 )
 
 const (
-	readerWorkers = 2
-	readerPoll    = 2 * time.Second
-	readerAttempt = 10 * time.Minute
-	readerLease   = 30 * time.Second
-	readerRenew   = 10 * time.Second
-	recordBound   = 5 * time.Second
+	// generalReaders take any work; one more takes only checks of content
+	// already read, so that slow first reads never hold a changed film back.
+	generalReaders = 2
+	readerPoll     = 2 * time.Second
+	readerAttempt  = 60 * time.Minute
+	readerLease    = 30 * time.Second
+	readerRenew    = 10 * time.Second
+	recordBound    = 5 * time.Second
 
 	// readerVersion is raised when what a reading finds changes: every film an
 	// older reader concluded is then read again.
@@ -41,24 +44,29 @@ type Reader struct {
 	Disagree func(context.Context, pgx.Tx) (bool, error)
 }
 
-// Run keeps two readers busy until ctx ends.
+// takeWork takes one piece of work of one kind and does it, if there is any.
+type takeWork func(context.Context) (bool, error)
+
+// Run keeps the readers busy until ctx ends.
 func (reader *Reader) Run(ctx context.Context) {
+	checks := []takeWork{reader.nextCheck(false), reader.nextBesideCheck}
+	// In order: checks, then first reads, then what is read again.
+	general := append(slices.Clone(checks),
+		reader.nextFirstRead, reader.nextBeside(false), reader.nextReading,
+		reader.nextBeside(true), reader.nextCheck(true))
 	var workers sync.WaitGroup
-	for range readerWorkers {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			reader.work(ctx)
-		}()
+	for range generalReaders {
+		workers.Go(func() { reader.work(ctx, general) })
 	}
+	workers.Go(func() { reader.work(ctx, checks) })
 	workers.Wait()
 }
 
-func (reader *Reader) work(ctx context.Context) {
+func (reader *Reader) work(ctx context.Context, takes []takeWork) {
 	ticker := time.NewTicker(readerPoll)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		worked, err := reader.next(ctx)
+		worked, err := reader.next(ctx, takes)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("taking work on a film from the queue failed", "error", err)
 		}
@@ -72,19 +80,15 @@ func (reader *Reader) work(ctx context.Context) {
 	}
 }
 
-// next takes one piece of work, if there is any, and does it: first an
-// unchecked file, then a reading, then what a raised limit has done again.
-func (reader *Reader) next(ctx context.Context) (worked bool, err error) {
+// next takes one piece of work, if there is any of the kinds this reader takes,
+// and does it.
+func (reader *Reader) next(ctx context.Context, takes []takeWork) (worked bool, err error) {
 	for _, end := range []func(context.Context) error{reader.endLapsed, reader.endLapsedChecks, reader.endLapsedBesideChecks} {
 		if err := end(ctx); err != nil {
 			return false, err
 		}
 	}
-	for _, take := range []func(context.Context) (bool, error){
-		reader.nextCheck(false), reader.nextBesideCheck,
-		reader.nextBeside(false), reader.nextReading, reader.nextBeside(true),
-		reader.nextCheck(true),
-	} {
+	for _, take := range takes {
 		if worked, err = take(ctx); worked || err != nil {
 			return worked, err
 		}
@@ -92,15 +96,24 @@ func (reader *Reader) next(ctx context.Context) (worked bool, err error) {
 	return false, nil
 }
 
-func (reader *Reader) nextCheck(recheck bool) func(context.Context) (bool, error) {
+func (reader *Reader) nextCheck(recheck bool) takeWork {
 	return func(ctx context.Context) (bool, error) {
 		job, err := reader.claimCheck(ctx, recheck)
-		if err != nil || job == nil {
-			return false, err
-		}
-		reader.check(ctx, *job)
-		return true, nil
+		return reader.checkClaimed(ctx, job, err)
 	}
+}
+
+func (reader *Reader) nextFirstRead(ctx context.Context) (bool, error) {
+	job, err := reader.claimFirstRead(ctx)
+	return reader.checkClaimed(ctx, job, err)
+}
+
+func (reader *Reader) checkClaimed(ctx context.Context, job *checkJob, err error) (bool, error) {
+	if err != nil || job == nil {
+		return false, err
+	}
+	reader.check(ctx, *job)
+	return true, nil
 }
 
 func (reader *Reader) nextBesideCheck(ctx context.Context) (bool, error) {
@@ -121,7 +134,7 @@ func (reader *Reader) nextReading(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (reader *Reader) nextBeside(reread bool) func(context.Context) (bool, error) {
+func (reader *Reader) nextBeside(reread bool) takeWork {
 	return func(ctx context.Context) (bool, error) {
 		job, err := reader.claimBeside(ctx, reread)
 		if err != nil || job == nil {
@@ -156,7 +169,7 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The reading may be another worker's now.
 	case errors.Is(attempt.Err(), context.DeadlineExceeded):
-		// The attempt's own ten minutes end it: our limit, not the file's.
+		// The attempt's own time ends it: our limit, not the file's.
 		reader.finishFailed(record, job, "over-limit", "time")
 	case storeReason(err) != "":
 		reader.finishStoreFault(record, job, storeReason(err))

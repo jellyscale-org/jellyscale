@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 )
@@ -19,7 +20,7 @@ func startedLine(next claimed) string {
 	if next.takenOver {
 		return fmt.Sprintf("Scan %d taken over after its worker stopped.", next.id)
 	}
-	trigger := map[string]string{atStart: "at start", onRequest: "on request", afterCheck: afterCheckWords}[next.trigger]
+	trigger := cmp.Or(checkScanWords[next.trigger], map[string]string{atStart: "at start", onRequest: "on request"}[next.trigger])
 	return fmt.Sprintf("Scan %d started: %s.", next.id, trigger)
 }
 

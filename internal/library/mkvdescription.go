@@ -24,8 +24,10 @@ const (
 	// jump over data that runs past it, so requests follow the element's size
 	// and not the number of attachments.
 	attachmentWindow = 8 << 20
-	// maxTopElements bounds the elements of a segment that are walked.
-	maxTopElements = 1_024
+	// maxTopElements bounds the elements of a segment, or the top-level boxes of
+	// an MP4, that are walked.
+	maxTopElements  = 1_024
+	topElementLimit = "top-level elements"
 )
 
 // described says which top-level elements ffmpeg takes a film's description
@@ -154,7 +156,7 @@ func (film *Film) walkSegment(ctx context.Context, within segment) (places map[i
 			return nil, nil, errUndescribed
 		}
 		if walked >= maxTopElements {
-			return nil, nil, &Limit{What: "requests", description: true}
+			return nil, nil, &Limit{What: topElementLimit, description: true}
 		}
 		if described(id) {
 			places[offset] = id
@@ -189,7 +191,7 @@ func (film *Film) followSeekHeads(ctx context.Context, within segment, places ma
 				continue
 			}
 			if len(places) >= maxTopElements {
-				return &Limit{What: "requests", description: true}
+				return &Limit{What: topElementLimit, description: true}
 			}
 			places[offset] = named.id
 			if named.id == mkvSeekHead {

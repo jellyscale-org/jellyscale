@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest"
 	"jellyscale/internal/library/librarytest/storetest"
-	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -377,15 +377,16 @@ func (s *scannedFilm) rescan(t *testing.T) {
 // scan lists it.
 func (s *scannedFilm) besideTrack(t *testing.T) {
 	t.Helper()
-	var reading media.Reading
-	var raw []byte
-	if err := s.pool.QueryRow(context.Background(), "SELECT tracks FROM checked_sources").Scan(&raw); err != nil {
+	sources := library.Sources{Pool: s.pool}
+	source, found, err := sources.Source(context.Background(), s.spec.Item, s.spec.Source)
+	if err != nil || !found {
+		t.Fatalf("the film's source: found %v: %v", found, err)
+	}
+	streams := source.Streams
+	raw, err := json.Marshal(streams)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw, &reading); err != nil {
-		t.Fatal(err)
-	}
-	streams := reading.Streams()
 	for _, stream := range streams {
 		if stream.IsImage() && stream.Fingerprint != "" {
 			s.track, s.fingerprint = stream.Index, stream.Fingerprint

@@ -14,8 +14,9 @@ type readingJob struct {
 }
 
 // raisedLimitSQL says that a limit this reading hit has been raised since it
-// was concluded. $3 is the raised limits.
-const raisedLimitSQL = `EXISTS (SELECT 1 FROM unnest(r.limits_hit) AS hit
+// was concluded: one it cut something for, or one that stopped a reread of it.
+// $3 is the raised limits.
+const raisedLimitSQL = `EXISTS (SELECT 1 FROM unnest(array_append(r.limits_hit, r.failed_limit)) AS hit
 	WHERE COALESCE(($3::jsonb ->> hit)::bigint, 0) > r.limits_revision)`
 
 // claimableSQL picks the next reading to attempt and the copy to read it from:

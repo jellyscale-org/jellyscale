@@ -97,6 +97,8 @@ func readBesidePair(ctx context.Context, films store.Store, video string, beside
 	var found BesideTracks
 	var width, height int
 	lines := bufio.NewScanner(bytes.NewReader(data))
+	// The whole index is within its limit, so no one line has a smaller one.
+	lines.Buffer(nil, maxIndexFile+1)
 	for lines.Scan() {
 		line := strings.TrimSpace(lines.Text())
 		if size := indexSize.FindStringSubmatch(line); size != nil && width == 0 {

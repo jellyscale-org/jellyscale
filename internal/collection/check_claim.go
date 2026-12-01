@@ -40,19 +40,20 @@ const copyDueSQL = `(m.retry_at IS NULL OR m.retry_at <= clock_timestamp() OR m.
 const seenSQL = `(m.content_identity <> '' AND EXISTS (SELECT 1 FROM readings k
 	WHERE k.content_identity = m.content_identity AND k.fingerprint <> ''))`
 
-// uncheckedSQL picks the next unchecked copy to check: one of content that has
-// a reading, which costs little, before one of content never seen, which is
-// read in full. $1 is this worker's locations and $2 the reader's version.
+// uncheckedSQL picks the next unchecked copy to check, of content that has a
+// reading if $3 is true and else of content never seen. $1 is this worker's
+// locations and $2 the reader's version.
 const uncheckedSQL = `SELECT m.id::text, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes,
 		m.attempts, m.claimed_reader, NOT ` + seenSQL + `
 	FROM media_sources m LEFT JOIN readings r ON r.id = m.reading_id
 	WHERE m.checked_token IS DISTINCT FROM m.object_etag AND m.state = 'present' AND m.location = ANY($1)
 		AND r.state IS DISTINCT FROM 'unsupported' AND m.worker IS NULL
 		AND ` + copyDueSQL + `
+		AND ` + seenSQL + ` = $3
 		AND (` + seenSQL + ` OR NOT EXISTS (SELECT 1 FROM readings first WHERE first.worker IS NOT NULL
 			AND CASE WHEN m.content_identity <> '' THEN first.content_identity = m.content_identity
 				ELSE first.content_identity = '' AND first.media_source_id = m.id END))
-	ORDER BY NOT ` + seenSQL + `, m.attempts, m.added_at DESC, m.id
+	ORDER BY m.attempts, m.added_at DESC, m.id
 	FOR UPDATE OF m SKIP LOCKED LIMIT 1`
 
 // recheckSQL picks a checked copy that has no fingerprint because of a limit of
@@ -67,14 +68,24 @@ const recheckSQL = `SELECT m.id::text, m.location, m.store_key, m.object_etag, m
 	ORDER BY m.attempts, m.added_at DESC, m.id
 	FOR UPDATE OF m SKIP LOCKED LIMIT 1`
 
-// claimCheck takes an unchecked copy, or with recheck one due to be checked
-// again, and returns nil when there is none. The claim counts the attempt and
-// sets the next retry time.
+// claimCheck takes a copy of content that has a reading and is due for a check:
+// an unchecked one, or with recheck a checked one due to be checked again.
 func (reader *Reader) claimCheck(ctx context.Context, recheck bool) (*checkJob, error) {
-	query, args := uncheckedSQL, []any{reader.locationNames(), readerVersion}
 	if recheck {
-		query, args = recheckSQL, append(args, raisedLimits)
+		return reader.claimCopy(ctx, true, recheckSQL, reader.locationNames(), readerVersion, raisedLimits)
 	}
+	return reader.claimCopy(ctx, false, uncheckedSQL, reader.locationNames(), readerVersion, true)
+}
+
+// claimFirstRead takes a copy of content never seen, which its check reads in
+// full.
+func (reader *Reader) claimFirstRead(ctx context.Context) (*checkJob, error) {
+	return reader.claimCopy(ctx, false, uncheckedSQL, reader.locationNames(), readerVersion, false)
+}
+
+// claimCopy takes the copy query picks, and returns nil when there is none. The
+// claim counts the attempt and sets the next retry time.
+func (reader *Reader) claimCopy(ctx context.Context, recheck bool, query string, args ...any) (*checkJob, error) {
 	var job *checkJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(claimLock)); err != nil {

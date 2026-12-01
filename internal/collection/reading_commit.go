@@ -113,11 +113,13 @@ func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReadi
 	_, err := tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, failed_limit = NULL, retry_at = NULL,
 		reader = $2, worker = NULL, lease_expires_at = NULL, limits_hit = $3, track_list_id = $4, container = $5,
 		length_ms = $6, start_ms = $7, tracks = $8, chapters = $9, keyframes = $10, video_end = $11, image_cues = $12,
-		keyframe_state = $13, cue_state = $14, limits_revision = $15 WHERE id = $1::uuid`,
+		keyframe_state = $13, cue_state = $14, limits_revision = $15, keyframe_limit = NULLIF($16, ''),
+		cue_limit = NULLIF($17, '') WHERE id = $1::uuid`,
 		readingID, readerVersion, limits, trackList, probe.Container, probe.LengthMs, probe.StartMs, found,
 		probe.Chapters, probe.Keyframes, probe.VideoEnd, probe.ImageCues,
 		indexState(probe.Keyframes != nil, len(probe.Keyframes), probe.KeyframesOverLimit),
-		indexState(probe.ImageCues != nil, len(probe.ImageCues), probe.ImageCuesOverLimit), limitsRevision())
+		indexState(probe.ImageCues != nil, len(probe.ImageCues), probe.ImageCuesOverLimit), limitsRevision(),
+		probe.KeyframesLimit, probe.ImageCuesLimit)
 	return err
 }
 
@@ -139,7 +141,7 @@ func storeFailure(ctx context.Context, tx pgx.Tx, location, readingID string, he
 		readingID, state, reason, limit, retriedOnItsOwn(reason, limit), retryDelay(held.attempts).Seconds(),
 		readerVersion, limitsRevision())
 	if err == nil && (state != held.state || reason != held.reason) {
-		slog.Warn("a film could not be read", "location", location, "reading", readingID, "reason", reason)
+		slog.Warn("a film could not be read", "location", location, "reading", readingID, "reason", reason, "limit", limit)
 	}
 	return err
 }

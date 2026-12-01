@@ -122,7 +122,7 @@ func heldWithTwoCopies(t *testing.T) (deploy *rig, letGo func()) {
 
 func TestACopySeenWithAnotherVersionDuringAReadStaysUnchecked(t *testing.T) {
 	deploy, letGo := heldWithTwoCopies(t)
-	deploy.exec("UPDATE media_sources SET object_etag = 'another version', checked_token = NULL WHERE location = 'shelf'")
+	deploy.exec("UPDATE media_sources SET object_etag = 'another version', checked_token = NULL, retry_at = now() + interval '1 hour' WHERE location = 'shelf'")
 	letGo()
 	deploy.awaitRead("films", "Twin (2001).mkv")
 	if checked := deploy.number("SELECT count(*) FROM media_sources WHERE location = 'shelf' AND checked_token IS NOT NULL"); checked != 0 {

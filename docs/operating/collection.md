@@ -18,7 +18,7 @@ Every worker must declare the same films locations. While running workers differ
 
 ## Reading files
 
-A scan lists a film before it is read. Workers read each video's picture, sound, subtitle tracks and chapters in the background; there is no switch to turn reading on. After an upgrade, the films already listed are read without a scan having to find them again. The report says how many wait, what could not be read and why.
+A scan lists a film before it is read. Workers read each video's picture, sound, subtitle tracks and chapters in the background; there is no switch to turn reading on. Each worker reads two films at once, and has a third reader that only checks films already read, so that a changed film doesn't wait behind new ones. Changed films are checked first, then new films are read, then films that are read again. After an upgrade, the films already listed are read without a scan having to find them again. The report says how many wait, what could not be read and why.
 
 A film is read whole or not at all.
 
@@ -26,7 +26,7 @@ A film is read whole or not at all.
 
 ## Scans nobody asked for
 
-A check queues a scan when only a scan can settle what it found: a film replaced with other content, or a subtitle or sound file beside a film that is no longer there (moved, removed, or either half of an `.idx`/`.sub` pair). This can happen while a file is still being copied. The report says that the server queued the scan and why. Such a scan confirms nothing gone, and a scan you have waiting keeps your confirmations. One sighting queues one scan, however often the check is tried again; a file that changes again counts again. A store that refuses, times out or can't be reached queues nothing and is tried again.
+A check queues a scan when only a scan can settle what it found: a film replaced with other content, a film that is no longer there, or a subtitle or sound file beside a film that is no longer there (moved, removed, or either half of an `.idx`/`.sub` pair). This can happen while a file is still being copied. The report says that the server queued the scan and why, and names each film it waits for. Such a scan confirms nothing gone, and a scan you have waiting keeps your confirmations. One sighting queues one scan, however often the check is tried again; a file that changes again counts again. A store that refuses, times out or can't be reached queues nothing and is tried again.
 
 ## Files beside a film
 
@@ -39,14 +39,35 @@ At most 128 files are used for a video, and 32 languages of an `.idx`; the repor
 
 **Every file is read for what it holds and nothing else.** A file that turns out to be a playlist or a manifest naming other files or addresses is not followed when it is read.
 
-**Every version changing at once,** as after a restore or a re-upload, means no film is ready until it has been checked. How long that takes depends on your storage. A check reads about 70 KB of a Matroska file with little in it, as much as its fonts where it carries many, and for an MP4 its whole index (a few MB for a long film).
+**Every version changing at once,** as after a restore or a re-upload, means no film is ready until it has been checked. A check reads samples of the content and the file's description, which is small for most Matroska files, the whole index of an MP4, and the whole of any fonts a Matroska file carries.
+
+These are **estimates for 10,000 films, computed from measurements on synthetic files**, with one worker. "Transfer" assumes a 100 Mbit/s link to your storage. "Waiting on requests" assumes storage 100 ms away. The two run at the same time, so expect at least the longer one before the last film is ready.
+
+| If every film were like | Read | Requests | Transfer | Waiting on requests |
+|---|---|---|---|---|
+| MKV without fonts | 2.3 GB | 70,000 | 3 minutes | 40 minutes |
+| MKV with 2.4 MB of fonts | 27 GB | 90,000 | 36 minutes | 50 minutes |
+| 2-hour MP4, one sound track (index of 4.6 MB) | about 48 GB | 100,000 | about 1 hour | about 1 hour |
+| 2-hour MP4, two sound tracks (index of 7.7 MB) | 80 GB | 100,000 | 2 hours | 1 hour |
+| The same with 80 chapter names kept apart in the file | 80 GB | 890,000 | 2 hours | 2 hours |
+| MKV with 100 MB of fonts | 840 GB | 180,000 | 19 hours | 2 hours |
+| MKV with 340 MB of fonts | 3.3 TB | 480,000 | 3 days | 5 hours |
+
+An MP4's index grows with the film's length and its number of tracks: a 4-hour film with 20 sound tracks had an 81 MB index. More workers check more films at once, but share your storage and link. None of the common tools we tried keeps chapter names apart in the file.
+
+A film already playing when its version changes is checked at once. At 100 ms a request that took under 1 second for a plain film, about 2 seconds with 80 chapter names kept apart, and 5 seconds with 340 MB of fonts, plus the time to transfer what the check reads (26 seconds for those fonts at 100 Mbit/s). Playing through such a check isn't built yet.
+
+**Slow storage can stop a film with very large fonts from being read.** A check or a first read may take up to 60 minutes. A first read takes the fonts about four times over: about 0.5 GB for a film with 100 MB of fonts, which needs more than about 1 Mbit/s, and about 1.5 GB with 340 MB, which needs more than about 3.3 Mbit/s (computed). Below that the film is reported as passing jellyscale's time limit, and each retry reads it again from the start. Reading such a film also takes memory: the media tool held 1.4 GB for the 340 MB one, a worker may read two at once, and past roughly 400 MB of fonts the film passes jellyscale's memory limit.
 
 **Don't keep or restore a file's time after editing it.** On disk, an edit that leaves the size and the time as they were is not seen by anyone, and a viewer may then get the wrong track, subtitles or seek position with no warning. Tried: restoring the time with `touch -r` after `mkvpropedit` or `mp4track` hides the edit, and `exiftool -P` can where the old time had whole seconds; `cp -p`, `mv`, `rsync -a --checksum` and POSIX-format `tar` carry such a file over. Used as usual, none of those editors hides an edit. Not tried: graphical editors with a keep-the-date option, and disks or shares that keep coarse times. If you did this, update the file's time (`touch <file>`) and ask for a scan: the file is then checked and the edit found.
 
 - **A file that is not a video, or has no picture,** is not read again until its content changes.
 - **A store that refuses, times out or cuts a read** is never held against the film. That copy is tried again, and another copy of the film is read meanwhile.
+- **A film that a check finds no longer there** is not held against the film: a scan is queued, once, and the report names it until the scan has run. The scan confirms nothing gone.
 - **A read that fails for no known reason, or passes the time or memory limit,** is tried again after a minute, then after twice as long each time, up to once a day. So is one whose worker died during it. A new version of the file is tried at once. A worker that stops cleanly gives its read back, to be taken at once.
-- **Past any other limit** (tracks, chapters, tool output), the file waits for a version of jellyscale that raises the limit. This does not mean it is damaged. A keyframe index or subtitle positions past their limit are left out, and the rest of the film is read.
+- **Past any other limit** (tracks, chapters, tool output, store requests or bytes, top-level elements), the file waits for a version of jellyscale that raises the limit. This does not mean it is damaged. A keyframe index or subtitle positions past a limit are left out, and the rest of the film is read.
+
+Whenever jellyscale stops reading a file because of a limit of its own, the report and the worker's log name the limit.
 
 Nothing made from a film, such as chapter pictures, is removed because the film waits to be checked or read. While workers declare different films locations, nothing is read.
 

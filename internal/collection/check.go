@@ -61,6 +61,8 @@ func (reader *Reader) check(ctx context.Context, job checkJob) {
 		reader.finishCheck(record, job, found)
 	case errors.Is(err, errReplaced):
 		reader.leaveToScan(record, job, found.token)
+	case errors.Is(err, store.ErrNotFound):
+		reader.leaveMissingToScan(record, job)
 	case storeReason(err) != "":
 		reader.finishCheckFault(record, job, storeReason(err))
 		reader.uncheckChanged(record, job.copyJob, found.token, err)
@@ -144,7 +146,13 @@ const (
 	sharedSQL       = `SELECT EXISTS (SELECT 1 FROM readings WHERE content_identity = $1 AND fingerprint = $2)`
 )
 
+// mustRead says whether the check reads the film in full. A check of content
+// already read never does: what it lacks is left waiting, as a first read, so
+// that no check is held up by one.
 func (reader *Reader) mustRead(ctx context.Context, job checkJob, found examined) (bool, error) {
+	if job.firstReading == "" && !job.recheck {
+		return false, nil
+	}
 	query, args := identitySeenSQL, []any{job.identity}
 	switch {
 	case found.fingerprint == "":

@@ -87,8 +87,8 @@ func (scan reported) print(ctx context.Context, tx pgx.Tx, disagree bool, out io
 	}
 	// A scan the server queued by itself is said to be one, and why. A running
 	// one's headline says so.
-	if scan.trigger == afterCheck && scan.state != "running" {
-		if _, err := fmt.Fprintf(out, "Scan %d was queued by the server %s.\n", scan.id, afterCheckWords); err != nil {
+	if checkScanWords[scan.trigger] != "" && scan.state != "running" {
+		if _, err := fmt.Fprintf(out, "Scan %d was queued by the server %s.\n", scan.id, checkScanWords[scan.trigger]); err != nil {
 			return err
 		}
 	}

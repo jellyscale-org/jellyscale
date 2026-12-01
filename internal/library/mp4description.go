@@ -69,8 +69,8 @@ func describeMP4(ctx context.Context, file *boundedFile) (*mp4Description, bool,
 	offset := int64(0)
 	for headers := 0; offset < object.Size; headers++ {
 		// A hostile file must not turn top-level box walking into unbounded reads.
-		if headers >= maxMP4Tracks {
-			return nil, false, errInvalidMP4
+		if headers >= maxTopElements {
+			return nil, false, &Limit{What: topElementLimit, description: true}
 		}
 		prefix, err := file.at(ctx, offset, min(16, object.Size-offset))
 		if err != nil {
@@ -166,19 +166,27 @@ func parseMP4Description(moov []byte) (*mp4Description, error) {
 		}
 	}
 	for _, id := range description.chapterIDs {
-		for index := range description.tracks {
-			if description.tracks[index].id == id {
-				if description.tracks[index].handler != "vide" {
-					description.chapterText = append(description.chapterText, &description.tracks[index])
-				}
-				break
-			}
-		}
+		description.addChapterText(id)
 	}
 	if err := description.readNero(moov, 0); err != nil {
 		return nil, err
 	}
 	return description, nil
+}
+
+// addChapterText adds the chapter text track with id, once: several tracks may
+// link to it, and its entries count once against the limit.
+func (description *mp4Description) addChapterText(id uint32) {
+	for index := range description.tracks {
+		track := &description.tracks[index]
+		if track.id != id {
+			continue
+		}
+		if track.handler != "vide" && !slices.Contains(description.chapterText, track) {
+			description.chapterText = append(description.chapterText, track)
+		}
+		return
+	}
 }
 
 func mp4TrackID(trak []byte) uint32 {

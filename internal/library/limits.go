@@ -91,6 +91,15 @@ func pastLimit(err error, what string) bool {
 	return errors.As(err, &limit) && limit.What == what
 }
 
+// limitName is which of our limits err is, "" for any other failure.
+func limitName(err error) string {
+	var limit *Limit
+	if errors.As(err, &limit) {
+		return limit.What
+	}
+	return ""
+}
+
 // pastDescriptionBounds says whether err is the bound on what an attempt reads
 // of a film's description and index.
 func pastDescriptionBounds(err error) bool {

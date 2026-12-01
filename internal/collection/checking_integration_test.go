@@ -610,40 +610,6 @@ func TestAKilledReaderLeavesNoToolAndAnotherWorkerTakesOver(t *testing.T) {
 	})
 }
 
-func TestFirstReadsWaitForViewerWorkAndChecksDoNot(t *testing.T) {
-	deploy := newRig(t)
-	films := deploy.disk("films")
-	deploy.put("films", "Watched (2001).mkv", smallFilm(t, ".mkv", "red"))
-	setting, runs := countingFFprobe(t)
-	worker := deploy.startOn(setting)
-	deploy.awaitRead("films", "Watched (2001).mkv")
-	read := runs()
-
-	// The engine counts a queued job as live for a few seconds from its creation:
-	// one created later stays live however long this check takes.
-	deploy.exec(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, created_at)
-		VALUES ('held', '{}', 'held', 0, 0, now() + interval '1 hour')`)
-	deploy.put("films", "New (2001).mkv", smallFilm(t, ".mkv", "blue"))
-	// Two rounds of checks: more than a reader's poll goes by.
-	for round := range 2 {
-		_, checked := deploy.tokens("Watched (2001).mkv")
-		later := time.Now().Add(time.Duration(round+1) * time.Hour)
-		if err := os.Chtimes(filepath.Join(films.folder, "Watched (2001).mkv"), later, later); err != nil {
-			t.Fatal(err)
-		}
-		deploy.scan(worker)
-		deploy.awaitCheckedAnew("films", "Watched (2001).mkv", checked)
-		time.Sleep(3 * time.Second) // A reader that does not wait would take the new film in this time.
-	}
-	if now, found := deploy.storedNow("films", "New (2001).mkv"); found && now.State != "waiting" || runs() != read {
-		t.Errorf("a new film was read while viewer work was queued: %+v, %d more ffprobe runs", now.State, runs()-read)
-	}
-	deploy.reportSays(`(?m)^1 files are waiting to be read\. They wait while films viewers asked for are being prepared\.$`)
-
-	deploy.exec("DELETE FROM transcode_jobs WHERE spec_hash = 'held'")
-	deploy.awaitRead("films", "New (2001).mkv")
-}
-
 // asOlderReader leaves a reading as a build with an earlier reader would have,
 // which makes it due to be read again. It returns the current reader.
 func (deploy *rig) asOlderReader(reading string) (current string) {

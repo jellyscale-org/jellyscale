@@ -86,6 +86,16 @@ func storeReason(err error) string {
 	return ""
 }
 
+// faultLimit names the limit of a fault recorded on a file rather than on its
+// reading: time is the only one of ours that ends an attempt before anything of
+// the file is concluded.
+func faultLimit(reason string) string {
+	if reason == "over-limit" {
+		return "time"
+	}
+	return ""
+}
+
 // storeWords are a store's fault in the operator's words.
 func storeWords(reason string) string {
 	switch reason {
