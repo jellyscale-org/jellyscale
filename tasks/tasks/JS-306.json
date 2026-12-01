@@ -28,7 +28,8 @@
   "dependsOn": [
     "JS-303",
     "JS-304",
-    "JS-305"
+    "JS-305",
+    "JS-346"
   ],
   "notes": "Every read goes through the viewer's access (Finding rule 1); in stage 1 every account may see the whole collection, and per-viewer access is stage 4. Posters may be public and pictures taken from films reach apps only through temporary links (D-20261128-picture-access); stage 1 serves only posters kept beside the files. Search, filters and Home are stage 5 (JS-327). A title not yet read or being checked stays listed, and its details say it isn't ready."
 }

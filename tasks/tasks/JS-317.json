@@ -19,7 +19,8 @@
   "status": "todo",
   "dependsOn": [
     "JS-310",
-    "JS-311"
+    "JS-311",
+    "JS-346"
   ],
   "notes": "Needs an Octave Web release that works with the new contract; ask Octave for it on its issue board, don't work around it. Must land before Octave's Android TV app first ships (#318)."
 }
