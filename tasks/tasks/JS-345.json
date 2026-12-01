@@ -1,0 +1,33 @@
+{
+  "id": "JS-345",
+  "title": "A viewer can tell one audio or subtitle track from another, and which is a commentary",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"Changing audio or subtitles mid-film is quick\" and \"Their languages come first\". A film with two English audio tracks, or several English subtitles, shows tracks a viewer can't tell apart: what a commentary is, which subtitle is for the deaf or hard of hearing, which is only for foreign speech. Nothing in the plan says a viewer can tell them apart (D-20261201-track-labels).",
+  "acceptanceCriteria": [
+    "For every audio and subtitle track the app is told what tells it apart: the name the file gives it, its language, what it is (full, forced, for the deaf or hard of hearing, audio description, commentary), its sound layout (such as stereo or 5.1) and its format; for a subtitle kept in a file beside the film, also what its file name says (such as forced or for the deaf or hard of hearing) where the file's own marks are silent.",
+    "A name is given as the file wrote it. The server never rewrites it, and never guesses what a track is from its sound or from the words of its text.",
+    "Two tracks that nothing tells apart are said to look alike and are numbered in the order the file holds them (for example 2 of 3). The number is the same on every device and doesn't change until the file does. Tracks that something does tell apart are not numbered.",
+    "A forced subtitle, a subtitle for the deaf or hard of hearing and a full one in the same language are three things told apart; a commentary is told apart from the film's own sound.",
+    "The track list, and its order, is the same for every app and every device.",
+    "Where one of Octave's players draws its own track menu from what the server sends, the names there read the same as in the app; the design observes which players do (docs/players.md) and says what is unproven.",
+    "An operator reading the same details in the admin area can find a track viewers can't tell apart and fix it in the file; the next scan sees the fix.",
+    "Reading this costs no extra read of a film: a file already read is not read again for it, or, if the film was read before, the one-off re-read is stated with its cost on each kind of storage.",
+    "Octave gets an issue saying what each field means; its wording, and the names of languages in the viewer's language, are Octave's."
+  ],
+  "domains": [
+    "Collection",
+    "Playback",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-304",
+    "JS-306",
+    "JS-314"
+  ],
+  "notes": "From the owner: Jellyfin clients can't say which of two English audio tracks is which, or which subtitle is for the deaf or hard of hearing. The operator can't rename a track yet (BL-20261201-rename-tracks). No installation holds readings made by the new server yet, so a later extra reading of track names costs no re-read of anyone's films today."
+}

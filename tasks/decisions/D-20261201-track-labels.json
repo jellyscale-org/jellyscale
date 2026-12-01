@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-track-labels",
+  "date": "2026-12-01",
+  "by": "product-owner",
+  "task": "JS-345",
+  "brief": "The owner wants viewers to tell tracks apart (two English audio tracks, a commentary, several English subtitles), and asked whether this is a server or a client concern.",
+  "tradeoff": "An operator can't rename a track. The server doesn't guess from a name's words: a track named \"Director's commentary\" without the commentary mark shows the name but isn't marked a commentary. It costs a facts-reading step.",
+  "serves": "PRODUCT.md: \"Changing audio or subtitles mid-film is quick\".",
+  "decision": "change",
+  "entry": "The server reads and gives the facts that tell tracks apart, from the file and the files beside it only. Octave words them. Look-alikes are numbered. Operator renaming goes to the backlog. These two are defaults the product owner chose and the owner may overrule: no operator rename, and no deriving of more than the file says."
+}
