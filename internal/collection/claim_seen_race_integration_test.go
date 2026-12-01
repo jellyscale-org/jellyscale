@@ -1,0 +1,90 @@
+//go:build integration
+
+package collection_test
+
+// A copy of content that is being read for the first time is written by a scan
+// while the reading commits. However the queue keeps what it knows of that
+// content, the copy must still be taken by a check, and read by no more than
+// the first copy was: a stale note of what is known never leaves a copy out.
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"jellyscale/internal/testenv/servertest"
+)
+
+// The advisory lock the scan waits for at its commit.
+const (
+	holdClass  = 304
+	holdObject = 1
+)
+
+// holdCommitsOfShelf makes every transaction that writes a copy in location
+// shelf wait, once everything else of it is done, until the returned release.
+func (deploy *rig) holdCommitsOfShelf() (release func()) {
+	deploy.t.Helper()
+	ctx := context.Background()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1, $2)", holdClass, holdObject); err != nil {
+		deploy.t.Fatal(err)
+	}
+	deploy.t.Cleanup(func() { _ = conn.Close(ctx) })
+	// Registered before the function it removes is made.
+	deploy.t.Cleanup(func() { deploy.exec("DROP FUNCTION IF EXISTS hold_shelf_commit() CASCADE") })
+	deploy.exec(`CREATE FUNCTION hold_shelf_commit() RETURNS trigger LANGUAGE plpgsql AS
+		'BEGIN PERFORM pg_advisory_xact_lock(304, 1); RETURN NULL; END'`)
+	deploy.exec(`CREATE CONSTRAINT TRIGGER hold_shelf_commit AFTER INSERT ON media_sources
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.location = 'shelf') EXECUTE FUNCTION hold_shelf_commit()`)
+	return func() {
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock($1, $2)", holdClass, holdObject); err != nil {
+			deploy.t.Error(err)
+		}
+	}
+}
+
+func TestACopyWrittenWhileItsContentIsFirstReadIsCheckedWithoutAFullRead(t *testing.T) {
+	pathSetting, runs := countingFFprobe(t)
+	t.Setenv("PATH", strings.TrimPrefix(pathSetting, "PATH="))
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.disk("shelf")
+	server := startRacing(t, deploy, "films", "shelf")
+	const key = "Twin (2001).mkv"
+	film := smallFilm(t, ".mkv", "red")
+	deploy.put("films", key, film)
+	frozen := server.files.freeze(t, key)
+	server.scans()
+	awaitHeld(t, frozen)
+
+	// The scan has written the second copy, which has no reading to be checked
+	// against yet, but waits to commit: the first read ends meanwhile.
+	release := deploy.holdCommitsOfShelf()
+	deploy.put("shelf", key, film)
+	finished := server.request()
+	deploy.awaitNumber("the scan waiting to commit the second copy", 1, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
+		AND NOT granted AND classid = 304 AND objid = 1 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+	frozen.release()
+	// A queue that makes the two wait for each other holds the first read back
+	// until the scan commits, so the scan is let go after a while whichever it is.
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) &&
+		deploy.number("SELECT count(*) FROM readings WHERE state = 'read'") == 0; {
+		time.Sleep(20 * time.Millisecond)
+	}
+	release()
+	finished()
+
+	first := deploy.awaitRead("films", key)
+	deploy.awaitReadersAtRest()
+	read := runs()
+	second := deploy.awaitRead("shelf", key)
+	deploy.awaitReadersAtRest()
+	if second.ID != first.ID || second.TrackList != first.TrackList {
+		t.Errorf("the second copy is read by reading %s, tracks %s; want the first copy's, %s and %s", second.ID, second.TrackList, first.ID, first.TrackList)
+	}
+	if now := runs(); now != read {
+		t.Errorf("%d more runs of ffprobe came after the first copy was read; want none for a copy of what it holds", now-read)
+	}
+}
