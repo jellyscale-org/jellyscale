@@ -3,7 +3,7 @@
   "private": true,
   "description": "Scenarios the browser tier (test/browser.sh) drives from Go tests.",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=20" },
   "dependencies": {
     "playwright-core": "1.65.2"
   }
