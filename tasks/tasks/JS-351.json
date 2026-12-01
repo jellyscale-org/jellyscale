@@ -1,0 +1,23 @@
+{
+  "id": "JS-351",
+  "title": "The engine's 60-minute seek matrix runs in full when seeking changes, and daily",
+  "phase": 1,
+  "description": "Serves goal 5. One test file's 18 rows of 30-minute films take about a fifth of the engine tier's runner time on every engine change (the review of recurring failures).",
+  "acceptanceCriteria": [
+    "A change to the engine runs a representative part of the matrix: at least one row of each of the kinds AAC, DTS-HD MA and TrueHD.",
+    "The whole matrix runs when seeking, copying, subtitle or media-reading code changes, and daily on main; a red daily run is a fix to main before a new task is built.",
+    "The runner time saved on an ordinary engine change is stated."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-347"
+  ],
+  "notes": "Gives up: a rare-codec fault outside those paths is found up to a day later (D-20261201-test-failure-plan)."
+}

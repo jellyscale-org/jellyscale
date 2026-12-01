@@ -12,7 +12,8 @@
     "Each still catches the fault it is there for: it fails against a wrong build of its own.",
     "Where the film is opened with and without the stored track is also compared, in addition to what is checked about what was read where.",
     "Each passes at least 20 repeated runs under load and also with reads delayed.",
-    "The whole transcode package and CI's engine tier pass, mkvmerge on ffmpeg 6.1 included."
+    "The whole transcode package and CI's engine tier pass, mkvmerge on ffmpeg 6.1 included.",
+    "A search of the engine's other tests for a raw count of film bytes read compared with a margin finds each one either converted to a check of what was read where or shown to have at least 1 MiB of slack, and the list is reported (the review of recurring failures found more than the five named here)."
   ],
   "domains": [
     "Making"

@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-ci-runner-concurrency",
+  "date": "2026-12-01",
+  "title": "Runner size and processes per runner may still cause load failures after the engine tier is smaller",
+  "source": "the owner's review of recurring failures",
+  "description": "Two concurrent encode processes, two databases and two stores share two CPUs.",
+  "bringBack": "After JS-347, JS-352 and JS-353 land, if a merge-queue failure is still traced to load; the tech lead sets the numbers.",
+  "status": "open",
+  "notes": ""
+}
