@@ -4,8 +4,8 @@
   "by": "owner",
   "task": "delivery",
   "brief": "Which model gives the tech lead's opinions and rulings, and whose view wins when a second model disagrees.",
-  "tradeoff": "A stronger model for the tech lead costs more of the Claude allowance; rulings take longer.",
+  "tradeoff": "The owner runs Gemini 4 Neon by hand, so a ruling waits until the owner runs it; the lead batches questions into one brief per sitting and decides for itself only what the written rules and records already settle. Opus is not used for these opinions, to save the Claude allowance.",
   "serves": "",
   "decision": "change",
-  "entry": "The owner: the tech lead's opinion comes from Opus at least, which is on par with Gemini 4 Neon; the owner ranks Gemini 4 Neon at least as high as Opus and above Sonnet, so where Gemini and a Sonnet-level view disagree, Gemini's is deferred to. Rulings by the tech lead and the product owner before this date that were made by a Sonnet-level model stand until a stronger model is shown to disagree; the lead sends a ruling that matters to Opus to check."
+  "entry": "The owner: the tech lead's opinions and rulings come from Gemini 4 Neon, which the owner ranks at least as high as Opus and above Sonnet; Sonnet and Opus are not used to overrule it. Where a Gemini view and a Sonnet-level view disagree, Gemini's is deferred to. Tech-lead and product-owner rulings made before this date by a Sonnet-level model stand until Gemini disagrees; the lead gives Gemini the ones that matter to look at in the next brief."
 }
