@@ -21,17 +21,18 @@ func newFIFOGate(limit, maxQueue int) *fifoGate {
 }
 
 // acquire waits up to wait (or until ctx ends) for a slot. When ok is true, the
-// caller must invoke release once the work finishes.
-func (gate *fifoGate) acquire(ctx context.Context, wait time.Duration) (release func(), ok bool) {
+// caller must invoke release once the work finishes. waited is true when the
+// caller entered the wait queue because all slots were busy.
+func (gate *fifoGate) acquire(ctx context.Context, wait time.Duration) (release func(), ok bool, waited bool) {
 	gate.mu.Lock()
 	if gate.inUse < gate.limit && len(gate.waiters) == 0 {
 		gate.inUse++
 		gate.mu.Unlock()
-		return sync.OnceFunc(gate.release), true
+		return sync.OnceFunc(gate.release), true, false
 	}
 	if gate.maxQueue > 0 && len(gate.waiters) >= gate.maxQueue {
 		gate.mu.Unlock()
-		return nil, false
+		return nil, false, false
 	}
 	ready := make(chan struct{})
 	gate.waiters = append(gate.waiters, ready)
@@ -42,7 +43,7 @@ func (gate *fifoGate) acquire(ctx context.Context, wait time.Duration) (release 
 
 	select {
 	case <-ready:
-		return sync.OnceFunc(gate.release), true
+		return sync.OnceFunc(gate.release), true, true
 	case <-ctx.Done():
 	case <-timer.C:
 	}
@@ -54,13 +55,13 @@ func (gate *fifoGate) acquire(ctx context.Context, wait time.Duration) (release 
 			gate.waiters[len(gate.waiters)-1] = nil
 			gate.waiters = gate.waiters[:len(gate.waiters)-1]
 			gate.mu.Unlock()
-			return nil, false
+			return nil, false, true
 		}
 	}
 	gate.mu.Unlock()
 	// A concurrent release already handed a slot to ready; return it.
 	gate.release()
-	return nil, false
+	return nil, false, true
 }
 
 func (gate *fifoGate) release() {

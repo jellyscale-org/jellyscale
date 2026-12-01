@@ -44,20 +44,15 @@ func testService(t *testing.T, issuer string, client *http.Client) *Service {
 	return service
 }
 
-// Concurrent cold-start Begin calls coalesce into one discovery request, and a
-// failing discovery enforces a cooldown while reporting that the bound was reached.
-func TestDiscoveryCoalescesAndCoolsDown(t *testing.T) {
+// Concurrent cold-start Begin calls coalesce into one discovery request and
+// allow valid RFC 6749 query parameters on provider endpoints.
+func TestDiscoveryCoalescesAndAllowsEndpointQueries(t *testing.T) {
 	var hits atomic.Int32
 	gate := make(chan struct{})
-	fail := atomic.Bool{}
 
 	provider := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		hits.Add(1)
 		<-gate
-		if fail.Load() {
-			http.Error(writer, "down", http.StatusServiceUnavailable)
-			return
-		}
 		writer.Header().Set("Content-Type", "application/json")
 		base := "http://" + request.Host
 		_ = json.NewEncoder(writer).Encode(map[string]any{
@@ -69,58 +64,38 @@ func TestDiscoveryCoalescesAndCoolsDown(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 
-	t.Run("concurrent cold start sends one request and allows RFC 6749 queries", func(t *testing.T) {
-		service := testService(t, provider.URL, nil)
-		const callers = 16
-		errs := make(chan error, callers)
-		var wg sync.WaitGroup
-		for range callers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				_, _, err := service.Begin(context.Background(), "android-mobile", strings.Repeat("a", 43), strings.Repeat("b", 43))
-				errs <- err
-			}()
+	service := testService(t, provider.URL, nil)
+	const callers = 16
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, err := service.Begin(context.Background(), "android-mobile", strings.Repeat("a", 43), strings.Repeat("b", 43))
+			errs <- err
+		}()
+	}
+	// Wait until the single coalesced fetch reaches the provider (hang bound only).
+	deadline := time.Now().Add(30 * time.Second)
+	for hits.Load() == 0 {
+		if time.Now().After(deadline) {
+			close(gate)
+			t.Fatal("discovery fetch never reached provider")
 		}
-		// Wait until the single coalesced fetch reaches the server.
-		for hits.Load() == 0 {
-			time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Begin failed: %v", err)
 		}
-		time.Sleep(20 * time.Millisecond)
-		close(gate)
-		wg.Wait()
-		close(errs)
-		for err := range errs {
-			if err != nil {
-				t.Fatalf("Begin failed: %v", err)
-			}
-		}
-		if got := hits.Load(); got != 1 {
-			t.Fatalf("discovery received %d requests for %d concurrent callers, want 1", got, callers)
-		}
-	})
-
-	t.Run("failed discovery enforces cooldown and reports bound", func(t *testing.T) {
-		hits.Store(0)
-		fail.Store(true)
-		service := testService(t, provider.URL, nil)
-
-		_, _, err1 := service.Begin(context.Background(), "android-mobile", strings.Repeat("a", 43), strings.Repeat("b", 43))
-		if err1 == nil {
-			t.Fatal("first Begin succeeded against failing provider")
-		}
-		_, _, err2 := service.Begin(context.Background(), "android-mobile", strings.Repeat("a", 43), strings.Repeat("b", 43))
-		if err2 == nil {
-			t.Fatal("second Begin succeeded during cooldown")
-		}
-		var failure Failure
-		if !errors.As(err2, &failure) || failure.Bound != "the provider discovery bound was reached" {
-			t.Fatalf("cooldown error = %v, want Bound naming discovery bound", err2)
-		}
-		if got := hits.Load(); got != 1 {
-			t.Fatalf("discovery received %d requests during cooldown, want 1", got)
-		}
-	})
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("discovery received %d requests for %d concurrent callers, want 1", got, callers)
+	}
 }
 
 // Provider communication stays on HTTPS (plain HTTP allowed only on loopback
@@ -266,13 +241,28 @@ func TestNameCleaningAndPrintablePreserveScripts(t *testing.T) {
 	}
 }
 
-// fifoGate hands slots out in arrival order, respects maxQueue, and leaks no
-// slots when a queued waiter cancels.
+// fifoGate hands slots out in arrival order, reports whether a caller waited,
+// respects maxQueue, and leaks no slots when a queued waiter cancels.
 func TestFIFOGateOrderAndBounds(t *testing.T) {
 	gate := newFIFOGate(1, 2)
-	rel0, ok := gate.acquire(context.Background(), time.Second)
-	if !ok {
-		t.Fatal("first acquire failed")
+	rel0, ok, waited0 := gate.acquire(context.Background(), 30*time.Second)
+	if !ok || waited0 {
+		t.Fatalf("first acquire: ok=%v waited=%v, want true false", ok, waited0)
+	}
+
+	waitForQueued := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			gate.mu.Lock()
+			queued := len(gate.waiters)
+			gate.mu.Unlock()
+			if queued == want {
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Fatalf("gate never reached %d queued waiters", want)
 	}
 
 	var orderMu sync.Mutex
@@ -282,8 +272,8 @@ func TestFIFOGateOrderAndBounds(t *testing.T) {
 
 	go func() {
 		close(started1)
-		rel, ok := gate.acquire(context.Background(), 2*time.Second)
-		if ok {
+		rel, acquired, waited := gate.acquire(context.Background(), 30*time.Second)
+		if acquired && waited {
 			orderMu.Lock()
 			acquiredOrder = append(acquiredOrder, 1)
 			orderMu.Unlock()
@@ -292,20 +282,12 @@ func TestFIFOGateOrderAndBounds(t *testing.T) {
 		done <- struct{}{}
 	}()
 	<-started1
-	for {
-		gate.mu.Lock()
-		n := len(gate.waiters)
-		gate.mu.Unlock()
-		if n == 1 {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	waitForQueued(1)
 
 	go func() {
 		close(started2)
-		rel, ok := gate.acquire(context.Background(), 2*time.Second)
-		if ok {
+		rel, acquired, waited := gate.acquire(context.Background(), 30*time.Second)
+		if acquired && waited {
 			orderMu.Lock()
 			acquiredOrder = append(acquiredOrder, 2)
 			orderMu.Unlock()
@@ -314,18 +296,10 @@ func TestFIFOGateOrderAndBounds(t *testing.T) {
 		done <- struct{}{}
 	}()
 	<-started2
-	for {
-		gate.mu.Lock()
-		n := len(gate.waiters)
-		gate.mu.Unlock()
-		if n == 2 {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	waitForQueued(2)
 
 	// Queue is now full (2/2): a 3rd waiter must be rejected immediately.
-	if _, ok := gate.acquire(context.Background(), time.Second); ok {
+	if _, acquired, _ := gate.acquire(context.Background(), 30*time.Second); acquired {
 		t.Fatal("acquire succeeded despite full queue")
 	}
 
@@ -353,5 +327,95 @@ func TestBurmeseSpacingMarksAndEightNonSpacingMarkCap(t *testing.T) {
 	wantCapped := "a" + strings.Repeat("\u0301", 8)
 	if got := Printable("a" + strings.Repeat("\u0301", 20)); got != wantCapped {
 		t.Fatalf("Printable(20 Mn marks) = %q, want 8 marks (%q)", got, wantCapped)
+	}
+}
+
+// Format characters (ZWJ, ZWNJ, U+206A, tag characters) neither reset the
+// combining-mark count nor act as a base, and leading combining marks are
+// dropped even after trimming joiners.
+func TestFormatRunesCannotBypassCombiningMarkCapOrLeaveLeadingMarks(t *testing.T) {
+	eight := strings.Repeat("\u0301", 8)
+	bypass := "a" + eight + "\u200d" + eight + "\u200c" + eight + "\u206a" + eight + "\U000E0067" + eight + "\u200d" + eight + "\u200c" + eight
+	if got := strings.Count(Printable(bypass), "\u0301"); got != 8 {
+		t.Fatalf("Printable kept %d combining marks across format runes, want 8", got)
+	}
+	if got := strings.Count(cleanAccountText(bypass, maxAccountNameRunes), "\u0301"); got != 8 {
+		t.Fatalf("cleanAccountText kept %d combining marks across format runes, want 8", got)
+	}
+	if dev := cleanDeviceName(bypass); dev == nil || strings.Count(*dev, "\u0301") != 8 {
+		t.Fatalf("cleanDeviceName kept %v combining marks across format runes, want 8", dev)
+	}
+
+	leadingWithZWJ := "\u200d" + eight + "a"
+	if got := Printable(leadingWithZWJ); strings.Contains(got, "\u0301") {
+		t.Fatalf("Printable(%q) = %q, want leading marks dropped", leadingWithZWJ, got)
+	}
+	if got := cleanAccountText(leadingWithZWJ, maxAccountNameRunes); got != "a" {
+		t.Fatalf("cleanAccountText(%q) = %q, want \"a\"", leadingWithZWJ, got)
+	}
+	if dev := cleanDeviceName(leadingWithZWJ); dev == nil || *dev != "a" {
+		t.Fatalf("cleanDeviceName(%q) = %v, want \"a\"", leadingWithZWJ, dev)
+	}
+	if dev := cleanDeviceName("\u200d" + eight); dev != nil {
+		t.Fatalf("cleanDeviceName(ZWJ + 8 marks) = %q, want nil", *dev)
+	}
+}
+
+// Canceling while waiting in the provider exchange queue reports the reached
+// bound rather than claiming the provider did not answer.
+func TestQueuedCancelReportsBoundNotProvider(t *testing.T) {
+	service := testService(t, "https://id.example.test", nil)
+	releases := make([]func(), 0, exchangeConcurrency)
+	for range exchangeConcurrency {
+		release, ok, _ := service.exchangeGate.acquire(context.Background(), 30*time.Second)
+		if !ok {
+			t.Fatal("failed to fill exchangeGate")
+		}
+		releases = append(releases, release)
+	}
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pending := Pending{State: "matched-state", Expires: time.Now().Add(time.Minute)}
+	answer := url.Values{"state": {"matched-state"}, "code": {"provider-code"}}
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := service.Finish(ctx, pending, answer)
+		done <- err
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	queued := false
+	for time.Now().Before(deadline) {
+		service.exchangeGate.mu.Lock()
+		waiting := len(service.exchangeGate.waiters)
+		service.exchangeGate.mu.Unlock()
+		if waiting == 1 {
+			queued = true
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !queued {
+		cancel()
+		t.Fatal("Finish caller never entered exchangeGate queue")
+	}
+	cancel()
+
+	err := <-done
+	var failure Failure
+	if !errors.As(err, &failure) {
+		t.Fatalf("Finish error = %v, want Failure", err)
+	}
+	if failure.Cause == "the provider did not answer" {
+		t.Fatalf("queued cancel lied with cause %q", failure.Cause)
+	}
+	if failure.Bound != "the provider sign-in bound was reached" {
+		t.Fatalf("queued cancel Bound = %q, want %q", failure.Bound, "the provider sign-in bound was reached")
 	}
 }

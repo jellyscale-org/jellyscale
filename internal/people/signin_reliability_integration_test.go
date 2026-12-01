@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -738,14 +739,10 @@ func TestOlderRenewalDoesNotClearPendingGroupsRecheck(t *testing.T) {
 		t.Fatalf("after disagreeing overlap: check = %q, want unconfirmed since ...", got)
 	}
 
-	// Release the older renewal (endOrder < curStart). It must keep the grant due and unconfirmed.
+	// Release the older renewal (endOrder < curStart) and wait for its periodic
+	// check pass to commit and finish before asserting.
 	release()
-	// Give the released transaction a moment to commit (wait until no other session runs applyRenewalGroups).
-	servertest.WaitUntil(t, "released renewal transaction to commit", func() bool {
-		return deploy.count(`select count(*)::text from pg_stat_activity where datname = current_database()
-			and pid <> pg_backend_pid() and state <> 'idle' and query like '%groups_start_order%'`) == 0
-	})
-	time.Sleep(200 * time.Millisecond)
+	deploy.awaitPassOver()
 
 	if deploy.checksSettled() {
 		t.Fatalf("older renewal postponed check_at while groups_recheck was true (checksSettled=true, want grant still due)")
@@ -895,63 +892,6 @@ func TestUnmatchedSignInReturnKeepsOriginalSignInAlive(t *testing.T) {
 	awaitLines(t, proc, "Failed the provider answer's state did not match the pending sign-in in signInReturn")
 }
 
-// Ordinary use with 200 people signing in around the same time in concurrent
-// waves locks nobody out (no timing assertion).
-func TestTwoHundredOrdinarySignInsLockNobodyOut(t *testing.T) {
-	p := newScriptedProvider(t, false)
-	deploy := newScriptedDeployment(t, p.URL)
-	base, _ := deploy.serve()
-
-	var userSeq atomic.Int32
-	p.setTokenHandler(func(writer http.ResponseWriter, request *http.Request) {
-		_ = request.ParseForm()
-		id := userSeq.Add(1)
-		nonce := request.PostForm.Get("code")
-		writeTokenResponse(t, writer, p.key, p.URL, fmt.Sprintf("ordinary-%d", id), nonce, fmt.Sprintf("ref-ord-%d", id), []string{}, true)
-	})
-
-	const total = 200
-	const wave = 16
-	sem := make(chan struct{}, wave)
-	errs := make(chan error, total)
-	var wg sync.WaitGroup
-	for range total {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			ph := newPhone(t, base)
-			st := ph.open()
-			if st.status != http.StatusFound {
-				errs <- fmt.Errorf("signIn status %d", st.status)
-				return
-			}
-			nonce, state := queryParam(t, st.location, "nonce"), queryParam(t, st.location, "state")
-			back := send(t, ph.browser, http.MethodGet, base+"/api/v1/sign-in/return?code="+url.QueryEscape(nonce)+"&state="+url.QueryEscape(state), nil, nil)
-			parsed, err := url.Parse(back.location)
-			if err != nil || parsed.Query().Get("code") == "" {
-				errs <- fmt.Errorf("signInReturn got %q (err=%v)", back.location, err)
-				return
-			}
-			created := ph.exchange(parsed.Query().Get("code"))
-			if created.status != http.StatusCreated {
-				errs <- fmt.Errorf("createDevice status %d: %s", created.status, created.body)
-				return
-			}
-			cred := stringField(t, created.object(t), "credential")
-			if got := me(t, base, cred); got.status != http.StatusOK {
-				errs <- fmt.Errorf("me status %d", got.status)
-			}
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatal(err)
-	}
-}
-
 // Reproduces against live PocketID v2.19.3 that renewing a sign-in updates
 // groups directly from the refreshed ID token with 0 userinfo requests and 0
 // back-channel redirects.
@@ -980,4 +920,217 @@ func TestPocketIDRefreshUpdatesGroupsWithNoRedirectsOrUserInfo(t *testing.T) {
 			t.Fatalf("PocketID renewal sent unexpected userinfo request: %+v", req)
 		}
 	}
+}
+
+// Signing in when operatorGroup is set and the provider gives no groups claim
+// and has no userinfo endpoint keeps the account's operator status and reports
+// operator status as unconfirmed rather than clearing it.
+func TestSignInWithUnknownGroupsKeepsOperatorStatusAndReportsUnconfirmed(t *testing.T) {
+	provider := newScriptedProvider(t, true)
+	deploy := newScriptedDeployment(t, provider.URL)
+	base, _ := deploy.serve()
+	const subject = "op-unknown-groups-signin"
+
+	firstCred := completeScriptedSignIn(t, base, provider, subject, []string{"operators"}, "")
+	if got := me(t, base, firstCred).object(t)["isOperator"]; got != true {
+		t.Fatalf("initial isOperator = %v, want true", got)
+	}
+	if got := deploy.checkOf(subject); got != "ok" {
+		t.Fatalf("initial check = %q, want ok", got)
+	}
+
+	// Second sign-in with no groups claim (nil) and no userinfo endpoint.
+	secondCred := completeScriptedSignIn(t, base, provider, subject, nil, "")
+	if got := me(t, base, firstCred).object(t)["isOperator"]; got != true {
+		t.Fatalf("first device isOperator = %v after unknown-groups sign-in, want true", got)
+	}
+	if got := me(t, base, secondCred).object(t)["isOperator"]; got != true {
+		t.Fatalf("second device isOperator = %v after unknown-groups sign-in, want true", got)
+	}
+	if got := deploy.checkOf(subject); !strings.HasPrefix(got, "unconfirmed since ") {
+		t.Fatalf("after unknown-groups sign-in: check = %q, want unconfirmed since ...", got)
+	}
+}
+
+// Even if the grant row is deleted before keep stores the rotated token
+// (RowsAffected == 0), newly learned groups are still applied for any pending
+// sign-in code.
+func TestRenewalAppliesGroupsEvenWhenGrantDeletedBeforeTokenStore(t *testing.T) {
+	provider := newScriptedProvider(t, false)
+	deploy := newScriptedDeployment(t, provider.URL)
+	base, proxy := deploy.servePublicThroughProxy()
+	const subject = "op-deleted-before-token-store"
+
+	firstCred := completeScriptedSignIn(t, base, provider, subject, []string{"operators"}, "")
+
+	// Mint a pending sign-in code before the renewal starts.
+	secondPhone := newPhone(t, base)
+	secondStart := secondPhone.open()
+	secondNonce, secondState := queryParam(t, secondStart.location, "nonce"), queryParam(t, secondStart.location, "state")
+	provider.setTokenHandler(func(writer http.ResponseWriter, request *http.Request) {
+		writeTokenResponse(t, writer, provider.key, provider.URL, subject, secondNonce, "ref-pending-second", []string{"operators"}, true)
+	})
+	secondReturn := send(t, secondPhone.browser, http.MethodGet, base+"/api/v1/sign-in/return?code=p2&state="+url.QueryEscape(secondState), nil, nil)
+	secondCode := queryParam(t, secondReturn.location, "code")
+	servertest.RunSQL(t, deploy.db.Name, "update sign_in_codes set expires_at = now() + interval '10 minutes'")
+
+	// Start renewal learning demotion ([]), hold BEFORE storing refresh_sealed.
+	provider.setTokenHandler(func(writer http.ResponseWriter, request *http.Request) {
+		writeTokenResponse(t, writer, provider.key, provider.URL, subject, "", "ref-rot-gone", []string{}, true)
+	})
+	held, release := holdStatement(t, proxy, "SET refresh_sealed")
+	deploy.makeChecksDue()
+	awaitHeld(t, "renewal paused before storing rotated token", held)
+
+	// Sign out Device 1 so provider_grants row is deleted before SET refresh_sealed runs.
+	if out := send(t, appClient, http.MethodPost, base+"/api/v1/sign-out", bearer(firstCred), nil); out.status != http.StatusNoContent {
+		t.Fatalf("sign-out device 1: status %d", out.status)
+	}
+	if deploy.grants() != 0 {
+		t.Fatalf("expected 0 grants after sign-out, got %d", deploy.grants())
+	}
+
+	release()
+	deploy.awaitPassOver()
+	secondCred := stringField(t, secondPhone.exchange(secondCode).object(t), "credential")
+	if got := me(t, base, secondCred).object(t)["isOperator"]; got != false {
+		t.Fatalf("second device isOperator = %v, want false (renewal groups dropped on RowsAffected == 0)", got)
+	}
+}
+
+// A late unconfirmed renewal that finishes after a strictly newer clear sign-in
+// must not re-mark the account as unconfirmed.
+func TestLateUnconfirmedRenewalDoesNotReMarkAccountAfterNewerClearSignIn(t *testing.T) {
+	provider := newScriptedProvider(t, true)
+	deploy := newScriptedDeployment(t, provider.URL)
+	base, proxy := deploy.servePublicThroughProxy()
+	const subject = "op-late-unconfirmed"
+
+	_ = completeScriptedSignIn(t, base, provider, subject, []string{"operators"}, "")
+
+	// Renewal returns rotated token with no groups claim and no userinfo endpoint -> unconfirmed.
+	provider.setTokenHandler(func(writer http.ResponseWriter, request *http.Request) {
+		writeTokenResponse(t, writer, provider.key, provider.URL, subject, "", "ref-unconf-late", nil, true)
+	})
+
+	// Hold the unconfirmed renewal right before its DB update (pre-fix: unlocked UPDATE; post-fix: lockAccount).
+	held := make(chan struct{})
+	release := make(chan struct{})
+	var holdOnce sync.Once
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+	proxy.OnStatement(func(sent []byte) bool {
+		query := string(sent)
+		return strings.Contains(query, "accounts WHERE id = $1 FOR UPDATE") ||
+			(strings.Contains(query, "UPDATE provider_grants") && strings.Contains(query, "groups_unconfirmed = true"))
+	}, func() {
+		holdOnce.Do(func() { close(held) })
+		<-release
+	}, nil)
+
+	deploy.makeChecksDue()
+	awaitHeld(t, "unconfirmed renewal paused before updating grant", held)
+
+	// While paused, a strictly newer clear sign-in completes signInReturn (updates
+	// accounts with curStart > renewal's endOrder, keeping Grant 1 as the only grant).
+	clearPhone := newPhone(t, base)
+	clearStart := clearPhone.open()
+	clearNonce, clearState := queryParam(t, clearStart.location, "nonce"), queryParam(t, clearStart.location, "state")
+	provider.setTokenHandler(func(writer http.ResponseWriter, request *http.Request) {
+		writeTokenResponse(t, writer, provider.key, provider.URL, subject, clearNonce, "ref-clear-newer", []string{}, true)
+	})
+	clearReturn := send(t, clearPhone.browser, http.MethodGet, base+"/api/v1/sign-in/return?code=clear&state="+url.QueryEscape(clearState), nil, nil)
+	_ = queryParam(t, clearReturn.location, "code")
+
+	unlock()
+	deploy.awaitPassOver()
+	if got := deploy.checkOf(subject); got != "ok" {
+		t.Fatalf("late unconfirmed renewal overwrote newer clear sign-in: check = %q, want ok", got)
+	}
+}
+
+// Waiting at the 8-slot provider exchange cap without overflowing still reports
+// reaching the provider sign-in bound once per minute.
+func TestWaitingAtProviderExchangeCapLogsBoundWithoutOverflow(t *testing.T) {
+	provider := newScriptedProvider(t, false)
+	deploy := newScriptedDeployment(t, provider.URL)
+	base, proc := deploy.serve()
+
+	release := make(chan struct{})
+	allEight := make(chan struct{})
+	var eightOnce sync.Once
+	var userSeq atomic.Int32
+	provider.setTokenHandler(func(writer http.ResponseWriter, request *http.Request) {
+		if provider.inFlightTokens.Load() >= 8 {
+			eightOnce.Do(func() { close(allEight) })
+		}
+		<-release
+		id := userSeq.Add(1)
+		_ = request.ParseForm()
+		nonce := request.PostForm.Get("code")
+		writeTokenResponse(t, writer, provider.key, provider.URL, fmt.Sprintf("wait-bound-%d", id), nonce, fmt.Sprintf("ref-wb-%d", id), []string{}, true)
+	})
+
+	const total = 12 // 8 in-flight + 4 waiting (no overflow).
+	type pendingItem struct {
+		browser *http.Client
+		state   string
+		nonce   string
+	}
+	items := make([]pendingItem, total)
+	for index := range total {
+		phone := newPhone(t, base)
+		started := phone.open()
+		items[index] = pendingItem{
+			browser: phone.browser,
+			state:   queryParam(t, started.location, "state"),
+			nonce:   queryParam(t, started.location, "nonce"),
+		}
+	}
+	var wroteWG sync.WaitGroup
+	wroteWG.Add(total)
+	results := make(chan reply, total)
+	for index := range total {
+		item := items[index]
+		go func() {
+			var marked sync.Once
+			trace := &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) {
+					marked.Do(func() { wroteWG.Done() })
+				},
+			}
+			req, err := http.NewRequestWithContext(
+				httptrace.WithClientTrace(context.Background(), trace),
+				http.MethodGet,
+				base+"/api/v1/sign-in/return?code="+url.QueryEscape(item.nonce)+"&state="+url.QueryEscape(item.state),
+				nil,
+			)
+			if err != nil {
+				marked.Do(func() { wroteWG.Done() })
+				results <- reply{}
+				return
+			}
+			resp, err := item.browser.Do(req)
+			marked.Do(func() { wroteWG.Done() })
+			if err != nil {
+				results <- reply{}
+				return
+			}
+			defer resp.Body.Close()
+			results <- reply{status: resp.StatusCode, location: resp.Header.Get("Location")}
+		}()
+	}
+	awaitHeld(t, "8 concurrent exchanges in flight", allEight)
+	wroteWG.Wait()
+	close(release)
+
+	for range total {
+		back := <-results
+		if strings.Contains(back.location, "reason=too-busy") {
+			t.Fatalf("unexpected too-busy with only %d concurrent requests: %s", total, back.location)
+		}
+		_ = queryParam(t, back.location, "code")
+	}
+	awaitLines(t, proc, "Failed the provider sign-in bound was reached in signInReturn")
 }

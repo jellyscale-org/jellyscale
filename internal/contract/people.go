@@ -228,7 +228,10 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 	})
 	workCtx, cancel := context.WithTimeout(request.Context(), signInReturnWorkLimit)
 	defer cancel()
-	code, err := server.deps.People.Finish(workCtx, pending, query)
+	code, waited, err := server.deps.People.Finish(workCtx, pending, query)
+	if waited {
+		LogFailure("signInReturn", "the provider sign-in bound was reached")
+	}
 	if err != nil {
 		server.redirectRefusal(writer, request, returnAddress, pending.AppState, "signInReturn", err)
 		return
@@ -271,7 +274,10 @@ func (server *Server) createDevice(writer http.ResponseWriter, request *http.Req
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	credential, device, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier, name)
+	credential, device, waited, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier, name)
+	if waited {
+		LogFailure("createDevice", "the sign-in request bound was reached")
+	}
 	if err != nil {
 		server.refuseError(writer, "createDevice", err)
 		return

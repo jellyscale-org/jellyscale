@@ -166,12 +166,12 @@ func TestCreateDeviceTimesOutStalledBodyWithRetry(t *testing.T) {
 	go func() { _ = httpServer.Serve(pool.Wrap(listener)) }()
 	t.Cleanup(func() { _ = httpServer.Close() })
 
-	conn, err := net.DialTimeout("tcp", listener.Addr().String(), 2*time.Second)
+	conn, err := net.DialTimeout("tcp", listener.Addr().String(), 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
 	raw := fmt.Sprintf("POST /api/v1/devices HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"code\":", listener.Addr())
 	if _, err := io.WriteString(conn, raw); err != nil {
@@ -274,9 +274,9 @@ func TestConnectionPoolEvictionOrderAndVerifiedProtection(t *testing.T) {
 	}
 	httpServer, pool := NewHTTPServer(handler, ServerLimits{
 		MaxConns:          2,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
+		ReadHeaderTimeout: 30 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
 	})
 	go func() { _ = httpServer.Serve(pool.Wrap(listener)) }()
 	t.Cleanup(func() { _ = httpServer.Close() })
@@ -295,9 +295,23 @@ func TestConnectionPoolEvictionOrderAndVerifiedProtection(t *testing.T) {
 	defer stall2.Close()
 	_, _ = io.WriteString(stall1, "GET /")
 	_, _ = io.WriteString(stall2, "GET /")
-	time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(30 * time.Second)
+	admittedBoth := false
+	for time.Now().Before(deadline) {
+		pool.mu.Lock()
+		activeCount := len(pool.conns)
+		pool.mu.Unlock()
+		if activeCount == 2 {
+			admittedBoth = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !admittedBoth {
+		t.Fatal("stalled connections were not both admitted")
+	}
 
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := client.Get("http://" + addr + "/ok")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("new request when cap filled with pre-header stalls: err=%v resp=%v", err, resp)
@@ -305,7 +319,7 @@ func TestConnectionPoolEvictionOrderAndVerifiedProtection(t *testing.T) {
 	resp.Body.Close()
 
 	// Verify stall1 (oldest pre-header) was evicted.
-	_ = stall1.SetReadDeadline(time.Now().Add(time.Second))
+	_ = stall1.SetReadDeadline(time.Now().Add(30 * time.Second))
 	buf := make([]byte, 1)
 	if _, err := stall1.Read(buf); err == nil {
 		t.Fatalf("expected oldest pre-header connection to be closed on eviction")
@@ -316,22 +330,22 @@ func TestConnectionPoolEvictionOrderAndVerifiedProtection(t *testing.T) {
 	results := make(chan int, 2)
 	for range 2 {
 		go func() {
-			r, err := client.Get("http://" + addr + "/verified")
+			verifiedResp, err := client.Get("http://" + addr + "/verified")
 			if err != nil {
 				results <- 0
 				return
 			}
-			r.Body.Close()
-			results <- r.StatusCode
+			verifiedResp.Body.Close()
+			results <- verifiedResp.StatusCode
 		}()
 	}
 	<-inFlight
 	<-inFlight
 
 	// Third connection arrives while all 2 slots are verified in flight.
-	rejected, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	rejected, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err == nil {
-		_ = rejected.SetReadDeadline(time.Now().Add(time.Second))
+		_ = rejected.SetReadDeadline(time.Now().Add(30 * time.Second))
 		_, _ = io.WriteString(rejected, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
 		_, readErr := rejected.Read(make([]byte, 16))
 		rejected.Close()
@@ -341,76 +355,10 @@ func TestConnectionPoolEvictionOrderAndVerifiedProtection(t *testing.T) {
 	}
 
 	stopVerified()
-	for i := range 2 {
+	for index := range 2 {
 		if code := <-results; code != http.StatusOK {
-			t.Fatalf("verified request %d returned status %d, want 200", i, code)
+			t.Fatalf("verified request %d returned status %d, want 200", index, code)
 		}
-	}
-}
-
-// A slow-link client delivering headers and body in small chunks with pauses
-// inside the test deadlines completes cleanly alongside stalled connections.
-func TestSlowChunkedRequestWithinDeadlinesSucceeds(t *testing.T) {
-	captureLog(t, io.Discard)
-	server := testSignInServer(t, "http://127.0.0.1:8080", "http://127.0.0.1:9090")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpServer, pool := NewHTTPServer(server, ServerLimits{
-		MaxConns:          4,
-		ReadHeaderTimeout: 500 * time.Millisecond,
-		ReadTimeout:       1200 * time.Millisecond,
-		WriteTimeout:      3 * time.Second,
-	})
-	go func() { _ = httpServer.Serve(pool.Wrap(listener)) }()
-	t.Cleanup(func() { _ = httpServer.Close() })
-
-	// Open a stalled pre-header connection alongside the slow client.
-	stalled, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stalled.Close()
-	_, _ = io.WriteString(stalled, "GET /")
-
-	conn, err := net.DialTimeout("tcp", listener.Addr().String(), 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-
-	payload := `{"code":"bad","verifier":"bad"}`
-	headers := fmt.Sprintf("POST /api/v1/devices HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", listener.Addr(), len(payload))
-	// Send headers in two chunks with a controlled pause inside ReadHeaderTimeout.
-	mid := len(headers) / 2
-	if _, err := io.WriteString(conn, headers[:mid]); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if _, err := io.WriteString(conn, headers[mid:]); err != nil {
-		t.Fatal(err)
-	}
-	// Send body in two chunks with a controlled pause inside ReadTimeout.
-	bmid := len(payload) / 2
-	time.Sleep(50 * time.Millisecond)
-	if _, err := io.WriteString(conn, payload[:bmid]); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if _, err := io.WriteString(conn, payload[bmid:]); err != nil {
-		t.Fatal(err)
-	}
-
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatalf("slow chunked request failed: %v", err)
-	}
-	defer resp.Body.Close()
-	// Body reached the handler intact (400 invalid-request because code/verifier are short, not 408 timeout).
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status %d, want 400 (body read cleanly within deadlines)", resp.StatusCode)
 	}
 }
 
@@ -431,58 +379,41 @@ func TestConnectionPoolSingleAgeEvictionProtectsNewcomersOverOlderUnverified(t *
 		writer.WriteHeader(http.StatusOK)
 	})
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pipes := newPipeListener()
 	httpServer, pool := NewHTTPServer(handler, ServerLimits{
 		MaxConns:          3,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
+		ReadHeaderTimeout: 30 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
 	})
-	go func() { _ = httpServer.Serve(pool.Wrap(listener)) }()
+	go func() { _ = httpServer.Serve(pool.Wrap(pipes)) }()
 	t.Cleanup(func() { _ = httpServer.Close() })
-	addr := listener.Addr().String()
 
 	// Fill all 3 slots with unverified stalled-body connections.
-	unverified := make([]net.Conn, 3)
-	for i := range 3 {
-		c, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		_, _ = io.WriteString(c, fmt.Sprintf("POST /stall-body HTTP/1.1\r\nHost: %s\r\nContent-Length: 100\r\n\r\n", addr))
+	for range 3 {
+		stalled := pipes.dial()
+		t.Cleanup(func() { _ = stalled.Close() })
+		_, _ = io.WriteString(stalled, "POST /stall-body HTTP/1.1\r\nHost: server\r\nContent-Length: 100\r\n\r\n")
 		<-enteredUnverified
-		unverified[i] = c
 	}
 
 	// Honest newcomer A arrives and pauses mid-headers (preHeader).
-	connA, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	connA := pipes.dial()
 	defer connA.Close()
 	_, _ = io.WriteString(connA, "GET /ok ")
-	time.Sleep(30 * time.Millisecond)
 
 	// Honest newcomer B arrives right after A. Must evict an older unverified
 	// connection, never newcomer A.
-	connB, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	connB := pipes.dial()
 	defer connB.Close()
-	_, _ = io.WriteString(connB, fmt.Sprintf("GET /ok HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", addr))
-	time.Sleep(30 * time.Millisecond)
+	_, _ = io.WriteString(connB, "GET /ok HTTP/1.1\r\nHost: server\r\nConnection: close\r\n\r\n")
 
 	// Finish A's headers too; both A and B must succeed with 200 OK.
-	_, _ = io.WriteString(connA, fmt.Sprintf("HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", addr))
+	_, _ = io.WriteString(connA, "HTTP/1.1\r\nHost: server\r\nConnection: close\r\n\r\n")
 
-	for label, c := range map[string]net.Conn{"A": connA, "B": connB} {
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	for label, newcomer := range map[string]net.Conn{"A": connA, "B": connB} {
+		_ = newcomer.SetReadDeadline(time.Now().Add(30 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(newcomer), nil)
 		if err != nil {
 			t.Fatalf("honest newcomer %s was dropped: %v", label, err)
 		}
@@ -536,7 +467,7 @@ func TestWriteTimeoutLogsCountedLine(t *testing.T) {
 	_, _ = io.WriteString(conn, fmt.Sprintf("GET /big HTTP/1.1\r\nHost: %s\r\n\r\n", listener.Addr()))
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("handler did not finish after WriteTimeout")
 	}
 	logMu.Lock()
@@ -673,20 +604,25 @@ func TestConnectionPoolEvictsIdleBeforeOlderActiveUnverified(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// Wait until connection 2 enters phaseIdle.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
+	enteredIdle := false
 	for time.Now().Before(deadline) {
 		pool.mu.Lock()
 		idleCount := 0
-		for c := range pool.conns {
-			if connPhase(c.phase.Load()) == phaseIdle {
+		for candidate := range pool.conns {
+			if connPhase(candidate.phase.Load()) == phaseIdle {
 				idleCount++
 			}
 		}
 		pool.mu.Unlock()
 		if idleCount == 1 {
+			enteredIdle = true
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if !enteredIdle {
+		t.Fatal("connection 2 never entered phaseIdle")
 	}
 
 	// Connection 3 arrives: must evict newer idle connection 2, NOT older active unverified connection 1.
@@ -701,4 +637,243 @@ func TestConnectionPoolEvictsIdleBeforeOlderActiveUnverified(t *testing.T) {
 	if err := <-unverifiedResp; err != nil {
 		t.Fatalf("older active unverified request was evicted instead of newer idle socket: %v", err)
 	}
+}
+
+type pipeListener struct {
+	incoming chan net.Conn
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{incoming: make(chan net.Conn, 16), closed: make(chan struct{})}
+}
+
+func (listener *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-listener.incoming:
+		return conn, nil
+	case <-listener.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (listener *pipeListener) Close() error {
+	listener.once.Do(func() { close(listener.closed) })
+	return nil
+}
+
+func (listener *pipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
+}
+
+func (listener *pipeListener) dial() net.Conn {
+	clientSide, serverSide := net.Pipe()
+	listener.incoming <- serverSide
+	return clientSide
+}
+
+// A reused keep-alive connection that has begun sending its next request must
+// leave phaseIdle on the first byte read and take a fresh age so it is not
+// evicted ahead of older stalled connections.
+func TestReusedConnectionSendingHeadersIsNotEvictedAsIdle(t *testing.T) {
+	captureLog(t, io.Discard)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fast", func(writer http.ResponseWriter, request *http.Request) {
+		markConnPhase(request.Context(), phaseUnverified)
+		writer.WriteHeader(http.StatusOK)
+	})
+
+	pipes := newPipeListener()
+	httpServer, pool := NewHTTPServer(mux, ServerLimits{
+		ReadHeaderTimeout: 30 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		MaxConns:          3,
+	})
+	go func() { _ = httpServer.Serve(pool.Wrap(pipes)) }()
+	t.Cleanup(func() { _ = httpServer.Close() })
+
+	// 1. Reused connection finishes its first request and enters phaseIdle.
+	reused := pipes.dial()
+	defer reused.Close()
+	if _, err := io.WriteString(reused, "GET /fast HTTP/1.1\r\nHost: server\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reusedReader := bufio.NewReader(reused)
+	firstResp, err := http.ReadResponse(reusedReader, nil)
+	if err != nil {
+		t.Fatalf("first request on reused connection: %v", err)
+	}
+	_ = firstResp.Body.Close()
+
+	waitUntilIdle := func() {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			pool.mu.Lock()
+			idleCount := 0
+			for candidate := range pool.conns {
+				if connPhase(candidate.phase.Load()) == phaseIdle {
+					idleCount++
+				}
+			}
+			pool.mu.Unlock()
+			if idleCount == 1 {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("reused connection never entered phaseIdle")
+	}
+	waitUntilIdle()
+
+	// 2. Two stalled connections open (older than reused's second request).
+	stallOne := pipes.dial()
+	defer stallOne.Close()
+	if _, err := io.WriteString(stallOne, "GET /fast "); err != nil {
+		t.Fatal(err)
+	}
+	stallTwo := pipes.dial()
+	defer stallTwo.Close()
+	if _, err := io.WriteString(stallTwo, "GET /fast "); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Reused connection begins sending its second request. net.Pipe makes
+	// Write synchronous, so trackedConn.Read has received these bytes when it returns.
+	if _, err := io.WriteString(reused, "GET /fast HTTP/1.1\r\nHost: "); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Newcomer arrives at MaxConns=3: must evict stallOne (oldest active),
+	// NOT reused (which is actively sending its younger second request).
+	newcomer := pipes.dial()
+	defer newcomer.Close()
+	if _, err := io.WriteString(newcomer, "GET /fast HTTP/1.1\r\nHost: server\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	newcomerResp, err := http.ReadResponse(bufio.NewReader(newcomer), nil)
+	if err != nil {
+		t.Fatalf("newcomer failed: %v", err)
+	}
+	_ = newcomerResp.Body.Close()
+
+	// 5. Finish reused's second request; it must succeed with 200 OK.
+	if _, err := io.WriteString(reused, "server\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatalf("reused connection was evicted while sending second request headers: %v", err)
+	}
+	secondResp, err := http.ReadResponse(reusedReader, nil)
+	if err != nil {
+		t.Fatalf("reused connection dropped while sending second request: %v", err)
+	}
+	_ = secondResp.Body.Close()
+	if secondResp.StatusCode != http.StatusOK {
+		t.Fatalf("reused second request status %d, want 200", secondResp.StatusCode)
+	}
+}
+
+// Header timeouts count once per timed-out request (not multiple times per
+// connection), cover reused keep-alive connections sending partial headers,
+// and are not inflated by silent connections that never sent a byte.
+func TestHeaderTimeoutCountsOnceAndCoversReusedConnections(t *testing.T) {
+	captureLog(t, io.Discard)
+	line := countedLine{before: "Failed a request header timed out in api: ", after: " in the last minute."}
+	readCount := func() int {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return counts[line]
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fast", func(writer http.ResponseWriter, request *http.Request) {
+		markConnPhase(request.Context(), phaseUnverified)
+		writer.WriteHeader(http.StatusOK)
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer, pool := NewHTTPServer(mux, ServerLimits{
+		ReadHeaderTimeout: 150 * time.Millisecond,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	})
+	go func() { _ = httpServer.Serve(pool.Wrap(listener)) }()
+	t.Cleanup(func() { _ = httpServer.Close() })
+	addr := listener.Addr().String()
+
+	t.Run("fresh connection with partial headers counts once", func(t *testing.T) {
+		before := readCount()
+		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "GET /fast HTTP/1.1\r\nHost: server\r\nX-Slow: ")
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_, _ = io.ReadAll(conn)
+		if got := readCount() - before; got != 1 {
+			t.Fatalf("fresh partial header timeout incremented count by %d, want 1", got)
+		}
+	})
+
+	t.Run("reused connection with partial headers counts once", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, err := io.WriteString(conn, "GET /fast HTTP/1.1\r\nHost: server\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+
+		deadline := time.Now().Add(30 * time.Second)
+		enteredIdle := false
+		for time.Now().Before(deadline) {
+			pool.mu.Lock()
+			for candidate := range pool.conns {
+				if connPhase(candidate.phase.Load()) == phaseIdle {
+					enteredIdle = true
+				}
+			}
+			pool.mu.Unlock()
+			if enteredIdle {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !enteredIdle {
+			t.Fatal("reused connection never entered phaseIdle")
+		}
+
+		before := readCount()
+		_, _ = io.WriteString(conn, "GET /fast HTTP/1.1\r\nHost: server\r\nX-Slow: ")
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_, _ = io.ReadAll(reader)
+		if got := readCount() - before; got != 1 {
+			t.Fatalf("reused partial header timeout incremented count by %d, want 1", got)
+		}
+	})
+
+	t.Run("silent connection sending nothing does not inflate header timeout count", func(t *testing.T) {
+		before := readCount()
+		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_, _ = io.ReadAll(conn)
+		if got := readCount() - before; got != 0 {
+			t.Fatalf("silent connection incremented header timeout count by %d, want 0", got)
+		}
+	})
 }

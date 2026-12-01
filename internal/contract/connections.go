@@ -129,6 +129,8 @@ func (pool *ConnPool) connState(conn net.Conn, state http.ConnState) {
 		// accept age so header read timing cannot reorder them.
 		pool.activate(tracked)
 	case http.StateIdle:
+		tracked.sawHeaderBytes.Store(false)
+		tracked.headerTimeoutLogged.Store(false)
 		pool.setPhase(tracked, phaseIdle, true)
 	case http.StateHijacked, http.StateClosed:
 		pool.remove(tracked)
@@ -246,30 +248,43 @@ func (listener *boundedListener) Accept() (net.Conn, error) {
 
 type trackedConn struct {
 	net.Conn
-	pool       *ConnPool
-	phase      atomic.Int32
-	enteredSeq uint64
-	closed     atomic.Bool
+	pool                *ConnPool
+	phase               atomic.Int32
+	enteredSeq          uint64
+	sawHeaderBytes      atomic.Bool
+	headerTimeoutLogged atomic.Bool
+	closed              atomic.Bool
 }
 
 func (conn *trackedConn) Read(buffer []byte) (int, error) {
-	n, err := conn.Conn.Read(buffer)
-	if err != nil && connPhase(conn.phase.Load()) == phasePreHeader && !conn.closed.Load() {
-		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			LogFailure("api", "a request header timed out")
+	readBytes, err := conn.Conn.Read(buffer)
+	if readBytes > 0 {
+		phase := connPhase(conn.phase.Load())
+		if phase == phaseIdle {
+			conn.pool.activate(conn)
+			conn.sawHeaderBytes.Store(true)
+		} else if phase == phasePreHeader {
+			conn.sawHeaderBytes.Store(true)
 		}
 	}
-	return n, err
+	if err != nil && connPhase(conn.phase.Load()) == phasePreHeader && conn.sawHeaderBytes.Load() && !conn.closed.Load() {
+		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			if conn.headerTimeoutLogged.CompareAndSwap(false, true) {
+				LogFailure("api", "a request header timed out")
+			}
+		}
+	}
+	return readBytes, err
 }
 
 func (conn *trackedConn) Write(buffer []byte) (int, error) {
-	n, err := conn.Conn.Write(buffer)
+	written, err := conn.Conn.Write(buffer)
 	if err != nil && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			LogFailure("api", "a response write timed out")
 		}
 	}
-	return n, err
+	return written, err
 }
 
 func (conn *trackedConn) CloseWrite() error {
