@@ -18,7 +18,10 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 ## Subtitle files beside a film
 
-- **The carried-over `library.ListSidecars` helper lists them** from the names in a listing of the film's folder, reading only image subtitle files. The new background reader does not call it yet; side files are not attached to readings.
+- **A scan lists them from its own listing** (`library.IndexBeside`): the video's name, then dot-separated words, then a subtitle or sound extension; at most 128 for a video. Each has a reading of its own for one copy and one version of the file, so changing one never has the film read again. A text file's is made from its name by the scan; a `.sup` (19 bytes), an `.idx` (a track for each `id:` line, at most 32) and a sound file (probed as a film is) are read by a worker (`library.ReadBeside`). The older `library.ListSidecars` remains only for engine tests that store tracks themselves.
+- **The engine is given the subtitles it can deliver** (`library.Besides.Streams`): no sound file, and only the first track of a pair. Its numbers start at 1025, above every stream a film may hold.
+- **Its tracks are used only while the file and its copy are checked.** A conversion and a burn read it at the version it was listed at; one that finds it changed has that file checked, not the film.
+- **A subtitle file is whatever was put there.** ffmpeg picks the format by content, not name: a file named `.srt` that holds a DASH manifest naming a local media file was converted into that file's text (ffmpeg 9.0.2, observed). The conversion is allowed only subtitle formats and the `file` protocol.
 - **From the name:** language, forced, default, for the deaf or hard of hearing, and a title from the remaining words.
 - **A worker converts a file when it is first asked for**, one job per version of the file.
 - **Text encoding:** UTF-16 is converted by the engine (ffmpeg reads it unreliably); UTF-8 passes; anything else goes to a detector, and the first candidate that decodes the bytes wins. The language in the file's name breaks a near-tie only. Stray control bytes are removed first: ffmpeg refuses a file that starts with one and loses the cues after one.

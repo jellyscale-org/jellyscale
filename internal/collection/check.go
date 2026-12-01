@@ -60,7 +60,7 @@ func (reader *Reader) check(ctx context.Context, job checkJob) {
 		found.fingerprint, found.read, found.readError = "", true, err
 		reader.finishCheck(record, job, found)
 	case errors.Is(err, errReplaced):
-		reader.leaveToScan(record, job)
+		reader.leaveToScan(record, job, found.token)
 	case storeReason(err) != "":
 		reader.finishCheckFault(record, job, storeReason(err))
 		reader.uncheckChanged(record, job.copyJob, found.token, err)

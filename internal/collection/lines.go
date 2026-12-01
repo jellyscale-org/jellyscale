@@ -19,7 +19,7 @@ func startedLine(next claimed) string {
 	if next.takenOver {
 		return fmt.Sprintf("Scan %d taken over after its worker stopped.", next.id)
 	}
-	trigger := map[string]string{atStart: "at start", onRequest: "on request"}[next.trigger]
+	trigger := map[string]string{atStart: "at start", onRequest: "on request", afterCheck: afterCheckWords}[next.trigger]
 	return fmt.Sprintf("Scan %d started: %s.", next.id, trigger)
 }
 

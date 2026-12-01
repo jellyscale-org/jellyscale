@@ -94,9 +94,10 @@ func (reading *readingInput) progress() int64 {
 	return reading.served.Load()
 }
 
-// runProbe runs ffprobe. A reading's probe runs at the lowest priority, with
-// one decode thread so that its memory does not grow with the machine's cores,
-// under the address-space bound, and is ended when it stalls.
+// runProbe runs ffprobe. A reading's probe is confined to its input, runs at
+// the lowest priority, with one decode thread so that its memory does not grow
+// with the machine's cores, under the address-space bound, and is ended when it
+// stalls. args end with the input.
 func runProbe(ctx context.Context, args []string, reading *readingInput) (mediatool.Result, error) {
 	if reading == nil {
 		res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{})
@@ -107,7 +108,8 @@ func runProbe(ctx context.Context, args []string, reading *readingInput) (mediat
 	}
 	// ffmpeg's own bound on a file's streams is under ours: it is raised to one
 	// past ours, so that a file within ours is read and one past it is told apart.
-	args = append([]string{"-threads", "1", "-max_streams", strconv.Itoa(maxTracks + 1)}, args...)
+	own := []string{"-threads", "1", "-max_streams", strconv.Itoa(maxTracks + 1)}
+	args = slices.Concat(own, mediatool.Confined(args[len(args)-1], mediatool.FilmFormats), args)
 	res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{
 		Background: true, Stall: readingStall, Progress: reading.progress, AddressSpace: readingAddressSpace,
 	})

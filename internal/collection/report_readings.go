@@ -12,8 +12,8 @@ import (
 // printReadings prints what is true now of the reading of the films.
 func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	for _, section := range []func(context.Context, pgx.Tx, io.Writer) error{
-		printReadingTotals, printUnchecked, printReadingLimits, printDiscs, printReadingFailures,
-		printVersionsApart, printUnfingerprinted,
+		printReadingTotals, printUnchecked, printReplaced, printReadingLimits, printBesideLimits, printDiscs,
+		printReadingFailures, printBesideFailures, printVersionsApart, printUnfingerprinted,
 	} {
 		if err := section(ctx, tx, out); err != nil {
 			return err

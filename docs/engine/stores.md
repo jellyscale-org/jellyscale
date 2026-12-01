@@ -37,7 +37,7 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 
 - **Every engine read of a film is pinned to the version its copy was checked at,** a burn-in's reads of cue points included. One that finds the file changed (a transcode, a subtitle or font extraction, a chapter picture, a reading) has the copy checked again through `collection.Uncheck`, with the version it asked for; a failure of a read pinned to an earlier version than the one the copy is now checked at changes nothing.
 - **A film that is playing is confirmed with `collection.Reader.Confirm`:** the content identity and the description's fingerprint against the reading it plays. Playback does not call it yet, so a job still ends when the version changes.
-- **Files beside a film are still read unpinned.**
+- **Files beside a film are pinned too,** to the version they were listed at, and one found changed is checked through `collection.UncheckBeside`.
 
 ## What reads and writes cost
 

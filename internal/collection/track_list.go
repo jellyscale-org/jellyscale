@@ -12,6 +12,8 @@ type listedTrack struct {
 	index                              int
 	isDefault, forced, hearingImpaired bool
 	audioDescription, commentary       bool
+	beside                             bool
+	pairPosition                       int
 }
 
 func listedTracks(reading media.Reading) []listedTrack {
@@ -21,6 +23,7 @@ func listedTracks(reading media.Reading) []listedTrack {
 			kind: track.Type, codec: track.Codec, language: track.Language, title: track.Title, index: track.Index,
 			isDefault: track.IsDefault, forced: track.IsForced, hearingImpaired: track.IsHearingImpaired,
 			audioDescription: track.IsAudioDescription, commentary: track.IsCommentary,
+			beside: track.IsBeside, pairPosition: track.PairPosition,
 		})
 	}
 	return listed

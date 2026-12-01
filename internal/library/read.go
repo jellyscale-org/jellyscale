@@ -30,23 +30,21 @@ func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *
 // Read is ReadFilm within the attempt, which reads nothing twice that its
 // fingerprint read.
 func (film *Film) Read(ctx context.Context, log *slog.Logger) (Probe, error) {
-	served := &servedStore{Store: film.films}
-	probe, err := film.read(ctx, served, log)
-	// A read the store gave up on comes before whatever it made fail, and
-	// before a tool that succeeded without it.
-	if failed := film.failure.first(); failed != nil {
-		return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
-	}
-	if passed := served.passed(); passed != nil {
-		return Probe{}, passed
-	}
+	var probe Probe
+	err := film.withInput(ctx, func(input string, _ *servedStore, reading *readingInput) (err error) {
+		probe, err = film.read(ctx, input, reading, log)
+		return err
+	})
 	if err != nil {
 		return Probe{}, err
 	}
 	return probe, nil
 }
 
-func (film *Film) read(ctx context.Context, served *servedStore, log *slog.Logger) (Probe, error) {
+// withInput gives use the loopback input of the file, which counts and bounds
+// what the tools are given of it, and says how the use of it ended.
+func (film *Film) withInput(ctx context.Context, use func(string, *servedStore, *readingInput) error) error {
+	served := &servedStore{Store: film.films}
 	object := film.object
 	failed := func(err error) {
 		// Our own bound is no fault of the store's.
@@ -56,10 +54,22 @@ func (film *Film) read(ctx context.Context, served *servedStore, log *slog.Logge
 	}
 	input, closeInput, err := store.InputAdmitting(ctx, served, object.Key, object.Size, object.ETag, failed, served.admit)
 	if err != nil {
-		return Probe{}, fmt.Errorf("open input: %w", err)
+		return fmt.Errorf("open input: %w", err)
 	}
 	defer closeInput()
-	reading := &readingInput{served: &served.bytes}
+	err = use(input, served, &readingInput{served: &served.bytes})
+	// A read the store gave up on comes before whatever it made fail, and
+	// before a tool that succeeded without it.
+	if failed := film.failure.first(); failed != nil {
+		return fmt.Errorf("the film could not be read from the store: %w", failed)
+	}
+	if passed := served.passed(); passed != nil {
+		return passed
+	}
+	return err
+}
+
+func (film *Film) read(ctx context.Context, input string, reading *readingInput, log *slog.Logger) (Probe, error) {
 	description, isMP4, err := film.mp4Description(ctx)
 	if err != nil {
 		return Probe{}, err

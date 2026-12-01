@@ -72,37 +72,64 @@ func (reader *Reader) work(ctx context.Context) {
 	}
 }
 
-// next takes one piece of work, if there is any, and does it: an unchecked
-// copy, else a reading, else a copy a raised limit has checked again.
+// next takes one piece of work, if there is any, and does it: first an
+// unchecked file, then a reading, then what a raised limit has done again.
 func (reader *Reader) next(ctx context.Context) (worked bool, err error) {
-	if err := reader.endLapsed(ctx); err != nil {
-		return false, err
+	for _, end := range []func(context.Context) error{reader.endLapsed, reader.endLapsedChecks, reader.endLapsedBesideChecks} {
+		if err := end(ctx); err != nil {
+			return false, err
+		}
 	}
-	if err := reader.endLapsedChecks(ctx); err != nil {
-		return false, err
+	for _, take := range []func(context.Context) (bool, error){
+		reader.nextCheck(false), reader.nextBesideCheck,
+		reader.nextBeside(false), reader.nextReading, reader.nextBeside(true),
+		reader.nextCheck(true),
+	} {
+		if worked, err = take(ctx); worked || err != nil {
+			return worked, err
+		}
 	}
-	check, err := reader.claimCheck(ctx, false)
-	if err != nil {
-		return false, err
-	}
-	if check != nil {
-		reader.check(ctx, *check)
+	return false, nil
+}
+
+func (reader *Reader) nextCheck(recheck bool) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		job, err := reader.claimCheck(ctx, recheck)
+		if err != nil || job == nil {
+			return false, err
+		}
+		reader.check(ctx, *job)
 		return true, nil
 	}
-	job, err := reader.claim(ctx)
-	if err != nil {
+}
+
+func (reader *Reader) nextBesideCheck(ctx context.Context) (bool, error) {
+	job, err := reader.claimBesideCheck(ctx)
+	if err != nil || job == nil {
 		return false, err
 	}
-	if job != nil {
-		reader.read(ctx, *job)
-		return true, nil
-	}
-	recheck, err := reader.claimCheck(ctx, true)
-	if err != nil || recheck == nil {
-		return false, err
-	}
-	reader.check(ctx, *recheck)
+	reader.checkBeside(ctx, *job)
 	return true, nil
+}
+
+func (reader *Reader) nextReading(ctx context.Context) (bool, error) {
+	job, err := reader.claim(ctx)
+	if err != nil || job == nil {
+		return false, err
+	}
+	reader.read(ctx, *job)
+	return true, nil
+}
+
+func (reader *Reader) nextBeside(reread bool) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		job, err := reader.claimBeside(ctx, reread)
+		if err != nil || job == nil {
+			return false, err
+		}
+		reader.readBeside(ctx, *job)
+		return true, nil
+	}
 }
 
 func (reader *Reader) locationNames() []string {

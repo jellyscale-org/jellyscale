@@ -28,9 +28,10 @@ func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string
 	var source media.Source
 	var readingID, container, streams sql.NullString
 	var length sql.NullInt64
+	var beside Besides
 	source.AssetStoreURI = sources.Made
 	err := sources.Pool.QueryRow(ctx, `SELECT m.id, m.reading_id::text, m.store_key, m.object_etag, m.location, m.size,
-			c.container, c.streams, c.length_ms
+			c.container, c.streams, c.length_ms, `+BesideColumn("m")+`
 		FROM media_sources m JOIN items i ON i.id = m.item_id
 		LEFT JOIN checked_sources c ON c.id = m.id
 		WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held')
@@ -38,7 +39,7 @@ func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string
 			AND ($2 = '' OR m.id = NULLIF($2, '')::uuid)
 		ORDER BY COALESCE(c.reading_state = 'read', false) DESC, m.added_at, m.id
 		LIMIT 1`, itemID, mediaSourceID).
-		Scan(&source.ID, &readingID, &source.Key, &source.ETag, &source.StoreURI, &source.Size, &container, &streams, &length)
+		Scan(&source.ID, &readingID, &source.Key, &source.ETag, &source.StoreURI, &source.Size, &container, &streams, &length, &beside)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return media.Source{}, false, nil
 	}
@@ -56,7 +57,8 @@ func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string
 	if err := json.Unmarshal([]byte(streams.String), &reading); err != nil {
 		return media.Source{}, false, err
 	}
-	source.Streams = reading.Streams()
+	besideStreams, _ := beside.Streams()
+	source.Streams = append(reading.Streams(), besideStreams...)
 	return source, true, nil
 }
 

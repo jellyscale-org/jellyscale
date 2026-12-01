@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -48,6 +50,7 @@ type subtitleName struct {
 	LanguageName           string
 	Title                  string
 	Default, Forced, Hears bool
+	Commentary             bool
 }
 
 // parseSubtitleName reads the name of subtitle against video, which must be
@@ -55,20 +58,34 @@ type subtitleName struct {
 // video's name, then dot-separated words, then the extension.
 func parseSubtitleName(video, subtitle string) (subtitleName, bool) {
 	codec, ok := subtitleCodecs[strings.ToLower(path.Ext(subtitle))]
+	if !ok {
+		return subtitleName{}, false
+	}
+	name, ok := parseBesideName(video, subtitle)
+	name.Codec = codec
+	return name, ok
+}
+
+// parseBesideName reads the words of a file's name that follow the video's.
+func parseBesideName(video, beside string) (subtitleName, bool) {
 	stem := strings.TrimSuffix(path.Base(video), path.Ext(video))
-	rest := strings.TrimSuffix(path.Base(subtitle), path.Ext(subtitle))
-	if !ok || path.Dir(video) != path.Dir(subtitle) || len(rest) < len(stem) || !strings.EqualFold(rest[:len(stem)], stem) {
+	rest := strings.TrimSuffix(path.Base(beside), path.Ext(beside))
+	if path.Dir(video) != path.Dir(beside) || len(rest) < len(stem) || !strings.EqualFold(rest[:len(stem)], stem) {
 		return subtitleName{}, false
 	}
 	rest = rest[len(stem):]
 	if rest != "" && rest[0] != '.' {
 		return subtitleName{}, false
 	}
-	name := subtitleName{Codec: codec}
+	var name subtitleName
 	var title []string
 	for _, word := range strings.Split(rest, ".") {
 		switch lower := strings.ToLower(word); {
 		case word == "":
+		case lower == "commentary":
+			// It also stays in the title, as the other words that are no code do.
+			name.Commentary = true
+			title = append(title, word)
 		case lower == "default":
 			name.Default = true
 		case lower == "forced" || lower == "foreign":
@@ -315,12 +332,37 @@ func MarkUnreadable(ctx context.Context, pool *pgxpool.Pool, source media.Source
 				changed = true
 			}
 		}
-		if !changed {
+		if changed {
+			_, err = tx.Exec(ctx, "UPDATE readings SET tracks = $2 WHERE id = $1::uuid", source.ReadingID, reading)
+			return err
+		}
+		if fingerprint == "" {
 			return nil
 		}
-		_, err = tx.Exec(ctx, "UPDATE readings SET tracks = $2 WHERE id = $1::uuid", source.ReadingID, reading)
-		return err
+		return markBesideUnreadable(ctx, tx, source.ID, index, fingerprint)
 	})
+}
+
+// markBesideUnreadable hides a track of a file beside the copy, in that file's
+// own reading.
+func markBesideUnreadable(ctx context.Context, tx pgx.Tx, mediaSourceID string, index int, fingerprint string) error {
+	var readingID string
+	var position int
+	err := tx.QueryRow(ctx, `SELECT r.id::text, track.position - 1
+		FROM side_files s JOIN readings r ON r.id = s.reading_id,
+			jsonb_array_elements(r.tracks -> 'tracks') WITH ORDINALITY AS track(stored, position)
+		WHERE s.media_source_id = $1::uuid AND s.checked_token IS NOT NULL
+			AND s.numbers[track.position] = $2 AND track.stored ->> 'Fingerprint' = $3
+		FOR UPDATE OF r`, mediaSourceID, index, fingerprint).Scan(&readingID, &position)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE readings SET tracks = jsonb_set(tracks, ARRAY['tracks', $2::text, 'Unreadable'], 'true')
+		WHERE id = $1::uuid`, readingID, strconv.Itoa(position))
+	return err
 }
 
 // nextIndex is the index after the last of streams that are listed as tracks.

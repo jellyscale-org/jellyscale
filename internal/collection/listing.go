@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 )
 
@@ -30,6 +31,7 @@ type foundFile struct {
 	Location string
 	Identity string // Empty for a mostly blank file.
 	read     reading
+	beside   []library.Beside // The files kept beside it.
 	// doubt is why its bytes could not say which title it is.
 	doubt string
 }
@@ -171,7 +173,25 @@ func (found *listing) add(location string, objects []store.Object) {
 			candidates = append(candidates, candidate)
 		}
 	}
+	listed := len(found.files)
 	found.addTitles(location, candidates)
+	found.addBeside(location, objects, found.files[listed:])
+}
+
+// addBeside finds the files kept beside each video of a location, from the
+// listing that found it. A disc has none.
+func (found *listing) addBeside(location string, objects []store.Object, files []*foundFile) {
+	index := library.IndexBeside(objects)
+	for _, file := range files {
+		if file.Disc {
+			continue
+		}
+		var unused []string
+		file.beside, unused = index.Of(file.Key)
+		if len(unused) > 0 {
+			found.notes = append(found.notes, unusedBesideLine(file.Key, location, len(unused)))
+		}
+	}
 }
 
 // addTitles leaves out the extras and reads the rest.

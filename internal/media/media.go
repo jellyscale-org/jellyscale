@@ -75,6 +75,10 @@ type MediaStream struct {
 	FileSize    int64  `json:"FileSize,omitempty"`
 	FileETag    string `json:"FileETag,omitempty"`
 	Unreadable  bool   `json:"Unreadable,omitempty"`
+	// SubETag is the version of a pair's .sub, and PairPosition which of the
+	// pair's tracks this is.
+	SubETag      string `json:"SubETag,omitempty"`
+	PairPosition int    `json:"PairPosition,omitempty"`
 
 	// FileName and MimeType are an attachment's, listed as a stream of type
 	// Attachment.

@@ -41,6 +41,14 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-11-30: a check of a disguised subtitle file passed without the fix
+
+A check that a manifest under a subtitle's name opens no other file passed on a build that didn't confine ffmpeg.
+
+- Cause: its canary was named `.srt`. ffmpeg's DASH demuxer follows a manifest to a local file, but refuses a segment whose extension is not a media one, so the canary was safe for a reason the server had no part in.
+- Changed: the canary is named `.mp4`. Without the confinement the conversion then returned the canary's text.
+- A canary has to be one the tool would open if nothing of ours stopped it.
+
 ### 2026-11-30: ffmpeg read every Tags element a SeekHead named
 
 A film whose second SeekHead named 300 Tags elements cost 331 requests of its store, with the description's own reads already capped. ffmpeg 9.0.2 reads each of them, and nothing bounded the requests a tool made of its input: the design's cap had not been built. The tools of one attempt are now capped at 64 requests and 2 GiB. On SeaweedFS the same film also showed a few resumed requests, which the cap does not count.

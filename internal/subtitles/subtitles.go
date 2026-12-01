@@ -45,14 +45,24 @@ func ExtractAll(ctx context.Context, input string, indexes []int) (map[int]Track
 	return extractAll(ctx, input, indexes, 0, nil)
 }
 
+// extractConfined is Extract of a subtitle file, which is whatever somebody put
+// beside a film: ffmpeg decides what it is by its content, not its name, and is
+// kept from every format that names other files.
+func extractConfined(ctx context.Context, path string) (Track, error) {
+	tracks, err := extractAll(ctx, path, []int{0}, 0, nil, mediatool.Confined(path, mediatool.SubtitleFormats)...)
+	return tracks[0], err
+}
+
 // extractAll is ExtractAll with a stall limit (see mediatool.Options); zero is none.
-func extractAll(ctx context.Context, input string, indexes []int, stall time.Duration, progress func() int64) (map[int]Track, error) {
+// confinement are the input options, none for a film's own tracks.
+func extractAll(ctx context.Context, input string, indexes []int, stall time.Duration, progress func() int64, confinement ...string) (map[int]Track, error) {
 	dir, err := os.MkdirTemp("", "subtitles-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	args := []string{"-nostdin", "-v", "error"}
+	args = append(args, confinement...)
 	args = append(args, "-i", input)
 	for _, index := range indexes {
 		for _, ext := range []string{"vtt", "srt", "ass"} {

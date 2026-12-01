@@ -3,6 +3,7 @@ package collection
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -102,7 +103,39 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 		length, reading, chapters = nil, nil, nil
 		return nil
 	})
-	return versions, err
+	if err != nil {
+		return nil, err
+	}
+	return versions, addBesideTracks(ctx, pool, titleID, versions)
+}
+
+// usedBesideTracksSQL joins a title's checked copies to the files beside them
+// that may be used: those checked, and read.
+const usedBesideTracksSQL = ` FROM checked_sources c JOIN side_files s ON s.media_source_id = c.id
+	JOIN readings r ON r.id = s.reading_id
+	WHERE c.item_id = $1::uuid AND c.state IN ('present', 'held') AND s.checked_token IS NOT NULL AND r.state = 'read'`
+
+// addBesideTracks lists, after the tracks inside each read version, those
+// beside each of its copies, every one.
+func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, versions []Version) error {
+	rows, err := pool.Query(ctx, "SELECT c.reading_id::text, r.track_list_id::text, r.tracks"+usedBesideTracksSQL+
+		" ORDER BY c.added_at, c.id, lower(s.key), s.key", titleID)
+	if err != nil {
+		return err
+	}
+	var versionID, trackList string
+	var reading media.Reading
+	_, err = pgx.ForEachRow(rows, []any{&versionID, &trackList, &reading}, func() error {
+		at := slices.IndexFunc(versions, func(version Version) bool { return version.ID == versionID })
+		if at >= 0 && versions[at].State == "read" {
+			for position, stream := range reading.Tracks {
+				versions[at].Tracks = append(versions[at].Tracks, trackOf(trackList, position, stream))
+			}
+		}
+		reading = media.Reading{}
+		return nil
+	})
+	return err
 }
 
 // LookUpTrack is the track an identity names among the title's checked copies.
@@ -116,6 +149,10 @@ func LookUpTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackID strin
 	var reading *media.Reading
 	err = pool.QueryRow(ctx, `SELECT tracks FROM checked_sources
 		WHERE `+listedSQL+` AND track_list_id::text = $2 AND reading_state = 'read' LIMIT 1`, titleID, trackList).Scan(&reading)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = pool.QueryRow(ctx, "SELECT r.tracks"+usedBesideTracksSQL+" AND r.track_list_id::text = $2 LIMIT 1",
+			titleID, trackList).Scan(&reading)
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Track{}, absentTrack(ctx, pool, titleID, trackList)
@@ -133,7 +170,12 @@ func absentTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackList str
 	var checking bool
 	err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_sources m JOIN readings r ON r.id = m.reading_id
 		WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held') AND r.track_list_id::text = $2
-			AND NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id))`, titleID, trackList).Scan(&checking)
+			AND NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id))
+		OR EXISTS (SELECT 1 FROM media_sources m JOIN side_files s ON s.media_source_id = m.id
+			JOIN readings r ON r.id = s.reading_id
+			WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held') AND r.track_list_id::text = $2
+				AND (s.checked_token IS NULL OR NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id)))`,
+		titleID, trackList).Scan(&checking)
 	switch {
 	case err != nil:
 		return err

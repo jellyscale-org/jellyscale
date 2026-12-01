@@ -21,6 +21,15 @@ func Uncheck(ctx context.Context, pool *pgxpool.Pool, mediaSourceID, pinnedToken
 	return err
 }
 
+// UncheckBeside is Uncheck for a file beside a copy, named by either file of a
+// pair. A read pinned to a version the file was not checked at is late.
+func UncheckBeside(ctx context.Context, pool *pgxpool.Pool, mediaSourceID, key, pinnedToken string) error {
+	_, err := pool.Exec(ctx, `UPDATE side_files SET checked_token = NULL, changes = changes + 1
+		WHERE media_source_id = $1::uuid AND (key = $2 OR partner_key = $2)
+			AND (checked_token IS NULL OR $3 = ANY(string_to_array(checked_token, E'\n')))`, mediaSourceID, key, pinnedToken)
+	return err
+}
+
 // seenSetSQL unchecks the copies a scan saw with another version than the one
 // they were checked at, or last seen with. Retries start afresh for it.
 const seenSetSQL = `UPDATE media_sources m SET checked_token = NULL, changes = m.changes + 1, seen_token = listed.token,

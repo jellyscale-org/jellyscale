@@ -491,19 +491,21 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 }
 
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,
-// out of the media store into dir and gives the path ffmpeg opens. The pair
-// keeps one name, which is how ffmpeg finds the .sub beside the .idx.
+// out of the media store into dir, each at the version it was listed at where
+// that is known, and gives the path ffmpeg opens. The pair keeps one name, which
+// is how ffmpeg finds the .sub beside the .idx.
 func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, track playback.Stream) (string, error) {
-	files := map[string]string{filepath.Join(dir, "track.sup"): track.Path}
+	type wanted struct{ key, version string }
+	files := map[string]wanted{filepath.Join(dir, "track.sup"): {track.Path, track.FileETag}}
 	input := filepath.Join(dir, "track.sup")
 	if track.SubPath != "" {
 		input = filepath.Join(dir, "track.idx")
-		files = map[string]string{input: track.Path, filepath.Join(dir, "track.sub"): track.SubPath}
+		files = map[string]wanted{input: {track.Path, track.FileETag}, filepath.Join(dir, "track.sub"): {track.SubPath, track.SubETag}}
 	}
-	for local, key := range files {
-		body, _, err := films.Open(ctx, key, 0, "")
+	for local, file := range files {
+		body, _, err := films.Open(ctx, file.key, 0, file.version)
 		if err != nil {
-			return "", fromStore(uri, err)
+			return "", &library.BesideReadError{Path: file.key, Version: file.version, Err: fromStore(uri, err)}
 		}
 		err = writeFile(local, turning(ctx, storeBody{uri, body}))
 		body.Close()
@@ -526,7 +528,10 @@ func (w *Worker) checkImageFile(ctx context.Context, job claimed, source media.S
 	probed, stopProbe := context.WithTimeout(ctx, 10*time.Second)
 	defer stopProbe()
 	defer w.turnWhile(ctx)() // The probe is bounded by its own timeout; a long one is no stall.
-	out, err := ffprobe(probed, "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", track.File)
+	// The file is whatever somebody put beside the film, so this gate before the
+	// burn keeps ffprobe from every format that names other files.
+	out, err := ffprobe(probed, append(mediatool.Confined(track.File, mediatool.ImageSubtitleFormats),
+		"-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", track.File)...)
 	var exited *exec.ExitError
 	switch {
 	case err == nil:
@@ -659,6 +664,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	if image != nil && image.Fingerprint != "" {
 		local := *image
 		if local.File, err = fetchImageFile(ctx, films, source.StoreURI, dir, local); err != nil {
+			var beside *library.BesideReadError
+			if errors.As(err, &beside) {
+				beside.Source = source.ID
+				w.fileChanged(ctx, source.ID, source.ETag, err)
+			}
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 		image = &local

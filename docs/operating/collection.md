@@ -22,7 +22,22 @@ A scan lists a film before it is read. Workers read each video's picture, sound,
 
 A film is read whole or not at all.
 
-**A changed file is checked before anything read from it is used again.** A file counts as changed when its size or modification time differs on disk, or its ETag differs on object storage. Until the check succeeds, nothing read earlier is used for that copy, and a film with no other ready copy isn't ready. The check reads samples of the content and the file's description, not the whole film. The same content and description keep what was read, also after a rename or a move between disk and object storage. Copies of one film whose descriptions differ are separate versions of one title, with one history; the report names them. Some files can't be checked this way, such as containers other than Matroska and MP4; each is read in full again for every new version, and the report names it. **A file replaced with other content waits for a scan.**
+**A changed file is checked before anything read from it is used again.** A file counts as changed when its size or modification time differs on disk, or its ETag differs on object storage. Until the check succeeds, nothing read earlier is used for that copy, and a film with no other ready copy isn't ready. The check reads samples of the content and the file's description, not the whole film. The same content and description keep what was read, also after a rename or a move between disk and object storage. Copies of one film whose descriptions differ are separate versions of one title, with one history; the report names them. Some files can't be checked this way, such as containers other than Matroska and MP4; each is read in full again for every new version, and the report names it. **A file replaced with other content waits for a scan,** which the check queues by itself.
+
+## Scans nobody asked for
+
+A check queues a scan when only a scan can settle what it found: a film replaced with other content, or a subtitle or sound file beside a film that is no longer there (moved, removed, or either half of an `.idx`/`.sub` pair). This can happen while a file is still being copied. The report says that the server queued the scan and why. Such a scan confirms nothing gone, and a scan you have waiting keeps your confirmations. One sighting queues one scan, however often the check is tried again; a file that changes again counts again. A store that refuses, times out or can't be reached queues nothing and is tried again.
+
+## Files beside a film
+
+A file in the video's folder, named as the video and then any dot-separated words, belongs to it:
+
+- **Subtitles:** `.srt`, `.ass`, `.ssa`, `.vtt`, `.sup`, and `.idx` with its `.sub`. The name gives the language, `forced`, `default`, `sdh`, `cc` or `hi` (for the hard of hearing) and `commentary`; other words are the title. An `.idx` gives a track for each language it names. Only the first of them can be played for now.
+- **Sound:** `.mka`, `.ac3`, `.eac3`, `.dts`, `.thd`, `.aac`, `.m4a`, `.flac`. What the file says of itself wins, and its name fills the rest. These are listed but can't be played yet.
+
+At most 128 files are used for a video, and 32 languages of an `.idx`; the report says what is left out. A file added or changed is picked up by a scan. A changed one is checked without one. A file that is not what its name says is reported, and costs the film nothing.
+
+**Every file is read for what it holds and nothing else.** A file that turns out to be a playlist or a manifest naming other files or addresses is not followed when it is read.
 
 **Every version changing at once,** as after a restore or a re-upload, means no film is ready until it has been checked. How long that takes depends on your storage. A check reads about 70 KB of a Matroska file with little in it, as much as its fonts where it carries many, and for an MP4 its whole index (a few MB for a long film).
 

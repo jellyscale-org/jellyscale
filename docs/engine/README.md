@@ -17,7 +17,7 @@ Use them like this:
 | The decision and the layout | `internal/spec` | Decides between sending a film as it is, copying and re-encoding; names a spec; cuts playlists |
 | Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts files beside a film, stores fonts and image tracks |
 | Stores | `internal/store` | One interface over local disk and S3-compatible storage |
-| Reading a file | `internal/library` (`ReadFilm`: probe, keyframes, cue points, chapters; `ListSidecars`: the subtitle files beside a film; chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends, and the fingerprint of its description; bounded reads ([copy.md](copy.md)) |
+| Reading a file | `internal/library` (`ReadFilm`: probe, keyframes, cue points, chapters; `IndexBeside` and `ReadBeside`: the subtitle and sound files beside a film; chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends, and the fingerprint of its description; bounded reads ([copy.md](copy.md)) |
 
 Beside them: `internal/media` (the description of a film's file and its tracks), `internal/db` (the pool, waiting out an outage, and the migration that makes the engine's tables), `internal/metrics`, and `internal/testenv` with `internal/library/librarytest` for the tests.
 

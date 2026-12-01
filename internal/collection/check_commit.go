@@ -95,7 +95,7 @@ func (reader *Reader) finishCheck(ctx context.Context, job checkJob, found exami
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE media_sources SET reading_id = $2::uuid, object_etag = $3, size = $4,
-			checked_token = $3, seen_token = $3, reason = NULL, attempts = 0, retry_at = NULL,
+			checked_token = $3, seen_token = $3, scan_token = NULL, reason = NULL, attempts = 0, retry_at = NULL,
 			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.sourceID, target.id, found.token, found.size)
 		return err
 	})
@@ -203,17 +203,24 @@ func (reader *Reader) finishCheckFault(ctx context.Context, job checkJob, reason
 	})
 }
 
-// leaveToScan leaves a copy whose file now holds other content unchecked: only
-// a scan can match it. It is looked at again after the usual wait.
-func (reader *Reader) leaveToScan(ctx context.Context, job checkJob) {
+// leaveToScan leaves a copy whose file now holds other content, seen with
+// token, unchecked: only a scan can match it, and one is queued. It is looked
+// at again after the usual wait.
+func (reader *Reader) leaveToScan(ctx context.Context, job checkJob, token string) {
 	reader.commitCheck(ctx, job, func(ctx context.Context, tx pgx.Tx, _ string) error {
-		slog.Info("a file was replaced: it waits for a scan to be checked", "location", job.location, "copy", job.sourceID)
 		if err := reader.returnFirstReading(ctx, tx, job); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE media_sources SET reason = NULL, attempts = $3, claimed_reader = $4,
+		_, err := tx.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, reason = NULL, attempts = $3, claimed_reader = $4,
 			retry_at = clock_timestamp() + make_interval(secs => $2), worker = NULL, lease_expires_at = NULL
 			WHERE id = $1::uuid`, job.sourceID, retryDelay(job.attempts).Seconds(), job.attempts, readerVersion)
+		if err != nil {
+			return err
+		}
+		queued, err := queueForReplaced(ctx, tx, job.sourceID, token)
+		if queued {
+			slog.Info("a file was replaced: a scan is queued to check it", "location", job.location, "copy", job.sourceID)
+		}
 		return err
 	})
 }

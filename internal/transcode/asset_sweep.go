@@ -83,7 +83,7 @@ const tracksKnown = `('read', 'unsupported')`
 func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetState, error) {
 	state := assetState{began: began, keep: map[string]bool{}}
 	rows, err := w.Pool.Query(ctx, `SELECT m.id::text, m.object_etag, m.item_id::text,
-			c.id IS NOT NULL, COALESCE(c.tracks, '{}'::jsonb)
+			c.id IS NOT NULL, COALESCE(c.tracks, '{}'::jsonb), `+library.BesideColumn("m")+`
 		FROM media_sources m
 		LEFT JOIN checked_sources c ON c.id = m.id AND c.reading_state IN `+tracksKnown)
 	if err != nil {
@@ -94,7 +94,8 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 		var itemID string
 		var checked bool
 		var reading media.Reading
-		if err := rows.Scan(&src.ID, &src.ETag, &itemID, &checked, &reading); err != nil {
+		var beside library.Besides
+		if err := rows.Scan(&src.ID, &src.ETag, &itemID, &checked, &reading, &beside); err != nil {
 			rows.Close()
 			return state, err
 		}
@@ -110,7 +111,13 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 			continue
 		}
 		// A file beside the film is named by its fingerprint, which the key takes from here.
-		src.Streams = reading.Streams()
+		besideStreams, unknown := beside.Streams()
+		if unknown {
+			// Which subtitles were made from that file is not known until it is
+			// checked and read.
+			state.unchecked = append(state.unchecked, "subtitles/"+src.ID+"/")
+		}
+		src.Streams = append(reading.Streams(), besideStreams...)
 		for _, stream := range src.Streams {
 			if stream.Type != "Subtitle" {
 				continue
@@ -450,10 +457,11 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	// One statement: asked in two, a copy checked in between would answer no to
 	// both. No reading means its tracks are unknown.
 	var reading *media.Reading
+	var beside library.Besides
 	err = w.Pool.QueryRow(ctx, `SELECT object_etag,
 			(SELECT COALESCE(checked.tracks, '{}'::jsonb) FROM checked_sources checked
-				WHERE checked.id = media_sources.id AND checked.reading_state IN `+tracksKnown+`)
-		FROM media_sources WHERE id = $1`, uid).Scan(&src.ETag, &reading)
+				WHERE checked.id = media_sources.id AND checked.reading_state IN `+tracksKnown+`), `+library.BesideColumn("media_sources")+`
+		FROM media_sources WHERE id = $1`, uid).Scan(&src.ETag, &reading, &beside)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -463,7 +471,11 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	if reading == nil {
 		return true, nil
 	}
-	src.Streams = reading.Streams()
+	besideStreams, unknown := beside.Streams()
+	if unknown && kind != "chapters" {
+		return true, nil
+	}
+	src.Streams = append(reading.Streams(), besideStreams...)
 	for _, stream := range src.Streams {
 		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
 			return true, nil
