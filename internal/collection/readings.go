@@ -16,9 +16,19 @@ func attachDisc(ctx context.Context, tx pgx.Tx, changed *row) error {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE media_sources m SET reading_id = r.id, checked_token = r.token, seen_token = r.token,
-			reason = NULL, attempts = 0, retry_at = NULL
+			changes = m.changes + 1, reason = NULL, attempts = 0, retry_at = NULL
 		FROM readings r WHERE m.id = $1::uuid AND r.content_identity = '' AND r.kind = 'video'
 			AND r.media_source_id = m.id AND r.token = $2`, changed.ID, changed.Token)
+	return err
+}
+
+// detachDisc takes a disc's reading off a row that is now a plain video, one
+// that followed the same bytes. It is checked as a new copy is: nothing ever
+// checks a copy of a kind that can't be read.
+func detachDisc(ctx context.Context, tx pgx.Tx, mediaSourceID string) error {
+	_, err := tx.Exec(ctx, `UPDATE media_sources m SET reading_id = NULL, checked_token = NULL, changes = m.changes + 1,
+			reason = NULL, attempts = 0, retry_at = NULL
+		FROM readings r WHERE m.id = $1::uuid AND r.id = m.reading_id AND r.state = 'unsupported'`, mediaSourceID)
 	return err
 }
 

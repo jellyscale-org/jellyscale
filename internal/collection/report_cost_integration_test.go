@@ -42,7 +42,10 @@ func TestARescanWritesNoTitleOrFileRowThatDidNotChange(t *testing.T) {
 	var before []string
 	steps := append(filmSet("films", "Rw", 50), startWorker())
 	steps = append(steps,
-		func(scene *scenario) { before = marksOf(scene.deploy) },
+		func(scene *scenario) {
+			scene.deploy.awaitReadersAtRest()
+			before = marksOf(scene.deploy)
+		},
 		scanNow(),
 		func(scene *scenario) {
 			scene.t.Helper()

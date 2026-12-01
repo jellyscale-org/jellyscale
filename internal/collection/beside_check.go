@@ -31,10 +31,15 @@ type besideJob struct {
 	attempts                         int
 }
 
-const uncheckedBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes, s.attempts
-	FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
+// uncheckedBesideFromSQL is every unchecked file beside a copy that may be
+// checked now. $1 is this worker's locations. The retry time is one expression,
+// which side_files_unchecked_idx bounds.
+const uncheckedBesideFromSQL = ` FROM side_files s JOIN media_sources m ON m.id = s.media_source_id
 	WHERE s.checked_token IS NULL AND m.state = 'present' AND m.location = ANY($1) AND s.worker IS NULL
-		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
+		AND COALESCE(s.retry_at, '-infinity') <= statement_timestamp()`
+
+const uncheckedBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes, s.attempts` +
+	uncheckedBesideFromSQL + `
 	ORDER BY s.attempts, m.added_at DESC, s.media_source_id, s.key
 	FOR UPDATE OF s SKIP LOCKED LIMIT 1`
 

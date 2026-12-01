@@ -354,6 +354,19 @@ func (deploy *rig) queuesNoMore(table string) {
 	}
 }
 
+// busyReaders counts what the readers still have to do or are doing.
+const busyReaders = `SELECT
+	(SELECT count(*) FROM media_sources WHERE state = 'present'
+		AND (checked_token IS DISTINCT FROM object_etag OR worker IS NOT NULL)) +
+	(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL)`
+
+// awaitReadersAtRest waits until the readers have nothing left to do. They work
+// behind the scans, so until then they may still write rows, or find a file gone.
+func (deploy *rig) awaitReadersAtRest() {
+	deploy.t.Helper()
+	deploy.awaitNumber("the readers with nothing left to do", 0, busyReaders)
+}
+
 // replacedUnseen is a rig whose one film was replaced without a scan seeing it,
 // with scans held back.
 func replacedUnseen(t *testing.T) (deploy *rig, worker *servertest.Process, release func(), first stored) {
@@ -366,6 +379,7 @@ func replacedUnseen(t *testing.T) (deploy *rig, worker *servertest.Process, rele
 	deploy.put("films", "Gone (2001).mkv", content("gone-film", 4096))
 	worker = deploy.startOn()
 	first = deploy.awaitRead("films", "Unseen (2001).mkv")
+	deploy.awaitReadersAtRest()
 	// Three of four are lost, so they are held until the operator says they are gone.
 	deploy.remove("films", "Held (2001).mkv")
 	deploy.remove("films", "Gone (2001).mkv")

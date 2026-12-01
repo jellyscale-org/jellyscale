@@ -502,37 +502,65 @@ func dolbyVisionTitle(dv sideData) string {
 	return title
 }
 
-// hasHDR10Plus keeps the carried-over helper's shape for its tool checks.
+// hasHDR10Plus keeps the carried-over helper's shape for its tool checks: one
+// look, at the first packet.
 func hasHDR10Plus(ctx context.Context, input string) bool {
-	found, err := readHDR10PlusInput(ctx, input, 0, false, nil)
-	return err == nil && found
+	frame, err := firstFrame(ctx, input, frameLook{packets: 1}, nil)
+	return err == nil && showsHDR10Plus(frame)
 }
+
+// frameLooks are how many packets are read for the picture's first frame. A
+// stream cut between two keyframes decodes none until the next one, so a look
+// that brings no frame is repeated over 300 packets: more than lie between two
+// keyframes of ordinary films.
+var frameLooks = []int{1, 300}
 
 // readHDR10PlusInput names the real picture's video stream, not a cover that may
 // be the first video stream in the container. A frame read that brought no frame
 // never says the film has no HDR10+.
 func readHDR10PlusInput(ctx context.Context, input string, videoNumber int, ignoreChapters bool, reading *readingInput) (bool, error) {
+	for _, packets := range frameLooks {
+		look := frameLook{videoNumber: videoNumber, packets: packets, ignoreChapters: ignoreChapters}
+		frame, err := firstFrame(ctx, input, look, reading)
+		if err != nil || frame != nil {
+			return showsHDR10Plus(frame), err
+		}
+	}
+	return false, errors.New("ffprobe read no frame")
+}
+
+// frameLook says which picture's first frame to read, from how many packets.
+type frameLook struct {
+	videoNumber, packets int
+	ignoreChapters       bool
+}
+
+// firstFrame is the side data of the first frame those packets decode, or nil
+// where they decode none.
+func firstFrame(ctx context.Context, input string, look frameLook, reading *readingInput) (json.RawMessage, error) {
 	args := []string{"-v", "error"}
-	if ignoreChapters {
+	if look.ignoreChapters {
 		args = append(args, "-ignore_chapters", "1")
 	}
-	args = append(args, "-select_streams", "v:"+strconv.Itoa(videoNumber), "-read_intervals", "%+#1",
+	args = append(args, "-select_streams", "v:"+strconv.Itoa(look.videoNumber), "-read_intervals", "%+#"+strconv.Itoa(look.packets),
 		"-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", "--", input)
 	res, err := runProbe(ctx, args, reading)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	var frames struct {
+	var read struct {
 		Frames []json.RawMessage `json:"frames"`
 	}
-	if err := json.Unmarshal(res.Stdout, &frames); err != nil {
-		return false, fmt.Errorf("parse ffprobe frames: %w", err)
+	if err := json.Unmarshal(res.Stdout, &read); err != nil {
+		return nil, fmt.Errorf("parse ffprobe frames: %w", err)
 	}
-	if len(frames.Frames) == 0 {
-		return false, errors.New("ffprobe read no frame")
+	if len(read.Frames) == 0 {
+		return nil, nil
 	}
-	return strings.Contains(string(res.Stdout), "HDR10+"), nil
+	return read.Frames[0], nil
 }
+
+func showsHDR10Plus(frame json.RawMessage) bool { return strings.Contains(string(frame), "HDR10+") }
 
 // streamTicks reads a stream's duration from ffprobe's "12.5" or a Matroska
 // tag's "00:00:12.500000000", or returns 0 if it has none.
@@ -638,6 +666,8 @@ func ReadVideoEnd(ctx context.Context, input string, lastKeyframe int64) (int64,
 	return readVideoEnd(ctx, input, videoEndRead{lastKeyframe: lastKeyframe}, nil)
 }
 
+var errNoLastPackets = errors.New("ffprobe found no video packets after the last keyframe")
+
 // videoEndRead says which picture's end to read, and from where.
 type videoEndRead struct {
 	lastKeyframe   int64
@@ -661,7 +691,7 @@ func readVideoEnd(ctx context.Context, input string, wanted videoEndRead, readin
 	}
 	end, found := videoEndOf(string(res.Stdout), wanted.frameRate)
 	if !found {
-		return 0, errors.New("ffprobe found no video packets after the last keyframe")
+		return 0, errNoLastPackets
 	}
 	return int64(end * ticksPerSecond), nil
 }

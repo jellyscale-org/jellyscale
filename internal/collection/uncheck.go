@@ -45,7 +45,7 @@ const seenSetSQL = `UPDATE media_sources m SET checked_token = NULL, changes = m
 func uncheckListed(ctx context.Context, tx pgx.Tx, files []*foundFile) error {
 	var keys, locations, tokens []string
 	for _, file := range files {
-		if !file.Disc {
+		if !file.unreadableKind() {
 			keys, locations, tokens = append(keys, file.Key), append(locations, file.Location), append(tokens, file.Token)
 		}
 	}

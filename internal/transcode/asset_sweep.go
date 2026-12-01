@@ -30,7 +30,7 @@ type assetState struct {
 	keep      map[string]bool // The keys, and chapter directories, of every current version.
 	busy      []string        // Key prefixes that a queued or running job may be writing.
 	unchecked []string        // Key prefixes of copies whose tracks are unknown.
-	fonts     bool            // No font is judged: a fonts job may still name them, or an unchecked copy may need any font.
+	fonts     bool            // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
 }
 
 // listing is what a listing of the made location gave.
@@ -106,8 +106,6 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 				"chapters/"+src.ID+"/",
 				"images/"+itemID+"/",
 			)
-			// A font names no source, so an unchecked copy may need any font.
-			state.fonts = true
 			continue
 		}
 		// A file beside the film is named by its fingerprint, which the key takes from here.
@@ -235,44 +233,56 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 			}
 		}
 	}
-	// Reading the manifests costs a request each, so it is for a store that has
-	// fonts and a sweep that may judge them.
-	if len(fonts) > 0 && !state.fonts && !found.partial {
-		named := map[string]bool{}
-		readAll := true
-		for _, key := range kept {
-			sums, err := readManifest(ctx, assets, key)
-			if err != nil {
-				readAll = false
-				w.Log.Warn("a fonts manifest could not be read, so no font of this store is removed", "store", uri, "manifest", key, "error", err)
-				break
-			}
-			for _, sum := range sums {
-				named[subtitles.FontKey(sum)] = true
-			}
-		}
-		if readAll {
-			for _, object := range fonts {
-				if !named[object.Key] {
-					remove = append(remove, object)
-				}
-			}
-		}
-	}
 	removed := map[string]int{}
-	var failure error
-	for _, object := range remove {
-		var gone bool
-		if gone, failure = w.deleteAsset(ctx, locks, uri, assets, object.Key, state.began); failure != nil {
-			break
-		}
-		if gone {
-			removed[assetKind(object.Key)]++
-		}
+	spared, failure := w.deleteOrphans(ctx, locks, uri, assets, remove, state.began, removed)
+	// A font is reached only through a manifest, so the fonts are judged last, by
+	// every manifest that stays: one meant to be removed and spared included.
+	if failure == nil && len(fonts) > 0 && !state.fonts && !found.partial {
+		orphans := w.unnamedFonts(ctx, uri, assets, fonts, append(kept, spared...))
+		_, failure = w.deleteOrphans(ctx, locks, uri, assets, orphans, state.began, removed)
 	}
 	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"], "images", removed["images"],
 		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"])
 	return failure
+}
+
+// deleteOrphans removes each object that is still wanted by nothing, counts by
+// kind those it removed, and returns the manifests it spared. It stops at the
+// first failure.
+func (w *Worker) deleteOrphans(ctx context.Context, locks *assetLocks, uri string, assets store.Store, orphans []store.Object,
+	began time.Time, removed map[string]int) (spared []string, err error) {
+	for _, object := range orphans {
+		gone, err := w.deleteAsset(ctx, locks, uri, assets, object.Key, began)
+		if err != nil {
+			return spared, err
+		}
+		kind := assetKind(object.Key)
+		switch {
+		case gone:
+			removed[kind]++
+		case kind == "manifests":
+			spared = append(spared, object.Key)
+		}
+	}
+	return spared, nil
+}
+
+// unnamedFonts are the fonts that none of the manifests names. Reading them
+// costs a request each, so it is for a store that has fonts and a sweep that may
+// judge them. With one that can't be read, no font is unnamed.
+func (w *Worker) unnamedFonts(ctx context.Context, uri string, assets store.Store, fonts []store.Object, manifests []string) []store.Object {
+	named := map[string]bool{}
+	for _, key := range manifests {
+		sums, err := readManifest(ctx, assets, key)
+		if err != nil {
+			w.Log.Warn("a fonts manifest could not be read, so no font of this store is removed", "store", uri, "manifest", key, "error", err)
+			return nil
+		}
+		for _, sum := range sums {
+			named[subtitles.FontKey(sum)] = true
+		}
+	}
+	return slices.DeleteFunc(fonts, func(font store.Object) bool { return named[font.Key] })
 }
 
 // deleteAsset removes an orphan of the sweep's listing unless it has been put
@@ -415,14 +425,10 @@ func (a *assetLocks) close() {
 // it or ended since the sweep began.
 func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began time.Time) (bool, error) {
 	if kind == "fonts" {
-		var wanted bool
-		err := w.Pool.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'fonts'
-				AND (state IN ('queued', 'running') OR ended_at >= $1))
-			OR EXISTS (SELECT 1 FROM media_sources source
-				WHERE NOT EXISTS (SELECT 1 FROM checked_sources checked WHERE checked.id = source.id
-					AND checked.reading_state IN `+tracksKnown+`))`, began).Scan(&wanted)
-		return wanted, err
+		var running bool
+		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'fonts'
+			AND (state IN ('queued', 'running') OR ended_at >= $1))`, began).Scan(&running)
+		return running, err
 	}
 	uid, err := uuid.Parse(id)
 	if err != nil {

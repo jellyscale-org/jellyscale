@@ -41,13 +41,21 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-01: a check still running saw a loss of its own
+
+`TestAFilmFoundAgainThatVanishesAgainQueuesAnotherScan` failed once in a whole run of `internal/collection`: `no the loss within 1m30s`.
+
+- Cause: its setup waited only for the one film it replaces, then removed three others whose first checks could still be to come. A check that finds its file gone before the scan has written the film as held rightly records that too. A held copy is not checked again, so more than one copy stayed missing and "exactly one" never came.
+- Shown: with the first probe of one of the three held until the scan had run, it fails with the same message, all four copies missing, the replaced one among them: the awaited sighting was recorded.
+- Changed: the setup waits until the readers have nothing left to do before it removes a film.
+
 ### 2026-12-01: a further scan was blamed for the readers' first checks
 
 `TestAFolderThatNamedAFileGoesOnNamingIt/disk` failed again with `a further scan rewrote rows`.
 
 - Cause: its scenario runs faster than the readers' 2 s poll. In 25 instrumented runs none of its three films had been claimed when the marks were taken, so whether the first checks fell between the marks and the comparison turned on timing. Forced between them, with a trigger logging every update of a file's row, the only writes were the three checks' commits; the scan wrote nothing.
 - Changed: the test waits until no copy is unchecked or leased and no reading waits or is leased before it takes the marks.
-- `TestARescanWritesNoTitleOrFileRowThatDidNotChange` takes marks the same way with no such wait. It has not been seen to fail.
+- `TestARescanWritesNoTitleOrFileRowThatDidNotChange` took marks the same way with no such wait. It was not seen to fail by chance; with the first probes held until after the marks, it fails with `a rescan of an unchanged collection rewrote rows`. It now waits too.
 - An instrument that writes has to be allowed to: the first trigger logged to a table the server's user could not write, so every check rolled back and looked like a reader that never ran.
 
 ### 2026-11-30: a check of a disguised subtitle file passed without the fix

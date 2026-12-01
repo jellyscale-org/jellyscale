@@ -53,6 +53,11 @@ func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error 
 	if changed.disc {
 		return attachDisc(ctx, tx, changed)
 	}
+	if changed.stored != nil {
+		if err := detachDisc(ctx, tx, changed.ID); err != nil {
+			return err
+		}
+	}
 	// A file followed to another place was not seen there by uncheckListed.
 	if changed.stored != nil && changed.stored.Token != changed.Token {
 		return uncheckMoved(ctx, tx, changed.ID, changed.Token)

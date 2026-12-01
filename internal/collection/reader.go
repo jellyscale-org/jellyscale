@@ -49,17 +49,24 @@ type takeWork func(context.Context) (bool, error)
 
 // Run keeps the readers busy until ctx ends.
 func (reader *Reader) Run(ctx context.Context) {
-	checks := []takeWork{reader.nextCheck(false), reader.nextBesideCheck}
-	// In order: checks, then first reads, then what is read again.
-	general := append(slices.Clone(checks),
-		reader.nextFirstRead, reader.nextBeside(false), reader.nextReading,
-		reader.nextBeside(true), reader.nextCheck(true))
+	general, checks := reader.takes()
 	var workers sync.WaitGroup
 	for range generalReaders {
 		workers.Go(func() { reader.work(ctx, general) })
 	}
 	workers.Go(func() { reader.work(ctx, checks) })
 	workers.Wait()
+}
+
+// takes are the kinds of work a general reader takes, and those the reader
+// that only checks takes.
+func (reader *Reader) takes() (general, checks []takeWork) {
+	checks = []takeWork{reader.nextCheck(false), reader.nextBesideCheck}
+	// In order: checks, then first reads, then what is read again.
+	general = append(slices.Clone(checks),
+		reader.nextFirstRead, reader.nextBeside(false), reader.nextReading,
+		reader.nextBeside(true), reader.nextCheck(true))
+	return general, checks
 }
 
 func (reader *Reader) work(ctx context.Context, takes []takeWork) {
@@ -81,8 +88,11 @@ func (reader *Reader) work(ctx context.Context, takes []takeWork) {
 }
 
 // next takes one piece of work, if there is any of the kinds this reader takes,
-// and does it.
+// and does it. With nothing due at all it asks that one question and no more.
 func (reader *Reader) next(ctx context.Context, takes []takeWork) (worked bool, err error) {
+	if due, err := reader.anyDue(ctx); err != nil || !due {
+		return false, err
+	}
 	for _, end := range []func(context.Context) error{reader.endLapsed, reader.endLapsedChecks, reader.endLapsedBesideChecks} {
 		if err := end(ctx); err != nil {
 			return false, err

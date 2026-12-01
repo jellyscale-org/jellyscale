@@ -3,6 +3,7 @@ package collection
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 
@@ -13,6 +14,14 @@ import (
 // errReplaced is a copy whose file now holds other content. Matching it is the
 // scan's, so the copy stays unchecked.
 var errReplaced = errors.New("the file was replaced")
+
+// errMovedOn is a copy being checked again, still in use, whose file has another
+// version than the one it was checked at.
+var errMovedOn = errors.New("another version of the file was seen")
+
+// errOurFault is a fault of the server's own, such as its database failing a
+// statement. It says nothing of the film.
+var errOurFault = errors.New("the server failed during a check")
 
 // examined is what an attempt found of the file as it is now.
 type examined struct {
@@ -50,6 +59,11 @@ func (reader *Reader) check(ctx context.Context, job checkJob) {
 		reader.releaseCheck(record, job)
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The copy may be another worker's now.
+	case errors.Is(err, errOurFault):
+		slog.Warn("checking a file failed", "location", job.location, "copy", job.sourceID, "error", err)
+		reader.abandonCheck(record, job)
+	case errors.Is(err, errMovedOn):
+		reader.uncheckMovedOn(record, job, found.token)
 	case timedOut && found.read:
 		found.readError = &library.Limit{What: "time"}
 		reader.finishCheck(record, job, found)
@@ -90,8 +104,11 @@ func (reader *Reader) examine(ctx context.Context, job checkJob) (found examined
 		return found, err
 	}
 	needed, err := reader.mustRead(ctx, job, found)
-	if err != nil || !needed {
-		return found, err
+	if err != nil {
+		return found, fmt.Errorf("%w: %w", errOurFault, err)
+	}
+	if !needed {
+		return found, nil
 	}
 	found.read = true
 	found.probe, found.readError = film.Read(ctx, slog.New(slog.DiscardHandler))
@@ -110,6 +127,10 @@ func (reader *Reader) look(ctx context.Context, job checkJob, found *examined) (
 		return nil, err
 	}
 	found.token, found.size = object.ETag, object.Size
+	// Another version unchecks the copy before anything else is done with it.
+	if job.recheck && object.ETag != job.etag {
+		return nil, errMovedOn
+	}
 	if object.ETag != job.etag || object.Size != job.size {
 		identity, err := contentIdentity(ctx, files, video{Key: job.key, Size: object.Size, Token: object.ETag})
 		if err != nil {

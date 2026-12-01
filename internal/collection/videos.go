@@ -73,8 +73,7 @@ func splitDiscs(objects []store.Object) (videos []video, discs []discFolder) {
 		disc, part, inDisc := discPart(object.Key)
 		if !inDisc {
 			if isVideo(object.Key) {
-				videos = append(videos, video{Key: object.Key, Token: object.ETag, Size: object.Size,
-					Disc: strings.EqualFold(path.Ext(object.Key), ".iso")})
+				videos = append(videos, video{Key: object.Key, Token: object.ETag, Size: object.Size})
 			}
 			continue
 		}
@@ -89,6 +88,13 @@ func splitDiscs(objects []store.Object) (videos []video, discs []discFolder) {
 		discs = append(discs, byKey[key])
 	}
 	return videos, discs
+}
+
+// unreadableKind says whether a video is a disc folder or a disc image, which
+// can't be read yet. An image is otherwise a video file like any other: its name,
+// its place and its content identify it as they do any file.
+func (found video) unreadableKind() bool {
+	return found.Disc || strings.EqualFold(path.Ext(found.Key), ".iso")
 }
 
 // asVideo is the disc folder as one video, whose version is that of all its

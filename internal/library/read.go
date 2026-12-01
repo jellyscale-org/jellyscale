@@ -70,22 +70,22 @@ func (film *Film) withInput(ctx context.Context, use func(string, *servedStore, 
 }
 
 func (film *Film) read(ctx context.Context, input string, reading *readingInput, log *slog.Logger) (Probe, error) {
-	description, isMP4, err := film.mp4Description(ctx)
+	description, chapters, err := film.ownMP4(ctx)
 	if err != nil {
 		return Probe{}, err
 	}
 	var hidden map[int]bool
-	if isMP4 {
+	if description != nil {
 		hidden = description.hidden
 	}
-	probe, parsed, err := probeInput(ctx, input, isMP4, hidden, reading)
+	probe, parsed, err := probeInput(ctx, input, description != nil, hidden, reading)
 	if err != nil {
 		return Probe{}, err
 	}
 	if len(parsed.Streams) > maxTracks {
 		return Probe{}, &Limit{What: "tracks"}
 	}
-	if err := film.readChaptersOf(ctx, &probe, parsed, description); err != nil {
+	if err := readChaptersOf(&probe, parsed, chapters); err != nil {
 		return Probe{}, err
 	}
 	if probe.wantsKeyframes() {
@@ -107,21 +107,37 @@ func (film *Film) indexFile(ctx context.Context) *indexFile {
 		version: film.object.ETag, bounded: &film.index}
 }
 
+// ownMP4 is jellyscale's own reading of an MP4: its description and chapters.
+// Both are nil for any other file, and for an MP4 our parsing can't make out:
+// ffprobe alone then says what it holds, its chapters included, or that it
+// can't be read. Our parsing never fails a film; only a store's fault or a limit
+// of ours ends the reading here.
+func (film *Film) ownMP4(ctx context.Context) (*mp4Description, *mp4ChapterData, error) {
+	description, _, err := film.mp4Description(ctx)
+	var chapters *mp4ChapterData
+	if err == nil && description != nil {
+		chapters, err = film.mp4Chapters(ctx)
+	}
+	switch {
+	case errors.Is(err, errInvalidMP4):
+		return nil, nil, nil
+	case err != nil:
+		return nil, nil, err
+	}
+	return description, chapters, nil
+}
+
 // readChaptersOf puts the chapters in their stored form: jellyscale's own
-// reading of an MP4, which has a description, else the probe's.
-func (film *Film) readChaptersOf(ctx context.Context, probe *Probe, parsed ffprobeOutput, description *mp4Description) error {
-	if description == nil {
+// reading of an MP4, where there is one, else the probe's.
+func readChaptersOf(probe *Probe, parsed ffprobeOutput, own *mp4ChapterData) error {
+	if own == nil {
 		chapters, cut, err := storedChaptersOf(parsed)
 		probe.Chapters = chapters
 		probe.noteLimit("a name", cut)
 		return err
 	}
-	chapterData, err := film.mp4Chapters(ctx)
-	if err != nil {
-		return err
-	}
-	probe.Chapters = chapterData.chapters
-	probe.noteLimit("a name", chapterData.nameCut)
+	probe.Chapters = own.chapters
+	probe.noteLimit("a name", own.nameCut)
 	return nil
 }
 
@@ -180,6 +196,10 @@ func readCutPoints(ctx context.Context, file *indexFile, input string, probe Pro
 	}
 	end, err := readVideoEnd(ctx, input, videoEndRead{lastKeyframe: last, videoNumber: probe.PictureNumber,
 		frameRate: probe.Picture.AverageFrameRate, ignoreChapters: true}, reading)
+	if errors.Is(err, errNoLastPackets) {
+		// A file copied only in part still lists keyframes it doesn't hold.
+		return nil, 0, noIndex("the file holds no picture after the last keyframe its index names")
+	}
 	return keyframes, end, err
 }
 

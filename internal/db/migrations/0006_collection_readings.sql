@@ -43,7 +43,24 @@ CREATE UNIQUE INDEX readings_identity_idx
     ON readings (content_identity, fingerprint) WHERE content_identity <> '';
 CREATE UNIQUE INDEX readings_copy_idx
     ON readings (kind, media_source_id, token) WHERE content_identity = '';
-CREATE INDEX readings_waiting_idx ON readings (retry_at, id) WHERE state = 'waiting';
+-- Workers ask for work all the time. Each index below holds only what one way
+-- of being due can pick, so that asking a library with nothing to do costs the
+-- same however large it is. A reading with a content identity and no
+-- fingerprint is only a first read's lease: no copy ever has it, and one that a
+-- store ended would otherwise be looked at for ever.
+CREATE INDEX readings_waiting_idx ON readings (retry_at, id)
+    WHERE state = 'waiting' AND (content_identity = '' OR fingerprint <> '');
+CREATE INDEX readings_retry_idx ON readings (retry_at)
+    WHERE retry_at IS NOT NULL AND (content_identity = '' OR fingerprint <> '');
+-- It holds the ID too, to be read alone: otherwise the planner walks every
+-- reading that waits by readings_retry_idx instead.
+CREATE INDEX readings_retry_reader_idx ON readings (claimed_reader, id)
+    WHERE retry_at IS NOT NULL AND (content_identity = '' OR fingerprint <> '');
+CREATE INDEX readings_concluded_idx ON readings (reader) WHERE state IN ('read', 'failed') AND retry_at IS NULL;
+CREATE INDEX readings_limited_idx ON readings (limits_revision)
+    WHERE limits_hit <> '{}' OR failed_limit IS NOT NULL;
+CREATE INDEX readings_unfingerprinted_idx ON readings (unfingerprinted_revision)
+    WHERE unfingerprinted_limit IS NOT NULL AND content_identity = '';
 CREATE INDEX readings_leased_idx ON readings (lease_expires_at) WHERE worker IS NOT NULL;
 
 ALTER TABLE media_sources
@@ -68,9 +85,14 @@ ALTER TABLE media_sources
     DROP COLUMN chapters,
     DROP COLUMN image_cues;
 
+-- Stored, so that the planner knows how few copies are unchecked. From the two
+-- columns it would take nearly every copy for one, and read them all.
+ALTER TABLE media_sources
+    ADD COLUMN unchecked boolean NOT NULL GENERATED ALWAYS AS (checked_token IS DISTINCT FROM object_etag) STORED;
+
 CREATE INDEX media_sources_reading_idx ON media_sources (reading_id);
-CREATE INDEX media_sources_unchecked_idx ON media_sources (attempts, added_at DESC)
-    WHERE checked_token IS DISTINCT FROM object_etag;
+CREATE INDEX media_sources_unchecked_idx ON media_sources (retry_at) WHERE unchecked AND state = 'present';
+CREATE INDEX media_sources_unchecked_reader_idx ON media_sources (claimed_reader, id) WHERE unchecked AND state = 'present';
 CREATE INDEX media_sources_leased_idx ON media_sources (lease_expires_at) WHERE worker IS NOT NULL;
 
 -- Side files have their own readings, so changing one never rereads the film.
@@ -92,6 +114,9 @@ CREATE TABLE side_files (
     PRIMARY KEY (media_source_id, key)
 );
 CREATE INDEX side_files_reading_idx ON side_files (reading_id);
+-- One range holds what is due, a file never tried included.
+CREATE INDEX side_files_unchecked_idx ON side_files ((COALESCE(retry_at, '-infinity'))) WHERE checked_token IS NULL;
+CREATE INDEX side_files_leased_idx ON side_files (lease_expires_at) WHERE worker IS NOT NULL;
 
 -- Every file already held is unchecked, so a worker checks and reads each after
 -- an upgrade whether or not the next scan lists it. A disc image or folder is of

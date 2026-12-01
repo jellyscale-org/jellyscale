@@ -248,22 +248,3 @@ func (reader *Reader) leaveUnchecked(ctx context.Context, tx pgx.Tx, job checkJo
 		WHERE id = $1::uuid`, job.sourceID, retryDelay(job.attempts).Seconds(), job.attempts, readerVersion)
 	return err
 }
-
-// releaseCheck gives back a check that a stopping worker cut short. It is not
-// counted, and the copy is due.
-func (reader *Reader) releaseCheck(ctx context.Context, job checkJob) {
-	ctx, cancel := context.WithTimeout(ctx, recordBound)
-	defer cancel()
-	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
-		// A first read holds no lease on its copy, which is left as it was.
-		_, err := tx.Exec(ctx, `UPDATE media_sources SET attempts = attempts - 1, retry_at = clock_timestamp(),
-			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid AND worker = $2`, job.sourceID, reader.Worker)
-		if err != nil {
-			return err
-		}
-		return reader.returnFirstReading(ctx, tx, job)
-	})
-	if err != nil {
-		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "error", err)
-	}
-}

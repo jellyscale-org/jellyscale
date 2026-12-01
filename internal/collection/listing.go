@@ -183,7 +183,7 @@ func (found *listing) add(location string, objects []store.Object) {
 func (found *listing) addBeside(location string, objects []store.Object, files []*foundFile) {
 	index := library.IndexBeside(objects)
 	for _, file := range files {
-		if file.Disc {
+		if file.unreadableKind() {
 			continue
 		}
 		var unused []string

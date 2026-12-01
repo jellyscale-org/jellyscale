@@ -22,19 +22,24 @@ type besideReadingJob struct {
 	readingID, video, checked string
 }
 
-// claimableBesideSQL picks the next reading of a file beside a copy, while the
-// file and its copy are checked. $1 is this worker's locations, $2 the
-// reader's version, $3 the raised limits and $4 whether it is a reread.
-const claimableBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes,
-		r.id::text, m.store_key, s.checked_token, r.attempts, r.claimed_reader
-	FROM readings r JOIN side_files s ON s.reading_id = r.id JOIN checked_sources m ON m.id = s.media_source_id
-	WHERE r.kind <> 'video' AND s.checked_token IS NOT NULL AND m.state = 'present' AND m.location = ANY($1)
+// claimableBesideFromSQL is every reading of a file beside a copy that may be
+// attempted now, while the file and its copy are checked. Its parameters are
+// those of claimableFromSQL.
+const claimableBesideFromSQL = ` FROM readings r JOIN side_files s ON s.reading_id = r.id
+		JOIN checked_sources m ON m.id = s.media_source_id
+	WHERE r.id = ANY(` + dueReadingsSQL + `)
+		AND r.kind <> 'video' AND s.checked_token IS NOT NULL AND m.state = 'present' AND m.location = ANY($1)
 		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
-		AND r.worker IS NULL AND (r.state = 'read') = $4
+		AND r.worker IS NULL
 		AND (r.state = 'waiting' OR r.state = 'read' AND r.reader < $2
 			OR r.state = 'failed' AND (r.reader < $2 OR r.retry_at IS NOT NULL)
 			OR r.state IN ('read', 'failed') AND ` + raisedLimitSQL + `)
-		AND (r.claimed_reader < $2 OR r.retry_at IS NULL OR r.retry_at <= clock_timestamp())
+		AND (r.claimed_reader < $2 OR r.retry_at IS NULL OR r.retry_at <= clock_timestamp())`
+
+// claimableBesideSQL picks the next of them: with $5 one to be read again.
+const claimableBesideSQL = `SELECT s.media_source_id::text, m.location, s.key, s.partner_key, s.changes,
+		r.id::text, m.store_key, s.checked_token, r.attempts, r.claimed_reader` + claimableBesideFromSQL + `
+		AND (r.state = 'read') = $5
 	ORDER BY r.attempts, m.added_at DESC, s.media_source_id, s.key
 	FOR UPDATE OF r SKIP LOCKED LIMIT 1`
 
@@ -45,7 +50,7 @@ func (reader *Reader) claimBeside(ctx context.Context, reread bool) (*besideRead
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var next besideReadingJob
 		var claimedBy int
-		err := tx.QueryRow(ctx, claimableBesideSQL, reader.locationNames(), readerVersion, raisedLimits, reread).Scan(
+		err := tx.QueryRow(ctx, claimableBesideSQL, append(reader.queueArguments(), reread)...).Scan(
 			&next.sourceID, &next.location, &next.key, &next.partner, &next.changes,
 			&next.readingID, &next.video, &next.checked, &next.attempts, &claimedBy)
 		if errors.Is(err, pgx.ErrNoRows) {

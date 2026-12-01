@@ -141,7 +141,7 @@ func (known *catalogue) take(file *foundFile, taken *row) {
 	taken.Location, taken.Key = file.Location, file.Key
 	taken.Token, taken.Size, taken.Identity = file.Token, file.Size, file.Identity
 	taken.ReadKey, taken.State, taken.Awaited = file.read.key(), statePresent, false
-	taken.disc = file.Disc
+	taken.disc = file.unreadableKind()
 }
 
 func (known *catalogue) moveRow(moved *row, to string) {
