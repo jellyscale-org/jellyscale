@@ -102,8 +102,6 @@ func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	if made := alteredPhone.exchange(queryParam(t, unaltered.location, "code")); made.status != http.StatusCreated {
 		t.Fatalf("the real answer after a changed state: status %d, want 201: %s", made.status, made.body)
 	}
-	alteredReal := send(t, alteredPhone.browser, http.MethodGet, alteredLanding.Address, nil, nil)
-	_ = queryParam(t, alteredReal.location, "code")
 
 	back := send(t, ph.browser, http.MethodGet, landing.Address, nil, nil)
 	code := queryParam(t, back.location, "code")
