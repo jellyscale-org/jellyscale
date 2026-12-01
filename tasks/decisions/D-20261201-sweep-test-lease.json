@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-sweep-test-lease",
+  "date": "2026-12-01",
+  "by": "tech-lead",
+  "task": "delivery",
+  "brief": "A sweep test that failed in CI when a database answer was slow, and the rig default behind it.",
+  "tradeoff": "This test no longer runs with the rig's 3 s lease, so it does not cover a lease given up at 3 s during a sweep; the lease tests cover that.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The sweep-between-deletes test runs its worker at production's lease and heartbeat (10 s, 3 s) as its own PR; the rig's default worker lease, which three recorded failures point to, is decided at the rig level in one backlog item after the owner's pattern report, not by editing the other 83 tests."
+}
