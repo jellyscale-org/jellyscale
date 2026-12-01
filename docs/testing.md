@@ -31,11 +31,17 @@ These classes of test caused most of the failures that reached the merge queue.
 - **Wait for your own state.** In a forced interleaving, every wait is for a state only the test's next step can end, asked of the one session it means, never of "any session that waits": background work asks for the same rows.
 - **Leave the shared database as the migrations made it.** A trigger, function or setting a test adds is removed in a cleanup registered before it is made.
 - **A test that shortens a production timing says what that could hide**, and when the claim is about how soon something happens, one test runs at the production timing.
-- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed.
+- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed. Until the whole of `internal/transcode` fits an agent's time, run its unit tier and all of every file you touched or whose helper you changed; the merge queue runs the rest.
 - **ffmpeg 6.1 behaves differently.** CI runs the oldest supported ffmpeg, and a newer local one hides what it does differently. Run tests of ffmpeg arguments, probing or fixtures under `test/ffmpeg61.sh` before the queue does.
 - **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole package, not alone.
 - **Concurrency needs real processes or real contention.**
 - **A CI failure is never fixed with a skip, a retry or a longer timeout.** A test that fails beside others and passes alone is fixed at its cause.
+
+- **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
+- **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
+- **Never assert a count of bytes an asynchronous reader took.** Assert which ranges were opened.
+- **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error.
+- **Fix the class.** When a cause is proved, search for its siblings and fix them in the same change, or list each with why it is safe.
 
 ## Recording a failure
 
