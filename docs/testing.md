@@ -99,6 +99,17 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - Before reading such a failure as a change's, look for those log lines in the whole run, and at the machine's memory and load.
 - An out-of-memory kill anywhere in the service or scope that started a run can stop the run with it, without a test failing. The system journal says whether it did.
 
+### 2026-12-01: a sweep test failed with two objects stored, on a runner with few CPUs
+
+`TestAViewerWhoAsksForASpecBetweenTwoDeletesOfItsSweepKeepsEverySegmentTheirJobStores/posix/a_segment_already_deleted` (`internal/transcode`) failed in a PR run with `the job stored [.../0.mp4 .../init.mp4]: too few to take a viewer's request between the third delete and the rest`, after `transcode heartbeat failed ... timeout: context deadline exceeded`, `a finished segment is kept until it can be recorded ... the renewal was not answered` and `stopping ffmpeg reason="interrupted: the lease was not renewed in time"`. The seaweedfs and garage subtests of that run passed, and the code under test was unchanged.
+
+- Cause: the test, not the application. It is the rig's lease again (the entry above): a worker whose renewals are not answered for 2.85s (a 3s lease less lease/20) ends its job, and each renewal is bounded at 100ms. The film's job ended with the segments it had stored, and the test counted them.
+- Forced: a Postgres trigger that sleeps 150ms in every update of a running job's row once it has stored two segments, which only delays renewals (the test never reads a duration). The unchanged test failed 3 of 3 subtests with that message and that log. With the delay on every update from the start, it failed earlier, in the first fetch (`jobs kept ending without the segment`).
+- Not reproduced by CPU load alone: with the test and its Postgres pinned to 2 CPUs under 6 busy loops, and to 1 CPU under 16, it passed with no heartbeat failure (why is a guess, not measured: Linux may serve a process that mostly waits first). So what stalled the runner's database for about 3s is not shown; a disk or memory stall, as in the entry above, would fit.
+- Application: not at fault in what the log shows. Production bounds a renewal at 1.5s and cuts at 9.5s, and gives up on the same rule (the failover tests run workers with those timings; not re-run here). Not found: a rule that is too eager, or a missing retry (a failed renewal is retried at once and then every heartbeat/10 until the cut).
+- Changed: the test's worker keeps production's timings (10s lease, 3s heartbeat) as other tests do. Under the same forcing it passed 3 of 3. It still fails 3 of 3 against a build whose sweep deletes the rest of a spec without asking again for a viewer. What this hides: a lease given up at 3s while a sweep is under test; the lease tests cover that with the rig's timings. A database stalled for over 9.5s still ends the job, and that is right.
+- Not changed: 83 other uses of `r.worker(t, nil)` have the same 2.85s exposure when their job runs for seconds. The rig's default is one backlog item (BL-20261201-rig-worker-lease), decided after the pattern review, not 83 edits.
+
 ### 2026-11-29: a refused newcomer is admitted when the admission test is the first to use the kit's counter
 
 `TestAWatchedFilmsHoldDoesNotDependOnWhichRowsAreLive/helpers_only,_on_both_workers_(...)/sdr1080` (`internal/transcode`) fails with `a refused newcomer changed the jobs`: a helper is cancelled and a job queued.
