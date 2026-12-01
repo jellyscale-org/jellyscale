@@ -32,5 +32,5 @@
   "dependsOn": [
     "JS-310"
   ],
-  "notes": "Moved from stage 4 to stage 1 by the owner (D-20261128-tv-approval-stage-one). Second stop: with JS-308 to JS-311, Octave builds sign-in on the TV and the web and playback of films a device plays as they are. The fresh proof replaces the password re-entry; if PocketID or a standard provider can't be made to ask again, come back to the product owner, don't drop it."
+  "notes": "Moved from stage 4 to stage 1 by the owner (D-20261128-tv-approval-stage-one). Second stop: with JS-308 to JS-311, Octave builds sign-in on the TV and the web and playback of films a device plays as they are. The fresh proof replaces the password re-entry; if PocketID or a standard provider can't be made to ask again, come back to the product owner, don't drop it. Reuses the fresh-proof check JS-310 builds: the ID token's auth_time no earlier than 60 seconds before the sign-in began and no later than 60 seconds after now, otherwise provider-did-not-ask; don't build a second one. The approval page's code stays in the query through a web sign-in's return, which keeps path and query."
 }

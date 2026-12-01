@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-web-signin-design-2",
+  "date": "2026-12-01",
+  "by": "tech-lead",
+  "task": "JS-310",
+  "brief": "Details of the web sign-in design: the code's life, storage clearing, telling a viewer a sign-in ended by time, and the pending cookie's name.",
+  "tradeoff": "Octave, not the server, tells a viewer a browser sign-in ended by time, in hedged words.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The finish code lives 60 seconds; signOut sends no Clear-Site-Data and Octave clears its own storage; a time-ended web sign-in is told by Octave from the times it keeps and the contract's stated limits, with no ended-sign-in table, no 31-day cookie and no timed-out reason; web sign-in gets its own pending cookie name and phones' is untouched, so no fallback is kept."
+}

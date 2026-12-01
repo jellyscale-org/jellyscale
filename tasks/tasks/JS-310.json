@@ -4,16 +4,17 @@
   "phase": 1,
   "description": "Serves PRODUCT.md: \"A viewer signs in through the operator's identity provider\" and \"Access is enforced everywhere\", and People rule 6: \"Octave Web's sign-in is a cookie page scripts cannot read.\" Octave Web can't sign in to the new server, and it is where a TV is approved from and the admin area is reached (#301, #318).",
   "acceptanceCriteria": [
-    "A viewer signs in to Octave Web, served by the server, through the identity provider, and comes back to the page they were on; nothing the page's scripts can read signs anyone in.",
-    "A request from another site, or from another service on the same host name, can't act as the viewer; the protection does not rest on cookie rules alone.",
+    "A viewer signs in to Octave Web, at the server's address, through the identity provider, and comes back to the page they were on; nothing the page's scripts can read signs anyone in.",
+    "A request from another site, or from a service at another address on the same host name (another port or name), can't act as the viewer; a service sharing the server's own address (same host, port and scheme) can't be separated by any browser, and the documentation says jellyscale needs an address of its own; the protection does not rest on cookie rules alone.",
     "Octave Web's sign-in is never accepted in a link or in place of a native app's sign-in.",
-    "Signing out ends it; it also ends after a stated idle time and a stated longest time.",
+    "Signing out ends it; it also ends after 14 days unused and 30 days after signing in, however much it is used; these are fixed, not settings.",
     "However a web sign-in ended (signed out there or from another device, by time, by removal, or the account turned off), an open provider session alone signs no one at that browser back in: the person proves who they are, within the provider's limits. Phones don't promise this: a browser still signed in to the provider asks only for Allow, and the documentation says that signing in as someone else, or after being refused, means signing out at the provider first (D-20261129-octave-triage-2).",
-    "Films, pictures and subtitles play in Chromium and Firefox with this sign-in, directly and behind a proxy that ends HTTPS.",
+    "The contract fixes the rules the media, subtitle and picture links follow for a browser's sign-in, so a browser's player needs no header or setting it can't send. That films, pictures and subtitles play in Chromium and Firefox, directly and behind a proxy that ends HTTPS, is proven by the tasks that build those links (JS-306, JS-308, JS-314, JS-327).",
     "A web sign-in is in the person's list of devices and is signed out from it like any other (JS-339) (D-20261128-signin-allow-only-plan).",
-    "Proven with PocketID in Chromium and Firefox, on a computer and at a phone's screen size.",
-    "The operator documentation says what addresses the server and the identity provider need, and what a proxy must pass. Both are HTTPS, plain HTTP being only for the server's own device; the server sends no phone or browser to a plain-HTTP address elsewhere, and says why it won't (D-20261129-octave-triage-2).",
-    "No answer about who a person is, or about their devices, is kept by a browser or anything in between to be shown again."
+    "Proven with PocketID in Chromium and Firefox, on a computer and at a phone's screen size, with a test page served at the server's address by the test proxy, the passkey step done by automation in both browsers (Playwright's credentials, or geckodriver 0.37 or later with Firefox 152 or later); the same is proven again with the real Octave Web in JS-317.",
+    "The operator documentation says what addresses the server and the identity provider need, and what a proxy must pass: jellyscale needs a host name of its own, not a path on one shared with another service. Both are HTTPS, plain HTTP being only for the server's own device; the server sends no phone or browser to a plain-HTTP address elsewhere, and says why it won't (D-20261129-octave-triage-2).",
+    "No answer about who a person is, or about their devices, is kept by a browser or anything in between to be shown again.",
+    "An app can tell a viewer that their browser sign-in most likely ended by time: the contract states the two limits (14 days unused, 30 days at most) and what an app keeps to know when they passed, and the documentation says so. The server does not say why a sign-in ended, since a sign-out from another device at about the same time looks the same; telling the viewer, in hedged words, is Octave's (D-20261201-web-signin-times)."
   ],
   "domains": [
     "People",
@@ -29,5 +30,5 @@
     "JS-339",
     "JS-340"
   ],
-  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339."
+  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339. A web sign-in's return gives the page a single-use code, not a session (the design). Telling a viewer that a sign-in most likely ended by time is Octave's (D-20261201-web-signin-times)."
 }

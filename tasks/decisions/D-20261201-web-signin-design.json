@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-web-signin-design",
+  "date": "2026-12-01",
+  "by": "tech-lead",
+  "task": "JS-310",
+  "brief": "How a browser's sign-in is carried and finished so that a service on another port of the same host can't obtain a session.",
+  "tradeoff": "One more operation and a code in the address for under a minute.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The page key is bound at the start of web sign-in, but only a same-origin POST carrying the single-use code, the key and the pending cookie creates the session and sets the cookie, so a service on another port of the same host cannot obtain a session; the cookie is __Host-jellyscale with Path=/ (unprefixed on plain-HTTP loopback); wrong-origin and provider-did-not-ask are new reasons; the Firefox passkey proof uses Playwright credentials or geckodriver 0.37+ with Firefox 152+, with no person needed."
+}

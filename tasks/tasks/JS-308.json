@@ -14,7 +14,7 @@
     "An app can always find out that its playback has ended and why, even with a player that doesn't report a refused link.",
     "Positions the app reports reach the viewer's history; a playback that stops reporting for long enough has ended and never revives, and Play then starts again at the place without an error.",
     "A film with no sound plays.",
-    "Proven on Media3 on an Android TV and an Android phone emulator, and on hls.js in Chromium, with the time from Play to the first picture measured and stated for each."
+    "Proven on Media3 on an Android TV and an Android phone emulator, and on hls.js in Chromium and in Firefox, the browsers with a browser's sign-in, directly and behind a proxy that ends HTTPS and rewrites the host, with the time from Play to the first picture measured and stated for each."
   ],
   "domains": [
     "Playback",
