@@ -91,7 +91,9 @@ The provider is told only of sign-ins and their renewals: nothing about films or
 
 ## When sign-ins fail
 
-The server's log counts refused sign-ins by reason. For `provider-unavailable` and `provider-refused` it also says why, in lines such as `Failed the provider did not answer in signIn` or `Failed the ID token names another issuer in signInReturn`. A periodic check that fails says `Could not check a sign-in at the provider` with its cause.
+The server's log counts refused sign-ins by reason. For `provider-unavailable`, `provider-refused` and `too-busy` it also says why, in counted per-minute lines such as `Failed the provider did not answer in signIn`, `Failed the ID token names another issuer in signInReturn`, `Failed the provider's discovery document names a non-HTTPS address in signIn`, `Failed the provider redirected to a non-HTTPS address in signInReturn`, or when a sign-in or connection bound is reached (`Failed the connection bound was reached in api`, `Failed a request header timed out in api`, `Failed a response write timed out in api`, `Failed a request timed out in createDevice`, `Failed the provider discovery bound was reached in signIn`, `Failed the provider sign-in bound was reached in signInReturn`, `Failed the sign-in request bound was reached in createDevice`). A periodic check that fails says `Could not check a sign-in at the provider` with its cause; one that renews the sign-in but cannot confirm groups says `Could not confirm operator status at the provider; keeping the last known answer`; a check pass that runs longer than its 1-minute interval says `Account checks are delayed`.
+
+The server talks to the identity provider only over HTTPS, except plain HTTP on `localhost`, `127.0.0.1` or `::1` when `identity.issuer` itself uses plain HTTP on loopback, and refuses back-channel redirects. Per `api` replica, the server enforces a 10 s header read timeout, 15 s request read timeout, 20 s `signInReturn` backend deadline, 30 s write timeout, 32 KiB header ceiling, 1,024 concurrent TCP connections (evicting the oldest idle keep-alive connection first, then the oldest active non-verified connection — pre-header or unverified — before refusing new ones, never evicting verified signed-in requests in flight or the incoming connection), 4 concurrent `createDevice` database transactions (500 ms wait), 1 in-flight discovery fetch with a 5 s failure cooldown, cluster-wide single-use pending sign-ins, and 8 concurrent sign-in provider exchanges (ordered wait up to 2 s, queue cap 16).
 
 ## Accounts
 
@@ -106,7 +108,7 @@ These run from the deployment, write the database only, and work with the provid
 | `jellyscale account sign-out --account ID --device DEVICE --config FILE` | Ends that device. The account and its other devices stay signed in. |
 | `jellyscale account sign-out --account ID --all --config FILE` | Ends all its devices. The account stays on. |
 
-The `check` column says whether a removal at the provider is being noticed: `ok`, `failing since <time>`, `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices.
+The `check` column says whether removals and operator status at the provider are being confirmed: `ok`, `failing since <time>`, `unconfirmed since <time> (operator status)`, `delayed since <time>`, `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices. Account commands accept account IDs in capitals or small letters.
 
 ## A device you don't recognise
 

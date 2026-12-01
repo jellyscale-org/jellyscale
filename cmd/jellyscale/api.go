@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
@@ -52,14 +50,10 @@ func runAPI(args []string) {
 	}
 	fmt.Printf("Listening on %s.\n", listener.Addr())
 
-	httpServer := &http.Server{
-		Handler:           server,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          log.New(serverErrors{}, "", 0),
-	}
+	httpServer, connPool := contract.NewHTTPServer(server, contract.ServerLimits{})
+	httpServer.ErrorLog = log.New(serverErrors{}, "", 0)
 	serveErrors := make(chan error, 1)
-	go func() { serveErrors <- httpServer.Serve(listener) }()
+	go func() { serveErrors <- httpServer.Serve(connPool.Wrap(listener)) }()
 
 	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
 	if err != nil {

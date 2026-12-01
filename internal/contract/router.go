@@ -13,6 +13,7 @@ import (
 // ServeHTTP routes only paths and methods the joined contract declares. A
 // caller the contract does not name is never served without a sign-in.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	markConnPhase(request.Context(), phaseUnverified)
 	if !server.ready.Load() {
 		server.refuse(writer, "unavailable", "")
 		return

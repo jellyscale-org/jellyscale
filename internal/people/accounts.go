@@ -27,7 +27,7 @@ type Account struct {
 	State      string
 	IsOperator bool
 	Devices    int
-	Check      string // Whether removals at the provider are being noticed.
+	Check      string // Whether removals and operator status at the provider are confirmed.
 }
 
 // Accounts lists every account.
@@ -37,9 +37,10 @@ func Accounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity)
 	rows, err := pool.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.groups,
 			(SELECT count(*) FROM devices WHERE devices.account_id = accounts.id),
 			EXISTS (SELECT 1 FROM provider_grants WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2),
-			newest.found IS NOT NULL, newest.failing_since
+			newest.found IS NOT NULL, newest.failing_since, coalesce(newest.groups_unconfirmed, false),
+			newest.check_at, coalesce(newest.check_at <= now() - interval '5 minutes', false)
 		FROM accounts LEFT JOIN LATERAL (
-			SELECT true AS found, failing_since FROM provider_grants
+			SELECT true AS found, failing_since, groups_unconfirmed, check_at FROM provider_grants
 			WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2 AND NOT unopened
 			ORDER BY created_at DESC, id DESC LIMIT 1
 		) AS newest ON true
@@ -50,17 +51,17 @@ func Accounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Account, error) {
 		var account Account
 		var groups []string
-		var configured, checkable bool
-		var failingSince *time.Time
+		var configured, checkable, groupsUnconfirmed, delayed bool
+		var failingSince, checkAt *time.Time
 		err := row.Scan(&account.ID, &account.Issuer, &account.Subject, &account.Name, &account.Email, &account.State, &groups,
-			&account.Devices, &configured, &checkable, &failingSince)
+			&account.Devices, &configured, &checkable, &failingSince, &groupsUnconfirmed, &checkAt, &delayed)
 		account.IsOperator = isOperator(identity, account.Issuer, account.Subject, groups)
-		account.Check = checkWords(account.Devices, configured, checkable, failingSince)
+		account.Check = checkWords(account.Devices, configured, checkable, failingSince, groupsUnconfirmed, checkAt, delayed)
 		return account, err
 	})
 }
 
-func checkWords(devices int, configured, checkable bool, failingSince *time.Time) string {
+func checkWords(devices int, configured, checkable bool, failingSince *time.Time, groupsUnconfirmed bool, checkAt *time.Time, delayed bool) string {
 	switch {
 	case devices == 0:
 		return "-"
@@ -68,36 +69,43 @@ func checkWords(devices int, configured, checkable bool, failingSince *time.Time
 		return "not checked (other provider or client)"
 	case !checkable:
 		return "not checked (seal key changed)"
+	case failingSince != nil && groupsUnconfirmed:
+		return "unconfirmed since " + failingSince.UTC().Format(time.RFC3339) + " (operator status)"
 	case failingSince != nil:
 		return "failing since " + failingSince.UTC().Format(time.RFC3339)
+	case delayed && checkAt != nil:
+		return "delayed since " + checkAt.UTC().Format(time.RFC3339)
 	}
 	return "ok"
 }
 
 // TurnOff turns an account off and ends its sign-ins at once.
 func TurnOff(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
-	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		if _, err := tx.Exec(ctx, `UPDATE accounts SET state = 'off', updated_at = now() WHERE id = $1`, accountID); err != nil {
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET state = 'off', updated_at = now() WHERE id = $1`, id); err != nil {
 			return 0, err
 		}
-		return endSignIns(ctx, tx, accountID)
+		return endSignIns(ctx, tx, id)
 	})
 }
 
 // TurnOn turns an account on. It signs nobody in.
 func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
-	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		_, err := tx.Exec(ctx, `UPDATE accounts SET state = 'active', updated_at = now() WHERE id = $1`, accountID)
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
+		_, err := tx.Exec(ctx, `UPDATE accounts SET state = 'active', updated_at = now() WHERE id = $1`, id)
 		return 0, err
 	})
 }
 
 // AccountDevices lists one account's devices, newest sign-in first.
 func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) ([]Device, error) {
+	if !deviceIDShape.MatchString(accountID) {
+		return nil, ErrNoAccount
+	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var id string
-	err := pool.QueryRow(ctx, `SELECT id FROM accounts WHERE id::text = $1`, accountID).Scan(&id)
+	err := pool.QueryRow(ctx, `SELECT id FROM accounts WHERE id = $1::uuid`, accountID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNoAccount
 	}
@@ -112,8 +120,8 @@ func SignOutOne(ctx context.Context, pool *pgxpool.Pool, accountID, deviceID str
 	if !deviceIDShape.MatchString(deviceID) {
 		return DeviceNotFound
 	}
-	_, err := changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		ended, err := endDevice(ctx, tx, accountID, deviceID)
+	_, err := changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
+		ended, err := endDevice(ctx, tx, id, deviceID)
 		if err != nil {
 			return 0, err
 		}
@@ -127,26 +135,28 @@ func SignOutOne(ctx context.Context, pool *pgxpool.Pool, accountID, deviceID str
 
 // SignOutAll ends an account's sign-ins and leaves it on.
 func SignOutAll(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, error) {
-	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		return endSignIns(ctx, tx, accountID)
+	return changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
+		return endSignIns(ctx, tx, id)
 	})
 }
 
 // changeAccount runs change with the account locked, and returns how many
 // devices it ended.
-func changeAccount(ctx context.Context, pool *pgxpool.Pool, accountID string, change func(context.Context, pgx.Tx) (int64, error)) (int64, error) {
+func changeAccount(ctx context.Context, pool *pgxpool.Pool, accountID string, change func(context.Context, pgx.Tx, string) (int64, error)) (int64, error) {
+	if !deviceIDShape.MatchString(accountID) {
+		return 0, ErrNoAccount
+	}
 	var ended int64
 	err := inTransaction(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// Compared as text, so that an id of any shape is only ever not found.
 		var id string
-		err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id::text = $1 FOR UPDATE`, accountID).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE id = $1::uuid FOR UPDATE`, accountID).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoAccount
 		}
 		if err != nil {
 			return err
 		}
-		ended, err = change(ctx, tx)
+		ended, err = change(ctx, tx, id)
 		return err
 	})
 	return ended, err

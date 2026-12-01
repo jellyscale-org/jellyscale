@@ -11,8 +11,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,12 +30,13 @@ type Refusal string
 
 func (refusal Refusal) Error() string { return string(refusal) }
 
-// Failure is a refusal that comes of the provider or the connection to it, with
-// what the log may say of why: fixed words, never a request's, the provider's or
-// a library's text.
+// Failure is a refusal that comes of the provider, the connection to it, or a
+// reached bound, with what the log may say of why: fixed words, never a
+// request's, the provider's or a library's text.
 type Failure struct {
 	Refusal Refusal
 	Cause   string
+	Bound   string // Optional counted bound cause logged alongside Cause.
 }
 
 func (failure Failure) Error() string { return string(failure.Refusal) + ": " + failure.Cause }
@@ -53,11 +56,18 @@ const (
 	ProviderRefused     Refusal = "provider-refused"
 	ProviderCannotRenew Refusal = "provider-cannot-renew"
 	PermissionLeftOut   Refusal = "permission-left-out"
+	TooBusy             Refusal = "too-busy"
 )
 
 const (
-	databaseWait = 5 * time.Second
-	providerWait = 10 * time.Second
+	databaseWait         = 5 * time.Second
+	providerWait         = 10 * time.Second
+	discoveryCooldown    = 5 * time.Second
+	exchangeConcurrency  = 8
+	exchangeQueueLimit   = 16
+	exchangeQueueWait    = 2 * time.Second
+	createDeviceMaxConns = 4
+	createDeviceWait     = 500 * time.Millisecond
 )
 
 // Settings are how this installation reaches its identity provider.
@@ -70,11 +80,18 @@ type Settings struct {
 
 // Service signs people in and keeps their sign-ins.
 type Service struct {
-	pool       *pgxpool.Pool
-	settings   Settings
-	sealer     cipher.AEAD
-	client     *http.Client // Every request to the provider.
-	discovered atomic.Pointer[oidc.Provider]
+	pool             *pgxpool.Pool
+	settings         Settings
+	issuerURL        *url.URL
+	sealer           cipher.AEAD
+	client           *http.Client // Every request to the provider.
+	discovered       atomic.Pointer[oidc.Provider]
+	discoveryMu      sync.Mutex
+	discoveryWait    chan struct{}
+	discoveryUntil   time.Time
+	discoveryErr     error
+	exchangeGate     *fifoGate
+	createDeviceGate *fifoGate
 }
 
 // New makes the service. The provider is not asked for anything until it is
@@ -88,7 +105,22 @@ func New(pool *pgxpool.Pool, settings Settings) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{pool: pool, settings: settings, sealer: sealer, client: &http.Client{Timeout: providerWait}}, nil
+	issuerURL, _ := url.Parse(settings.Issuer)
+	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
+	client := &http.Client{
+		Timeout:       providerWait,
+		Transport:     providerTransport{issuer: issuerURL, base: baseTransport},
+		CheckRedirect: refuseProviderRedirect(issuerURL),
+	}
+	return &Service{
+		pool:             pool,
+		settings:         settings,
+		issuerURL:        issuerURL,
+		sealer:           sealer,
+		client:           client,
+		exchangeGate:     newFIFOGate(exchangeConcurrency, exchangeQueueLimit),
+		createDeviceGate: newFIFOGate(createDeviceMaxConns, 0),
+	}, nil
 }
 
 // seal and open bind a value to its purpose and, for a grant, its row, so that
@@ -117,6 +149,14 @@ func isOperator(identity config.Identity, issuer, subject string, groups []strin
 	return identity.OperatorGroup != "" && slices.Contains(groups, identity.OperatorGroup)
 }
 
+// normalizeGroups returns a sorted, deduplicated non-nil slice so group sets
+// compare cleanly and never store NULL.
+func normalizeGroups(groups []string) []string {
+	out := append([]string{}, groups...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // randomToken is 32 random bytes, for a credential, a code, a state or a nonce.
 func randomToken() string {
 	buffer := make([]byte, 32)
@@ -124,7 +164,7 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(buffer)
 }
 
-// hashOf is what is stored of a credential or a code.
+// hashOf is what is stored of a credential, a code, or a spent sign-in state.
 func hashOf(token string) []byte {
 	sum := sha256.Sum256([]byte(token))
 	return sum[:]
@@ -136,4 +176,17 @@ func inTransaction(ctx context.Context, pool *pgxpool.Pool, work func(context.Co
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return work(ctx, tx) })
+}
+
+// nextGroupsOrder allocates the next strictly increasing order value from
+// Postgres so sign-ins and renewals across all replicas share one ordering.
+func (service *Service) nextGroupsOrder(ctx context.Context) (int64, error) {
+	if service.pool == nil {
+		return 0, nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var order int64
+	err := service.pool.QueryRow(queryCtx, `SELECT nextval('accounts_groups_order_seq')`).Scan(&order)
+	return order, err
 }

@@ -93,9 +93,11 @@ func TestOtherSiteCannotFinishAStartedSignIn(t *testing.T) {
 	alteredStart := alteredPhone.open()
 	alteredLanding := deploy.provider.Person(subject).Authorize(t, alteredStart.location, allScopes)
 	altered := send(t, alteredPhone.browser, http.MethodGet, withQuery(t, alteredLanding.Address, "state", "changed-state-value-0001"), nil, nil)
-	if strings.Contains(altered.location, "code=") || queryParam(t, altered.location, "reason") != "sign-in-ended" {
-		t.Fatalf("a changed state: status %d, location %s; want sign-in-ended and no code", altered.status, altered.location)
+	if altered.status != http.StatusBadRequest || altered.location != "" {
+		t.Fatalf("a changed state: status %d, location %q; want a plain-text refusal with no redirect", altered.status, altered.location)
 	}
+	alteredReal := send(t, alteredPhone.browser, http.MethodGet, alteredLanding.Address, nil, nil)
+	_ = queryParam(t, alteredReal.location, "code")
 
 	back := send(t, ph.browser, http.MethodGet, landing.Address, nil, nil)
 	code := queryParam(t, back.location, "code")

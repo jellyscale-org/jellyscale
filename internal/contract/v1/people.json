@@ -23,10 +23,10 @@
         },
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
-          { "name": "app", "in": "query", "required": true, "description": "The app signing in: a key of x-returnAddress.", "schema": { "type": "string", "enum": ["android-mobile", "apple-mobile"] }, "example": "android-mobile" },
-          { "name": "challenge", "in": "query", "required": true, "description": "The unpadded base64url SHA-256 of a verifier only the app holds.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }, "example": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" },
-          { "name": "state", "in": "query", "required": true, "description": "The app's own value, made afresh for each sign-in, returned unchanged on every redirect back to the app. Once only.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" }, "example": "af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
-          { "name": "redirected", "in": "query", "required": false, "description": "Added by the server's own redirect to its public address.", "schema": { "type": "string" }, "example": "1" }
+          { "name": "app", "in": "query", "required": true, "description": "The app signing in: a key of x-returnAddress. Once only, across any letter case.", "schema": { "type": "string", "enum": ["android-mobile", "apple-mobile"] }, "example": "android-mobile" },
+          { "name": "challenge", "in": "query", "required": true, "description": "The unpadded base64url SHA-256 of a verifier only the app holds. Once only, across any letter case.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }, "example": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" },
+          { "name": "state", "in": "query", "required": true, "description": "The app's own value, made afresh for each sign-in, returned unchanged on every redirect back to the app. Once only, across any letter case.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" }, "example": "af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+          { "name": "redirected", "in": "query", "required": false, "description": "Added by the server's own redirect to its public address. At most once, across any letter case.", "schema": { "type": "string" }, "example": "1" }
         ],
         "x-refusals": ["invalid-request", "provider-unavailable", "version-not-served", "unavailable", "failed"],
         "responses": {
@@ -74,7 +74,7 @@
           { "name": "code", "in": "query", "required": false, "description": "From the provider.", "schema": { "type": "string" }, "example": "provider-code" },
           { "name": "error", "in": "query", "required": false, "description": "From the provider.", "schema": { "type": "string" }, "example": "access_denied" }
         ],
-        "x-refusals": ["sign-in-ended", "account-off", "no-access", "provider-unavailable", "provider-refused", "provider-cannot-renew", "permission-left-out", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["sign-in-ended", "account-off", "no-access", "provider-unavailable", "provider-refused", "provider-cannot-renew", "permission-left-out", "too-busy", "version-not-served", "unavailable", "failed"],
         "responses": {
           "302": {
             "description": "Back to the app, with a code valid for 60 seconds, or with reason and action. Sent with Cache-Control: no-store and Referrer-Policy: no-referrer.",
@@ -90,6 +90,7 @@
                   "provider-refused": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=provider-refused&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "provider-cannot-renew": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=provider-cannot-renew&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "permission-left-out": { "value": "cloud.jellyscale.octave:/sign-in?action=sign-in&reason=permission-left-out&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "too-busy": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=too-busy&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "unavailable": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=unavailable&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "failed": { "value": "cloud.jellyscale.octave:/sign-in?action=retry&reason=failed&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" }
                 }
@@ -97,7 +98,7 @@
             }
           },
           "400": {
-            "description": "The browser holds no pending sign-in that opens, so there is no app to send it to. Plain text, with no redirect.",
+            "description": "The answer cannot be matched to a pending sign-in (no readable cookie, repeated parameter, or unmatched state). Any existing pending sign-in cookie stays intact. Plain text, with no redirect.",
             "content": { "text/plain": { "schema": { "type": "string" }, "example": "This sign-in has ended. Go back to Octave and start again." } }
           },
           "404": {
@@ -131,7 +132,7 @@
             }
           }
         },
-        "x-refusals": ["invalid-request", "sign-in-ended", "account-off", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "sign-in-ended", "account-off", "request-timed-out", "too-busy", "version-not-served", "unavailable", "failed"],
         "responses": {
           "201": {
             "description": "The device's credential, sent once, and the device as applied. Sent with Cache-Control: no-store.",
@@ -152,6 +153,14 @@
           "404": {
             "description": "version-not-served",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } }
           },
           "503": {
             "description": "unavailable",
