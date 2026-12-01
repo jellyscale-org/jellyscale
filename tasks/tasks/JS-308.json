@@ -18,7 +18,8 @@
     "Play on a version not yet read or still being checked is refused with a reason saying it is being got ready and to try again later; where another version of the title can play, that one plays.",
     "When only a file's version token changes during playback, the file is checked at once, and a confirmed match plays on with at most a moment of buffering; if the file has changed or can't be confirmed, playback ends with a true reason and the place is kept.",
     "What a viewer is waiting for never waits behind the reading or checking of other films; after Play is refused because a film is not yet read or still being checked, that film is read or checked ahead of those nobody is waiting for.",
-    "A film sent as it is isn't cut off only because sending an answer takes long, as on a slow connection. The stated limits on people who aren't signed in still hold."
+    "A film sent as it is isn't cut off only because sending an answer takes long, as on a slow connection. The stated limits on people who aren't signed in still hold.",
+    "A playback keeps going when its file is touched or moved without its content changing. Where the content really changed, the playback ends with a plain reason and the viewer's place is kept."
   ],
   "domains": [
     "Playback",

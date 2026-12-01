@@ -18,10 +18,10 @@
     "What the server says a file holds was read from the content that file has now; one copy's reading stands for another only where their content is known to be the same.",
     "While one copy of a version waits to be read, another copy that is ready is used.",
     "Nothing made from a film is removed only because the film waits to be read again.",
-    "A fault of the store or the server is never recorded against a film or leaves it partly read for good: it is read again once the fault clears. A film that can't be read because of the file itself is not retried without end; it is read again when the file or the server's way of reading changes.",
+    "A fault of the store or the server is never recorded against a film or leaves it partly read for good: it is read again once the fault clears. A film that can't be read because of the file itself is not retried without end; it is read again when the file or the server's way of reading changes. A fault of the server's own database at any point of reading, a check's commit included, is never recorded against the film; the film is read again once the fault clears.",
     "Reading a film reaches only the files the server gave it to read, and no network address.",
     "When the server starts a scan nobody asked for, the report says so and why, and the operator documentation says when this happens. One cause never makes it scan again and again.",
-    "When the server stops reading a film because of one of its own limits, time included, the operator is told which limit; the film is never called damaged."
+    "When the server stops reading a film because of one of its own limits, time included, the operator is told which limit; the film is never called damaged. A film the reader stops on at one of its own limits, such as how far in it looks for the first picture, is told as that limit and is read again only when the limit, the reader or the file changes; it is never read again without end."
   ],
   "domains": [
     "Collection",

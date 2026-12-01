@@ -10,7 +10,9 @@
     "A viewer who starts a film at the moment its made pieces are being removed plays without a restart.",
     "Each kind of cleanup runs once across the cluster, whatever the number of workers, and judges what to keep by one rule from start to end.",
     "The operator can see what is made, its size against the budget, and why it is kept.",
-    "A fresh install with nothing made yet reports no error from cleanup."
+    "A fresh install with nothing made yet reports no error from cleanup.",
+    "A folder or record that can't be read holds back only the removal it could be protecting, never every removal of that kind, and the operator is told which one and why.",
+    "Nothing is kept in storage only because a hidden copy was never checked: a hidden copy is judged like any other, within the budget and the stated time."
   ],
   "domains": [
     "Making",

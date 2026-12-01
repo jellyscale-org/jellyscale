@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-web-signin-limits",
+  "date": "2026-12-01",
+  "by": "product-owner",
+  "task": "JS-310",
+  "brief": "The design leaves three limits of a browser sign-in: a compromised browser, script injected into Octave Web beside a hostile service, and a browser that clears what a page stores.",
+  "tradeoff": "A viewer in a browser that clears page storage, such as Safari after a week unused, proves who they are again sooner than 14 days. Nothing protects a person whose own browser is compromised.",
+  "serves": "PRODUCT.md: \"Access is enforced everywhere\".",
+  "decision": "accept",
+  "entry": "The limits are stated in the operator documentation and Octave's issue. Octave Web's pages are served with rules that keep other scripts out (JS-317). No owner decision is needed."
+}
