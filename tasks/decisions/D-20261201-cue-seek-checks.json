@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-cue-seek-checks",
+  "date": "2026-12-01",
+  "by": "tech-lead",
+  "task": "delivery",
+  "brief": "A seek test that failed in the merge queue because its byte count depends on request timing.",
+  "tradeoff": "Extra film reads that don't touch the cue's position are no longer caught by these three checks.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The long-cue seek, failover-restart and helper-chunk tests fail if the film byte where the cue begins is served before the first segment, instead of comparing byte totals that vary with request timing (asset-store checks stay; extra reads elsewhere are no longer caught); it lands as its own pull request, and the other byte-count checks go to one backlog item, each fixed with proof against a wrong build."
+}

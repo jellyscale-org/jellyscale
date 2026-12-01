@@ -278,6 +278,8 @@ type stored struct {
 	// stored, across every ffmpeg the job started for them.
 	assetsAll int64
 	reads     string // m.film.describeReads() as the first segment was stored.
+	// readAt is whether the film's byte at a position had been served by then.
+	readAt func(position int64) bool
 }
 
 // seekStored is scannedFilm.seek on a worker of its own with the asset store
@@ -299,7 +301,7 @@ func (s *scannedFilm) seekStored(t *testing.T, cut, count int, burnt bool, rate 
 	if err != nil {
 		t.Fatalf("segment %d: %v", cut, err)
 	}
-	got := stored{film: m.film.before.Load(), served: served, assets: m.assets.read.Load(), reads: m.film.describeReads()}
+	got := stored{film: m.film.before.Load(), served: served, assets: m.assets.read.Load(), reads: m.film.describeReads(), readAt: m.film.servedSoFar()}
 	for n := cut + 1; n < cut+count; n++ {
 		if _, err := s.fetchAt(t, j, psid(0), n, cut); err != nil {
 			t.Fatalf("segment %d: %v", n, err)
