@@ -17,7 +17,8 @@
     "The operator documentation says what to do for each of these.",
     "Octave gets an issue saying what each platform must do.",
     "Once the provider answers again, removals and operator changes are noticed within the stated time, however long it was failing, on an installation with hundreds of accounts.",
-    "While the server can't confirm who is an operator, whether the lookup fails or the provider doesn't say when a sign-in is renewed, the last known answer stays. The operator's account list never shows it as confirmed: it says it isn't, why and since when. The documentation says when a change of operator takes effect in each case and how to end that person's access at once."
+    "While the server can't confirm who is an operator, whether the lookup fails or the provider doesn't say when a sign-in is renewed, the last known answer stays. The operator's account list never shows it as confirmed: it says it isn't, why and since when. The documentation says when a change of operator takes effect in each case and how to end that person's access at once.",
+    "What the operator is told about account checks is current: a late result of an older check never shows as failing what has since succeeded."
   ],
   "domains": [
     "People",

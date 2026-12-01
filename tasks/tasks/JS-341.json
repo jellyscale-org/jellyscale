@@ -1,0 +1,25 @@
+{
+  "id": "JS-341",
+  "title": "A good change isn't held up by an engine check that fails on timing, and real extra reading is still caught",
+  "phase": 1,
+  "ux": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "description": "Serves PRODUCT.md: \"Playback never surprises a viewer\" and \"Seeking and resuming just work.\" Some engine checks compare how many film bytes were read, which varies with how soon each request is answered, so they can fail with nothing wrong and block any merge.",
+  "acceptanceCriteria": [
+    "None of these checks passes or fails because of how soon a read is answered: the same-in-a-film-four-times-as-long check (image_store_reads), image_store_runs line 122, image_store_extract lines 196 and 434, and the mid-film run in image_burn_reads (line 222).",
+    "Each still catches the fault it is there for: it fails against a wrong build of its own.",
+    "Where the film is opened with and without the stored track is also compared, in addition to what is checked about what was read where.",
+    "Each passes at least 20 repeated runs under load and also with reads delayed.",
+    "The whole transcode package and CI's engine tier pass, mkvmerge on ffmpeg 6.1 included."
+  ],
+  "domains": [
+    "Making"
+  ],
+  "core": false,
+  "dependsOn": [
+    "JS-304"
+  ],
+  "notes": "The tech lead advises before the next engine change. Line numbers are as of 2026-12-01. A failing check has its cause fixed: no retry, no wider margin. If one fails in the merge queue before this task's turn, fix it then."
+}
