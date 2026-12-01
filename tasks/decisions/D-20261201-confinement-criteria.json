@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-confinement-criteria",
+  "date": "2026-12-01",
+  "by": "product-owner",
+  "task": "JS-304; JS-312; JS-313; JS-314; JS-315; JS-327",
+  "brief": "Where confining the runs that make things from a film is promised.",
+  "tradeoff": "Those runs are confined only by the task that makes them reachable.",
+  "serves": "Access is enforced everywhere.",
+  "decision": "change",
+  "entry": "The reading task confines reading. The conversion, picture, subtitle and living-collection tasks each carry: making anything from a film reaches only the files the server gave it for that work, and no network address. Any other task that first makes such a run reachable, playing included, confines it too, and the criterion follows chapter pictures when the living-collection task is split."
+}

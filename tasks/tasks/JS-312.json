@@ -12,7 +12,8 @@
     "Work goes to a worker with room for it; when none has room the viewer is told at Play, and nothing stalls on one machine while another sits idle.",
     "A job whose hold is renewed in time is never given up, under one rule for every kind of job; a worker takes work of any kind only while it holds its place in the cluster; a job waiting its turn never loses its working space.",
     "The database load of workers waiting for and doing work is measured at the product's scale and stated.",
-    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium, with the time from Play to the first picture stated; the design states what one playback stores and for how long."
+    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium, with the time from Play to the first picture stated; the design states what one playback stores and for how long.",
+    "Making anything from a film reaches only the files the server gave it for that work, and no network address."
   ],
   "domains": [
     "Making",
