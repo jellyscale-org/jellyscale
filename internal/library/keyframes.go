@@ -32,13 +32,11 @@ const maxIndexBytes = 64 << 20
 // where listing the keyframes with ffprobe reads the whole of it, which from
 // S3 is the whole object. A file without such an index gives ErrNoIndex.
 func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, container string) ([]int64, error) {
-	return readKeyframes(ctx, s, store.Object{Key: key, Size: size}, container, 0)
+	file := indexFile{ctx: ctx, store: s, key: key, size: size}
+	return file.keyframes(container, 0)
 }
 
-// readKeyframes pins every read to object's version, when it names one, so an
-// index is never joined from two versions of a file.
-func readKeyframes(ctx context.Context, s store.Store, object store.Object, container string, pictureNumber int) ([]int64, error) {
-	file := indexFile{ctx: ctx, store: s, key: object.Key, size: object.Size, version: object.ETag}
+func (file *indexFile) keyframes(container string, pictureNumber int) ([]int64, error) {
 	var keyframes []int64
 	var err error
 	switch container {
@@ -71,12 +69,17 @@ type indexFile struct {
 	// headSize is how much of the start is read: 0 for 64 KiB, which a film's
 	// headers may need.
 	headSize int64
+	// bounded, set for a film being read, makes and counts every read.
+	bounded *boundedFile
 }
 
 // at reads n bytes from off, or fewer at the end of the file. A range that
 // starts in head costs nothing.
 func (f *indexFile) at(off, n int64) ([]byte, error) {
 	n = min(n, f.size-off)
+	if f.bounded != nil && off >= 0 && n > 0 {
+		return f.bounded.at(f.ctx, off, n)
+	}
 	if off < 0 || n <= 0 || n > maxIndexBytes {
 		return nil, noIndex("an element lies outside the file or is over 64 MiB")
 	}

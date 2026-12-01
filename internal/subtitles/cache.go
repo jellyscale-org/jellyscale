@@ -297,7 +297,7 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 	case err == nil:
 	case watched.failed.Load():
 		// As in extractInside.
-		return nil, fmt.Errorf("the film could not be read from the store: %v", err)
+		return nil, watched.readError(err)
 	case errors.Is(err, mediatool.ErrStalled) && watched.stalledReading.Load() > 0:
 		return nil, fmt.Errorf("the film could not be read from the store, which stopped answering: %v", err)
 	case errors.Is(err, mediatool.ErrStalled):
@@ -350,7 +350,7 @@ func extractInside(ctx context.Context, films store.Store, src media.Source, ind
 	if err != nil && watched.failed.Load() {
 		// ffmpeg reports a film the store cut short as it does one it can't
 		// parse; only the second is the film's doing.
-		return Track{}, fmt.Errorf("the film could not be read from the store: %v", err)
+		return Track{}, watched.readError(err)
 	}
 	return track, err
 }

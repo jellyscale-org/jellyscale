@@ -158,6 +158,12 @@ func Input(ctx context.Context, files Store, key string, size int64, version str
 // media tool. A body cut that Reader resumes is not reported: only a read it
 // gives up on can be the cause of the tool's failure.
 func InputWithFailure(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error)) (string, func(), error) {
+	return InputAdmitting(ctx, files, key, size, version, onFailure, nil)
+}
+
+// InputAdmitting is InputWithFailure for a tool whose requests are bounded:
+// admit, unless nil, is asked about each, and one it refuses reads nothing.
+func InputAdmitting(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error), admit func() bool) (string, func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -173,6 +179,10 @@ func InputWithFailure(ctx context.Context, files Store, key string, size int64, 
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != path {
 				http.NotFound(w, r)
+				return
+			}
+			if admit != nil && !admit() {
+				http.Error(w, "too many requests", http.StatusServiceUnavailable)
 				return
 			}
 			reader := NewReader(r.Context(), files, key, size)

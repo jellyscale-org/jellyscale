@@ -30,6 +30,7 @@ type mp4Description struct {
 	nameCut     bool // A Nero chapter name was longer than it may be kept.
 }
 
+// mp4File reads chapter text, which has bounds of its own.
 type mp4File struct {
 	store   store.Store
 	object  store.Object
@@ -54,10 +55,14 @@ func (file *mp4File) at(ctx context.Context, offset, length int64) ([]byte, erro
 	return data, nil
 }
 
-// readMP4Description reads only the index needed to find chapter text. Its
-// bytes stay with the result so a later fingerprint can hash the same moov.
 func readMP4Description(ctx context.Context, films store.Store, object store.Object, failure *readFailure) (*mp4Description, bool, error) {
-	file := &mp4File{store: films, object: object, failure: failure}
+	return describeMP4(ctx, &boundedFile{films: films, object: object, failure: failure})
+}
+
+// describeMP4 reads only the index needed to find chapter text. Its bytes stay
+// with the result so the fingerprint hashes the same moov.
+func describeMP4(ctx context.Context, file *boundedFile) (*mp4Description, bool, error) {
+	object := file.object
 	if object.Size < 8 {
 		return nil, false, nil
 	}

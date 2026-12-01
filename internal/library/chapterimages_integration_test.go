@@ -153,7 +153,7 @@ func readFilms(test *testing.T, testFixture fixture) {
 	if _, err := testFixture.pool.Exec(ctx, `DELETE FROM subtitle_jobs jobs USING checked_sources sources, chapter_images pictures
 		WHERE jobs.kind = 'chapters' AND jobs.state = 'queued' AND jobs.source_id::uuid = sources.id
 			AND pictures.source_id = sources.id AND pictures.state = 'done' AND pictures.etag = sources.object_etag
-			AND jsonb_array_length(sources.chapters) > 0 AND sources.tracks->'Picture'->>'Type' = 'Video'`); err != nil {
+			AND jsonb_array_length(sources.chapters) > 0 AND sources.tracks->'picture'->>'Type' = 'Video'`); err != nil {
 		test.Fatal(err)
 	}
 	if err := library.EnqueueChapterImages(ctx, testFixture.pool, testFixture.lib.ChapterImages); err != nil {
@@ -605,7 +605,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 		{"option off, no row", func() { setOption(t, f, false); exec("DELETE FROM chapter_images") }, 0},
 		{"no chapters, a row", func() { setReading(t, f, "chapters = '[]'"); row(etag, "done", 1) }, 1},
 		{"no video stream, no row", func() {
-			setReading(t, f, `tracks = '{"Tracks":[{"Type":"Audio"}]}'`)
+			setReading(t, f, `tracks = '{"tracks":[{"Type":"Audio"}]}'`)
 			exec("DELETE FROM chapter_images")
 		}, 0},
 		{"a row with no source", func() {
@@ -617,7 +617,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 	for _, c := range cases {
 		exec("DELETE FROM subtitle_jobs")
 		setOption(t, f, true)
-		setReading(t, f, `chapters = '[{"StartMs":0,"Name":"a"}]', tracks = '{"Picture":{"Type":"Video"}}'`)
+		setReading(t, f, `chapters = '[{"StartMs":0,"Name":"a"}]', tracks = '{"picture":{"Type":"Video"}}'`)
 		c.setup()
 		if err := library.EnqueueChapterImages(ctx, f.pool, f.lib.ChapterImages); err != nil {
 			t.Fatal(err)
@@ -631,7 +631,7 @@ func TestTheScanQueuesJobsForExactlyTheSourcesWithWork(t *testing.T) {
 	exec("DELETE FROM subtitle_jobs")
 	exec("DELETE FROM chapter_images")
 	setOption(t, f, true)
-	setReading(t, f, `chapters = '[{"StartMs":0,"Name":"a"}]', tracks = '{"Picture":{"Type":"Video"}}'`)
+	setReading(t, f, `chapters = '[{"StartMs":0,"Name":"a"}]', tracks = '{"picture":{"Type":"Video"}}'`)
 	exec(`INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, attempts)
 		VALUES ('chapters/' || $1, 'chapters', $1, $1, 0, 'running', 'w1', now() + interval '1 hour', 1)`, id)
 	if err := library.EnqueueChapterImages(ctx, f.pool, f.lib.ChapterImages); err != nil {

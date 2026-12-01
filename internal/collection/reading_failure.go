@@ -23,6 +23,21 @@ func retryDelay(attempts int) time.Duration {
 	return delay
 }
 
+// raisedLimits names each limit a build has raised, with the number of that
+// raise, each higher than the one before. A reading that hit the limit before
+// is read again, and a copy it kept from being fingerprinted is checked again.
+// A build that raises what is read of a description or an index names
+// "requests" or "bytes", and "keyframes" and "image cue points" with them.
+var raisedLimits = map[string]int64{}
+
+// limitsRevision is what is stored with a reading concluded under these limits.
+func limitsRevision() (latest int64) {
+	for _, raise := range raisedLimits {
+		latest = max(latest, raise)
+	}
+	return latest
+}
+
 type namedLimit interface{ Limit() string }
 
 // readingFailure is the reason of a failure that was not the store's, and the

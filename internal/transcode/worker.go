@@ -575,7 +575,7 @@ var errWaiting = errors.New("waiting for Postgres")
 // encode runs ffmpeg and uploads segments as they finish. It returns nil when
 // the job is over for a good reason: the file ended, it caught up with stored
 // segments, or it was stopped because nobody needs it. No ffmpeg outlives it.
-func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) error {
+func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
 	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)
@@ -614,6 +614,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 		return fromStore(source.StoreURI, err)
 	}
 	read := &readWatch{}
+	// However the job ends: ffmpeg may take a refused read for the film's end.
+	defer func() { w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure())) }()
 	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, source.ETag, read.fail)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
@@ -733,7 +735,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 			local := *image
 			local.OpenAt = func(t float64) (open float64, err error) {
 				err = w.awaitJob(ctx, job, log, func(ctx context.Context) (err error) {
-					open, err = track.OpenAt(ctx, films, source.Key, source.Size, t)
+					open, err = track.OpenAt(ctx, pinnedFilm{films, source.ETag}, source.Key, source.Size, t)
 					return fromStore(source.StoreURI, err)
 				})
 				return open, err

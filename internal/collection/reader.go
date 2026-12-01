@@ -30,7 +30,8 @@ const (
 
 var errCrashed = errors.New("reading the film crashed")
 
-// Reader reads waiting video readings in the background.
+// Reader checks unchecked copies and reads waiting video readings in the
+// background.
 type Reader struct {
 	Pool      *pgxpool.Pool
 	Locations []Location
@@ -57,12 +58,11 @@ func (reader *Reader) work(ctx context.Context) {
 	ticker := time.NewTicker(readerPoll)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		job, err := reader.claim(ctx)
-		switch {
-		case err != nil && ctx.Err() == nil:
-			slog.Warn("taking a film reading from the queue failed", "error", err)
-		case err == nil && job != nil:
-			reader.read(ctx, *job)
+		worked, err := reader.next(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("taking work on a film from the queue failed", "error", err)
+		}
+		if worked {
 			continue
 		}
 		select {
@@ -72,13 +72,54 @@ func (reader *Reader) work(ctx context.Context) {
 	}
 }
 
+// next takes one piece of work, if there is any, and does it: an unchecked
+// copy, else a reading, else a copy a raised limit has checked again.
+func (reader *Reader) next(ctx context.Context) (worked bool, err error) {
+	if err := reader.endLapsed(ctx); err != nil {
+		return false, err
+	}
+	if err := reader.endLapsedChecks(ctx); err != nil {
+		return false, err
+	}
+	check, err := reader.claimCheck(ctx, false)
+	if err != nil {
+		return false, err
+	}
+	if check != nil {
+		reader.check(ctx, *check)
+		return true, nil
+	}
+	job, err := reader.claim(ctx)
+	if err != nil {
+		return false, err
+	}
+	if job != nil {
+		reader.read(ctx, *job)
+		return true, nil
+	}
+	recheck, err := reader.claimCheck(ctx, true)
+	if err != nil || recheck == nil {
+		return false, err
+	}
+	reader.check(ctx, *recheck)
+	return true, nil
+}
+
+func (reader *Reader) locationNames() []string {
+	var names []string
+	for _, declared := range reader.Locations {
+		names = append(names, declared.Name)
+	}
+	return names
+}
+
 // read makes one attempt at a claimed reading, and records how it ended.
 func (reader *Reader) read(ctx context.Context, job readingJob) {
 	attempt, cancel := context.WithTimeout(ctx, readerAttempt)
 	defer cancel()
 	working, lost := context.WithCancelCause(attempt)
 	defer lost(nil)
-	go reader.keep(working, lost, job.readingID)
+	go reader.keep(working, lost, "readings", job.readingID)
 
 	probe, err := reader.readFilm(working, job)
 	record := context.WithoutCancel(ctx)
@@ -92,6 +133,7 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 		reader.finishFailed(record, job, "over-limit", "time")
 	case storeReason(err) != "":
 		reader.finishStoreFault(record, job, storeReason(err))
+		reader.uncheckChanged(record, job.copyJob, job.etag, err)
 	case err != nil:
 		reason, limit := readingFailure(err)
 		reader.finishFailed(record, job, reason, limit)
@@ -125,10 +167,10 @@ func (reader *Reader) films(location string) store.Store {
 	return nil
 }
 
-// keep renews the lease while the attempt runs. It ends the attempt when the
+// keep renews the lease on a row of table while the attempt runs. It ends the attempt when the
 // lease is no longer this worker's, or has gone unrenewed so long that another
 // worker may soon take it: two must never read for one lease.
-func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, readingID string) {
+func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, table, id string) {
 	ticker := time.NewTicker(readerRenew)
 	defer ticker.Stop()
 	renewed := time.Now()
@@ -140,10 +182,10 @@ func (reader *Reader) keep(ctx context.Context, lost context.CancelCauseFunc, re
 		}
 		asked := time.Now()
 		bounded, cancel := context.WithTimeout(ctx, readerRenew/2)
-		tag, err := reader.Pool.Exec(bounded, `UPDATE readings
+		tag, err := reader.Pool.Exec(bounded, "UPDATE "+table+`
 			SET lease_expires_at = clock_timestamp() + make_interval(secs => $3)
 			WHERE id = $1::uuid AND worker = $2 AND lease_expires_at > clock_timestamp()`,
-			readingID, reader.Worker, readerLease.Seconds())
+			id, reader.Worker, readerLease.Seconds())
 		cancel()
 		switch {
 		case err == nil && tag.RowsAffected() > 0:

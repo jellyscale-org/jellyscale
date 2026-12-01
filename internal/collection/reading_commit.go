@@ -75,65 +75,73 @@ func dropOvertaken(ctx context.Context, tx pgx.Tx, job readingJob) error {
 	return err
 }
 
-// markChecked says that the copy that was read, and each copy the scan found to
-// hold the same content at its present version, are checked. A copy seen with
-// anything newer than that is left as it is.
-func markChecked(ctx context.Context, tx pgx.Tx, job readingJob) error {
-	_, err := tx.Exec(ctx, `UPDATE media_sources m SET checked_token = m.object_etag, reason = NULL, attempts = 0, retry_at = NULL
-		FROM readings r WHERE r.id = $1::uuid AND m.reading_id = r.id AND m.state = 'present'
-			AND (m.id = $2::uuid OR r.content_identity <> '' AND m.content_identity = r.content_identity
-				AND m.seen_token = m.object_etag)`, job.readingID, job.sourceID)
-	return err
-}
-
 // finishRead stores everything the attempt read, at once.
 func (reader *Reader) finishRead(ctx context.Context, job readingJob, probe library.Probe) {
 	reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
-		found := probe.Reading()
-		trackList := uuid.NewString()
-		if held.tracks != nil && held.trackList != "" && sameTrackList(*held.tracks, found) {
-			trackList = held.trackList
-		}
-		limits := append([]string{}, probe.Limits...)
-		_, err := tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, failed_limit = NULL, retry_at = NULL,
-			reader = $2, worker = NULL, lease_expires_at = NULL, limits_hit = $3, track_list_id = $4, container = $5,
-			length_ms = $6, start_ms = $7, tracks = $8, chapters = $9, keyframes = $10, video_end = $11, image_cues = $12,
-			keyframe_state = $13, cue_state = $14 WHERE id = $1::uuid`,
-			job.readingID, readerVersion, limits, trackList, probe.Container, probe.LengthMs, probe.StartMs, found,
-			probe.Chapters, probe.Keyframes, probe.VideoEnd, probe.ImageCues,
-			indexState(probe.Keyframes != nil, len(probe.Keyframes), probe.KeyframesOverLimit),
-			indexState(probe.ImageCues != nil, len(probe.ImageCues), probe.ImageCuesOverLimit))
-		if err != nil {
+		if err := storeFacts(ctx, tx, job.readingID, held, probe); err != nil {
 			return err
 		}
-		return markChecked(ctx, tx, job)
+		return clearCopyFault(ctx, tx, job)
 	})
 }
 
-// finishFailed records why an attempt read nothing. A film that was read
-// before keeps what was read then.
+// finishFailed records why an attempt read nothing.
 func (reader *Reader) finishFailed(ctx context.Context, job readingJob, reason, limit string) {
 	reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
-		state := "failed"
-		if held.state == "read" {
-			state = "read"
-		}
-		// A failure that is tried again gets a retry time, and leaves the
-		// reader's version as it was. Any other is concluded by this reader.
-		_, err := tx.Exec(ctx, `UPDATE readings SET state = $2, reason = $3, failed_limit = NULLIF($4, ''),
-			limits_hit = CASE WHEN $2 = 'read' THEN limits_hit ELSE array_remove(ARRAY[$4], '') END,
-			retry_at = CASE WHEN $5 THEN clock_timestamp() + make_interval(secs => $6) END,
-			reader = CASE WHEN $5 THEN reader ELSE $7 END,
-			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`,
-			job.readingID, state, reason, limit, retriedOnItsOwn(reason, limit), retryDelay(held.attempts).Seconds(), readerVersion)
-		if err != nil {
+		if err := storeFailure(ctx, tx, job.location, job.readingID, held, reason, limit); err != nil {
 			return err
 		}
-		if state != held.state || reason != held.reason {
-			slog.Warn("a film could not be read", "location", job.location, "reading", job.readingID, "reason", reason)
-		}
-		return markChecked(ctx, tx, job)
+		return clearCopyFault(ctx, tx, job)
 	})
+}
+
+// clearCopyFault forgets a store's earlier fault with a copy the film has now
+// been read from.
+func clearCopyFault(ctx context.Context, tx pgx.Tx, job readingJob) error {
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET reason = NULL, attempts = 0, retry_at = NULL
+		WHERE id = $1::uuid AND reason IS NOT NULL`, job.sourceID)
+	return err
+}
+
+func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReading, probe library.Probe) error {
+	found := probe.Reading()
+	trackList := uuid.NewString()
+	if held.tracks != nil && held.trackList != "" && sameTrackList(*held.tracks, found) {
+		trackList = held.trackList
+	}
+	limits := append([]string{}, probe.Limits...)
+	_, err := tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, failed_limit = NULL, retry_at = NULL,
+		reader = $2, worker = NULL, lease_expires_at = NULL, limits_hit = $3, track_list_id = $4, container = $5,
+		length_ms = $6, start_ms = $7, tracks = $8, chapters = $9, keyframes = $10, video_end = $11, image_cues = $12,
+		keyframe_state = $13, cue_state = $14, limits_revision = $15 WHERE id = $1::uuid`,
+		readingID, readerVersion, limits, trackList, probe.Container, probe.LengthMs, probe.StartMs, found,
+		probe.Chapters, probe.Keyframes, probe.VideoEnd, probe.ImageCues,
+		indexState(probe.Keyframes != nil, len(probe.Keyframes), probe.KeyframesOverLimit),
+		indexState(probe.ImageCues != nil, len(probe.ImageCues), probe.ImageCuesOverLimit), limitsRevision())
+	return err
+}
+
+// storeFailure records why a reading came to nothing. A film that was read
+// before keeps what was read then.
+func storeFailure(ctx context.Context, tx pgx.Tx, location, readingID string, held heldReading, reason, limit string) error {
+	state := "failed"
+	if held.state == "read" {
+		state = "read"
+	}
+	// A failure that is tried again gets a retry time, and leaves the reader's
+	// version as it was. Any other is concluded by this reader and these limits.
+	_, err := tx.Exec(ctx, `UPDATE readings SET state = $2, reason = $3, failed_limit = NULLIF($4, ''),
+		limits_hit = CASE WHEN $2 = 'read' THEN limits_hit ELSE array_remove(ARRAY[$4], '') END,
+		retry_at = CASE WHEN $5 THEN clock_timestamp() + make_interval(secs => $6) END,
+		reader = CASE WHEN $5 THEN reader ELSE $7 END,
+		limits_revision = CASE WHEN $5 THEN limits_revision ELSE $8 END,
+		worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`,
+		readingID, state, reason, limit, retriedOnItsOwn(reason, limit), retryDelay(held.attempts).Seconds(),
+		readerVersion, limitsRevision())
+	if err == nil && (state != held.state || reason != held.reason) {
+		slog.Warn("a film could not be read", "location", location, "reading", readingID, "reason", reason)
+	}
+	return err
 }
 
 // finishStoreFault records a store's fault on the copy it would not give, never

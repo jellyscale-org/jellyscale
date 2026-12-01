@@ -9,27 +9,34 @@ import (
 )
 
 type readingJob struct {
-	sourceID, readingID, location, key, etag, identity string
-	size, changes                                      int64
+	copyJob
+	readingID string
 }
 
+// raisedLimitSQL says that a limit this reading hit has been raised since it
+// was concluded. $3 is the raised limits.
+const raisedLimitSQL = `EXISTS (SELECT 1 FROM unnest(r.limits_hit) AS hit
+	WHERE COALESCE(($3::jsonb ->> hit)::bigint, 0) > r.limits_revision)`
+
 // claimableSQL picks the next reading to attempt and the copy to read it from:
-// one that holds the reading's content, in a location this worker declares.
+// one checked at the version that is read, in a location this worker declares.
 // $1 is those locations and $2 the reader's version. A reading is wanted while
-// it waits, while an older reader concluded it, or while its failure is one
-// that is tried again; it is due at once for a reader that has not tried it,
-// else at its retry time. Another copy stands in for one the store would not
+// it waits, while an older reader concluded it, after a limit it hit was
+// raised, or while its failure is one that is tried again; it is due at once
+// for a reader that has not tried it, else at its retry time. Another copy stands in for one the store would not
 // give. Rereads come after films not read yet.
 const claimableSQL = `SELECT m.id::text, r.id::text, m.location, m.store_key, m.object_etag, m.content_identity,
 		m.size, m.changes, r.attempts, r.claimed_reader
 	FROM readings r JOIN media_sources m ON m.reading_id = r.id
 	WHERE r.kind = 'video' AND m.state = 'present' AND m.location = ANY($1)
+		AND m.checked_token = m.object_etag
 		AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
 			ELSE r.media_source_id = m.id AND r.token = m.object_etag END
 		AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())
 		AND r.worker IS NULL
 		AND (r.state = 'waiting' OR r.state = 'read' AND r.reader < $2
-			OR r.state = 'failed' AND (r.reader < $2 OR r.retry_at IS NOT NULL))
+			OR r.state = 'failed' AND (r.reader < $2 OR r.retry_at IS NOT NULL)
+			OR r.state IN ('read', 'failed') AND ` + raisedLimitSQL + `)
 		AND (r.claimed_reader < $2 OR r.retry_at IS NULL OR r.retry_at <= clock_timestamp())
 	ORDER BY r.state = 'read', r.attempts, m.added_at DESC, m.id
 	FOR UPDATE OF r SKIP LOCKED LIMIT 1`
@@ -38,18 +45,11 @@ const claimableSQL = `SELECT m.id::text, r.id::text, m.location, m.store_key, m.
 // claim counts the attempt and sets the next retry time, so that a file which
 // takes its worker down is left to wait rather than taken again at once.
 func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
-	if err := reader.endLapsed(ctx); err != nil {
-		return nil, err
-	}
-	var locations []string
-	for _, declared := range reader.Locations {
-		locations = append(locations, declared.Name)
-	}
 	var job *readingJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		var next readingJob
 		var attempts, claimedBy int
-		err := tx.QueryRow(ctx, claimableSQL, locations, readerVersion).Scan(&next.sourceID, &next.readingID,
+		err := tx.QueryRow(ctx, claimableSQL, reader.locationNames(), readerVersion, raisedLimits).Scan(&next.sourceID, &next.readingID,
 			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &attempts, &claimedBy)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -83,13 +83,20 @@ func (reader *Reader) claim(ctx context.Context) (*readingJob, error) {
 // without a result: reading it failed. Its retry time, set when it was claimed,
 // stays. A film that was read keeps what was read.
 func (reader *Reader) endLapsed(ctx context.Context) error {
+	// A first read's copy is not checked yet, so it is told too, and waits as
+	// long as the reading does.
 	rows, err := reader.Pool.Query(ctx, `WITH lapsed AS (
-			SELECT id, reason FROM readings WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp()
-			FOR UPDATE SKIP LOCKED)
+			SELECT id, reason, media_source_id, retry_at FROM readings
+			WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp()
+			FOR UPDATE SKIP LOCKED),
+		copies AS (
+			UPDATE media_sources m SET reason = 'read-failed', attempts = m.attempts + 1, claimed_reader = $1,
+				retry_at = lapsed.retry_at
+			FROM lapsed WHERE m.id = lapsed.media_source_id AND m.checked_token IS DISTINCT FROM m.object_etag)
 		UPDATE readings r SET worker = NULL, lease_expires_at = NULL, reason = 'read-failed', failed_limit = NULL,
 			state = CASE WHEN r.state = 'read' THEN r.state ELSE 'failed' END
 		FROM lapsed WHERE r.id = lapsed.id
-		RETURNING r.id::text, lapsed.reason IS DISTINCT FROM 'read-failed'`)
+		RETURNING r.id::text, lapsed.reason IS DISTINCT FROM 'read-failed'`, readerVersion)
 	if err != nil {
 		return err
 	}

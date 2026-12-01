@@ -191,7 +191,7 @@ func TestWorkerBurnsAnExternalTrack(t *testing.T) {
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=40",
 		"-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac", filepath.Join(dir, "plain.mkv"))
 	r.useFile(t, "plain.mkv")
-	r.updateReadings(t, `tracks = jsonb_set(tracks, '{Tracks}', COALESCE(tracks->'Tracks', '[]') || $1::jsonb)`,
+	r.updateReadings(t, `tracks = jsonb_set(tracks, '{tracks}', COALESCE(tracks->'tracks', '[]') || $1::jsonb)`,
 		`[{"Index": 2, "Type": "Subtitle", "Codec": "ass", "IsExternal": true, "IsTextSubtitleStream": true, "Path": "plain.ass", "Fingerprint": "f1"}]`)
 	r.worker(t, nil)
 	j := r.jobs(t)

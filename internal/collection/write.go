@@ -25,9 +25,9 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 	return err
 }
 
-const insertRow = `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, content_identity, read_key, state,
-		awaited, changed_scan, hidden_since, added_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $9 = 'hidden' THEN now() END, $12)`
+const insertRow = `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size,
+		content_identity, read_key, state, awaited, changed_scan, hidden_since, added_at)
+	VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $9 = 'hidden' THEN now() END, $12)`
 
 const updateRow = `UPDATE media_sources SET item_id = $2, location = $3, store_key = $4, object_etag = $5, size = $6,
 		content_identity = $7, read_key = $8, state = $9, awaited = $10, changed_scan = $11,
@@ -47,8 +47,15 @@ func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error 
 			return err
 		}
 	}
-	if changed.file != nil {
-		return attachReading(ctx, tx, changed)
+	if changed.file == nil {
+		return nil
+	}
+	if changed.disc {
+		return attachDisc(ctx, tx, changed)
+	}
+	// A file followed to another place was not seen there by uncheckListed.
+	if changed.stored != nil && changed.stored.Token != changed.Token {
+		return uncheckMoved(ctx, tx, changed.ID, changed.Token)
 	}
 	return nil
 }

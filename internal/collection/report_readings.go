@@ -12,7 +12,8 @@ import (
 // printReadings prints what is true now of the reading of the films.
 func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	for _, section := range []func(context.Context, pgx.Tx, io.Writer) error{
-		printReadingTotals, printReadingLimits, printDiscs, printReadingFailures,
+		printReadingTotals, printUnchecked, printReadingLimits, printDiscs, printReadingFailures,
+		printVersionsApart, printUnfingerprinted,
 	} {
 		if err := section(ctx, tx, out); err != nil {
 			return err
@@ -23,11 +24,13 @@ func printReadings(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 
 func printReadingTotals(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	var read, failed, unsupported, waiting int
-	err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE r.state = 'read'),
-			count(*) FILTER (WHERE r.state = 'failed' OR m.reason IS NOT NULL),
-			count(*) FILTER (WHERE r.state = 'unsupported'),
-			count(*) FILTER (WHERE r.state = 'waiting' AND m.reason IS NULL)
-		FROM media_sources m JOIN readings r ON r.id = m.reading_id WHERE m.state = 'present'`).
+	// A copy with no checked reading is waiting if it never had one; one that
+	// had is counted as waiting to be checked.
+	err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.reading_state = 'read'),
+			count(*) FILTER (WHERE c.reading_state = 'failed' OR m.reason IS NOT NULL),
+			count(*) FILTER (WHERE c.reading_state = 'unsupported'),
+			count(*) FILTER (WHERE m.reason IS NULL AND (m.reading_id IS NULL OR c.reading_state = 'waiting'))
+		FROM media_sources m LEFT JOIN checked_sources c ON c.id = m.id WHERE m.state = 'present'`).
 		Scan(&read, &failed, &unsupported, &waiting)
 	if err != nil {
 		return err
@@ -40,9 +43,66 @@ func printReadingTotals(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 	return err
 }
 
+func printUnchecked(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	var unchecked int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM media_sources m
+		WHERE m.state = 'present' AND m.reading_id IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM checked_sources c WHERE c.id = m.id)`).Scan(&unchecked)
+	if err != nil || unchecked == 0 {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "%d copies are waiting to be checked. Nothing read earlier is used for them until then.\n", unchecked)
+	return err
+}
+
+// printVersionsApart names the files of one content that read as two versions.
+func printVersionsApart(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	rows, err := tx.Query(ctx, `SELECT first.store_key, first.location, second.store_key, second.location
+		FROM checked_sources first
+		JOIN readings of_first ON of_first.id = first.reading_id AND of_first.content_identity <> ''
+		JOIN checked_sources second ON second.content_identity = first.content_identity
+			AND (second.location, second.store_key) > (first.location, first.store_key)
+		JOIN readings of_second ON of_second.id = second.reading_id AND of_second.content_identity <> ''
+			AND of_second.id <> of_first.id
+		WHERE first.state = 'present' AND second.state = 'present'
+		ORDER BY first.location, first.store_key, second.location, second.store_key`)
+	if err != nil {
+		return err
+	}
+	var key, location, otherKey, otherLocation string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &otherKey, &otherLocation}, func() error {
+		_, err := fmt.Fprintf(out, "%s in location %s and %s in location %s have the same content but different descriptions: they are separate versions of one title.\n",
+			key, location, otherKey, otherLocation)
+		return err
+	})
+	return err
+}
+
+// printUnfingerprinted names the files that are read in full for each version.
+func printUnfingerprinted(ctx context.Context, tx pgx.Tx, out io.Writer) error {
+	rows, err := tx.Query(ctx, `SELECT c.store_key, c.location, COALESCE(r.unfingerprinted_limit, '')
+		FROM checked_sources c JOIN readings r ON r.id = c.reading_id
+		WHERE c.state = 'present' AND r.content_identity = '' AND r.state <> 'unsupported'
+		ORDER BY c.location, c.store_key`)
+	if err != nil {
+		return err
+	}
+	var key, location, limit string
+	_, err = pgx.ForEachRow(rows, []any{&key, &location, &limit}, func() error {
+		why := ""
+		if limit != "" {
+			why = " Its description passes jellyscale's limit on " + limit + "; this does not mean the file is damaged."
+		}
+		_, err := fmt.Fprintf(out, "%s in location %s can't be checked cheaply: it is read again in full whenever its version changes.%s\n",
+			key, location, why)
+		return err
+	})
+	return err
+}
+
 // printReadingLimits names each film that was read, but not all of it kept.
 func printReadingLimits(ctx context.Context, tx pgx.Tx, out io.Writer) error {
-	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, hit FROM media_sources m
+	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, hit FROM checked_sources m
 		JOIN readings r ON r.id = m.reading_id, unnest(r.limits_hit) AS hit
 		WHERE m.state = 'present' AND r.state = 'read' ORDER BY m.location, m.store_key, hit`)
 	if err != nil {
@@ -87,14 +147,19 @@ func printDiscs(ctx context.Context, tx pgx.Tx, out io.Writer) error {
 // printReadingFailures names each file whose last attempt came to nothing: the
 // store's fault with the copy, if it had one, else the reading's.
 func printReadingFailures(ctx context.Context, tx pgx.Tx, out io.Writer) error {
-	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, COALESCE(m.reason, ''), COALESCE(r.reason, ''), COALESCE(r.failed_limit, '')
-		FROM media_sources m JOIN readings r ON r.id = m.reading_id
-		WHERE m.state = 'present' AND (r.reason IS NOT NULL OR m.reason IS NOT NULL) ORDER BY m.location, m.store_key`)
+	rows, err := tx.Query(ctx, `SELECT m.store_key, m.location, COALESCE(m.reason, ''), COALESCE(c.reading_reason, ''),
+			COALESCE(r.failed_limit, '')
+		FROM media_sources m LEFT JOIN checked_sources c ON c.id = m.id LEFT JOIN readings r ON r.id = c.reading_id
+		WHERE m.state = 'present' AND (c.reading_reason IS NOT NULL OR m.reason IS NOT NULL) ORDER BY m.location, m.store_key`)
 	if err != nil {
 		return err
 	}
 	var key, location, storeFault, reason, limit string
 	_, err = pgx.ForEachRow(rows, []any{&key, &location, &storeFault, &reason, &limit}, func() error {
+		// The one limit that can end a check before anything is read is its time.
+		if storeFault == "over-limit" {
+			limit = "time"
+		}
 		words, next := failureWords(cmp.Or(storeFault, reason), limit)
 		_, err := fmt.Fprintf(out, "Could not read what %s in location %s holds: %s.\n%s\n", key, location, words, next)
 		return err

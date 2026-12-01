@@ -1,0 +1,169 @@
+package collection
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// copyJob is the copy an attempt reads, as it was when the attempt was claimed.
+type copyJob struct {
+	sourceID, location, key, etag, identity string
+	size, changes                           int64
+}
+
+type checkJob struct {
+	copyJob
+	attempts int // The copy's, this one included.
+	// firstReading is set for content that has no fingerprinted reading, which
+	// is read in full: the reading that holds the attempt's lease, as a read's
+	// does, and takes what it reads. It says nothing of the film until then.
+	// Any other check holds its copy's lease.
+	firstReading string
+	// recheck is a check of a checked copy that a raised limit may now let us
+	// fingerprint. The copy stays in use meanwhile.
+	recheck bool
+}
+
+// claimLock makes claims of checks take turns, so that two never start the
+// first read of one content at once.
+const claimLock = 0x6A735F636865636B
+
+// copyDueSQL says that a copy's check is due: its retry time has come, or an
+// older reader than this one was the last to try it.
+const copyDueSQL = `(m.retry_at IS NULL OR m.retry_at <= clock_timestamp() OR m.claimed_reader BETWEEN 1 AND $2 - 1)`
+
+// seenSQL says whether a reading with a fingerprint is of this copy's content.
+const seenSQL = `(m.content_identity <> '' AND EXISTS (SELECT 1 FROM readings k
+	WHERE k.content_identity = m.content_identity AND k.fingerprint <> ''))`
+
+// uncheckedSQL picks the next unchecked copy to check: one of content that has
+// a reading, which costs little, before one of content never seen, which is
+// read in full. $1 is this worker's locations and $2 the reader's version.
+const uncheckedSQL = `SELECT m.id::text, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes,
+		m.attempts, m.claimed_reader, NOT ` + seenSQL + `
+	FROM media_sources m LEFT JOIN readings r ON r.id = m.reading_id
+	WHERE m.checked_token IS DISTINCT FROM m.object_etag AND m.state = 'present' AND m.location = ANY($1)
+		AND r.state IS DISTINCT FROM 'unsupported' AND m.worker IS NULL
+		AND ` + copyDueSQL + `
+		AND (` + seenSQL + ` OR NOT EXISTS (SELECT 1 FROM readings first WHERE first.worker IS NOT NULL
+			AND CASE WHEN m.content_identity <> '' THEN first.content_identity = m.content_identity
+				ELSE first.content_identity = '' AND first.media_source_id = m.id END))
+	ORDER BY NOT ` + seenSQL + `, m.attempts, m.added_at DESC, m.id
+	FOR UPDATE OF m SKIP LOCKED LIMIT 1`
+
+// recheckSQL picks a checked copy that has no fingerprint because of a limit of
+// ours that has been raised since. $3 is the raised limits.
+const recheckSQL = `SELECT m.id::text, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes,
+		m.attempts, m.claimed_reader, false
+	FROM media_sources m JOIN readings r ON r.id = m.reading_id
+	WHERE m.checked_token = m.object_etag AND m.state = 'present' AND m.location = ANY($1)
+		AND r.content_identity = '' AND COALESCE(($3::jsonb ->> r.unfingerprinted_limit)::bigint, 0) > r.unfingerprinted_revision
+		AND m.worker IS NULL
+		AND ` + copyDueSQL + `
+	ORDER BY m.attempts, m.added_at DESC, m.id
+	FOR UPDATE OF m SKIP LOCKED LIMIT 1`
+
+// claimCheck takes an unchecked copy, or with recheck one due to be checked
+// again, and returns nil when there is none. The claim counts the attempt and
+// sets the next retry time.
+func (reader *Reader) claimCheck(ctx context.Context, recheck bool) (*checkJob, error) {
+	query, args := uncheckedSQL, []any{reader.locationNames(), readerVersion}
+	if recheck {
+		query, args = recheckSQL, append(args, raisedLimits)
+	}
+	var job *checkJob
+	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(claimLock)); err != nil {
+			return err
+		}
+		next := checkJob{recheck: recheck}
+		var claimedBy int
+		var firstRead bool
+		err := tx.QueryRow(ctx, query, args...).Scan(&next.sourceID, &next.location, &next.key, &next.etag,
+			&next.identity, &next.size, &next.changes, &next.attempts, &claimedBy, &firstRead)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		disagree, err := reader.Disagree(ctx, tx)
+		if err != nil || disagree {
+			return err
+		}
+		if claimedBy < readerVersion {
+			next.attempts = 0
+		}
+		next.attempts++
+		job = &next
+		if firstRead {
+			next.firstReading, err = reader.leaseFirstReading(ctx, tx, next.copyJob)
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE media_sources SET attempts = $2, claimed_reader = $3, worker = $4,
+			lease_expires_at = clock_timestamp() + make_interval(secs => $5),
+			retry_at = clock_timestamp() + make_interval(secs => $6)
+			WHERE id = $1::uuid`, next.sourceID, next.attempts, readerVersion, reader.Worker,
+			readerLease.Seconds(), retryDelay(next.attempts).Seconds())
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// firstReadingSQL names the reading a first read of a copy leases: the one of
+// its content that has no fingerprint, or its own for a mostly blank file.
+const firstReadingSQL = `CASE WHEN $1 <> '' THEN content_identity = $1 AND fingerprint = ''
+	ELSE content_identity = '' AND kind = 'video' AND media_source_id = $2::uuid AND token = $3 END`
+
+// leaseFirstReading claims that reading, made here if there is none. It counts
+// the attempts at reading the content.
+func (reader *Reader) leaseFirstReading(ctx context.Context, tx pgx.Tx, job copyJob) (id string, err error) {
+	_, err = tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, media_source_id, token)
+		VALUES ($1, 'video', $2, $3, $4) ON CONFLICT DO NOTHING`, uuid.NewString(), job.identity, job.sourceID, job.etag)
+	if err != nil {
+		return "", err
+	}
+	var attempts int
+	err = tx.QueryRow(ctx, `UPDATE readings SET claimed_reader = $4, worker = $5, media_source_id = $2::uuid,
+			attempts = CASE WHEN claimed_reader < $4 THEN 1 ELSE attempts + 1 END,
+			lease_expires_at = clock_timestamp() + make_interval(secs => $6)
+		WHERE `+firstReadingSQL+` RETURNING id::text, attempts`,
+		job.identity, job.sourceID, job.etag, readerVersion, reader.Worker, readerLease.Seconds()).Scan(&id, &attempts)
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.Exec(ctx, `UPDATE readings SET retry_at = clock_timestamp() + make_interval(secs => $2)
+		WHERE id = $1::uuid`, id, retryDelay(attempts).Seconds())
+	return id, err
+}
+
+// endLapsedChecks records each check whose worker stopped renewing its lease
+// without a result: reading the file failed. Its retry time stays.
+func (reader *Reader) endLapsedChecks(ctx context.Context) error {
+	rows, err := reader.Pool.Query(ctx, `WITH lapsed AS (
+			SELECT id, reason FROM media_sources WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp()
+			FOR UPDATE SKIP LOCKED)
+		UPDATE media_sources m SET worker = NULL, lease_expires_at = NULL, reason = 'read-failed'
+		FROM lapsed WHERE m.id = lapsed.id
+		RETURNING m.id::text, m.location, lapsed.reason IS DISTINCT FROM 'read-failed'`)
+	if err != nil {
+		return err
+	}
+	var sourceID, location string
+	var changed bool
+	_, err = pgx.ForEachRow(rows, []any{&sourceID, &location, &changed}, func() error {
+		if changed {
+			slog.Warn("a file could not be checked: its check ended without a result",
+				"location", location, "copy", sourceID, "reason", "read-failed")
+		}
+		return nil
+	})
+	return err
+}

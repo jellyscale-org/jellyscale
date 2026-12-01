@@ -106,7 +106,6 @@ func (l *Library) readFilm(ctx context.Context, id string, film store.Object, fo
 	if err != nil {
 		return err
 	}
-	readingID := uuid.NewString()
 	identity := fmt.Sprintf("%s:%s:%s", l.ID, film.Key, film.ETag)
 	var keyframeState, cueState *string
 	if probe.Keyframes != nil {
@@ -138,15 +137,19 @@ func (l *Library) readFilm(ctx context.Context, id string, film store.Object, fo
 		if err != nil {
 			return err
 		}
+		// A film that returns to content read before finds its reading, as in a
+		// deployment.
 		if _, err := tx.Exec(ctx, `INSERT INTO readings (id, kind, content_identity, media_source_id, token,
 				track_list_id, state, container, length_ms, start_ms, tracks, keyframes, video_end, image_cues,
 				keyframe_state, cue_state)
-			VALUES ($1, 'video', $2, $3, $4, $5, 'read', $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-			readingID, identity, id, film.ETag, uuid.NewString(), probe.Container, probe.LengthMs, probe.StartMs,
+			VALUES ($1, 'video', $2, $3, $4, $5, 'read', $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT DO NOTHING`,
+			uuid.NewString(), identity, id, film.ETag, uuid.NewString(), probe.Container, probe.LengthMs, probe.StartMs,
 			probe.Reading(), probe.Keyframes, probe.VideoEnd, probe.ImageCues, keyframeState, cueState); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE media_sources SET reading_id = $2, checked_token = object_etag WHERE id = $1", id, readingID)
+		_, err = tx.Exec(ctx, `UPDATE media_sources SET checked_token = object_etag,
+			reading_id = (SELECT id FROM readings WHERE content_identity = $2) WHERE id = $1`, id, identity)
 		return err
 	})
 	if err == nil {

@@ -14,6 +14,9 @@ CREATE TABLE readings (
     failed_limit text, -- The limit that ended the last attempt.
     limits_hit text[] NOT NULL DEFAULT '{}',
     limits_revision bigint NOT NULL DEFAULT 0,
+    -- The limit of ours that left a copy without a fingerprint, if one did.
+    unfingerprinted_limit text,
+    unfingerprinted_revision bigint NOT NULL DEFAULT 0,
     keyframe_state text CHECK (keyframe_state IN ('read', 'none', 'over-limit')),
     cue_state text CHECK (cue_state IN ('read', 'none', 'over-limit')),
     reader bigint NOT NULL DEFAULT 0, -- The reader that last concluded it.
@@ -51,6 +54,7 @@ ALTER TABLE media_sources
     ADD COLUMN retry_at timestamptz,
     ADD COLUMN worker text,
     ADD COLUMN lease_expires_at timestamptz,
+    ADD COLUMN claimed_reader bigint NOT NULL DEFAULT 0, -- The newest that has tried to check it.
     DROP COLUMN container,
     DROP COLUMN streams,
     DROP COLUMN keyframes,
@@ -60,6 +64,9 @@ ALTER TABLE media_sources
     DROP COLUMN image_cues;
 
 CREATE INDEX media_sources_reading_idx ON media_sources (reading_id);
+CREATE INDEX media_sources_unchecked_idx ON media_sources (attempts, added_at DESC)
+    WHERE checked_token IS DISTINCT FROM object_etag;
+CREATE INDEX media_sources_leased_idx ON media_sources (lease_expires_at) WHERE worker IS NOT NULL;
 
 -- Side files have their own readings, so changing one never rereads the film.
 CREATE TABLE side_files (
@@ -81,21 +88,19 @@ CREATE TABLE side_files (
 );
 CREATE INDEX side_files_reading_idx ON side_files (reading_id);
 
--- Every file already held gets its reading here, so that all are read after an
--- upgrade whether or not the next scan lists them. A disc image or folder is of
--- a kind that can't be read yet.
-INSERT INTO readings (id, kind, content_identity, media_source_id, token, state)
-SELECT DISTINCT ON (content_identity, CASE WHEN content_identity = '' THEN id END)
-    gen_random_uuid(), 'video', content_identity, id, object_etag,
-    CASE WHEN lower(store_key) ~ '\.(mkv|mp4|m4v|mov|avi|wmv|webm|mpg|mpeg|ts|m2ts|vob)$' THEN 'waiting' ELSE 'unsupported' END
-FROM media_sources
-ORDER BY content_identity, CASE WHEN content_identity = '' THEN id END, added_at, id;
+-- Every file already held is unchecked, so a worker checks and reads each after
+-- an upgrade whether or not the next scan lists it. A disc image or folder is of
+-- a kind that can't be read yet, and gets its reading here.
+UPDATE media_sources SET seen_token = object_etag;
 
-UPDATE media_sources m SET reading_id = r.id, seen_token = m.object_etag,
-    checked_token = CASE WHEN r.state = 'unsupported' THEN m.object_etag END
+INSERT INTO readings (id, kind, media_source_id, token, state)
+SELECT gen_random_uuid(), 'video', id, object_etag, 'unsupported'
+FROM media_sources
+WHERE lower(store_key) !~ '\.(mkv|mp4|m4v|mov|avi|wmv|webm|mpg|mpeg|ts|m2ts|vob)$';
+
+UPDATE media_sources m SET reading_id = r.id, checked_token = m.object_etag
 FROM readings r
-WHERE CASE WHEN m.content_identity <> '' THEN r.content_identity = m.content_identity
-    ELSE r.content_identity = '' AND r.media_source_id = m.id END;
+WHERE r.media_source_id = m.id;
 
 -- The one gate for facts: a copy contributes a reading only while it is checked
 -- and holds the content that was read.

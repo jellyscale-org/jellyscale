@@ -41,6 +41,14 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-11-30: ffmpeg read every Tags element a SeekHead named
+
+A film whose second SeekHead named 300 Tags elements cost 331 requests of its store, with the description's own reads already capped. ffmpeg 9.0.2 reads each of them, and nothing bounded the requests a tool made of its input: the design's cap had not been built. The tools of one attempt are now capped at 64 requests and 2 GiB. On SeaweedFS the same film also showed a few resumed requests, which the cap does not count.
+
+### 2026-11-30: a claim that wrote the file's row moved a background write into a check
+
+`TestAFolderThatNamedAFileGoesOnNamingIt`, which expects a further scan to rewrite no row, failed 3 runs of 3 once the claim of a first read wrote the file's row at once. The row was written by a read running behind the scan, not by the scan. A first read now holds its lease on its reading only, and writes the file's row when it ends, as before. The check still takes its rows while reads may be running, so it can fail this way again.
+
 ### 2026-11-29: MP4 chapter parity exposed two ffmpeg timing details
 
 Parity runs differed on UTF-16 names and on a track whose timescale differed from the movie's.

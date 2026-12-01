@@ -16,7 +16,12 @@ var ErrInvalidData = errors.New("the file's data is invalid")
 
 // Limit says one of jellyscale's own bounds ended a reading, and which one. It
 // is never a finding that the file is damaged.
-type Limit struct{ What string }
+type Limit struct {
+	What string
+	// description marks the bound on what is read of a film's description and
+	// index. An index that passes it is left out, and the film is read.
+	description bool
+}
 
 func (limit *Limit) Error() string {
 	return fmt.Sprintf("a reading passes jellyscale's limit on %s", limit.What)
@@ -84,6 +89,13 @@ func readingRun(tool string, res mediatool.Result, err error) error {
 func pastLimit(err error, what string) bool {
 	var limit *Limit
 	return errors.As(err, &limit) && limit.What == what
+}
+
+// pastDescriptionBounds says whether err is the bound on what an attempt reads
+// of a film's description and index.
+func pastDescriptionBounds(err error) bool {
+	var limit *Limit
+	return errors.As(err, &limit) && limit.description
 }
 
 // outOfMemory says whether the tool said it could not allocate, whatever its

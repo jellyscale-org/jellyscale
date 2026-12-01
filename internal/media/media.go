@@ -102,9 +102,9 @@ type MediaStream struct {
 // Reading is the stored track form of one reading: the real picture, its audio
 // and subtitle tracks, and attachments apart from them.
 type Reading struct {
-	Picture     MediaStream   `json:"Picture"`
-	Tracks      []MediaStream `json:"Tracks"`
-	Attachments []MediaStream `json:"Attachments"`
+	Picture     MediaStream   `json:"picture"`
+	Tracks      []MediaStream `json:"tracks"`
+	Attachments []MediaStream `json:"attachments"`
 }
 
 // Streams is the full list the playback engine reads, in the file's order.

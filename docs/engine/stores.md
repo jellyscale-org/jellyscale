@@ -33,6 +33,12 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **ffmpeg and mpv forward an `Authorization` header across redirects.**
 - **Serving a file needs its content type set**, or the server reads the object to guess one. Matroska and WebM share a container, so only that case also reads the file name.
 
+## A film that changed
+
+- **Every engine read of a film is pinned to the version its copy was checked at,** a burn-in's reads of cue points included. One that finds the file changed (a transcode, a subtitle or font extraction, a chapter picture, a reading) has the copy checked again through `collection.Uncheck`, with the version it asked for; a failure of a read pinned to an earlier version than the one the copy is now checked at changes nothing.
+- **A film that is playing is confirmed with `collection.Reader.Confirm`:** the content identity and the description's fingerprint against the reading it plays. Playback does not call it yet, so a job still ends when the version changes.
+- **Files beside a film are still read unpinned.**
+
 ## What reads and writes cost
 
 Measured on single-node stores in Docker, so relative only (`spikes/objstore`, `spikes/s3cost`):

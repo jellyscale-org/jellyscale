@@ -130,7 +130,7 @@ func extractImages(ctx context.Context, films store.Store, src media.Source, ind
 	}
 	if err != nil && watched.failed.Load() {
 		// As in extractInside: only a film ffmpeg can't parse is the film's doing.
-		return fmt.Errorf("the film could not be read from the store: %v", err)
+		return watched.readError(err)
 	}
 	return err
 }

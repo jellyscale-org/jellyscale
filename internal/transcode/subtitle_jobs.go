@@ -484,11 +484,16 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 // for good is hidden from the film until the file changes (library.MarkUnreadable),
 // so that it costs one job and not one for every request and every scan; any
 // other failure, a store that didn't answer or a timeout, is only the job's.
-func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) error {
+func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) (ended error) {
 	if job.Kind == "chapters" {
 		// Before the source is looked up: a removed source has no row, and its
 		// pictures are still to be deleted.
-		return library.SyncChapterImages(ctx, w.Sources, job.Source, w.ChapterImages, w.jobAssets, log)
+		err := library.SyncChapterImages(ctx, w.Sources, job.Source, w.ChapterImages, w.jobAssets, log)
+		var pinned *library.PinnedReadError
+		if errors.As(err, &pinned) {
+			w.fileChanged(ctx, pinned.Source, pinned.Version, pinned.Err)
+		}
+		return err
 	}
 	source, found, err := w.Sources.Source(ctx, job.Item, job.Source)
 	if err != nil {
@@ -497,6 +502,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if !found {
 		return errors.New("the source file is gone")
 	}
+	defer func() { w.fileChanged(ctx, source.ID, source.ETag, ended) }()
 	films, err := w.Media(source.StoreURI)
 	if err != nil {
 		return err

@@ -54,7 +54,7 @@ const tracksKnownSQL = `m.reading_state IN ('read', 'unsupported')`
 // picturableSQL says that the source m has chapters and a video stream to take
 // frames from. With pictures wanted, such a source is to have them. Both the
 // queueing and the job read it, so they agree.
-const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND m.tracks->'Picture'->>'Type' = 'Video')`
+const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND m.tracks->'picture'->>'Type' = 'Video')`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
 // store: the ETag is in it, so a changed file gets new pictures and the old
@@ -236,7 +236,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 			return ctx.Err() // The job was cut off, or its lease lost.
 		}
 		if storeErr := read.first(); storeErr != nil {
-			return fmt.Errorf("media store: %w", storeErr)
+			return &PinnedReadError{Source: sourceID, Version: etag, Err: storeErr}
 		}
 		var exited *exec.ExitError
 		var skip string
