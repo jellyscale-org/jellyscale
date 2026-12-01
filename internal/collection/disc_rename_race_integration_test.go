@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 )
 
 // frozenFile is a file as it was when it was frozen, and the attempt holding it.
@@ -122,23 +124,42 @@ type racingServer struct {
 // scans has a scan listing the files, and waits for it.
 func (server *racingServer) scans() { server.request()() }
 
+// racingPool is a pool on the deployment's database whose sessions carry a name
+// in pg_stat_activity, so that a check can ask about the one it means.
+func racingPool(t *testing.T, deploy *rig, application string) *pgxpool.Pool {
+	t.Helper()
+	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ConnConfig.Database = deploy.db.Name
+	settings.ConnConfig.RuntimeParams["application_name"] = application
+	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 // startRacing starts them on a deployment's disk locations: the reader's
 // requests of the one called held can be held, those of the others can't.
 func startRacing(t *testing.T, deploy *rig, held string, others ...string) *racingServer {
 	t.Helper()
 	deploy.migrate()
-	pool := deploy.pool("", "")
+	scanning, reading := racingPool(t, deploy, "racing-scanner"), racingPool(t, deploy, "racing-reader")
+	pool := scanning
 	agree := func(context.Context, pgx.Tx) (bool, error) { return false, nil }
 	folder := deploy.places[held].folder
 	files := &heldFiles{Files: store.NewPosix(folder)}
-	scanning := []collection.Location{{Name: held, Files: store.NewPosix(folder)}}
-	reading := []collection.Location{{Name: held, Files: files}}
+	scanned := []collection.Location{{Name: held, Files: store.NewPosix(folder)}}
+	read := []collection.Location{{Name: held, Files: files}}
 	for _, name := range others {
-		scanning = append(scanning, collection.Location{Name: name, Files: store.NewPosix(deploy.places[name].folder)})
-		reading = append(reading, collection.Location{Name: name, Files: store.NewPosix(deploy.places[name].folder)})
+		scanned = append(scanned, collection.Location{Name: name, Files: store.NewPosix(deploy.places[name].folder)})
+		read = append(read, collection.Location{Name: name, Files: store.NewPosix(deploy.places[name].folder)})
 	}
-	scanner := &collection.Scanner{Pool: pool, Locations: scanning, Worker: "racing-scanner", Out: io.Discard, Disagree: agree}
-	reader := &collection.Reader{Pool: pool, Locations: reading, Worker: "racing-reader", Disagree: agree}
+	scanner := &collection.Scanner{Pool: scanning, Locations: scanned, Worker: "racing-scanner", Out: io.Discard, Disagree: agree}
+	reader := &collection.Reader{Pool: reading, Locations: read, Worker: "racing-reader", Disagree: agree}
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Go(func() { scanner.Run(ctx) })

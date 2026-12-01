@@ -6,17 +6,28 @@ package collection
 // backlog is due: never time. A claim walks the queue in the order it claims by
 // and stops at the first it can take, so its work must not grow with the
 // backlog. Every claim a reader sends counts, those that find nothing too.
+//
+// The libraries are made by the application's own writers: a scan of real files
+// writes the copies, the files beside them and their readings, and a check's
+// writer the readings of films. Only what is due or not, and what was tried
+// how often and when, is then set, through columns that are there to be set.
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/dbtest"
 	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
+	"jellyscale/internal/testenv/servertest"
 )
 
 const (
@@ -101,117 +112,219 @@ func explainedClaims(t *testing.T, pool *pgxpool.Pool, sent []statement) map[str
 	return costs
 }
 
-// backlog is a library in which one kind of work is all due.
-type backlog struct {
-	name  string
-	build func(t *testing.T, pool *pgxpool.Pool, copies int)
-	// taken are what says, once every claim has been tried, that the work was
-	// taken: a claim that found it ignored is not a cheap one.
-	taken []string
+const (
+	// How many digits of a file's number its key holds, after "Film ".
+	numberOf = "(substring(m.store_key from 6 for 5))::int"
+	later    = "now() + interval '1 day'"
+)
+
+func filmKey(number int) string { return fmt.Sprintf("Film %05d (2001).mkv", number) }
+
+// libraryOfFilms scans a folder of films, one file for each of copies, and one
+// file beside each when beside says so, written by the scan as it writes any.
+// It returns the database that holds what the scan wrote, to be cloned.
+func libraryOfFilms(t *testing.T, copies int, beside bool) (database string, rig *orderRig) {
+	t.Helper()
+	rig = newOrderRig(t)
+	for number := 1; number <= copies; number++ {
+		rig.write(filmKey(number), orderBody(fmt.Sprint("film ", number)))
+		if beside {
+			rig.write(strings.TrimSuffix(filmKey(number), ".mkv")+".en.sup", orderBody(fmt.Sprint("sup ", number)))
+		}
+	}
+	rig.scan()
+	if listed := rig.number("SELECT count(*) FROM media_sources"); listed != copies {
+		t.Fatalf("the scan wrote %d copies; want %d", listed, copies)
+	}
+	return rig.database(), rig
+}
+
+func (rig *orderRig) database() string {
+	rig.t.Helper()
+	var name string
+	if err := rig.pool.QueryRow(context.Background(), "SELECT current_database()").Scan(&name); err != nil {
+		rig.t.Fatal(err)
+	}
+	return name
+}
+
+// ownReadings has the writer of a check's end make each copy's reading of its
+// own, waiting to be read, as it does for a film no tool can describe. With
+// fingerprinted, each is of the copy's content, as one read by a tool is.
+func (rig *orderRig) ownReadings(fingerprinted bool) {
+	rig.t.Helper()
+	ctx := context.Background()
+	type held struct{ id, identity, etag string }
+	rows, err := rig.pool.Query(ctx, "SELECT id::text, content_identity, object_etag FROM media_sources")
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	copies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (found held, err error) {
+		err = row.Scan(&found.id, &found.identity, &found.etag)
+		return found, err
+	})
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	err = pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+		for _, each := range copies {
+			job := checkJob{copyJob: copyJob{sourceID: each.id, identity: each.identity, etag: each.etag}}
+			found := examined{token: each.etag}
+			if fingerprinted {
+				found.fingerprint = "f"
+			}
+			if _, err := targetReading(ctx, tx, job, found); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+// cloned is a pool on a database of its own made from the one named, which no
+// session is on.
+func cloned(t *testing.T, source string, tracer pgx.QueryTracer) *pgxpool.Pool {
+	t.Helper()
+	name := "jellyscale_test_" + servertest.RandomHex(t, 6)
+	t.Cleanup(func() { servertest.DropDatabase(t, name) })
+	servertest.RunSQL(t, "postgres", "CREATE DATABASE "+servertest.Quote(name)+" TEMPLATE "+servertest.Quote(source))
+	address, err := url.Parse(testenv.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	address.Path = "/" + name
+	migrated, err := dbtest.OpenDSN(context.Background(), address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated.Close()
+	settings, err := pgxpool.ParseConfig(address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// libraries are the databases of one size of library: films with a file beside
+// each and a reading of each of its own, and films whose content was read
+// before.
+type libraries struct{ films, known string }
+
+func buildLibraries(t *testing.T, copies int) libraries {
+	t.Helper()
+	began := time.Now()
+	films, rig := libraryOfFilms(t, copies, true)
+	rig.ownReadings(false)
+	rig.pool.Close()
+	// A scan that finds the content already read writes its copies as copies of
+	// content that was read before: the first one made the readings.
+	known, again := libraryOfFilms(t, copies, false)
+	again.ownReadings(true)
+	run(t, again.pool, fmt.Sprintf("UPDATE readings SET state = 'read', reader = %d, claimed_reader = %d", readerVersion, readerVersion))
+	run(t, again.pool, "DELETE FROM media_sources")
+	again.scan()
+	if listed := again.number("SELECT count(*) FROM media_sources WHERE unchecked"); listed != copies {
+		t.Fatalf("the second scan wrote %d copies; want %d", listed, copies)
+	}
+	again.pool.Close()
+	t.Logf("built the libraries of %d films in %s", copies, time.Since(began).Round(time.Second))
+	return libraries{films: films, known: known}
 }
 
 const (
-	generated = " FROM generate_series(1, $1::int) n"
-	newItems  = "INSERT INTO items (id, kind) SELECT md5('i' || n)::uuid, 'film'" + generated
+	readFilms = "UPDATE readings SET state = 'read', reader = %d, claimed_reader = %d WHERE %s"
+	linkFilms = `UPDATE media_sources m SET reading_id = r.id, checked_token = m.object_etag
+		FROM readings r WHERE r.kind = 'video' AND r.media_source_id = m.id`
 )
 
-// withCopies adds a film and a copy of it, n of them, the oldest added last.
-// columns and values add to what a copy is made with.
-func withCopies(t *testing.T, pool *pgxpool.Pool, copies int, columns, values string) {
-	t.Helper()
-	run(t, pool, newItems, copies)
-	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity,
-			read_key, state, added_at`+columns+`)
-		SELECT md5('m' || n)::uuid, md5('i' || n)::uuid, 'films', 'film ' || n, 't', 't', 1, 'identity ' || n, '', 'present',
-			now() - make_interval(secs => n)`+values+generated, copies)
+// backlog is a library in which one kind of work is all due: what is made of
+// the library of films, or of films read before, by these statements.
+type backlog struct {
+	name  string
+	known bool
+	make  []string
+	// taken say, once every claim has been tried, that the work was taken: a
+	// claim that found it ignored is not a cheap one.
+	taken []string
 }
 
-// aReadingOfEachCopy adds a reading of each copy's content, in the state given,
-// that its copy is read by.
-func aReadingOfEachCopy(t *testing.T, pool *pgxpool.Pool, copies int, state string) {
-	t.Helper()
-	run(t, pool, `INSERT INTO readings (id, kind, content_identity, fingerprint, state, reader, claimed_reader)
-		SELECT md5('r' || n)::uuid, 'video', 'identity ' || n, 'f', $2, CASE WHEN $2 = 'read' THEN 1 ELSE 0 END,
-			CASE WHEN $2 = 'read' THEN 1 ELSE 0 END`+generated, copies, state)
+func filmsRead(where string) string {
+	return fmt.Sprintf(readFilms, readerVersion, readerVersion, where)
 }
 
-// checkedCopies are copies that are checked, each by the reading of its content.
-func checkedCopies(t *testing.T, pool *pgxpool.Pool, copies int) {
-	t.Helper()
-	withCopies(t, pool, copies, ", checked_token, reading_id", ", 't', md5('r' || n)::uuid")
+// A claim finds its due item among rows that are backed off for long. These
+// are the groups of films of the last backlog, by the number of the film.
+func group(number string) string { return numberOf + " % 3 = " + number }
+
+func dueOf(kind string, numbers string) string {
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s WHERE %s)", kind, numbers)
 }
 
 var backlogs = []backlog{
 	{
-		name: "every copy unchecked, its content never seen",
-		build: func(t *testing.T, pool *pgxpool.Pool, copies int) {
-			withCopies(t, pool, copies, "", "")
-		},
+		name:  "every copy unchecked, its content never seen",
+		make:  []string{"DELETE FROM side_files", "DELETE FROM readings"},
 		taken: []string{"EXISTS (SELECT 1 FROM media_sources WHERE attempts > 0)"},
 	},
 	{
-		name: "every copy unchecked, its content seen",
-		build: func(t *testing.T, pool *pgxpool.Pool, copies int) {
-			withCopies(t, pool, copies, "", "")
-			aReadingOfEachCopy(t, pool, copies, "read")
-		},
+		name:  "every copy unchecked, its content seen",
+		known: true,
 		taken: []string{"EXISTS (SELECT 1 FROM media_sources WHERE attempts > 0)"},
 	},
 	{
-		name: "every film waiting to be read",
-		build: func(t *testing.T, pool *pgxpool.Pool, copies int) {
-			aReadingOfEachCopy(t, pool, copies, "waiting")
-			checkedCopies(t, pool, copies)
-		},
+		name:  "every film waiting to be read",
+		make:  []string{"DELETE FROM side_files", "DELETE FROM readings WHERE kind <> 'video'", linkFilms},
 		taken: []string{"EXISTS (SELECT 1 FROM media_sources WHERE attempts > 0)"},
 	},
 	{
-		name: "every file beside a film unchecked",
-		build: func(t *testing.T, pool *pgxpool.Pool, copies int) {
-			aReadingOfEachCopy(t, pool, copies, "read")
-			checkedCopies(t, pool, copies)
-			run(t, pool, `INSERT INTO side_files (media_source_id, key, seen_token)
-				SELECT md5('m' || n)::uuid, 'beside ' || n, 't'`+generated, copies)
-		},
+		name:  "every file beside a film unchecked",
+		make:  []string{filmsRead("true"), linkFilms, "UPDATE side_files SET checked_token = NULL"},
 		taken: []string{"EXISTS (SELECT 1 FROM side_files WHERE attempts > 0)"},
 	},
 	{
-		name: "every reading of a file beside a film waiting",
-		build: func(t *testing.T, pool *pgxpool.Pool, copies int) {
-			aReadingOfEachCopy(t, pool, copies, "read")
-			checkedCopies(t, pool, copies)
-			run(t, pool, `INSERT INTO readings (id, kind, media_source_id, token, state, reader)
-				SELECT md5('s' || n)::uuid, 'subtitle', md5('m' || n)::uuid, 't', 'waiting', 0`+generated, copies)
-			run(t, pool, `INSERT INTO side_files (media_source_id, key, reading_id, checked_token, seen_token)
-				SELECT md5('m' || n)::uuid, 'beside ' || n, md5('s' || n)::uuid, 't', 't'`+generated, copies)
-		},
+		name:  "every reading of a file beside a film waiting",
+		make:  []string{filmsRead("kind = 'video'"), linkFilms},
 		taken: []string{"EXISTS (SELECT 1 FROM side_files WHERE attempts > 0)"},
 	},
 	{
-		name: "many backed-off rows of every kind, and one new item of each due",
-		build: func(t *testing.T, pool *pgxpool.Pool, copies int) {
-			const backedOff = "attempts = 3, claimed_reader = 1, retry_at = now() + interval '1 day'"
-			// Copies to check, with one new one.
-			withCopies(t, pool, copies, "", "")
-			run(t, pool, "UPDATE media_sources SET "+backedOff+" WHERE id <> md5('m1')::uuid")
-			// Films waiting, with one new one: their copies are checked and read
-			// by readings of their own.
-			run(t, pool, `INSERT INTO readings (id, kind, content_identity, fingerprint, state, reader, claimed_reader, attempts, retry_at)
-				SELECT md5('w' || n)::uuid, 'video', 'waiting ' || n, 'f', 'waiting', 0, 1, CASE WHEN n = 1 THEN 0 ELSE 3 END,
-					CASE WHEN n = 1 THEN NULL ELSE now() + interval '1 day' END`+generated, copies)
-			run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size, content_identity,
-					read_key, state, added_at, checked_token, reading_id)
-				SELECT md5('w' || n)::uuid, md5('i' || n)::uuid, 'films', 'waiting film ' || n, 't', 't', 1, 'waiting ' || n, '',
-					'present', now() - make_interval(secs => n), 't', md5('w' || n)::uuid`+generated, copies)
-			// Files beside films to check, with one new one, on copies that are read.
-			run(t, pool, `INSERT INTO side_files (media_source_id, key, seen_token, attempts, retry_at)
-				SELECT md5('w' || n)::uuid, 'beside ' || n, 't', CASE WHEN n = 1 THEN 0 ELSE 3 END,
-					CASE WHEN n = 1 THEN NULL ELSE now() + interval '1 day' END`+generated, copies)
+		// A third of the films each: those to check, with three new ones; those
+		// waiting, with three new ones; and those with files beside them to check,
+		// with three new ones. The rest of each is backed off for a day, tried three
+		// times, and sorts after the new ones. Postgres explains the claims once
+		// all have been tried, which takes at most two of the new ones of a kind,
+		// so each claim still finds one. What a claim may walk is the rows that sort
+		// before the first it can take: backed-off rows tried less than it (a
+		// store that refuses many films for long makes a claim grow, a stated
+		// limit) are none here. A claim that walks the backed-off rows to find the
+		// new ones, or sorts them all, is the work this checks a claim doesn't do.
+		name:  "many backed-off rows of every kind, and new ones due",
+		known: false,
+		make: []string{
+			"DELETE FROM side_files s USING media_sources m WHERE s.media_source_id = m.id AND NOT (" + group("0") + ")",
+			"DELETE FROM readings r USING media_sources m WHERE r.kind <> 'video' AND r.media_source_id = m.id AND NOT (" + group("0") + ")",
+			"DELETE FROM readings r USING media_sources m WHERE r.media_source_id = m.id AND " + group("1"),
+			linkFilms,
+			"UPDATE readings r SET state = 'read', reader = 1, claimed_reader = 1 FROM media_sources m WHERE r.media_source_id = m.id AND " + group("0"),
+			"UPDATE media_sources m SET attempts = 3, claimed_reader = 1, retry_at = " + later + " WHERE " + group("1") + " AND " + numberOf + " NOT IN (1, 4, 7)",
+			"UPDATE readings r SET attempts = 3, claimed_reader = 1, retry_at = " + later + " FROM media_sources m WHERE r.kind = 'video' AND r.media_source_id = m.id AND " +
+				group("2") + " AND " + numberOf + " NOT IN (2, 5, 8)",
+			"UPDATE side_files s SET checked_token = NULL, attempts = CASE WHEN " + numberOf + " IN (3, 6, 9) THEN 0 ELSE 3 END, retry_at = CASE WHEN " + numberOf +
+				" IN (3, 6, 9) THEN NULL ELSE " + later + " END FROM media_sources m WHERE s.media_source_id = m.id",
 		},
 		taken: []string{
-			"(SELECT attempts > 0 FROM media_sources WHERE id = md5('m1')::uuid)",
-			"(SELECT attempts > 0 FROM media_sources WHERE id = md5('w1')::uuid)",
-			"(SELECT attempts > 0 FROM side_files WHERE key = 'beside 1')",
+			dueOf("media_sources m", "attempts > 0 AND store_key IN ('"+filmKey(1)+"', '"+filmKey(4)+"', '"+filmKey(7)+"')"),
+			dueOf("media_sources m", "attempts > 0 AND store_key IN ('"+filmKey(2)+"', '"+filmKey(5)+"', '"+filmKey(8)+"')"),
+			dueOf("side_files s JOIN media_sources m ON m.id = s.media_source_id",
+				"s.attempts > 0 AND m.store_key IN ('"+filmKey(3)+"', '"+filmKey(6)+"', '"+filmKey(9)+"')"),
 		},
 	},
 }
@@ -220,13 +333,22 @@ var backlogs = []backlog{
 // for a larger backlog, whatever kind of work is all due.
 func TestAClaimDoesNotReadMoreOfTheLibraryForALargerBacklog(t *testing.T) {
 	record := &sentStatements{}
-	pool := tracedPool(t, record)
+	built := map[int]libraries{}
+	for _, copies := range []int{smallBacklog, largeBacklog} {
+		built[copies] = buildLibraries(t, copies)
+	}
 	for _, each := range backlogs {
 		t.Run(each.name, func(t *testing.T) {
 			costs := map[int]map[string]claimCost{}
 			for _, copies := range []int{smallBacklog, largeBacklog} {
-				run(t, pool, "TRUNCATE side_files, media_sources, readings, items CASCADE")
-				each.build(t, pool, copies)
+				source := built[copies].films
+				if each.known {
+					source = built[copies].known
+				}
+				pool := cloned(t, source, record)
+				for _, statement := range each.make {
+					run(t, pool, statement)
+				}
 				run(t, pool, "VACUUM ANALYZE")
 				costs[copies] = claimsOf(t, pool, record, each.taken)
 				for _, cost := range costs[copies] {

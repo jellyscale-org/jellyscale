@@ -11,7 +11,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"jellyscale/internal/testenv/servertest"
 )
@@ -45,6 +44,13 @@ func (deploy *rig) holdCommitsOfShelf() (release func()) {
 	}
 }
 
+// readerWaitsForScan counts the sessions of the reader that a session of the
+// scanner holds up.
+const readerWaitsForScan = `SELECT count(*) FROM pg_stat_activity waiting
+	WHERE waiting.application_name = 'racing-reader' AND waiting.datname = current_database()
+	AND EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(waiting.pid)) AS holder(pid)
+		JOIN pg_stat_activity scanner ON scanner.pid = holder.pid AND scanner.application_name = 'racing-scanner')`
+
 func TestACopyWrittenWhileItsContentIsFirstReadIsCheckedWithoutAFullRead(t *testing.T) {
 	pathSetting, runs := countingFFprobe(t)
 	t.Setenv("PATH", strings.TrimPrefix(pathSetting, "PATH="))
@@ -67,12 +73,12 @@ func TestACopyWrittenWhileItsContentIsFirstReadIsCheckedWithoutAFullRead(t *test
 	deploy.awaitNumber("the scan waiting to commit the second copy", 1, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
 		AND NOT granted AND classid = 304 AND objid = 1 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
 	frozen.release()
-	// A queue that makes the two wait for each other holds the first read back
-	// until the scan commits, so the scan is let go after a while whichever it is.
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) &&
-		deploy.number("SELECT count(*) FROM readings WHERE state = 'read'") == 0; {
-		time.Sleep(20 * time.Millisecond)
-	}
+	// The first read ends, or, in a queue that has the two wait for each other, it
+	// waits for the scan's transaction. Either way the scan is let go only then.
+	eventually(t, "the first read committed, or waiting for the scan", func() (bool, string) {
+		committed := deploy.number("SELECT count(*) FROM readings WHERE state = 'read'") > 0
+		return committed || deploy.number(readerWaitsForScan) > 0, "neither"
+	})
 	release()
 	finished()
 

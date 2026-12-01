@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -289,6 +290,14 @@ func TestAnMP4WithABrokenChapterTableAndThumbnailChaptersListsNoChapterTrack(t *
 		"-map", "0:v", "-map", "1:v", "-map_chapters", "2", "-c:v:0", "libx264", "-preset", "ultrafast",
 		"-c:v:1", "png", "-disposition:v:1", "attached_pic")
 	film = thumbnailChapters(t, patchedTable(t, film, "stts", 16, 0))
+	file := filepath.Join(t.TempDir(), "film.mp4")
+	if err := os.WriteFile(file, film, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantChapters := defaultParityChapters(t, file)
+	if len(wantChapters) != 3 {
+		t.Fatalf("ffprobe reads %d chapters of the fixture; want its 3", len(wantChapters))
+	}
 	files, object := written(t, "film.mp4", film)
 	if _, err := Open(files, object).Fingerprint(context.Background()); !undescribed(err) {
 		t.Fatalf("fingerprint: %v; want none, the fixture's description being one we can't make out", err)
@@ -303,6 +312,9 @@ func TestAnMP4WithABrokenChapterTableAndThumbnailChaptersListsNoChapterTrack(t *
 	}
 	if len(probe.Keyframes) == 0 || probe.VideoEnd <= 0 {
 		t.Errorf("its keyframes are %v and its end %d; want those of its picture", probe.Keyframes, probe.VideoEnd)
+	}
+	if got := parityFacts(t, probe.Chapters); !reflect.DeepEqual(got, wantChapters) {
+		t.Errorf("chapters:\n got %#v\nwant %#v, as ffprobe reads them", got, wantChapters)
 	}
 	reading := probe.Reading()
 	if len(reading.Tracks) != 0 {
