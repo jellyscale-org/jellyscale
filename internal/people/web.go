@@ -131,22 +131,23 @@ func (service *Service) FinishWebSignIn(ctx context.Context, pending Pending, co
 	sessionCookie := randomToken()
 	device := Device{App: WebApp, Name: cleanDeviceName(name), Current: true}
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var accountID string
-		var sealed []byte
-		err := tx.QueryRow(ctx, `DELETE FROM sign_in_codes
-			WHERE code_hash = $1 AND app = 'web' AND challenge = $2 AND pending_hash = $3 AND expires_at > now()
-			RETURNING account_id, refresh_sealed`,
-			hashOf(code), webChallengePrefix+challenge, hashOf(pending.State)).Scan(&accountID, &sealed)
+		// The account is locked before the code is touched, the order in which
+		// ending an account's sign-ins takes them.
+		var accountID, state string
+		var groupsRecheck bool
+		err := tx.QueryRow(ctx, `SELECT id, state, groups_recheck FROM accounts WHERE id = (SELECT account_id FROM sign_in_codes WHERE code_hash = $1) FOR UPDATE`,
+			hashOf(code)).Scan(&accountID, &state, &groupsRecheck)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}
 		if err != nil {
 			return err
 		}
-		var state string
-		var groupsRecheck bool
-		err = tx.QueryRow(ctx, `SELECT state, groups_recheck FROM accounts WHERE id = $1 FOR UPDATE`, accountID).
-			Scan(&state, &groupsRecheck)
+		var sealed []byte
+		err = tx.QueryRow(ctx, `DELETE FROM sign_in_codes
+			WHERE code_hash = $1 AND app = 'web' AND challenge = $2 AND pending_hash = $3 AND expires_at > now()
+			RETURNING refresh_sealed`,
+			hashOf(code), webChallengePrefix+challenge, hashOf(pending.State)).Scan(&sealed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}

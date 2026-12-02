@@ -139,7 +139,9 @@ func checkDeclared(t *testing.T, base string, op operation) {
 		}
 		return
 	}
-	if res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden {
+	// A refusal of where a browser's request came from asks for no sign-in.
+	refusedOrigin := res.Status == http.StatusForbidden && res.Document(t)["reason"] == "wrong-origin"
+	if res.Status == http.StatusUnauthorized || (res.Status == http.StatusForbidden && !refusedOrigin) {
 		t.Errorf("%s declares %q but answered %d without a sign-in", name, op.WhoMayCall, res.Status)
 	}
 	if _, declared := op.Responses[strconv.Itoa(res.Status)]; !declared {

@@ -372,7 +372,8 @@ func Send(t *testing.T, method, target string, headers map[string]string) Answer
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	client := &http.Client{Timeout: appWait}
+	// A redirect is the server's answer; where it points is not this server.
+	client := &http.Client{Timeout: appWait, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: no answer within %v: %v", method, target, appWait, err)

@@ -136,7 +136,7 @@ func TestTwoFinishesOfOneCodeAtOnceMakeOneSignIn(t *testing.T) {
 	web := newWebServer(t)
 	web.deploy.holdPeriodicChecks()
 	got := web.reach(web.browser(), "racing-viewer", "/")
-	blocked, release := lockIn(t, web.deploy, "select 1 from sign_in_codes for update")
+	queued, release := queueIn(t, web.deploy, "select 1 from sign_in_codes for update")
 	answers := make(chan webReply, 2)
 	var group sync.WaitGroup
 	for range 2 {
@@ -151,7 +151,7 @@ func TestTwoFinishesOfOneCodeAtOnceMakeOneSignIn(t *testing.T) {
 		}()
 	}
 	t.Cleanup(group.Wait)
-	servertest.WaitUntil(t, "both finishes to wait for the code", func() bool { return blocked() == 2 })
+	servertest.WaitUntil(t, "both finishes to wait for the code", func() bool { return queued() == 2 })
 	sleepBeforeMove()
 	release()
 	statuses := []int{(<-answers).status, (<-answers).status}
@@ -299,18 +299,68 @@ func TestAFinishFromAnotherOriginIsRefusedAndConsumesNothing(t *testing.T) {
 	}
 }
 
-// A finish while the account is off is refused as that, makes no sign-in, and
-// the person is not signed in by turning the account on.
+// A finish after the account is turned off makes no sign-in: turning it off
+// deleted the code, so the finish is refused as any ended sign-in is, and
+// turning the account on again brings nothing back.
 func TestAFinishForAnAccountTurnedOffMakesNoSignIn(t *testing.T) {
 	web := newWebServer(t)
 	got := web.reach(web.browser(), "turned-off-finishing-viewer", "/")
-	if out, code := web.deploy.operate("account", "off", "--account", web.deploy.accountOf("turned-off-finishing-viewer")["id"]); code != 0 {
-		t.Fatalf("account off exited %d:\n%s", code, out)
+	id := web.deploy.accountOf("turned-off-finishing-viewer")["id"]
+	for _, state := range []string{"off", "on"} {
+		if out, code := web.deploy.operate("account", state, "--account", id); code != 0 {
+			t.Fatalf("account %s exited %d:\n%s", state, code, out)
+		}
+		label := "a finish after account " + state
+		answer := got.tab.finish(got.code, "")
+		wantRefusal(t, label, answer.reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
+		wantCookiesKept(t, label, answer)
+		if web.anyDevices() != 0 {
+			t.Fatalf("%s made a sign-in", label)
+		}
 	}
-	answer := got.tab.finish(got.code, "")
-	wantRefusal(t, "a finish for an account turned off", answer.reply, http.StatusForbidden, "account-off", "ask-operator")
-	wantCookiesKept(t, "a finish for an account turned off", answer)
-	if web.anyDevices() != 0 {
-		t.Fatalf("a finish for an account turned off made a sign-in")
+}
+
+// An operator who ends an account's sign-ins while a browser is finishing one is
+// not stopped by it: the command succeeds, the finish is refused and no sign-in
+// is left. The command is first in line for the account, the finish behind it.
+func TestEndingSignInsWhileAWebSignInFinishesStopsNeitherWithAnError(t *testing.T) {
+	commands := map[string][]string{
+		"account off":      {"account", "off"},
+		"account sign-out": {"account", "sign-out", "--all"},
+	}
+	for name, command := range commands {
+		t.Run(name, func(t *testing.T) {
+			web := newWebServer(t)
+			web.deploy.holdPeriodicChecks()
+			got := web.reach(web.browser(), "ending-while-finishing-viewer", "/")
+			id := web.deploy.accountOf("ending-while-finishing-viewer")["id"]
+			queued, release := queueIn(t, web.deploy, "select 1 from accounts for update")
+
+			var group sync.WaitGroup
+			t.Cleanup(group.Wait)
+			var output string
+			var exit int
+			group.Go(func() { output, exit = web.deploy.operate(append(command, "--account", id)...) })
+			servertest.WaitUntil(t, "the command to wait for the account", func() bool { return queued() == 1 })
+			var answer webReply
+			var sendErr error
+			group.Go(func() {
+				answer, sendErr = rawSend(got.tab.browser.client, http.MethodPost, web.base+webSignInRoute, got.tab.finishHeader(), got.tab.finishBody(got.code, ""))
+			})
+			servertest.WaitUntil(t, "the finish to wait behind the command", func() bool { return queued() == 2 })
+			release()
+			group.Wait()
+
+			if exit != 0 {
+				t.Fatalf("%s exited %d:\n%s", name, exit, output)
+			}
+			if sendErr != nil {
+				t.Fatal(sendErr)
+			}
+			wantRefusal(t, "the finish behind "+name, answer.reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
+			if web.anyDevices() != 0 {
+				t.Fatalf("%d sign-ins are left, want none", web.anyDevices())
+			}
+		})
 	}
 }
