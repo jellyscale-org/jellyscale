@@ -317,7 +317,11 @@ func TestAHelperWithAViewerLeftKeepsStoringAndEndsWithTheLastOne(t *testing.T) {
 	t.Run("one seeks forward", func(t *testing.T) {
 		slow(t)
 		r := newRig(t, nil)
-		c := r.cluster(t, clusterOpts{n: 3, lead: 60 * time.Second})
+		// Five slots, so the seek takes a free one: the first job and helpers for the three chunks in the lead
+		// are four. With none free, whether a helper is stopped to make room turns on whether the cancelled first
+		// job's worker hears of it (a stored segment or a heartbeat) before half the queue timeout, which moves
+		// with how many CPUs ffmpeg sees.
+		c := r.cluster(t, clusterOpts{n: 5, lead: 60 * time.Second})
 		c.viewerAt(t, psid(0), 0)
 		c.viewerAt(t, psid(1), 0)
 		h := c.helperIn(t, r.mainStream(), "running", 6)

@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-seek-head-start",
+  "date": "2026-12-01",
+  "title": "A seek doesn't cost another viewer's film its head start when the seek's own freed room is enough",
+  "source": "tech lead",
+  "description": "Reasoned from the code, not reproduced: with production timings the wait before making room (half the queue timeout, 3 s) equals the time a worker can take to learn its job was cancelled (the 3 s heartbeat), so a helper may be stopped for a slot that is about to free. Stored segments remain and helpers a watched film depends on are protected, so no stall has been shown.",
+  "bringBack": "Before the server first plays films, or at once if a viewer is seen losing a head start. Prove it by forcing that order; a fix must not slow recovery after a lost machine.",
+  "status": "open",
+  "notes": "Low priority. Comes to the product owner only if a fix would slow that recovery or otherwise cost viewers something."
+}
