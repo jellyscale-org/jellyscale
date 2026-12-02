@@ -39,7 +39,7 @@ type Pending struct {
 	State     string
 	Nonce     string
 	Verifier  string    // The server's own PKCE verifier at the provider.
-	Started   time.Time `json:",omitempty"`
+	Started   time.Time `json:",omitzero"`
 	Expires   time.Time
 }
 
