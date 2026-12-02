@@ -67,6 +67,27 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-02: a fixture made to a bitrate was smaller on a runner with more threads
+
+`TestAFilmUploadedAgainInOtherPartsOrRenamedKeepsItsReading` (`internal/collection`) failed in a CI run with `the fixture is 11407186 bytes; want over 11 MiB`, on a change that touched neither.
+
+- Cause: the fixture was encoded to 18 Mbps, and x264 comes out at a different size for each number of threads, which it takes from the machine's CPUs, and with several, from run to run. The noise is not the cause: with no seed given its frames were the same on each of 3 runs.
+- Measured (ffmpeg 9.0.2 and 6.1 alike): 13.1 MB with 1 thread, 11.8 to 13.2 MB with 2 to 24, 11.6 with 32, 11.5 with 48, 11.3 with 64. The test needs 11,534,336.
+- Forced: with the encoder given 64 threads, the unchanged test failed with the same message (11,336,751 bytes).
+- Changed: a constant quantiser (`-qp 24`, 4 s): 18,549,066 to 18,549,070 bytes on 1 to 64 threads and both versions, 60% over what the test needs.
+- Siblings, the other fixtures whose size a test depends on: `TestAFingerprintDoesNotReadTheFilm` needs over 8 MiB of a film made to 12 Mbps, measured 30.0 to 36.5 MB; the transcode rig's film (`-crf 28`, over 80,000 bytes needed) is 53 MB; the others use `-qp`, whose size did not move with the threads here.
+- A fixture whose size matters is made with a constant quantiser, not to a bitrate.
+
+### 2026-12-02: a browser lost half of a page's scripts when a container's address arrived
+
+`TestABrowserSignsInAtTheProviderWithAPasskey/chromium/phone` failed in a CI run waiting for PocketID's passkey page: the browser stayed at `/settings`, which showed `Internal Error`. Its network record held `net::ERR_NETWORK_CHANGED` for four of the page's scripts.
+
+- Cause: the harness. The host's end of a new container's network gets its IPv6 address about 2 s after the start (until then it is tentative), and Chromium, told that the machine's network changed, fails every request still waiting for one of its six connections to a host. The pass's own PocketID had started only a second or two before the sign-in. Neither PocketID nor the server was at fault.
+- Shown: with 12 requests at once to a local server, starting one idle container failed the six that were waiting; the six on a connection were answered.
+- Forced: with the PocketID container taken off its network and put back just before the browser started, and each of its scripts held 200 ms, both Chromium passes failed (28 and 40 requests aborted). With the wait below, the same forcing passed.
+- Changed: `Pass.Run` waits until that address is no longer tentative before it starts the browser (`pocketid.Provider.AwaitHostNetwork`). A check that starts a container while its browser runs has the same exposure.
+- Not covered: containers that something else starts or removes on the same machine while a browser runs. A CI runner has none; a developer's machine may, and `network.log` then shows `ERR_NETWORK_CHANGED`.
+
 ### 2026-12-01: a rescan test named the readers' own failures, and its films could not be read
 
 `TestARescanReadsNoFileThatDidNotChange` failed in a merge-queue run: the report named `Nr 03` ("it is not a video that can be read"), `Nr 01` ("the store refused access") and `Nr 02` ("reading it failed"), though only `Nr 01` had been made unreadable.
