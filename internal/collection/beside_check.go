@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -93,7 +94,7 @@ func (reader *Reader) checkBeside(ctx context.Context, job besideJob) {
 	record := context.WithoutCancel(ctx)
 	switch {
 	case ctx.Err() != nil:
-		reader.releaseBesideCheck(record, job)
+		reader.releaseBesideCheck(record, job, 0)
 	case errors.Is(err, store.ErrNotFound):
 		reason := besideMissing
 		if missing != job.key {
@@ -141,7 +142,8 @@ func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, reco
 	})
 	if err != nil {
 		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", err)
-		reader.releaseBesideCheck(giveBack, job)
+		// A database that refuses the record is given the same minute as a refused read.
+		reader.releaseBesideCheck(giveBack, job, readerRetry)
 	}
 }
 
@@ -172,13 +174,14 @@ func (reader *Reader) finishBesideFault(ctx context.Context, job besideJob, reas
 	})
 }
 
-// releaseBesideCheck gives back a check that a stopping worker cut short.
-func (reader *Reader) releaseBesideCheck(ctx context.Context, job besideJob) {
+// releaseBesideCheck gives back a check that a stopping worker cut short, or whose
+// record the database refused, to be tried again after wait.
+func (reader *Reader) releaseBesideCheck(ctx context.Context, job besideJob, wait time.Duration) {
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
-	_, err := reader.Pool.Exec(ctx, `UPDATE side_files SET attempts = attempts - 1, retry_at = clock_timestamp(),
+	_, err := reader.Pool.Exec(ctx, `UPDATE side_files SET attempts = attempts - 1, retry_at = clock_timestamp() + make_interval(secs => $4),
 		worker = NULL, lease_expires_at = NULL WHERE media_source_id = $1::uuid AND key = $2 AND worker = $3`,
-		job.sourceID, job.key, reader.Worker)
+		job.sourceID, job.key, reader.Worker, wait.Seconds())
 	if err != nil {
 		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "error", err)
 	}
