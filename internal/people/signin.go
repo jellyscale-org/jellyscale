@@ -31,12 +31,15 @@ const (
 // Pending is a sign-in begun in a browser and not yet returned. It is kept
 // sealed in that browser, so the server stores nothing for it.
 type Pending struct {
+	Web       bool   `json:",omitempty"`
 	App       string // The app value the sign-in was started for.
-	Challenge string // Of the verifier only that app holds.
+	Challenge string // Of the verifier or page key only that app holds.
 	AppState  string // The app's own, returned to it unchanged; never sent to the provider.
+	Return    string `json:",omitempty"` // Cleaned web return path and query.
 	State     string
 	Nonce     string
-	Verifier  string // The server's own PKCE verifier at the provider.
+	Verifier  string    // The server's own PKCE verifier at the provider.
+	Started   time.Time `json:",omitzero"`
 	Expires   time.Time
 }
 
@@ -238,6 +241,9 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	if err := idToken.Claims(&claims); err != nil || idToken.Subject == "" {
 		return signedIn{}, unavailable("the ID token names nobody")
 	}
+	if pending.Web && !freshAuthTime(claims, pending.Started, time.Now()) {
+		return signedIn{}, ProviderDidNotAsk
+	}
 	groups, known, err := service.groups(ctx, provider, claims, token, idToken.Subject)
 	if err != nil {
 		var failure Failure
@@ -307,8 +313,14 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 			return err
 		}
 		sealed := service.seal([]byte(person.refreshToken), service.grantPurpose(accountID)...)
-		_, err = tx.Exec(ctx, `INSERT INTO sign_in_codes (code_hash, account_id, app, challenge, refresh_sealed, expires_at)
-			VALUES ($1, $2, $3, $4, $5, now() + $6::interval)`, hashOf(code), accountID, pending.App, pending.Challenge, sealed, codeLife)
+		challenge := pending.Challenge
+		var pendingHash []byte
+		if pending.Web {
+			challenge = webChallengePrefix + pending.Challenge
+			pendingHash = hashOf(pending.State)
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO sign_in_codes (code_hash, account_id, app, challenge, pending_hash, refresh_sealed, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, now() + $7::interval)`, hashOf(code), accountID, pending.App, challenge, pendingHash, sealed, codeLife)
 		return err
 	})
 	if err != nil {
@@ -420,7 +432,7 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 			return err
 		}
 		var sealed []byte
-		err = tx.QueryRow(ctx, `DELETE FROM sign_in_codes WHERE code_hash = $1 AND challenge = $2 AND expires_at > now() RETURNING app, refresh_sealed`,
+		err = tx.QueryRow(ctx, `DELETE FROM sign_in_codes WHERE code_hash = $1 AND app <> 'web' AND challenge = $2 AND expires_at > now() RETURNING app, refresh_sealed`,
 			hashOf(code), challenge).Scan(&device.App, &sealed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
@@ -439,23 +451,27 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 		if err != nil {
 			return err
 		}
-		if groupsRecheck {
-			if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at, failing_since, groups_unconfirmed)
-				VALUES ($1, $2, $3, $4, now(), now(), true)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at)
-				VALUES ($1, $2, $3, $4, now() + $5::interval)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed, checkInterval); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND id NOT IN
-			(SELECT id FROM provider_grants WHERE account_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2)`, accountID, grantsKept)
-		return err
+		return service.storeGrant(ctx, tx, accountID, sealed, groupsRecheck)
 	})
 	if err != nil {
 		return "", Device{}, waited, err
 	}
 	return credential, device, waited, nil
+}
+
+func (service *Service) storeGrant(ctx context.Context, tx pgx.Tx, accountID string, sealed []byte, groupsRecheck bool) error {
+	if groupsRecheck {
+		if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at, failing_since, groups_unconfirmed)
+			VALUES ($1, $2, $3, $4, now(), now(), true)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `INSERT INTO provider_grants (account_id, issuer, client_id, refresh_sealed, check_at)
+			VALUES ($1, $2, $3, $4, now() + $5::interval)`, accountID, service.settings.Issuer, service.settings.ClientID, sealed, checkInterval); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND id NOT IN
+		(SELECT id FROM provider_grants WHERE account_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2)`, accountID, grantsKept)
+	return err
 }

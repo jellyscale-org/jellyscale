@@ -50,21 +50,36 @@ func viewerOf(request *http.Request) people.Viewer {
 	return viewer
 }
 
-// signedIn reads the credential from the Authorization header, and nowhere
-// else, and gives the request its viewer. It answers a request it refuses.
+// signedIn reads a native credential from Authorization: Bearer, or a browser
+// sign-in from the session cookie together with Jellyscale-Page-Key, and gives
+// the request its viewer. It answers a request it refuses.
 func (server *Server) signedIn(writer http.ResponseWriter, request *http.Request, operation string) (*http.Request, bool) {
-	scheme, credential, _ := strings.Cut(request.Header.Get("Authorization"), " ")
-	if !strings.EqualFold(scheme, "Bearer") || !tokenShape.MatchString(credential) {
-		server.refuse(writer, string(people.NotSignedIn), "")
-		return nil, false
+	authValues := request.Header.Values("Authorization")
+	if len(authValues) > 0 {
+		if len(authValues) != 1 {
+			server.refuse(writer, string(people.NotSignedIn), "")
+			return nil, false
+		}
+		scheme, credential, _ := strings.Cut(authValues[0], " ")
+		if !strings.EqualFold(scheme, "Bearer") || !tokenShape.MatchString(credential) {
+			server.refuse(writer, string(people.NotSignedIn), "")
+			return nil, false
+		}
+		viewer, err := server.deps.People.ViewerOf(request.Context(), credential)
+		if err != nil {
+			server.refuseError(writer, operation, err)
+			return nil, false
+		}
+		markConnPhase(request.Context(), phaseVerified)
+		return request.WithContext(context.WithValue(request.Context(), viewerKey{}, viewer)), true
 	}
-	viewer, err := server.deps.People.ViewerOf(request.Context(), credential)
-	if err != nil {
-		server.refuseError(writer, operation, err)
-		return nil, false
+	sessionCookies := namedCookies(request, server.webSessionCookieName())
+	pageKeys := request.Header.Values(pageKeyHeader)
+	if len(sessionCookies) > 0 || len(pageKeys) > 0 {
+		return server.webSignedIn(writer, request, operation, sessionCookies, pageKeys)
 	}
-	markConnPhase(request.Context(), phaseVerified)
-	return request.WithContext(context.WithValue(request.Context(), viewerKey{}, viewer)), true
+	server.refuse(writer, string(people.NotSignedIn), "")
+	return nil, false
 }
 
 // reasonFor names an error from a domain. A failure that is not a refusal is
@@ -125,24 +140,62 @@ func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.
 	returnTo(writer, request, returnAddress, appState, url.Values{"reason": {name}, "action": {server.reasons[name].Action}})
 }
 
-// queryValues reads every value of a parameter whose name may be in any
-// capitals.
-func queryValues(request *http.Request, name string) []string {
-	var found []string
-	for key, values := range request.URL.Query() {
+// parseDeclaredQuery parses only the named query parameters (matched in any
+// letter case) from rawQuery. Stray parameters are ignored even when malformed
+// or carrying a semicolon; a declared parameter whose pair is malformed or
+// carries a raw semicolon returns an error.
+func parseDeclaredQuery(rawQuery string, declared ...string) (url.Values, error) {
+	values := url.Values{}
+	for rawQuery != "" {
+		var pair string
+		pair, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if pair == "" {
+			continue
+		}
+		rawKey, rawValue, _ := strings.Cut(pair, "=")
+		if strings.Contains(rawKey, ";") {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			continue
+		}
+		canonical, ok := matchDeclaredName(key, declared)
+		if !ok {
+			continue
+		}
+		if strings.Contains(rawValue, ";") {
+			return nil, errors.New("semicolon in declared query parameter")
+		}
+		value, err := url.QueryUnescape(rawValue)
+		if err != nil {
+			return nil, err
+		}
+		values[canonical] = append(values[canonical], value)
+	}
+	return values, nil
+}
+
+func matchDeclaredName(key string, declared []string) (string, bool) {
+	for _, name := range declared {
 		if strings.EqualFold(key, name) {
-			found = append(found, values...)
+			return name, true
 		}
 	}
-	return found
+	return "", false
 }
 
 func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
-	apps := queryValues(request, "app")
-	challenges := queryValues(request, "challenge")
-	states := queryValues(request, "state")
-	redirecteds := queryValues(request, "redirected")
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "app", "challenge", "state", "redirected")
+	if err != nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	apps := query["app"]
+	challenges := query["challenge"]
+	states := query["state"]
+	redirecteds := query["redirected"]
 	if len(apps) != 1 || len(challenges) != 1 || len(states) != 1 || len(redirecteds) > 1 {
 		server.refuse(writer, "invalid-request", "")
 		return
@@ -182,14 +235,14 @@ func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, 
 	http.Redirect(writer, request, authorize, http.StatusFound)
 }
 
-// pendingOf reads the browser's pending sign-in, if it has one that opens.
-func (server *Server) pendingOf(request *http.Request) (people.Pending, string, bool) {
+// phonePendingOf reads the browser's phone pending sign-in, if it has one that opens.
+func (server *Server) phonePendingOf(request *http.Request) (people.Pending, string, bool) {
 	cookie, err := request.Cookie(pendingCookie)
 	if err != nil {
 		return people.Pending{}, "", false
 	}
 	pending, err := server.deps.People.OpenPending(cookie.Value)
-	if err != nil {
+	if err != nil || pending.Web {
 		return people.Pending{}, "", false
 	}
 	returnAddress, known := server.returnAddresses[pending.App]
@@ -205,26 +258,62 @@ func writeUnmatchedSignInReturn(writer http.ResponseWriter, cause string) {
 }
 
 func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Referrer-Policy", "no-referrer")
-	pending, returnAddress, found := server.pendingOf(request)
-	if !found {
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "state", "code", "error")
+	if err != nil {
+		writeUnmatchedSignInReturn(writer, "the provider answer's query could not be read")
+		return
+	}
+	webPending, hasWeb := server.webPendingOf(request)
+	phonePending, returnAddress, hasPhone := server.phonePendingOf(request)
+	if !hasWeb && !hasPhone {
 		writeUnmatchedSignInReturn(writer, "no pending sign-in matched the answer")
 		return
 	}
-	query := request.URL.Query()
-	if cause, matched := people.MatchPendingReturn(pending, query); !matched {
-		writeUnmatchedSignInReturn(writer, cause)
+	var unmatchedCause string
+	if hasWeb {
+		cause, matched := people.MatchPendingReturn(webPending, query)
+		if matched {
+			server.finishWebReturn(writer, request, webPending, query)
+			return
+		}
+		unmatchedCause = cause
+	}
+	if hasPhone {
+		cause, matched := people.MatchPendingReturn(phonePending, query)
+		if matched {
+			server.finishPhoneReturn(writer, request, phonePending, returnAddress, query)
+			return
+		}
+		unmatchedCause = cause
+	}
+	writeUnmatchedSignInReturn(writer, unmatchedCause)
+}
+
+func (server *Server) finishWebReturn(writer http.ResponseWriter, request *http.Request, pending people.Pending, query url.Values) {
+	workCtx, cancel := context.WithTimeout(request.Context(), signInReturnWorkLimit)
+	defer cancel()
+	code, waited, err := server.deps.People.Finish(workCtx, pending, query)
+	if waited {
+		LogFailure("signInReturn", "the provider sign-in bound was reached")
+	}
+	if err != nil {
+		server.expireWebPendingCookie(writer)
+		server.redirectWebFragmentRefusal(writer, request, pending.Return, pending.AppState, "signInReturn", err)
 		return
 	}
-	public, _ := url.Parse(server.deps.PublicAddress)
+	// Keep the web pending cookie intact so finishWebSignIn can bind the code to it.
+	server.redirectWebFragment(writer, request, pending.Return, pending.AppState, url.Values{"code": {code}})
+}
+
+func (server *Server) finishPhoneReturn(writer http.ResponseWriter, request *http.Request, pending people.Pending, returnAddress string, query url.Values) {
 	http.SetCookie(writer, &http.Cookie{
 		Name:     pendingCookie,
 		Path:     pendingCookiePath,
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   public.Scheme == "https",
+		Secure:   server.isHTTPS(),
 	})
 	workCtx, cancel := context.WithTimeout(request.Context(), signInReturnWorkLimit)
 	defer cancel()
@@ -334,9 +423,13 @@ func (server *Server) me(writer http.ResponseWriter, request *http.Request, _ ma
 }
 
 func (server *Server) signOut(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-	if err := server.deps.People.SignOut(request.Context(), viewerOf(request)); err != nil {
+	viewer := viewerOf(request)
+	if err := server.deps.People.SignOut(request.Context(), viewer); err != nil {
 		server.refuseError(writer, "signOut", err)
 		return
+	}
+	if viewer.Web {
+		server.expireWebSessionCookie(writer)
 	}
 	writer.WriteHeader(http.StatusNoContent)
 }

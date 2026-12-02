@@ -1,17 +1,32 @@
 package browsertest
 
 import (
+	"bytes"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// ObservedResponse is one server answer that passed through Front, kept so a
+// browser check can verify answers that CORS hides from page JavaScript.
+type ObservedResponse struct {
+	Method           string `json:"method"`
+	Path             string `json:"path"`
+	Origin           string `json:"origin"`
+	SecFetchSite     string `json:"secFetchSite"`
+	Status           int    `json:"status"`
+	Body             string `json:"body"`
+	HasAccessControl bool   `json:"hasAccessControl"`
+}
 
 // Front is the address a browser reaches the server at, as an operator's proxy
 // would make it: HTTPS with a certificate made for the run, and plain HTTP on
@@ -26,6 +41,7 @@ type Front struct {
 	mu       sync.Mutex
 	pages    map[string]string
 	upstream *httputil.ReverseProxy
+	observed []ObservedResponse
 }
 
 // NewFront listens on a free port for HTTPS and another for HTTP, until the check ends.
@@ -36,7 +52,7 @@ func NewFront(t *testing.T) *Front {
 	plain := listenOnLocalhost(t)
 	front.HTTPS = "https://localhost:" + portOf(secure)
 	front.HTTP = "http://localhost:" + portOf(plain)
-	tlsConfig := &tls.Config{Certificates: []tls.Certificate{localhostCertificate(t)}, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{LocalhostCertificate(t)}, MinVersion: tls.VersionTLS12}
 	serve(t, &http.Server{Handler: front, ReadHeaderTimeout: 10 * time.Second}, tls.NewListener(secure, tlsConfig))
 	serve(t, &http.Server{Handler: front, ReadHeaderTimeout: 10 * time.Second}, plain)
 	return front
@@ -62,9 +78,50 @@ func (front *Front) Forward(t *testing.T, address string) {
 		director(request)
 		request.Host = target.Host
 	}
+	reverse.ModifyResponse = func(response *http.Response) error {
+		var body []byte
+		// Only JSON is held back and kept: anything else, media above all, must stream.
+		if response.Body != nil && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+			var err error
+			body, err = io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			response.Body = io.NopCloser(bytes.NewReader(body))
+			if err != nil {
+				return err
+			}
+		}
+		hasCORS := false
+		for name := range response.Header {
+			if strings.HasPrefix(strings.ToLower(name), "access-control-") {
+				hasCORS = true
+				break
+			}
+		}
+		front.mu.Lock()
+		front.observed = append(front.observed, ObservedResponse{
+			Method:           response.Request.Method,
+			Path:             response.Request.URL.Path,
+			Origin:           response.Request.Header.Get("Origin"),
+			SecFetchSite:     response.Request.Header.Get("Sec-Fetch-Site"),
+			Status:           response.StatusCode,
+			Body:             string(body),
+			HasAccessControl: hasCORS,
+		})
+		front.mu.Unlock()
+		return nil
+	}
 	front.mu.Lock()
 	defer front.mu.Unlock()
 	front.upstream = reverse
+}
+
+// Observed returns the server responses that have passed through Front so far.
+func (front *Front) Observed() []ObservedResponse {
+	front.mu.Lock()
+	defer front.mu.Unlock()
+	out := make([]ObservedResponse, len(front.observed))
+	copy(out, front.observed)
+	return out
 }
 
 // ServeHTTP implements http.Handler.

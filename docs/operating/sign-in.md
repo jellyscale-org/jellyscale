@@ -2,7 +2,7 @@
 
 People sign in to Octave's apps on your identity provider's own page. jellyscale has no passwords, sign-up or invitations, and keeps no list of who may sign in: the provider decides. An account is made at a person's first sign-in, and stays theirs when their name or email changes there.
 
-Only phone sign-in is offered today. Signing in on the web and approving a TV come later.
+Phone and web sign-in are offered today. Approving a TV comes later.
 
 ## What your provider must offer
 
@@ -15,7 +15,7 @@ Any standard provider that has all of these will do. jellyscale makes no call th
 | Issue refresh tokens (`offline_access`) that keep a sign-in alive for as long as it is used | A device stays signed in only while the provider keeps renewing. |
 | Let you limit who may use the client | This is the only list of who may sign in. Check it by signing in as a person you didn't let in. |
 | Show its consent step on every request with `prompt=consent`, also with a live session there and for a trusted client | It is what stops a silent sign-in on a live session. Check: sign in on a phone, then sign in again in the same browser. The provider must ask you to allow it again. |
-| Honour `prompt=login` and `max_age`, and give an `auth_time` claim | A person can be asked to prove who they are again before a TV is approved from the web (not built yet). |
+| Honour `prompt=login` and `max_age=0`, and give an `auth_time` claim | Web sign-in asks the provider for fresh proof on every sign-in and refuses the return as `provider-did-not-ask` if `auth_time` is missing or not fresh. TV approval from the web will also use it. |
 | Never give one person's `sub` to another | An account is the issuer and `sub`. |
 | Release a groups claim under a scope | Only if you choose operators by group. |
 
@@ -50,6 +50,14 @@ Two secrets come from the environment only, never the file:
 
 Keep `publicAddress` and `identity.issuer` the same: changing either breaks the provider's redirect until both match.
 
+## Addresses, HTTPS and reverse proxies
+
+- **A host name of its own.** Octave Web works only at `publicAddress`, and jellyscale must have its host name to itself — not a path on a host name shared with another service. Nothing else may be served at the same scheme, host and port, because no browser can separate two services on one origin. A service on another port of the same host is kept out by the page key and the single-use finish code, but browsers still send cookies across ports of the same host, so a separate host name is the safe setup.
+- **HTTPS everywhere off the machine.** Both `publicAddress` and `identity.issuer` must be `https://`; plain `http://` is accepted only for the server's own device (`localhost`, `127.0.0.1` or `::1`). The server never sends a phone or browser to a plain-HTTP address elsewhere: it refuses to start with a plain-HTTP non-loopback `publicAddress` (explaining that over plain HTTP a sign-in crosses the network readable and passkeys do not work) or `identity.issuer`, and if the provider's discovery document names a plain-HTTP address off loopback it refuses sign-ins at run time as `provider-unavailable`.
+- **Supported browsers.** Browsers must send `Sec-Fetch-Site`: Chrome 76, Firefox 90 and Safari 16.4 or later. An older browser receives `wrong-origin`.
+- **What a reverse proxy must pass unchanged:** `Cookie`, `Set-Cookie`, `Origin`, `Referer`, `Sec-Fetch-Site`, `Content-Type`, `Jellyscale-Page-Key`, `Authorization`, `Range` and `If-Range`. The proxy must not cache `/api`, add `Access-Control-*` headers, or serve anything else on jellyscale's host name. It may end HTTPS and rewrite `Host`: jellyscale uses `publicAddress` for return addresses, origin checks and setting `Secure` on cookies. Dropping `Sec-Fetch-Site` (when `Origin` is not sent, or on sign-in start), or changing `Sec-Fetch-Site`, `Origin` or `Referer` to another origin, causes `wrong-origin` refusals.
+- **What access logs hold.** For a web sign-in, server and proxy access logs record the start request's `challenge` (a SHA-256 hash), its `state` and the `return` path (which may name a title), plus the provider's own single-use `code` and `state` on the return (which cannot be redeemed without the server's sealed pending cookie and PKCE verifier). Access logs never hold jellyscale's finish code (it travels only in a URL fragment) or the page key and cookies (they travel in request bodies and headers). Proxies are expected not to log cookies or request bodies.
+
 ## PocketID
 
 Supported: PocketID 2.19.3 or later, version 2 only. Tested with 2.19.3.
@@ -81,11 +89,21 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 
 ## Staying signed in, and losing access
 
-- A device stays signed in, without visiting the provider, until it signs out, you end it, or the person is shut out at the provider.
-- Someone you remove or disable at the provider loses access on every device within an hour while the provider answers, with nothing to do in jellyscale. A provider that is down or failing is never taken as a removal.
-- While the provider is down, signed-in devices keep working, nobody new signs in, and removals aren't noticed. An outage longer than the provider's sign-in life (30 days by PocketID's default) signs people out.
+- **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. The server does not state why a sign-in ended, since a sign-out from another device at about the same time looks the same; Octave Web keeps `signedInAt` from the finish answer and the time of its last accepted request so it can tell the viewer in hedged words when either limit has passed.
+- Web sign-ins are listed among devices (`app` `web`) and signed out from the device list or with `account sign-out` like any other device.
+- Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). With PocketID, a passkey sign-in under a minute old passes without a tap. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
+- **Phones** do not ask for proof again: a browser still signed in to the provider asks only for Allow. To sign in as someone else on a phone, or after being refused, sign out at the provider first.
+- A phone stays signed in, without visiting the provider, until it signs out, you end it, or the person is shut out at the provider.
+- Someone you remove or disable at the provider loses access on every device (web sign-ins included) within an hour while the provider answers, with nothing to do in jellyscale. A provider that is down or failing is never taken as a removal.
+- While the provider is down, signed-in phones keep working, browsers keep working within their 14-day unused and 30-day limits, nobody new signs in, and removals aren't noticed. An outage longer than the provider's sign-in life (30 days by PocketID's default) signs people out.
 - Rarely, an answer from the provider is lost for good and that person is signed out. They sign in again.
 - Signing out ends the device in jellyscale. The person's session at the provider stays.
+
+### Limits that remain for browsers
+
+- A malicious browser extension with access to jellyscale's site can read both HttpOnly cookies and the page key, and so can take a web sign-in. Nothing a server does prevents that.
+- Script injected into Octave Web's page, combined with a hostile service on another port of the same host, holds both halves of a web sign-in. Either alone does not.
+- Safari removes script-writable storage (including the page key) after seven days of browser use without visiting the site; there, a web sign-in would effectively end after seven days unused rather than fourteen (unverified).
 
 The provider is told only of sign-ins and their renewals: nothing about films or what anyone watches.
 
@@ -93,7 +111,7 @@ The provider is told only of sign-ins and their renewals: nothing about films or
 
 The server's log counts refused sign-ins by reason. For `provider-unavailable`, `provider-refused` and `too-busy` it also says why, in counted per-minute lines such as `Failed the provider did not answer in signIn`, `Failed the ID token names another issuer in signInReturn`, `Failed the provider's discovery document names a non-HTTPS address in signIn`, `Failed the provider redirected to a non-HTTPS address in signInReturn`, or when a sign-in or connection bound is reached (`Failed the connection bound was reached in api`, `Failed a request header timed out in api`, `Failed a response write timed out in api`, `Failed a request timed out in createDevice`, `Failed the provider discovery bound was reached in signIn`, `Failed the provider sign-in bound was reached in signInReturn`, `Failed the sign-in request bound was reached in createDevice`). A periodic check that fails says `Could not check a sign-in at the provider` with its cause; one that renews the sign-in but cannot confirm groups says `Could not confirm operator status at the provider; keeping the last known answer`; a check pass that runs longer than its 1-minute interval says `Account checks are delayed`.
 
-The server talks to the identity provider only over HTTPS, except plain HTTP on `localhost`, `127.0.0.1` or `::1` when `identity.issuer` itself uses plain HTTP on loopback, and refuses back-channel redirects. Per `api` replica, the server enforces a 10 s header read timeout, 15 s request read timeout, 20 s `signInReturn` backend deadline, 30 s write timeout, 32 KiB header ceiling, 1,024 concurrent TCP connections (evicting the oldest idle keep-alive connection first, then the oldest active non-verified connection — pre-header or unverified — before refusing new ones, never evicting verified signed-in requests in flight or the incoming connection), 4 concurrent `createDevice` database transactions (500 ms wait), 1 in-flight discovery fetch with a 5 s failure cooldown, cluster-wide single-use pending sign-ins, and 8 concurrent sign-in provider exchanges (ordered wait up to 2 s, queue cap 16).
+The server talks to the identity provider only over HTTPS, except plain HTTP on `localhost`, `127.0.0.1` or `::1` when `identity.issuer` itself uses plain HTTP on loopback, and refuses back-channel redirects. Per `api` replica, the server enforces a 10 s header read timeout, 15 s request read timeout, 20 s `signInReturn` backend deadline, 30 s write timeout, 32 KiB header ceiling, 1,024 concurrent TCP connections (evicting the oldest idle keep-alive connection first, then the oldest active non-verified connection — pre-header or unverified — before refusing new ones, never evicting verified signed-in requests in flight or the incoming connection), 4 concurrent `createDevice` and `finishWebSignIn` database transactions (500 ms wait), 1 in-flight discovery fetch with a 5 s failure cooldown, cluster-wide single-use pending sign-ins, and 8 concurrent sign-in provider exchanges (ordered wait up to 2 s, queue cap 16).
 
 ## Accounts
 

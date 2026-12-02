@@ -183,6 +183,32 @@ func plainServer(t *testing.T) (servertest.Database, *servertest.Process, string
 // end.
 func lockIn(t *testing.T, deploy *deployment, statement string) (blocked func() int, release func()) {
 	t.Helper()
+	pid, release := holdLock(t, deploy, statement)
+	blocked = func() int {
+		return deploy.count(fmt.Sprintf("select count(*)::text from pg_stat_activity where %d = any(pg_blocking_pids(pid))", pid))
+	}
+	return blocked, release
+}
+
+// queueIn is lockIn counting every session waiting on its lock, those queued
+// behind another waiter included: pg_blocking_pids names direct blockers only.
+func queueIn(t *testing.T, deploy *deployment, statement string) (queued func() int, release func()) {
+	t.Helper()
+	pid, release := holdLock(t, deploy, statement)
+	queued = func() int {
+		return deploy.count(fmt.Sprintf(`with recursive queued(pid) as (
+			select pid from pg_stat_activity where %d = any(pg_blocking_pids(pid))
+			union
+			select waiting.pid from pg_stat_activity waiting join queued on queued.pid = any(pg_blocking_pids(waiting.pid))
+		) select count(*)::text from queued`, pid))
+	}
+	return queued, release
+}
+
+// holdLock runs statement in a transaction left open until release, and returns
+// the holding session's pid.
+func holdLock(t *testing.T, deploy *deployment, statement string) (pid uint32, release func()) {
+	t.Helper()
 	holder := servertest.Connect(t, deploy.db.Name)
 	t.Cleanup(func() { _ = holder.Close(context.Background()) })
 	transaction, err := holder.Begin(context.Background())
@@ -192,11 +218,7 @@ func lockIn(t *testing.T, deploy *deployment, statement string) (blocked func() 
 	if _, err := transaction.Exec(context.Background(), statement); err != nil {
 		t.Fatal(err)
 	}
-	pid := holder.PgConn().PID()
-	blocked = func() int {
-		return deploy.count(fmt.Sprintf("select count(*)::text from pg_stat_activity where %d = any(pg_blocking_pids(pid))", pid))
-	}
-	return blocked, func() {
+	return holder.PgConn().PID(), func() {
 		if err := transaction.Rollback(context.Background()); err != nil {
 			t.Fatal(err)
 		}

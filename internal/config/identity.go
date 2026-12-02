@@ -27,7 +27,7 @@ const loopbackOnly = "; http:// only for localhost, 127.0.0.1 or ::1"
 func identityKeys() []key {
 	const plain = "a plain name with no spaces"
 	return []key{
-		{name: "publicAddress", required: true, rule: "an https:// address with no path, query or fragment" + loopbackOnly, valid: validPublicAddress},
+		{name: "publicAddress", required: true, rule: "an https:// address with no path, query or fragment" + loopbackOnly + ", because over plain HTTP a sign-in crosses the network readable and passkeys don't work", valid: validPublicAddress},
 		{name: "identity.issuer", required: true, rule: "an https:// address with no query or fragment" + loopbackOnly, valid: validAddress},
 		{name: "identity.clientId", required: true, rule: plain, valid: validPlain},
 		{name: "identity.groupsScope", rule: plain, valid: validPlain},

@@ -87,6 +87,13 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-01: a wait for two blocked sessions could only ever see one
+
+`TestTwoFinishesOfOneCodeAtOnceMakeOneSignIn` (`internal/people`) held a code's row and waited for two sessions blocked by the holder, and hung to its bound on a right build.
+
+- Cause: `pg_blocking_pids` names direct blockers only. The second waiter on a row waits for the first, not for the holder. Seen in Postgres 18: the first waits on `transactionid`, blocked by the holder; the second on `tuple`, blocked by the first.
+- Changed: `queueIn` counts every session waiting behind the holder, queued ones included. The test then fails on a finish that reads the code and deletes it without checking that it deleted it.
+
 ### 2026-12-02: a fixture made to a bitrate was smaller on a runner with more threads
 
 `TestAFilmUploadedAgainInOtherPartsOrRenamedKeepsItsReading` (`internal/collection`) failed in a CI run with `the fixture is 11407186 bytes; want over 11 MiB`, on a change that touched neither.

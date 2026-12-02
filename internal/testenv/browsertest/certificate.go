@@ -13,17 +13,23 @@ import (
 	"time"
 )
 
-// localhostCertificate is a certificate for localhost made for this run. The
+// LocalhostCertificate is a certificate for localhost made for this run. The
 // browser is told to trust it (Playwright's ignoreHTTPSErrors), so nothing is
 // installed on the machine.
-func localhostCertificate(t *testing.T) tls.Certificate {
+func LocalhostCertificate(t *testing.T) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A random serial number per certificate so Firefox's NSS never rejects a
+	// second localhost server with SEC_ERROR_REUSED_ISSUER_AND_SERIAL.
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
+		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "localhost"},
 		DNSNames:     []string{"localhost"},
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},

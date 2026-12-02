@@ -12,7 +12,7 @@
     "Making a subtitle never freezes a film playing on the same worker.",
     "Every tool reads from storage the one way JS-302 gives.",
     "Subtitle and font links are answered at the server's own address without a redirect, with what is stored on object storage as on local disk (D-20261128-octave-triage-324-328).",
-    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium; the design states what is stored per film.",
+    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium and in Firefox with a browser's sign-in, directly and behind a proxy that ends HTTPS and rewrites the host; the design states what is stored per film.",
     "Subtitle files beside copies of one version that have identical contents, language and marks are offered once, and stay available while any one of them can be read; different ones are never merged.",
     "Making anything from a film reaches only the files the server gave it for that work, and no network address."
   ],

@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-web-signin-proof",
+  "date": "2026-12-01",
+  "by": "product-owner",
+  "task": "JS-310",
+  "brief": "Three of JS-310's criteria can't be met as written: media playing with a browser sign-in (no routes yet), 'served by the server' (nothing is served outside /api until JS-317) and another service at the same address.",
+  "tradeoff": "JS-310 is proven with a test page, not the real Octave Web, until JS-317. Operators can't put jellyscale on a path of a shared host name; it needs a host name of its own. Browser checks for media, subtitles and pictures wait for the tasks that build those links.",
+  "serves": "PRODUCT.md: \"Access is enforced everywhere\"; AGENTS: call nothing working until a real player or a real store has exercised it.",
+  "decision": "change",
+  "entry": "Media, subtitle and picture checks with a browser's sign-in, in Chromium and Firefox, directly and behind a proxy, move to JS-306, JS-308, JS-314 and JS-327; the real Octave Web is proven in JS-317. A service sharing the server's address can't be separated by any browser, so the documentation requires jellyscale its own host name. The passkey step is done by automation in both browsers (no person needed); if it can't be, come back to the product owner and don't report it proven."
+}

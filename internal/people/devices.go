@@ -15,7 +15,10 @@ import (
 const (
 	// A request is answered on its accepted read even when this write stalls.
 	lastUsedWriteWait = time.Second
-	signedInPredicate = `accounts.id = devices.account_id AND accounts.state = 'active'`
+	// Hours, not calendar days, so daylight saving changes in Postgres's session
+	// timezone never shift the 14-day idle or 30-day maximum limit by an hour.
+	liveDeviceSQL     = `(devices.app <> 'web' OR (devices.last_used_at > now() - interval '336 hours' AND devices.created_at > now() - interval '720 hours'))`
+	signedInPredicate = `accounts.id = devices.account_id AND accounts.state = 'active' AND ` + liveDeviceSQL
 )
 
 var deviceIDShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -26,6 +29,7 @@ type Viewer struct {
 	ProfileID  string
 	DeviceID   string
 	IsOperator bool
+	Web        bool
 }
 
 // Device is one signed-in app on one device.
@@ -50,7 +54,7 @@ func (service *Service) ViewerOf(ctx context.Context, credential string) (Viewer
 	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes'
 		FROM devices JOIN accounts ON `+signedInPredicate+`
-		WHERE devices.credential_hash = $1`, hashOf(credential)).
+		WHERE devices.credential_hash = $1 AND devices.app <> 'web'`, hashOf(credential)).
 		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &issuer, &subject, &groups, &recordUse)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Viewer{}, NotSignedIn
@@ -102,7 +106,7 @@ func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Devic
 
 func listDevices(ctx context.Context, from querier, accountID, currentDeviceID string) ([]Device, error) {
 	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at FROM devices
-		WHERE account_id = $1 ORDER BY created_at DESC, id`, accountID)
+		WHERE account_id = $1 AND `+liveDeviceSQL+` ORDER BY created_at DESC, id`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -153,11 +157,11 @@ func (service *Service) signOut(ctx context.Context, viewer Viewer, deviceID str
 // endDevice ends one device of a locked account. Its provider grants go only
 // when no device of the account remains.
 func endDevice(ctx context.Context, tx pgx.Tx, accountID, deviceID string) (bool, error) {
-	ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND account_id = $2`, deviceID, accountID)
+	ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND account_id = $2 AND `+liveDeviceSQL, deviceID, accountID)
 	if err != nil || ended.RowsAffected() == 0 {
 		return false, err
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = $1)`, accountID)
+	_, err = tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1 AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = $1 AND `+liveDeviceSQL+`)`, accountID)
 	return true, err
 }
 
@@ -169,9 +173,11 @@ func lockAccount(ctx context.Context, tx pgx.Tx, accountID string) error {
 }
 
 // endSignIns ends every device of a locked account, with its provider tokens
-// and pending codes, and says how many devices ended.
+// and pending codes, and says how many live devices ended.
 func endSignIns(ctx context.Context, tx pgx.Tx, accountID string) (int64, error) {
-	ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE account_id = $1`, accountID)
+	var ended int64
+	err := tx.QueryRow(ctx, `WITH deleted AS (DELETE FROM devices WHERE account_id = $1 RETURNING app, created_at, last_used_at)
+		SELECT count(*) FROM deleted AS devices WHERE `+liveDeviceSQL, accountID).Scan(&ended)
 	if err != nil {
 		return 0, err
 	}
@@ -179,5 +185,5 @@ func endSignIns(ctx context.Context, tx pgx.Tx, accountID string) (int64, error)
 		return 0, err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM sign_in_codes WHERE account_id = $1`, accountID)
-	return ended.RowsAffected(), err
+	return ended, err
 }

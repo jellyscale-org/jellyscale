@@ -3,6 +3,7 @@ package contract
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,44 @@ func TestRoutingKeepsOpaqueIdentifiersExact(t *testing.T) {
 		server.ServeHTTP(result, httptest.NewRequest(http.MethodGet, item.path, nil))
 		if result.Code != http.StatusOK || result.Body.String() != item.want {
 			t.Errorf("GET %s: status %d, body %q; want 200, %q", item.path, result.Code, result.Body.String(), item.want)
+		}
+	}
+}
+
+// Every signed-in and web sign-in operation must carry no-store and Vary even
+// when refused as unavailable before startup checks finish.
+func TestStartupRefusalCarriesNoStoreAndVaryOnUncachedOperations(t *testing.T) {
+	server, err := New(&Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := []struct {
+		method string
+		target string
+	}{
+		{http.MethodGet, "/api/v1/me"},
+		{http.MethodGet, "/api/v1/me/"},
+		{http.MethodGet, "/api/v1/devices"},
+		{http.MethodDelete, "/api/v1/devices/5eb97db7-0e14-4f7e-a883-38f7173f875f"},
+		{http.MethodPost, "/api/v1/sign-out"},
+		{http.MethodGet, "/api/v1/sign-in/web"},
+		{http.MethodPost, "/api/v1/sign-in/web"},
+		{http.MethodGet, "/api/v1/sign-in/return"},
+	}
+	for _, call := range calls {
+		result := httptest.NewRecorder()
+		server.ServeHTTP(result, httptest.NewRequest(call.method, call.target, nil))
+		if result.Code != http.StatusServiceUnavailable || !strings.Contains(result.Body.String(), `"reason":"unavailable"`) {
+			t.Errorf("%s %s before ready: status %d, body %q; want 503 unavailable", call.method, call.target, result.Code, result.Body.String())
+		}
+		if got := result.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
+			t.Errorf("%s %s before ready: Cache-Control %q, want no-store", call.method, call.target, got)
+		}
+		vary := strings.ToLower(strings.Join(result.Header().Values("Vary"), ", "))
+		for _, want := range []string{"authorization", "cookie", "jellyscale-page-key"} {
+			if !strings.Contains(vary, want) {
+				t.Errorf("%s %s before ready: Vary %q lacks %q", call.method, call.target, result.Header().Values("Vary"), want)
+			}
 		}
 	}
 }
