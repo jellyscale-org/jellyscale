@@ -46,6 +46,10 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 - When a build would give up something a viewer or operator has, stop and say so. The product owner decides, and decides the order of work; no one else does.
 - Send questions about dependencies, software design and tooling to the tech lead, not the product owner (D-20261128-tech-lead).
 
+**Reasoning**
+
+- Prefer retrieval-led reasoning over pre-training-led reasoning. Before deciding, read the code and documents involved, and the current documentation of a tool or library; don't rely on what you remember from training.
+
 **Code**
 
 - Write for humans, not for AI.
