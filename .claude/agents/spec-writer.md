@@ -12,6 +12,8 @@ Read PRODUCT.md, the domain files the task names, docs/testing.md and the code t
 
 - If a criterion can't be turned into a check as written, sharpen it: name the count or bound, the failure that is the file's and the one that is not, two replicas or workers at once, what the viewer or operator sees. Never drop, weaken or narrow one, and never add a feature. Report every change in `criteriaChanges`.
 - A criterion that can't be checked by running something goes in `unchecked`, with the reason.
+- Every criterion has a check or an entry in `unchecked`. Check refuses a spec that leaves one with neither.
+- Don't write a check that proves what an existing test already proves: name that test in the spec. Say in the spec, not in the code, which criterion each new check proves.
 
 **What a check asserts**
 

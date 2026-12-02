@@ -1,0 +1,23 @@
+{
+  "id": "JS-357",
+  "title": "Only the owner's decisions are decision files, and the testing rules are short enough to read whole",
+  "phase": 1,
+  "description": "Serves the road's stage 1 by cutting what every agent must read and search (D-20261202-workflow-fable). Today 56 of the decision files are tech-lead rulings, which are rules about how the code is built, and docs/testing.md carries 23 dated failure write-ups after its 65 lines of rules.",
+  "acceptanceCriteria": [
+    "Each tech-lead ruling that still holds reads as a rule in the document it governs (docs/lanes.md, ARCHITECTURE.md, docs/testing.md or a domain file), and its decision file is gone. One that gives up something a viewer or operator has stays a decision, recorded again by the product owner or the owner.",
+    "No document or record names a decision that has no file, other than in a record's `replaces`.",
+    "docs/testing.md holds the rules. The dated failure write-ups are in a file of their own that no agent is told to read first, and the rules that came from them stay."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [
+    "JS-347"
+  ],
+  "notes": "Documents only. After JS-347 lands, which edits docs/testing.md. Product-owner decision files written before 2026-12-02 stand as they are."
+}

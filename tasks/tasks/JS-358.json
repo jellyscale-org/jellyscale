@@ -1,0 +1,22 @@
+{
+  "id": "JS-358",
+  "title": "Every open task has at most five criteria and can land on its own",
+  "phase": 1,
+  "description": "Serves PRODUCT.md, the road there: \"Each stage is usable on its own.\" Tasks since the rebuild had up to 18 criteria and the next viewer-facing ones have up to 16; one of 18 took two days of runs, and a failure in the queue sends the whole of it back (D-20261202-workflow-fable).",
+  "acceptanceCriteria": [
+    "Each open task with more than five criteria is split into parts of at most five, each of which gives a viewer, an operator or Octave one outcome, lands alone and leaves main working.",
+    "No criterion is lost or weakened: each one of the task that was split is in exactly one part.",
+    "No part publishes an operation in the contract before the part that gives it its refusals and their reasons.",
+    "tasks/order.txt holds the parts in the place of the task they came from, and each part's `dependsOn` says what it needs."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [],
+  "notes": "The product owner's work: the plan only, no code. A task is split when it is next to be built, the first of them before JS-306."
+}

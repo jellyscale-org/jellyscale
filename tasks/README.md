@@ -19,7 +19,7 @@ Ids are never reused. The earlier plan used `JS-001` to `JS-227`, and comments i
 
 ## Tasks
 
-A task is one capability a viewer or operator would notice, with its checks and its documents.
+A task is one capability a viewer or operator would notice, with its checks and its documents. A task has at most five acceptance criteria: one that needs more is split, and each part lands on its own (D-20261202-workflow-fable).
 
 | Field | Meaning |
 |---|---|
@@ -47,7 +47,7 @@ Who decided what, and what was given up. **Only these files are decisions.** A s
 | Field | Meaning |
 |---|---|
 | `id`, `date` | The date is when it was decided |
-| `by` | `owner`, `product-owner` or `tech-lead` |
+| `by` | `owner`, or `product-owner` for a product decision the owner approved. A tech-lead ruling is a rule in the document it governs, never a decision file; the tech-lead files written before 2026-12-02 stand until JS-357 folds them into those documents (D-20261202-workflow-fable) |
 | `task` | What it is about |
 | `brief` | The question as it was put, or where it came from |
 | `tradeoff` | What is given up, and by whom |

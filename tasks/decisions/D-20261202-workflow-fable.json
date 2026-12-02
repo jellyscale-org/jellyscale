@@ -1,0 +1,20 @@
+{
+  "id": "D-20261202-workflow-fable",
+  "date": "2026-12-02",
+  "by": "owner",
+  "task": "delivery",
+  "brief": "The owner asked Fable 5.2 for a review of how jellyscale is built and for a faster workflow that keeps quality. Its evidence was the task log: verification took 54% of recorded minutes; of the real blockers and majors with a round recorded, 92 came in round 1, 23 in round 2 and 8 later; Check found 43 before anything was built; 14 of 210 rested on reading alone; 44 of 58 defects that passed every review were first caught by the merge queue, because integration tests run only there; 4 of the 5 builds that name a free model ended on Sonnet.",
+  "tradeoff": "Accepted by the owner, for speed. Small real defects are lost: a finding with no evidence that runs is dropped, and minors are no longer filed or triaged. A rare defect a third review round would have caught reaches the merge queue or a viewer. Each build costs more of the Claude allowance, since no free model edits a checkout; fewer rounds and smaller tasks are meant to pay for it, and that is not yet measured. The reasoning behind a tech-lead ruling moves from a decision file to the change that wrote the rule. An engine test deleted because the playback redesign removes its subject may have guarded something that survives; docs/engine/gaps.md keeps the list. A change that breaks the engine through a package outside its computed dependencies is found by the daily run, up to a day late.",
+  "serves": "PRODUCT.md, the road there: \"Each stage is usable on its own.\"",
+  "decision": "change",
+  "entry": "The owner, on Fable's review and workflow recommendation and the tech lead's (Opus) comments on them: \"Feel free to pass Fable Opus's opinion, but other than that, we should adopt Fable's stance.\" The lead's record of what that adopts: (1) a change's integration tests run on its pull request, scoped by what it touches, with the whole engine tier daily (JS-347, JS-355); (2) a task has at most five acceptance criteria (JS-358); (3) Check stays, then one blind review round and one fix, and findings without evidence that runs are dropped, minors included (JS-356); (4) every model that edits a checkout is Claude Sonnet or Opus, and free models only read; (5) a slice a viewer or operator would notice counts as built once a real app on a real device has exercised it on the test installation; (6) the encoder-free engine test kit (JS-353) comes before the one-by-one timing fixes, and an engine test whose subject the playback redesign removes is deleted and listed in docs/engine/gaps.md; (7) the workflow writes the task log, and the lead keeps the log of escapes; (8) only the owner's decisions, and the product owner's that the owner approved, are decision files: a tech-lead ruling is a rule in the document it governs (JS-357). The one point not adopted, on the tech lead's ruling, which Fable accepted: the engine's tests keep their dependency on the collection package, because the engine itself calls it, and a change to a migration still runs the engine's tests.",
+  "replaces": [
+    "D-20261127-free-models-first",
+    "D-20261127-build-models",
+    "D-20261129-models-sonnet-and-free",
+    "D-20261130-models-sonnet-builds",
+    "D-20261129-free-model-speed-order",
+    "D-20261129-free-model-preference",
+    "D-20261129-free-model-kimi-first"
+  ]
+}
