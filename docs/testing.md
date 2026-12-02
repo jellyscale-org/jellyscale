@@ -47,6 +47,16 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-01: a renewal that ran before the test made its check due was presented again a minute later
+
+`TestSubjectChangedOnRefreshKeepsTheAccount` (`internal/people`) failed in a merge-queue run after 116.69 s with `the server presented refresh tokens [refresh-first refresh-other-person ... ], want the one it was given: [refresh-first]`: one `refresh-first` and 12 `refresh-other-person`. The same tree had passed twice.
+
+- Cause: a test: the application did what the design says. A fake sign-in whose ID token has no `groups` claim leaves operator status unknown, so the server makes the account's grant due at once. The server's first check, which starts with the server, then renews it at any time, not only after the test's `makeChecksDue`. When that renewal ran after the test queued the other person's answer and finished before `makeChecksDue`, it stored `refresh-other-person` and scheduled the next check in 5 minutes, as the design says for a renewed ID token that names another person. `makeChecksDue` then made the grant due again; the next check, a minute later, presented the stored token, got a 500 (no answer queued) and, as for a lost answer, presented it every 5 s for the 60 s the provider accepts a rotated token: 1 + 12 presentations, in 116 s.
+- Forced, with the test unchanged: the server's first check started 4 s late and `makeChecksDue`'s statement ran 10 s late (a starved runner), and it failed with the same message, 13 presentations, in 117.6 s. Alone and unforced it passes in 62 s, and with the provider answering 3 s late.
+- Changed: the first sign-in of the test names its groups (an empty list: a groups claim that is present, even empty, counts as known to the server), so its grant is not due until the test makes it due. Under the same forcing it passed in 60.9 s with one renewal. A build that skips the subject check still fails it (`isOperator is true`), and so does a build that leaves the grant due after a mismatch (the same 13 presentations).
+- A subject that changes on renewal does not end the grant: it is checked again in 5 minutes. The test's one presentation holds only inside that time.
+- A test that signs in on the fake provider with no groups, and then counts or queues renewals while the server's own check runs free, has this exposure. `TestSigningOutOneDeviceLeavesTheOthersWhenOlderGrantsHaveExpired` is one, and no assertion in it depends on the count. Sign in with groups, or hold the checks as `serveWithChecksHeld` does.
+
 ### 2026-12-01: a seek's count of film bytes grew with how late ffmpeg's next request was answered
 
 `TestWithTheTrackStoredASeekIntoALongCueReadsNoMoreOfTheFilmThanAnySeek/DVB` failed in a merge-queue run: with the track stored, a seek read 6,342,770 bytes of the film before its first segment, and three seeks without it 5,982,322 each. It had failed the same way once before, cause then unknown ([engine/test-history.md](engine/test-history.md)).
