@@ -74,6 +74,27 @@ A failure that taught something is recorded here, under this heading, with the d
 - Cause: `pg_blocking_pids` names direct blockers only. The second waiter on a row waits for the first, not for the holder. Seen in Postgres 18: the first waits on `transactionid`, blocked by the holder; the second on `tuple`, blocked by the first.
 - Changed: `queueIn` counts every session waiting behind the holder, queued ones included. The test then fails on a finish that reads the code and deletes it without checking that it deleted it.
 
+### 2026-12-02: a fixture made to a bitrate was smaller on a runner with more threads
+
+`TestAFilmUploadedAgainInOtherPartsOrRenamedKeepsItsReading` (`internal/collection`) failed in a CI run with `the fixture is 11407186 bytes; want over 11 MiB`, on a change that touched neither.
+
+- Cause: the fixture was encoded to 18 Mbps, and x264 comes out at a different size for each number of threads, which it takes from the machine's CPUs, and with several, from run to run. The noise is not the cause: with no seed given its frames were the same on each of 3 runs.
+- Measured (ffmpeg 9.0.2 and 6.1 alike): 13.1 MB with 1 thread, 11.8 to 13.2 MB with 2 to 24, 11.6 with 32, 11.5 with 48, 11.3 with 64. The test needs 11,534,336.
+- Forced: with the encoder given 64 threads, the unchanged test failed with the same message (11,336,751 bytes).
+- Changed: a constant quantiser (`-qp 24`, 4 s): 18,549,066 to 18,549,070 bytes on 1 to 64 threads and both versions, 60% over what the test needs.
+- Siblings, the other fixtures whose size a test depends on: `TestAFingerprintDoesNotReadTheFilm` needs over 8 MiB of a film made to 12 Mbps, measured 30.0 to 36.5 MB; the transcode rig's film (`-crf 28`, over 80,000 bytes needed) is 53 MB; the others use `-qp`, whose size did not move with the threads here.
+- A fixture whose size matters is made with a constant quantiser, not to a bitrate.
+
+### 2026-12-02: a browser lost half of a page's scripts when a container's address arrived
+
+`TestABrowserSignsInAtTheProviderWithAPasskey/chromium/phone` failed in a CI run waiting for PocketID's passkey page: the browser stayed at `/settings`, which showed `Internal Error`. Its network record held `net::ERR_NETWORK_CHANGED` for four of the page's scripts.
+
+- Cause: the harness. The host's end of a new container's network gets its IPv6 address about 2 s after the start (until then it is tentative), and Chromium, told that the machine's network changed, fails every request still waiting for one of its six connections to a host. The pass's own PocketID had started only a second or two before the sign-in. Neither PocketID nor the server was at fault.
+- Shown: with 12 requests at once to a local server, starting one idle container failed the six that were waiting; the six on a connection were answered.
+- Forced: with the PocketID container taken off its network and put back just before the browser started, and each of its scripts held 200 ms, both Chromium passes failed (28 and 40 requests aborted). With the wait below, the same forcing passed.
+- Changed: `Pass.Run` waits until that address is no longer tentative before it starts the browser (`pocketid.Provider.AwaitHostNetwork`). A check that starts a container while its browser runs has the same exposure.
+- Not covered: containers that something else starts or removes on the same machine while a browser runs. A CI runner has none; a developer's machine may, and `network.log` then shows `ERR_NETWORK_CHANGED`.
+
 ### 2026-12-01: a rescan test named the readers' own failures, and its films could not be read
 
 `TestARescanReadsNoFileThatDidNotChange` failed in a merge-queue run: the report named `Nr 03` ("it is not a video that can be read"), `Nr 01` ("the store refused access") and `Nr 02` ("reading it failed"), though only `Nr 01` had been made unreadable.
@@ -123,6 +144,16 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 
 - Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
 - Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
+
+### 2026-12-02: the shards' cached packages could not be installed, run after run
+
+`integration shard (1of6)` (run 46897674945) timed out in `test/apt.sh` after 5 minutes. The cache hit, `dpkg` refused `mesa-va-drivers` 25.2.8-0ubuntu0.24.04.4 on an image with `mesa-libgallium` ...04.5, and the mirror fallback stalled on the runner's Azure mirror.
+
+- Cause: the cache directory was never emptied of anything. A cache restored from an older image failed `dpkg`, the fallback copied what it downloaded beside the old files, and the job saved both under the new image's key. The old drivers, only recommended packages from before `--no-install-recommends`, were never downloaded again and so never replaced. So every hit failed and went to the mirror, on `main` too, which showed only when the mirror stalled.
+- Cause of the stall: the runner's sources name a mirror list (`/etc/apt/apt-mirrors.txt`), so the script's rewrite of the Azure address in the sources changed nothing.
+- Found beside it, forced in a container: with a dependency missing from the cache, or an exact version that `dpkg` refused, the fallback stopped with `E: Unmet dependencies` instead of installing.
+- Changed: cached video drivers and files older than what is installed are removed before `dpkg`; after a mirror install the directory keeps only what is installed; the mirror list is rewritten too; and the fallback repairs unconfigured packages first (`apt-get install --fix-broken`).
+- A cache that every run falls back from still passes. Read the step's log for `installing from the mirror`.
 
 ### 2026-12-02: a renewal the test released had not applied when the test read its result
 

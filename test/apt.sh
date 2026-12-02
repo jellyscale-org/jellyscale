@@ -11,14 +11,23 @@
 #   failing the job.
 #   A miss: installs from the main archive, with retries, and leaves the .deb of
 #   every package it installed, dependencies included, in APT_DEBS, for the cache
-#   to save. APT_ARCHIVES is where apt leaves its downloads (the default is right
-#   on a runner).
+#   to save; a file there that is not what is installed is removed. APT_ARCHIVES
+#   is where apt leaves its downloads (the default is right on a runner).
 # Without APT_DEBS it only installs.
 set -euo pipefail
 debs=${APT_DEBS:-}
 archives=${APT_ARCHIVES:-/var/cache/apt/archives}
 
 if [[ -n $debs ]]; then
+  # Hardware video drivers are only recommended by what CI installs, and CI encodes in software. A Mesa one needs
+  # the exact mesa-libgallium of its day, so a cached one fails dpkg on a newer image (run 46897674945).
+  rm -f "$debs"/{mesa-va-drivers,mesa-vdpau-drivers,va-driver-all,vdpau-driver-all}_*.deb
+  # A cache restored from an older image can hold files older than what this image has; dpkg would downgrade to them.
+  for deb in "$debs"/*.deb; do
+    [[ -e $deb ]] || continue
+    installed=$(dpkg-query -W -f='${Version}' "$(dpkg-deb -f "$deb" Package)" 2>/dev/null || true)
+    if [[ -n $installed ]] && dpkg --compare-versions "$installed" gt "$(dpkg-deb -f "$deb" Version)"; then rm "$deb"; fi
+  done
   # Every package of the list must have its file, or the cache is of another list.
   files=("$(realpath -m "$debs")"/*.deb)
   for p in "$@"; do compgen -G "$debs/${p}_*.deb" >/dev/null || files=(); done
@@ -31,7 +40,8 @@ if [[ -n $debs ]]; then
   fi
 fi
 
-for f in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do
+# The runner's sources name a mirror list, apt-mirrors.txt, which puts the Azure mirror first.
+for f in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list /etc/apt/apt-mirrors.txt; do
   if [[ -f $f ]]; then sudo sed -i 's|http://azure.archive.ubuntu.com|http://archive.ubuntu.com|g' "$f"; fi
 done
 # Only Ubuntu's own source may decide this install. The runner carries other
@@ -46,16 +56,17 @@ apt_only=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
 sudo apt-get "${apt_only[@]}" -o Acquire::Retries=3 update
 # --reinstall: a package the runner image already has (fontconfig, fonts-dejavu-core) is
 # otherwise never downloaded, so it would leave no .deb and every later run would miss.
-# A cached .deb can carry an older Mesa VA driver whose exact mesa-libgallium
-# the runner no longer has and the mirror no longer offers (merge-group run
-# 45736550858; PR 285). dpkg leaves it half-configured and apt refuses to resolve
-# around it. CI encodes in software, so the optional VA packages are removed; the
-# required packages install without recommendations, which also keeps the
-# mirror download inside the job's 5-minute bound.
-sudo dpkg --purge --force-all mesa-va-drivers va-driver-all >/dev/null 2>&1 || true
+# A failed cached install leaves packages unconfigured, and apt refuses to install anything around them until they are
+# repaired: this fetches what they lack. With nothing broken it does nothing.
+sudo apt-get "${apt_only[@]}" -o Acquire::Retries=3 install -y --fix-broken --no-install-recommends
 # Keep the mirror install inside the job's five-minute bound: required packages only.
 sudo apt-get "${apt_only[@]}" -o Acquire::Retries=3 install -y --reinstall --no-install-recommends "$@"
 if [[ -n $debs ]]; then
   mkdir -p "$debs"
   cp "$archives"/*.deb "$debs"/
+  # Without this a file restored from an older image's cache stays beside its replacement and is saved again.
+  for deb in "$debs"/*.deb; do
+    installed=$(dpkg-query -W -f='${db:Status-Abbrev}${Version}' "$(dpkg-deb -f "$deb" Package)" 2>/dev/null || true)
+    [[ $installed == "ii $(dpkg-deb -f "$deb" Version)" ]] || rm "$deb"
+  done
 fi
