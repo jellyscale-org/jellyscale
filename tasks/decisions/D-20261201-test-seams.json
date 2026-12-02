@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-test-seams",
+  "date": "2026-12-01",
+  "by": "owner",
+  "task": "JS-350; JS-353",
+  "brief": "Two tasks of the test-failure plan need a small seam in production code so a test can control time or work. AGENTS.md says never to change application code to fit a test.",
+  "tradeoff": "Production code gains small seams that only tests use; the strict rule is relaxed for them.",
+  "serves": "PRODUCT.md goal 5, \"Operating it stays boring\".",
+  "decision": "accept",
+  "entry": "The owner approved: a seam so a test can control time or work is allowed when it is small, defaults to production behaviour and is named in the task. AGENTS.md says so."
+}

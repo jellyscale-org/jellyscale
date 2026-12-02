@@ -51,11 +51,17 @@ These classes of test caused most of the failures that reached the merge queue.
 - **Wait for your own state.** In a forced interleaving, every wait is for a state only the test's next step can end, asked of the one session it means, never of "any session that waits": background work asks for the same rows.
 - **Leave the shared database as the migrations made it.** A trigger, function or setting a test adds is removed in a cleanup registered before it is made.
 - **A test that shortens a production timing says what that could hide**, and when the claim is about how soon something happens, one test runs at the production timing.
-- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed.
+- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed. Until the whole of `internal/transcode` fits an agent's time, run its unit tier and all of every file you touched or whose helper you changed; the merge queue runs the rest.
 - **ffmpeg 6.1 behaves differently.** CI runs the oldest supported ffmpeg, and a newer local one hides what it does differently. Run tests of ffmpeg arguments, probing or fixtures under `test/ffmpeg61.sh` before the queue does.
 - **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole package, not alone.
 - **Concurrency needs real processes or real contention.**
 - **A CI failure is never fixed with a skip, a retry or a longer timeout.** A test that fails beside others and passes alone is fixed at its cause.
+
+- **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
+- **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
+- **Never assert a count of bytes an asynchronous reader took.** Assert which ranges were opened.
+- **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error.
+- **Fix the class.** When a cause is proved, search for its siblings and fix them in the same change, or list each with why it is safe.
 
 ## Recording a failure
 
@@ -69,6 +75,16 @@ In the first merge-queue run of the browser tier, `browser run (firefox)` failed
 - Shown: in a bare `ubuntu:24.04` container with the Firefox list less `libavcodec60` (107 packages installed, 106 `.deb` files, 37.9 MB, against 151, 150 and 68.2 MB with it), Playwright's Firefox ran the smoke check, desktop and phone, to the end.
 - Not this tier's: the shards' `dpkg` failure in the same run (`mesa-va-drivers` 25.2.8-0ubuntu0.24.04.4 `depends on mesa-libgallium (= ...04.4)`, but the cached files also hold `.04.5`) comes from ffmpeg's package closure and a cache restored from an older runner image; `test/apt.sh` falls back to the mirror. Neither browser's list pulls `mesa-va-drivers`; Chromium's does pull `mesa-libgallium` (through `libgbm1`), so a cached Chromium install could have met the same mix.
 - Changed: no apt step in the browser jobs. A library the image lacks fails `test/browser.sh`, with the browser's own message naming it and the command that installs it.
+
+### 2026-12-01: a renewal that ran before the test made its check due was presented again a minute later
+
+`TestSubjectChangedOnRefreshKeepsTheAccount` (`internal/people`) failed in a merge-queue run after 116.69 s with `the server presented refresh tokens [refresh-first refresh-other-person ... ], want the one it was given: [refresh-first]`: one `refresh-first` and 12 `refresh-other-person`. The same tree had passed twice.
+
+- Cause: a test: the application did what the design says. A fake sign-in whose ID token has no `groups` claim leaves operator status unknown, so the server makes the account's grant due at once. The server's first check, which starts with the server, then renews it at any time, not only after the test's `makeChecksDue`. When that renewal ran after the test queued the other person's answer and finished before `makeChecksDue`, it stored `refresh-other-person` and scheduled the next check in 5 minutes, as the design says for a renewed ID token that names another person. `makeChecksDue` then made the grant due again; the next check, a minute later, presented the stored token, got a 500 (no answer queued) and, as for a lost answer, presented it every 5 s for the 60 s the provider accepts a rotated token: 1 + 12 presentations, in 116 s.
+- Forced, with the test unchanged: the server's first check started 4 s late and `makeChecksDue`'s statement ran 10 s late (a starved runner), and it failed with the same message, 13 presentations, in 117.6 s. Alone and unforced it passes in 62 s, and with the provider answering 3 s late.
+- Changed: the first sign-in of the test names its groups (an empty list: a groups claim that is present, even empty, counts as known to the server), so its grant is not due until the test makes it due. Under the same forcing it passed in 60.9 s with one renewal. A build that skips the subject check still fails it (`isOperator is true`), and so does a build that leaves the grant due after a mismatch (the same 13 presentations).
+- A subject that changes on renewal does not end the grant: it is checked again in 5 minutes. The test's one presentation holds only inside that time.
+- A test that signs in on the fake provider with no groups, and then counts or queues renewals while the server's own check runs free, has this exposure. `TestSigningOutOneDeviceLeavesTheOthersWhenOlderGrantsHaveExpired` is one, and no assertion in it depends on the count. Sign in with groups, or hold the checks as `serveWithChecksHeld` does.
 
 ### 2026-12-01: a seek's count of film bytes grew with how late ffmpeg's next request was answered
 
@@ -117,6 +133,17 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - `TestAJobSlowedByItsSourceReadLeavesTheFigureAlone`: `no job was running to show it`. Postgres logged one cancelled lease renewal 4.7s before the check. The test passed in the next run that reached it. Cause not proven: one cancelled statement doesn't show that the lease ran out, and the test printed no worker log.
 - Before reading such a failure as a change's, look for those log lines in the whole run, and at the machine's memory and load.
 - An out-of-memory kill anywhere in the service or scope that started a run can stop the run with it, without a test failing. The system journal says whether it did.
+
+### 2026-12-01: a sweep test failed with two objects stored, on a runner with few CPUs
+
+`TestAViewerWhoAsksForASpecBetweenTwoDeletesOfItsSweepKeepsEverySegmentTheirJobStores/posix/a_segment_already_deleted` (`internal/transcode`) failed in a PR run with `the job stored [.../0.mp4 .../init.mp4]: too few to take a viewer's request between the third delete and the rest`, after `transcode heartbeat failed ... timeout: context deadline exceeded`, `a finished segment is kept until it can be recorded ... the renewal was not answered` and `stopping ffmpeg reason="interrupted: the lease was not renewed in time"`. The seaweedfs and garage subtests of that run passed, and the code under test was unchanged.
+
+- Cause: the test, not the application. It is the rig's lease again (the entry above): a worker whose renewals are not answered for 2.85s (a 3s lease less lease/20) ends its job, and each renewal is bounded at 100ms. The film's job ended with the segments it had stored, and the test counted them.
+- Forced: a Postgres trigger that sleeps 150ms in every update of a running job's row once it has stored two segments, which only delays renewals (the test never reads a duration). The unchanged test failed 3 of 3 subtests with that message and that log. With the delay on every update from the start, it failed earlier, in the first fetch (`jobs kept ending without the segment`).
+- Not reproduced by CPU load alone: with the test and its Postgres pinned to 2 CPUs under 6 busy loops, and to 1 CPU under 16, it passed with no heartbeat failure (why is a guess, not measured: Linux may serve a process that mostly waits first). So what stalled the runner's database for about 3s is not shown; a disk or memory stall, as in the entry above, would fit.
+- Application: not at fault in what the log shows. Production bounds a renewal at 1.5s and cuts at 9.5s, and gives up on the same rule (the failover tests run workers with those timings; not re-run here). Not found: a rule that is too eager, or a missing retry (a failed renewal is retried at once and then every heartbeat/10 until the cut).
+- Changed: the test's worker keeps production's timings (10s lease, 3s heartbeat) as other tests do. Under the same forcing it passed 3 of 3. It still fails 3 of 3 against a build whose sweep deletes the rest of a spec without asking again for a viewer. What this hides: a lease given up at 3s while a sweep is under test; the lease tests cover that with the rig's timings. A database stalled for over 9.5s still ends the job, and that is right.
+- Not changed: 83 other uses of `r.worker(t, nil)` have the same 2.85s exposure when their job runs for seconds. The rig's default is one backlog item (BL-20261201-rig-worker-lease), decided after the pattern review, not 83 edits.
 
 ### 2026-11-29: a refused newcomer is admitted when the admission test is the first to use the kit's counter
 

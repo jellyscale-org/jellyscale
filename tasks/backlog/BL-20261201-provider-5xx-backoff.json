@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-provider-5xx-backoff",
+  "date": "2026-12-01",
+  "title": "A provider answering 5xx is asked again every five seconds for a minute per grant",
+  "source": "tech lead",
+  "description": "When the provider gives no verdict, including a 5xx, a grant's check presents its token every 5 s for the 60 s rotation grace: up to 12 requests per grant, with at most 16 grants at once (about 3 requests a second to a failing provider), and a failed grant waits 5 minutes before its next try. This is intended, since a lost answer may already have rotated the token. It stays inside the bound on people not signed in, which doesn't cover this check.",
+  "bringBack": "As input to the design of the task about a provider that is down or misconfigured: decide whether an outage should back off or share one breaker, and measure what a failing provider sees.",
+  "status": "open",
+  "notes": "Low priority."
+}
