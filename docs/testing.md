@@ -31,15 +31,31 @@ These classes of test caused most of the failures that reached the merge queue.
 - **Wait for your own state.** In a forced interleaving, every wait is for a state only the test's next step can end, asked of the one session it means, never of "any session that waits": background work asks for the same rows.
 - **Leave the shared database as the migrations made it.** A trigger, function or setting a test adds is removed in a cleanup registered before it is made.
 - **A test that shortens a production timing says what that could hide**, and when the claim is about how soon something happens, one test runs at the production timing.
-- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed.
+- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed. Until the whole of `internal/transcode` fits an agent's time, run its unit tier and all of every file you touched or whose helper you changed; the merge queue runs the rest.
 - **ffmpeg 6.1 behaves differently.** CI runs the oldest supported ffmpeg, and a newer local one hides what it does differently. Run tests of ffmpeg arguments, probing or fixtures under `test/ffmpeg61.sh` before the queue does.
 - **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole package, not alone.
 - **Concurrency needs real processes or real contention.**
 - **A CI failure is never fixed with a skip, a retry or a longer timeout.** A test that fails beside others and passes alone is fixed at its cause.
 
+- **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
+- **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
+- **Never assert a count of bytes an asynchronous reader took.** Assert which ranges were opened.
+- **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error.
+- **Fix the class.** When a cause is proved, search for its siblings and fix them in the same change, or list each with why it is safe.
+
 ## Recording a failure
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
+
+### 2026-12-01: a renewal that ran before the test made its check due was presented again a minute later
+
+`TestSubjectChangedOnRefreshKeepsTheAccount` (`internal/people`) failed in a merge-queue run after 116.69 s with `the server presented refresh tokens [refresh-first refresh-other-person ... ], want the one it was given: [refresh-first]`: one `refresh-first` and 12 `refresh-other-person`. The same tree had passed twice.
+
+- Cause: a test: the application did what the design says. A fake sign-in whose ID token has no `groups` claim leaves operator status unknown, so the server makes the account's grant due at once. The server's first check, which starts with the server, then renews it at any time, not only after the test's `makeChecksDue`. When that renewal ran after the test queued the other person's answer and finished before `makeChecksDue`, it stored `refresh-other-person` and scheduled the next check in 5 minutes, as the design says for a renewed ID token that names another person. `makeChecksDue` then made the grant due again; the next check, a minute later, presented the stored token, got a 500 (no answer queued) and, as for a lost answer, presented it every 5 s for the 60 s the provider accepts a rotated token: 1 + 12 presentations, in 116 s.
+- Forced, with the test unchanged: the server's first check started 4 s late and `makeChecksDue`'s statement ran 10 s late (a starved runner), and it failed with the same message, 13 presentations, in 117.6 s. Alone and unforced it passes in 62 s, and with the provider answering 3 s late.
+- Changed: the first sign-in of the test names its groups (an empty list: a groups claim that is present, even empty, counts as known to the server), so its grant is not due until the test makes it due. Under the same forcing it passed in 60.9 s with one renewal. A build that skips the subject check still fails it (`isOperator is true`), and so does a build that leaves the grant due after a mismatch (the same 13 presentations).
+- A subject that changes on renewal does not end the grant: it is checked again in 5 minutes. The test's one presentation holds only inside that time.
+- A test that signs in on the fake provider with no groups, and then counts or queues renewals while the server's own check runs free, has this exposure. `TestSigningOutOneDeviceLeavesTheOthersWhenOlderGrantsHaveExpired` is one, and no assertion in it depends on the count. Sign in with groups, or hold the checks as `serveWithChecksHeld` does.
 
 ### 2026-12-01: a seek's count of film bytes grew with how late ffmpeg's next request was answered
 
