@@ -34,6 +34,10 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		if !ok {
 			continue
 		}
+		if uncachedOperation(item.operation) {
+			writer.Header().Set("Cache-Control", "no-store")
+			writer.Header().Set("Vary", "Authorization, Cookie, Jellyscale-Page-Key")
+		}
 		guard(item.operation.OperationID, writer, func(answer http.ResponseWriter) {
 			server.serve(item.operation, answer, request, params)
 		})
@@ -45,6 +49,19 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	server.refuse(writer, "unknown-address", "")
+}
+
+// uncachedOperation names operations whose answers and refusals must never be
+// stored by any cache or shared across credentials.
+func uncachedOperation(op operation) bool {
+	if op.WhoMayCall == "signed-in-device" {
+		return true
+	}
+	switch op.OperationID {
+	case "webSignIn", "signInReturn", "finishWebSignIn":
+		return true
+	}
+	return false
 }
 
 // serve runs a declared operation for a version that is served and a caller

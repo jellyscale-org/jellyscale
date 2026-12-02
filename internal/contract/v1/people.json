@@ -1,13 +1,14 @@
 {
   "x-reasons": {
-    "not-signed-in": { "status": 401, "action": "sign-in", "owner": "People", "meaning": "No credential, or it has ended: signed out, or shut out at the provider.", "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } },
+    "not-signed-in": { "status": 401, "action": "sign-in", "owner": "People", "meaning": "No credential, or it has ended: signed out, shut out at the provider, or for a browser missing or mismatched cookie or page key or ended by time.", "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } },
     "device-not-found": { "status": 404, "action": "reload", "owner": "People", "meaning": "No device signed in as you has that id: it is already signed out, or the id is wrong.", "example": { "service": "jellyscale", "reason": "device-not-found", "action": "reload" } },
-    "sign-in-ended": { "status": 401, "action": "sign-in", "owner": "People", "meaning": "The sign-in took too long, was already used, or doesn't match. Start it again.", "example": { "service": "jellyscale", "reason": "sign-in-ended", "action": "sign-in" } },
+    "sign-in-ended": { "status": 401, "action": "sign-in", "owner": "People", "meaning": "The sign-in took too long, was already used, or doesn't match (including any mismatch when finishing a web sign-in). Start it again.", "example": { "service": "jellyscale", "reason": "sign-in-ended", "action": "sign-in" } },
     "account-off": { "status": 403, "action": "ask-operator", "owner": "People", "meaning": "The operator has turned this account off.", "example": { "service": "jellyscale", "reason": "account-off", "action": "ask-operator" } },
     "no-access": { "status": 302, "action": "ask-operator", "owner": "People", "meaning": "This person may not use jellyscale. The person who runs it can let them in.", "example": { "service": "jellyscale", "reason": "no-access", "action": "ask-operator" } },
     "provider-unavailable": { "status": 302, "action": "retry", "owner": "People", "meaning": "The provider can't be reached, or its answer can't be checked now. Nobody is let in meanwhile.", "example": { "service": "jellyscale", "reason": "provider-unavailable", "action": "retry" } },
     "provider-refused": { "status": 302, "action": "ask-operator", "owner": "People", "meaning": "The provider refused jellyscale: its client secret, client or scopes are wrong. The operator fixes the connection.", "example": { "service": "jellyscale", "reason": "provider-refused", "action": "ask-operator" } },
     "provider-cannot-renew": { "status": 302, "action": "ask-operator", "owner": "People", "meaning": "The provider gave no refresh token, so it can't keep a sign-in. The operator allows offline_access.", "example": { "service": "jellyscale", "reason": "provider-cannot-renew", "action": "ask-operator" } },
+    "provider-did-not-ask": { "status": 302, "action": "ask-operator", "owner": "People", "meaning": "The provider let the person in without asking them to prove who they are just then, or didn't say when it asked. Nothing is signed in. The operator's provider must ask again when jellyscale asks it to.", "example": { "service": "jellyscale", "reason": "provider-did-not-ask", "action": "ask-operator" } },
     "permission-left-out": { "status": 302, "action": "sign-in", "owner": "People", "meaning": "A permission jellyscale needs was unticked. Sign in again and leave Groups ticked.", "example": { "service": "jellyscale", "reason": "permission-left-out", "action": "sign-in" } }
   },
   "paths": {
@@ -62,27 +63,127 @@
         }
       }
     },
+    "/api/{version}/sign-in/web": {
+      "get": {
+        "operationId": "webSignIn",
+        "x-who-may-call": "anyone-with-address",
+        "x-why-open": "A browser starts sign-in before anyone is signed in.",
+        "description": "Starts a browser sign-in from Octave Web at the server's own address by top-level navigation. Requires Sec-Fetch-Site: same-origin and, when sent, a Referer matching the server's public address origin. Redirects to the identity provider with prompt=login and max_age=0, setting the sealed HttpOnly SameSite=Lax web pending cookie (__Host-jellyscale_sign_in over https, jellyscale_web_sign_in on plain-HTTP loopback; Path=/, Max-Age 600). The return parameter is optional (defaults to /) and must be at most 1,024 bytes of RFC 3986 unreserved or reserved characters other than # plus valid percent-escapes, starting with a single / not followed by / or \\, parsing as a relative reference with no scheme or authority, and whose percent-decoded normalized path in any letter case is not /api or under /api/. Malformed parameters, disallowed return addresses or wrong origin redirect to {publicAddress}/?reason=...&action=... with no cookie and no state. Provider discovery failures redirect to {publicAddress}{return}#state=...&reason=...&action=.... Every answer carries Cache-Control: no-store, Vary: Authorization, Cookie, Jellyscale-Page-Key and Referrer-Policy: no-referrer.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "challenge", "in": "query", "required": true, "description": "Unpadded base64url SHA-256 of the page key held by Octave Web. Once only, across any letter case.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }, "example": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" },
+          { "name": "state", "in": "query", "required": true, "description": "Fresh per-sign-in value generated by Octave Web, returned unchanged in the return fragment. Once only, across any letter case.", "schema": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" }, "example": "af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+          { "name": "return", "in": "query", "required": false, "description": "Path and query on the server's origin to come back to (defaults to /). At most once, across any letter case.", "schema": { "type": "string", "maxLength": 1024 }, "example": "/titles/42?season=2" }
+        ],
+        "x-refusals": ["invalid-request", "wrong-origin", "provider-unavailable", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "302": {
+            "description": "To the identity provider, to {publicAddress}/?reason=...&action=... on invalid-request or wrong-origin, or to {publicAddress}{return}#... on provider-unavailable. Sent with Cache-Control: no-store, Vary: Authorization, Cookie, Jellyscale-Page-Key and Referrer-Policy: no-referrer.",
+            "headers": {
+              "Location": {
+                "schema": { "type": "string" },
+                "examples": {
+                  "provider": { "value": "https://id.example.test/authorize?client_id=jellyscale&max_age=0&prompt=login" },
+                  "invalid-request": { "value": "https://films.example.test/?action=update-app&reason=invalid-request" },
+                  "wrong-origin": { "value": "https://films.example.test/?action=ask-operator&reason=wrong-origin" },
+                  "provider-unavailable": { "value": "https://films.example.test/titles/42?season=2#action=retry&reason=provider-unavailable&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      },
+      "post": {
+        "operationId": "finishWebSignIn",
+        "x-who-may-call": "anyone-with-address",
+        "x-why-open": "No sign-in exists until this answer. It takes the single-use code, the page key and the pending cookie from a page of the server's own origin.",
+        "description": "Finishes a browser sign-in from the server's own origin. Requires Sec-Fetch-Site: same-origin and/or Origin matching the server's public address, Content-Type: application/json (at most 4 KiB), the single-use 60-second code, the page key and the HttpOnly web pending cookie. On 201 it sets the HttpOnly SameSite=Strict session cookie (__Host-jellyscale over https, jellyscale on plain-HTTP loopback; Path=/, Max-Age 30 days) and expires the web pending cookie. A web sign-in ends after 14 days unused and 30 days at most after signing in (both fixed); the server does not state why a sign-in ended, so Octave Web keeps signedInAt from this answer and the time of its last accepted request beside the page key to tell a viewer in hedged words when either limit has passed. Every answer carries Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WebSignInRequest" },
+              "example": { "code": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "pageKey": "M25iVXpKU3puUjFaYWg3T1NDTDQtcW1ROUY5YXlwalNoc0hhakxifmZHag", "name": "Firefox on Android" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "wrong-origin", "sign-in-ended", "account-off", "request-timed-out", "too-busy", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "201": {
+            "description": "The web device as created. Sets the HttpOnly session cookie and clears the web pending cookie; no credential appears in the body. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WebDevice" }, "example": { "device": { "id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "app": "web", "name": "Firefox on Android", "signedInAt": "2026-11-28T18:02:11Z", "lastUsedAt": "2026-11-28T18:02:11Z", "current": true } } } }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "sign-in-ended",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "sign-in-ended", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin or account-off",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
     "/api/{version}/sign-in/return": {
       "get": {
         "operationId": "signInReturn",
         "x-who-may-call": "anyone-with-address",
         "x-why-open": "The identity provider's redirect carries no credential.",
-        "description": "Where the identity provider sends the browser back. Only the browser holding the pending sign-in cookie is redirected to the app, with a one-time code or with reason and action, and with the state the app sent to signIn.",
+        "description": "Where the identity provider sends the browser back. Opens whichever pending sign-in cookie (phone or web) matches the provider's state. For a phone sign-in, clears jellyscale_sign_in and redirects to the app's return address with code or reason and action in the query. For a web sign-in, requires a fresh auth_time within 60 seconds of when the sign-in began and now, sets no session cookie, keeps the web pending cookie intact on success and redirects to {publicAddress}{return}#state=...&code=..., or clears the web pending cookie and redirects with #state=...&reason=...&action=... on refusal. Every answer carries Cache-Control: no-store, Vary: Authorization, Cookie, Jellyscale-Page-Key and Referrer-Policy: no-referrer.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "state", "in": "query", "required": false, "description": "From the provider.", "schema": { "type": "string" }, "example": "VrAm2cLB1mZ8wPpQd0y4hQn3oXyKf0aQp3yZ1mC7t6U" },
           { "name": "code", "in": "query", "required": false, "description": "From the provider.", "schema": { "type": "string" }, "example": "provider-code" },
           { "name": "error", "in": "query", "required": false, "description": "From the provider.", "schema": { "type": "string" }, "example": "access_denied" }
         ],
-        "x-refusals": ["sign-in-ended", "account-off", "no-access", "provider-unavailable", "provider-refused", "provider-cannot-renew", "permission-left-out", "too-busy", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["sign-in-ended", "account-off", "no-access", "provider-unavailable", "provider-refused", "provider-cannot-renew", "provider-did-not-ask", "permission-left-out", "too-busy", "version-not-served", "unavailable", "failed"],
         "responses": {
           "302": {
-            "description": "Back to the app, with a code valid for 60 seconds, or with reason and action. Sent with Cache-Control: no-store and Referrer-Policy: no-referrer.",
+            "description": "Back to the app (query) or Octave Web (fragment), with a code valid for 60 seconds, or with reason and action. Sent with Cache-Control: no-store, Vary: Authorization, Cookie, Jellyscale-Page-Key and Referrer-Policy: no-referrer.",
             "headers": {
               "Location": {
                 "schema": { "type": "string" },
                 "examples": {
                   "code": { "value": "cloud.jellyscale.octave:/sign-in?code=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "web-code": { "value": "https://films.example.test/titles/42?season=2#code=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
+                  "web-provider-did-not-ask": { "value": "https://films.example.test/titles/42?season=2#action=ask-operator&reason=provider-did-not-ask&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "sign-in-ended": { "value": "cloud.jellyscale.octave:/sign-in?action=sign-in&reason=sign-in-ended&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "account-off": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=account-off&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
                   "no-access": { "value": "cloud.jellyscale.octave:/sign-in?action=ask-operator&reason=no-access&state=af0ifjsldkj7Qk3mB1v0yUe4mJ6rR2hX9sT5nW8cZpA" },
@@ -175,9 +276,10 @@
       "get": {
         "operationId": "listDevices",
         "x-who-may-call": "signed-in-device",
-        "description": "Every device signed in as this person, newest sign-in first. The credential is read from Authorization: Bearer only.",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Every device signed in as this person, newest sign-in first. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
-        "x-refusals": ["not-signed-in", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The person's signed-in devices.",
@@ -186,6 +288,10 @@
           "401": {
             "description": "not-signed-in",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
           },
           "404": {
             "description": "version-not-served",
@@ -206,17 +312,22 @@
       "delete": {
         "operationId": "signOutDevice",
         "x-who-may-call": "signed-in-device",
-        "description": "Ends one device of this person's account at once on every replica. The person's session at the identity provider stays.",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Ends one device of this person's account at once on every replica. The person's session at the identity provider stays. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
         ],
-        "x-refusals": ["not-signed-in", "device-not-found", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["not-signed-in", "wrong-origin", "device-not-found", "version-not-served", "unavailable", "failed"],
         "responses": {
           "204": { "description": "Signed out." },
           "401": {
             "description": "not-signed-in",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
           },
           "404": {
             "description": "device-not-found or version-not-served",
@@ -237,9 +348,10 @@
       "get": {
         "operationId": "me",
         "x-who-may-call": "signed-in-device",
-        "description": "The credential is read from Authorization: Bearer only.",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Who this device is signed in as. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
-        "x-refusals": ["not-signed-in", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "Who this device is signed in as.",
@@ -248,6 +360,10 @@
           "401": {
             "description": "not-signed-in",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
           },
           "404": {
             "description": "version-not-served",
@@ -268,14 +384,19 @@
       "post": {
         "operationId": "signOut",
         "x-who-may-call": "signed-in-device",
-        "description": "Ends this device's sign-in at once on every replica. The person's session at the identity provider stays.",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Ends this device's sign-in at once on every replica. The person's session at the identity provider stays. When called from a web sign-in, also expires the session cookie with Max-Age=0 and the attributes it was set with. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
-        "x-refusals": ["not-signed-in", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
         "responses": {
-          "204": { "description": "Signed out." },
+          "204": { "description": "Signed out. For a browser sign-in, also expires the session cookie." },
           "401": {
             "description": "not-signed-in",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
           },
           "404": {
             "description": "version-not-served",
@@ -294,7 +415,42 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "deviceCredential": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A native app's 43-character device credential in Authorization: Bearer."
+      },
+      "webSessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-jellyscale",
+        "description": "Octave Web's HttpOnly session cookie (__Host-jellyscale over https, jellyscale on plain-HTTP loopback). Must be sent together with Jellyscale-Page-Key."
+      },
+      "webPageKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Jellyscale-Page-Key",
+        "description": "The page key Octave Web generated when signing in. Must be sent together with the session cookie."
+      }
+    },
     "schemas": {
+      "WebSignInRequest": {
+        "type": "object",
+        "required": ["code", "pageKey"],
+        "properties": {
+          "code": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+          "pageKey": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" },
+          "name": { "type": "string" }
+        }
+      },
+      "WebDevice": {
+        "type": "object",
+        "required": ["device"],
+        "properties": {
+          "device": { "$ref": "#/components/schemas/SignedInDevice" }
+        }
+      },
       "DeviceRequest": {
         "type": "object",
         "required": ["code", "verifier"],

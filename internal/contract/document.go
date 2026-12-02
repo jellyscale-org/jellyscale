@@ -87,6 +87,7 @@ func join(source fs.FS) (*joined, error) {
 	result := &joined{reasons: map[string]reason{}}
 	operations := map[string]bool{}
 	schemas := map[string]bool{}
+	securitySchemes := map[string]bool{}
 	actions := map[string]bool{}
 
 	for _, name := range names {
@@ -118,7 +119,7 @@ func join(source fs.FS) (*joined, error) {
 			actions[action] = true
 		}
 		for component := range part.Components {
-			if component != "schemas" {
+			if component != "schemas" && component != "securitySchemes" {
 				return nil, fmt.Errorf("%s: components.%s is not a section this release knows", name, component)
 			}
 		}
@@ -127,6 +128,12 @@ func join(source fs.FS) (*joined, error) {
 				return nil, fmt.Errorf("schema %s is defined twice", schema)
 			}
 			schemas[schema] = true
+		}
+		for scheme := range part.Components["securitySchemes"] {
+			if securitySchemes[scheme] {
+				return nil, fmt.Errorf("securityScheme %s is defined twice", scheme)
+			}
+			securitySchemes[scheme] = true
 		}
 		if err := collectRoutes(result, part.Paths, operations); err != nil {
 			return nil, err
@@ -306,14 +313,16 @@ func mergeDocument(document map[string]any, source fs.FS, names []string) error 
 			return err
 		}
 		component, _ := raw["components"].(map[string]any)
-		if schemas, ok := component["schemas"]; ok {
-			components, _ := document["components"].(map[string]any)
-			if components == nil {
-				components = map[string]any{}
-				document["components"] = components
-			}
-			if err := mergeInto(components, "schemas", schemas); err != nil {
-				return err
+		for _, section := range []string{"schemas", "securitySchemes"} {
+			if items, ok := component[section]; ok {
+				components, _ := document["components"].(map[string]any)
+				if components == nil {
+					components = map[string]any{}
+					document["components"] = components
+				}
+				if err := mergeInto(components, section, items); err != nil {
+					return err
+				}
 			}
 		}
 	}

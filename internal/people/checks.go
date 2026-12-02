@@ -103,7 +103,10 @@ func (service *Service) tidy(ctx context.Context) error {
 	if _, err := service.pool.Exec(ctx, `DELETE FROM used_sign_ins WHERE expires_at <= now()`); err != nil {
 		return err
 	}
-	if _, err := service.pool.Exec(ctx, `DELETE FROM provider_grants WHERE NOT EXISTS (SELECT 1 FROM devices WHERE devices.account_id = provider_grants.account_id)`); err != nil {
+	if _, err := service.pool.Exec(ctx, `DELETE FROM devices WHERE app = 'web' AND NOT `+liveDeviceSQL); err != nil {
+		return err
+	}
+	if _, err := service.pool.Exec(ctx, `DELETE FROM provider_grants WHERE NOT EXISTS (SELECT 1 FROM devices WHERE devices.account_id = provider_grants.account_id AND `+liveDeviceSQL+`)`); err != nil {
 		return err
 	}
 	if err := service.markUnopened(ctx); err != nil {

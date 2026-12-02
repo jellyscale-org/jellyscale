@@ -16,7 +16,7 @@ func TestJoinRefusesComponentsItDoesNotKnow(t *testing.T) {
 	if _, err := join(published); err != nil {
 		t.Fatalf("the published fragments do not join: %v", err)
 	}
-	for _, component := range []string{"parameters", "securitySchemes"} {
+	for _, component := range []string{"parameters", "responses"} {
 		t.Run(component, func(t *testing.T) {
 			_, err := join(withComponent(t, published, component))
 			if err == nil {

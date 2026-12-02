@@ -35,7 +35,7 @@ func Accounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity)
 	// The newest grant the server can check is the one it checks, so it is the
 	// one that says how the check goes.
 	rows, err := pool.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.groups,
-			(SELECT count(*) FROM devices WHERE devices.account_id = accounts.id),
+			(SELECT count(*) FROM devices WHERE devices.account_id = accounts.id AND `+liveDeviceSQL+`),
 			EXISTS (SELECT 1 FROM provider_grants WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2),
 			newest.found IS NOT NULL, newest.failing_since, coalesce(newest.groups_unconfirmed, false),
 			newest.check_at, coalesce(newest.check_at <= now() - interval '5 minutes', false)

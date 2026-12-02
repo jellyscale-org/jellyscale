@@ -55,6 +55,7 @@ const (
 	ProviderUnavailable Refusal = "provider-unavailable"
 	ProviderRefused     Refusal = "provider-refused"
 	ProviderCannotRenew Refusal = "provider-cannot-renew"
+	ProviderDidNotAsk   Refusal = "provider-did-not-ask"
 	PermissionLeftOut   Refusal = "permission-left-out"
 	TooBusy             Refusal = "too-busy"
 )
