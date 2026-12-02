@@ -122,7 +122,8 @@ func targetReading(ctx context.Context, tx pgx.Tx, job checkJob, found examined)
 	const named = `CASE WHEN $1 <> '' THEN content_identity = $1 AND fingerprint = $2
 		ELSE content_identity = '' AND kind = 'video' AND media_source_id = $3::uuid AND token = $4 END`
 	_, err := tx.Exec(ctx, `UPDATE readings SET content_identity = $1, fingerprint = $2, media_source_id = $3::uuid, token = $4
-		WHERE id = NULLIF($5, '')::uuid AND NOT EXISTS (SELECT 1 FROM readings WHERE `+named+`)`,
+		WHERE id = NULLIF($5, '')::uuid AND state = 'waiting' AND fingerprint = ''
+			AND NOT EXISTS (SELECT 1 FROM readings WHERE `+named+`)`,
 		append(key, job.firstReading)...)
 	if err != nil {
 		return targetedReading{}, err

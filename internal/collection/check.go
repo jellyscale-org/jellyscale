@@ -69,7 +69,7 @@ func (reader *Reader) check(ctx context.Context, job checkJob) {
 		reader.finishCheck(record, job, found)
 	case timedOut:
 		reader.finishCheckFault(record, job, "over-limit")
-	case errors.Is(err, errCrashed) && job.firstReading != "" && found.token != "":
+	case errors.Is(err, errCrashed) && (job.firstReading != "" || job.identity == "") && found.token != "":
 		// Our own parsing of it fails the attempt at reading it.
 		found.fingerprint, found.read, found.readError = "", true, err
 		reader.finishCheck(record, job, found)
@@ -171,7 +171,7 @@ const (
 // already read never does: what it lacks is left waiting, as a first read, so
 // that no check is held up by one.
 func (reader *Reader) mustRead(ctx context.Context, job checkJob, found examined) (bool, error) {
-	if job.firstReading == "" && !job.recheck {
+	if job.firstReading == "" && !job.recheck && job.identity != "" {
 		return false, nil
 	}
 	query, args := identitySeenSQL, []any{job.identity}

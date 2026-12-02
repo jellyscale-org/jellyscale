@@ -41,7 +41,8 @@ func (reader *Reader) confirmOnce(ctx context.Context, mediaSourceID, readingID 
 	err = reader.Pool.QueryRow(ctx, `SELECT m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes,
 			r.fingerprint
 		FROM media_sources m JOIN readings r ON r.id = $2::uuid AND r.content_identity = m.content_identity
-		WHERE m.id = $1::uuid AND m.state IN ('present', 'held') AND r.content_identity <> ''`, mediaSourceID, readingID).
+		WHERE m.id = $1::uuid AND m.state IN ('present', 'held') AND r.content_identity <> ''
+			AND r.fingerprint <> '' AND r.state = 'read'`, mediaSourceID, readingID).
 		Scan(&played.location, &played.key, &played.etag, &played.identity, &played.size, &played.changes,
 			&played.fingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -63,7 +64,8 @@ func (reader *Reader) confirmOnce(ctx context.Context, mediaSourceID, readingID 
 		return "", false, err
 	}
 	tag, err := reader.Pool.Exec(ctx, `UPDATE media_sources SET reading_id = $2::uuid, object_etag = $3, size = $4,
-			checked_token = $3, seen_token = $3, reason = NULL, attempts = 0, retry_at = NULL
+			checked_token = $3, seen_token = $3, changes = changes + 1, scan_token = NULL, missing = false,
+			reason = NULL, attempts = 0, retry_at = NULL, worker = NULL, lease_expires_at = NULL
 		WHERE id = $1::uuid AND changes = $5 AND object_etag = $6 AND content_identity = $7`,
 		mediaSourceID, readingID, found.token, found.size, played.changes, played.etag, played.identity)
 	if err != nil {

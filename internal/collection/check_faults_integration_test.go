@@ -199,3 +199,40 @@ func TestARecheckThatSeesAnotherVersionLeavesTheCopyUnchecked(t *testing.T) {
 		})
 	}
 }
+
+// A lapsed lease on a reading that already has a fingerprint must not blame an
+// unchecked copy that merely happened to create it; only a lapsed first-read
+// placeholder does.
+func TestALapsedSharedReadingNeverBlamesAnUnrelatedUncheckedCopy(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, copyID := listedCopy(t, pool)
+	ctx := context.Background()
+
+	shared := uuid.NewString()
+	run(t, pool, `INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token, state, worker, lease_expires_at, retry_at)
+		VALUES ($1, 'video', 'shared-id', 'shared-fp', $2, 'old-token', 'waiting', 'gone', clock_timestamp() - interval '1 minute', clock_timestamp() + interval '5 minutes')`,
+		shared, copyID)
+
+	if err := reader.endLapsed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !holds(t, pool, "(SELECT state = 'failed' AND reason = 'read-failed' AND worker IS NULL FROM readings WHERE id = $1::uuid)", shared) {
+		t.Error("the lapsed shared reading was not recorded as failed")
+	}
+	if !holds(t, pool, "(SELECT reason IS NULL AND attempts = 0 AND retry_at IS NULL FROM media_sources WHERE id = $1::uuid)", copyID) {
+		t.Error("a lapsed shared reading blamed an unchecked copy")
+	}
+
+	// Positive control: a lapsed first-read placeholder does record on its unchecked copy.
+	placeholder := uuid.NewString()
+	run(t, pool, `INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token, state, worker, lease_expires_at, retry_at)
+		VALUES ($1, 'video', 'first-id', '', $2, 'old-token', 'waiting', 'gone', clock_timestamp() - interval '1 minute', clock_timestamp() + interval '5 minutes')`,
+		placeholder, copyID)
+
+	if err := reader.endLapsed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !holds(t, pool, "(SELECT reason = 'read-failed' AND attempts = 1 AND retry_at IS NOT NULL FROM media_sources WHERE id = $1::uuid)", copyID) {
+		t.Error("a lapsed first-read placeholder did not record its failure on its unchecked copy")
+	}
+}

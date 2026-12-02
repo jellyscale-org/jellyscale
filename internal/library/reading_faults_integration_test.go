@@ -101,12 +101,19 @@ func TestAStoreThatRefusesAnyRequestNeverGivesAPartReading(t *testing.T) {
 }
 
 // slowStore gives a film in small pieces, as a weak link does.
-type slowStore struct{ store.Store }
+type slowStore struct {
+	store.Store
+	reads *atomic.Int64
+}
 
-type slowBody struct{ io.ReadCloser }
+type slowBody struct {
+	io.ReadCloser
+	reads *atomic.Int64
+}
 
 func (body slowBody) Read(into []byte) (int, error) {
 	time.Sleep(100 * time.Millisecond)
+	body.reads.Add(1)
 	return body.ReadCloser.Read(into[:min(len(into), 8<<10)])
 }
 
@@ -115,7 +122,7 @@ func (films slowStore) Open(ctx context.Context, key string, from int64, version
 	if err != nil {
 		return nil, object, err
 	}
-	return slowBody{body}, object, nil
+	return slowBody{body, films.reads}, object, nil
 }
 
 // The stall bound is shortened, which could hide nothing here: the pieces come
@@ -128,8 +135,13 @@ func TestASlowStoreIsNotTakenForAToolThatStopped(t *testing.T) {
 	if object.Size < 300<<10 {
 		t.Fatalf("the film is %d bytes: too small to take longer than the stall bound", object.Size)
 	}
-	if _, err := quietRead(slowStore{films}, object); err != nil {
+	reads := &atomic.Int64{}
+	if _, err := quietRead(slowStore{Store: films, reads: reads}, object); err != nil {
 		t.Errorf("a film read slowly failed: %v", err)
+	}
+	// Each piece sleeps 100 ms, so 25 pieces guarantee the read outlasted the 2 s stall bound.
+	if got := reads.Load(); got < 25 {
+		t.Fatalf("the tool made only %d slow reads (under the 2 s stall bound); the check did not exercise stall progress", got)
 	}
 }
 

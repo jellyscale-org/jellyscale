@@ -17,7 +17,7 @@ import (
 
 // The advisory lock the scan waits for at its commit.
 const (
-	holdClass  = 304
+	holdClass  = 7001
 	holdObject = 1
 )
 
@@ -34,7 +34,7 @@ func (deploy *rig) holdCommitsOfShelf() (release func()) {
 	// Registered before the function it removes is made.
 	deploy.t.Cleanup(func() { deploy.exec("DROP FUNCTION IF EXISTS hold_shelf_commit() CASCADE") })
 	deploy.exec(`CREATE FUNCTION hold_shelf_commit() RETURNS trigger LANGUAGE plpgsql AS
-		'BEGIN PERFORM pg_advisory_xact_lock(304, 1); RETURN NULL; END'`)
+		'BEGIN PERFORM pg_advisory_xact_lock(7001, 1); RETURN NULL; END'`)
 	deploy.exec(`CREATE CONSTRAINT TRIGGER hold_shelf_commit AFTER INSERT ON media_sources
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.location = 'shelf') EXECUTE FUNCTION hold_shelf_commit()`)
 	return func() {
@@ -71,20 +71,20 @@ func TestACopyWrittenWhileItsContentIsFirstReadIsCheckedWithoutAFullRead(t *test
 	deploy.put("shelf", key, film)
 	finished := server.request()
 	deploy.awaitNumber("the scan waiting to commit the second copy", 1, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
-		AND NOT granted AND classid = 304 AND objid = 1 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+		AND NOT granted AND classid = 7001 AND objid = 1 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
 	frozen.release()
 	// The first read ends, or, in a queue that has the two wait for each other, it
-	// waits for the scan's transaction. Either way the scan is let go only then.
+	// waits for the scan's transaction. Either way its probes are done before the
+	// scan is let go, so any probe after this belongs to the second copy.
 	eventually(t, "the first read committed, or waiting for the scan", func() (bool, string) {
 		committed := deploy.number("SELECT count(*) FROM readings WHERE state = 'read'") > 0
 		return committed || deploy.number(readerWaitsForScan) > 0, "neither"
 	})
+	read := runs()
 	release()
 	finished()
 
 	first := deploy.awaitRead("films", key)
-	deploy.awaitReadersAtRest()
-	read := runs()
 	second := deploy.awaitRead("shelf", key)
 	deploy.awaitReadersAtRest()
 	if second.ID != first.ID || second.TrackList != first.TrackList {

@@ -34,16 +34,17 @@ var imageSubtitleCodecs = map[string]string{"hdmv_pgs_subtitle": "PGSSUB", "dvd_
 
 // Probe is what a media file says about itself.
 type Probe struct {
-	Container     string
-	RunTimeTicks  int64
-	Bitrate       int64
-	Width         int
-	Height        int
-	Picture       media.MediaStream
-	PictureNumber int
-	LengthMs      *int64
-	StartMs       *int64
-	Streams       []media.MediaStream
+	Container      string
+	RunTimeTicks   int64
+	Bitrate        int64
+	Width          int
+	Height         int
+	Picture        media.MediaStream
+	PictureNumber  int
+	PictureTrackID uint32
+	LengthMs       *int64
+	StartMs        *int64
+	Streams        []media.MediaStream
 	// Chapters are never nil once probed: an empty list means the file has none.
 	// ProbeInput keeps the carried-over DTO for its callers; ReadFilm replaces it
 	// with StartMs and a nullable Name for the reading's stored form.
@@ -156,6 +157,7 @@ type ffprobeOutput struct {
 	} `json:"format"`
 	Streams []struct {
 		Index       int               `json:"index"`
+		ID          string            `json:"id"`
 		CodecType   string            `json:"codec_type"`
 		CodecName   string            `json:"codec_name"`
 		Profile     string            `json:"profile"`
@@ -196,8 +198,17 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 	return probe, err
 }
 
+// streamTrackID parses ffprobe's container track ID (e.g. "0x1" in MP4), or 0.
+func streamTrackID(raw string) uint32 {
+	id, err := strconv.ParseUint(raw, 0, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(id)
+}
+
 // probeInput reads a film's own description.
-func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden map[int]bool, reading *readingInput) (Probe, ffprobeOutput, error) {
+func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden map[uint32]bool, reading *readingInput) (Probe, ffprobeOutput, error) {
 	args := []string{"-v", "error"}
 	if ignoreChapters {
 		args = append(args, "-ignore_chapters", "1")
@@ -240,7 +251,8 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 		if stream.CodecType == "video" {
 			videoNumber++
 		}
-		if hidden[stream.Index] || stream.Disposition.TimedThumbnails == 1 {
+		trackID := streamTrackID(stream.ID)
+		if (trackID != 0 && hidden[trackID]) || stream.Disposition.TimedThumbnails == 1 {
 			continue
 		}
 		title, titleCut := cutName(stream.Tags["title"])
@@ -291,10 +303,10 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			entry.IsInterlaced = slices.Contains([]string{"tt", "bb", "tb", "bt"}, stream.FieldOrder)
 			// Always set on a video, empty or not.
 			entry.ColorTransfer = media.Ptr(stream.Transfer)
-			// HDR10+ is in the frames, not the stream, so one is read, for
-			// the films that can have it.
+			// HDR10+ is in the frames, not the stream, so one is read for the
+			// real picture when it can have it.
 			side := stream.SideData
-			if (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
+			if probe.Picture.Type == "" && (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
 				plus, err := readHDR10PlusInput(ctx, input, videoOrdinal, true, reading)
 				if err != nil {
 					return Probe{}, ffprobeOutput{}, err
@@ -329,6 +341,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			if probe.Picture.Type == "" {
 				probe.Picture = entry
 				probe.PictureNumber = videoOrdinal
+				probe.PictureTrackID = trackID
 				probe.Width, probe.Height = stream.Width, stream.Height
 			}
 		case "Audio":

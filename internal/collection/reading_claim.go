@@ -142,13 +142,14 @@ func (reader *Reader) endLapsed(ctx context.Context) error {
 	// A first read's copy is not checked yet, so it is told too, and waits as
 	// long as the reading does.
 	rows, err := reader.Pool.Query(ctx, `WITH lapsed AS (
-			SELECT id, kind, reason, media_source_id, retry_at FROM readings
+			SELECT id, kind, reason, media_source_id, retry_at, content_identity, fingerprint FROM readings
 			WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp()
 			FOR UPDATE SKIP LOCKED),
 		copies AS (
 			UPDATE media_sources m SET reason = 'read-failed', attempts = m.attempts + 1, claimed_reader = $1,
 				retry_at = lapsed.retry_at
 			FROM lapsed WHERE m.id = lapsed.media_source_id AND lapsed.kind = 'video'
+				AND lapsed.content_identity <> '' AND lapsed.fingerprint = ''
 				AND m.checked_token IS DISTINCT FROM m.object_etag)
 		UPDATE readings r SET worker = NULL, lease_expires_at = NULL, reason = 'read-failed', failed_limit = NULL,
 			state = CASE WHEN r.state = 'read' THEN r.state ELSE 'failed' END

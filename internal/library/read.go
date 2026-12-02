@@ -74,7 +74,7 @@ func (film *Film) read(ctx context.Context, input string, reading *readingInput,
 	if err != nil {
 		return Probe{}, err
 	}
-	var hidden map[int]bool
+	var hidden map[uint32]bool
 	if description != nil {
 		hidden = description.hidden
 	}
@@ -184,7 +184,7 @@ func fillIndexWith(ctx context.Context, file *indexFile, input string, probe *Pr
 
 // readCutPoints reads the keyframes a copy is cut on and where the video ends.
 func readCutPoints(ctx context.Context, file *indexFile, input string, probe Probe, reading *readingInput) ([]int64, int64, error) {
-	keyframes, err := file.keyframes(probe.Container, probe.PictureNumber)
+	keyframes, err := file.keyframes(probe.Container, probe.PictureNumber, probe.PictureTrackID)
 	if err != nil {
 		return nil, 0, err
 	}

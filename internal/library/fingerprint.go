@@ -95,8 +95,7 @@ func (film *Film) hashDescription(ctx context.Context, into hash.Hash) (string, 
 	if err != nil {
 		return "", err
 	}
-	// A compressed index hides the places of the chapter names from us.
-	if !isMP4 || description == nil || inside(description.moov[8:], "cmov") != nil {
+	if !isMP4 || description == nil {
 		return "", errUndescribed
 	}
 	chapters, err := film.mp4Chapters(ctx)

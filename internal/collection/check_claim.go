@@ -50,9 +50,8 @@ const uncheckedWhereSQL = `m.unchecked AND m.state = 'present' AND m.location = 
 		AND r.state IS DISTINCT FROM 'unsupported' AND m.worker IS NULL
 		AND ` + copyDueSQL + `
 		AND NOT EXISTS (SELECT 1 FROM readings first WHERE first.worker IS NOT NULL
-			AND first.fingerprint = ''
-			AND CASE WHEN m.content_identity <> '' THEN first.content_identity = m.content_identity
-				ELSE first.content_identity = '' AND first.media_source_id = m.id END)`
+			AND first.content_identity <> '' AND first.fingerprint = ''
+			AND first.content_identity = m.content_identity)`
 
 // uncheckedFromSQL is every unchecked copy a reader may check now, gathered
 // from the few that can be due. Only the question whether there is any asks it.
@@ -134,7 +133,7 @@ func (reader *Reader) claimCopy(ctx context.Context, recheck bool, query string,
 		}
 		next.attempts++
 		job = &next
-		if firstRead {
+		if firstRead && next.identity != "" {
 			next.firstReading, err = reader.leaseFirstReading(ctx, tx, next.copyJob)
 			return err
 		}
@@ -151,10 +150,10 @@ func (reader *Reader) claimCopy(ctx context.Context, recheck bool, query string,
 	return job, nil
 }
 
-// firstReadingSQL names the reading a first read of a copy leases: the one of
-// its content that has no fingerprint, or its own for a mostly blank file.
-const firstReadingSQL = `CASE WHEN $1 <> '' THEN content_identity = $1 AND fingerprint = ''
-	ELSE content_identity = '' AND kind = 'video' AND media_source_id = $2::uuid AND token = $3 END`
+// firstReadingSQL names the reading a first read of identified content leases:
+// the placeholder for its content identity with no fingerprint yet. A mostly
+// blank file has no shared identity and holds its lease on its copy instead.
+const firstReadingSQL = `content_identity = $1 AND fingerprint = ''`
 
 // leaseFirstReading claims that reading, made here if there is none. It counts
 // the attempts at reading the content.
@@ -165,11 +164,11 @@ func (reader *Reader) leaseFirstReading(ctx context.Context, tx pgx.Tx, job copy
 		return "", err
 	}
 	var attempts int
-	err = tx.QueryRow(ctx, `UPDATE readings SET claimed_reader = $4, worker = $5, media_source_id = $2::uuid,
-			attempts = CASE WHEN claimed_reader < $4 THEN 1 ELSE attempts + 1 END,
-			lease_expires_at = clock_timestamp() + make_interval(secs => $6)
+	err = tx.QueryRow(ctx, `UPDATE readings SET claimed_reader = $3, worker = $4, media_source_id = $2::uuid,
+			attempts = CASE WHEN claimed_reader < $3 THEN 1 ELSE attempts + 1 END,
+			lease_expires_at = clock_timestamp() + make_interval(secs => $5)
 		WHERE `+firstReadingSQL+` RETURNING id::text, attempts`,
-		job.identity, job.sourceID, job.etag, readerVersion, reader.Worker, readerLease.Seconds()).Scan(&id, &attempts)
+		job.identity, job.sourceID, readerVersion, reader.Worker, readerLease.Seconds()).Scan(&id, &attempts)
 	if err != nil {
 		return "", err
 	}

@@ -8,10 +8,14 @@ package collection_test
 // must be of the kind it is now.
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/collection"
 )
 
 // renamedKind is one kind of plain video. shared says the kind has a
@@ -189,4 +193,44 @@ func TestADiscImageRenamedToAPlainVideoAndBackIsReadThenADiscAgain(t *testing.T)
 			expectDisc(t, film, deploy.awaitReading("films", film.disc), "as a disc image again")
 		}
 	})
+}
+
+// A plain video with a subtitle file beside it, renamed to a disc image with
+// its bytes unchanged, drops the beside file so no viewer can still resolve it.
+func TestAPlainVideoWithABesideTrackRenamedToADiscImageDropsItsBesideTrack(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	const plain, disc, side = "Sided (2001).mkv", "Sided (2001).iso", "Sided (2001).en.srt"
+	deploy.put("films", plain, smallFilm(t, ".mkv", "red"))
+	deploy.put("films", side, sideCue)
+	worker := deploy.startOn()
+	deploy.awaitRead("films", plain)
+	deploy.sidesChecked(1)
+
+	title, _ := deploy.sidedCopy()
+	pool, ctx := deploy.pool("", ""), context.Background()
+	versions, err := collection.Versions(ctx, pool, title)
+	if err != nil || len(besideOf(versions)) != 1 {
+		t.Fatalf("versions %+v, %v; want one track beside the film", versions, err)
+	}
+	listed := besideOf(versions)[0]
+	if _, err := collection.LookUpTrack(ctx, pool, title, listed.ID); err != nil {
+		t.Fatalf("looking up the beside track before rename: %v", err)
+	}
+
+	deploy.moveFile("films", plain, disc)
+	deploy.scan(worker)
+	deploy.awaitReadersAtRest()
+	found := deploy.awaitReading("films", disc)
+	if !found.Checked || found.State != "unsupported" {
+		t.Fatalf("as a disc image: checked %v, state %q; want checked and unsupported", found.Checked, found.State)
+	}
+	if left := rowsOf[struct {
+		Count int `db:"count"`
+	}](t, deploy.db.Name, "SELECT count(*)::int AS count FROM side_files")[0].Count; left != 0 {
+		t.Errorf("%d beside rows remain after renaming to a disc image; want 0", left)
+	}
+	if _, err := collection.LookUpTrack(ctx, pool, title, listed.ID); !errors.Is(err, collection.ErrTrackGone) {
+		t.Errorf("looking up the old beside track after rename: %v; want ErrTrackGone", err)
+	}
 }
