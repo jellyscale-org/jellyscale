@@ -75,12 +75,12 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 - Test only application code.
 - Never test static assets, documents, generated files, CI configuration, the shape of source, lists of fixtures or test tools.
 - Write tests that can fail. Show that a bug's test catches the bug.
-- Never change application code to fit a test. Never weaken a test to fit the code.
+- Never change application code to fit a test. Never weaken a test to fit the code. A seam so a test can control time or work is allowed when it is small, defaults to production behaviour and is named in the task.
 - Fail a test on a missing dependency. Never skip it.
 - Never fix a CI failure with a skip, a retry or a longer timeout.
 - Never pass or fail a test on a measured duration or speed.
 - Test concurrency with real processes or real contention, and force the interleaving.
-- Run the whole of every package you touch. Never use a name filter.
+- Run the whole of every package you touch, except `internal/transcode` while its whole run outlasts your time: there run the unit tier and all of every test file you touched or whose helper you changed. Never use a name filter.
 - Record a failure that taught something in docs/testing.md, not as a test.
 
 **Safety**

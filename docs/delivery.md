@@ -12,14 +12,14 @@ Tasks are `tasks/tasks/<id>.json`, built in `tasks/order.txt` order, each in its
 
 1. **Spec.** A spec writer turns the criteria into checks and shows each fails today. It may sharpen a criterion, never weaken one. The checks are then locked.
 2. **Check.** One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? A blocker or major sends the checks back once. A blocker left after that stops the run.
-3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Changing or disputing a locked check stops the run; the lead settles it from evidence.
+3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Disputing a locked check stops the run; the lead settles it from evidence. An implementer who finds a bug in a locked check fixes it with a blind reviewer's sign-off and reports it, and the run goes on.
 4. **Verify,** side by side:
    - **Run:** the checks and the whole affected packages once, then each criterion tried by hand.
    - **Blind review:** one adversarial reviewer tries to break it, and says whether it is in the right place and what it costs. It sees the task, the checks, the diff and the documents, never the implementer's reasoning.
    - **UX review,** for a task with `ux`.
 5. **Fix.** One round, for findings with evidence, at their cause. Only the reviewers whose findings were fixed look again. Evidenced findings left after that send the task back to Spec.
 
-A blocker or major needs evidence that runs: a failing test, or a command with its output. Without it the finding is a minor. Minors never start a fix round; they go to the product owner, batched.
+A blocker or major needs evidence that runs: a failing test, or a command with its output. Without it the finding is a minor, except a rule of AGENTS.md or docs/testing.md that the diff breaks (shown by the diff) and, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing): that is a major, and the check is not locked until it is fixed. Minors never start a fix round; they go to the product owner, batched.
 
 **Flags on a task**
 
