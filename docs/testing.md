@@ -117,6 +117,16 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 - Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
 - Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
 
+### 2026-12-02: the shards' cached packages could not be installed, run after run
+
+`integration shard (1of6)` (run 46897674945) timed out in `test/apt.sh` after 5 minutes. The cache hit, `dpkg` refused `mesa-va-drivers` 25.2.8-0ubuntu0.24.04.4 on an image with `mesa-libgallium` ...04.5, and the mirror fallback stalled on the runner's Azure mirror.
+
+- Cause: the cache directory was never emptied of anything. A cache restored from an older image failed `dpkg`, the fallback copied what it downloaded beside the old files, and the job saved both under the new image's key. The old drivers, only recommended packages from before `--no-install-recommends`, were never downloaded again and so never replaced. So every hit failed and went to the mirror, on `main` too, which showed only when the mirror stalled.
+- Cause of the stall: the runner's sources name a mirror list (`/etc/apt/apt-mirrors.txt`), so the script's rewrite of the Azure address in the sources changed nothing.
+- Found beside it, forced in a container: with a dependency missing from the cache, or an exact version that `dpkg` refused, the fallback stopped with `E: Unmet dependencies` instead of installing.
+- Changed: cached video drivers and files older than what is installed are removed before `dpkg`; after a mirror install the directory keeps only what is installed; the mirror list is rewritten too; and the fallback repairs unconfigured packages first (`apt-get install --fix-broken`).
+- A cache that every run falls back from still passes. Read the step's log for `installing from the mirror`.
+
 ### 2026-12-02: a renewal the test released had not applied when the test read its result
 
 `TestRenewalUpdatesAccountsWhenLastGrantEndedWithPendingCode` (`internal/people`) failed in a merge-queue run on a 2-CPU runner, on a change that touched no sign-in code: `dev2 isOperator = true, want false (renewal should have updated accounts.groups despite ended grant)`.
