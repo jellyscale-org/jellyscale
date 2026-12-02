@@ -142,11 +142,11 @@ func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.
 
 // queryValues reads every value of a parameter whose name may be in any
 // capitals.
-func queryValues(request *http.Request, name string) []string {
+func queryValues(values url.Values, name string) []string {
 	var found []string
-	for key, values := range request.URL.Query() {
+	for key, list := range values {
 		if strings.EqualFold(key, name) {
-			found = append(found, values...)
+			found = append(found, list...)
 		}
 	}
 	return found
@@ -154,10 +154,15 @@ func queryValues(request *http.Request, name string) []string {
 
 func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
-	apps := queryValues(request, "app")
-	challenges := queryValues(request, "challenge")
-	states := queryValues(request, "state")
-	redirecteds := queryValues(request, "redirected")
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	apps := queryValues(query, "app")
+	challenges := queryValues(query, "challenge")
+	states := queryValues(query, "state")
+	redirecteds := queryValues(query, "redirected")
 	if len(apps) != 1 || len(challenges) != 1 || len(states) != 1 || len(redirecteds) > 1 {
 		server.refuse(writer, "invalid-request", "")
 		return
@@ -221,7 +226,11 @@ func writeUnmatchedSignInReturn(writer http.ResponseWriter, cause string) {
 
 func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Referrer-Policy", "no-referrer")
-	query := request.URL.Query()
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		writeUnmatchedSignInReturn(writer, "the provider answer's query could not be read")
+		return
+	}
 	webPending, hasWeb := server.webPendingOf(request)
 	phonePending, returnAddress, hasPhone := server.phonePendingOf(request)
 	if !hasWeb && !hasPhone {

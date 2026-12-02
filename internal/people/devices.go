@@ -15,7 +15,9 @@ import (
 const (
 	// A request is answered on its accepted read even when this write stalls.
 	lastUsedWriteWait = time.Second
-	liveDeviceSQL     = `(devices.app <> 'web' OR (devices.last_used_at > now() - interval '14 days' AND devices.created_at > now() - interval '30 days'))`
+	// Hours, not calendar days, so daylight saving changes in Postgres's session
+	// timezone never shift the 14-day idle or 30-day maximum limit by an hour.
+	liveDeviceSQL     = `(devices.app <> 'web' OR (devices.last_used_at > now() - interval '336 hours' AND devices.created_at > now() - interval '720 hours'))`
 	signedInPredicate = `accounts.id = devices.account_id AND accounts.state = 'active' AND ` + liveDeviceSQL
 )
 
@@ -171,9 +173,11 @@ func lockAccount(ctx context.Context, tx pgx.Tx, accountID string) error {
 }
 
 // endSignIns ends every device of a locked account, with its provider tokens
-// and pending codes, and says how many devices ended.
+// and pending codes, and says how many live devices ended.
 func endSignIns(ctx context.Context, tx pgx.Tx, accountID string) (int64, error) {
-	ended, err := tx.Exec(ctx, `DELETE FROM devices WHERE account_id = $1`, accountID)
+	var ended int64
+	err := tx.QueryRow(ctx, `WITH deleted AS (DELETE FROM devices WHERE account_id = $1 RETURNING app, created_at, last_used_at)
+		SELECT count(*) FROM deleted AS devices WHERE `+liveDeviceSQL, accountID).Scan(&ended)
 	if err != nil {
 		return 0, err
 	}
@@ -181,5 +185,5 @@ func endSignIns(ctx context.Context, tx pgx.Tx, accountID string) (int64, error)
 		return 0, err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM sign_in_codes WHERE account_id = $1`, accountID)
-	return ended.RowsAffected(), err
+	return ended, err
 }

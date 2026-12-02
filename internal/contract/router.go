@@ -14,32 +14,26 @@ import (
 // caller the contract does not name is never served without a sign-in.
 func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	markConnPhase(request.Context(), phaseUnverified)
+	cleaned := path.Clean(request.URL.Path)
+	matched, params, ok := server.matchRoute(request.Method, cleaned)
+	if ok && uncachedOperation(matched.operation) {
+		writer.Header().Set("Cache-Control", "no-store")
+		writer.Header().Set("Vary", "Authorization, Cookie, Jellyscale-Page-Key")
+	}
 	if !server.ready.Load() {
 		server.refuse(writer, "unavailable", "")
 		return
 	}
-	if cleaned := path.Clean(request.URL.Path); cleaned != request.URL.Path {
+	if cleaned != request.URL.Path {
 		// Escaped, so that no character of the path reads to a browser as the
 		// start of another host: it takes a backslash for a slash.
 		target := url.URL{Path: cleaned, RawQuery: request.URL.RawQuery}
 		http.Redirect(writer, request, target.String(), http.StatusTemporaryRedirect)
 		return
 	}
-
-	for _, item := range server.routes {
-		if !strings.EqualFold(item.method, request.Method) {
-			continue
-		}
-		params, ok := matchPath(item.path, request.URL.Path)
-		if !ok {
-			continue
-		}
-		if uncachedOperation(item.operation) {
-			writer.Header().Set("Cache-Control", "no-store")
-			writer.Header().Set("Vary", "Authorization, Cookie, Jellyscale-Page-Key")
-		}
-		guard(item.operation.OperationID, writer, func(answer http.ResponseWriter) {
-			server.serve(item.operation, answer, request, params)
+	if ok {
+		guard(matched.operation.OperationID, writer, func(answer http.ResponseWriter) {
+			server.serve(matched.operation, answer, request, params)
 		})
 		return
 	}
@@ -49,6 +43,18 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	server.refuse(writer, "unknown-address", "")
+}
+
+func (server *Server) matchRoute(method, cleanedPath string) (route, map[string]string, bool) {
+	for _, item := range server.routes {
+		if !strings.EqualFold(item.method, method) {
+			continue
+		}
+		if params, ok := matchPath(item.path, cleanedPath); ok {
+			return item, params, true
+		}
+	}
+	return route{}, nil, false
 }
 
 // uncachedOperation names operations whose answers and refusals must never be
