@@ -1,0 +1,11 @@
+{
+  "id": "D-20261202-browsing-first",
+  "date": "2026-12-02",
+  "by": "owner",
+  "task": "JS-306; JS-307",
+  "brief": "Whether browsing and Octave's first working server move ahead of the large engine test tasks.",
+  "tradeoff": "The engine's timing failures keep costing queue runs until the test tasks, now after browsing, are done.",
+  "serves": "PRODUCT.md, the road's stage 1.",
+  "decision": "change",
+  "entry": "The owner: \"Deleting is fine, and browsing can move ahead.\" JS-306 and JS-307 come before JS-352 in the order. The first sentence approves removing the seven model decisions that D-20261202-workflow-fable replaces."
+}

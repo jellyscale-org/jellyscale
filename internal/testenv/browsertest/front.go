@@ -80,7 +80,8 @@ func (front *Front) Forward(t *testing.T, address string) {
 	}
 	reverse.ModifyResponse = func(response *http.Response) error {
 		var body []byte
-		if response.Body != nil {
+		// Only JSON is held back and kept: anything else, media above all, must stream.
+		if response.Body != nil && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
 			var err error
 			body, err = io.ReadAll(response.Body)
 			_ = response.Body.Close()

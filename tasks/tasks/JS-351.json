@@ -6,7 +6,8 @@
   "acceptanceCriteria": [
     "A change to the engine runs a representative part of the matrix: at least one row of each of the kinds AAC, DTS-HD MA and TrueHD.",
     "The whole matrix runs when seeking, copying, subtitle or media-reading code changes, and daily on main; a red daily run is a fix to main before a new task is built.",
-    "The runner time saved on an ordinary engine change is stated."
+    "The runner time saved on an ordinary engine change is stated.",
+    "The engine's other checks that take minutes each are treated the same way: each runs on a change to what it proves and daily on main, and what an ordinary engine change still runs is stated with its runner time."
   ],
   "domains": [
     "Platform"
@@ -19,5 +20,5 @@
   "dependsOn": [
     "JS-347"
   ],
-  "notes": "Gives up: a rare-codec fault outside those paths is found up to a day later (D-20261201-test-failure-plan)."
+  "notes": "Gives up: a rare-codec fault outside those paths is found up to a day later (D-20261201-test-failure-plan). The review of 2026-12-02 (D-20261202-workflow-fable): of the 619 engine tests timed in test/shard-times.txt, the 50 longest take 53% of the 4.6 hours and the 100 longest 71%. Size this after JS-353, which makes many of them run without a real encoder."
 }

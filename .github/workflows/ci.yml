@@ -9,12 +9,18 @@ on:
   # The merge queue tests each pull request on top of main and what is queued
   # before it; the required checks must report there too.
   merge_group:
+  # The whole of every tier on main once a day, so that what a merge group left out of
+  # the engine's shards is found within a day (test/changes.sh). A red run is fixed on
+  # main before a new task is built (docs/testing.md).
+  schedule:
+    - cron: "23 2 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The daily run has a group of its own: a push to main would otherwise cancel it.
+  group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 # Branch protection requires three checks, lint-and-unit, integration and browser, and all
@@ -23,9 +29,9 @@ concurrency:
 # Every job runs on ubuntu-24.04, pinned: its ffmpeg 6.1 is the oldest jellyscale
 # supports, which ubuntu-latest would stop testing silently.
 # integration is the last job of a fan-out: its shards (the "integration shard"
-# jobs) run the video engine's tests side by side, and the job named integration
-# fails if any shard failed or was cancelled, or if the shards did not add up to
-# every test (test/check-shards.sh).
+# jobs) run the integration tier side by side, and the job named integration
+# fails if any shard failed or was cancelled, or if a shard that had to run did not,
+# or the shards did not add up to every test they had (test/check-shards.sh).
 #
 # browser is the last job of a smaller fan-out: its two jobs (the "browser run" jobs, one for
 # each of Chromium and Firefox) run Go tests that drive the browser (test/browser.sh), and the
@@ -36,12 +42,15 @@ concurrency:
 # exact commit that lands. A pull request runs lint-and-unit, and its
 # integration check passes at once saying so; the label ci:full runs the shards
 # on the pull request too. A merge group or a ci:full pull request that changes
-# only .claude/, tasks/ and Markdown in the root or docs/ skips them
-# (test/changes.sh). A change with nothing outside tasks/ and that Markdown (a plan
-# change) skips lint-and-unit too: the plan is not tested in CI (owner, 2026-11-22).
-# That is safe because the application does not read .claude/, tasks/ or Markdown at runtime. A push
-# to main was tested in its merge group: it runs lint-and-unit and refills the
-# cache of the shards' packages, which only main's scope shares with every branch.
+# only documents (.claude/, tasks/, docs/ and Markdown) skips them. One that changes
+# nothing the video engine depends on runs the shard "rest" and not the six that hold
+# the engine's tests. test/changes.sh decides both. A change with only documents and
+# nothing under .claude/ (a plan change) skips lint-and-unit too: the plan is not
+# tested in CI (owner, 2026-11-22). That is safe because neither the application nor
+# its tests read documents. The daily run on main runs everything. A push to main was
+# tested in its merge group (and the daily run covers what that left out): it runs
+# lint-and-unit and refills the cache of the shards' packages, which only main's scope
+# shares with every branch.
 jobs:
   changes:
     runs-on: ubuntu-24.04
@@ -50,10 +59,17 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       plan: ${{ steps.diff.outputs.plan }}
       why: ${{ steps.diff.outputs.why }}
+      engine: ${{ steps.diff.outputs.engine }}
+      engine-why: ${{ steps.diff.outputs.engine-why }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # test/changes.sh asks the compiler what the engine depends on.
+      - uses: actions/setup-go@v7
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        with:
+          go-version-file: go.mod
       - id: diff
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -62,31 +78,40 @@ jobs:
           QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
-          code=true why="" kind=""
+          code=true why="" said=""
           case $GITHUB_EVENT_NAME in
-          pull_request) kind=$(bash test/changes.sh "$PR_BASE...$PR_HEAD") ;;
-          merge_group) kind=$(bash test/changes.sh "$QUEUE_BASE" "$QUEUE_HEAD") ;;
+          pull_request) said=$(bash test/changes.sh "$PR_BASE...$PR_HEAD") ;;
+          merge_group) said=$(bash test/changes.sh "$QUEUE_BASE" "$QUEUE_HEAD") ;;
           esac
+          { read -r kind || true; read -r engine_why || true; } <<<"$said"
+          # The engine's shards run unless the script said, in so many words, to skip them.
+          engine=true
+          [[ $engine_why != skip:* ]] || engine=false
+          # ci:full asks for everything, so a failure the daily run found can be checked on demand.
+          if [ "$FULL" = true ]; then engine=true; fi
           case $GITHUB_EVENT_NAME in
           pull_request)
             if [ "$FULL" != true ]; then
               code=false why="a pull request: the media tiers run in the merge queue (label ci:full runs them here)"
-            elif [ "$kind" != code ]; then
-              code=false why="only .claude/, tasks/ and Markdown changed"
+            elif [[ $kind == plan || $kind == docs-only ]]; then
+              code=false why="only documents changed"
             fi ;;
           merge_group)
-            if [ "$kind" != code ]; then
-              code=false why="only .claude/, tasks/ and Markdown changed"
+            if [[ $kind == plan || $kind == docs-only ]]; then
+              code=false why="only documents changed"
             fi ;;
           push) code=false why="a push to main, tested in its merge group" ;;
           esac
-          # A plan change (tasks/ and Markdown, nothing under .claude/) is not tested at all (owner, 2026-11-22).
+          # A plan change (documents, nothing under .claude/) is not tested at all (owner, 2026-11-22).
           plan=false
-          [ "$kind" = plan ] && plan=true why="only tasks/ and Markdown changed: a plan change, which CI does not test"
+          [ "$kind" = plan ] && plan=true why="only documents outside .claude/ changed: a plan change, which CI does not test"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
           echo "why=$why" >> "$GITHUB_OUTPUT"
+          echo "engine=$engine" >> "$GITHUB_OUTPUT"
+          echo "engine-why=$engine_why" >> "$GITHUB_OUTPUT"
           echo "media tiers: $code, plan change: $plan${why:+ ($why)}"
+          echo "engine shards: $engine${engine_why:+ ($engine_why)}"
 
   lint-and-unit:
     # Skipped for a plan change, which reports as passed; run whenever the changes
@@ -121,8 +146,8 @@ jobs:
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
 
-  # How many tests the integration tier has, from the compiler, for the job
-  # that checks the shards ran them all.
+  # How many tests the shards of this run have, from the compiler, for the job
+  # that checks they ran them all: the whole tier, or the shard "rest" alone.
   integration-total:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -136,7 +161,15 @@ jobs:
         with:
           go-version-file: go.mod
       - id: count
-        run: echo "total=$(go test -tags integration -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')" >> "$GITHUB_OUTPUT"
+        env:
+          ENGINE: ${{ needs.changes.outputs.engine }}
+        run: |
+          if [ "$ENGINE" = false ]; then
+            total=$(bash test/shard.sh count rest)
+          else
+            total=$(go test -tags integration -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+          fi
+          echo "total=$total" >> "$GITHUB_OUTPUT"
 
   # Everything the integration tier needs is installed here, so a test that
   # can't run fails, and test/report.sh fails the job if any test is skipped.
@@ -151,15 +184,12 @@ jobs:
     timeout-minutes: 60 # Above the tests' own limit of 45, set in test/integration.sh.
     strategy:
       fail-fast: false
+      # Without the engine's six shards when nothing it depends on changed (test/changes.sh).
       matrix:
-        include:
-          - { name: 0of6, shard: 0/6, procs: 2 }
-          - { name: 1of6, shard: 1/6, procs: 2 }
-          - { name: 2of6, shard: 2/6, procs: 2 }
-          - { name: 3of6, shard: 3/6, procs: 2 }
-          - { name: 4of6, shard: 4/6, procs: 2 }
-          - { name: 5of6, shard: 5/6, procs: 2 }
-          - { name: rest, shard: rest, procs: 4 }
+        include: >-
+          ${{ fromJSON(needs.changes.outputs.engine == 'false'
+          && '[{"name":"rest","shard":"rest","procs":4}]'
+          || '[{"name":"0of6","shard":"0/6","procs":2},{"name":"1of6","shard":"1/6","procs":2},{"name":"2of6","shard":"2/6","procs":2},{"name":"3of6","shard":"3/6","procs":2},{"name":"4of6","shard":"4/6","procs":2},{"name":"5of6","shard":"5/6","procs":2},{"name":"rest","shard":"rest","procs":4}]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -209,8 +239,8 @@ jobs:
           name: integration-logs-${{ matrix.name }}
           path: ${{ runner.temp }}/logs
 
-  # The required check "integration". It passes when every shard passed and
-  # they ran every test between them, or when the shards did not run (see changes).
+  # The required check "integration". It passes when every shard that had to run passed
+  # and they ran every test they had between them, or when none had to run (see changes).
   integration:
     needs: [changes, integration-total, integration-shard]
     if: always()
@@ -225,6 +255,8 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           WHY: ${{ needs.changes.outputs.why }}
+          ENGINE: ${{ needs.changes.outputs.engine }}
+          ENGINE_WHY: ${{ needs.changes.outputs.engine-why }}
           TOTAL: ${{ needs.integration-total.result }}
           SHARDS: ${{ needs.integration-shard.result }}
         run: |
@@ -232,6 +264,12 @@ jobs:
           if [ "$CODE" = false ]; then echo "the integration shards did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$TOTAL" != success ]; then echo "counting the tests: $TOTAL"; exit 1; fi
           if [ "$SHARDS" != success ]; then echo "the integration shards: $SHARDS"; exit 1; fi
+          expected="0/6 1/6 2/6 3/6 4/6 5/6 rest"
+          if [ "$ENGINE" = false ]; then
+            expected=rest
+            echo "the engine's six shards did not run: ${ENGINE_WHY#skip: }" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "shards=$expected" >> "$GITHUB_OUTPUT"
           echo run=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: steps.decide.outputs.run == 'true'
@@ -242,7 +280,7 @@ jobs:
           merge-multiple: true
           path: shards
       - if: steps.decide.outputs.run == 'true'
-        run: bash test/check-shards.sh integration shards ${{ needs.integration-total.outputs.total }}
+        run: bash test/check-shards.sh integration shards ${{ needs.integration-total.outputs.total }} ${{ steps.decide.outputs.shards }}
       # How long each shard took and how far apart they are: the slowest sets the
       # wall time, and a spread is what test/shard-times.txt should be refreshed for.
       - if: always() && steps.decide.outputs.run == 'true'
@@ -266,7 +304,9 @@ jobs:
           path: shard-logs
       - if: always() && steps.decide.outputs.run == 'true'
         continue-on-error: true
-        run: bash test/shard-summary.sh shard-logs 0of6 1of6 2of6 3of6 4of6 5of6 rest | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          SHARD_NAMES: ${{ steps.decide.outputs.shards }}
+        run: bash test/shard-summary.sh shard-logs ${SHARD_NAMES//\//of} | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The browser tier (test/browser.sh): the server, a disposable PocketID and Playwright's
   # Chromium or Firefox, driven by Go tests tagged browser. One job for each browser. The

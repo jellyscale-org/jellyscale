@@ -30,7 +30,7 @@ Report needless complexity too, naming the simpler alternative.
 
 - Don't modify any file in the checkout. Run tests and small experiments in your own export or a temporary directory. Never stop a process or container you did not start.
 - Report only defects with a concrete failure: this input or state produces this wrong result. No style, and no hypotheticals without a path to the failure.
-- A blocker or major needs evidence that runs: a failing test, a command with its output, a measurement, or arithmetic from the code. Without it, report the finding as minor.
+- A blocker or major needs evidence that runs: a failing test, a command with its output, a measurement, or arithmetic from the code. Without it, report the finding as minor. Minors are not filed: report at most the three most worth fixing in this change, and spend the review on what you can show by running something.
 - Severity: `blocker` loses data, breaks security or defeats the task's goal. `major` is a real bug people will hit, or a cost that will have to be undone. `minor` is real but small.
 
 An empty list is a valid answer if you tried and couldn't break it.
