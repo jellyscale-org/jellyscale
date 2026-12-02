@@ -117,6 +117,20 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 - Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
 - Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
 
+### 2026-12-02: a renewal the test released had not applied when the test read its result
+
+`TestRenewalUpdatesAccountsWhenLastGrantEndedWithPendingCode` (`internal/people`) failed in a merge-queue run on a 2-CPU runner, on a change that touched no sign-in code: `dev2 isOperator = true, want false (renewal should have updated accounts.groups despite ended grant)`.
+
+- Cause: a test. It held the renewal's account lock on its way to Postgres, released it and at once made the second device and read its status. A comment said the device waits behind the lock, but a held statement has not reached Postgres, so nothing made it wait: the renewal had to win a race.
+- Forced: with the release let go 3 s late, the unchanged test failed with the same message.
+- Application: not at fault. With the second device made before the renewal applied, it was an operator until then and not after.
+- Forced across the package, unchanged: a periodic check every 200 ms and every held step let go 1 s late failed five tests. This one, and four that leave a sign-in due on purpose and assert on it while the next check may start: `TestOlderRenewalDoesNotClearPendingGroupsRecheck`, `TestARenewalOverlappingADisagreeingSignInLeavesStatusUnconfirmed`, `TestNothingButAClearAnswerSettlesADisagreement` and `TestAWhollyOlderRenewalDoesNotSettleADisagreement`.
+- Changed, this test: it waits for the check to end. So does the stale-renewal case of `TestOverlappingSignInsAndRenewalsKeepNewestOperatorStatus`, whose wait for "nothing due" held before the renewal had applied.
+- Changed, the four: `endPassAndHoldChecks` queues for the right to check while the held pass has it, so none starts until the test says. `TestOverdueAccountCheckReportsDelayed` made a grant overdue under a running check; it now holds the checks first.
+- Changed, the fakes: their ID tokens carry a groups claim naming none, so a sign-in leaves nothing due. A test of a missing claim takes it out. This closes the exposure of the entry below on `TestSubjectChangedOnRefreshKeepsTheAccount`.
+- Under the same forcing the changed tree passed (the shard `rest`, which holds the package). Each of five wrong builds failed the changed tests it was run against.
+- Rule of thumb: after releasing a held check, wait for the check's end (`awaitPassOver`), not for a state that may already hold. If it leaves something due, use `endPassAndHoldChecks`.
+
 ### 2026-12-01: the browser jobs' apt step spent five minutes downloading libraries the runner already had
 
 In the first merge-queue run of the browser tier, `browser run (firefox)` failed in `test/apt.sh` after 5 minutes (`has timed out`), and `browser run (chromium)` passed it after 195 seconds. The step existed to install each browser's system libraries.

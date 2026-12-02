@@ -220,7 +220,7 @@ func (issuer *scriptedIssuer) hold(key string) held {
 	return held{arrived: arrived, answer: func(scripted tokenScript) { answer <- scripted }}
 }
 
-// claimsFor are a subject's claims; a nil groups leaves the claim out.
+// claimsFor are a subject's claims; a nil groups names none, as idClaims does.
 func (issuer *scriptedIssuer) claimsFor(subject, nonce string, groups []string) map[string]any {
 	claims := idClaims(issuer.URL, subject, nonce, time.Now().Add(5*time.Minute))
 	if groups != nil {
