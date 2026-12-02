@@ -32,7 +32,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 
 **Landing**
 
-- The pull request runs the integration tier of every package the change reaches, and the engine's and browser tiers when it reaches them (docs/testing.md); it must pass before the change is queued. The merge queue runs every package again on the exact commit that lands. Locally, run what the change touches, whole.
+- The pull request runs the integration tier of every package the change reaches, and the engine's and browser tiers when it reaches them (docs/testing.md); `lint-and-unit` and `integration` must pass before the change is queued, and the lead holds back one whose browser jobs fail (`browser` is not yet a required check). The merge queue runs every package again on the exact commit that lands. Locally, run what the change touches, whole.
 - Fix a queue failure at its cause on a new commit and queue again.
 - Before landing, finish every item on the run's `unfinished` list, and delete any test whose subject is not what the server does.
 - A task that gives a viewer or operator something is listed as built in `docs/status.md` only with a line saying which app, on which kind of device, exercised it on the test installation. The next task does not wait for that; the next stage of the road does.

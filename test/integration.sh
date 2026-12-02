@@ -73,7 +73,8 @@ result_start
 if [[ $# -eq 0 ]]; then
   result_name=integration
   if [[ -n $shard ]]; then result_name=integration-${shard/\//of}; fi
-  [[ -n $proc ]] && result_name=
+  # Part of a shard is never recorded as the shard.
+  [[ -n $proc || -n ${SHARD_PACKAGES:-} ]] && result_name=
 fi
 # One Postgres serves every package of a process in turn, each test starting
 # servers and workers with pools of their own, and a burst of concurrent
