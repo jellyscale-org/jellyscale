@@ -60,10 +60,16 @@ func TestARescanWritesNoTitleOrFileRowThatDidNotChange(t *testing.T) {
 
 // TestARescanReadsNoFileThatDidNotChange makes an unchanged file unreadable after
 // the first scan. A rescan that reads it again would name it in the report.
+// The films are real, so that the readers' own first reads name nothing.
 func TestARescanReadsNoFileThatDidNotChange(t *testing.T) {
 	onDiskFilms(t,
-		append(filmSet("films", "Nr", 3),
+		append([]op{
+			put("films", filmKey("Nr", 1), smallFilm(t, ".mkv", "red")),
+			put("films", filmKey("Nr", 2), smallFilm(t, ".mkv", "green")),
+			put("films", filmKey("Nr", 3), smallFilm(t, ".mkv", "blue")),
+		},
 			startWorker(),
+			func(scene *scenario) { scene.deploy.awaitReadersAtRest() },
 			unreadable("films", filmKey("Nr", 1)),
 			scanNow(),
 			expectNoLine(regexp.MustCompile(`^Could not read `)),
