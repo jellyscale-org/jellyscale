@@ -36,15 +36,16 @@ concurrency:
 # browser is the last job of a smaller fan-out: its two jobs (the "browser run" jobs, one for
 # each of Chromium and Firefox) run Go tests that drive the browser (test/browser.sh), and the
 # job named browser fails if either failed, was cancelled, or left no record that its passes ran
-# (test/check-browsers.sh). It runs when the integration shards do, and passes at once when they don't.
+# (test/check-browsers.sh). It passes at once, saying why, when its jobs don't run.
 #
-# The integration shards run once per change, in the merge queue, which tests the
-# exact commit that lands. A pull request runs lint-and-unit, and its
-# integration check passes at once saying so; the label ci:full runs the shards
-# on the pull request too. A merge group or a ci:full pull request that changes
-# only documents (.claude/, tasks/, docs/ and Markdown) skips them. One that changes
+# A pull request runs the integration tier of each package it changes and of each package
+# whose tests are built from one, and the browser jobs when their tests are built from what
+# it changes, so a failure shows there before the change is queued. The merge queue then
+# runs the shards again, with every package of rest and the browser jobs, on the exact
+# commit that lands. The label ci:full runs that whole set on the pull request. A change
+# of only documents (.claude/, tasks/, docs/ and Markdown) skips them. One that changes
 # nothing the video engine depends on runs the shard "rest" and not the six that hold
-# the engine's tests. test/changes.sh decides both. A change with only documents and
+# the engine's tests. test/changes.sh decides all of it. A change with only documents and
 # nothing under .claude/ (a plan change) skips lint-and-unit too: the plan is not
 # tested in CI (owner, 2026-11-22). That is safe because neither the application nor
 # its tests read documents. The daily run on main runs everything. A push to main was
@@ -61,6 +62,11 @@ jobs:
       why: ${{ steps.diff.outputs.why }}
       engine: ${{ steps.diff.outputs.engine }}
       engine-why: ${{ steps.diff.outputs.engine-why }}
+      rest: ${{ steps.diff.outputs.rest }}
+      shards: ${{ steps.diff.outputs.shards }}
+      matrix: ${{ steps.diff.outputs.matrix }}
+      browser: ${{ steps.diff.outputs.browser }}
+      browser-why: ${{ steps.diff.outputs.browser-why }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -83,35 +89,62 @@ jobs:
           pull_request) said=$(bash test/changes.sh "$PR_BASE...$PR_HEAD") ;;
           merge_group) said=$(bash test/changes.sh "$QUEUE_BASE" "$QUEUE_HEAD") ;;
           esac
-          { read -r kind || true; read -r engine_why || true; } <<<"$said"
-          # The engine's shards run unless the script said, in so many words, to skip them.
-          engine=true
-          [[ $engine_why != skip:* ]] || engine=false
-          # ci:full asks for everything, so a failure the daily run found can be checked on demand.
-          if [ "$FULL" = true ]; then engine=true; fi
+          { read -r kind || true; read -r engine_why || true; read -r scope || true; read -r browser_said || true; } <<<"$said"
           case $GITHUB_EVENT_NAME in
-          pull_request)
-            if [ "$FULL" != true ]; then
-              code=false why="a pull request: the media tiers run in the merge queue (label ci:full runs them here)"
-            elif [[ $kind == plan || $kind == docs-only ]]; then
-              code=false why="only documents changed"
-            fi ;;
-          merge_group)
+          pull_request | merge_group)
             if [[ $kind == plan || $kind == docs-only ]]; then
               code=false why="only documents changed"
             fi ;;
           push) code=false why="a push to main, tested in its merge group" ;;
           esac
+          browser=$code browser_why=$why
+          # The engine's shards run unless the script said, in so many words, to skip them.
+          engine=true
+          [[ $engine_why != skip:* ]] || engine=false
+          # Every package of rest, and the browser tier, run unless a pull request's scope says,
+          # in so many words, which of them its change reaches. The merge queue runs them all.
+          rest=all
+          # ci:full asks for everything, so a failure the daily run found can be checked on demand.
+          if [ "$FULL" = true ]; then
+            engine=true
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            if [[ $scope == only:* ]]; then rest=${scope#only:}; rest=${rest# }; fi
+            if [[ $code == true && $browser_said == skip:* ]]; then browser=false browser_why=${browser_said#skip: }; fi
+          fi
+          # The shards that run: the engine's six, and rest unless a pull request reached none of it.
+          shards="" matrix=""
+          if [ "$engine" = true ]; then
+            shards="0/6 1/6 2/6 3/6 4/6 5/6"
+            matrix='{"name":"0of6","shard":"0/6","procs":2},{"name":"1of6","shard":"1/6","procs":2},{"name":"2of6","shard":"2/6","procs":2},{"name":"3of6","shard":"3/6","procs":2},{"name":"4of6","shard":"4/6","procs":2},{"name":"5of6","shard":"5/6","procs":2}'
+          fi
+          if [ -n "$rest" ]; then
+            packages=""
+            [ "$rest" = all ] || packages=$rest
+            shards="${shards:+$shards }rest"
+            matrix="${matrix:+$matrix,}{\"name\":\"rest\",\"shard\":\"rest\",\"procs\":4,\"packages\":\"$packages\"}"
+          fi
+          if [ "$code" = true ] && [ -z "$shards" ]; then
+            code=false why="the change reaches no package with integration tests"
+          fi
           # A plan change (documents, nothing under .claude/) is not tested at all (owner, 2026-11-22).
           plan=false
           [ "$kind" = plan ] && plan=true why="only documents outside .claude/ changed: a plan change, which CI does not test"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "plan=$plan" >> "$GITHUB_OUTPUT"
-          echo "why=$why" >> "$GITHUB_OUTPUT"
-          echo "engine=$engine" >> "$GITHUB_OUTPUT"
-          echo "engine-why=$engine_why" >> "$GITHUB_OUTPUT"
-          echo "media tiers: $code, plan change: $plan${why:+ ($why)}"
+          {
+            echo "code=$code"
+            echo "plan=$plan"
+            echo "why=$why"
+            echo "engine=$engine"
+            echo "engine-why=$engine_why"
+            echo "rest=$rest"
+            echo "shards=$shards"
+            echo "matrix=[$matrix]"
+            echo "browser=$browser"
+            echo "browser-why=$browser_why"
+          } >> "$GITHUB_OUTPUT"
+          echo "integration shards: $code${why:+ ($why)}, plan change: $plan"
           echo "engine shards: $engine${engine_why:+ ($engine_why)}"
+          echo "packages of rest: ${rest:-none}"
+          echo "browser jobs: $browser${browser_why:+ ($browser_why)}"
 
   lint-and-unit:
     # Skipped for a plan change, which reports as passed; run whenever the changes
@@ -147,7 +180,8 @@ jobs:
           if-no-files-found: ignore
 
   # How many tests the shards of this run have, from the compiler, for the job
-  # that checks they ran them all: the whole tier, or the shard "rest" alone.
+  # that checks they ran them all: the whole tier, the shard "rest" alone, or a pull
+  # request's packages.
   integration-total:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -163,8 +197,15 @@ jobs:
       - id: count
         env:
           ENGINE: ${{ needs.changes.outputs.engine }}
+          REST: ${{ needs.changes.outputs.rest }}
         run: |
-          if [ "$ENGINE" = false ]; then
+          if [ "$REST" != all ]; then
+            # A pull request's packages of rest (perhaps none), and the engine's if its shards run.
+            packages=$REST
+            [ "$ENGINE" = false ] || packages="$packages $(bash test/shard.sh dealt)"
+            # shellcheck disable=SC2086
+            total=$(go test -tags integration -list '.*' $packages 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+          elif [ "$ENGINE" = false ]; then
             total=$(bash test/shard.sh count rest)
           else
             total=$(go test -tags integration -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
@@ -184,12 +225,10 @@ jobs:
     timeout-minutes: 60 # Above the tests' own limit of 45, set in test/integration.sh.
     strategy:
       fail-fast: false
-      # Without the engine's six shards when nothing it depends on changed (test/changes.sh).
+      # Without the engine's six shards when nothing it depends on changed, and with rest
+      # only for a pull request's packages (test/changes.sh, and the changes job).
       matrix:
-        include: >-
-          ${{ fromJSON(needs.changes.outputs.engine == 'false'
-          && '[{"name":"rest","shard":"rest","procs":4}]'
-          || '[{"name":"0of6","shard":"0/6","procs":2},{"name":"1of6","shard":"1/6","procs":2},{"name":"2of6","shard":"2/6","procs":2},{"name":"3of6","shard":"3/6","procs":2},{"name":"4of6","shard":"4/6","procs":2},{"name":"5of6","shard":"5/6","procs":2},{"name":"rest","shard":"rest","procs":4}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -223,6 +262,7 @@ jobs:
         env:
           INTEGRATION_SHARD: ${{ matrix.shard }}
           INTEGRATION_PROCS: ${{ matrix.procs }}
+          SHARD_PACKAGES: ${{ matrix.packages }}
           JELLYSCALE_LOG_DIR: ${{ runner.temp }}/logs
       - uses: actions/upload-artifact@v7
         if: always()
@@ -257,6 +297,8 @@ jobs:
           WHY: ${{ needs.changes.outputs.why }}
           ENGINE: ${{ needs.changes.outputs.engine }}
           ENGINE_WHY: ${{ needs.changes.outputs.engine-why }}
+          REST: ${{ needs.changes.outputs.rest }}
+          EXPECTED: ${{ needs.changes.outputs.shards }}
           TOTAL: ${{ needs.integration-total.result }}
           SHARDS: ${{ needs.integration-shard.result }}
         run: |
@@ -264,12 +306,14 @@ jobs:
           if [ "$CODE" = false ]; then echo "the integration shards did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$TOTAL" != success ]; then echo "counting the tests: $TOTAL"; exit 1; fi
           if [ "$SHARDS" != success ]; then echo "the integration shards: $SHARDS"; exit 1; fi
-          expected="0/6 1/6 2/6 3/6 4/6 5/6 rest"
+          if [ -z "$EXPECTED" ]; then echo "the changes job named no shard"; exit 1; fi
           if [ "$ENGINE" = false ]; then
-            expected=rest
             echo "the engine's six shards did not run: ${ENGINE_WHY#skip: }" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          echo "shards=$expected" >> "$GITHUB_OUTPUT"
+          if [ "$REST" != all ]; then
+            echo "a pull request: the shard rest ran only the packages the change reaches: ${REST:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "shards=$EXPECTED" >> "$GITHUB_OUTPUT"
           echo run=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: steps.decide.outputs.run == 'true'
@@ -318,7 +362,7 @@ jobs:
   browser-run:
     name: browser run (${{ matrix.browser }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -372,12 +416,12 @@ jobs:
       - id: decide
         env:
           CHANGES: ${{ needs.changes.result }}
-          CODE: ${{ needs.changes.outputs.code }}
-          WHY: ${{ needs.changes.outputs.why }}
+          BROWSER: ${{ needs.changes.outputs.browser }}
+          WHY: ${{ needs.changes.outputs.browser-why }}
           RUNS: ${{ needs.browser-run.result }}
         run: |
           if [ "$CHANGES" != success ]; then echo "the changes job: $CHANGES"; exit 1; fi
-          if [ "$CODE" = false ]; then echo "the browser jobs did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$BROWSER" = false ]; then echo "the browser jobs did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$RUNS" != success ]; then echo "the browser jobs: $RUNS"; exit 1; fi
           echo run=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -396,7 +440,7 @@ jobs:
   # check job integration still reports, as a failure, since its shards were cancelled.
   cancel-media-jobs:
     needs: [changes, lint-and-unit]
-    if: always() && needs.lint-and-unit.result == 'failure' && needs.changes.outputs.code == 'true' && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
+    if: always() && needs.lint-and-unit.result == 'failure' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.browser == 'true') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

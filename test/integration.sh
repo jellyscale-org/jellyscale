@@ -6,7 +6,8 @@
 # JELLYSCALE_LOG_DIR keeps the test results (tests.json) after the run.
 # INTEGRATION_SHARD=i/n runs one slice of the tests of internal/transcode and
 # INTEGRATION_SHARD=rest every other package (test/shard.sh); CI runs them side
-# by side. Without it, or with -run arguments, the whole tier runs.
+# by side. Without it, or with -run arguments, the whole tier runs. SHARD_PACKAGES narrows
+# rest to a pull request's packages (test/shard.sh).
 # INTEGRATION_PROCS=n (n >= 2) runs the shard as n go test processes at once, each over
 # its own share of the shard's tests (test/shard.sh) and against a Postgres of its own,
 # then the tests of test/alone.txt on their own. INTEGRATION_PROC=k runs only process
@@ -36,6 +37,17 @@ procs=${INTEGRATION_PROCS:-1} proc=${INTEGRATION_PROC:-}
 if [[ $procs -ge 2 && -z $shard ]]; then echo "INTEGRATION_PROCS=$procs needs INTEGRATION_SHARD: processes run a shard's tests" >&2; exit 1; fi
 if [[ -n $proc ]]; then
   [[ $procs -ge 2 && $proc =~ ^[0-9]+$ && $proc -lt $procs ]] || { echo "INTEGRATION_PROC=$proc is not a process number (0 to INTEGRATION_PROCS-1, with INTEGRATION_PROCS of 2 or more)" >&2; exit 1; }
+fi
+# A process's share can't be empty, and a pull request's rest (SHARD_PACKAGES) may hold
+# fewer tests than processes: such a shard runs as one process for each test it shares.
+if [[ $procs -ge 2 && -z $proc ]]; then
+  shard_tests=$(bash "$repo/test/shard.sh" count "$shard") && shard_alone=$(bash "$repo/test/shard.sh" count "$shard" alone) \
+    || { echo "test/shard.sh could not count the tests of shard $shard" >&2; exit 1; }
+  shared=$((shard_tests - shard_alone))
+  if (( shared < procs )); then
+    procs=$(( shared > 1 ? shared : 1 ))
+    echo "shard $shard has $shared tests to share between processes, so it runs as $procs"
+  fi
 fi
 make_work integration || exit 1
 # Processes side by side, or just one of them, or the shard as a whole in one go.
