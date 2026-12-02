@@ -28,6 +28,7 @@ go test ./...                               # Tests that need nothing outside Go
 test/integration.sh                         # Every Go test, with Postgres, SeaweedFS, Garage and real ffmpeg
 INTEGRATION_SHARD=0/6 test/integration.sh   # One slice, as CI runs it
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
+test/browser.sh                              # Chromium and Firefox through PocketID's passkey step
 tools/plan.sh                               # Open tasks in order; tools/plan.sh <id> prints one record
 ```
 

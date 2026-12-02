@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-seek-head-start",
+  "date": "2026-12-01",
+  "title": "A seek doesn't cost another viewer's film its head start when the seek's own freed room is enough",
+  "source": "tech lead",
+  "description": "A seek must not cost another viewer's film its head start when the room the seek frees is enough. Not shown to happen.",
+  "bringBack": "Before the server first plays films, or at once if a viewer is seen losing a head start. Prove it by forcing that order; a fix must not slow recovery after a lost machine.",
+  "status": "promoted",
+  "notes": "JS-354"
+}
