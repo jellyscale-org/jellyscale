@@ -124,6 +124,8 @@ func newScriptedDeployment(t *testing.T, issuerURL string) *deployment {
 	return deploy
 }
 
+// writeTokenResponse answers a token request; a nil groups leaves the ID token's
+// groups claim out.
 func writeTokenResponse(t *testing.T, writer http.ResponseWriter, key *rsa.PrivateKey, issuer, subject, nonce, refresh string, groups []string, includeIDToken bool) {
 	t.Helper()
 	body := map[string]any{
@@ -135,8 +137,9 @@ func writeTokenResponse(t *testing.T, writer http.ResponseWriter, key *rsa.Priva
 	}
 	if includeIDToken {
 		claims := idClaims(issuer, subject, nonce, time.Now().Add(5*time.Minute))
-		if groups != nil {
-			claims["groups"] = groups
+		claims["groups"] = groups
+		if groups == nil {
+			delete(claims, "groups")
 		}
 		body["id_token"] = signedToken(t, key, claims)
 	}
@@ -202,7 +205,9 @@ func TestOverlappingSignInsAndRenewalsKeepNewestOperatorStatus(t *testing.T) {
 		}
 
 		release()
-		waitFor(t, "held renewal to settle", deploy.checksSettled)
+		// The newest sign-in's grant is not due, so only the check's end says that
+		// the held renewal has applied.
+		deploy.awaitPassOver()
 		for label, cred := range map[string]string{"dev1": dev1, "dev2": dev2} {
 			if got := me(t, base, cred).object(t)["isOperator"]; got != false {
 				t.Fatalf("%s after stale renewal finished: isOperator = %v, want false", label, got)
@@ -739,9 +744,9 @@ func TestOlderRenewalDoesNotClearPendingGroupsRecheck(t *testing.T) {
 	}
 
 	// Release the older renewal (endOrder < curStart) and wait for its periodic
-	// check pass to commit and finish before asserting.
-	release()
-	deploy.awaitPassOver()
+	// check pass to commit and finish before asserting. It leaves the grant due,
+	// so no other check may start.
+	deploy.endPassAndHoldChecks(release)
 
 	if deploy.checksSettled() {
 		t.Fatalf("older renewal postponed check_at while groups_recheck was true (checksSettled=true, want grant still due)")
@@ -790,7 +795,9 @@ func TestRenewalUpdatesAccountsWhenLastGrantEndedWithPendingCode(t *testing.T) {
 
 	// Release renewal -> must still update accounts.groups to [].
 	release()
-	// Completing code2 waits behind lockAccount until the released renewal commits.
+	// The held statement has not reached Postgres, so nothing makes code2's
+	// device wait for the renewal: only the check's end says that it applied.
+	deploy.awaitPassOver()
 	dev2 := stringField(t, ph2.exchange(code2).object(t), "credential")
 	if got := me(t, base, dev2).object(t)["isOperator"]; got != false {
 		t.Fatalf("dev2 isOperator = %v, want false (renewal should have updated accounts.groups despite ended grant)", got)
@@ -850,6 +857,7 @@ func TestOverdueAccountCheckReportsDelayed(t *testing.T) {
 	const subject = "viewer-delayed"
 
 	_ = completeScriptedSignIn(t, base, p, subject, []string{}, "")
+	deploy.holdPeriodicChecks() // A check would renew the grant made overdue below.
 	servertest.RunSQL(t, deploy.db.Name, "UPDATE provider_grants SET check_at = now() - interval '10 minutes', failing_since = NULL")
 
 	got := deploy.checkOf(subject)

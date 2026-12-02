@@ -197,10 +197,14 @@ func encodeSegment(t *testing.T, value map[string]any) string {
 
 // idClaims are the claims a right provider gives an ID token for a sign-in.
 // nonce is left out of the claims when empty, as a refresh's token leaves it out.
+// The groups claim is there, naming none: without one the server can't tell who
+// is an operator, makes the grant due at once, and its periodic check then renews
+// it at any moment. A check of a missing claim takes it out.
 func idClaims(issuer, subject, nonce string, expires time.Time) map[string]any {
 	claims := map[string]any{
 		"iss": issuer, "aud": fakeClientID, "sub": subject,
 		"iat": time.Now().Unix(), "exp": expires.Unix(), "email": subject + "@example.test",
+		"groups": []string{},
 	}
 	if nonce != "" {
 		claims["nonce"] = nonce
@@ -343,13 +347,7 @@ func TestSubjectChangedOnRefreshKeepsTheAccount(t *testing.T) {
 	start := ph.open()
 	nonce := queryParam(t, start.location, "nonce")
 	state := queryParam(t, start.location, "state")
-	// The sign-in names its groups: a claim that is present, even empty, is known
-	// to the server. Without it the server can't tell who is an operator, so it makes the grant due at once and
-	// the server's first check, which can run at any time, renews it before the
-	// answer below is queued or after this check has made it due itself.
-	firstClaims := idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute))
-	firstClaims["groups"] = []string{}
-	provider.queue("first", firstClaims, provider.key)
+	provider.queue("first", idClaims(provider.URL, subject, nonce, time.Now().Add(5*time.Minute)), provider.key)
 	back := send(t, ph.browser, http.MethodGet,
 		deploy.publicAddress+"/api/v1/sign-in/return?code=fake-code&state="+url.QueryEscape(state), nil, nil)
 	created := ph.exchange(queryParam(t, back.location, "code"))
