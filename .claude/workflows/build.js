@@ -240,7 +240,7 @@ if (touched.length || built.disputes.length) {
   return { clean: false, stoppedAt: 'Build', reason: touched.length ? 'locked checks changed' : 'checks disputed', touched, disputes: built.disputes, spec, base, specTree, head, build: built }
 }
 
-// ---- Verify: QA runs it, one blind reviewer tries to break it, UX when the task has ux.
+// ---- Verify: one blind reviewer tries to break it, QA by hand for a strong task, UX when the task has ux.
 let reviewersNote = ''
 const setNote = () => { reviewersNote = `Someone else has built the task above. You are reviewing it, not doing it: never edit, stash or change the working tree. Inspect the change with \`git diff ${base} ${head}\` (the checks were written first, in \`git diff ${base} ${specTree}\`). To build or test, use your own export: \`git archive ${head} | tar -x -C <a directory of your own>\`, and run every command from inside it. Remove your export, any workdir and anything you started before you finish; remove containers with \`docker rm -fv\`.${resolvedNote}` }
 const reviewers = (round) => {
