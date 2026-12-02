@@ -144,8 +144,10 @@ func TestARenewalOverlappingADisagreeingSignInLeavesStatusUnconfirmed(t *testing
 	awaitHeld(t, "the renewal", renewal.arrived)
 	second := issuer.signInAsSubject(t, base, "overlapped", "second", operators)
 	recheck := issuer.hold("refresh-second")
-	renewal.answer(issuer.grants("renewed", issuer.claimsFor("overlapped", "", []string{})))
-	deploy.awaitPassOver()
+	// Both sign-ins are left due, so no other check may start before the replica ends.
+	resume := deploy.endPassAndHoldChecks(func() {
+		renewal.answer(issuer.grants("renewed", issuer.claimsFor("overlapped", "", []string{})))
+	})
 
 	wantOperator(t, "while the two answers disagree", true, []string{base}, first, second)
 	wantCheck(t, deploy, "while the two answers disagree", "overlapped", unconfirmedWords)
@@ -153,6 +155,7 @@ func TestARenewalOverlappingADisagreeingSignInLeavesStatusUnconfirmed(t *testing
 		t.Fatalf("%d of the account's 2 sign-ins are due and unconfirmed, want both", got)
 	}
 	process.Kill()
+	resume()
 	base, _ = deploy.serve()
 	awaitHeld(t, "the next check", recheck.arrived)
 	recheck.answer(issuer.grants("settled", issuer.claimsFor("overlapped", "", []string{})))
@@ -194,8 +197,10 @@ func TestNothingButAClearAnswerSettlesADisagreement(t *testing.T) {
 	wantOperator(t, "after two overlapping sign-ins that disagree", true, []string{base}, first, quickDevice, slowDevice)
 	wantCheck(t, deploy, "for a device made during the disagreement", "disputed", unconfirmedWords)
 
-	renewal.answer(issuer.grants("renewed", issuer.claimsFor("disputed", "", operators)))
-	deploy.awaitPassOver()
+	// Every sign-in is left due, so no other check may start before the replica ends.
+	resume := deploy.endPassAndHoldChecks(func() {
+		renewal.answer(issuer.grants("renewed", issuer.claimsFor("disputed", "", operators)))
+	})
 	wantCheck(t, deploy, "after an older renewal that agrees", "disputed", unconfirmedWords)
 	if got := deploy.unconfirmedOrDueGrants(); got != 3 {
 		t.Fatalf("%d of the account's 3 sign-ins are due and unconfirmed, want all", got)
@@ -203,6 +208,7 @@ func TestNothingButAClearAnswerSettlesADisagreement(t *testing.T) {
 
 	failed := issuer.hold("refresh-slow")
 	process.Kill()
+	resume()
 	base, process = deploy.serve()
 	awaitHeld(t, "the check that fails", failed.arrived)
 	failed.answer(answerWith(http.StatusTooManyRequests, []byte(`{"error":"temporarily_unavailable"}`)))
@@ -247,8 +253,7 @@ func TestAWhollyOlderRenewalDoesNotSettleADisagreement(t *testing.T) {
 	codeOf(t, quick.returnWith(t, base, "quick"))
 	slowAtProvider.answer(issuer.grants("slow", issuer.claimsFor("outdated", slow.nonce, []string{})))
 	codeOf(t, awaitAnswer(t, "the slow sign-in", slowBack))
-	release()
-	deploy.awaitPassOver()
+	deploy.endPassAndHoldChecks(release) // The sign-in is left due.
 
 	wantOperator(t, "after the older renewal applied", true, []string{base}, first)
 	wantCheck(t, deploy, "after the older renewal applied", "outdated", unconfirmedWords)
@@ -301,6 +306,7 @@ type unconfirmable struct {
 func idTokenWith(mutate func(claims map[string]any)) func(*testing.T, *scriptedIssuer, string, string) []byte {
 	return func(t *testing.T, issuer *scriptedIssuer, subject, name string) []byte {
 		claims := issuer.claimsFor(subject, "", nil)
+		delete(claims, "groups")
 		mutate(claims)
 		return issuer.tokenBody(name, signedToken(t, issuer.key, claims))
 	}
