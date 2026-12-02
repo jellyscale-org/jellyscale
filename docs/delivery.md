@@ -19,7 +19,7 @@ Tasks are `tasks/tasks/<id>.json`, built in `tasks/order.txt` order, each in its
    - **UX review,** for a task with `ux`.
 5. **Fix.** One round, for findings with evidence, at their cause. Only the reviewers whose findings were fixed look again. Evidenced findings left after that send the task back to Spec.
 
-A blocker or major needs evidence that runs: a failing test, or a command with its output. Without it the finding is a minor, except a rule of AGENTS.md or docs/testing.md that the diff breaks (shown by the diff) and, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing): that is a major, and the check is not locked until it is fixed. Minors never start a fix round; they go to the product owner, batched.
+A blocker or major needs evidence that runs: a failing test, or a command with its output. Without it the finding is a minor, except a rule of AGENTS.md or docs/testing.md that the diff breaks (shown by the diff) and, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing): that is a major, and the check is not locked until it is fixed. Minors never start a fix round and are not filed: the lead fixes one in the same change when that takes minutes, and the rest are dropped (D-20261202-workflow-fable).
 
 **Flags on a task**
 
@@ -33,45 +33,35 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 - The merge queue is the one full gate. Locally, run what the change touches, whole.
 - Fix a queue failure at its cause on a new commit and queue again.
 - Before landing, finish every item on the run's `unfinished` list, and delete any test whose subject is not what the server does.
+- A task that gives a viewer or operator something is listed as built in `docs/status.md` only with a line saying which app, on which kind of device, exercised it on the test installation. The next task does not wait for that; the next stage of the road does.
 - The test installation may be redeployed after a task. Any other change to the owner's servers needs the owner's approval (D-20261128-standing-instructions).
 
 **After each task**
 
 - Set the task's `status` to `done` (or `dropped`) in its file.
 - Append one line per task, and one per defect that got past the reviews, to `.results/tasks.jsonl` ([tasks/README.md](../tasks/README.md) has the shape).
-- Bring the product owner, in one brief, the findings left unfixed and any untriaged issue from Octave.
+- Bring the product owner, in one brief, the evidenced blockers and majors left unfixed and any untriaged issue from Octave.
 
 ## Models
 
-**Until 2026-12-02, 9 p.m.** (D-20261129-models-sonnet-and-free), this replaces the table below: only Claude Sonnet, Claude Opus as said here, and the free `opencode/` models and the free models listed below. Try a free model first for most work: builds, fixes, helpers, tests and drafts, in small, well-scoped jobs, with its work checked as below. Sonnet takes what they can't do well, and the Check and blind review of every task. Opus gives only the final blind review of a critical or sensitive task (sign-in, access, playback), with one re-look. Start the product owner and the tech lead in new, short Sonnet sessions with their questions batched. Run one task at a time.
-
-**Since 2026-11-30** (D-20261130-models-sonnet-builds): Claude Sonnet builds and fixes anything complex; free models take only small, simple jobs, with their work checked as below; Gemini, in a checkout of its own, gives an independent review of a large or sensitive task before it merges, beside the reviews below; Claude Opus takes what Sonnet fails twice, and the final review of sensitive work. Where this differs from the lines around it, it wins.
-
-Use a free or discounted model wherever it can do the job; the Claude allowance is scarce (D-20261127-free-models-first, D-20261127-build-models).
+Every model that edits a checkout is Claude Sonnet or Claude Opus. Free models only read (D-20261202-workflow-fable).
 
 | Work | Model |
 |---|---|
-| Build and Fix | Free first, in the order below. When the free models can't: `claude-agent/sonnet`, high |
-| Run, helpers, reading logs, searching | Free: `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free` |
-| Spec, Check, design, blind review, UX review | `claude-agent/haiku`, max effort |
-| A `core` task | Check on `claude-agent/opus`, high; blind review on `claude-agent/sonnet`, high |
+| Build and Fix | `claude-agent/sonnet`, high |
+| Check and blind review | `claude-agent/sonnet`, high |
+| Spec, design, UX review | `claude-agent/haiku`, max effort |
+| A `core` task | Check and blind review on `claude-agent/opus`, high |
 | A `strong` task | Check, Build, Fix and blind review on `claude-agent/opus`, high |
 | Product owner, tech lead, advisor | `claude-agent/opus`, high |
+| Reading logs, searching, summarising a run | A free model, read-only: `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free` |
 
-- Free models, in order (D-20261129-free-model-speed-order, D-20261129-free-model-preference): the faster ones first, `opencode-go/hungerg-free` (new: first trusted with one small piece), `opencode/deepseek-v4.1-flash-free`, `nvidia/minimaxai/minimax-m3.1-flash`; then `nvidia/moonshotai/kimi-k3.1-pro`, the dependable but slow fallback; then `opencode/beam-free`, `opencode/hy4-flash-free`, `seaglass-alpha-free`, `mimo-v2.6-flash-free`, `iceman-free`, `nemotron-3.5-super-vl-free`, `flint-40b-free`, and `nvidia/z-ai/glm-5.3-flash` (very slow: for jobs that can wait). Not `nemotron-3.5-lightning-free`. When one is unavailable or fails the same step twice, take the next; one that proves unreliable on a real build moves behind Kimi.
-- "Free usage limit reached" is shared between the free models. When it appears, go to the paid fallback (Sonnet for a build, Haiku otherwise) and record it in the task's line.
-- NVIDIA's free models (`nvidia/...`) can be slow. Apart from MiniMax and the Kimi fallback above, use them only for jobs that can wait.
-- Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). `opencode-go/hungerg-free` is listed as free; if it asks for payment, stop using it. A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
-- A defect a cheaper review should have caught is recorded in `.results/tasks.jsonl` and brought to the product owner.
-
-**Checking a cheaper model's work.** Free models have edited the wrong checkout, edited locked checks, weakened assertions, added an ignore file to pass a check, restored files they were told to leave, and reported success on all of it.
-
-- Give one a small, well-scoped job with little context: one failing test, a mechanical edit, running tests, reading a log.
-- Commit your own work before one works in a checkout. Afterwards run `git status` in every checkout and read the whole diff.
-- Look for changed checks, new skips, build tags and ignore files, and assertions made weaker.
-- Its "passes" is not evidence: the whole affected packages are run by someone else.
-- Check any "missing" or "not found" claim, and any research claim, against the source.
-- Never give one a credential or private data, or work on the owner's servers: a free tier may keep what it is sent.
+- A free model never edits a checkout and never runs the checks that decide a task. Check any "missing" or "not found" claim it makes, and any research claim, against the source.
+- Never give a free model a credential or private data, or work on the owner's servers: a free tier may keep what it is sent.
+- Opus also takes what Sonnet fails twice.
+- Until `.claude/workflows/build.js` names these models itself (JS-356), start it with `models` set for the implementer and qa.
+- Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
+- A defect a review should have caught is recorded in `.results/tasks.jsonl` and brought to the product owner.
 
 ## Running it
 
@@ -83,7 +73,7 @@ Use a free or discounted model wherever it can do the job; the Claude allowance 
 
 ## The tech lead
 
-Dependencies, software design, technical conventions and tooling go to a fresh `tech-lead` agent, never to the product owner (D-20261128-tech-lead). Batch the questions. Ask before a task adds a dependency or settles a design that later tasks build on. A choice that changes what a viewer or operator gets goes on to the product owner. Record each decision with `"by": "tech-lead"`.
+Dependencies, software design, technical conventions and tooling go to a fresh `tech-lead` agent, never to the product owner (D-20261128-tech-lead). Batch the questions. Ask before a task adds a dependency or settles a design that later tasks build on. A choice that changes what a viewer or operator gets goes on to the product owner. Write each ruling as a rule in the document it governs (`docs/lanes.md`, `ARCHITECTURE.md`, `docs/testing.md`), with the reason in the change that writes it. A ruling is a rule, not a decision file (D-20261202-workflow-fable).
 
 ## The product owner
 

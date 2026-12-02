@@ -1,0 +1,25 @@
+{
+  "id": "JS-355",
+  "title": "A change's integration tests run on its pull request, so the merge queue is not the first to see a failure",
+  "phase": 1,
+  "description": "Serves PRODUCT.md goal 5, \"Operating it stays boring\", and the road's stage 1. Today a pull request runs only the unit tier, and every integration test of every package first runs in CI in the merge queue: 44 of the 58 defects that passed every review were first caught there, and each sent a finished task back (D-20261202-workflow-fable).",
+  "acceptanceCriteria": [
+    "A pull request that changes a package runs the whole integration tier of that package and of each package that imports it before it can be queued. The engine's tier runs there only when the change touches what the engine depends on, as JS-347 decides it.",
+    "What runs is worked out from the imports, never from a hand-kept list: a new package can't be missed.",
+    "A failure there shows on the pull request and leaves the same record a failure in the queue leaves.",
+    "The merge queue still tests the exact commit that lands, and nothing is retried, skipped or given a longer limit to make room.",
+    "docs/testing.md and docs/delivery.md say what runs on a pull request and what in the queue. In docs/delivery.md the Run step keeps only trying each criterion by hand, for a `strong` task, and the queue is no longer called the one full gate."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-347"
+  ],
+  "notes": "How is the tech lead's. How long the tiers of the packages other than the engine take is not recorded anywhere: measure it from the first runs, and say in the task's result what a pull request now waits for. A mistake here silently drops coverage, so it is not a small task. The browser tier is scoped by the same rule: it runs when a change touches what its tests import."
+}

@@ -15,6 +15,7 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 
 - A test proves what the server does for a viewer or an operator. Nothing else is tested: not documents, static content, generated files, CI configuration, the shape of source code, lists of fixtures, or the test tools themselves. A test tool proves itself by running.
 - A test can fail. A bug's test is shown to fail without the fix.
+- Before repairing a test of the video engine, ask whether what it proves survives the playback redesign ARCHITECTURE.md names. If not, delete it and list the behaviour in [engine/gaps.md](engine/gaps.md) (D-20261202-workflow-fable).
 - A missing dependency fails a test, naming what is missing. It never skips.
 
 ## Three tiers

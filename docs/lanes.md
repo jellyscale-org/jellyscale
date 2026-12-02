@@ -1,6 +1,6 @@
 # Building in lanes
 
-Three lanes build side by side (D-20261128-build-lanes). These rules keep them from editing the same files; the tech lead decides them (D-20261128-lane-layout and its companions).
+Three lanes build side by side (D-20261128-build-lanes-approved). These rules keep them from editing the same files; the tech lead decides them (D-20261128-lane-layout and its companions).
 
 ## Lanes and owners
 
