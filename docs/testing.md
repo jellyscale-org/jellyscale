@@ -25,6 +25,25 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 - A test that needs a real browser lives in a `*_browser_test.go` file tagged `//go:build browser`, with the same rule for the name and the tag. The browser tier is the third; [below](#the-browser-tier).
 - Disposable infrastructure only, on Docker-assigned ports. Never a service already running on the machine.
 
+## What runs on a change, and when
+
+| When | What runs |
+|---|---|
+| A pull request | `lint-and-unit`. With the label `ci:full`, also what its merge group would run |
+| The merge queue, a change of documents only | Nothing more. With nothing under `.claude/`, not even `lint-and-unit` |
+| The merge queue, a change that touches nothing the engine depends on | `lint-and-unit`, the integration shard `rest` (every package but `internal/transcode`) and the browser jobs |
+| The merge queue, any other change | `lint-and-unit`, all seven integration shards and the browser jobs |
+| A push to `main` | `lint-and-unit` and the CI caches: the change was tested in its merge group |
+| Daily on `main` (02:23 UTC) | Everything, whatever changed |
+
+- **A red daily run is a fix to `main` before a new task is built.** It is how a fault the merge queue skipped past is found.
+- **Documents** are `.claude/`, `tasks/`, `docs/` and Markdown anywhere. A `.go` file and anything under `testdata/` never counts as one.
+- **What the engine depends on** is what the compiler says (`go list -deps -test`) that `internal/transcode` and the report program of the test scripts are built from. There is no list to keep: a package the engine starts to import is in it. A package in it counts whole, but for its own `_test.go` files. A migration counts, whichever domain it is for. So do `internal/collection` and `internal/db`, which the engine imports.
+- **The engine's shards also run** for a file no Go package owns (`go.mod`, `test/`, `tools/`, `.github/`, `compat/`), for anything under `internal/testenv/`, for a deleted or renamed file, and when the diff or `go list` fails.
+- **Not seen:** a file an engine test reads, or a program it builds, from a package it does not import. Don't add one.
+- `test/changes.sh <base> <head>` prints the decision and why, with the checkout at `<head>`. The `changes` job prints it, and the `integration` check says why the six shards did not run, and fails if a shard that had to run left no record.
+- This holds while the merge queue requires every queued entry's checks to pass (grouping `ALLGREEN`). If only a group's last entry had to pass, a later change could carry an earlier one's untested engine change into `main`.
+
 ## The browser tier
 
 A browser check proves what a person sees in a real browser: a page at the server's address, and the identity provider's own pages, including its passkey step. It exists so that nothing that reaches a browser is called working on the strength of Go requests alone.
