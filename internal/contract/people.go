@@ -140,29 +140,62 @@ func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.
 	returnTo(writer, request, returnAddress, appState, url.Values{"reason": {name}, "action": {server.reasons[name].Action}})
 }
 
-// queryValues reads every value of a parameter whose name may be in any
-// capitals.
-func queryValues(values url.Values, name string) []string {
-	var found []string
-	for key, list := range values {
+// parseDeclaredQuery parses only the named query parameters (matched in any
+// letter case) from rawQuery. Stray parameters are ignored even when malformed
+// or carrying a semicolon; a declared parameter whose pair is malformed or
+// carries a raw semicolon returns an error.
+func parseDeclaredQuery(rawQuery string, declared ...string) (url.Values, error) {
+	values := url.Values{}
+	for rawQuery != "" {
+		var pair string
+		pair, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if pair == "" {
+			continue
+		}
+		rawKey, rawValue, _ := strings.Cut(pair, "=")
+		if strings.Contains(rawKey, ";") {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			continue
+		}
+		canonical, ok := matchDeclaredName(key, declared)
+		if !ok {
+			continue
+		}
+		if strings.Contains(rawValue, ";") {
+			return nil, errors.New("semicolon in declared query parameter")
+		}
+		value, err := url.QueryUnescape(rawValue)
+		if err != nil {
+			return nil, err
+		}
+		values[canonical] = append(values[canonical], value)
+	}
+	return values, nil
+}
+
+func matchDeclaredName(key string, declared []string) (string, bool) {
+	for _, name := range declared {
 		if strings.EqualFold(key, name) {
-			found = append(found, list...)
+			return name, true
 		}
 	}
-	return found
+	return "", false
 }
 
 func (server *Server) signIn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Cache-Control", "no-store")
-	query, err := url.ParseQuery(request.URL.RawQuery)
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "app", "challenge", "state", "redirected")
 	if err != nil {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	apps := queryValues(query, "app")
-	challenges := queryValues(query, "challenge")
-	states := queryValues(query, "state")
-	redirecteds := queryValues(query, "redirected")
+	apps := query["app"]
+	challenges := query["challenge"]
+	states := query["state"]
+	redirecteds := query["redirected"]
 	if len(apps) != 1 || len(challenges) != 1 || len(states) != 1 || len(redirecteds) > 1 {
 		server.refuse(writer, "invalid-request", "")
 		return
@@ -226,7 +259,7 @@ func writeUnmatchedSignInReturn(writer http.ResponseWriter, cause string) {
 
 func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writer.Header().Set("Referrer-Policy", "no-referrer")
-	query, err := url.ParseQuery(request.URL.RawQuery)
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "state", "code", "error")
 	if err != nil {
 		writeUnmatchedSignInReturn(writer, "the provider answer's query could not be read")
 		return

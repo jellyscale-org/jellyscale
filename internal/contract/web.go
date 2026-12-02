@@ -128,14 +128,14 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		server.redirectWebStartRefusal(writer, request, "wrong-origin", action)
 		return
 	}
-	query, err := url.ParseQuery(request.URL.RawQuery)
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return")
 	if err != nil {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
 	}
-	challenges := queryValues(query, "challenge")
-	states := queryValues(query, "state")
-	returns := queryValues(query, "return")
+	challenges := query["challenge"]
+	states := query["state"]
+	returns := query["return"]
 	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
