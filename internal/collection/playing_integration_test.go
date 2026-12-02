@@ -77,25 +77,138 @@ func TestAPlayingFilmGoesOnOnlyWhereItsFileIsConfirmedUnchanged(t *testing.T) {
 	_, before := deploy.tokens(touched)
 
 	restamp(t, folder, touched)
-	token, err := reader.Confirm(context.Background(), films[touched].Source, films[touched].Reading)
+	ctx := context.Background()
+	if _, err := reader.Pool.Exec(ctx, `UPDATE media_sources
+		SET missing = true, scan_token = 'stale', worker = 'other', lease_expires_at = clock_timestamp() + interval '5 minutes'
+		WHERE id = $1::uuid`, films[touched].Source); err != nil {
+		t.Fatal(err)
+	}
+	var changesBefore int64
+	if err := reader.Pool.QueryRow(ctx, "SELECT changes FROM media_sources WHERE id = $1::uuid", films[touched].Source).Scan(&changesBefore); err != nil {
+		t.Fatal(err)
+	}
+	token, err := reader.Confirm(ctx, films[touched].Source, films[touched].Reading)
 	if err != nil || token == before {
 		t.Fatalf("a touched film: token %q, %v; want it confirmed at its new version", token, err)
+	}
+	var changesAfter int64
+	var stale bool
+	if err := reader.Pool.QueryRow(ctx, `SELECT changes, missing OR scan_token IS NOT NULL OR worker IS NOT NULL OR lease_expires_at IS NOT NULL
+		FROM media_sources WHERE id = $1::uuid`, films[touched].Source).Scan(&changesAfter, &stale); err != nil {
+		t.Fatal(err)
+	}
+	if changesAfter != changesBefore+1 || stale {
+		t.Errorf("after confirming: changes %d -> %d, stale lease or scan fields %v; want changes incremented and stale fields cleared",
+			changesBefore, changesAfter, stale)
 	}
 	now := deploy.played(touched)
 	if now != films[touched] {
 		t.Errorf("a touched film plays %+v; want the same %+v", now, films[touched])
 	}
-	if keyframes, _, err := sources.Keyframes(context.Background(), films[touched].Source); err != nil || len(keyframes) == 0 {
+	if keyframes, _, err := sources.Keyframes(ctx, films[touched].Source); err != nil || len(keyframes) == 0 {
 		t.Errorf("seek data at the new version: %d keyframes, %v", len(keyframes), err)
 	}
 
+	// Confirming a reading that is not read must be refused even when fingerprinted.
+	if _, err := reader.Pool.Exec(ctx, "UPDATE readings SET state = 'failed' WHERE id = $1::uuid", films[touched].Reading); err != nil {
+		t.Fatal(err)
+	}
+	restamp(t, folder, touched)
+	if _, err := reader.Confirm(ctx, films[touched].Source, films[touched].Reading); !errors.Is(err, collection.ErrNotConfirmed) {
+		t.Errorf("a reading not in read state: %v; want ErrNotConfirmed", err)
+	}
+
 	deploy.put("films", replaced, smallFilm(t, ".mkv", "green", "-metadata", "title=longer"))
-	if _, err := reader.Confirm(context.Background(), films[replaced].Source, films[replaced].Reading); !errors.Is(err, collection.ErrNotConfirmed) {
+	if _, err := reader.Confirm(ctx, films[replaced].Source, films[replaced].Reading); !errors.Is(err, collection.ErrNotConfirmed) {
 		t.Errorf("a changed film: %v; want ErrNotConfirmed", err)
 	}
 	restamp(t, folder, streamed)
-	if _, err := reader.Confirm(context.Background(), films[streamed].Source, films[streamed].Reading); !errors.Is(err, collection.ErrNotConfirmed) {
+	if _, err := reader.Confirm(ctx, films[streamed].Source, films[streamed].Reading); !errors.Is(err, collection.ErrNotConfirmed) {
 		t.Errorf("a film with no fingerprint: %v; want ErrNotConfirmed", err)
+	}
+}
+
+// A mostly blank file has no shared content identity. When it is unchecked
+// after being replaced in place, checking it must never hijack or reuse its old
+// concluded reading.
+func TestAMostlyBlankFileReplacedAfterUncheckNeverReusesItsOldReading(t *testing.T) {
+	const name = "Blank (2001).mp4"
+	blankFilm := func(color string, pad int) []byte {
+		return slices.Concat(smallFilm(t, ".mp4", color), boxed("free", make([]byte, pad)))
+	}
+	deploy := newRig(t)
+	placed := deploy.disk("films")
+	deploy.put("films", name, blankFilm("red", 300<<10))
+	deploy.startOn()
+	first := deploy.awaitRead("films", name)
+	release := deploy.holdScans()
+	defer release()
+
+	pool, ctx := deploy.pool("", ""), context.Background()
+	var title, source, identity string
+	if err := pool.QueryRow(ctx, "SELECT item_id::text, id::text, content_identity FROM media_sources WHERE store_key = $1", name).
+		Scan(&title, &source, &identity); err != nil {
+		t.Fatal(err)
+	}
+	if identity != "" {
+		t.Fatalf("content_identity = %q; want empty for a mostly blank file", identity)
+	}
+	versions, err := collection.Versions(ctx, pool, title)
+	if err != nil || len(versions) != 1 || len(versions[0].Tracks) == 0 {
+		t.Fatalf("first versions %+v, %v; want one read version with tracks", versions, err)
+	}
+	firstTrack := versions[0].Tracks[0].ID
+	_, firstToken := deploy.tokens(name)
+
+	// Replace with another valid mostly blank film and uncheck without scanning.
+	deploy.put("films", name, blankFilm("blue", 320<<10))
+	restamp(t, placed.folder, name)
+	if err := collection.Uncheck(ctx, pool, source, firstToken); err != nil {
+		t.Fatal(err)
+	}
+	var second stored
+	eventually(t, "replaced blank file to be checked and read", func() (bool, string) {
+		current, ok := deploy.storedNow("films", name)
+		second = current
+		_, checked := deploy.tokens(name)
+		return ok && current.Checked && checked != firstToken && current.State != "waiting", current.State + " " + current.Reason
+	})
+	if second.State != "read" {
+		t.Fatalf("replaced blank file: state %q (%q); want read", second.State, second.Reason)
+	}
+	if second.ID == first.ID || second.TrackList == first.TrackList {
+		t.Errorf("replaced blank file kept old reading %s (%s); want a new reading and track list", second.ID, second.TrackList)
+	}
+	if _, err := collection.LookUpTrack(ctx, pool, title, firstTrack); !errors.Is(err, collection.ErrTrackGone) {
+		t.Errorf("old track after replacement: %v; want ErrTrackGone", err)
+	}
+
+	// Replace with corrupt mostly blank bytes and uncheck without scanning.
+	_, secondToken := deploy.tokens(name)
+	deploy.put("films", name, make([]byte, 340<<10))
+	restamp(t, placed.folder, name)
+	if err := collection.Uncheck(ctx, pool, source, secondToken); err != nil {
+		t.Fatal(err)
+	}
+	var failed stored
+	eventually(t, "corrupt blank file to be checked and fail", func() (bool, string) {
+		current, ok := deploy.storedNow("films", name)
+		failed = current
+		_, checked := deploy.tokens(name)
+		return ok && current.Checked && checked != secondToken && current.State != "waiting", current.State + " " + current.Reason
+	})
+	if failed.State != "failed" || failed.Reason != "not-a-video" {
+		t.Errorf("corrupt blank file: state %q, reason %q; want failed (not-a-video)", failed.State, failed.Reason)
+	}
+	if failed.ID == second.ID {
+		t.Errorf("corrupt blank file overwrote its previous reading %s", second.ID)
+	}
+	var oldToken string
+	if err := pool.QueryRow(ctx, "SELECT token FROM readings WHERE id = $1::uuid", second.ID).Scan(&oldToken); err != nil {
+		t.Fatal(err)
+	}
+	if oldToken != secondToken {
+		t.Errorf("previous reading token mutated from %q to %q", secondToken, oldToken)
 	}
 }
 

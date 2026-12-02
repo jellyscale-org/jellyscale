@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -158,8 +159,8 @@ func TestAnExternalDataReferenceOpensNoOtherFile(t *testing.T) {
 		if !opened() {
 			t.Fatalf("%s: ffprobe does not follow this reference, so the check proves nothing", name)
 		}
-		if _, err := readStored(t, folder, name); err != nil {
-			t.Logf("%s: the reading failed: %v", name, err)
+		if _, err := readStored(t, folder, name); err != nil && !errors.Is(err, library.ErrInvalidData) {
+			t.Errorf("%s: reading it failed for another reason than rejecting the reference: %v", name, err)
 		}
 		if opened() {
 			t.Errorf("%s: reading it opened the file it refers to", name)

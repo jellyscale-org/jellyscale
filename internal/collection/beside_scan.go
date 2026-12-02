@@ -55,7 +55,7 @@ func (known *catalogue) besideChanges(held []storedBeside) []besideChange {
 	}
 	var changes []besideChange
 	for _, copied := range known.rows {
-		if copied.file == nil || copied.disc {
+		if copied.file == nil {
 			continue
 		}
 		before := holding[copied.ID]

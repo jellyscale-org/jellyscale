@@ -33,17 +33,17 @@ const maxIndexBytes = 64 << 20
 // S3 is the whole object. A file without such an index gives ErrNoIndex.
 func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, container string) ([]int64, error) {
 	file := indexFile{ctx: ctx, store: s, key: key, size: size}
-	return file.keyframes(container, 0)
+	return file.keyframes(container, 0, 0)
 }
 
-func (file *indexFile) keyframes(container string, pictureNumber int) ([]int64, error) {
+func (file *indexFile) keyframes(container string, pictureNumber int, pictureTrackID uint32) ([]int64, error) {
 	var keyframes []int64
 	var err error
 	switch container {
 	case "mkv":
 		keyframes, err = file.matroskaKeyframes()
 	case "mp4":
-		keyframes, err = file.mp4Keyframes(pictureNumber)
+		keyframes, err = file.mp4Keyframes(pictureNumber, pictureTrackID)
 	default:
 		return nil, noIndex("the container is " + container)
 	}
@@ -408,7 +408,7 @@ func inside(b []byte, kind string) []byte {
 // conversion to ticks to fit an int64: far past any film.
 const maxMediaTicks = math.MaxInt64 / ticksPerSecond
 
-func (f *indexFile) mp4Keyframes(pictureNumber int) ([]int64, error) {
+func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]int64, error) {
 	if err := f.readHead(); err != nil {
 		return nil, err
 	}
@@ -452,7 +452,11 @@ func (f *indexFile) mp4Keyframes(pictureNumber int) ([]int64, error) {
 			return
 		}
 		if hdlr := inside(inside(trak, "mdia"), "hdlr"); len(hdlr) >= 12 && string(hdlr[8:12]) == "vide" {
-			if videoNumber == pictureNumber {
+			if pictureTrackID != 0 {
+				if mp4TrackID(trak) == pictureTrackID {
+					video = trak
+				}
+			} else if videoNumber == pictureNumber {
 				video = trak
 			}
 			videoNumber++

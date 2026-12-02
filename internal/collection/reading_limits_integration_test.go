@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -133,7 +134,7 @@ echo "nice=$(nice) space=$space" >>"$log"; exec "$real" "$@"`)
 
 // This runs at the production timing of 60 s without progress.
 func TestAReadingToolThatHangsIsEndedAndReportedAsOurTimeLimit(t *testing.T) {
-	setting, _ := ffprobeStandIn(t, `echo $$ >>"$log"; exec sleep 100000`)
+	setting, log := ffprobeStandIn(t, `echo $$ >>"$log"; exec sleep 100000`)
 	deploy := newRig(t)
 	deploy.disk("films")
 	deploy.put("films", "Hanging (2001).mkv", smallFilm(t, ".mkv", "red"))
@@ -151,6 +152,19 @@ func TestAReadingToolThatHangsIsEndedAndReportedAsOurTimeLimit(t *testing.T) {
 	}
 	deploy.expectFailed("Hanging (2001).mkv", "over-limit")
 	deploy.reportSays(couldNot("Hanging (2001).mkv", limitWords("time"), ""))
+	pids := strings.Fields(string(fileBytes(t, log)))
+	if len(pids) == 0 {
+		t.Fatal("the stand-in tool recorded no process ID")
+	}
+	for _, raw := range pids {
+		pid, err := strconv.Atoi(raw)
+		if err != nil {
+			t.Fatalf("bad process ID %q: %v", raw, err)
+		}
+		eventually(t, "hanging tool "+raw+" ended", func() (bool, string) {
+			return syscall.Kill(pid, 0) == syscall.ESRCH, "still alive"
+		})
+	}
 }
 
 func manyChapters(count int) string {

@@ -2,11 +2,13 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"jellyscale/internal/library"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 )
@@ -56,5 +58,32 @@ func TestAStoreReadThatEndsEarlyNamesTheStoreAndALocalWriteThatFailsDoesNot(t *t
 				t.Errorf("ended %s %q, want failed without %s, which did not fail", state, reason, mediaStore)
 			}
 		})
+	}
+}
+
+type changingBodyStore struct{ store.Store }
+
+type changingBody struct{}
+
+func (*changingBody) Read([]byte) (int, error) { return 0, store.ErrChanged }
+
+func (changingBodyStore) Open(context.Context, string, int64, string) (io.ReadCloser, store.Object, error) {
+	return io.NopCloser(&changingBody{}), store.Object{}, nil
+}
+
+// A beside image subtitle file that changes mid-read wraps its error as a
+// BesideReadError so only the beside file is unchecked, not the film.
+func TestABesideImageSubtitleChangingMidReadNamesOnlyTheBesideFile(t *testing.T) {
+	_, err := fetchImageFile(context.Background(), changingBodyStore{}, mediaStore, t.TempDir(),
+		playback.Stream{Path: "film.sup", FileETag: "v1"})
+	if !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("error = %v; want store.ErrChanged", err)
+	}
+	var beside *library.BesideReadError
+	if !errors.As(err, &beside) {
+		t.Fatalf("error = %v; want *library.BesideReadError", err)
+	}
+	if beside.Path != "film.sup" || beside.Version != "v1" {
+		t.Errorf("BesideReadError = %+v; want Path=film.sup Version=v1", beside)
 	}
 }

@@ -510,7 +510,7 @@ func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, tra
 		err = writeFile(local, turning(ctx, storeBody{uri, body}))
 		body.Close()
 		if err != nil {
-			return "", err
+			return "", &library.BesideReadError{Path: file.key, Version: file.version, Err: err}
 		}
 	}
 	return input, nil
@@ -667,7 +667,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			var beside *library.BesideReadError
 			if errors.As(err, &beside) {
 				beside.Source = source.ID
-				w.fileChanged(ctx, source.ID, source.ETag, err)
 			}
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}

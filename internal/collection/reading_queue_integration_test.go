@@ -239,11 +239,15 @@ func TestTheReportSaysWhatWasReadOnce(t *testing.T) {
 	deploy.put("films", "Once (2001).mkv", smallFilm(t, ".mkv", "red"))
 	deploy.startOn()
 	deploy.awaitRead("films", "Once (2001).mkv")
+	release := deploy.holdScans()
+	defer release()
 	deploy.exec("INSERT INTO scans (trigger, state) VALUES ('request', 'waiting')")
-	// The worker may take the waiting scan at any moment: either way the report
-	// shows two scans, or one once it has finished.
-	if count := strings.Count(strings.Join(deploy.report(), "\n"), "Reading: "); count != 1 {
-		t.Errorf("the report says what was read %d times; want once", count)
+	report := strings.Join(deploy.report(), "\n")
+	if scans := strings.Count(report, "Scan "); scans < 2 {
+		t.Fatalf("the report showed %d scans; want at least two to prove reading totals are printed once:\n%s", scans, report)
+	}
+	if count := strings.Count(report, "Reading: "); count != 1 {
+		t.Errorf("the report says what was read %d times; want once:\n%s", count, report)
 	}
 }
 

@@ -358,9 +358,16 @@ func TestAClaimDoesNotReadMoreOfTheLibraryForALargerBacklog(t *testing.T) {
 					}
 				}
 			}
+			if len(costs[smallBacklog]) == 0 {
+				t.Fatalf("no claim statements were explained at %d copies", smallBacklog)
+			}
 			for key, small := range costs[smallBacklog] {
 				large, found := costs[largeBacklog][key]
-				if found && large.buffers > small.buffers+buffersPerBacklog {
+				if !found {
+					t.Errorf("a claim explained at %d copies was missing at %d:\n%s", smallBacklog, largeBacklog, small.sql)
+					continue
+				}
+				if large.buffers > small.buffers+buffersPerBacklog {
 					t.Errorf("a claim read %d buffers with %d copies and %d with %d, over %d more:\n%s",
 						int(small.buffers), smallBacklog, int(large.buffers), largeBacklog, buffersPerBacklog, small.sql)
 				}

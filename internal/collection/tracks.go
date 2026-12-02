@@ -113,7 +113,8 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 // that may be used: those checked, and read.
 const usedBesideTracksSQL = ` FROM checked_sources c JOIN side_files s ON s.media_source_id = c.id
 	JOIN readings r ON r.id = s.reading_id
-	WHERE c.item_id = $1::uuid AND c.state IN ('present', 'held') AND s.checked_token IS NOT NULL AND r.state = 'read'`
+	WHERE c.item_id = $1::uuid AND c.state IN ('present', 'held') AND c.reading_state = 'read'
+		AND s.checked_token IS NOT NULL AND r.state = 'read'`
 
 // addBesideTracks lists, after the tracks inside each read version, those
 // beside each of its copies, every one.

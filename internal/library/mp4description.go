@@ -25,7 +25,7 @@ type mp4Description struct {
 	tracks      []mp4Track
 	chapterIDs  []uint32
 	nero        chapterSet
-	hidden      map[int]bool
+	hidden      map[uint32]bool // MP4 track IDs linked as chapter tracks.
 	chapterText []*mp4Track
 	nameCut     bool // A Nero chapter name was longer than it may be kept.
 }
@@ -97,6 +97,10 @@ func describeMP4(ctx context.Context, file *boundedFile) (*mp4Description, bool,
 			if err != nil {
 				return nil, true, err
 			}
+			// A compressed movie box hides tracks and chapter tables from us; let ffprobe read them.
+			if inside(whole[header:], "cmov") != nil {
+				return nil, true, errInvalidMP4
+			}
 			description, err := parseMP4Description(whole[header:])
 			if err == nil {
 				description.moov = whole
@@ -130,7 +134,7 @@ func parseMP4Description(moov []byte) (*mp4Description, error) {
 		return nil, &ChapterLimit{What: "tracks"}
 	}
 	description.tracks = make([]mp4Track, 0, trackCount)
-	description.hidden = map[int]bool{}
+	description.hidden = map[uint32]bool{}
 	tooManyReferences := false
 	boxes(moov, func(kind uint32, trak []byte) {
 		if kind != fourcc("trak") {
@@ -160,12 +164,10 @@ func parseMP4Description(moov []byte) (*mp4Description, error) {
 	if tooManyReferences {
 		return nil, &ChapterLimit{What: "tracks"}
 	}
-	for index, track := range description.tracks {
-		if slices.Contains(description.chapterIDs, track.id) {
-			description.hidden[index] = true
-		}
-	}
 	for _, id := range description.chapterIDs {
+		if id != 0 {
+			description.hidden[id] = true
+		}
 		description.addChapterText(id)
 	}
 	if err := description.readNero(moov, 0); err != nil {

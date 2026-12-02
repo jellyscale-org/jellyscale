@@ -329,3 +329,169 @@ func TestAnMP4WithABrokenChapterTableAndThumbnailChaptersListsNoChapterTrack(t *
 		t.Errorf("attachments are streams %v; want the cover picture, stream 3, and no track of chapter thumbnails", attached)
 	}
 }
+
+// moveUdtaFirst moves the udta box inside moov ahead of every trak box, as
+// taggers often write cover art before the tracks.
+func moveUdtaFirst(t *testing.T, film []byte) []byte {
+	t.Helper()
+	top := parityBoxes(film, 0, len(film))
+	moov := top[len(top)-1]
+	if moov.kind != "moov" {
+		t.Fatal("the fixture's index is not at its end")
+	}
+	var head, udta, rest []byte
+	for _, child := range parityBoxes(film, moov.start+8, moov.start+moov.size) {
+		raw := film[child.start : child.start+child.size]
+		switch child.kind {
+		case "mvhd":
+			head = append(head, raw...)
+		case "udta":
+			udta = append(udta, raw...)
+		default:
+			rest = append(rest, raw...)
+		}
+	}
+	if len(udta) == 0 {
+		t.Fatal("the fixture has no udta box")
+	}
+	return bytes.Join([][]byte{film[:moov.start], whole("moov", bytes.Join([][]byte{head, udta, rest}, nil))}, nil)
+}
+
+// Cover art stored under moov/udta ahead of the trak boxes makes ffprobe emit
+// the cover at stream index 0 with track ID 0x0, shifting every trak's stream
+// index by one. Matching chapter tracks and keyframes by track ID keeps audio,
+// keyframes and cover art intact while hiding the chapter text track.
+func TestAnMP4WithCoverArtBeforeItsTracksKeepsItsAudioKeyframesAndHidesChapters(t *testing.T) {
+	film := namedFilm(t, 3,
+		[]string{
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+			"-f", "lavfi", "-i", "color=c=red:size=64x64:duration=1",
+		},
+		"-map", "0:v", "-map", "1:a", "-map", "2:v", "-map_chapters", "3",
+		"-c:v:0", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+		"-c:v:1", "png", "-disposition:v:1", "attached_pic")
+	film = moveUdtaFirst(t, film)
+	files, object := written(t, "film.mp4", film)
+
+	probe, err := quietRead(files, object)
+	if err != nil {
+		t.Fatalf("reading it ended with %v", err)
+	}
+	if probe.Picture.Codec != "h264" {
+		t.Errorf("picture codec = %q; want h264", probe.Picture.Codec)
+	}
+	if len(probe.Keyframes) == 0 || probe.VideoEnd <= 0 {
+		t.Errorf("keyframes %v, video end %d; want keyframes and video end from the picture track", probe.Keyframes, probe.VideoEnd)
+	}
+	if len(probe.Chapters) != 3 {
+		t.Errorf("%d chapters; want 3", len(probe.Chapters))
+	}
+	reading := probe.Reading()
+	if len(reading.Tracks) != 1 || reading.Tracks[0].Type != "Audio" {
+		t.Errorf("tracks = %+v; want only the audio track (chapter text track hidden)", reading.Tracks)
+	}
+	if len(reading.Attachments) != 1 {
+		t.Errorf("attachments = %+v; want the cover art attachment", reading.Attachments)
+	}
+}
+
+// A compressed movie box (cmov) cannot be parsed by jellyscale's own MP4
+// reader regardless of whether moov uses an 8-byte or 16-byte size header.
+func TestACompressedMovieBoxFallsBackToFFprobe(t *testing.T) {
+	ftyp := whole("ftyp", []byte("isom\x00\x00\x02\x00isom"))
+	cmov := whole("cmov", whole("dcom", []byte("zlib")))
+	moov8 := whole("moov", cmov)
+	moov16 := append(binary.BigEndian.AppendUint32(nil, 1), []byte("moov")...)
+	moov16 = binary.BigEndian.AppendUint64(moov16, uint64(16+len(cmov)))
+	moov16 = append(moov16, cmov...)
+
+	for name, body := range map[string][]byte{
+		"8-byte moov header":  append(bytes.Clone(ftyp), moov8...),
+		"16-byte moov header": append(bytes.Clone(ftyp), moov16...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			files, object := written(t, "compressed.mov", body)
+			if _, ok, err := describeMP4(context.Background(), &boundedFile{films: files, object: object}); !ok || !errors.Is(err, errInvalidMP4) {
+				t.Errorf("describeMP4: ok=%v, err=%v; want ok=true, errInvalidMP4", ok, err)
+			}
+			if fp, err := Open(files, object).Fingerprint(context.Background()); !undescribed(err) {
+				t.Errorf("Fingerprint = %q, %v; want *Unfingerprinted", fp, err)
+			}
+		})
+	}
+}
+
+// A secondary PQ video stream that decodes no frame must not be probed for
+// HDR10+ or fail the reading once the primary picture stream has been chosen.
+func TestASecondaryPQVideoStreamDoesNotFailReading(t *testing.T) {
+	testenv.FFmpeg(t)
+	folder := t.TempDir()
+	path := filepath.Join(folder, "two-video.mp4")
+	args := []string{"-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "color=c=blue:size=160x90:rate=10:duration=2",
+		"-f", "lavfi", "-i", "color=c=red:size=160x90:rate=10:duration=1",
+		"-map", "0:v", "-map", "1:v",
+		"-c:v:0", "libx264", "-preset", "ultrafast",
+		"-c:v:1", "libx264", "-preset", "ultrafast",
+		"-color_trc:v:1", "smpte2084", "-color_primaries:v:1", "bt2020", "-colorspace:v:1", "bt2020nc",
+		path}
+	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v: %s", err, out)
+	}
+	film := bytes.Clone(fileBytesForParity(t, path))
+
+	// Corrupt every sample of the second video track so probing it for a frame decodes none.
+	top := parityBoxes(film, 0, len(film))
+	moov := top[len(top)-1]
+	videos := 0
+	var second parityBox
+	for _, track := range parityBoxes(film, moov.start+8, moov.start+moov.size) {
+		handler := parityChild(film, parityChild(film, track, "mdia"), "hdlr")
+		if track.kind == "trak" && handler.size != 0 && string(film[handler.start+16:handler.start+20]) == "vide" {
+			videos++
+			if videos == 2 {
+				second = track
+			}
+		}
+	}
+	if second.size == 0 {
+		t.Fatal("the fixture has no second video track")
+	}
+	stbl := parityChild(film, parityChild(film, parityChild(film, second, "mdia"), "minf"), "stbl")
+	stco := parityChild(film, stbl, "stco")
+	stsz := parityChild(film, stbl, "stsz")
+	if stco.size < 20 || stsz.size < 24 {
+		t.Fatal("the fixture's second video track lacks stco or stsz")
+	}
+	chunkOffset := int(binary.BigEndian.Uint32(film[stco.start+16:]))
+	sampleCount := int(binary.BigEndian.Uint32(film[stsz.start+16:]))
+	total := 0
+	for i := range sampleCount {
+		total += int(binary.BigEndian.Uint32(film[stsz.start+20+4*i:]))
+	}
+	for i := chunkOffset; i < chunkOffset+total && i < len(film); i++ {
+		film[i] = 0
+	}
+
+	// Positive control: the secondary PQ stream genuinely decodes no frame.
+	corrupt := filepath.Join(folder, "corrupt-secondary.mp4")
+	if err := os.WriteFile(corrupt, film, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:1", "-show_frames", "-of", "compact", corrupt).Output()
+	if err != nil {
+		t.Fatalf("ffprobe control: %v", err)
+	}
+	if len(bytes.TrimSpace(out)) != 0 {
+		t.Fatalf("positive control failed: secondary PQ stream still decoded frames: %s", out)
+	}
+
+	files, object := written(t, "film.mp4", film)
+	probe, err := quietRead(files, object)
+	if err != nil {
+		t.Fatalf("reading it ended with %v; want success from the primary SDR stream", err)
+	}
+	if probe.Picture.Codec != "h264" || probe.Picture.VideoRange != "SDR" {
+		t.Errorf("picture = %q (%s); want h264 SDR", probe.Picture.Codec, probe.Picture.VideoRange)
+	}
+}
