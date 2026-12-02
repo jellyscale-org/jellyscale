@@ -6,6 +6,8 @@ How a task gets from the plan to `main`. The lead is the session a person talks 
 
 Tasks are `tasks/tasks/<id>.json`, built in `tasks/order.txt` order, each in its own worktree. A task is one capability with its checks and its documents. Independent tasks are built side by side.
 
+Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`: a red result is fixed on `main` first.
+
 **A small task** adds no behaviour a viewer, an operator or Octave can see: a fix with a failing test, a removal, a mechanical change, documents. One builder writes the failing test (if any) and the change; the whole affected packages are run; the lead reads the diff. Nothing touching sign-in, playback, players, access or stored data is small. When unsure, it isn't.
 
 **Every other task** runs the `build` workflow (`.claude/workflows/build.js`):
