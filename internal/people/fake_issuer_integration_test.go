@@ -197,10 +197,14 @@ func encodeSegment(t *testing.T, value map[string]any) string {
 
 // idClaims are the claims a right provider gives an ID token for a sign-in.
 // nonce is left out of the claims when empty, as a refresh's token leaves it out.
+// The groups claim is there, naming none: without one the server can't tell who
+// is an operator, makes the grant due at once, and its periodic check then renews
+// it at any moment. A check of a missing claim takes it out.
 func idClaims(issuer, subject, nonce string, expires time.Time) map[string]any {
 	claims := map[string]any{
 		"iss": issuer, "aud": fakeClientID, "sub": subject,
 		"iat": time.Now().Unix(), "exp": expires.Unix(), "email": subject + "@example.test",
+		"groups": []string{},
 	}
 	if nonce != "" {
 		claims["nonce"] = nonce

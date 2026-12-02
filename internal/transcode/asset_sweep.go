@@ -26,10 +26,11 @@ import (
 // has listed it, so that whatever is in the listing was put before the state
 // that judges it.
 type assetState struct {
-	began time.Time       // When the sweep began, before it listed anything.
-	keep  map[string]bool // The keys, and chapter directories, of every current version.
-	busy  []string        // Key prefixes that a queued or running job may be writing.
-	fonts bool            // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
+	began     time.Time       // When the sweep began, before it listed anything.
+	keep      map[string]bool // The keys, and chapter directories, of every current version.
+	busy      []string        // Key prefixes that a queued or running job may be writing.
+	unchecked []string        // Key prefixes of copies whose tracks are unknown.
+	fonts     bool            // A fonts job runs, or ended since the sweep began: the fonts a manifest will name are not all named yet.
 }
 
 // listing is what a listing of the made location gave.
@@ -75,23 +76,50 @@ func (w *Worker) sweepAssets(ctx context.Context) {
 	}
 }
 
+// tracksKnown are the states of a checked copy's reading that say what its tracks
+// are. A copy in any other state, or unchecked, loses nothing to the sweep.
+const tracksKnown = `('read', 'unsupported')`
+
 func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetState, error) {
 	state := assetState{began: began, keep: map[string]bool{}}
-	rows, err := w.Pool.Query(ctx, `SELECT id::text, object_etag,
-			COALESCE(jsonb_path_query_array(streams, '$[*] ? (@.Type == "Subtitle")'), '[]'::jsonb)
-		FROM media_sources`)
+	rows, err := w.Pool.Query(ctx, `SELECT m.id::text, m.object_etag, m.item_id::text,
+			c.id IS NOT NULL, COALESCE(c.tracks, '{}'::jsonb), `+library.BesideColumn("m")+`
+		FROM media_sources m
+		LEFT JOIN checked_sources c ON c.id = m.id AND c.reading_state IN `+tracksKnown)
 	if err != nil {
 		return state, err
 	}
 	for rows.Next() {
 		var src media.Source
-		var streams []media.MediaStream
-		if err := rows.Scan(&src.ID, &src.ETag, &streams); err != nil {
+		var itemID string
+		var checked bool
+		var reading media.Reading
+		var beside library.Besides
+		if err := rows.Scan(&src.ID, &src.ETag, &itemID, &checked, &reading, &beside); err != nil {
 			rows.Close()
 			return state, err
 		}
-		src.Streams = streams
-		for _, stream := range streams {
+		if !checked {
+			state.unchecked = append(state.unchecked,
+				"subtitles/"+src.ID+"/",
+				"attachments/"+src.ID+"/",
+				"chapters/"+src.ID+"/",
+				"images/"+itemID+"/",
+			)
+			continue
+		}
+		// A file beside the film is named by its fingerprint, which the key takes from here.
+		besideStreams, unknown := beside.Streams()
+		if unknown {
+			// Which subtitles were made from that file is not known until it is
+			// checked and read.
+			state.unchecked = append(state.unchecked, "subtitles/"+src.ID+"/")
+		}
+		src.Streams = append(reading.Streams(), besideStreams...)
+		for _, stream := range src.Streams {
+			if stream.Type != "Subtitle" {
+				continue
+			}
 			state.keep[subtitles.Key(src, stream.Index)] = true
 			state.keep[subtitles.SupKey(src, stream.Index)] = true
 			state.keep[subtitles.ImageKey(src, stream.Index)] = true
@@ -182,7 +210,7 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 	var fonts []store.Object
 	for _, object := range found.objects {
 		kind := assetKind(object.Key)
-		if kind == "" || busyKey(state.busy, object.Key) {
+		if kind == "" || keyUnder(state.busy, object.Key) || keyUnder(state.unchecked, object.Key) {
 			if kind == "manifests" {
 				kept = append(kept, object.Key)
 			}
@@ -205,44 +233,56 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 			}
 		}
 	}
-	// Reading the manifests costs a request each, so it is for a store that has
-	// fonts and a sweep that may judge them.
-	if len(fonts) > 0 && !state.fonts && !found.partial {
-		named := map[string]bool{}
-		readAll := true
-		for _, key := range kept {
-			sums, err := readManifest(ctx, assets, key)
-			if err != nil {
-				readAll = false
-				w.Log.Warn("a fonts manifest could not be read, so no font of this store is removed", "store", uri, "manifest", key, "error", err)
-				break
-			}
-			for _, sum := range sums {
-				named[subtitles.FontKey(sum)] = true
-			}
-		}
-		if readAll {
-			for _, object := range fonts {
-				if !named[object.Key] {
-					remove = append(remove, object)
-				}
-			}
-		}
-	}
 	removed := map[string]int{}
-	var failure error
-	for _, object := range remove {
-		var gone bool
-		if gone, failure = w.deleteAsset(ctx, locks, uri, assets, object.Key, state.began); failure != nil {
-			break
-		}
-		if gone {
-			removed[assetKind(object.Key)]++
-		}
+	spared, failure := w.deleteOrphans(ctx, locks, uri, assets, remove, state.began, removed)
+	// A font is reached only through a manifest, so the fonts are judged last, by
+	// every manifest that stays: one meant to be removed and spared included.
+	if failure == nil && len(fonts) > 0 && !state.fonts && !found.partial {
+		orphans := w.unnamedFonts(ctx, uri, assets, fonts, append(kept, spared...))
+		_, failure = w.deleteOrphans(ctx, locks, uri, assets, orphans, state.began, removed)
 	}
 	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"], "images", removed["images"],
 		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"])
 	return failure
+}
+
+// deleteOrphans removes each object that is still wanted by nothing, counts by
+// kind those it removed, and returns the manifests it spared. It stops at the
+// first failure.
+func (w *Worker) deleteOrphans(ctx context.Context, locks *assetLocks, uri string, assets store.Store, orphans []store.Object,
+	began time.Time, removed map[string]int) (spared []string, err error) {
+	for _, object := range orphans {
+		gone, err := w.deleteAsset(ctx, locks, uri, assets, object.Key, began)
+		if err != nil {
+			return spared, err
+		}
+		kind := assetKind(object.Key)
+		switch {
+		case gone:
+			removed[kind]++
+		case kind == "manifests":
+			spared = append(spared, object.Key)
+		}
+	}
+	return spared, nil
+}
+
+// unnamedFonts are the fonts that none of the manifests names. Reading them
+// costs a request each, so it is for a store that has fonts and a sweep that may
+// judge them. With one that can't be read, no font is unnamed.
+func (w *Worker) unnamedFonts(ctx context.Context, uri string, assets store.Store, fonts []store.Object, manifests []string) []store.Object {
+	named := map[string]bool{}
+	for _, key := range manifests {
+		sums, err := readManifest(ctx, assets, key)
+		if err != nil {
+			w.Log.Warn("a fonts manifest could not be read, so no font of this store is removed", "store", uri, "manifest", key, "error", err)
+			return nil
+		}
+		for _, sum := range sums {
+			named[subtitles.FontKey(sum)] = true
+		}
+	}
+	return slices.DeleteFunc(fonts, func(font store.Object) bool { return named[font.Key] })
 }
 
 // deleteAsset removes an orphan of the sweep's listing unless it has been put
@@ -379,9 +419,10 @@ func (a *assetLocks) close() {
 	}
 }
 
-// assetWanted asks Postgres about one object: whether the item names the image,
-// whether the source's current version has the object, and whether a job of the
-// source (for a font, any fonts job) is writing it or ended since the sweep began.
+// assetWanted asks Postgres about one object: whether its copy is unchecked,
+// whether the item names the image, whether the source's current version has the
+// object, and whether a job of the source (for a font, any fonts job) is writing
+// it or ended since the sweep began.
 func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began time.Time) (bool, error) {
 	if kind == "fonts" {
 		var running bool
@@ -394,9 +435,15 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		return false, nil // No item or source has this id.
 	}
 	if kind == "images" {
-		var named bool
-		err := w.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM items WHERE id = $1 AND primary_image_key = $2)", uid, key).Scan(&named)
-		return named, err
+		var wanted bool
+		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM items WHERE id = $1 AND (
+			primary_image_key = $2 OR EXISTS (
+				SELECT 1 FROM media_sources source WHERE source.item_id = items.id
+				AND NOT EXISTS (SELECT 1 FROM checked_sources checked WHERE checked.id = source.id
+					AND checked.reading_state IN `+tracksKnown+`)
+			)
+		))`, uid, key).Scan(&wanted)
+		return wanted, err
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT kind FROM subtitle_jobs WHERE source_id = $1
 		AND (state IN ('queued', 'running') OR (kind = 'fonts' AND ended_at >= $2))`, uid, began)
@@ -413,15 +460,29 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		}
 	}
 	src := media.Source{ID: id}
-	var streams []media.MediaStream
-	err = w.Pool.QueryRow(ctx, "SELECT object_etag, streams FROM media_sources WHERE id = $1", uid).Scan(&src.ETag, &streams)
+	// One statement: asked in two, a copy checked in between would answer no to
+	// both. No reading means its tracks are unknown.
+	var reading *media.Reading
+	var beside library.Besides
+	err = w.Pool.QueryRow(ctx, `SELECT object_etag,
+			(SELECT COALESCE(checked.tracks, '{}'::jsonb) FROM checked_sources checked
+				WHERE checked.id = media_sources.id AND checked.reading_state IN `+tracksKnown+`), `+library.BesideColumn("media_sources")+`
+		FROM media_sources WHERE id = $1`, uid).Scan(&src.ETag, &reading, &beside)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	for _, stream := range streams {
+	if reading == nil {
+		return true, nil
+	}
+	besideStreams, unknown := beside.Streams()
+	if unknown && kind != "chapters" {
+		return true, nil
+	}
+	src.Streams = append(reading.Streams(), besideStreams...)
+	for _, stream := range src.Streams {
 		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
 			return true, nil
 		}
@@ -429,7 +490,7 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	return key == subtitles.FontsKey(src.ID, src.ETag) || path.Dir(key) == library.ChapterDir(src.ID, src.ETag), nil
 }
 
-func busyKey(prefixes []string, key string) bool {
+func keyUnder(prefixes []string, key string) bool {
 	for _, prefix := range prefixes {
 		if strings.HasPrefix(key, prefix) {
 			return true

@@ -157,6 +157,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 		return nil, err
 	}
 	var keyframes [][2]int64 // [time in ticks, cluster's offset] of the video's.
+	points := 0              // Of every image track together.
 	ebmlChildren(cues, func(id uint32, point []byte) {
 		if id != mkvCuePoint {
 			return
@@ -192,12 +193,18 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 			if number == video {
 				keyframes = append(keyframes, [2]int64{int64(time) * unit / 100, base + int64(cluster)})
 			} else if i, ok := byNumber[number]; ok {
+				if points++; points > maxImageCuePoints {
+					continue
+				}
 				track := found[i]
 				track.Points = append(track.Points, [4]int64{int64(time) * unit / 100, base + int64(cluster), int64(relative), 0})
 				found[i] = track
 			}
 		}
 	})
+	if points > maxImageCuePoints {
+		return nil, &Limit{What: imageCueLimit}
+	}
 	slices.SortStableFunc(keyframes, func(a, b [2]int64) int { return cmp.Compare(a[1], b[1]) })
 	for i, track := range found {
 		if len(track.Points) == 0 {

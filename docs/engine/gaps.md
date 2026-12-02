@@ -18,16 +18,14 @@ Known gaps of the carried-over code, as facts for whoever plans and designs. Not
 - **A spec is built from a request's query string** (`playback.ParseParams`, `Query`, `MasterURL`), validated every time. The product wants it built from a stored plan.
 - **The decision reads another server's device statement** (`playback.ParseRequest`, `Decide`) and answers in its shapes and reason names.
 - **Viewers and stops are keyed by a play session, a user and a device** as the earlier API named them (`transcode_viewers`).
-- **Stored tracks and chapters keep the earlier server's field names** (`media_sources.streams` and `.chapters`), labels such as `VideoRangeType` and menu titles included.
+- **Stored tracks and chapters keep the earlier server's field names** (`readings.tracks` and `.chapters`), labels such as `VideoRangeType` and menu titles included. Chapter starts are now milliseconds and an absent name is null.
 - **Tests replay recorded observations in `compat/captures/`**, including the device statement most transcode tests use.
 - **The engine's log lines, metrics and refusal reasons** use the earlier API's words.
-- **The engine still takes one file to a title.** A title may now have several `media_sources` rows (versions, copies, hidden ones): `library.Sources.Source` takes the first by ID, hidden or not, when none is named, and `library.MarkUnreadable` writes every row of the item.
-- **What was read of a file is not cleared when its content changes.** A scan gives a replaced file's row its new version and leaves `streams`, `keyframes`, `chapters` and `image_cues` as they were. A new row has none: nothing reads a film a scan finds.
 - A database of the earlier server is not migrated.
 
-## No program runs it
+## Playback work is not wired
 
-The earlier server's command went with it, and with it the wiring of a worker: registering and showing itself (`Worker.Present`, `Run`, `RunSubtitles`, `RunChapterImages`), the liveness connection's own URL, serving metrics, pool size, capacity and budget settings, and queueing chapter pictures after films are read. The tag `pre-rebuild` has it (`cmd/jellyscale/main.go`). Nothing decides when a film is read, or read again, either: `library.ReadFilm` and `ListSidecars` read one film when asked.
+The new worker role scans films and reads their facts in the background. It does not yet run the carried-over transcode, subtitle or chapter-picture jobs: registering and showing a transcode worker (`Worker.Present`, `Run`, `RunSubtitles`, `RunChapterImages`), the liveness connection's own URL, serving metrics, pool size, capacity and budget settings, and choosing when chapter pictures are wanted are not wired. The tag `pre-rebuild` has the earlier command (`cmd/jellyscale/main.go`).
 
 Some of the engine now has **no caller and no test**, because only the earlier server called it: `transcode.Register` (a process that is no worker showing itself), `LivenessHeartbeat`, `WorkerAlive` and `ReadWorkers` (what a play can be offered), and `Jobs.Init` and `playback.CanRecode` (the fallback of a copy).
 
@@ -47,12 +45,11 @@ These were proven only through the earlier server's routes, command or scanner, 
 | Which audio and subtitle a film starts with, and which tracks a viewer's languages hide | Removed: the rules followed another server | JS-316, designed anew | `audio_default*`, `subtitles_default*`, `hide_tracks*`, `original_language*`; `internal/spec` `audio_default`, `subtitle_default`, `language` |
 | Subtitles reach a player: text in each format and time window, with its timestamp map; a stored track served with no worker; with no worker, nothing offered that can't be delivered; an asset store that can't be opened or never answers hides tracks and hangs nothing | Extraction, formats and windows (`internal/subtitles`), `FetchSubtitle` | JS-314 | `subtitles_integration`, `outage_subtitles` |
 | Fonts are offered only once stored; one lost is made again; one that can't be read whole is answered empty | `FetchFonts`, `StartFonts` | JS-314 | `external_subtitles`, `subtitles_test` |
-| A film's subtitle files that are added, changed or removed are noticed without reading the film, and nothing is converted until asked; an image file found unreadable stays hidden until it changes | `ListSidecars` (numbers kept, never reused; a bad file hidden until it changes) | JS-304, JS-314, JS-315 | `external_subtitles`, `external_image_subtitles`, `external_image_hidden` |
+| A film's subtitle files that are added, changed or removed are noticed without reading the film, and nothing is converted until asked; an image file found unreadable stays hidden until it changes | `ReadBeside` and the files' own readings (numbers kept, never reused; a bad file hidden until it changes) | JS-304, JS-314, JS-315 | `external_subtitles`, `external_image_subtitles`, `external_image_hidden` |
 | A PGS track or a `.sup` beside a film is sent as the file it is now, with ranges, whole even when replaced since it was listed; VobSub and DVB are drawn | `FetchSup`, drawing | JS-315 | `image_subtitles`, `external_image_subtitles`, `external_sup_replaced` |
 | A play that draws an image track gets every image track stored, no other play starts an extraction, and no request of a play waits for it | `StartImageTracks` | JS-315 | `image_store*` |
 | A chapter's picture is listed and served only while it can be: the option on, the job done, the picture of the file as it is now | The chapter-picture job and its rows | JS-327 | `chapter_images` |
 | Each play's decision and its reasons can be seen, logged and counted once, with no title or path; a slow transcode's real speed is shown, held while paused | `Decide`'s reasons; `encode_speed` is recorded | JS-328 | `decision*`, `metrics`, `transcoding_info`, `transcoding_speed` |
-| A film is read once per revision; a better reader reads old films again; a reader killed mid-way leaves no ffprobe (the tools do die with their parent: `internal/mediatool`) | `ReadFilm` | JS-304 | `internal/library` `scan`, `probe_version`, `kill` |
 | A real worker under a container's CPU limit starts at it, and one starved by other processes lowers its figure and ends no job | The estimator, on a kernel the test fakes | JS-328 | `cmd/jellyscale` `capacity_learning` |
 | A worker's settings reach its row (cores, ceiling, pinned CPUs, helpers off, transcode budget), and settings that can't work stop the start | The worker's fields | JS-301, JS-318, JS-328 | `cmd/jellyscale` `cores*`, `worker_capacity`, `transcode_budget*`, `pool*`, `main` |
 | With the liveness lock on a URL of its own, behind a session-mode or transaction-mode pooler, workers are told alive and dead rightly or the log names the setting | Liveness over the proxy the tests drive | JS-321, JS-328 | `cmd/jellyscale` `liveness_url*` |
@@ -90,7 +87,6 @@ These were proven only through the earlier server's routes, command or scanner, 
 ## In the tests
 
 - No test in the merge queue fails if subtitle files beside a film on S3 are refused, or if a drawn image subtitle draws nothing.
-- No test fails if `library.ReadFilm` stores a failed read of a film's keyframes or cue points as "it has none" instead of leaving it unset, and nothing tries such a read again. That `ReadFilm` stores a failed read as unset was never proven (`ReadKeyframes` is tested to tell a failed read from a missing index; `ReadFilm` is not). That what is left unset is read again was proven only by the earlier scanner's tests, which left with it. JS-304 owes both proofs.
-- Tests put films' rows in the database with `internal/library/librarytest`, which reads each film with the engine and keeps none of a collection's rules. It proves nothing about reading a collection.
+- Tests put films' rows in the database with `internal/library/librarytest`, which reads each film, and the subtitle files beside it, with the engine and keeps none of a collection's rules. It proves nothing about reading a collection.
 - A fresh install logs an error on every asset sweep because the assets location does not exist yet.
 - [test-history.md](test-history.md) lists failures seen once and never explained.

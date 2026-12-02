@@ -75,9 +75,7 @@ func armHealingCut(t *testing.T, r *rig, key string, after int64, change func(*W
 func TestAHealedStoreCutDoesNotHideAWrongIndex(t *testing.T) {
 	r := newRig(t, nil)
 	r.copied(t, "film.mkv")
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET keyframes = ARRAY(SELECT CASE WHEN n = 1 THEN k ELSE k + 10000000 END FROM unnest(keyframes) WITH ORDINALITY AS t(k, n) ORDER BY n)"); err != nil {
-		t.Fatal(err)
-	}
+	r.updateReadings(t, "keyframes = ARRAY(SELECT CASE WHEN position = 1 THEN frame ELSE frame + 10000000 END FROM unnest(keyframes) WITH ORDINALITY AS entries(frame, position) ORDER BY position)")
 	armHealingCut(t, r, "film.mkv", recoveryCutAfter, func(*Worker) {})
 
 	_, _ = r.fetch(t, r.jobs(t), psid(0), 0)
@@ -89,10 +87,10 @@ func TestAHealedStoreCutDoesNotHideAWrongIndex(t *testing.T) {
 	if !strings.Contains(reason, "keyframe index is wrong") || strings.Contains(reason, "unexpected EOF") {
 		t.Errorf("the failed job's reason is %q, want the wrong index rather than the healed cut", reason)
 	}
-	if got := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); got != 0 {
+	if got := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); got != 0 {
 		t.Errorf("the wrong index was kept (%d entries): the copy cannot fall back", got)
 	}
-	if got := r.count(t, "SELECT cardinality(dropped_keyframes) FROM media_sources"); got != 9 {
+	if got := r.count(t, "SELECT cardinality(dropped_keyframes) FROM checked_sources"); got != 9 {
 		t.Errorf("the dropped index has %d entries, want the original 9 for the viewer's playlist", got)
 	}
 }
@@ -217,7 +215,7 @@ func TestAHealedStoreCutDoesNotMakeAnInputThatEndsEarlyRetryable(t *testing.T) {
 	if states := r.states(t); len(states) != 1 || states[0] != "failed" {
 		t.Errorf("the jobs ended %v, want the one failed job and no fresh one within failureMemory", states)
 	}
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 9 {
 		t.Errorf("the index has %d keyframes after an input that ended early, want 9", n)
 	}
 }

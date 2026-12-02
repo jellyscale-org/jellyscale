@@ -126,12 +126,26 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string
 		return counts{}, nil, err
 	}
 	known.found = found
+	// Another version of a file unchecks its copy before anything is read of
+	// it, so that nothing read earlier is used even if this scan stops here.
+	err = held.transaction(ctx, func(tx pgx.Tx) error {
+		if err := uncheckListed(ctx, tx, found.files); err != nil {
+			return err
+		}
+		return uncheckListedBeside(ctx, tx, found.files)
+	})
+	if err != nil {
+		return counts{}, nil, err
+	}
 	if err := identify(ctx, found, scanner.Locations, known); err != nil {
 		return counts{}, nil, err
 	}
 	decided := known.follow(confirmed)
 	known.revealFound()
 	if err := known.writeBatches(ctx, held); err != nil {
+		return counts{}, nil, err
+	}
+	if err := known.writeBeside(ctx, held); err != nil {
 		return counts{}, nil, err
 	}
 	totals, lines := known.settle(decided)

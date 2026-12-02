@@ -58,7 +58,7 @@ func fillSup(ctx context.Context, src media.Source, films, assets store.Store, i
 	err = runFFmpeg(ctx, []string{"-nostdin", "-v", "error", "-i", input, "-map", "0:" + strconv.Itoa(index), "-c:s", "copy", "-f", "sup", file})
 	if err != nil && watched.failed.Load() {
 		// As in extractInside: only a film ffmpeg can't parse is the film's doing.
-		return fmt.Errorf("the film could not be read from the store: %v", err)
+		return watched.readError(err)
 	}
 	if err != nil {
 		return err

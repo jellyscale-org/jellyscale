@@ -91,12 +91,16 @@ func streams(fingerprint string) []media.MediaStream {
 func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) assetFilm {
 	e.t.Helper()
 	id := uuid.NewString()
-	raw, err := json.Marshal(st)
+	raw, err := json.Marshal(media.Reading{Tracks: st})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.exec("INSERT INTO items (id, run_time_ticks) VALUES ($1, 900000000)", id)
-	e.exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag, container, streams) VALUES ($1, $1, $2, 1, $3, 'mkv', $4)`, id, name+".mkv", etag, raw)
+	e.exec("INSERT INTO items (id) VALUES ($1)", id)
+	e.exec(`INSERT INTO media_sources (id, item_id, store_key, size, object_etag) VALUES ($1, $1, $2, 1, $3)`, id, name+".mkv", etag)
+	readingID := uuid.NewString()
+	e.exec(`INSERT INTO readings (id, kind, media_source_id, token, state, container, length_ms, tracks)
+		VALUES ($1, 'video', $2, $3, 'read', 'mkv', 90000, $4)`, readingID, id, etag, raw)
+	e.exec(`UPDATE media_sources SET reading_id = $2, checked_token = object_etag WHERE id = $1`, id, readingID)
 	return assetFilm{id, library}
 }
 
@@ -155,8 +159,12 @@ func (e *assetEnv) current(f assetFilm, v version) {
 	e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", f.id, v.image)
 }
 
-// remove deletes the item of a film that is gone, with its source.
-func (e *assetEnv) remove(f assetFilm) { e.exec("DELETE FROM items WHERE id = $1", f.id) }
+// remove deletes the item of a film that is gone, with its source and reading.
+func (e *assetEnv) remove(f assetFilm) {
+	e.exec("UPDATE media_sources SET reading_id = NULL WHERE item_id = $1", f.id)
+	e.exec("DELETE FROM readings WHERE media_source_id IN (SELECT id FROM media_sources WHERE item_id = $1)", f.id)
+	e.exec("DELETE FROM items WHERE id = $1", f.id)
+}
 
 func (e *assetEnv) expect(keys []string, present bool, why string) {
 	e.t.Helper()

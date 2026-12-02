@@ -5,6 +5,8 @@ go test ./...                               # Tests that need nothing outside Go
 test/integration.sh                         # Every Go test, with disposable Postgres, SeaweedFS, Garage and real ffmpeg
 INTEGRATION_SHARD=0/6 test/integration.sh   # One slice, as CI runs it
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
+test/browser.sh                             # The browser tier: Chromium and Firefox, with disposable Postgres and PocketID
+JELLYSCALE_BROWSERS=firefox test/browser.sh # One browser, as CI runs it
 ```
 
 The scripts, shards and CI are described in [engine/test-history.md](engine/test-history.md), with every past failure that taught something.
@@ -15,12 +17,30 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 - A test can fail. A bug's test is shown to fail without the fix.
 - A missing dependency fails a test, naming what is missing. It never skips.
 
-## Two tiers
+## Three tiers
 
 - `go test ./...` needs only Go.
 - A test that needs ffmpeg, Postgres, S3 or a font lives in a `*_integration_test.go` file tagged `//go:build integration`. The file name and the tag must agree: a mistyped tag hides a test without a skip.
 - The integration tier needs Docker, and ffmpeg with libx264, libx265, libsvtav1 and libass, and a font.
+- A test that needs a real browser lives in a `*_browser_test.go` file tagged `//go:build browser`, with the same rule for the name and the tag. The browser tier is the third; [below](#the-browser-tier).
 - Disposable infrastructure only, on Docker-assigned ports. Never a service already running on the machine.
+
+## The browser tier
+
+A browser check proves what a person sees in a real browser: a page at the server's address, and the identity provider's own pages, including its passkey step. It exists so that nothing that reaches a browser is called working on the strength of Go requests alone.
+
+- **Tool.** [Playwright](https://playwright.dev), the `playwright-core` package, version **1.65.2** (Apache-2.0, no dependencies, `npm audit` clean on 2026-12-01), pinned exactly in `test/browser/package.json` with `test/browser/package-lock.json` committed. It is the repository's only non-Go dependency, and nothing outside `test/browser/` uses Node. Browsers it installs for that version: Chrome Headless Shell 159.0.8154.6 (Playwright build `chromium_headless_shell-1255`), Firefox 159.0 (`firefox-1572`) and Playwright's ffmpeg (`ffmpeg-1013`, for its own video recording, installed with either). Safari and WebKit are not driven.
+- **How a check is written.** A Go test (`*_browser_test.go`, package `internal/testenv/browsertest` has the harness and the one smoke check) calls `browsertest.Each`, which runs it for each browser `JELLYSCALE_BROWSERS` names and at two screen sizes: `desktop` (1280 by 800) and `phone` (390 by 844 with touch). It starts a `Stack`: Postgres (from the script), a PocketID, the real server, and a `Front`, the address a browser reaches the server at: HTTPS on `localhost` with a certificate made for the run, behind a proxy that rewrites `Host` to the server's own address, and plain HTTP on `localhost` on another port. A Node scenario (`test/browser/scenarios/<name>.mjs`) runs as a subprocess, drives the browser and asks the Go test, over a small HTTP control channel, to run named steps (`pass.Run(..., steps)`) that change the server's or the provider's state between two browser steps. `JELLYSCALE_BROWSERS` empty or naming a browser the tier does not drive is a failure, never an empty run.
+- **Passkeys, with no person.** Chromium's own virtual authenticator, over the DevTools protocol (`WebAuthn.addVirtualAuthenticator`: resident key, user verification passing). Playwright's Firefox has none, so there Playwright's `context.credentials` answers the page's `navigator.credentials` calls: the page's script runs against it, and Firefox's own WebAuthn code is not exercised. PocketID is reached as `localhost`, because a WebAuthn relying party can't be an IP address. A scenario tells whether the provider asked for the passkey from the authenticator's signature counter, which rises by one for each assertion it signs (`passkeys.assertions()`).
+- **A phone.** Chromium gets Playwright's `isMobile` as well as the viewport and touch. Playwright's Firefox refuses `isMobile`, so its phone pass is the same viewport and touch (touch events and a coarse pointer, which the smoke scenario asserts) and nothing else: no mobile user agent, no visual-viewport scaling. `navigator.maxTouchPoints` stays 0 in Playwright's Firefox with touch on.
+- **A failed check** leaves, under `.results/<tree>/browser.d/<Test>-<browser>-<size>/` (or `$JELLYSCALE_LOG_DIR`): `page-<n>.png` for each open page, `console.log`, `network.log` (each request and answer), `error.txt`, `scenario.log`, `server.log` and `pocketid.log`. CI uploads them as `browser-logs-<browser>`.
+- **What is never done.** Nothing passes or fails on a time. The 30 seconds Playwright waits for a page to show something only ends a hang. No retry, no skip and no longer wait fixes a failing check. A missing browser, Node, Docker or image fails and says which.
+- **Running it.** `test/browser.sh` checks for docker, go, node 20 or later and npm, installs `test/browser` from the lockfile (`npm ci`), checks that each browser starts, and names what is missing with the command that installs it: `cd test/browser && npx playwright-core install chromium-headless-shell firefox`. It then runs the tier against a disposable Postgres, fails if any check did not run to its end in a browser and screen size it planned (`ran.txt`), and records `.results/<tree>/browser`. With `-run` arguments it runs just those and records nothing.
+- **CI.** The jobs `browser run (chromium)` and `browser run (firefox)` (timeout 20 minutes each) run in the merge queue beside the integration shards, and the job `browser` is the required check: it fails if either failed or was cancelled, or if a browser left no record of its passes (`test/check-browsers.sh`). A pull request without the `ci:full` label passes it at once, as it does `integration`. `lint-and-unit` runs `go vet -tags browser` and compiles the tier. A push to `main` fills the browser cache (`browser-cache`). The check must be listed among the repository's required checks (branch protection lists `lint-and-unit` and `integration`; `browser` is added there by whoever owns the settings).
+- **What CI downloads** per browser job: Playwright's browser zip from `cdn.playwright.dev`: Chrome Headless Shell 125.7 MiB (131,851,262 bytes) or Firefox 113.5 MiB (118,965,377 bytes), plus ffmpeg 2.2 MiB; `playwright-core` from npm, 3.1 MiB packed (14 MB unpacked); nothing through apt, because the runner image already has the system libraries both browsers load (see below); and the `postgres:18-alpine` (434 MB) and PocketID (126 MB) images from Docker. The browsers are cached under `playwright-<version>-<browser>-ubuntu-24.04`, so they are downloaded again only when the version changes. A cache saved by a merge-queue run is seen only by that run's branch; `main`'s cache, which every run reads, is filled by the push to `main` after the change lands, so every queue run until then downloads the browser (5 seconds on the runner: see Time).
+- **Storage.** On disk, Chrome Headless Shell 282 MB, Firefox 317 MB, ffmpeg 5 MB, `node_modules` 14 MB. The caches hold those (compressed by the cache).
+- **Time.** Measured on one 16-thread workstation with warm caches: 5 to 7 seconds for each pass (the stack, a registered passkey, two sign-ins and a server restart), 25 seconds of tests for the four passes, 43 seconds for `test/browser.sh` from `npm ci` to its report. On a CI runner (the Chromium job of the first merge-queue run, cold caches): `npm ci` and the browser download 5 seconds, `test/browser.sh` 27 seconds with both Docker images pulled. The Firefox job is expected to cost the same; read its figure from a run and write it here.
+- **Updating.** `cd test/browser && npm install --save-exact playwright-core@<version> --ignore-scripts`, read the release notes for the browsers it brings, run `npm audit`, install the browsers it names (`npx playwright-core install chromium-headless-shell firefox`), run `test/browser.sh`, and commit `package.json` and `package-lock.json` with this page's versions. The browsers move with the package, so the CI caches renew on their own. A browser or provider that changes its pages (PocketID's buttons and wording are in `test/browser/scenarios/`) breaks a scenario, which is the check working.
 
 ## Rules that came from failures
 
@@ -31,11 +51,17 @@ These classes of test caused most of the failures that reached the merge queue.
 - **Wait for your own state.** In a forced interleaving, every wait is for a state only the test's next step can end, asked of the one session it means, never of "any session that waits": background work asks for the same rows.
 - **Leave the shared database as the migrations made it.** A trigger, function or setting a test adds is removed in a cleanup registered before it is made.
 - **A test that shortens a production timing says what that could hide**, and when the claim is about how soon something happens, one test runs at the production timing.
-- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed.
+- **Run whole packages.** A change is verified by the whole of every package it touches, never by a name filter: filters repeatedly missed the test that failed. Until the whole of `internal/transcode` fits an agent's time, run its unit tier and all of every file you touched or whose helper you changed; the merge queue runs the rest.
 - **ffmpeg 6.1 behaves differently.** CI runs the oldest supported ffmpeg, and a newer local one hides what it does differently. Run tests of ffmpeg arguments, probing or fixtures under `test/ffmpeg61.sh` before the queue does.
 - **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole package, not alone.
 - **Concurrency needs real processes or real contention.**
 - **A CI failure is never fixed with a skip, a retry or a longer timeout.** A test that fails beside others and passes alone is fixed at its cause.
+
+- **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
+- **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
+- **Never assert a count of bytes an asynchronous reader took.** Assert which ranges were opened.
+- **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error.
+- **Fix the class.** When a cause is proved, search for its siblings and fix them in the same change, or list each with why it is safe.
 
 ## Recording a failure
 
@@ -47,6 +73,89 @@ A failure that taught something is recorded here, under this heading, with the d
 
 - Cause: `pg_blocking_pids` names direct blockers only. The second waiter on a row waits for the first, not for the holder. Seen in Postgres 18: the first waits on `transactionid`, blocked by the holder; the second on `tuple`, blocked by the first.
 - Changed: `queueIn` counts every session waiting behind the holder, queued ones included. The test then fails on a finish that reads the code and deletes it without checking that it deleted it.
+
+### 2026-12-01: a rescan test named the readers' own failures, and its films could not be read
+
+`TestARescanReadsNoFileThatDidNotChange` failed in a merge-queue run: the report named `Nr 03` ("it is not a video that can be read"), `Nr 01` ("the store refused access") and `Nr 02` ("reading it failed"), though only `Nr 01` had been made unreadable.
+
+- Cause: a test, in two parts. It made a film unreadable and scanned while the readers' first reads of its three films could still be to come, so a reader that read the now unreadable file recorded the refusal. And its films were `filmSet`'s random bytes, which are not a video: the readers' own first reads of them fail (`not a video`, `reading it failed`) and the report names them. It passed only when the scenario ended before any reader had claimed a film.
+- Shown: with the first `-show_format` probe of every film held until the scan had run (a stand-in `ffprobe` in the worker's `PATH`), the unchanged test fails with the three lines above. With only a wait until the readers have nothing left to do, and the same random films, it still fails (the readers' failures are in the report whatever else happens). With real films and no wait, held the same way, it fails with `the store refused access` for the film made unreadable. With real films and the wait it passes, held and not held.
+- Changed: the films are `smallFilm`s (three colours, so three films) and the test waits until the readers have nothing left to do before it makes one unreadable, and again after the rescan before it reads the report: the readers are asynchronous, so a report read right after the scan could not yet hold a re-read's line, and a scan that re-queued unchanged files passed the test (a build whose scan unchecks every listed file now fails it, because the readers never come to rest). The assertions are as they were.
+- A film of random bytes is for tests about the scan. A test that says anything about what the readers did, or that the report holds no reading line, needs a real film.
+- Siblings, over the whole of `internal/collection`: every test was run twice more, once with each first probe held until after the test's next scan (the readers late), and once with the readers made to finish after every scan (the readers early). The only failure was `TestARescanWritesNoTitleOrFileRowThatDidNotChange` with 50 films held 6 s each, whose wait outlasted its own bound; with a 2 s hold it passed. All other tests passed both ways. Why each is safe: the tests that start a worker, then change or make unreadable a file, assert titles, versions and narrow report lines (joined or split, hidden, held, waiting for films, a suggestion that films are gone), never a reading line, and a reader's refusal or find of a gone file cannot change those. The tests that take marks or states of the rows (`TestAFolderThatNamedAFileGoesOnNamingIt`, `TestARescanWritesNoTitleOrFileRowThatDidNotChange`) wait for the readers to be at rest. The tests that read the whole report (`TestAKilledReaderLeavesNoToolAndAnotherWorkerTakesOver`, `TestAStoreFaultOnARereadIsNotReportedOnceTheRereadSucceeds`, `TestTheReportSaysWhatWasReadOnce`, the reupload test) use real films and wait for the read first.
+
+### 2026-12-01: a check still running saw a loss of its own
+
+`TestAFilmFoundAgainThatVanishesAgainQueuesAnotherScan` failed once in a whole run of `internal/collection`: `no the loss within 1m30s`.
+
+- Cause: its setup waited only for the one film it replaces, then removed three others whose first checks could still be to come. A check that finds its file gone before the scan has written the film as held rightly records that too. A held copy is not checked again, so more than one copy stayed missing and "exactly one" never came.
+- Shown: with the first probe of one of the three held until the scan had run, it fails with the same message, all four copies missing, the replaced one among them: the awaited sighting was recorded.
+- Changed: the setup waits until the readers have nothing left to do before it removes a film.
+
+### 2026-12-01: a further scan was blamed for the readers' first checks
+
+`TestAFolderThatNamedAFileGoesOnNamingIt/disk` failed again with `a further scan rewrote rows`.
+
+- Cause: its scenario runs faster than the readers' 2 s poll. In 25 instrumented runs none of its three films had been claimed when the marks were taken, so whether the first checks fell between the marks and the comparison turned on timing. Forced between them, with a trigger logging every update of a file's row, the only writes were the three checks' commits; the scan wrote nothing.
+- Changed: the test waits until no copy is unchecked or leased and no reading waits or is leased before it takes the marks.
+- `TestARescanWritesNoTitleOrFileRowThatDidNotChange` took marks the same way with no such wait. It was not seen to fail by chance; with the first probes held until after the marks, it fails with `a rescan of an unchanged collection rewrote rows`. It now waits too.
+- An instrument that writes has to be allowed to: the first trigger logged to a table the server's user could not write, so every check rolled back and looked like a reader that never ran.
+
+### 2026-11-30: a check of a disguised subtitle file passed without the fix
+
+A check that a manifest under a subtitle's name opens no other file passed on a build that didn't confine ffmpeg.
+
+- Cause: its canary was named `.srt`. ffmpeg's DASH demuxer follows a manifest to a local file, but refuses a segment whose extension is not a media one, so the canary was safe for a reason the server had no part in.
+- Changed: the canary is named `.mp4`. Without the confinement the conversion then returned the canary's text.
+- A canary has to be one the tool would open if nothing of ours stopped it.
+
+### 2026-11-30: ffmpeg read every Tags element a SeekHead named
+
+A film whose second SeekHead named 300 Tags elements cost 331 requests of its store, with the description's own reads already capped. ffmpeg 9.0.2 reads each of them, and nothing bounded the requests a tool made of its input: the design's cap had not been built. The tools of one attempt are now capped at 64 requests and 2 GiB. On SeaweedFS the same film also showed a few resumed requests, which the cap does not count.
+
+### 2026-11-30: a claim that wrote the file's row moved a background write into a check
+
+`TestAFolderThatNamedAFileGoesOnNamingIt`, which expects a further scan to rewrite no row, failed 3 runs of 3 once the claim of a first read wrote the file's row at once. The row was written by a read running behind the scan, not by the scan. A first read now holds its lease on its reading only, and writes the file's row when it ends, as before. The check still takes its rows while reads may be running, so it can fail this way again.
+
+### 2026-11-29: MP4 chapter parity exposed two ffmpeg timing details
+
+Parity runs differed on UTF-16 names and on a track whose timescale differed from the movie's.
+
+- Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
+- Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
+
+### 2026-12-02: a renewal the test released had not applied when the test read its result
+
+`TestRenewalUpdatesAccountsWhenLastGrantEndedWithPendingCode` (`internal/people`) failed in a merge-queue run on a 2-CPU runner, on a change that touched no sign-in code: `dev2 isOperator = true, want false (renewal should have updated accounts.groups despite ended grant)`.
+
+- Cause: a test. It held the renewal's account lock on its way to Postgres, released it and at once made the second device and read its status. A comment said the device waits behind the lock, but a held statement has not reached Postgres, so nothing made it wait: the renewal had to win a race.
+- Forced: with the release let go 3 s late, the unchanged test failed with the same message.
+- Application: not at fault. With the second device made before the renewal applied, it was an operator until then and not after.
+- Forced across the package, unchanged: a periodic check every 200 ms and every held step let go 1 s late failed five tests. This one, and four that leave a sign-in due on purpose and assert on it while the next check may start: `TestOlderRenewalDoesNotClearPendingGroupsRecheck`, `TestARenewalOverlappingADisagreeingSignInLeavesStatusUnconfirmed`, `TestNothingButAClearAnswerSettlesADisagreement` and `TestAWhollyOlderRenewalDoesNotSettleADisagreement`.
+- Changed, this test: it waits for the check to end. So does the stale-renewal case of `TestOverlappingSignInsAndRenewalsKeepNewestOperatorStatus`, whose wait for "nothing due" held before the renewal had applied.
+- Changed, the four: `endPassAndHoldChecks` queues for the right to check while the held pass has it, so none starts until the test says. `TestOverdueAccountCheckReportsDelayed` made a grant overdue under a running check; it now holds the checks first.
+- Changed, the fakes: their ID tokens carry a groups claim naming none, so a sign-in leaves nothing due. A test of a missing claim takes it out. This closes the exposure of the entry below on `TestSubjectChangedOnRefreshKeepsTheAccount`.
+- Under the same forcing the changed tree passed (the shard `rest`, which holds the package). Each of five wrong builds failed the changed tests it was run against.
+- Rule of thumb: after releasing a held check, wait for the check's end (`awaitPassOver`), not for a state that may already hold. If it leaves something due, use `endPassAndHoldChecks`.
+
+### 2026-12-01: the browser jobs' apt step spent five minutes downloading libraries the runner already had
+
+In the first merge-queue run of the browser tier, `browser run (firefox)` failed in `test/apt.sh` after 5 minutes (`has timed out`), and `browser run (chromium)` passed it after 195 seconds. The step existed to install each browser's system libraries.
+
+- Cause: the runner image already had them. Chromium's step: `2 upgraded, 0 newly installed, 21 reinstalled`, 7.6 MB, fetched at 51 kB/s from the runner's mirror (2 min 5 s); `--reinstall` in `test/apt.sh` downloads packages that are installed. Firefox's list had `libavcodec60`, which Playwright lists for media playback: it brought 31 new packages (ffmpeg's codecs) and 37 MB in all, which never finished. Firefox links no `libavcodec`: `libxul.so` only names it to `dlopen` when a page plays media, and the check does not.
+- Shown: in a bare `ubuntu:24.04` container with the Firefox list less `libavcodec60` (107 packages installed, 106 `.deb` files, 37.9 MB, against 151, 150 and 68.2 MB with it), Playwright's Firefox ran the smoke check, desktop and phone, to the end.
+- Not this tier's: the shards' `dpkg` failure in the same run (`mesa-va-drivers` 25.2.8-0ubuntu0.24.04.4 `depends on mesa-libgallium (= ...04.4)`, but the cached files also hold `.04.5`) comes from ffmpeg's package closure and a cache restored from an older runner image; `test/apt.sh` falls back to the mirror. Neither browser's list pulls `mesa-va-drivers`; Chromium's does pull `mesa-libgallium` (through `libgbm1`), so a cached Chromium install could have met the same mix.
+- Changed: no apt step in the browser jobs. A library the image lacks fails `test/browser.sh`, with the browser's own message naming it and the command that installs it.
+
+### 2026-12-01: a renewal that ran before the test made its check due was presented again a minute later
+
+`TestSubjectChangedOnRefreshKeepsTheAccount` (`internal/people`) failed in a merge-queue run after 116.69 s with `the server presented refresh tokens [refresh-first refresh-other-person ... ], want the one it was given: [refresh-first]`: one `refresh-first` and 12 `refresh-other-person`. The same tree had passed twice.
+
+- Cause: a test: the application did what the design says. A fake sign-in whose ID token has no `groups` claim leaves operator status unknown, so the server makes the account's grant due at once. The server's first check, which starts with the server, then renews it at any time, not only after the test's `makeChecksDue`. When that renewal ran after the test queued the other person's answer and finished before `makeChecksDue`, it stored `refresh-other-person` and scheduled the next check in 5 minutes, as the design says for a renewed ID token that names another person. `makeChecksDue` then made the grant due again; the next check, a minute later, presented the stored token, got a 500 (no answer queued) and, as for a lost answer, presented it every 5 s for the 60 s the provider accepts a rotated token: 1 + 12 presentations, in 116 s.
+- Forced, with the test unchanged: the server's first check started 4 s late and `makeChecksDue`'s statement ran 10 s late (a starved runner), and it failed with the same message, 13 presentations, in 117.6 s. Alone and unforced it passes in 62 s, and with the provider answering 3 s late.
+- Changed: the first sign-in of the test names its groups (an empty list: a groups claim that is present, even empty, counts as known to the server), so its grant is not due until the test makes it due. Under the same forcing it passed in 60.9 s with one renewal. A build that skips the subject check still fails it (`isOperator is true`), and so does a build that leaves the grant due after a mismatch (the same 13 presentations).
+- A subject that changes on renewal does not end the grant: it is checked again in 5 minutes. The test's one presentation holds only inside that time.
+- A test that signs in on the fake provider with no groups, and then counts or queues renewals while the server's own check runs free, has this exposure. `TestSigningOutOneDeviceLeavesTheOthersWhenOlderGrantsHaveExpired` is one, and no assertion in it depends on the count. Sign in with groups, or hold the checks as `serveWithChecksHeld` does.
 
 ### 2026-12-01: a seek's count of film bytes grew with how late ffmpeg's next request was answered
 
@@ -78,7 +187,12 @@ Two sign-in tests stopped in their setup with `PocketID made no client secret`, 
 
 - On a 16-CPU machine with ffmpeg 9.0.2 it failed 10 runs of 10, both on the tree before the earlier server was removed and on the tree after. With ffmpeg 6.1 (`test/ffmpeg61.sh`) on the same 16 CPUs it failed 2 of 2.
 - With ffmpeg 6.1 on 4 CPUs (`JELLYSCALE_TEST_CPUS=0-3`) it passed 3 of 3, and it passed in the two merge-queue runs of the same day whose records were read.
-- Cause not found. Nothing changed: until it is, run this test as CI does before reading its failure as a change's.
+- Cause not found then: until it was, the advice was to run this test as CI does before reading its failure as a change's.
+- Cause found 2026-12-01. The test's three one-slot workers were all busy at the seek: the first job and helpers for the chunks at 4 and 8. The helper it watched was the one at 8, which had stored nothing (its next segment, 8, already met "6 or later"). The seek cancels the first job (the viewer who stayed had been served segment 0 from the store, so their row named no job). The database then counts its slot free, but its worker hears of the cancel only at the check before its next store write, or at its next heartbeat (3s). The seek came about 0.25s after a heartbeat, the one that queued the helper at 8, so the next was about 2.75s away. The rig's queue timeout is 5s, and after half of it (2.5s) the waiting request stops the furthest helper (`makeRoom`): the watched one. The test passed only when segment 1 was stored first, which freed the worker about 2.35s after the seek.
+- CPUs decide that order through ffmpeg alone (ffmpeg 9.0.2, one run each). Pinned to 4 CPUs, the whole run passed; so did a run on 16 CPUs with only ffmpeg pinned to 4. A run pinned to 4 with only ffmpeg given 16 failed as above. Inferred, not measured: with more threads ffmpeg holds more frames before it finishes a segment, and under `-re` each held frame takes real time. The "slower than real time" speeds in these logs (0.34x, 0.46x) were first-heartbeat readings of jobs paced by `-re`. Capacity played no part: each test worker declares one slot and has a fake kernel.
+- The test now has five slots, so the seek takes a free one and nothing is preempted. It passed on 16 and 4 CPUs, and with ffmpeg's CPUs swapped both ways. It still fails, on 16 and on 4, against a build whose helper ends when any viewer is past its window (ffmpeg 9.0.2).
+- With ffmpeg 6.1 (`test/ffmpeg61.sh`), the subtest passed 10 of 10 on 16 CPUs and 10 of 10 on 2 CPUs (`JELLYSCALE_TEST_CPUS=0-1`) with five slots; with the old three slots it failed 3 of 3 on 16 CPUs (not run on 2). The whole parent test failed, with the helper ended and a viewer at its chunk left, once on 16 CPUs and once on 2, against a build whose helper ends when any viewer is past its window.
+- Not changed, and not reproduced with production timings: there half the queue timeout (3s) equals the heartbeat (3s). A cancel that lands just after a heartbeat, with no store write soon after and no other free slot, could stop a helper to make room that was about to be free.
 
 ### 2026-11-28: the lease fence test failed once
 
@@ -96,6 +210,17 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - Before reading such a failure as a change's, look for those log lines in the whole run, and at the machine's memory and load.
 - An out-of-memory kill anywhere in the service or scope that started a run can stop the run with it, without a test failing. The system journal says whether it did.
 
+### 2026-12-01: a sweep test failed with two objects stored, on a runner with few CPUs
+
+`TestAViewerWhoAsksForASpecBetweenTwoDeletesOfItsSweepKeepsEverySegmentTheirJobStores/posix/a_segment_already_deleted` (`internal/transcode`) failed in a PR run with `the job stored [.../0.mp4 .../init.mp4]: too few to take a viewer's request between the third delete and the rest`, after `transcode heartbeat failed ... timeout: context deadline exceeded`, `a finished segment is kept until it can be recorded ... the renewal was not answered` and `stopping ffmpeg reason="interrupted: the lease was not renewed in time"`. The seaweedfs and garage subtests of that run passed, and the code under test was unchanged.
+
+- Cause: the test, not the application. It is the rig's lease again (the entry above): a worker whose renewals are not answered for 2.85s (a 3s lease less lease/20) ends its job, and each renewal is bounded at 100ms. The film's job ended with the segments it had stored, and the test counted them.
+- Forced: a Postgres trigger that sleeps 150ms in every update of a running job's row once it has stored two segments, which only delays renewals (the test never reads a duration). The unchanged test failed 3 of 3 subtests with that message and that log. With the delay on every update from the start, it failed earlier, in the first fetch (`jobs kept ending without the segment`).
+- Not reproduced by CPU load alone: with the test and its Postgres pinned to 2 CPUs under 6 busy loops, and to 1 CPU under 16, it passed with no heartbeat failure (why is a guess, not measured: Linux may serve a process that mostly waits first). So what stalled the runner's database for about 3s is not shown; a disk or memory stall, as in the entry above, would fit.
+- Application: not at fault in what the log shows. Production bounds a renewal at 1.5s and cuts at 9.5s, and gives up on the same rule (the failover tests run workers with those timings; not re-run here). Not found: a rule that is too eager, or a missing retry (a failed renewal is retried at once and then every heartbeat/10 until the cut).
+- Changed: the test's worker keeps production's timings (10s lease, 3s heartbeat) as other tests do. Under the same forcing it passed 3 of 3. It still fails 3 of 3 against a build whose sweep deletes the rest of a spec without asking again for a viewer. What this hides: a lease given up at 3s while a sweep is under test; the lease tests cover that with the rig's timings. A database stalled for over 9.5s still ends the job, and that is right.
+- Not changed: 83 other uses of `r.worker(t, nil)` have the same 2.85s exposure when their job runs for seconds. The rig's default is one backlog item (BL-20261201-rig-worker-lease), decided after the pattern review, not 83 edits.
+
 ### 2026-11-29: a refused newcomer is admitted when the admission test is the first to use the kit's counter
 
 `TestAWatchedFilmsHoldDoesNotDependOnWhichRowsAreLive/helpers_only,_on_both_workers_(...)/sdr1080` (`internal/transcode`) fails with `a refused newcomer changed the jobs`: a helper is cancelled and a job queued.
@@ -104,3 +229,18 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - Seen on the tree before the storage change: 1 failure in 15 runs of the test in one process, the first. On a later tree it failed alone and passed after one earlier test that uses the counter.
 - It reached CI when added tests changed how `test/shard.sh` deals the package: no test before it in its process used the counter any more.
 - Changed: `watchedBy` numbers its viewers from 2^32, which `psid` does not reach. It then passed alone.
+
+### 2026-11-30: a UTF-16 chapter fixture hid names that were dropped
+
+Chapter names written as QuickTime writes UTF-16, whose length counts the byte order mark, were all dropped, while the UTF-16 parity tests passed.
+
+- Cause: the fixture wrote the number of UTF-16 units as the length, half the bytes a real entry states, so no fixture had a length that reached the end of its entry.
+- Changed: a test writes the length as QuickTime does. ffmpeg reads that many bytes after the mark, two past the text, and stops at a NUL; the `encd` box Apple's tools append supplies one. Without it ffprobe adds a stray character from the next entry, which jellyscale does not copy.
+
+### 2026-11-30: writing a row again did not change the order it is found in
+
+A test of two copies of one reading meant to have the database give the second copy first, and passed against code that depended on the order.
+
+- Cause: an update that changes no indexed column leaves the row's index entry where it was.
+- Changed: the test takes the copy off the reading and puts it back, which makes a new index entry.
+

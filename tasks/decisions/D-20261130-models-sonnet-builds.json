@@ -1,0 +1,11 @@
+{
+  "id": "D-20261130-models-sonnet-builds",
+  "date": "2026-11-30",
+  "by": "owner",
+  "task": "delivery",
+  "brief": "Which model builds, and what Gemini is used for, after the free models' record on film reading.",
+  "tradeoff": "Sonnet builds use more of the Claude allowance than free models.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The owner, to the lead's proposal that Sonnet 5.5 fixes and builds the complex parts, Gemini (the owner's Antigravity subscription) reviews independently, free models take only small simple jobs with their work checked, and Opus 5.5 is kept for what Sonnet fails twice and the final review of sensitive work: \"That sounds great. Let's do that.\" Replaces free-first building (D-20261129-free-model-speed-order) for complex work."
+}

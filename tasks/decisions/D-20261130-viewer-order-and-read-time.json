@@ -1,0 +1,11 @@
+{
+  "id": "D-20261130-viewer-order-and-read-time",
+  "date": "2026-11-30",
+  "by": "tech-lead",
+  "task": "JS-304; JS-308",
+  "brief": "Test and design questions from copy checking and reading, and the attempt time limit.",
+  "tradeoff": "Two slow reads can delay other new films for up to an hour per attempt; below a few Mbit/s a film with very large fonts still never finishes and is downloaded again on each retry; one more reader adds storage load.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The check that a second copy stays unchecked delays that copy's own check, so it proves another copy's read never checks it. A video clearly not found during a check queues one scan per missing sighting under the missing-side-file rule, recorded apart from a replaced file's version, reported as no longer there, and never confirming anything gone; other store faults retry and queue nothing. Viewer-first ordering, its check and its design text move to playing, which can add it without redoing stored work; the order checks, first reads, rereads, with leases, backoff and uncounted release, stays. A read or check attempt may run 60 minutes within the unchanged no-progress, request, byte and memory limits, with one extra reader that takes only checks of content already read."
+}

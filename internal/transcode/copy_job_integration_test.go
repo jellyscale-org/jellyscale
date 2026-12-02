@@ -37,7 +37,8 @@ func (r *rig) copied(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET keyframes = $1, video_end = $2, size = $3", keyframes, end, info.Size()); err != nil {
+	r.updateReadings(t, "keyframes = $1, video_end = $2", keyframes, end)
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1 WHERE id = $2::uuid", info.Size(), r.spec.Source); err != nil {
 		t.Fatal(err)
 	}
 	r.spec.Copy = true
@@ -121,7 +122,7 @@ func TestCopiedInputThatEndsEarlyFailsTheJob(t *testing.T) {
 			}
 			// The file is what its index says; it was cut short, which is no
 			// reason to doubt the index.
-			if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
+			if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 9 {
 				t.Fatalf("the index has %d keyframes after an input that ended early, want 9", n)
 			}
 			next := r.count(t, "SELECT next_segment FROM transcode_jobs")
@@ -170,7 +171,7 @@ func TestCopiedKillPathsEndFFmpeg(t *testing.T) {
 			end(t, r, j)
 			waitFor(t, "ffmpeg to exit", 15*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
 			// Stopping a copy says nothing of the index.
-			if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
+			if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 9 {
 				t.Errorf("the index has %d keyframes after the job was stopped, want 9", n)
 			}
 		})
@@ -184,9 +185,7 @@ func TestCopiedStreamWithAWrongIndexFailsAndIsReEncoded(t *testing.T) {
 	r := newRig(t, nil)
 	r.copied(t, "film.mkv")
 	// Every keyframe but the first, a second late: not where the file has them.
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET keyframes = ARRAY(SELECT CASE WHEN n = 1 THEN k ELSE k + 10000000 END FROM unnest(keyframes) WITH ORDINALITY AS t(k, n) ORDER BY n)"); err != nil {
-		t.Fatal(err)
-	}
+	r.updateReadings(t, "keyframes = ARRAY(SELECT CASE WHEN position = 1 THEN frame ELSE frame + 10000000 END FROM unnest(keyframes) WITH ORDINALITY AS entries(frame, position) ORDER BY position)")
 	var logs logBuffer
 	r.worker(t, func(w *Worker) { w.Log = logs.logger() })
 	// What the request is answered with is the caller's to decide (docs/engine/copy.md: the viewer goes on as a
@@ -196,7 +195,7 @@ func TestCopiedStreamWithAWrongIndexFailsAndIsReEncoded(t *testing.T) {
 	if reason := mustScalar(t, r, "SELECT error FROM transcode_jobs"); !strings.Contains(reason, "keyframe index is wrong") {
 		t.Fatalf("the reason is %q", reason)
 	}
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 0 {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 0 {
 		t.Fatalf("the index has %d keyframes after it was found wrong, want none", n)
 	}
 	source := mustScalar(t, r, "SELECT id::text FROM media_sources")
@@ -267,7 +266,7 @@ func cutAtTheLastKeyframe(t *testing.T, name string, keyframes int) {
 	if reason := mustScalar(t, r, "SELECT error FROM transcode_jobs"); strings.Contains(reason, "keyframe index is wrong") {
 		t.Fatalf("the reason is %q", reason)
 	}
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != keyframes {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != keyframes {
 		t.Fatalf("the index has %d keyframes after a cut input, want %d", n, keyframes)
 	}
 }
@@ -277,17 +276,12 @@ func cutAtTheLastKeyframe(t *testing.T, name string, keyframes int) {
 func TestCopiedStreamWithAFalseLastKeyframeIsDropped(t *testing.T) {
 	r := newRig(t, nil)
 	r.copied(t, "film.mkv")
-	mustExec := func(sql string) {
-		if _, err := r.pool.Exec(context.Background(), sql); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// The last keyframe, at 80 s, moved to 85 s.
-	mustExec("UPDATE media_sources SET keyframes = keyframes[1:8] || (keyframes[9] + 50000000)")
+	r.updateReadings(t, "keyframes = keyframes[1:8] || (keyframes[9] + 50000000)")
 	r.worker(t, nil)
 	r.fetch(t, r.jobs(t), psid(0), 0) //nolint:errcheck
 	waitFor(t, "the job to fail", 30*time.Second, func() bool { return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1 })
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 0 {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 0 {
 		t.Fatalf("the index has %d keyframes after a false last entry, want none", n)
 	}
 }
@@ -297,16 +291,14 @@ func TestCopiedStreamWithAFalseLastKeyframeIsDropped(t *testing.T) {
 func TestCopiedStreamWithAFalseLastKeyframeIsDroppedFromTheLastSegment(t *testing.T) {
 	r := newRig(t, nil)
 	r.copied(t, "film.mkv")
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET keyframes = keyframes[1:8] || (keyframes[9] + 50000000)"); err != nil {
-		t.Fatal(err)
-	}
+	r.updateReadings(t, "keyframes = keyframes[1:8] || (keyframes[9] + 50000000)")
 	r.worker(t, nil)
 	r.fetch(t, r.jobs(t), psid(8), 8) //nolint:errcheck
 	waitFor(t, "the job to fail", 30*time.Second, func() bool { return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'") == 1 })
 	if reason := mustScalar(t, r, "SELECT error FROM transcode_jobs"); !strings.Contains(reason, "keyframe index is wrong") {
 		t.Fatalf("the reason is %q", reason)
 	}
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 0 {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 0 {
 		t.Fatalf("the index has %d keyframes after a false last entry, want none", n)
 	}
 }
@@ -321,13 +313,13 @@ func TestDropKeyframesLeavesARescannedFile(t *testing.T) {
 	if dropped, err := r.sources.DropKeyframes(context.Background(), source, "an-older-etag"); err != nil || dropped {
 		t.Fatalf("a drop for another version of the file reported %v, %v", dropped, err)
 	}
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 9 {
 		t.Fatalf("the index has %d keyframes after a drop for another version of the file, want 9", n)
 	}
 	if dropped, err := r.sources.DropKeyframes(context.Background(), source, etag); err != nil || !dropped {
 		t.Fatalf("a drop for this version reported %v, %v", dropped, err)
 	}
-	if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 0 {
+	if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 0 {
 		t.Fatalf("the index has %d keyframes after a drop for this version, want none", n)
 	}
 }

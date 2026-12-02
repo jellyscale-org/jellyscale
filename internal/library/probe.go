@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
@@ -31,14 +34,20 @@ var imageSubtitleCodecs = map[string]string{"hdmv_pgs_subtitle": "PGSSUB", "dvd_
 
 // Probe is what a media file says about itself.
 type Probe struct {
-	Container    string
-	RunTimeTicks int64
-	Bitrate      int64
-	Width        int
-	Height       int
-	Streams      []media.MediaStream
-	// Chapters are the file's, as the item DTO lists them. Never nil once
-	// probed: an empty list means the file has none.
+	Container      string
+	RunTimeTicks   int64
+	Bitrate        int64
+	Width          int
+	Height         int
+	Picture        media.MediaStream
+	PictureNumber  int
+	PictureTrackID uint32
+	LengthMs       *int64
+	StartMs        *int64
+	Streams        []media.MediaStream
+	// Chapters are never nil once probed: an empty list means the file has none.
+	// ProbeInput keeps the carried-over DTO for its callers; ReadFilm replaces it
+	// with StartMs and a nullable Name for the reading's stored form.
 	Chapters []map[string]any
 	// Keyframes are the video's keyframe times, from ReadKeyframes. Nil: not
 	// looked for, or it failed and a later scan tries again. Empty: the file
@@ -48,9 +57,66 @@ type Probe struct {
 	// same clock as Keyframes. Set with them.
 	VideoEnd int64
 	// ImageCues are where the packets of the film's image subtitle tracks lie
-	// (Matroska only). Nil: not read, or the read failed and a later scan tries
-	// again.
+	// (Matroska only). Nil: not read.
 	ImageCues ImageCues
+	// An index past our limit is left empty, and says so.
+	KeyframesOverLimit, ImageCuesOverLimit bool
+	// And which limit it passed: its own on entries, or what a reading may take.
+	KeyframesLimit, ImageCuesLimit string
+	// Limits are jellyscale's bounds the reading hit while still succeeding,
+	// such as a name cut to fit. Each is reported to the operator.
+	Limits []string
+}
+
+// noteLimit records a bound the reading hit without failing, once each.
+func (p *Probe) noteLimit(what string, hit bool) {
+	if hit && !slices.Contains(p.Limits, what) {
+		p.Limits = append(p.Limits, what)
+	}
+}
+
+// readingStall ends a reading probe that stops making progress: a tool reading a
+// hostile or dead file must not hold its worker for the whole attempt. A
+// variable for the tests.
+var readingStall = 60 * time.Second
+
+// readingAddressSpace is what a reading probe may map: far above what a 4K
+// stream needs, low enough that a hostile file can't take the machine.
+const readingAddressSpace = 2 << 30
+
+// readingInput is the loopback input of a film being read. A probe given none
+// is a plain probe of a file the engine made.
+type readingInput struct {
+	served *atomic.Int64 // The bytes of the film the tool has been given.
+}
+
+func (reading *readingInput) progress() int64 {
+	if reading.served == nil {
+		return 0
+	}
+	return reading.served.Load()
+}
+
+// runProbe runs ffprobe. A reading's probe is confined to its input, runs at
+// the lowest priority, with one decode thread so that its memory does not grow
+// with the machine's cores, under the address-space bound, and is ended when it
+// stalls. args end with the input.
+func runProbe(ctx context.Context, args []string, reading *readingInput) (mediatool.Result, error) {
+	if reading == nil {
+		res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{})
+		if err != nil {
+			return res, fmt.Errorf("ffprobe: %w: %s", err, strings.TrimSpace(string(res.Stderr)))
+		}
+		return res, nil
+	}
+	// ffmpeg's own bound on a file's streams is under ours: it is raised to one
+	// past ours, so that a file within ours is read and one past it is told apart.
+	own := []string{"-threads", "1", "-max_streams", strconv.Itoa(maxTracks + 1)}
+	args = slices.Concat(own, mediatool.Confined(args[len(args)-1], mediatool.FilmFormats), args)
+	res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{
+		Background: true, Stall: readingStall, Progress: reading.progress, AddressSpace: readingAddressSpace,
+	})
+	return res, readingRun("ffprobe", res, err)
 }
 
 // wantsKeyframes: only the codecs playback copies need an index, and only
@@ -59,12 +125,7 @@ func (p Probe) wantsKeyframes() bool {
 	if p.Container != "mkv" && p.Container != "mp4" {
 		return false
 	}
-	for _, stream := range p.Streams {
-		if stream.Type == "Video" {
-			return playback.CopyCodec(stream.Codec)
-		}
-	}
-	return false
+	return p.Picture.Type == "Video" && playback.CopyCodec(p.Picture.Codec)
 }
 
 // sideData is what a stream says in its configuration; a Dolby Vision file's
@@ -91,10 +152,12 @@ type ffprobeOutput struct {
 	Format struct {
 		FormatName string `json:"format_name"`
 		Duration   string `json:"duration"`
+		StartTime  string `json:"start_time"`
 		BitRate    string `json:"bit_rate"`
 	} `json:"format"`
 	Streams []struct {
 		Index       int               `json:"index"`
+		ID          string            `json:"id"`
 		CodecType   string            `json:"codec_type"`
 		CodecName   string            `json:"codec_name"`
 		Profile     string            `json:"profile"`
@@ -113,8 +176,14 @@ type ffprobeOutput struct {
 		AvgFrame    string            `json:"avg_frame_rate"`
 		Tags        map[string]string `json:"tags"`
 		Disposition struct {
-			Default int `json:"default"`
-			Forced  int `json:"forced"`
+			Default         int `json:"default"`
+			Forced          int `json:"forced"`
+			HearingImpaired int `json:"hearing_impaired"`
+			VisualImpaired  int `json:"visual_impaired"`
+			Comment         int `json:"comment"`
+			AttachedPic     int `json:"attached_pic"`
+			// ffmpeg marks a video track that thumbnails the chapters.
+			TimedThumbnails int `json:"timed_thumbnails"`
 		} `json:"disposition"`
 	} `json:"streams"`
 	Chapters []struct {
@@ -125,14 +194,33 @@ type ffprobeOutput struct {
 
 // ProbeInput runs ffprobe on a path or URL.
 func ProbeInput(ctx context.Context, input string) (Probe, error) {
-	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-show_format", "-show_streams", "-show_chapters",
-		"-of", "json", "--", input}, mediatool.Options{})
+	probe, _, err := probeInput(ctx, input, false, nil, nil)
+	return probe, err
+}
+
+// streamTrackID parses ffprobe's container track ID (e.g. "0x1" in MP4), or 0.
+func streamTrackID(raw string) uint32 {
+	id, err := strconv.ParseUint(raw, 0, 32)
 	if err != nil {
-		return Probe{}, fmt.Errorf("ffprobe: %w: %s", err, strings.TrimSpace(string(res.Stderr)))
+		return 0
+	}
+	return uint32(id)
+}
+
+// probeInput reads a film's own description.
+func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden map[uint32]bool, reading *readingInput) (Probe, ffprobeOutput, error) {
+	args := []string{"-v", "error"}
+	if ignoreChapters {
+		args = append(args, "-ignore_chapters", "1")
+	}
+	args = append(args, "-show_format", "-show_streams", "-show_chapters", "-of", "json", "--", input)
+	res, err := runProbe(ctx, args, reading)
+	if err != nil {
+		return Probe{}, ffprobeOutput{}, err
 	}
 	var parsed ffprobeOutput
 	if err := json.Unmarshal(res.Stdout, &parsed); err != nil {
-		return Probe{}, fmt.Errorf("parse ffprobe output: %w", err)
+		return Probe{}, ffprobeOutput{}, fmt.Errorf("parse ffprobe output: %w", err)
 	}
 
 	duration, _ := strconv.ParseFloat(parsed.Format.Duration, 64)
@@ -150,12 +238,33 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 		Streams:      []media.MediaStream{},
 		Chapters:     chaptersOf(parsed),
 	}
+	if duration > 0 {
+		probe.LengthMs = media.Ptr(int64(duration * 1000))
+	}
+	if start, err := strconv.ParseFloat(parsed.Format.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
+		start = max(min(start, maxDuration), -maxDuration)
+		probe.StartMs = media.Ptr(int64(start * 1000))
+	}
+	videoNumber := 0
 	for _, stream := range parsed.Streams {
-		if stream.CodecType == "attachment" {
-			// Fonts, mostly. The scan lists them; a worker takes them out when
-			// somebody asks (subtitles.FillFonts).
+		videoOrdinal := videoNumber
+		if stream.CodecType == "video" {
+			videoNumber++
+		}
+		trackID := streamTrackID(stream.ID)
+		if (trackID != 0 && hidden[trackID]) || stream.Disposition.TimedThumbnails == 1 {
+			continue
+		}
+		title, titleCut := cutName(stream.Tags["title"])
+		language, languageCut := cutName(stream.Tags["language"])
+		probe.noteLimit("a name", titleCut || languageCut)
+		if stream.CodecType == "attachment" || stream.Disposition.AttachedPic == 1 {
+			// A cover is an attachment, never the film's picture.
+			fileName, fileCut := cutName(stream.Tags["filename"])
+			mimeType, mimeCut := cutName(stream.Tags["mimetype"])
+			probe.noteLimit("a name", fileCut || mimeCut)
 			probe.Streams = append(probe.Streams, media.MediaStream{
-				Index: stream.Index, Type: "Attachment", FileName: stream.Tags["filename"], MimeType: stream.Tags["mimetype"],
+				Index: stream.Index, Type: "Attachment", FileName: fileName, MimeType: mimeType,
 			})
 			continue
 		}
@@ -164,14 +273,18 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 			continue
 		}
 		entry := media.MediaStream{
-			Index:     stream.Index,
-			Type:      kind,
-			Codec:     stream.CodecName,
-			IsDefault: stream.Disposition.Default == 1,
-			IsForced:  stream.Disposition.Forced == 1,
-			Profile:   stream.Profile,
+			Index:              stream.Index,
+			Type:               kind,
+			Codec:              stream.CodecName,
+			IsDefault:          stream.Disposition.Default == 1,
+			IsForced:           stream.Disposition.Forced == 1,
+			IsHearingImpaired:  stream.Disposition.HearingImpaired == 1,
+			IsAudioDescription: stream.Disposition.VisualImpaired == 1,
+			IsCommentary:       stream.Disposition.Comment == 1,
+			Profile:            stream.Profile,
+			Title:              title,
 		}
-		if language := stream.Tags["language"]; language != "" && language != "und" {
+		if language != "" && language != "und" {
 			entry.Language = language
 		}
 		// Matroska has no bit rate field; mkvmerge and MakeMKV write it as a BPS tag
@@ -190,11 +303,17 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 			entry.IsInterlaced = slices.Contains([]string{"tt", "bb", "tb", "bt"}, stream.FieldOrder)
 			// Always set on a video, empty or not.
 			entry.ColorTransfer = media.Ptr(stream.Transfer)
-			// HDR10+ is in the frames, not the stream, so one is read, for
-			// the films that can have it.
+			// HDR10+ is in the frames, not the stream, so one is read for the
+			// real picture when it can have it.
 			side := stream.SideData
-			if stream.CodecName == "hevc" && stream.Transfer == playback.PQ && hasHDR10Plus(ctx, input) {
-				side = append(side, sideData{Type: hdr10PlusSideData})
+			if probe.Picture.Type == "" && (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
+				plus, err := readHDR10PlusInput(ctx, input, videoOrdinal, true, reading)
+				if err != nil {
+					return Probe{}, ffprobeOutput{}, err
+				}
+				if plus {
+					side = append(side, sideData{Type: hdr10PlusSideData})
+				}
 			}
 			addRangeLabels(&entry, stream.Transfer, side)
 			entry.BitDepth = bitDepth(stream.PixFmt)
@@ -219,14 +338,17 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 				// jellyfin-web divides a transcode's frame rate by this to show its speed.
 				entry.ReferenceFrameRate = fps
 			}
-			if probe.Width == 0 {
+			if probe.Picture.Type == "" {
+				probe.Picture = entry
+				probe.PictureNumber = videoOrdinal
+				probe.PictureTrackID = trackID
 				probe.Width, probe.Height = stream.Width, stream.Height
 			}
 		case "Audio":
 			// Jellyfin gives the audio stream the range keys too.
 			entry.VideoRange, entry.VideoRangeType = "Unknown", "Unknown"
 			entry.Channels = stream.Channels
-			entry.DisplayTitle = displayAudio(stream.Tags["language"], stream.CodecName, stream.Channels, stream.Disposition.Default == 1)
+			entry.DisplayTitle = displayAudio(language, stream.CodecName, stream.Channels, stream.Disposition.Default == 1)
 			if rate, err := strconv.Atoi(stream.SampleRate); err == nil {
 				entry.SampleRate = rate
 			}
@@ -240,16 +362,16 @@ func ProbeInput(ctx context.Context, input string) (Probe, error) {
 					entry.Width, entry.Height = stream.Width, stream.Height
 				}
 			}
-			entry.DisplayTitle = displaySubtitle(stream.Tags["language"], cmp.Or(name, stream.CodecName), stream.Disposition.Default == 1, stream.Disposition.Forced == 1)
+			entry.DisplayTitle = displaySubtitle(language, cmp.Or(name, stream.CodecName), stream.Disposition.Default == 1, stream.Disposition.Forced == 1)
 			// Text tracks are extracted and PGS ones copied out for the client;
 			// VobSub and DVB are only drawn into a transcode, and every other
-			// image codec stays in media_sources.streams alone.
+			// image codec stays in the reading's track list alone.
 			entry.IsTextSubtitleStream, entry.IsImageSubtitleStream = text, media.Ptr(image)
 			entry.SupportsExternalStream = text || stream.CodecName == "hdmv_pgs_subtitle"
 		}
 		probe.Streams = append(probe.Streams, entry)
 	}
-	return probe, nil
+	return probe, parsed, nil
 }
 
 // chaptersOf lists the chapters as Jellyfin's item DTO does: start positions in
@@ -395,13 +517,66 @@ func dolbyVisionTitle(dv sideData) string {
 	return title
 }
 
-// hasHDR10Plus reads the first frame of the video for HDR10+ metadata. A failed
-// read counts as none: the label is then HDR10, as it was before.
+// hasHDR10Plus keeps the carried-over helper's shape for its tool checks: one
+// look, at the first packet.
 func hasHDR10Plus(ctx context.Context, input string) bool {
-	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
-		"-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", "--", input}, mediatool.Options{})
-	return err == nil && strings.Contains(string(res.Stdout), "HDR10+")
+	frame, err := firstFrame(ctx, input, frameLook{packets: 1}, nil)
+	return err == nil && showsHDR10Plus(frame)
 }
+
+// frameLooks are how many packets are read for the picture's first frame. A
+// stream cut between two keyframes decodes none until the next one, so a look
+// that brings no frame is repeated over 300 packets: more than lie between two
+// keyframes of ordinary films.
+var frameLooks = []int{1, 300}
+
+// readHDR10PlusInput names the real picture's video stream, not a cover that may
+// be the first video stream in the container. A frame read that brought no frame
+// never says the film has no HDR10+. A film whose first frame lies beyond the
+// longest look is stopped at that limit of ours, not called a failure to retry.
+func readHDR10PlusInput(ctx context.Context, input string, videoNumber int, ignoreChapters bool, reading *readingInput) (bool, error) {
+	for _, packets := range frameLooks {
+		look := frameLook{videoNumber: videoNumber, packets: packets, ignoreChapters: ignoreChapters}
+		frame, err := firstFrame(ctx, input, look, reading)
+		if err != nil || frame != nil {
+			return showsHDR10Plus(frame), err
+		}
+	}
+	return false, &Limit{What: firstFrameLimit}
+}
+
+// frameLook says which picture's first frame to read, from how many packets.
+type frameLook struct {
+	videoNumber, packets int
+	ignoreChapters       bool
+}
+
+// firstFrame is the side data of the first frame those packets decode, or nil
+// where they decode none.
+func firstFrame(ctx context.Context, input string, look frameLook, reading *readingInput) (json.RawMessage, error) {
+	args := []string{"-v", "error"}
+	if look.ignoreChapters {
+		args = append(args, "-ignore_chapters", "1")
+	}
+	args = append(args, "-select_streams", "v:"+strconv.Itoa(look.videoNumber), "-read_intervals", "%+#"+strconv.Itoa(look.packets),
+		"-show_frames", "-show_entries", "frame=side_data_list", "-of", "json", "--", input)
+	res, err := runProbe(ctx, args, reading)
+	if err != nil {
+		return nil, err
+	}
+	var read struct {
+		Frames []json.RawMessage `json:"frames"`
+	}
+	if err := json.Unmarshal(res.Stdout, &read); err != nil {
+		return nil, fmt.Errorf("parse ffprobe frames: %w", err)
+	}
+	if len(read.Frames) == 0 {
+		return nil, nil
+	}
+	return read.Frames[0], nil
+}
+
+func showsHDR10Plus(frame json.RawMessage) bool { return strings.Contains(string(frame), "HDR10+") }
 
 // streamTicks reads a stream's duration from ffprobe's "12.5" or a Matroska
 // tag's "00:00:12.500000000", or returns 0 if it has none.
@@ -504,35 +679,68 @@ func displaySubtitle(language, codec string, isDefault, isForced bool) string {
 // keyframe's distance to the end (at most MaxCopySegment of film; 120 MB at
 // 40 Mbps), whatever the length of the film. Matroska and MP4 alike.
 func ReadVideoEnd(ctx context.Context, input string, lastKeyframe int64) (int64, error) {
+	return readVideoEnd(ctx, input, videoEndRead{lastKeyframe: lastKeyframe}, nil)
+}
+
+var errNoLastPackets = errors.New("ffprobe found no video packets after the last keyframe")
+
+// videoEndRead says which picture's end to read, and from where.
+type videoEndRead struct {
+	lastKeyframe   int64
+	videoNumber    int
+	frameRate      float64 // Zero when the file states none.
+	ignoreChapters bool
+}
+
+func readVideoEnd(ctx context.Context, input string, wanted videoEndRead, reading *readingInput) (int64, error) {
 	// A little past the keyframe: the seek goes to the last one at or before it.
-	from := strconv.FormatFloat(float64(lastKeyframe)/ticksPerSecond+0.005, 'f', 3, 64)
-	res, err := mediatool.Run(ctx, "ffprobe", []string{"-v", "error", "-select_streams", "v:0", "-read_intervals", from + "%",
-		"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", "--", input}, mediatool.Options{})
+	from := strconv.FormatFloat(float64(wanted.lastKeyframe)/ticksPerSecond+0.005, 'f', 3, 64)
+	args := []string{"-v", "error"}
+	if wanted.ignoreChapters {
+		args = append(args, "-ignore_chapters", "1")
+	}
+	args = append(args, "-select_streams", "v:"+strconv.Itoa(wanted.videoNumber), "-read_intervals", from+"%",
+		"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", "--", input)
+	res, err := runProbe(ctx, args, reading)
 	if err != nil {
-		return 0, fmt.Errorf("ffprobe: %w: %s", err, strings.TrimSpace(string(res.Stderr)))
+		return 0, err
 	}
-	// The last frame shown ends the video. A packet without a duration is
-	// given the gap before it.
-	var last, before, duration float64
-	found := false
-	for _, line := range strings.Fields(string(res.Stdout)) {
-		pts, length, _ := strings.Cut(line, ",")
-		t, err := strconv.ParseFloat(pts, 64)
-		if err != nil {
-			continue
-		}
-		if t > last || !found {
-			before, last, found = last, t, true
-			duration, _ = strconv.ParseFloat(length, 64)
-		}
-	}
+	end, found := videoEndOf(string(res.Stdout), wanted.frameRate)
 	if !found {
-		return 0, errors.New("ffprobe found no video packets after the last keyframe")
+		return 0, errNoLastPackets
 	}
-	if duration <= 0 {
-		duration = last - before
+	return int64(end * ticksPerSecond), nil
+}
+
+// videoEndOf is where the latest frame shown stops, in seconds, from ffprobe's
+// "pts,duration" lines, which come in decode order. A frame with no length of
+// its own lasts as long as the gap to the one shown before it, or, when it is
+// the only one, one frame at the video's rate.
+func videoEndOf(packets string, frameRate float64) (float64, bool) {
+	last, previous := math.Inf(-1), math.Inf(-1)
+	var duration float64
+	for _, line := range strings.Fields(packets) {
+		pts, length, _ := strings.Cut(line, ",")
+		shown, err := strconv.ParseFloat(pts, 64)
+		switch {
+		case err != nil:
+		case shown > last:
+			previous, last = last, shown
+			duration, _ = strconv.ParseFloat(length, 64)
+		case shown > previous && shown < last:
+			previous = shown
+		}
 	}
-	return int64((last + duration) * ticksPerSecond), nil
+	switch {
+	case math.IsInf(last, -1):
+		return 0, false
+	case duration > 0:
+	case !math.IsInf(previous, -1):
+		duration = last - previous
+	case frameRate > 0:
+		duration = 1 / frameRate
+	}
+	return last + duration, true
 }
 
 // dolbyVisionBlCompatibility is the base layer's signal compatibility of a

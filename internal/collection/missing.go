@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // A file that is missing is held (listed, and refused at Play) or hidden. A
@@ -64,6 +65,27 @@ func (known *catalogue) unreadSizes() map[int64]bool {
 		sizes[file.Size] = true
 	}
 	return sizes
+}
+
+// confirmationBlockers names what must be fixed before missing files may be
+// confirmed gone without confusing one of them with a file that could not be read.
+func (known *catalogue) confirmationBlockers(location string, missing ...*row) []string {
+	var blockers []string
+	if known.found.hasUnreadable(location) {
+		blockers = append(blockers, fmt.Sprintf("Fix what could not be read in location %s first: a missing file may be there.", location))
+	}
+	elsewhere := map[string]bool{}
+	for _, gone := range missing {
+		for _, file := range known.found.unreadFiles {
+			if file.Location != location && file.Size == gone.Size {
+				elsewhere[file.Location] = true
+			}
+		}
+	}
+	for _, other := range slices.Sorted(maps.Keys(elsewhere)) {
+		blockers = append(blockers, fmt.Sprintf("A file that could not be read in location %s may be one of them: fix that first.", other))
+	}
+	return blockers
 }
 
 // judgeMissing decides what becomes of every missing file, and marks each file
@@ -184,13 +206,23 @@ func (known *catalogue) heldCount() map[string]int {
 // operator confirmed.
 func (decided *losses) summary(known *catalogue) []string {
 	var lines []string
-	held := known.heldCount()
-	for _, location := range slices.Sorted(maps.Keys(held)) {
-		if !known.found.answered[location] {
+	held := map[string][]*row{}
+	for _, verdict := range decided.judged {
+		if verdict.state != stateHeld {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%d of %d files of location %s are not found in any location. Nothing was hidden for being missing: they stay listed and are refused at Play. To say they are gone: jellyscale scan request --config <file> --gone %s.",
-			held[location], max(decided.size[location], held[location]), location, location))
+		location := judgedBy(verdict.gone)
+		held[location] = append(held[location], verdict.gone)
+	}
+	for _, location := range slices.Sorted(maps.Keys(held)) {
+		ending := fmt.Sprintf("To say they are gone: jellyscale scan request --config <file> --gone %s.", location)
+		blockers := known.confirmationBlockers(location, held[location]...)
+		if len(blockers) > 0 {
+			blockers = append(blockers, fmt.Sprintf("Only then, to say they are gone: jellyscale scan request --config <file> --gone %s.", location))
+			ending = strings.Join(blockers, " ")
+		}
+		lines = append(lines, fmt.Sprintf("%d of %d files of location %s are not found in any location. Nothing was hidden for being missing: they stay listed and are refused at Play. %s",
+			len(held[location]), max(decided.size[location], len(held[location])), location, ending))
 	}
 	for _, location := range slices.Sorted(maps.Keys(decided.confirmed)) {
 		lines = append(lines, fmt.Sprintf("Confirmed gone: %d files of location %s are hidden.", decided.confirmed[location], location))

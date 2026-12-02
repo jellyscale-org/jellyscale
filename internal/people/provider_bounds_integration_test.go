@@ -459,7 +459,9 @@ func TestASignInReturnHasOneDeadlineForAllItAsksOfTheProvider(t *testing.T) {
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
 	base, _ := deploy.serve()
 	begun := beginAt(t, base)
-	right := issuer.grants("slow", issuer.claimsFor("slow-subject", begun.nonce, nil))
+	claims := issuer.claimsFor("slow-subject", begun.nonce, nil)
+	delete(claims, "groups") // So that the server asks userinfo too.
+	right := issuer.grants("slow", claims)
 	issuer.on("slow", func(writer http.ResponseWriter, request *http.Request) {
 		stalled(request)
 		right(writer, request)

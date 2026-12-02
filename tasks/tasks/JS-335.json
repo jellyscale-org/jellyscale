@@ -7,7 +7,8 @@
     "The admin area lists everyone who has an account, whether they are an operator, and each of their devices as JS-339 describes them.",
     "The operator signs out one device or all of a person's, and turns an account off and on again; signing out and turning off act within seconds on every replica, and work while the identity provider is down.",
     "The admin area says plainly what is changed at the identity provider instead: adding a person, removing them, and making them an operator.",
-    "Nothing here shows what anyone has watched."
+    "Nothing here shows what anyone has watched.",
+    "A person's or device's name in the admin area can't change how its line or anything around it reads. The stated limits on names hold for every character, and ordinary names in any script still read correctly."
   ],
   "domains": [
     "People",

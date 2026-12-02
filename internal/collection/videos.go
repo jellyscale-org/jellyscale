@@ -90,6 +90,13 @@ func splitDiscs(objects []store.Object) (videos []video, discs []discFolder) {
 	return videos, discs
 }
 
+// unreadableKind says whether a video is a disc folder or a disc image, which
+// can't be read yet. An image is otherwise a video file like any other: its name,
+// its place and its content identify it as they do any file.
+func (found video) unreadableKind() bool {
+	return found.Disc || strings.EqualFold(path.Ext(found.Key), ".iso")
+}
+
 // asVideo is the disc folder as one video, whose version is that of all its
 // stream files.
 func (folder discFolder) asVideo() video {

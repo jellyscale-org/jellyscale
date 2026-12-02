@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -46,10 +47,14 @@ var chapterFrameTimeout = 2 * time.Minute
 // a frame fails. A var for the tests.
 var readableTimeout = 30 * time.Second
 
+// tracksKnownSQL says that the checked source m has a reading that says what the
+// file holds. Of any other, nothing made is judged or removed.
+const tracksKnownSQL = `m.reading_state IN ('read', 'unsupported')`
+
 // picturableSQL says that the source m has chapters and a video stream to take
 // frames from. With pictures wanted, such a source is to have them. Both the
 // queueing and the job read it, so they agree.
-const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND jsonb_path_exists(m.streams, '$[*] ? (@.Type == "Video")'))`
+const picturableSQL = `(jsonb_array_length(m.chapters) > 0 AND m.tracks->'picture'->>'Type' = 'Video')`
 
 // ChapterDir is where a file version's chapter pictures are in the asset
 // store: the ETag is in it, so a changed file gets new pictures and the old
@@ -69,14 +74,16 @@ func ChapterKey(dir string, n int) string {
 // pictures are wanted and it has no row, a row of another file version, or a row
 // that is not done (the job itself gives up once the attempts are used); when
 // they are not wanted but it has a row; or when its row has no source any more
-// (it was removed). A source whose row is done for its file costs nothing. A job
+// (it was removed). A source whose row is done for its file costs nothing, and
+// one that waits to be checked or read keeps what it has while pictures are
+// wanted. A job
 // that is queued or running is left alone.
 func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, wanted bool) error {
 	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx)
 		SELECT 'chapters/' || id, 'chapters', id, id, 0 FROM (
 			SELECT m.id::text AS id
-			FROM media_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
-			WHERE CASE WHEN $1 AND `+picturableSQL+`
+			FROM checked_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
+			WHERE (NOT $1 OR `+tracksKnownSQL+`) AND CASE WHEN $1 AND `+picturableSQL+`
 				THEN c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done'
 				ELSE c.source_id IS NOT NULL END
 			UNION ALL
@@ -119,22 +126,28 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 	var size int64
 	var attempts int
 	var progress []string // Chapters handled so far for this file version, in order: a key, or "" for a skip.
-	var done bool
-	var streamsJSON, chaptersJSON []byte
+	var done, waits bool
+	var tracksJSON, chaptersJSON []byte
 	err := pool.QueryRow(ctx, `SELECT COALESCE(m.location, ''), $2 AND COALESCE(`+picturableSQL+`, false),
-			COALESCE(m.object_etag, ''), COALESCE(m.store_key, ''), COALESCE(m.size, 0), COALESCE(m.streams, '[]'), COALESCE(m.chapters, '[]'),
+			COALESCE(m.object_etag, ''), COALESCE(m.store_key, ''), COALESCE(m.size, 0), COALESCE(m.tracks, '{}'), COALESCE(m.chapters, '[]'),
 			COALESCE(c.state = 'done' AND c.etag = m.object_etag, false), COALESCE(c.etag, ''), COALESCE(c.attempts, 0),
-			CASE WHEN c.etag = m.object_etag THEN c.keys ELSE '{}' END
+			CASE WHEN c.etag = m.object_etag THEN c.keys ELSE '{}' END,
+			$2 AND (`+tracksKnownSQL+`) IS NOT TRUE AND EXISTS (SELECT 1 FROM media_sources WHERE id = s.id)
 		FROM (SELECT $1::uuid AS id) s
 		LEFT JOIN chapter_images c ON c.source_id = s.id
-		LEFT JOIN media_sources m ON m.id = s.id
+		LEFT JOIN checked_sources m ON m.id = s.id
 		WHERE c.source_id IS NOT NULL OR m.id IS NOT NULL`, sourceID, wanted).Scan(
-		&mediaURI, &wanted, &etag, &key, &size, &streamsJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress)
+		&mediaURI, &wanted, &etag, &key, &size, &tracksJSON, &chaptersJSON, &done, &rowEtag, &attempts, &progress, &waits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // No row and no source: nothing was made and nothing is wanted.
 	}
 	if err != nil {
 		return err
+	}
+	if waits {
+		// Nothing says yet what the file holds, so its pictures are neither
+		// made nor removed. The job is queued again once it is read.
+		return nil
 	}
 	gaveUp := wanted && !done && rowEtag == etag && attempts >= chapterAttempts
 	if wanted && !done && !gaveUp {
@@ -181,15 +194,15 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 		return nil
 	}
 
-	var chapters []struct{ StartPositionTicks int64 }
+	var chapters []struct{ StartMs int64 }
 	if err := json.Unmarshal(chaptersJSON, &chapters); err != nil {
 		return err
 	}
-	streams, err := playback.ParseStreams(streamsJSON)
-	if err != nil {
+	var reading media.Reading
+	if err := json.Unmarshal(tracksJSON, &reading); err != nil {
 		return err
 	}
-	toneMap := playback.Source{Streams: streams}.ToneMap()
+	toneMap := playback.Source{Streams: reading.Streams()}.ToneMap()
 	media, err := openStore(mediaURI)
 	if err != nil {
 		return err
@@ -218,12 +231,12 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, w
 			keys[i] = picture
 			continue
 		}
-		frame, err := chapterFrame(ctx, input, chapter.StartPositionTicks, toneMap)
+		frame, err := chapterFrame(ctx, input, chapter.StartMs*10_000, toneMap)
 		if ctx.Err() != nil {
 			return ctx.Err() // The job was cut off, or its lease lost.
 		}
 		if storeErr := read.first(); storeErr != nil {
-			return fmt.Errorf("media store: %w", storeErr)
+			return &PinnedReadError{Source: sourceID, Version: etag, Err: storeErr}
 		}
 		var exited *exec.ExitError
 		var skip string

@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-claim-order",
+  "date": "2026-12-01",
+  "by": "tech-lead",
+  "task": "JS-304",
+  "brief": "Claims of checks and unread files whose work grows with a backlog that is due.",
+  "tradeoff": "The one idle query, which says whether anything is due, still gathers what is due (about 19 ms under a backlog of 50,000 copies). Backed-off rows that sort before a due one are still walked, so a long outage of a store makes a claim grow. Rereads after a newer reader or a raised limit are not bounded until a build first raises either.",
+  "serves": "",
+  "decision": "change",
+  "entry": "Claims for checks and unread files walk stored claim order, and their work doesn't grow with a due backlog. The idle query's cost, backed-off rows in front, and rereads are stated limits; rereads are bounded before a reader version or limit is first raised."
+}

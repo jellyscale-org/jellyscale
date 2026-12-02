@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-ai-sees-title-details",
+  "date": "2026-12-01",
+  "by": "owner",
+  "task": "BL-20261201-ai-help-choosing",
+  "brief": "What exactly may the AI see of a title? The owner: the AI may not know a film, so it should be given the title, the description and the metadata: the genre, the runtime, the description, the cast and the director.",
+  "tradeoff": "A hosted service the operator connects receives that text about the titles being considered, for each viewer who turns the help on. TMDB's terms may limit passing its data on.",
+  "serves": "PRODUCT.md: \"Their data is theirs\".",
+  "decision": "accept",
+  "entry": "The owner (lightly cleaned, the lead's record): the AI is given each title's name, description, genre, runtime, cast, director and other metadata, so it can weigh titles it doesn't know. This states what 'the facts of titles' in D-20261201-ai-sees-own-history means."
+}

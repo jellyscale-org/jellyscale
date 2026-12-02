@@ -55,7 +55,8 @@ func Report(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.Write
 				return err
 			}
 		}
-		return nil
+		// What was read of the films is as it is now, whichever scan listed them.
+		return printReadings(ctx, tx, out)
 	})
 }
 
@@ -83,6 +84,13 @@ func (scan reported) print(ctx context.Context, tx pgx.Tx, disagree bool, out io
 	}
 	if _, err := fmt.Fprintln(out, headline); err != nil {
 		return err
+	}
+	// A scan the server queued by itself is said to be one, and why. A running
+	// one's headline says so.
+	if checkScanWords[scan.trigger] != "" && scan.state != "running" {
+		if _, err := fmt.Fprintf(out, "Scan %d was queued by the server %s.\n", scan.id, checkScanWords[scan.trigger]); err != nil {
+			return err
+		}
 	}
 	rows, err := tx.Query(ctx, "SELECT line FROM scan_notes WHERE scan_id = $1 ORDER BY id", scan.id)
 	if err != nil {

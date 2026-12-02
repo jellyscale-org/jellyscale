@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-starter-moods",
+  "date": "2026-12-01",
+  "by": "owner",
+  "task": "JS-344",
+  "brief": "Do Octave's moods ship with the server as a starter set the operator can edit, or does each operator make their own, or are they Octave's alone?",
+  "tradeoff": "The server owns mood names and which genres, length and age each means. The owner approves the set before it ships.",
+  "serves": "PRODUCT.md: \"a fresh install works before anything is set\".",
+  "decision": "accept",
+  "entry": "The owner chose a starter set that ships with the server (record by the lead): the operator can edit, hide and add to it, and it is the same for every viewer."
+}

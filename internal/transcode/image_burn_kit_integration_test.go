@@ -5,6 +5,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,9 +20,9 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/library"
 	"jellyscale/internal/library/librarytest"
 	"jellyscale/internal/library/librarytest/storetest"
-	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -342,6 +343,12 @@ func newScannedThrough(t *testing.T, media, assets string, m *meter) *scannedFil
 	t.Helper()
 	r := newRig(t, nil)
 	r.spec.Width, r.spec.Height = kitFilmWidth, kitFilmHeight
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET reading_id = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(context.Background(), "DELETE FROM readings"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.pool.Exec(context.Background(), "DELETE FROM items"); err != nil {
 		t.Fatal(err)
 	}
@@ -358,6 +365,18 @@ func newScannedThrough(t *testing.T, media, assets string, m *meter) *scannedFil
 // viewer's PlaybackInfo would make for the film as it now is.
 func (s *scannedFilm) rescan(t *testing.T) {
 	t.Helper()
+	objects, _, err := store.NewPosix(s.media).List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make([]string, 0, len(objects))
+	for _, object := range objects {
+		keys = append(keys, object.Key)
+	}
+	if _, err := s.pool.Exec(context.Background(), `UPDATE media_sources SET reading_id = NULL
+		WHERE location = $1 AND store_key <> ALL($2::text[])`, "file://"+s.media, keys); err != nil {
+		t.Fatal(err)
+	}
 	s.lib.Read(t)
 	var item, source, etag string
 	if err := s.pool.QueryRow(context.Background(), "SELECT item_id::text, id::text, object_etag FROM media_sources").Scan(&item, &source, &etag); err != nil {
@@ -374,11 +393,13 @@ func (s *scannedFilm) rescan(t *testing.T) {
 // scan lists it.
 func (s *scannedFilm) besideTrack(t *testing.T) {
 	t.Helper()
-	var raw []byte
-	if err := s.pool.QueryRow(context.Background(), "SELECT streams FROM media_sources").Scan(&raw); err != nil {
-		t.Fatal(err)
+	sources := library.Sources{Pool: s.pool}
+	source, found, err := sources.Source(context.Background(), s.spec.Item, s.spec.Source)
+	if err != nil || !found {
+		t.Fatalf("the film's source: found %v: %v", found, err)
 	}
-	streams, err := playback.ParseStreams(raw)
+	streams := source.Streams
+	raw, err := json.Marshal(streams)
 	if err != nil {
 		t.Fatal(err)
 	}

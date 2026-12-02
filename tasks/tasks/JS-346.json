@@ -20,9 +20,9 @@
   "core": false,
   "strong": false,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [
     "JS-305"
   ],
-  "notes": "The tech lead's ruling: Playwright (playwright-core, exact version, committed lockfile; the repository's first non-Go dependency), driven from Go tests tagged browser, a third test tier. Built by a builder other than JS-310's, before JS-310 can finish. Which tool and how it is wired are the tech lead's; the outcomes are the product owner's. The passkeys it registers are throwaway ones at a disposable PocketID; no credential or real name goes in the repository."
+  "notes": "The tech lead's ruling: Playwright (playwright-core, exact version, committed lockfile; the repository's first non-Go dependency), driven from Go tests tagged browser, a third test tier. Built by a builder other than JS-310's, before JS-310 can finish. Which tool and how it is wired are the tech lead's; the outcomes are the product owner's. The passkeys it registers are throwaway ones at a disposable PocketID; no credential or real name goes in the repository. Adding the browser check to the repository's required checks is a setting the owner makes; until then it runs in the merge queue but doesn't block. Runner time and the CI cache are measured on its first merge-queue runs."
 }

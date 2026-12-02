@@ -4,15 +4,16 @@
   "phase": 5,
   "description": "Serves PRODUCT.md's road, stage 5: \"Notifications, disc images, filters, search, lists and collections, more like this, artwork and metadata, chapters, previews, intro skipping, new films appearing on their own.\" A placeholder for the stage, to be split into tasks of one capability each before anything in it is built.",
   "acceptanceCriteria": [
-    "A film added to storage shows up soon after with nothing for the operator to do.",
+    "A film added to storage shows up soon after with nothing for the operator to do. A new film also becomes playable soon on a single server that is busy with viewers, without slowing them.",
     "The admin area shows the operator which places can't be reached, and which files couldn't be read or named, and why (D-20261129-octave-triage-2).",
     "Search finds a title from its first letters, in its own or another title, and answers fast at one, two and three letters on a collection of stated size; titles that start with what was typed come first, and each result says why it matched; it says plainly when the collection doesn't have it (#116, #228).",
     "A short Home, and filters by what matters to viewers, among them unwatched, language, 4K and HDR, audio description and subtitles for the deaf or hard of hearing (#107, #114).",
-    "A viewer's own list, a franchise in watch order, and collections made from a saved rule (#319, in part).",
+    "A viewer's own list, and a franchise in watch order (#319, in part). Saved filters and moods are JS-343 and JS-344.",
     "More like a title, from the titles themselves, with the reason shown (#107).",
     "Chapter pictures, previews while seeking (#105) and intro and credits skipping (#103); a chapter picture, a preview or a poster made from a film reaches an app only through a link given to a signed-in person's app, which stops working after a stated time (D-20261128-picture-access); in Chromium and Firefox they load with a browser's sign-in, directly and behind a proxy that ends HTTPS.",
     "A new episode of a followed show is marked, and a viewer who turns it on gets a notification that says only that something new is waiting.",
-    "Films kept as disc images and disc folders play, after a spike on their formats."
+    "Films kept as disc images and disc folders play, after a spike on their formats.",
+    "Making anything from a film reaches only the files the server gave it for that work, and no network address."
   ],
   "domains": [
     "Finding",
@@ -27,7 +28,8 @@
   "status": "todo",
   "dependsOn": [
     "JS-319",
-    "JS-338"
+    "JS-338",
+    "JS-346"
   ],
-  "notes": "Coarse placeholder: never build as it stands. Split it when stage 5 is planned. Metadata and artwork, from files and from The Movie Database, were taken out of this stage's placeholder and ordered right after stage 1 (JS-330, JS-331). Chapter pictures carry the audit's chapter-picture findings when they come. The list of each version's chapters was brought to stage 1 (JS-304, JS-306; D-20261128-octave-triage-324-328). Title search stays here; Octave matches titles on the device until then (#325). Genres (JS-337) and the operator's own collections (JS-338) were taken out of this placeholder and ordered earlier. Whoever makes a picture protects it from the sweep between its put and the commit of its name, and restores that race check. When new films appearing on their own is split out, measure scan time on a stated collection that includes many same-named films without a year."
+  "notes": "Coarse placeholder: never build as it stands. Split it when stage 5 is planned. Metadata and artwork, from files and from The Movie Database, were taken out of this stage's placeholder and ordered right after stage 1 (JS-330, JS-331). Chapter pictures carry the audit's chapter-picture findings when they come. The list of each version's chapters was brought to stage 1 (JS-304, JS-306; D-20261128-octave-triage-324-328). Title search stays here; Octave matches titles on the device until then (#325). Genres (JS-337) and the operator's own collections (JS-338) were taken out of this placeholder and ordered earlier. Whoever makes a picture protects it from the sweep between its put and the commit of its name, and restores that race check. When new films appearing on their own is split out, measure scan time on a stated collection that includes many same-named films without a year. When disc images are split out: what each disc holds is known too, not only that it plays. The owner expects a film to be shown as soon as its file is added, with no scan asked for (D-20261129-new-films-appear-at-once): the design states how soon, waits for a file still being copied, and checks regularly where the storage sends no notice."
 }

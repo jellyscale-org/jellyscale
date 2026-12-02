@@ -18,6 +18,7 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **Every request is bounded** (`docs/design/JS-302.md`, Time). The store retries, the SDK does not. On disk each call runs on its own goroutine in one of 512 slots per location: a call that never returns keeps its slot and its thread.
 - **Every media tool reads its film through the loopback input** the store serves (`store.InputWithFailure`), on disk too: no tool is given a path or a presigned link, so no credential reaches its arguments. The input is for one key, size and version, so a row whose size or version is not the file's fails as the store's `changed`. A tool's failure is the store's when the input's reader gave up on a read during the run, and the file's otherwise. What the extra hop costs a read from disk was not measured.
 - **On disk too, a film replaced, or only re-stamped, under a running read ends it** at the read's next request, as `changed`. What a viewer sees then is for Playback's design to say.
+- **MP4 chapter text has its own pinned range reads.** A worker plans at most 2,000 entries before reading one, joins ranges across gaps of at most 4 KiB, caps them at 16 MiB, and runs at most eight at once. Every range carries the copy's version token; a first read failure cancels and waits for the others.
 
 ## What S3 does
 
@@ -31,6 +32,12 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **Presigned links reject HEAD** (both stores answered 403), so a server that hands out such links must answer HEAD itself.
 - **ffmpeg and mpv forward an `Authorization` header across redirects.**
 - **Serving a file needs its content type set**, or the server reads the object to guess one. Matroska and WebM share a container, so only that case also reads the file name.
+
+## A film that changed
+
+- **Every engine read of a film is pinned to the version its copy was checked at,** a burn-in's reads of cue points included. One that finds the file changed (a transcode, a subtitle or font extraction, a chapter picture, a reading) has the copy checked again through `collection.Uncheck`, with the version it asked for; a failure of a read pinned to an earlier version than the one the copy is now checked at changes nothing.
+- **A film that is playing is confirmed with `collection.Reader.Confirm`:** the content identity and the description's fingerprint against the reading it plays. Playback does not call it yet, so a job still ends when the version changes.
+- **Files beside a film are pinned too,** to the version they were listed at, and one found changed is checked through `collection.UncheckBeside`.
 
 ## What reads and writes cost
 
@@ -60,7 +67,7 @@ So a keyframe index matters most on object storage ([copy.md](copy.md)).
 - **A spec being watched is never removed for the budget:** one with a queued or running job, or asked for in the last 10 minutes. If the watched specs alone are over the budget, the store stays over and the log says so.
 - **Each delete checks, under the spec's lock, that the spec is still unwatched.** A viewer who asks for a spec being removed waits for one delete and is then served by a job the request starts. A sweeper killed partway leaves a spec that plays.
 - **A listing that fails removes nothing.** A spec whose folder could not be read is not an empty one: nothing of it is removed or forgotten, and while the `segments` folder itself can't be read the segment sweep does nothing. In the made location, a listing on disk also removes the temporary file of a `Put` that never ended, an hour after its last write.
-- **Made assets** (subtitle text, stored tracks, fonts, pictures) are removed when no current revision of a file names them. Kept: everything of a file whose rows are there, anything a queued or running job is writing, and a font any remaining film still names. A title's made picture (`images/…`) is kept while `items.primary_image_key` names it. Nothing in the tree puts one today, and **nothing keeps a sweep from removing one between its put and the commit of that name**: whoever makes one first protects it until its name is committed (D-20261129-sweep-no-scan-lock). (A poster kept beside a film is not a made picture: it stays where it is, and the title records its place and version.) Only objects of known shapes are touched, but the whole store is listed, so assets need a location of their own, not the media's.
+- **Made assets** (subtitle text, stored tracks, fonts, pictures) are removed when no current revision of a file names them. Kept: everything of a checked copy's current version, everything of an unchecked copy whatever its version, anything a queued or running job is writing, and a font that any manifest which stays still names. A font is reached only through a manifest, so fonts are judged last, by every manifest left, one spared at its delete included; a copy that waits keeps its own manifests and so their fonts, and holds back no other font. While a fonts job runs, or a folder or a manifest can't be read, no font is removed. A title's made picture (`images/…`) is kept while `items.primary_image_key` names it. Nothing in the tree puts one today, and **nothing keeps a sweep from removing one between its put and the commit of that name**: whoever makes one first protects it until its name is committed (D-20261129-sweep-no-scan-lock). (A poster kept beside a film is not a made picture: it stays where it is, and the title records its place and version.) Only objects of known shapes are touched, but the whole store is listed, so assets need a location of their own, not the media's.
 
 ## Wakeups through Postgres
 

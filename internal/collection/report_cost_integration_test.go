@@ -42,7 +42,10 @@ func TestARescanWritesNoTitleOrFileRowThatDidNotChange(t *testing.T) {
 	var before []string
 	steps := append(filmSet("films", "Rw", 50), startWorker())
 	steps = append(steps,
-		func(scene *scenario) { before = marksOf(scene.deploy) },
+		func(scene *scenario) {
+			scene.deploy.awaitReadersAtRest()
+			before = marksOf(scene.deploy)
+		},
 		scanNow(),
 		func(scene *scenario) {
 			scene.t.Helper()
@@ -57,12 +60,20 @@ func TestARescanWritesNoTitleOrFileRowThatDidNotChange(t *testing.T) {
 
 // TestARescanReadsNoFileThatDidNotChange makes an unchanged file unreadable after
 // the first scan. A rescan that reads it again would name it in the report.
+// The films are real, so that the readers' own first reads name nothing.
 func TestARescanReadsNoFileThatDidNotChange(t *testing.T) {
 	onDiskFilms(t,
-		append(filmSet("films", "Nr", 3),
+		append([]op{
+			put("films", filmKey("Nr", 1), smallFilm(t, ".mkv", "red")),
+			put("films", filmKey("Nr", 2), smallFilm(t, ".mkv", "green")),
+			put("films", filmKey("Nr", 3), smallFilm(t, ".mkv", "blue")),
+		},
 			startWorker(),
+			func(scene *scenario) { scene.deploy.awaitReadersAtRest() },
 			unreadable("films", filmKey("Nr", 1)),
 			scanNow(),
+			// A re-read of the unchanged file would come from the readers, after the scan.
+			func(scene *scenario) { scene.deploy.awaitReadersAtRest() },
 			expectNoLine(regexp.MustCompile(`^Could not read `)),
 			expectTitles(titleSet("Nr", 3)...),
 		)...,

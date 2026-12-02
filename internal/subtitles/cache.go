@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"jellyscale/internal/library"
 	"jellyscale/internal/media"
 	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
@@ -116,7 +117,7 @@ func Fill(ctx context.Context, src media.Source, films, assets store.Store, inde
 	var track Track
 	var err error
 	if file, ok := External(src, index); ok {
-		track, err = extractBeside(ctx, films, file.Path, file.Language)
+		track, err = extractBeside(ctx, films, src.ID, file)
 	} else {
 		track, err = extractInside(ctx, films, src, index)
 	}
@@ -297,7 +298,7 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 	case err == nil:
 	case watched.failed.Load():
 		// As in extractInside.
-		return nil, fmt.Errorf("the film could not be read from the store: %v", err)
+		return nil, watched.readError(err)
 	case errors.Is(err, mediatool.ErrStalled) && watched.stalledReading.Load() > 0:
 		return nil, fmt.Errorf("the film could not be read from the store, which stopped answering: %v", err)
 	case errors.Is(err, mediatool.ErrStalled):
@@ -350,16 +351,18 @@ func extractInside(ctx context.Context, films store.Store, src media.Source, ind
 	if err != nil && watched.failed.Load() {
 		// ffmpeg reports a film the store cut short as it does one it can't
 		// parse; only the second is the film's doing.
-		return Track{}, fmt.Errorf("the film could not be read from the store: %v", err)
+		return Track{}, watched.readError(err)
 	}
 	return track, err
 }
 
-func extractBeside(ctx context.Context, films store.Store, key, language string) (Track, error) {
-	body, _, err := films.Open(ctx, key, 0, "")
+// extractBeside converts a subtitle file beside the film, read at the version
+// it was listed at where that is known.
+func extractBeside(ctx context.Context, films store.Store, mediaSourceID string, file media.MediaStream) (Track, error) {
+	body, _, err := films.Open(ctx, file.Path, 0, file.FileETag)
 	if err != nil {
-		return Track{}, err
+		return Track{}, &library.BesideReadError{Source: mediaSourceID, Path: file.Path, Version: file.FileETag, Err: err}
 	}
 	defer body.Close()
-	return ExtractFile(ctx, body, path.Ext(key), language)
+	return ExtractFile(ctx, body, path.Ext(file.Path), file.Language)
 }

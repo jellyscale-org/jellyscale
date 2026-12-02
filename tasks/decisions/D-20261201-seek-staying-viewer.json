@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-seek-staying-viewer",
+  "date": "2026-12-01",
+  "by": "product-owner",
+  "task": "JS-354",
+  "brief": "Where there is no room for both, whose film gives way when one viewer of a film seeks away: the seeker's or the one staying?",
+  "tradeoff": "A viewer who seeks on a full cluster may wait for room, and is told plainly if the wait runs out.",
+  "serves": "PRODUCT.md: \"Failures are invisible\".",
+  "decision": "accept",
+  "entry": "The viewer already watching keeps playing; the seeker waits for room. Settled before the server first plays films."
+}

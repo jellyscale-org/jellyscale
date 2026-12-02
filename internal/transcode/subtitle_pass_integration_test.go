@@ -89,33 +89,29 @@ func (r *rig) textTracks(t *testing.T) (media.Source, store.Store) {
 // It returns the source with the new streams.
 func (r *rig) withUnextractableTrack(t *testing.T) media.Source {
 	t.Helper()
-	var streams []map[string]any
+	var reading media.Reading
 	var raw []byte
-	if err := r.pool.QueryRow(context.Background(), "SELECT streams FROM media_sources").Scan(&raw); err != nil {
+	if err := r.pool.QueryRow(context.Background(), "SELECT tracks FROM checked_sources").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw, &streams); err != nil {
+	if err := json.Unmarshal(raw, &reading); err != nil {
 		t.Fatal(err)
 	}
-	for _, stream := range streams {
-		if stream["Type"] == "Subtitle" && stream["Index"] == float64(2) {
-			phantom := map[string]any{}
-			for k, v := range stream {
-				phantom[k] = v
-			}
-			phantom["Index"] = 9
-			phantom["DisplayTitle"] = "Phantom"
-			streams = append(streams, phantom)
+	for _, stream := range reading.Tracks {
+		if stream.Type == "Subtitle" && stream.Index == 2 {
+			phantom := stream
+			phantom.Index = 9
+			phantom.DisplayTitle = "Phantom"
+			reading.Tracks = append(reading.Tracks, phantom)
 			break
 		}
 	}
+	streams := reading.Streams()
 	if len(streams) == 0 {
 		t.Fatal("the film has no SubRip stream 2 to copy")
 	}
-	changed, _ := json.Marshal(streams)
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET streams = $1", changed); err != nil {
-		t.Fatal(err)
-	}
+	changed, _ := json.Marshal(reading)
+	r.updateReadings(t, "tracks = $1", changed)
 	source, _, err := r.sources.Source(context.Background(), r.spec.Item, "")
 	if err != nil {
 		t.Fatal(err)

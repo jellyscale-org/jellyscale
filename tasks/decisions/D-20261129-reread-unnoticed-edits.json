@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-reread-unnoticed-edits",
+  "date": "2026-11-29",
+  "by": "product-owner",
+  "task": "JS-304",
+  "brief": "A same-size edit outside the sampled blocks may leave old track details.",
+  "tradeoff": "Viewers may keep seeing old languages, marks, track titles or chapter names after such an edit, with no forced reread; how likely is unknown.",
+  "serves": "The files always win; let nothing fail silently.",
+  "decision": "change",
+  "entry": "A file is reread on new content or a newer reader, and a failed read is retried on a new version token. Leaving successful readings unchanged after an unnoticed same-size edit is provisional until common in-place edits (language, mark, track title, chapter name, track order) have been tried. If an ordinary one goes unnoticed it comes back to the product owner, after the tech lead looks for a cheap way to catch it; if an old track identity can then name another track, or old seek data can give a wrong picture, sound or subtitles, the limit is not accepted. If it stands, the operator page states it."
+}

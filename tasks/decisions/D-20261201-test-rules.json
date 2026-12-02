@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-test-rules",
+  "date": "2026-12-01",
+  "by": "owner",
+  "task": "delivery",
+  "brief": "Rule changes from the review of recurring test failures: whole-package runs, load-only failures as majors, banned test patterns in a Check, and five rules in docs/testing.md.",
+  "tradeoff": "The whole-package rule has an exception for the video engine package while its whole run outlasts an agent's time; a Check can be held up for a banned pattern.",
+  "serves": "PRODUCT.md goal 5, \"Operating it stays boring\".",
+  "decision": "accept",
+  "entry": "The owner approved the product owner's wording for AGENTS.md, docs/testing.md, docs/delivery.md and the QA role file."
+}

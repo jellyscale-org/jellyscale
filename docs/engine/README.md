@@ -17,11 +17,11 @@ Use them like this:
 | The decision and the layout | `internal/spec` | Decides between sending a film as it is, copying and re-encoding; names a spec; cuts playlists |
 | Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts files beside a film, stores fonts and image tracks |
 | Stores | `internal/store` | One interface over local disk and S3-compatible storage |
-| Reading a file | `internal/library` (`ReadFilm`: probe, keyframes, cue points, chapters; `ListSidecars`: the subtitle files beside a film; chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends |
+| Reading a file | `internal/library` (`ReadFilm`: probe, keyframes, cue points, chapters; `IndexBeside` and `ReadBeside`: the subtitle and sound files beside a film; chapter pictures), `internal/mediatool` | What a file holds, where its keyframes are, where its video ends, and the fingerprint of its description; bounded reads ([copy.md](copy.md)) |
 
 Beside them: `internal/media` (the description of a film's file and its tracks), `internal/db` (the pool, waiting out an outage, and the migration that makes the engine's tables), `internal/metrics`, and `internal/testenv` with `internal/library/librarytest` for the tests.
 
-The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. No program runs the engine until the new server does (the `worker` role only scans). The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in [gaps](gaps.md).
+The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. The `worker` role now scans and reads each listed video's own picture and tracks in the background. Playback is not served yet. The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in [gaps](gaps.md).
 
 ## Pages
 

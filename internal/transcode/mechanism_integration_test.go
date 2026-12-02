@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -394,9 +395,7 @@ func TestASubtitleIsReadWhileChapterPicturesStillFillTheirSlots(t *testing.T) {
 	made := filmVersion(t)
 	for range films {
 		id := uuid.NewString()
-		r.exec(t, `INSERT INTO items (id) VALUES ($1)`, id)
-		r.exec(t, `INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, container, streams, chapters)
-			VALUES ($1, $1, (SELECT location FROM media_sources LIMIT 1), 'film.mkv', $2, $3, 'mkv', '[{"Type":"Video"}]', '[{"StartPositionTicks":0,"Name":"a"}]')`, id, made.Size, made.ETag)
+		r.addFilm(t, id, made, media.Reading{Picture: media.MediaStream{Type: "Video"}}, []byte(`[{"StartMs":0,"Name":"a"}]`))
 	}
 
 	real := testenv.FFmpeg(t)

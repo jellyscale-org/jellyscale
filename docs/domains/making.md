@@ -19,7 +19,7 @@ Know HTTP, accounts or access. Refuse a viewer: Making reports capacity, and Pla
 
 ## Rules
 
-1. Only Making runs media tools, and only on workers.
+1. Media tools run only on workers. Making runs them, and Collection runs ffprobe to read what a file holds; both start them through `mediatool`.
 2. What a spec names is the same whichever worker made it, wherever its job began and however fast it ran, so any worker can take over from any other.
 3. Work is pulled. A worker takes a job only when it can hold it; overload is a queue, never a stall on one machine while others sit idle.
 4. Every job has an end: its playback ending, nobody asking, or its lease. No tool outlives its lease, and a worker that lost a job stores nothing more for it.

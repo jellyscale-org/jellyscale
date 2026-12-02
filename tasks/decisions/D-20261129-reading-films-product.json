@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-reading-films-product",
+  "date": "2026-11-29",
+  "by": "product-owner",
+  "task": "JS-304",
+  "brief": "What reading films gives viewers and operators, and two findings left from the device list.",
+  "tradeoff": "Discs show no details until stage 5; every installation reads each film's index once (estimated 15 to 150 MB per film, unmeasured on real sizes) with no off switch; a film may be listed before it can play; an unflagged commentary has no mark.",
+  "serves": "A film added to storage shows up soon after; what cannot be done is said plainly.",
+  "decision": "change",
+  "entry": "Discs are not read until stage 5 and until then say so, never that they are broken or have no tracks. Audio files beside a film are listed now, marked as beside it; JS-316 makes them play. Films are read in the background with no off switch and no read at first Play; the cost is accepted pending real-size measurement, new or replaced films do not wait behind a bulk reread, reading never slows what a viewer waits for, and the operator page states the cost as an estimate and when files are reread. Marks come only from the file (and names of files beside it), never from titles. Films are listed before they are read; not yet read, unreadable and no tracks are told apart, and a replaced file never shows the old details. Limits must clear a four-hour many-track 4K disc rip with headroom, every hit is reported as our limit, never as damage, a store or worker fault is never recorded as one, an index over its limit alone does not make a file unreadable or stop it being sent as it is, and raising a limit rereads the affected files. Passkey removal and provider session extension are checked before the test installation is replaced. The device list's upgrade mismatch is left until the upgrades stage."
+}

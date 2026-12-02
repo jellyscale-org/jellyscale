@@ -5,7 +5,9 @@ What exists: finding files, naming them, reading what a file holds, and keeping 
 ## Words
 
 - **Title:** a film, show, season or episode a person recognises.
-- **Version:** one distinct content of a film or episode. Files with the same content are copies of one version.
+- **Copy:** one stored file of a film or episode.
+- **Version:** what was read of a film or episode: one content with one description (its tracks, chapters and the rest the file says of itself). Copies that agree on both are copies of one version. Copies with the same content whose descriptions differ are separate versions of one title, with one history. A copy whose description can't be compared is a version of its own for each version token.
+- **Unchecked:** a copy that is new, or whose file has been seen with another version token, and has not since been matched to a version. It adds no version.
 - **Track:** an audio or subtitle track of one version.
 - **Cut:** a different edit of a film. It is another title, linked to its film.
 - **Place films are kept:** a location the operator declares, on local disk or in object storage. Viewers never browse one.
@@ -24,8 +26,9 @@ Serve requests; decide access; know a viewer.
 
 1. A title's identity survives a rename, a rescan and its file being absent for a while. Its history and everything made from it stay with it.
 2. Several files of one film are one title. Joining two titles leaves the older identity, and the other still resolves to it.
-3. A track's identity names one track of one revision of a file, or nothing. After a file is replaced, an old identity is refused with a reason; it never silently names another track.
+3. A track's identity names one track of one version, or nothing. After a file is replaced or its description changes, an old identity is refused with a reason; it never silently names another track.
 4. A viewer's pick of a track is stored as a description (kind, language, forced, for the deaf, commentary), so it follows them to the next episode and to another version.
 5. A place that can't be reached is never taken for an empty one: no title is removed because storage was missing.
 6. What the collection knows about a file comes from the file and the files beside it, which always win. TMDB fills what they lack only when the operator turns it on (D-20261128-outside-metadata).
 7. Collection records facts about a title. It records nothing about who may see it beyond the marks People reads.
+8. Nothing read earlier from a file is used for an unchecked copy: not its facts, its track identities or its seek data. Its title stays listed with its history, and a checked copy of it still plays.
