@@ -265,9 +265,10 @@ func TestFailuresAreReportedNotHung(t *testing.T) {
 	t.Run("the file changed", func(t *testing.T) {
 		r := newRig(t, nil)
 		r.worker(t, nil)
-		if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET object_etag = 'newer'"); err != nil {
+		if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET object_etag = 'newer', checked_token = 'newer'"); err != nil {
 			t.Fatal(err)
 		}
+		r.updateReadings(t, "token = 'newer'")
 		_, err := r.fetch(t, r.jobs(t), psid(0), 0)
 		var failed FailedError
 		if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "changed") {

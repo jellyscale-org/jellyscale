@@ -18,7 +18,8 @@
     "One TV app can hold several people's sign-ins at once, each approved separately: each has its own history and Continue watching and is a device of its own, the app switches between them without signing in again, and ending one leaves the others (D-20261129-octave-triage-2).",
     "A TV's sign-in can't approve another device (D-20261129-octave-triage-2).",
     "A person approves from a phone app they are signed in to without proving themselves again (D-20261128-signin-owner-allow-only).",
-    "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it."
+    "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it.",
+    "A TV waiting to be approved doesn't fail because the server cuts off a wait or an answer while its code is still good. The stated limits on people who aren't signed in still hold."
   ],
   "domains": [
     "People",

@@ -29,5 +29,5 @@
     "JS-339",
     "JS-340"
   ],
-  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339."
+  "notes": "Octave's design input on #301 is input to the design, not a fixed shape. The list of one's own devices is JS-339. Add first the tests for the sign-in redirect loop guard and the five-grant cap (a sixth sign-in keeps five grants, all six devices work, removal is still noticed), shown able to fail (tech lead)."
 }

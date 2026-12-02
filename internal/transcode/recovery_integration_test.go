@@ -302,7 +302,7 @@ func TestAFailureThatIsNotTheFilesIsMadeAgainForTheRequestThatWaited(t *testing.
 				}
 				if k.isCopy {
 					// Invariant 45: a copy is made again as a copy, and the index is kept.
-					if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
+					if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 9 {
 						t.Errorf("the keyframe index has %d entries after the failure, want 9: it was dropped", n)
 					}
 					if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec->>'Copy' IS DISTINCT FROM 'true'"); n != 0 {
@@ -483,7 +483,7 @@ func TestAFailureThatIsTheFilesStartsNoFreshJob(t *testing.T) {
 				t.Errorf("the jobs ended %v, want the one failed job and no fresh one within failureMemory", states)
 			}
 			if copied {
-				if n := r.count(t, "SELECT cardinality(keyframes) FROM media_sources"); n != 9 {
+				if n := r.count(t, "SELECT cardinality(keyframes) FROM checked_sources"); n != 9 {
 					t.Errorf("the index has %d keyframes after an input that ended early, want 9", n)
 				}
 			}

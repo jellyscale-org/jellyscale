@@ -69,13 +69,18 @@ func runWorker(args []string) {
 	fmt.Println(queued)
 	fmt.Println("Ready: jellyscale worker.")
 
-	scanner := &collection.Scanner{
-		Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout,
-		Disagree: func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return transcode.FilmsDisagree(ctx, tx, node.Films)
-		},
+	disagree := func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return transcode.FilmsDisagree(ctx, tx, node.Films)
 	}
+	scanner := &collection.Scanner{Pool: pool, Locations: films, Worker: node.ID, Out: os.Stdout, Disagree: disagree}
+	readers := &collection.Reader{Pool: pool, Locations: films, Worker: node.ID, Disagree: disagree}
+	reading := make(chan struct{})
+	go func() {
+		defer close(reading)
+		readers.Run(ctx)
+	}()
 	scanner.Run(ctx)
+	<-reading
 
 	<-reporting
 	leaving, cancel := context.WithTimeout(context.Background(), removeBound)

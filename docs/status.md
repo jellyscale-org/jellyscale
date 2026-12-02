@@ -5,8 +5,8 @@ jellyscale is being rebuilt: a new plan and new server code, with only the video
 | | State |
 |---|---|
 | The new server | Nothing built. The plan is in `tasks/`, in `tasks/order.txt` order |
-| The video engine | In the tree, with its tests. It still carries some of the earlier server's shapes, and no program runs it ([engine/gaps.md](engine/gaps.md)) |
-| The earlier server | Removed from the tree (D-20261128-remove-old-server). The tag `pre-rebuild` keeps it, with its documents, and builds it. `main` builds no server that can be run |
+| The video engine | In the tree, with its tests. It still carries some of the earlier server's shapes; the new worker scans and reads films, but playback jobs are not wired ([engine/gaps.md](engine/gaps.md)) |
+| The earlier server | Removed from the tree (D-20261128-remove-old-server). The tag `pre-rebuild` keeps it, with its documents, and builds it. `main` builds the new API and worker roles, but no playback is served |
 | Octave | Asked to pause building against the earlier contract until a new one is published |
 | The owner's test installation | Runs the `pre-rebuild` build until the new server can replace it |
 
@@ -19,7 +19,9 @@ Nothing of the new server. This section lists each capability as it lands, in th
 
 ### Collection
 
-- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operating/collection.md](operating/collection.md)). Nothing serves the titles yet, and the worker role only scans.
+- **Sign in and watch — the films and shows in each place:** when the worker role starts, and when the operator asks (`jellyscale scan request`), each film and episode in a declared place becomes a title, named from its files as a person reads it, with its versions and without its extras, and keeps its identity when it is moved or renamed; `jellyscale scan report` says what was found, hidden, held and not sure of ([operating/collection.md](operating/collection.md)). Nothing serves the titles yet.
+- **Sign in and watch — what a video file holds:** after a scan, workers read each video's length, real picture, audio and subtitle tracks, chapters, keyframes and video end in the background. MP4 chapter names are parsed within their own read bounds, and chapter tracks are not offered as subtitles. Disc images and folders are reported as a kind that cannot be read yet. A film is read whole or not at all; failed reads are reported with their reason and tried again where that can help, and an upgrade has every film already listed read. A file seen with another version is checked by its content and description before anything read from it is used again; a check that finds a film replaced or gone, or a file beside one gone, queues a scan, which confirms nothing gone. A read stopped by one of the server's own limits says which, and never calls the film damaged. Subtitle and sound files beside a film are listed and read, each on its own, with their language and marks; sound files beside a film can't be played yet.
+- **What each film holds is known (JS-304):** the server reads each film once, wherever it is kept, and knows its picture (including HDR and Dolby Vision), every audio and subtitle track, its chapters, its cuts and keyframes, the fonts and the files beside it; a renamed film, disc folder or `.iso` keeps its title and history; a damaged or half-copied file is judged by the media tool and told plainly, and a film that passes one of the reader's own limits is told as that limit and not read again without end; checks never wait behind rereads, and an idle reader asks one cheap question however large the library; fonts no copy still names are removed, and nothing a viewer needs is. Not yet: playing it, or showing any of it to a viewer.
 
 ### People
 

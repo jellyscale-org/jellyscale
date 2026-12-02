@@ -351,8 +351,8 @@ func TestPostgresGoingAwayAtAJobsOwnStatementNeverFailsIt(t *testing.T) {
 		through         int // The segment the viewer plays to.
 	}{
 		{"the read of the source row", "m.object_etag", func(*testing.T, *rig) {}, 3},
-		{"the read of a copy's keyframe index", "SELECT keyframes, video_end FROM media_sources", func(t *testing.T, r *rig) { r.copied(t, "film.mkv") }, 3},
-		{"the read of the image cues", "SELECT image_cues FROM media_sources", embeddedImageTrack, 3},
+		{"the read of a copy's keyframe index", "SELECT c.id::text, c.keyframes, c.video_end", func(t *testing.T, r *rig) { r.copied(t, "film.mkv") }, 3},
+		{"the read of the image cues", "SELECT image_cues FROM readings", embeddedImageTrack, 3},
 		{"the check at a chunk's start", "j.start_segment <= $3", func(*testing.T, *rig) {}, 5},
 		{"the commit of a segment", "SET next_segment", func(*testing.T, *rig) {}, 4},
 	} {

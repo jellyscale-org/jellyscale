@@ -41,11 +41,15 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 
 ## Chapters
 
-- **Read by the same probe that lists a file's streams**, never a second read. Stored so that "never read" (NULL) is told from "has none" (an empty list), so that a film without chapters need not be probed again.
+- **The background reader stores them on the reading** as whole milliseconds on the file's clock and a nullable name. An untitled chapter has no name; no number is invented. An empty list means the file has none, while no list means it has not been read.
+- **Matroska chapters come from ffprobe. MP4 chapters are parsed by jellyscale** from the moov and the chapter text entries. Reading probes ignore chapters. **An MP4 whose description or chapter tables jellyscale can't parse is left to ffprobe**: it is probed with its defaults, chapters included, and the chapters stored are ffprobe's, or ffprobe says the file can't be read. Such a copy can't be fingerprinted. A limit of jellyscale's still ends the reading. In jellyscale's own parsing, text entries take precedence over Nero chapters, as in default ffprobe. Timing follows the text track's sample timestamps and edit lists; UTF-8 and BOM-marked UTF-16 are read, and invalid entries are left out as ffprobe leaves them.
+- **MP4 chapter text is bounded before an entry is read:** at most 2,000 entries, 2,000 requests and 16 MiB, the first 4 KiB of each entry, with ranges joined across gaps of at most 4 KiB. At most eight reads run at once, each pinned to the copy's token; results are parsed in entry order, and the first failure cancels and waits for the rest.
+- **A track named by a `tref`/`chap` link is hidden** from the picture and track lists. **Where ffprobe is left to read the file, a video track of chapter thumbnails is left out by the `timed_thumbnails` mark ffprobe gives it,** so it is no picture and no attachment; a real cover (`attached_pic` alone) is kept. The HDR10+ frame and video-end probes name the real picture's video stream, not a cover or chapter track. **A stream cut between two keyframes gives no frame from one packet** (observed for HEVC and AV1: ffprobe exits 0 with none), so the frame read is then repeated over 300 packets, and the first frame it decodes is the one looked at. A film with none in those 300 packets is stopped at jellyscale's limit on packets before the first picture, not called damaged or retried on a timer.
 - **Times are the file's own clock and are not shifted** by when its streams start, because a transcode keeps the file's clock too. A film whose streams start 2 s late seeks to the right place either way.
-- An untitled chapter is named by its number. MP4 chapters kept in a text track are read as chapters and never listed as a subtitle.
 
 ## Chapter pictures
+
+- **A copy that waits keeps its pictures.** While a copy is unchecked, or its reading is waiting or failed, no chapter job is queued for it and a job already queued neither makes nor removes anything. Turning pictures off still removes them.
 
 - **Off in the server, and made by a worker job, never while films are read.** 1000 films with 30 chapters each is 30,000 seeks. Whether pictures are wanted is an argument (`library.EnqueueChapterImages`, `transcode.Worker.ChapterImages`), which nothing in the server sets. Whoever reads the films only queues the jobs.
 - **One job per film does everything:** it makes missing pictures and removes those that are no longer wanted. Its state has no link to the film's own rows, because reading a film again can rewrite those and the job must still know what to delete after a film is gone.
@@ -53,6 +57,6 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 - **At most 3 attempts per revision of a file**, counted before the store is touched and kept apart from the job row, so a job taken over after a lost lease is held to it too. A job that reaches the cap deletes what it made.
 - **A file replaced while its pictures are made fails the job** as the store's `changed`: a job reads one version. What it had made is never served, and the next scan's job makes the new version's pictures and removes the old.
 - **Failures are told apart:** a decode error skips that chapter for good; a store that can't be read, or a tool killed by a signal, fails the job without recording a skip.
-- **A frame is read at the chapter's start on the file's clock**, scaled to at most 400 pixels wide, and tone mapped for an HDR film with the same filters playback uses.
+- **A frame is read at the stored chapter's `StartMs` on the file's clock**, scaled to at most 400 pixels wide, and tone mapped for an HDR film with the same filters playback uses. The job reads the checked reading's chapters and real picture, not the removed source-row copies.
 - **Nothing is served while pictures are being made**, or for a revision of the file that has changed.
 - **Cost per film:** one ffmpeg run per chapter (a few ranged reads and one decoded frame) and a picture of 9 to 43 kB. Measured on synthetic sources only.

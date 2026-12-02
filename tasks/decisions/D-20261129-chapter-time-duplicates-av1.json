@@ -1,0 +1,11 @@
+{
+  "id": "D-20261129-chapter-time-duplicates-av1",
+  "date": "2026-11-29",
+  "by": "product-owner",
+  "task": "JS-304",
+  "brief": "Check time for scattered chapter names, duplicate subtitle files, and HDR10+ in AV1.",
+  "tradeoff": "Until subtitles are offered the stored list may repeat them; files that look alike but differ stay separate.",
+  "serves": "Nothing breaks the viewers' evening; no codec or HDR format is second-class.",
+  "decision": "change",
+  "entry": "The check time for scattered chapter names is decided on measurement before the reading task is done; the playback limit of a moment is unchanged and a longer wait or a long recheck comes back. All subtitle files are listed now; identical ones are offered once when subtitles are shown. Detecting HDR10+ in AV1 is required, subject to proof; if the proof fails it comes back."
+}

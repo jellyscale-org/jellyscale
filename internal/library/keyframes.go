@@ -33,13 +33,17 @@ const maxIndexBytes = 64 << 20
 // S3 is the whole object. A file without such an index gives ErrNoIndex.
 func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, container string) ([]int64, error) {
 	file := indexFile{ctx: ctx, store: s, key: key, size: size}
+	return file.keyframes(container, 0, 0)
+}
+
+func (file *indexFile) keyframes(container string, pictureNumber int, pictureTrackID uint32) ([]int64, error) {
 	var keyframes []int64
 	var err error
 	switch container {
 	case "mkv":
 		keyframes, err = file.matroskaKeyframes()
 	case "mp4":
-		keyframes, err = file.mp4Keyframes()
+		keyframes, err = file.mp4Keyframes(pictureNumber, pictureTrackID)
 	default:
 		return nil, noIndex("the container is " + container)
 	}
@@ -55,21 +59,27 @@ func ReadKeyframes(ctx context.Context, s store.Store, key string, size int64, c
 }
 
 type indexFile struct {
-	ctx   context.Context
-	store store.Store
-	key   string
-	size  int64
+	ctx     context.Context
+	store   store.Store
+	key     string
+	size    int64
+	version string // Asked of every read; empty for a file the server made.
 	// head is the start of the file, read once, since headers usually sit in it.
 	head []byte
 	// headSize is how much of the start is read: 0 for 64 KiB, which a film's
 	// headers may need.
 	headSize int64
+	// bounded, set for a film being read, makes and counts every read.
+	bounded *boundedFile
 }
 
 // at reads n bytes from off, or fewer at the end of the file. A range that
 // starts in head costs nothing.
 func (f *indexFile) at(off, n int64) ([]byte, error) {
 	n = min(n, f.size-off)
+	if f.bounded != nil && off >= 0 && n > 0 {
+		return f.bounded.at(f.ctx, off, n)
+	}
 	if off < 0 || n <= 0 || n > maxIndexBytes {
 		return nil, noIndex("an element lies outside the file or is over 64 MiB")
 	}
@@ -79,13 +89,17 @@ func (f *indexFile) at(off, n int64) ([]byte, error) {
 	// The stream is cut off once n bytes are read, which ends an S3 GET.
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	body, _, err := f.store.Open(ctx, f.key, off, "")
+	body, _, err := f.store.Open(ctx, f.key, off, f.version)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(body, buf); err != nil {
+		// A body that ends early is a read that was cut, not a short index.
+		if !storeFault(err) {
+			err = fmt.Errorf("%w: %w", store.ErrInterrupted, err)
+		}
 		return nil, err
 	}
 	return buf, nil
@@ -325,10 +339,16 @@ func (f *indexFile) matroskaKeyframes() ([]int64, error) {
 			tooLarge = true
 			return
 		}
-		keyframes = append(keyframes, int64(time)*unit/100)
+		// One past the limit is enough to know it is passed.
+		if len(keyframes) <= maxKeyframes {
+			keyframes = append(keyframes, int64(time)*unit/100)
+		}
 	})
 	if tooLarge {
 		return nil, noIndex("a cue time is too large to count in ticks")
+	}
+	if len(keyframes) > maxKeyframes {
+		return nil, &Limit{What: keyframeLimit}
 	}
 	return keyframes, nil
 }
@@ -388,7 +408,7 @@ func inside(b []byte, kind string) []byte {
 // conversion to ticks to fit an int64: far past any film.
 const maxMediaTicks = math.MaxInt64 / ticksPerSecond
 
-func (f *indexFile) mp4Keyframes() ([]int64, error) {
+func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]int64, error) {
 	if err := f.readHead(); err != nil {
 		return nil, err
 	}
@@ -426,11 +446,20 @@ func (f *indexFile) mp4Keyframes() ([]int64, error) {
 
 	movieScale := timescale(inside(moov, "mvhd"))
 	var video []byte
+	videoNumber := 0
 	boxes(moov, func(kind uint32, trak []byte) {
-		if kind == fourcc("trak") && video == nil {
-			if hdlr := inside(inside(trak, "mdia"), "hdlr"); len(hdlr) >= 12 && string(hdlr[8:12]) == "vide" {
+		if kind != fourcc("trak") {
+			return
+		}
+		if hdlr := inside(inside(trak, "mdia"), "hdlr"); len(hdlr) >= 12 && string(hdlr[8:12]) == "vide" {
+			if pictureTrackID != 0 {
+				if mp4TrackID(trak) == pictureTrackID {
+					video = trak
+				}
+			} else if videoNumber == pictureNumber {
 				video = trak
 			}
+			videoNumber++
 		}
 	})
 	if video == nil || movieScale == 0 {
@@ -469,6 +498,9 @@ func (f *indexFile) mp4Keyframes() ([]int64, error) {
 	sync := binary.BigEndian.Uint32(stss[4:])
 	if int(sync) > (len(stss)-8)/4 {
 		return nil, noIndex("stss is shorter than it says")
+	}
+	if int(sync) > maxKeyframes {
+		return nil, &Limit{What: keyframeLimit}
 	}
 	// Sample numbers, from 1, ascending and no more than the file has: a
 	// table that says otherwise is not one to walk.

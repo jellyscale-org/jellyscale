@@ -12,7 +12,8 @@
     "Two operators changing settings at once never silently undo each other.",
     "Every change made in the admin area is recorded with who made it and when, and operators can read the record; it holds nothing anyone watched (D-20261129-octave-triage-2).",
     "A change that gives anyone more access needs the operator to prove who they are again; taking access away never does.",
-    "Octave gets an issue saying what the admin area serves and what its screens must do."
+    "Octave gets an issue saying what the admin area serves and what its screens must do.",
+    "While the identity provider answers, a change there to who is an operator takes effect on every replica within a stated time, whatever else is happening for that account."
   ],
   "domains": [
     "People",

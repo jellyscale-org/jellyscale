@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-ai-help-choosing",
+  "date": "2026-12-01",
+  "by": "owner",
+  "task": "BL-20261201-ai-help-choosing",
+  "brief": "An optional AI to make choosing by mood more curated to the viewer.",
+  "tradeoff": "Not in the first launch: viewers choose by saved filters and moods until then.",
+  "serves": "PRODUCT.md: \"Finding something to watch is easy\".",
+  "decision": "defer",
+  "entry": "The owner: \"Should be on the roadmap but after initial launch. Definitely be something we should add.\" A designer considers how it is added."
+}

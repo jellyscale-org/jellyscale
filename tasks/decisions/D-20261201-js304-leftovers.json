@@ -1,0 +1,11 @@
+{
+  "id": "D-20261201-js304-leftovers",
+  "date": "2026-12-01",
+  "by": "product-owner",
+  "task": "JS-304",
+  "brief": "Six findings left after JS-304's reviews.",
+  "tradeoff": "Costs for hidden copies' cleanup and a stalled reading's report wait for JS-318 and JS-328; a film touched while playing stops until JS-308 settles it.",
+  "serves": "PRODUCT.md: \"Storage stays bounded\" and \"Nothing breaks the viewers' evening\".",
+  "decision": "change",
+  "entry": "Two findings that break a criterion of JS-304 are fixed in JS-304, with the stopping-at-a-limit case shown through the reader first. A measured cost joins BL-20261201-bound-rereads. A wait with no copy goes to the backlog (BL-20261201-first-reading-no-copy). A playing film's file being touched is a criterion on JS-308, and hidden copies' cleanup two criteria on JS-318."
+}

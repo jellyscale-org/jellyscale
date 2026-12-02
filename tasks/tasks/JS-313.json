@@ -10,7 +10,9 @@
     "When the cluster can't make a film as fast as it is watched, the viewer is told why at Play, or before the picture would freeze, never left with a frozen picture.",
     "Checking whether a piece of a film is already made reads none of it; the object-storage traffic of one film made slower than real time is measured and stated.",
     "A seek anywhere gives the right picture and sound from its first frame.",
-    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium; the design states the CPU and storage one re-encoded playback costs."
+    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium; the design states the CPU and storage one re-encoded playback costs.",
+    "A film re-encoded because its index is over a reading limit says so as the reason.",
+    "Making anything from a film reaches only the files the server gave it for that work, and no network address."
   ],
   "domains": [
     "Making",

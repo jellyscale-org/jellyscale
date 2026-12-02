@@ -299,8 +299,8 @@ func (r *rig) av1Fallback(t *testing.T, name string) (input string, source playb
 	t.Helper()
 	input, source = scanAV1Source(t, name)
 	r.useFile(t, name)
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET keyframes = '{}', dropped_keyframes = $1, video_end = $2, size = $3",
-		source.Keyframes, source.VideoEnd, mustSize(t, input)); err != nil {
+	r.updateReadings(t, "keyframes = '{}', dropped_keyframes = $1, video_end = $2", source.Keyframes, source.VideoEnd)
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1 WHERE id = $2::uuid", mustSize(t, input), r.spec.Source); err != nil {
 		t.Fatal(err)
 	}
 	r.spec = av1Fallback(r.spec)

@@ -10,7 +10,8 @@
     "A film with a subtitle drawn into its picture resumes cleanly after a pause of any length.",
     "A track found unreadable is never offered and never costs a re-encode; a damaged stored track is reported as the file's and never interrupts other films on the same worker.",
     "Image subtitle links are answered at the server's own address without a redirect, with what is stored on object storage as on local disk (D-20261128-octave-triage-324-328).",
-    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium; the design states what is stored per film."
+    "Proven on Media3 on Android TV and phone emulators and on hls.js in Chromium; the design states what is stored per film.",
+    "Making anything from a film reaches only the files the server gave it for that work, and no network address."
   ],
   "domains": [
     "Making",

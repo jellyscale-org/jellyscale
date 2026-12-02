@@ -5,6 +5,7 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 ## Text tracks inside a film
 
 - **Read out of the file once, by a worker**, whatever the number of requests and replicas. The first request queues one job and waits on the result in the asset store. Only workers run media tools.
+- **An MP4 text track named by a video track's `tref`/`chap` link is a chapter track, not a subtitle.** Reading hides it from the track list and parses its samples as chapters. The same text track without the link remains an ordinary subtitle.
 - **One ffmpeg writes every text track of the film** into every format, stored as one object per track, so a reader never sees half of one. The key includes the file's revision, so a changed file gets fresh text.
 - **Its own table and slots (4 per worker)**, never the transcode slots: an extraction must proceed while every transcode slot is busy, because a player may fetch a subtitle once and not retry.
 - **A killed worker's extraction is taken over** about a second later, up to three attempts.
@@ -17,14 +18,17 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 ## Subtitle files beside a film
 
-- **Reading a film only lists them** (`library.ListSidecars`): from the names in a listing of the film's folder, reading only the image subtitle files, converting nothing and writing nothing to the asset store.
+- **A scan lists them from its own listing** (`library.IndexBeside`): the video's name, then dot-separated words, then a subtitle or sound extension; at most 128 for a video. Each has a reading of its own for one copy and one version of the file, so changing one never has the film read again. A text file's is made from its name by the scan; a `.sup` (19 bytes), an `.idx` (a track for each `id:` line, at most 32) and a sound file (probed as a film is) are read by a worker (`library.ReadBeside`). The older `library.ListSidecars` remains only for engine tests that store tracks themselves.
+- **The engine is given the subtitles it can deliver** (`library.Besides.Streams`): no sound file, and only the first track of a pair. Its numbers start at 1025, above every stream a film may hold.
+- **Its tracks are used only while the file and its copy are checked.** A conversion and a burn read it at the version it was listed at; one that finds it changed has that file checked, not the film.
+- **A subtitle file is whatever was put there.** ffmpeg picks the format by content, not name: a file named `.srt` that holds a DASH manifest naming a local media file was converted into that file's text (ffmpeg 9.0.2, observed). The conversion is allowed only subtitle formats and the `file` protocol.
 - **From the name:** language, forced, default, for the deaf or hard of hearing, and a title from the remaining words.
 - **A worker converts a file when it is first asked for**, one job per version of the file.
 - **Text encoding:** UTF-16 is converted by the engine (ffmpeg reads it unreliably); UTF-8 passes; anything else goes to a detector, and the first candidate that decodes the bytes wins. The language in the file's name breaks a near-tie only. Stray control bytes are removed first: ffmpeg refuses a file that starts with one and loses the cues after one.
 - **The detector is wrong for some files**, accepted and not worked around: Central European text is read as Western, and Thai as a CJK set. The remedy is converting the file to UTF-8.
 - **A file that can never be read is remembered** against its version, so it costs one job, and is no longer offered. A failure that is not the file's (the store, a timeout, a signal, a full disk) marks nothing.
 - **Track numbers are never reused.** The film's own tracks keep theirs; a file takes the next number from a counter that only grows, and keeps it while it exists. A viewer who holds a number never finds another file's text under it.
-- **A new or changed subtitle file costs nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; noticing it is the collection's ([gaps.md](gaps.md)).
+- **A new or changed subtitle file need cost nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; the scan does not use it yet ([gaps.md](gaps.md)).
 
 ## Fonts
 

@@ -145,8 +145,8 @@ func (r *rig) hdrFallbackRig(t *testing.T, name string) (input string, source pl
 	container := strings.TrimPrefix(filepath.Ext(name), ".")
 	source = scanned(t, input, container)
 	r.useFile(t, name)
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET keyframes = '{}', dropped_keyframes = $1, video_end = $2, size = $3, container = $4",
-		source.Keyframes, source.VideoEnd, mustSize(t, input), container); err != nil {
+	r.updateReadings(t, "keyframes = '{}', dropped_keyframes = $1, video_end = $2, container = $3", source.Keyframes, source.VideoEnd, container)
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET size = $1 WHERE id = $2::uuid", mustSize(t, input), r.spec.Source); err != nil {
 		t.Fatal(err)
 	}
 	var width, height int

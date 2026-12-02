@@ -159,9 +159,10 @@ func TestAPassOverAnOlderVersionMarksNothingOnTheNewer(t *testing.T) {
 		_, err := os.Stat(started)
 		return err == nil
 	})
-	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET object_etag = 'v2'"); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET object_etag = 'v2', checked_token = 'v2'"); err != nil {
 		t.Fatal(err)
 	}
+	r.updateReadings(t, "token = 'v2'")
 	if err := os.WriteFile(release, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}

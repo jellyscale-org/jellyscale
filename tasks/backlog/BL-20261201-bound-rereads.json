@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-bound-rereads",
+  "date": "2026-12-01",
+  "title": "Reading films again after a newer reader or a raised limit stays quick to start in a large library",
+  "source": "JS-304 design",
+  "description": "After an upgrade that reads films differently, or one that raises a limit some films hit, every film read before is read again. The next one is found by a claim whose work grows with how many wait, so in a very large library each reader spends longer finding its next film while the rest wait. Measured: the check for what is due takes 44 to 99 ms at 50,000 copies when many rereads are due, or when 50,000 readings wait while their copies are hidden, and grows with them.",
+  "bringBack": "The first build that raises the reader version or a reading limit, which bounds the claim of rereads first.",
+  "status": "open",
+  "notes": "Rereads are outside the bounds of D-20261201-claim-order. The place is marked with a `shortcut:` comment."
+}

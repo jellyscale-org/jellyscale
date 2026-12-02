@@ -1,0 +1,23 @@
+{
+  "id": "JS-347",
+  "title": "A change that touches nothing the video engine depends on doesn't wait for the engine's tests",
+  "phase": 1,
+  "description": "Serves PRODUCT.md goal 5, \"Operating it stays boring\", and the road's stage 1: viewer-facing work lands without paying for the engine's 4.6-hour tier. Today every code change, documents under docs/ included, runs all six engine shards in the merge queue, and a flake in a package nobody touched holds the change (the owner's review of recurring failures).",
+  "acceptanceCriteria": [
+    "A change to documents only, or only to the sign-in, collection, contract or configuration code, runs no engine shard in the merge queue.",
+    "A change to anything the engine depends on, to the test scripts or helpers, or to CI itself runs the whole engine tier as now. What the engine depends on is not a hand-kept list: a new package wired into it can't be missed.",
+    "The whole engine tier also runs on main on a schedule, so what scoping skipped is found within a day; a red scheduled run is a fix to main before a new task is built.",
+    "One real change of each kind (documents, a new-server package, an engine package) is shown with which checks ran for each.",
+    "docs/testing.md says what runs on a change and when."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [],
+  "notes": "The review's proposal: derive the list from the engine's imports and treat docs as not code. How is the tech lead's. A mistake here silently drops coverage, so it is not a small task."
+}

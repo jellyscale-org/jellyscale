@@ -3,12 +3,12 @@ package collection
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
 	"strings"
 
+	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 )
 
@@ -31,6 +31,7 @@ type foundFile struct {
 	Location string
 	Identity string // Empty for a mostly blank file.
 	read     reading
+	beside   []library.Beside // The files kept beside it.
 	// doubt is why its bytes could not say which title it is.
 	doubt string
 }
@@ -46,6 +47,8 @@ type listing struct {
 	// untouched are the keys, by location, whose rows stay as they are: folders
 	// and files that could not be read, and links.
 	untouched map[string][]string
+	// unreadable distinguishes what could not be read from skipped links.
+	unreadable map[string][]string
 	// unanswered are the lines about locations that did not answer.
 	unanswered []string
 	notes      []string
@@ -60,7 +63,8 @@ func listLocations(ctx context.Context, locations []Location, readBefore func(lo
 	found := &listing{
 		readBefore: readBefore,
 		declared:   map[string]bool{}, answered: map[string]bool{},
-		untouched: map[string][]string{}, images: map[string]map[string]store.Object{},
+		untouched: map[string][]string{}, unreadable: map[string][]string{},
+		images: map[string]map[string]store.Object{},
 	}
 	for _, location := range locations {
 		found.declared[location.Name] = true
@@ -90,6 +94,7 @@ func (found *listing) skip(location string, skipped []store.Skipped) {
 			found.notes = append(found.notes, fmt.Sprintf("Skipped link %s in location %s: links are not followed.", entry.Key, location))
 		case "unreadable":
 			found.notes = append(found.notes, fmt.Sprintf("Folder %s in location %s could not be read: its films are left as they were.", entry.Key, location))
+			found.unreadable[location] = append(found.unreadable[location], entry.Key)
 		default:
 			continue
 		}
@@ -106,6 +111,16 @@ func (found *listing) isUntouched(location, key string) bool {
 	return slices.ContainsFunc(found.untouched[location], func(skipped string) bool {
 		return skipped == key || within(key, skipped) || within(skipped, key)
 	})
+}
+
+func (found *listing) isUnreadable(location, key string) bool {
+	return slices.ContainsFunc(found.unreadable[location], func(unread string) bool {
+		return unread == key || within(key, unread) || within(unread, key)
+	})
+}
+
+func (found *listing) hasUnreadable(location string) bool {
+	return len(found.unreadable[location]) > 0
 }
 
 // inScope says whether a scan decides about the rows at key: they are in a
@@ -158,7 +173,25 @@ func (found *listing) add(location string, objects []store.Object) {
 			candidates = append(candidates, candidate)
 		}
 	}
+	listed := len(found.files)
 	found.addTitles(location, candidates)
+	found.addBeside(location, objects, found.files[listed:])
+}
+
+// addBeside finds the files kept beside each video of a location, from the
+// listing that found it. A disc has none.
+func (found *listing) addBeside(location string, objects []store.Object, files []*foundFile) {
+	index := library.IndexBeside(objects)
+	for _, file := range files {
+		if file.unreadableKind() {
+			continue
+		}
+		var unused []string
+		file.beside, unused = index.Of(file.Key)
+		if len(unused) > 0 {
+			found.notes = append(found.notes, unusedBesideLine(file.Key, location, len(unused)))
+		}
+	}
 }
 
 // addTitles leaves out the extras and reads the rest.
@@ -243,15 +276,5 @@ func inExtrasFolder(candidate video, holders map[string]bool) bool {
 
 // faultWords are a store's fault in the operator's words.
 func faultWords(err error) string {
-	switch {
-	case errors.Is(err, store.ErrRefused):
-		return "the store refused access"
-	case errors.Is(err, store.ErrTimeout):
-		return "the store did not answer in time"
-	case errors.Is(err, store.ErrInterrupted):
-		return "the read was cut short"
-	case errors.Is(err, store.ErrChanged), errors.Is(err, store.ErrNotFound):
-		return "it changed while it was read"
-	}
-	return "the store failed"
+	return storeWords(storeReason(err))
 }

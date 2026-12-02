@@ -5,8 +5,8 @@ package media
 // are in: the file's own, and the one for what the server makes. ETag is the file's version. Streams is the full probed list,
 // subtitles included.
 type Source struct {
-	ID, Key, ETag, Container, StoreURI string
-	AssetStoreURI                      string
-	Size, RunTimeTicks                 int64
-	Streams                            []MediaStream
+	ID, ReadingID, Key, ETag, Container, StoreURI string
+	AssetStoreURI                                 string
+	Size, RunTimeTicks                            int64
+	Streams                                       []MediaStream
 }

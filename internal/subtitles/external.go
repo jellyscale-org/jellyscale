@@ -55,7 +55,7 @@ func ExtractFile(ctx context.Context, body io.Reader, ext, language string) (Tra
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return Track{}, err
 	}
-	return Extract(ctx, path, 0)
+	return extractConfined(ctx, path)
 }
 
 // dropControl removes NUL, VT, FF and ESC, which are never subtitle text:

@@ -65,14 +65,15 @@ func (b *besideRig) list(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var old []media.MediaStream
+	var reading media.Reading
 	var counter int
-	if err := b.pool.QueryRow(ctx, "SELECT streams, next_index FROM media_sources").Scan(&old, &counter); err != nil {
+	if err := b.pool.QueryRow(ctx, "SELECT tracks, next_index FROM checked_sources").Scan(&reading, &counter); err != nil {
 		t.Fatal(err)
 	}
 	own := []media.MediaStream{{Index: 0, Type: "Video"}, {Index: 1, Type: "Audio"}}
-	streams, next, _ := library.ListSidecars(ctx, b.films, store.Object{Key: "film.mkv"}, nearby, own, old, counter, b.log)
-	b.exec(t, "UPDATE media_sources SET streams = $1, next_index = $2", streams, next)
+	streams, next, _ := library.ListSidecars(ctx, b.films, store.Object{Key: "film.mkv"}, nearby, own, reading.Streams(), counter, b.log)
+	b.updateReadings(t, "tracks = $1", library.Probe{Streams: streams}.Reading())
+	b.exec(t, "UPDATE media_sources SET next_index = $1 WHERE id = $2::uuid", next, b.spec.Source)
 }
 
 func (b *besideRig) ask(t *testing.T) (subtitles.Track, error) {

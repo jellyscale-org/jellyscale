@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // A location may only be away: it did not answer, answers with nothing, or lost
@@ -80,16 +81,40 @@ func (known *catalogue) waits(owner *title) bool {
 
 // waitingLines tell the operator what is waited for, location by location.
 func (known *catalogue) waitingLines() []string {
-	waited := map[string]int{}
+	waited := map[string]map[string]int{}
 	for _, candidate := range known.rows {
-		if candidate.mayStillBeThere {
-			waited[judgedBy(candidate)]++
+		if !candidate.mayStillBeThere {
+			continue
 		}
+		location := judgedBy(candidate)
+		if waited[location] == nil {
+			waited[location] = map[string]int{}
+		}
+		waited[location][known.waitingEnding(candidate, location)]++
 	}
 	var lines []string
 	for _, location := range slices.Sorted(maps.Keys(waited)) {
-		lines = append(lines, fmt.Sprintf("Waiting for location %s: %d files may still be there, so no title is renamed or joined on account of them, and a title with a copy elsewhere plays through it under its old name. This ends when they are there again, when the location is taken out of the configuration, or, once it answers: jellyscale scan request --config <file> --gone %s.",
-			location, waited[location], location))
+		for _, ending := range slices.Sorted(maps.Keys(waited[location])) {
+			lines = append(lines, fmt.Sprintf("Waiting for location %s: %d files may still be there, so no title is renamed or joined on account of them, and a title with a copy elsewhere plays through it under its old name. %s",
+				location, waited[location][ending], ending))
+		}
 	}
 	return lines
+}
+
+func (known *catalogue) waitingEnding(candidate *row, location string) string {
+	switch {
+	case !known.found.answered[location]:
+		return "This ends when the location answers again, or when it is taken out of the configuration."
+	case known.found.isUnreadable(location, candidate.Key):
+		return "They could not be read. This ends when they can be: fix access to what is named above. Taking the location out of the configuration also ends it."
+	case known.found.isUntouched(location, candidate.Key):
+		return "They are behind a link, which is not followed. This ends when the files are there without the link, or when the location is taken out of the configuration."
+	}
+	blockers := known.confirmationBlockers(location, candidate)
+	if len(blockers) == 0 {
+		return fmt.Sprintf("This ends when they are there again, when the location is taken out of the configuration, or: jellyscale scan request --config <file> --gone %s.", location)
+	}
+	blockers = append(blockers, fmt.Sprintf("Only then, to say they are gone: jellyscale scan request --config <file> --gone %s.", location))
+	return strings.Join(blockers, " ")
 }

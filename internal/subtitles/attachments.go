@@ -115,7 +115,7 @@ func FillFonts(ctx context.Context, src media.Source, films, assets store.Store,
 	switch {
 	case (err != nil || len(bytes.TrimSpace(out)) > 0) && watched.failed.Load():
 		// The film reached ffmpeg cut short, which says nothing of the film.
-		return fmt.Errorf("the film could not be read from the store: ffmpeg: %v: %s", err, strings.TrimSpace(string(out)))
+		return watched.readError(fmt.Errorf("ffmpeg: %v: %s", err, strings.TrimSpace(string(out))))
 	case err == nil:
 		// Warnings with a zero exit are not a failure: the fonts that were
 		// written are good, and one that wasn't is left out like one over the cap.
@@ -151,6 +151,7 @@ func FillFonts(ctx context.Context, src media.Source, films, assets store.Store,
 type watchedStore struct {
 	store.Store
 	failed atomic.Bool
+	cause  atomic.Pointer[error] // The first read that failed.
 	// read is the bytes the store has given, which is how a run that reads the
 	// film through the loopback server shows it is working: the kernel counts
 	// no read of a socket as one.
@@ -168,7 +169,20 @@ func (w *watchedStore) progress() int64 {
 
 // input is the film as ffmpeg reads it, at the version the job is for.
 func (watched *watchedStore) input(ctx context.Context, src media.Source) (string, func(), error) {
-	return store.InputWithFailure(ctx, watched, src.Key, src.Size, src.ETag, func(error) { watched.failed.Store(true) })
+	return store.InputWithFailure(ctx, watched, src.Key, src.Size, src.ETag, func(failed error) {
+		watched.cause.CompareAndSwap(nil, &failed)
+		watched.failed.Store(true)
+	})
+}
+
+// readError is a run that a failed read of the film spoiled. It carries the
+// store's error, so that a file that changed is told apart.
+func (watched *watchedStore) readError(run error) error {
+	cause := run
+	if first := watched.cause.Load(); first != nil {
+		cause = *first
+	}
+	return fmt.Errorf("the film could not be read from the store: %w: %v", cause, run)
 }
 
 func (watched *watchedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {

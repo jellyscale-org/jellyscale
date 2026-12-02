@@ -3,8 +3,8 @@
   "date": "2026-12-01",
   "title": "When two people watch the same film and one seeks away, the other keeps playing without a pause or refusal",
   "source": "tech lead",
-  "description": "The engine cancels the job making the staying viewer's next segments when another viewer seeks, if that viewer has so far been served only stored segments: only `ensure` fills a viewer's job, so such a viewer names no job and `Stop` counts them as nobody (its rule and ensure's disagree). The effect on playback is untested, including when no spare room exists.",
+  "description": "When two people watch the same film and one seeks away, the other must keep playing without a pause or refusal, also when there is no room to spare. Not yet tested with real playback timing.",
   "bringBack": "Before the server first plays films. Test both cases with real playback timing before calling it fixed; don't just copy Stop's rule, which could keep jobs nobody needs.",
-  "status": "open",
-  "notes": "If the design has to choose between the seeking viewer and the staying one (no room for both), that choice is the product owner's, with each option's cost."
+  "status": "promoted",
+  "notes": "JS-354"
 }

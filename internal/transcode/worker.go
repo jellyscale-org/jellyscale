@@ -491,24 +491,26 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 }
 
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,
-// out of the media store into dir and gives the path ffmpeg opens. The pair
-// keeps one name, which is how ffmpeg finds the .sub beside the .idx.
+// out of the media store into dir, each at the version it was listed at where
+// that is known, and gives the path ffmpeg opens. The pair keeps one name, which
+// is how ffmpeg finds the .sub beside the .idx.
 func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, track playback.Stream) (string, error) {
-	files := map[string]string{filepath.Join(dir, "track.sup"): track.Path}
+	type wanted struct{ key, version string }
+	files := map[string]wanted{filepath.Join(dir, "track.sup"): {track.Path, track.FileETag}}
 	input := filepath.Join(dir, "track.sup")
 	if track.SubPath != "" {
 		input = filepath.Join(dir, "track.idx")
-		files = map[string]string{input: track.Path, filepath.Join(dir, "track.sub"): track.SubPath}
+		files = map[string]wanted{input: {track.Path, track.FileETag}, filepath.Join(dir, "track.sub"): {track.SubPath, track.SubETag}}
 	}
-	for local, key := range files {
-		body, _, err := films.Open(ctx, key, 0, "")
+	for local, file := range files {
+		body, _, err := films.Open(ctx, file.key, 0, file.version)
 		if err != nil {
-			return "", fromStore(uri, err)
+			return "", &library.BesideReadError{Path: file.key, Version: file.version, Err: fromStore(uri, err)}
 		}
 		err = writeFile(local, turning(ctx, storeBody{uri, body}))
 		body.Close()
 		if err != nil {
-			return "", err
+			return "", &library.BesideReadError{Path: file.key, Version: file.version, Err: err}
 		}
 	}
 	return input, nil
@@ -522,11 +524,14 @@ func fetchImageFile(ctx context.Context, films store.Store, uri, dir string, tra
 // an error status, or read the file and found no packets. A probe that was
 // killed by a signal, timed out or could not start says nothing about the file,
 // so the burn goes on and ffmpeg judges it.
-func (w *Worker) checkImageFile(ctx context.Context, job claimed, track playback.Stream, log *slog.Logger) error {
+func (w *Worker) checkImageFile(ctx context.Context, job claimed, source media.Source, track playback.Stream, log *slog.Logger) error {
 	probed, stopProbe := context.WithTimeout(ctx, 10*time.Second)
 	defer stopProbe()
 	defer w.turnWhile(ctx)() // The probe is bounded by its own timeout; a long one is no stall.
-	out, err := ffprobe(probed, "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", track.File)
+	// The file is whatever somebody put beside the film, so this gate before the
+	// burn keeps ffprobe from every format that names other files.
+	out, err := ffprobe(probed, append(mediatool.Confined(track.File, mediatool.ImageSubtitleFormats),
+		"-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", track.File)...)
 	var exited *exec.ExitError
 	switch {
 	case err == nil:
@@ -542,7 +547,7 @@ func (w *Worker) checkImageFile(ctx context.Context, job claimed, track playback
 	// Not the job's context, which ends with the job.
 	marked, stopMark := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stopMark()
-	if markErr := library.MarkUnreadable(marked, w.Pool, job.Spec.Item, *job.Spec.Subtitle, track.Fingerprint, ""); markErr != nil {
+	if markErr := library.MarkUnreadable(marked, w.Pool, source, *job.Spec.Subtitle, track.Fingerprint); markErr != nil {
 		err = errors.Join(err, markErr)
 	}
 	return err
@@ -575,7 +580,7 @@ var errWaiting = errors.New("waiting for Postgres")
 // encode runs ffmpeg and uploads segments as they finish. It returns nil when
 // the job is over for a good reason: the file ended, it caught up with stored
 // segments, or it was stopped because nobody needs it. No ffmpeg outlives it.
-func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) error {
+func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (ended error) {
 	source, found, err := w.Sources.Source(ctx, job.Spec.Item, job.Spec.Source)
 	if err != nil {
 		return fromPool(err)
@@ -614,6 +619,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 		return fromStore(source.StoreURI, err)
 	}
 	read := &readWatch{}
+	// However the job ends: ffmpeg may take a refused read for the film's end.
+	defer func() { w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure())) }()
 	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, source.ETag, read.fail)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
@@ -657,10 +664,14 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 	if image != nil && image.Fingerprint != "" {
 		local := *image
 		if local.File, err = fetchImageFile(ctx, films, source.StoreURI, dir, local); err != nil {
+			var beside *library.BesideReadError
+			if errors.As(err, &beside) {
+				beside.Source = source.ID
+			}
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 		image = &local
-		if err := w.checkImageFile(ctx, job, local, log); err != nil {
+		if err := w.checkImageFile(ctx, job, source, local, log); err != nil {
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 	}
@@ -725,15 +736,15 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) erro
 	// mid-film reads the packet of the cue showing at its cut (a few small reads
 	// of the film, under the job's lease), and opens early enough to see it.
 	if image != nil && image.Fingerprint == "" && !stored {
-		var cues library.ImageCues
-		if err := w.Pool.QueryRow(ctx, "SELECT image_cues FROM media_sources WHERE id = $1::uuid", source.ID).Scan(&cues); err != nil {
+		cues, err := w.Sources.ImageCues(ctx, source.ID)
+		if err != nil {
 			return fromPool(err)
 		}
 		if track, ok := cues[image.Index]; ok {
 			local := *image
 			local.OpenAt = func(t float64) (open float64, err error) {
 				err = w.awaitJob(ctx, job, log, func(ctx context.Context) (err error) {
-					open, err = track.OpenAt(ctx, films, source.Key, source.Size, t)
+					open, err = track.OpenAt(ctx, pinnedFilm{films, source.ETag}, source.Key, source.Size, t)
 					return fromStore(source.StoreURI, err)
 				})
 				return open, err

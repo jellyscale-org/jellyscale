@@ -9,7 +9,8 @@
     "Graphics hardware the operator gives the cluster is used to convert films, the operator sees that it is, and which hardware is covered is stated (D-20261128-architecture-questions).",
     "Upgrades interrupt no one, and an Octave app nobody updated keeps working after one.",
     "Backups are the Postgres and the stores the operator already backs up, admin area settings included.",
-    "The operator sees what is playing now, by whom, how it is delivered and why, and follows any one playback from Play to its end, also after it ended, for a stated time of no more than seven days; nothing shows anyone another person's watch history, places or played marks. Measurements don't grow with every job made (D-20261129-octave-triage-2)."
+    "The operator sees what is playing now, by whom, how it is delivered and why, and follows any one playback from Play to its end, also after it ended, for a stated time of no more than seven days; nothing shows anyone another person's watch history, places or played marks. Measurements don't grow with every job made (D-20261129-octave-triage-2).",
+    "During an upgrade or rollback, an app is never told that something just offered to it is not offered and to ask the operator, when it would work moments later or the server can say to try again."
   ],
   "domains": [
     "Platform",

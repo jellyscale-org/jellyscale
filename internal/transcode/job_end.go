@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 )
 
@@ -98,6 +99,10 @@ func abortedForAnother(err error) bool {
 // by a signal. Such a job is made again for the request that waited on it, where ffmpeg failing on the
 // file's own data, or its input ending early, is not (DOMAINS invariants 40, 45).
 func notTheFiles(err error) bool {
+	// A copy being checked says nothing of the film.
+	if errors.Is(err, library.ErrUnchecked) {
+		return true
+	}
 	var stored *storeError
 	if errors.As(err, &stored) {
 		return !errors.Is(err, store.ErrNotFound)

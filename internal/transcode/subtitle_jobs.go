@@ -484,11 +484,16 @@ func (w *Worker) runSubtitle(ctx, jobCtx context.Context, job subtitleJob) {
 // for good is hidden from the film until the file changes (library.MarkUnreadable),
 // so that it costs one job and not one for every request and every scan; any
 // other failure, a store that didn't answer or a timeout, is only the job's.
-func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) error {
+func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Logger) (ended error) {
 	if job.Kind == "chapters" {
 		// Before the source is looked up: a removed source has no row, and its
 		// pictures are still to be deleted.
-		return library.SyncChapterImages(ctx, w.Sources, job.Source, w.ChapterImages, w.jobAssets, log)
+		err := library.SyncChapterImages(ctx, w.Sources, job.Source, w.ChapterImages, w.jobAssets, log)
+		var pinned *library.PinnedReadError
+		if errors.As(err, &pinned) {
+			w.fileChanged(ctx, pinned.Source, pinned.Version, pinned.Err)
+		}
+		return err
 	}
 	source, found, err := w.Sources.Source(ctx, job.Item, job.Source)
 	if err != nil {
@@ -497,6 +502,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 	if !found {
 		return errors.New("the source file is gone")
 	}
+	defer func() { w.fileChanged(ctx, source.ID, source.ETag, ended) }()
 	films, err := w.Media(source.StoreURI)
 	if err != nil {
 		return err
@@ -543,7 +549,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 				defer stop()
 				for _, index := range refused.Tracks {
 					log.Warn("track not listed: ffmpeg can't decode it", "track", index)
-					if markErr := library.MarkUnreadable(marked, w.Pool, job.Item, index, "", source.ETag); markErr != nil {
+					if markErr := library.MarkUnreadable(marked, w.Pool, source, index, ""); markErr != nil {
 						return markErr
 					}
 				}
@@ -564,7 +570,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 				continue
 			}
 			log.Warn("track not listed: ffmpeg can't extract it", "track", index)
-			if err := library.MarkUnreadable(marked, w.Pool, job.Item, index, "", source.ETag); err != nil {
+			if err := library.MarkUnreadable(marked, w.Pool, source, index, ""); err != nil {
 				return err
 			}
 		}
@@ -580,7 +586,7 @@ func (w *Worker) extractTrack(ctx context.Context, job subtitleJob, log *slog.Lo
 		// Not the job's context, which ends with the job.
 		marked, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		if markErr := library.MarkUnreadable(marked, w.Pool, job.Item, job.Index, file.Fingerprint, ""); markErr != nil {
+		if markErr := library.MarkUnreadable(marked, w.Pool, source, job.Index, file.Fingerprint); markErr != nil {
 			err = errors.Join(err, markErr)
 		}
 	}

@@ -25,13 +25,17 @@ func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 	return err
 }
 
-const insertRow = `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, content_identity, read_key, state,
-		awaited, changed_scan, hidden_since, added_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $9 = 'hidden' THEN now() END, $12)`
+// seenOfIdentitySQL says whether the content in $7 has a reading with a
+// fingerprint, as the copy's check sorts by it.
+const seenOfIdentitySQL = `($7 <> '' AND EXISTS (SELECT 1 FROM readings WHERE content_identity = $7 AND fingerprint <> ''))`
+
+const insertRow = `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, seen_token, size,
+		content_identity, read_key, state, awaited, changed_scan, hidden_since, added_at, seen)
+	VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $9 = 'hidden' THEN now() END, $12, ` + seenOfIdentitySQL + `)`
 
 const updateRow = `UPDATE media_sources SET item_id = $2, location = $3, store_key = $4, object_etag = $5, size = $6,
 		content_identity = $7, read_key = $8, state = $9, awaited = $10, changed_scan = $11,
-		hidden_since = CASE WHEN $9 = 'hidden' THEN COALESCE(hidden_since, now()) END
+		hidden_since = CASE WHEN $9 = 'hidden' THEN COALESCE(hidden_since, now()) END, seen = ` + seenOfIdentitySQL + `
 	WHERE id = $1`
 
 func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error {
@@ -39,10 +43,30 @@ func writeRow(ctx context.Context, tx pgx.Tx, scanID int64, changed *row) error 
 		changed.Identity, changed.ReadKey, changed.State, changed.Awaited, scanID}
 	if changed.stored == nil {
 		_, err := tx.Exec(ctx, insertRow, append(values, changed.addedAt)...)
-		return err
+		if err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, updateRow, values...); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(ctx, updateRow, values...)
-	return err
+	if changed.file == nil {
+		return nil
+	}
+	if changed.disc {
+		return attachDisc(ctx, tx, changed)
+	}
+	if changed.stored != nil {
+		if err := detachDisc(ctx, tx, changed.ID); err != nil {
+			return err
+		}
+	}
+	// A file followed to another place was not seen there by uncheckListed.
+	if changed.stored != nil && changed.stored.Token != changed.Token {
+		return uncheckMoved(ctx, tx, changed.ID, changed.Token)
+	}
+	return nil
 }
 
 func writeNotes(ctx context.Context, tx pgx.Tx, scanID int64, lines []string) error {

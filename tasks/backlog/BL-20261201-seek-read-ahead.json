@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-seek-read-ahead",
+  "date": "2026-12-01",
+  "title": "A seek can read much more of a film from where it is kept than is used",
+  "source": "tech lead",
+  "description": "One unthrottled local-disk probe read 32.3 MB, against 6.8 MB with a limit on reading ahead, at about 26% lower local throughput. Unmeasured on real object stores, where it might cost operators traffic and viewers seek time; neither is shown.",
+  "bringBack": "Planned: measured before any change.",
+  "status": "promoted",
+  "notes": "JS-342"
+}

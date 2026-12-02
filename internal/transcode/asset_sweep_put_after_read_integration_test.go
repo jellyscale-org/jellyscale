@@ -86,7 +86,8 @@ func newAssetRace(t *testing.T, tg target) *assetRace {
 
 // revert is the scan finding the file at its earlier version again.
 func (a *assetRace) revert() {
-	a.e.exec("UPDATE media_sources SET object_etag = 'o1' WHERE id = $1", a.f.id)
+	a.e.exec("UPDATE media_sources SET object_etag = 'o1', checked_token = 'o1' WHERE id = $1", a.f.id)
+	a.e.exec("UPDATE readings SET token = 'o1' WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1)", a.f.id)
 }
 
 // job runs a job of the film for the writer: queued before it puts, over after.

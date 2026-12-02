@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261201-first-reading-no-copy",
+  "date": "2026-12-01",
+  "title": "A reading that waits for a copy that no longer exists is not counted as waiting for ever",
+  "source": "JS-304's review",
+  "description": "A plain video that becomes a disc image while its first reading is under way leaves a reading with no copy. It is never made, but it counts as waiting wherever waiting readings are counted. Nothing the operator sees may show a wait that never ends.",
+  "bringBack": "When the admin area or the scan report shows counts of waiting readings (JS-328), or an operator reports a wait that never ends.",
+  "status": "open",
+  "notes": ""
+}

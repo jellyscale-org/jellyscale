@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
 	"jellyscale/internal/store"
 )
 
@@ -120,7 +121,8 @@ func extractImages(ctx context.Context, films store.Store, src media.Source, ind
 		return err
 	}
 	defer closeInput()
-	args := []string{"-nostdin", "-v", "error", "-y", "-copyts", "-i", input}
+	args := append([]string{"-nostdin", "-v", "error", "-y", "-copyts"}, mediatool.Confined(input, mediatool.FilmFormats)...)
+	args = append(args, "-i", input)
 	for _, index := range indexes {
 		args = append(args, "-map", "0:"+strconv.Itoa(index), "-c:s", "copy", "-f", "matroska", filepath.Join(dir, strconv.Itoa(index)+".mkv"))
 	}
@@ -130,7 +132,7 @@ func extractImages(ctx context.Context, films store.Store, src media.Source, ind
 	}
 	if err != nil && watched.failed.Load() {
 		// As in extractInside: only a film ffmpeg can't parse is the film's doing.
-		return fmt.Errorf("the film could not be read from the store: %v", err)
+		return watched.readError(err)
 	}
 	return err
 }

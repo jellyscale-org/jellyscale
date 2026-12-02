@@ -1,0 +1,11 @@
+{
+  "id": "D-20261130-test-setup-and-confinement",
+  "date": "2026-11-30",
+  "by": "tech-lead",
+  "task": "JS-304",
+  "brief": "Beside files in the test library, and media runs beyond reading.",
+  "tradeoff": "Runs that make things from a film are confined only when a playback task makes them reachable.",
+  "serves": "",
+  "decision": "change",
+  "entry": "The test library lists subtitle files beside films again, as setup only, and the two beside-image checks read streams through the engine's own source lookup, their assertions unchanged. Confining covers reading what files hold in this task; each task that makes another media-tool run reachable confines that run with behaviour proof, and no beside image is burned by an unconfined run after a probe that did not succeed."
+}

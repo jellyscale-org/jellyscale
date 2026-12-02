@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 
 	"jellyscale/internal/media"
@@ -17,86 +19,213 @@ import (
 
 // ReadFilm reads what the engine needs of one film in a store: what the probe
 // finds, and, where they apply, the keyframe index a copy is cut on and where
-// the packets of its image subtitle tracks lie. Only a failed open or probe
-// fails it: an index or cue points that could not be read are left unset. A
-// failure of the store is returned as the store's, never as the file's.
+// the packets of its image subtitle tracks lie. It reads all of it or fails: a
+// part is stored as absent only when the file has none, and as over our limit
+// only when it passes one. A failure of the store is returned as the store's,
+// never as the file's.
 func ReadFilm(ctx context.Context, films store.Store, object store.Object, log *slog.Logger) (Probe, error) {
-	var read readFailure
-	input, closeInput, err := store.InputWithFailure(ctx, films, object.Key, object.Size, object.ETag, read.record)
-	if err != nil {
-		return Probe{}, fmt.Errorf("open input: %w", err)
-	}
-	defer closeInput()
-	probe, err := ProbeInput(ctx, input)
-	if failed := read.first(); err != nil && failed != nil {
-		return Probe{}, fmt.Errorf("the film could not be read from the store: %w", failed)
-	}
+	return Open(films, object).Read(ctx, log)
+}
+
+// Read is ReadFilm within the attempt, which reads nothing twice that its
+// fingerprint read.
+func (film *Film) Read(ctx context.Context, log *slog.Logger) (Probe, error) {
+	var probe Probe
+	err := film.withInput(ctx, func(input string, _ *servedStore, reading *readingInput) (err error) {
+		probe, err = film.read(ctx, input, reading, log)
+		return err
+	})
 	if err != nil {
 		return Probe{}, err
-	}
-	if probe.wantsKeyframes() {
-		fillIndex(ctx, films, object, input, &probe, log)
-		if failed := read.first(); failed != nil {
-			// What was read through a failed read says nothing of the file.
-			probe.Keyframes, probe.VideoEnd = nil, 0
-			log.Warn("reading the keyframe index failed", "key", object.Key, "error", failed)
-		}
-	}
-	if probe.Container == "mkv" {
-		probe.ImageCues = filmImageCues(ctx, films, object, probe.Streams, log)
 	}
 	return probe, nil
 }
 
-// fillIndex fills in what a copied stream is cut from. A file with no index
-// gets an empty one and is re-encoded; a failed read leaves it unset, to be
-// tried again.
-func fillIndex(ctx context.Context, films store.Store, object store.Object, input string, probe *Probe, log *slog.Logger) {
-	keyframes, err := ReadKeyframes(ctx, films, object.Key, object.Size, probe.Container)
-	if err == nil {
-		// Reading the video's end costs the film from the last keyframe on,
-		// twice. A longer gap can't be cut into segments, so don't pay for it.
-		last := keyframes[len(keyframes)-1]
-		if probe.RunTimeTicks-last > playback.MaxCopySegment {
-			err = noIndex("the last keyframe is more than 12 seconds before the end")
-		} else {
-			probe.VideoEnd, err = ReadVideoEnd(ctx, input, last)
+// withInput gives use the loopback input of the file, which counts and bounds
+// what the tools are given of it, and says how the use of it ended.
+func (film *Film) withInput(ctx context.Context, use func(string, *servedStore, *readingInput) error) error {
+	served := &servedStore{Store: film.films}
+	object := film.object
+	failed := func(err error) {
+		// Our own bound is no fault of the store's.
+		if !errors.Is(err, errToolBytes) {
+			film.failure.record(err)
 		}
 	}
+	input, closeInput, err := store.InputAdmitting(ctx, served, object.Key, object.Size, object.ETag, failed, served.admit)
+	if err != nil {
+		return fmt.Errorf("open input: %w", err)
+	}
+	defer closeInput()
+	err = use(input, served, &readingInput{served: &served.bytes})
+	// A read the store gave up on comes before whatever it made fail, and
+	// before a tool that succeeded without it.
+	if failed := film.failure.first(); failed != nil {
+		return fmt.Errorf("the film could not be read from the store: %w", failed)
+	}
+	if passed := served.passed(); passed != nil {
+		return passed
+	}
+	return err
+}
+
+func (film *Film) read(ctx context.Context, input string, reading *readingInput, log *slog.Logger) (Probe, error) {
+	description, chapters, err := film.ownMP4(ctx)
+	if err != nil {
+		return Probe{}, err
+	}
+	var hidden map[uint32]bool
+	if description != nil {
+		hidden = description.hidden
+	}
+	probe, parsed, err := probeInput(ctx, input, description != nil, hidden, reading)
+	if err != nil {
+		return Probe{}, err
+	}
+	if len(parsed.Streams) > maxTracks {
+		return Probe{}, &Limit{What: "tracks"}
+	}
+	if err := readChaptersOf(&probe, parsed, chapters); err != nil {
+		return Probe{}, err
+	}
+	if probe.wantsKeyframes() {
+		if err := fillIndexWith(ctx, film.indexFile(ctx), input, &probe, log, reading); err != nil {
+			return Probe{}, err
+		}
+	}
+	if probe.Container == "mkv" {
+		if err := fillImageCues(ctx, film.indexFile(ctx), &probe, log); err != nil {
+			return Probe{}, err
+		}
+	}
+	return probe, nil
+}
+
+// indexFile reads an index from what the attempt has read, within its bounds.
+func (film *Film) indexFile(ctx context.Context) *indexFile {
+	return &indexFile{ctx: ctx, store: film.films, key: film.object.Key, size: film.object.Size,
+		version: film.object.ETag, bounded: &film.index}
+}
+
+// ownMP4 is jellyscale's own reading of an MP4: its description and chapters.
+// Both are nil for any other file, and for an MP4 our parsing can't make out:
+// ffprobe alone then says what it holds, its chapters included, or that it
+// can't be read. Our parsing never fails a film; only a store's fault or a limit
+// of ours ends the reading here.
+func (film *Film) ownMP4(ctx context.Context) (*mp4Description, *mp4ChapterData, error) {
+	description, _, err := film.mp4Description(ctx)
+	var chapters *mp4ChapterData
+	if err == nil && description != nil {
+		chapters, err = film.mp4Chapters(ctx)
+	}
+	switch {
+	case errors.Is(err, errInvalidMP4):
+		return nil, nil, nil
+	case err != nil:
+		return nil, nil, err
+	}
+	return description, chapters, nil
+}
+
+// readChaptersOf puts the chapters in their stored form: jellyscale's own
+// reading of an MP4, where there is one, else the probe's.
+func readChaptersOf(probe *Probe, parsed ffprobeOutput, own *mp4ChapterData) error {
+	if own == nil {
+		chapters, cut, err := storedChaptersOf(parsed)
+		probe.Chapters = chapters
+		probe.noteLimit("a name", cut)
+		return err
+	}
+	probe.Chapters = own.chapters
+	probe.noteLimit("a name", own.nameCut)
+	return nil
+}
+
+// Reading is the probe in the stored track form: the real picture, its audio
+// and subtitle tracks, and attachments apart from them.
+func (probe Probe) Reading() media.Reading {
+	reading := media.Reading{Picture: probe.Picture, Tracks: []media.MediaStream{}, Attachments: []media.MediaStream{}}
+	for _, stream := range probe.Streams {
+		switch stream.Type {
+		case "Video":
+		case "Attachment":
+			reading.Attachments = append(reading.Attachments, stream)
+		default:
+			reading.Tracks = append(reading.Tracks, stream)
+		}
+	}
+	return reading
+}
+
+// fillIndex fills in what a copied stream is cut from. A file with no index,
+// or one past our limit, gets an empty one and is re-encoded. Any other failure
+// is returned: a part lost to a fault is never stored as absent.
+func fillIndex(ctx context.Context, films store.Store, object store.Object, input string, probe *Probe, log *slog.Logger) error {
+	file := &indexFile{ctx: ctx, store: films, key: object.Key, size: object.Size, version: object.ETag}
+	return fillIndexWith(ctx, file, input, probe, log, &readingInput{})
+}
+
+func fillIndexWith(ctx context.Context, file *indexFile, input string, probe *Probe, log *slog.Logger, reading *readingInput) error {
+	keyframes, end, err := readCutPoints(ctx, file, input, *probe, reading)
 	switch {
 	case errors.Is(err, ErrNoIndex):
 		probe.Keyframes = []int64{}
-		log.Info("the film has no keyframe index to copy from and is re-encoded", "key", object.Key, "why", err)
+		log.Info("the film has no keyframe index to copy from and is re-encoded", "key", file.key, "why", err)
+	case pastLimit(err, keyframeLimit), pastDescriptionBounds(err):
+		probe.Keyframes, probe.KeyframesOverLimit, probe.KeyframesLimit = []int64{}, true, limitName(err)
+		probe.noteLimit(keyframeLimit, true)
 	case err != nil:
-		log.Warn("reading the keyframe index failed", "key", object.Key, "error", err)
+		return fmt.Errorf("reading the keyframe index: %w", err)
 	default:
-		probe.Keyframes = keyframes
+		probe.Keyframes, probe.VideoEnd = keyframes, end
 	}
+	return nil
 }
 
-// filmImageCues reads where the packets of the image tracks of a Matroska film
-// lie, for those of the streams that are image tracks inside the film. A failed
-// read gives nil, to be tried again.
-func filmImageCues(ctx context.Context, films store.Store, object store.Object, streams []media.MediaStream, log *slog.Logger) ImageCues {
-	cues := ImageCues{}
-	image := false
-	for _, stream := range streams {
-		image = image || isFilmImageTrack(stream)
-	}
-	if !image {
-		return cues
-	}
-	found, err := ReadImageCues(ctx, films, object.Key, object.Size)
+// readCutPoints reads the keyframes a copy is cut on and where the video ends.
+func readCutPoints(ctx context.Context, file *indexFile, input string, probe Probe, reading *readingInput) ([]int64, int64, error) {
+	keyframes, err := file.keyframes(probe.Container, probe.PictureNumber, probe.PictureTrackID)
 	if err != nil {
-		log.Warn("reading the image tracks' cue points failed", "key", object.Key, "error", err)
+		return nil, 0, err
+	}
+	// Reading the video's end costs the film from the last keyframe on, twice.
+	// A longer gap can't be cut into segments, so don't pay for it.
+	last := keyframes[len(keyframes)-1]
+	if probe.RunTimeTicks-last > playback.MaxCopySegment {
+		return nil, 0, noIndex("the last keyframe is more than 12 seconds before the end")
+	}
+	end, err := readVideoEnd(ctx, input, videoEndRead{lastKeyframe: last, videoNumber: probe.PictureNumber,
+		frameRate: probe.Picture.AverageFrameRate, ignoreChapters: true}, reading)
+	if errors.Is(err, errNoLastPackets) {
+		// A file copied only in part still lists keyframes it doesn't hold.
+		return nil, 0, noIndex("the file holds no picture after the last keyframe its index names")
+	}
+	return keyframes, end, err
+}
+
+// fillImageCues reads where the packets of the image tracks of a Matroska film
+// lie, for those of the streams that are image tracks inside the film.
+func fillImageCues(ctx context.Context, file *indexFile, probe *Probe, log *slog.Logger) error {
+	probe.ImageCues = ImageCues{}
+	if !slices.ContainsFunc(probe.Streams, isFilmImageTrack) {
 		return nil
 	}
-	for _, stream := range streams {
+	found, err := readImageCues(file)
+	switch {
+	case errors.Is(err, ErrNoIndex):
+		log.Info("the film's image tracks have no cue points that can be read", "key", file.key, "why", err)
+	case pastLimit(err, imageCueLimit), pastDescriptionBounds(err):
+		probe.ImageCuesOverLimit, probe.ImageCuesLimit = true, limitName(err)
+		probe.noteLimit(imageCueLimit, true)
+	case err != nil:
+		return fmt.Errorf("reading the image tracks' cue points: %w", err)
+	}
+	for _, stream := range probe.Streams {
 		if track, ok := found[stream.Index]; ok && isFilmImageTrack(stream) {
-			cues[stream.Index] = track
+			probe.ImageCues[stream.Index] = track
 		}
 	}
-	return cues
+	return nil
 }
 
 // isFilmImageTrack says whether a stream is a bitmap subtitle track inside the
@@ -116,4 +245,63 @@ func (failure *readFailure) first() error {
 		return *failed
 	}
 	return nil
+}
+
+// storeFault says whether an error is a store's fault, and not the file's.
+func storeFault(err error) bool {
+	return errors.Is(err, store.ErrRefused) || errors.Is(err, store.ErrTimeout) ||
+		errors.Is(err, store.ErrInterrupted) || errors.Is(err, store.ErrChanged) ||
+		errors.Is(err, store.ErrFailed) || errors.Is(err, store.ErrUnreachable)
+}
+
+// The most the tools of one attempt may ask of a film, and be given.
+const (
+	maxToolRequests = 64
+	maxToolBytes    = 2 << 30
+)
+
+var errToolBytes = errors.New("the tools were given all of the film an attempt allows")
+
+// servedStore counts what a media tool is given of a film, and bounds it. A
+// tool reads through a socket, which the kernel doesn't count as its reading,
+// so without this a slow store would look like a tool that stopped.
+type servedStore struct {
+	store.Store
+	bytes, requests atomic.Int64
+}
+
+func (served *servedStore) admit() bool { return served.requests.Add(1) <= maxToolRequests }
+
+// passed is the bound of ours the tools ran into, if any. It decides how the
+// reading ends, however a tool took it.
+func (served *servedStore) passed() error {
+	switch {
+	case served.requests.Load() > maxToolRequests:
+		return &Limit{What: "requests"}
+	case served.bytes.Load() > maxToolBytes:
+		return &Limit{What: "bytes"}
+	}
+	return nil
+}
+
+func (served *servedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := served.Store.Open(ctx, key, from, version)
+	if err != nil {
+		return nil, object, err
+	}
+	return servedBody{body, &served.bytes}, object, nil
+}
+
+type servedBody struct {
+	io.ReadCloser
+	count *atomic.Int64
+}
+
+func (body servedBody) Read(into []byte) (int, error) {
+	if body.count.Load() > maxToolBytes {
+		return 0, errToolBytes
+	}
+	read, err := body.ReadCloser.Read(into)
+	body.count.Add(int64(read))
+	return read, err
 }

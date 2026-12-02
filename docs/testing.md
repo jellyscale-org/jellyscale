@@ -67,6 +67,56 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-01: a rescan test named the readers' own failures, and its films could not be read
+
+`TestARescanReadsNoFileThatDidNotChange` failed in a merge-queue run: the report named `Nr 03` ("it is not a video that can be read"), `Nr 01` ("the store refused access") and `Nr 02` ("reading it failed"), though only `Nr 01` had been made unreadable.
+
+- Cause: a test, in two parts. It made a film unreadable and scanned while the readers' first reads of its three films could still be to come, so a reader that read the now unreadable file recorded the refusal. And its films were `filmSet`'s random bytes, which are not a video: the readers' own first reads of them fail (`not a video`, `reading it failed`) and the report names them. It passed only when the scenario ended before any reader had claimed a film.
+- Shown: with the first `-show_format` probe of every film held until the scan had run (a stand-in `ffprobe` in the worker's `PATH`), the unchanged test fails with the three lines above. With only a wait until the readers have nothing left to do, and the same random films, it still fails (the readers' failures are in the report whatever else happens). With real films and no wait, held the same way, it fails with `the store refused access` for the film made unreadable. With real films and the wait it passes, held and not held.
+- Changed: the films are `smallFilm`s (three colours, so three films) and the test waits until the readers have nothing left to do before it makes one unreadable, and again after the rescan before it reads the report: the readers are asynchronous, so a report read right after the scan could not yet hold a re-read's line, and a scan that re-queued unchanged files passed the test (a build whose scan unchecks every listed file now fails it, because the readers never come to rest). The assertions are as they were.
+- A film of random bytes is for tests about the scan. A test that says anything about what the readers did, or that the report holds no reading line, needs a real film.
+- Siblings, over the whole of `internal/collection`: every test was run twice more, once with each first probe held until after the test's next scan (the readers late), and once with the readers made to finish after every scan (the readers early). The only failure was `TestARescanWritesNoTitleOrFileRowThatDidNotChange` with 50 films held 6 s each, whose wait outlasted its own bound; with a 2 s hold it passed. All other tests passed both ways. Why each is safe: the tests that start a worker, then change or make unreadable a file, assert titles, versions and narrow report lines (joined or split, hidden, held, waiting for films, a suggestion that films are gone), never a reading line, and a reader's refusal or find of a gone file cannot change those. The tests that take marks or states of the rows (`TestAFolderThatNamedAFileGoesOnNamingIt`, `TestARescanWritesNoTitleOrFileRowThatDidNotChange`) wait for the readers to be at rest. The tests that read the whole report (`TestAKilledReaderLeavesNoToolAndAnotherWorkerTakesOver`, `TestAStoreFaultOnARereadIsNotReportedOnceTheRereadSucceeds`, `TestTheReportSaysWhatWasReadOnce`, the reupload test) use real films and wait for the read first.
+
+### 2026-12-01: a check still running saw a loss of its own
+
+`TestAFilmFoundAgainThatVanishesAgainQueuesAnotherScan` failed once in a whole run of `internal/collection`: `no the loss within 1m30s`.
+
+- Cause: its setup waited only for the one film it replaces, then removed three others whose first checks could still be to come. A check that finds its file gone before the scan has written the film as held rightly records that too. A held copy is not checked again, so more than one copy stayed missing and "exactly one" never came.
+- Shown: with the first probe of one of the three held until the scan had run, it fails with the same message, all four copies missing, the replaced one among them: the awaited sighting was recorded.
+- Changed: the setup waits until the readers have nothing left to do before it removes a film.
+
+### 2026-12-01: a further scan was blamed for the readers' first checks
+
+`TestAFolderThatNamedAFileGoesOnNamingIt/disk` failed again with `a further scan rewrote rows`.
+
+- Cause: its scenario runs faster than the readers' 2 s poll. In 25 instrumented runs none of its three films had been claimed when the marks were taken, so whether the first checks fell between the marks and the comparison turned on timing. Forced between them, with a trigger logging every update of a file's row, the only writes were the three checks' commits; the scan wrote nothing.
+- Changed: the test waits until no copy is unchecked or leased and no reading waits or is leased before it takes the marks.
+- `TestARescanWritesNoTitleOrFileRowThatDidNotChange` took marks the same way with no such wait. It was not seen to fail by chance; with the first probes held until after the marks, it fails with `a rescan of an unchanged collection rewrote rows`. It now waits too.
+- An instrument that writes has to be allowed to: the first trigger logged to a table the server's user could not write, so every check rolled back and looked like a reader that never ran.
+
+### 2026-11-30: a check of a disguised subtitle file passed without the fix
+
+A check that a manifest under a subtitle's name opens no other file passed on a build that didn't confine ffmpeg.
+
+- Cause: its canary was named `.srt`. ffmpeg's DASH demuxer follows a manifest to a local file, but refuses a segment whose extension is not a media one, so the canary was safe for a reason the server had no part in.
+- Changed: the canary is named `.mp4`. Without the confinement the conversion then returned the canary's text.
+- A canary has to be one the tool would open if nothing of ours stopped it.
+
+### 2026-11-30: ffmpeg read every Tags element a SeekHead named
+
+A film whose second SeekHead named 300 Tags elements cost 331 requests of its store, with the description's own reads already capped. ffmpeg 9.0.2 reads each of them, and nothing bounded the requests a tool made of its input: the design's cap had not been built. The tools of one attempt are now capped at 64 requests and 2 GiB. On SeaweedFS the same film also showed a few resumed requests, which the cap does not count.
+
+### 2026-11-30: a claim that wrote the file's row moved a background write into a check
+
+`TestAFolderThatNamedAFileGoesOnNamingIt`, which expects a further scan to rewrite no row, failed 3 runs of 3 once the claim of a first read wrote the file's row at once. The row was written by a read running behind the scan, not by the scan. A first read now holds its lease on its reading only, and writes the file's row when it ends, as before. The check still takes its rows while reads may be running, so it can fail this way again.
+
+### 2026-11-29: MP4 chapter parity exposed two ffmpeg timing details
+
+Parity runs differed on UTF-16 names and on a track whose timescale differed from the movie's.
+
+- Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
+- Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
+
 ### 2026-12-02: a renewal the test released had not applied when the test read its result
 
 `TestRenewalUpdatesAccountsWhenLastGrantEndedWithPendingCode` (`internal/people`) failed in a merge-queue run on a 2-CPU runner, on a change that touched no sign-in code: `dev2 isOperator = true, want false (renewal should have updated accounts.groups despite ended grant)`.
@@ -172,3 +222,18 @@ The test rig renews leases every 200ms, each renewal bounded at half that, on a 
 - Seen on the tree before the storage change: 1 failure in 15 runs of the test in one process, the first. On a later tree it failed alone and passed after one earlier test that uses the counter.
 - It reached CI when added tests changed how `test/shard.sh` deals the package: no test before it in its process used the counter any more.
 - Changed: `watchedBy` numbers its viewers from 2^32, which `psid` does not reach. It then passed alone.
+
+### 2026-11-30: a UTF-16 chapter fixture hid names that were dropped
+
+Chapter names written as QuickTime writes UTF-16, whose length counts the byte order mark, were all dropped, while the UTF-16 parity tests passed.
+
+- Cause: the fixture wrote the number of UTF-16 units as the length, half the bytes a real entry states, so no fixture had a length that reached the end of its entry.
+- Changed: a test writes the length as QuickTime does. ffmpeg reads that many bytes after the mark, two past the text, and stops at a NUL; the `encd` box Apple's tools append supplies one. Without it ffprobe adds a stray character from the next entry, which jellyscale does not copy.
+
+### 2026-11-30: writing a row again did not change the order it is found in
+
+A test of two copies of one reading meant to have the database give the second copy first, and passed against code that depended on the order.
+
+- Cause: an update that changes no indexed column leaves the row's index entry where it was.
+- Changed: the test takes the copy off the reading and puts it back, which makes a new index entry.
+
