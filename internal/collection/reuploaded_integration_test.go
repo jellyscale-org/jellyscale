@@ -52,9 +52,11 @@ func (deploy *rig) uploadedInParts(location, started, key string, body []byte, p
 }
 
 func TestAFilmUploadedAgainInOtherPartsOrRenamedKeepsItsReading(t *testing.T) {
-	// Over two of the smallest parts a store takes.
-	film := madeFilm(t, ".mkv", append(picture("640x360", "6"), "-vf", "noise=alls=60:allf=t",
-		"-c:v", "libx264", "-preset", "ultrafast", "-b:v", "18M", "-minrate", "18M", "-maxrate", "18M", "-bufsize", "2M")...)
+	// Over two of the smallest parts a store takes: about 17 MiB. A constant
+	// quantiser, because the size of a film made to a bitrate changes with how
+	// many threads the encoder has, which is the machine's.
+	film := madeFilm(t, ".mkv", append(picture("640x360", "4"), "-vf", "noise=alls=60:allf=t",
+		"-c:v", "libx264", "-preset", "ultrafast", "-qp", "24")...)
 	if len(film) < 11<<20 {
 		t.Fatalf("the fixture is %d bytes; want over 11 MiB", len(film))
 	}

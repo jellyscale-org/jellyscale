@@ -110,6 +110,8 @@ func (pass Pass) Run(t *testing.T, scenario string, stack *Stack, values map[str
 	if err := os.WriteFile(configFile, config, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A new container changes the machine's network, which a running browser must not see.
+	stack.Provider.AwaitHostNetwork(t)
 	cmd := exec.Command("node", "run.mjs", scenario)
 	cmd.Dir = filepath.Join(repositoryRoot(t), "test", "browser")
 	cmd.Env = append(os.Environ(), "JELLYSCALE_BROWSER_PASS="+configFile)
