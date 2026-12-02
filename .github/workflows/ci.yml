@@ -87,6 +87,8 @@ jobs:
           # The engine's shards run unless the script said, in so many words, to skip them.
           engine=true
           [[ $engine_why != skip:* ]] || engine=false
+          # ci:full asks for everything, so a failure the daily run found can be checked on demand.
+          if [ "$FULL" = true ]; then engine=true; fi
           case $GITHUB_EVENT_NAME in
           pull_request)
             if [ "$FULL" != true ]; then
