@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -170,10 +171,24 @@ func (reader *Reader) endLapsed(ctx context.Context) error {
 // release gives back an attempt that a stopping worker cut short. It is not
 // counted, and the reading is due.
 func (reader *Reader) release(ctx context.Context, job readingJob) {
+	reader.giveBack(ctx, job, 0)
+}
+
+// abandon gives up an attempt that a fault of our own ended. Nothing is recorded
+// and the attempt is not counted; the reading waits the shortest retry time, so
+// that a fault that lasts doesn't have its film read over and over.
+func (reader *Reader) abandon(ctx context.Context, job readingJob) {
+	reader.giveBack(ctx, job, readerRetry)
+}
+
+// giveBack gives up an attempt's lease without counting it. The reading is due
+// after wait.
+func (reader *Reader) giveBack(ctx context.Context, job readingJob, wait time.Duration) {
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
-	_, err := reader.Pool.Exec(ctx, `UPDATE readings SET attempts = attempts - 1, retry_at = clock_timestamp(),
-		worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid AND worker = $2`, job.readingID, reader.Worker)
+	_, err := reader.Pool.Exec(ctx, `UPDATE readings SET attempts = attempts - 1,
+		retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL
+		WHERE id = $1::uuid AND worker = $2`, job.readingID, reader.Worker, wait.Seconds())
 	if err != nil {
 		slog.Warn("giving back a film reading failed", "location", job.location, "reading", job.readingID, "error", err)
 	}

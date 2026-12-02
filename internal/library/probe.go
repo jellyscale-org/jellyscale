@@ -519,7 +519,8 @@ var frameLooks = []int{1, 300}
 
 // readHDR10PlusInput names the real picture's video stream, not a cover that may
 // be the first video stream in the container. A frame read that brought no frame
-// never says the film has no HDR10+.
+// never says the film has no HDR10+. A film whose first frame lies beyond the
+// longest look is stopped at that limit of ours, not called a failure to retry.
 func readHDR10PlusInput(ctx context.Context, input string, videoNumber int, ignoreChapters bool, reading *readingInput) (bool, error) {
 	for _, packets := range frameLooks {
 		look := frameLook{videoNumber: videoNumber, packets: packets, ignoreChapters: ignoreChapters}
@@ -528,7 +529,7 @@ func readHDR10PlusInput(ctx context.Context, input string, videoNumber int, igno
 			return showsHDR10Plus(frame), err
 		}
 	}
-	return false, errors.New("ffprobe read no frame")
+	return false, &Limit{What: firstFrameLimit}
 }
 
 // frameLook says which picture's first frame to read, from how many packets.

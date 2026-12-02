@@ -65,7 +65,7 @@ A film already playing when its version changes is checked at once. At 100 ms a 
 - **A store that refuses, times out or cuts a read** is never held against the film. That copy is tried again, and another copy of the film is read meanwhile.
 - **A film that a check finds no longer there** is not held against the film: a scan is queued, once, and the report names it until the scan has run. The scan confirms nothing gone.
 - **A read that fails for no known reason, or passes the time or memory limit,** is tried again after a minute, then after twice as long each time, up to once a day. So is one whose worker died during it. A new version of the file is tried at once. A worker that stops cleanly gives its read back, to be taken at once.
-- **Past any other limit** (tracks, chapters, tool output, store requests or bytes, top-level elements), the file waits for a version of jellyscale that raises the limit. This does not mean it is damaged. A keyframe index or subtitle positions past a limit are left out, and the rest of the film is read.
+- **Past any other limit** (tracks, chapters, tool output, store requests or bytes, top-level elements, how many packets in it looks for the first picture), the file waits for a version of jellyscale that raises the limit. This does not mean it is damaged. A keyframe index or subtitle positions past a limit are left out, and the rest of the film is read.
 
 Whenever jellyscale stops reading a file because of a limit of its own, the report and the worker's log name the limit.
 

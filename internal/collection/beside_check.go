@@ -115,8 +115,10 @@ func (reader *Reader) checkBeside(ctx context.Context, job besideJob) {
 
 // commitBesideCheck records the end of a check in one transaction, if it holds
 // the lease and nothing has been seen of the file since it was claimed. record
-// gets the reason the file held.
+// gets the reason the file held. A commit the database refuses ends the check as
+// a fault of our own, which is recorded against nothing.
 func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, record func(context.Context, pgx.Tx, string) error) {
+	giveBack := ctx
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
@@ -139,6 +141,7 @@ func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, reco
 	})
 	if err != nil {
 		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", err)
+		reader.releaseBesideCheck(giveBack, job)
 	}
 }
 

@@ -12,8 +12,10 @@ import (
 // commitCheck records the end of a check in one transaction, if it may still
 // commit: it holds the lease, and the copy is the one it started from, with
 // nothing seen of it since. An overtaken check only gives up its lease.
-// record gets the reason the copy held.
+// record gets the reason the copy held. A commit the database refuses ends the
+// check as a fault of our own, which is recorded against nothing.
 func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func(context.Context, pgx.Tx, string) error) {
+	giveBack := ctx
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
@@ -41,6 +43,7 @@ func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func
 	})
 	if err != nil {
 		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", err)
+		reader.abandonCheck(giveBack, job)
 	}
 }
 

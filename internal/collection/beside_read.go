@@ -195,8 +195,11 @@ func (reader *Reader) uncheckBesideChanged(ctx context.Context, job besideReadin
 }
 
 // commitBesideReading records the end of an attempt in one transaction, if it
-// holds the lease and nothing has been seen of the file since it was claimed.
+// holds the lease and nothing has been seen of the file since it was claimed. A
+// commit the database refuses ends the attempt as a fault of our own, which is
+// recorded against nothing.
 func (reader *Reader) commitBesideReading(ctx context.Context, job besideReadingJob, record func(context.Context, pgx.Tx, heldReading) error) {
+	giveBack := ctx
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
@@ -233,6 +236,7 @@ func (reader *Reader) commitBesideReading(ctx context.Context, job besideReading
 	if err != nil {
 		slog.Warn("recording the end of a reading of a file beside a film failed",
 			"location", job.location, "reading", job.readingID, "error", err)
+		reader.abandon(giveBack, readingJob{copyJob: copyJob{location: job.location}, readingID: job.readingID})
 	}
 }
 

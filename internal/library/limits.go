@@ -38,6 +38,10 @@ const (
 	// An index past its limit is not kept, and everything else of the film is.
 	keyframeLimit = "keyframes"
 	imageCueLimit = "image cue points"
+
+	// firstFrameLimit is how far in the reader looks for the picture's first
+	// frame, in packets.
+	firstFrameLimit = "packets before the first picture"
 )
 
 // The most entries each index may hold. Variables for the tests.
