@@ -2,12 +2,12 @@
   "id": "JS-347",
   "title": "A change that touches nothing the video engine depends on doesn't wait for the engine's tests",
   "phase": 1,
-  "description": "Serves PRODUCT.md goal 5, \"Operating it stays boring\", and the road's stage 1: viewer-facing work lands without paying for the engine's 4.6-hour tier. Today every code change, documents under docs/ included, runs all six engine shards in the merge queue, and a flake in a package nobody touched holds the change (the owner's review of recurring failures).",
+  "description": "Serves PRODUCT.md goal 5, \"Operating it stays boring\", and the road's stage 1: a change that can't affect the video engine lands without waiting for the engine's tests. Today every code change, documents under docs/ included, runs all six engine shards in the merge queue, and a flake in a package nobody touched holds the change (the owner's review of recurring failures).",
   "acceptanceCriteria": [
-    "A change to documents only, or only to the sign-in, collection, contract or configuration code, runs no engine shard in the merge queue.",
+    "A change to documents only, or only to code the video engine is not built from and that adds no database change, runs no engine shard in the merge queue.",
     "A change to anything the engine depends on, to the test scripts or helpers, or to CI itself runs the whole engine tier as now. What the engine depends on is not a hand-kept list: a new package wired into it can't be missed.",
     "The whole engine tier also runs on main on a schedule, so what scoping skipped is found within a day; a red scheduled run is a fix to main before a new task is built.",
-    "One real change of each kind (documents, a new-server package, an engine package) is shown with which checks ran for each.",
+    "One real change of each kind (documents; code the engine is not built from; a database change; code the engine is built from) is shown with which checks ran for each.",
     "docs/testing.md says what runs on a change and when."
   ],
   "domains": [
@@ -19,5 +19,5 @@
   "small": false,
   "status": "todo",
   "dependsOn": [],
-  "notes": "The review's proposal: derive the list from the engine's imports and treat docs as not code. How is the tech lead's. A mistake here silently drops coverage, so it is not a small task."
+  "notes": "The review's proposal: derive the list from the engine's imports and treat docs as not code. How is the tech lead's. A mistake here silently drops coverage, so it is not a small task. The engine is built from the collection's code and the whole database schema, so those changes run it (D-20261202-engine-tests-scope). Not done until one real change of each kind has been shown from the merge queue."
 }
