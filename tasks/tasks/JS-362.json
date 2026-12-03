@@ -1,0 +1,30 @@
+{
+  "id": "JS-362",
+  "title": "A title offers its teaser trailer, safe to play by itself",
+  "phase": 5,
+  "description": "Serves PRODUCT.md: \"Then: ... and a title's teaser, playing while they rest on it, never a multi-minute trailer and never flashing in a way that can harm\" (D-20261203-teasers). Today trailers are left out of Films and Shows (JS-303) and nothing offers them; Octave keeps trailers that play by themselves off until the server can say one is safe (#370, #321).",
+  "acceptanceCriteria": [
+    "A title's details say whether it has a teaser an app may play by itself, and how long it is; for each title without one, the operator can see why: none kept, only longer trailers, or its flashing check failed or hasn't run.",
+    "What is offered as a title's teaser is its teaser trailer, never a multi-minute trailer; a title with only longer trailers has no teaser (D-20261203-teasers).",
+    "A teaser is offered only after it is found to flash no more than three times in any one second, within the general and red flash limits of WCAG 2.2 success criterion 2.3.1; one that failed, or isn't checked yet, is never offered (#370).",
+    "The operator can turn off any title's teaser from the admin area, and it stays off when the title's files are read again.",
+    "Teasers are found and checked as titles are added, without slowing anyone's film; the design states the processing cost per trailer, measured on the test installation, and the storage cost for 10,000 titles within the one budget."
+  ],
+  "domains": [
+    "Collection",
+    "Finding",
+    "Making",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-330",
+    "JS-318",
+    "JS-334"
+  ],
+  "notes": "The design is sketched for the owner first; the owner approves where a teaser comes from and how it is told from a longer trailer before Spec (D-20261203-teasers). Criterion 4 stands only if the owner wants it. Octave asked for each teaser's picture shape (#321): a design input. Playing a teaser is JS-363."
+}
