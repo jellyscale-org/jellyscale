@@ -187,7 +187,7 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 	case err != nil:
 		reason, limit := readingFailure(err)
 		reader.finishFailed(record, job, reason, limit)
-	case probe.Picture.Type == "":
+	case probe.Picture == nil:
 		reader.finishFailed(record, job, "no-picture", "")
 	default:
 		reader.finishRead(record, job, probe)

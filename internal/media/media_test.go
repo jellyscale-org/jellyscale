@@ -1,0 +1,93 @@
+package media
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestPictureHDR(t *testing.T) {
+	cases := []struct {
+		name    string
+		picture Picture
+		wantHDR string
+		wantVRT string
+	}{
+		{"sdr empty transfer", Picture{}, "sdr", "SDR"},
+		{"sdr bt709", Picture{Transfer: "bt709"}, "sdr", "SDR"},
+		{"hdr10", Picture{Transfer: "smpte2084"}, "hdr10", "HDR10"},
+		{"hdr10 plus", Picture{Transfer: "smpte2084", HDR10Plus: true}, "hdr10-plus", "HDR10Plus"},
+		{"hlg", Picture{Transfer: "arib-std-b67"}, "hlg", "HLG"},
+		{"dv 5", Picture{Transfer: "smpte2084", DolbyVision: &DolbyVision{Profile: 5, Level: 6, Compatibility: 0}}, "dolby-vision", "DOVI"},
+		{"dv 7", Picture{Transfer: "smpte2084", DolbyVision: &DolbyVision{Profile: 7, Level: 6, Compatibility: 6}}, "dolby-vision", "DOVIWithEL"},
+		{"dv 7 hdr10+", Picture{Transfer: "smpte2084", HDR10Plus: true, DolbyVision: &DolbyVision{Profile: 7, Level: 6, Compatibility: 6}}, "dolby-vision", "DOVIWithELHDR10Plus"},
+		{"dv 8.1", Picture{Transfer: "smpte2084", DolbyVision: &DolbyVision{Profile: 8, Level: 6, Compatibility: 1}}, "dolby-vision", "DOVIWithHDR10"},
+		{"dv 8.1 hdr10+", Picture{Transfer: "smpte2084", HDR10Plus: true, DolbyVision: &DolbyVision{Profile: 8, Level: 10, Compatibility: 1}}, "dolby-vision", "DOVIWithHDR10Plus"},
+		{"dv 8.2", Picture{Transfer: "bt709", DolbyVision: &DolbyVision{Profile: 8, Level: 6, Compatibility: 2}}, "dolby-vision", "DOVIWithSDR"},
+		{"dv 8.3 pq", Picture{Transfer: "smpte2084", DolbyVision: &DolbyVision{Profile: 8, Level: 6, Compatibility: 3}}, "dolby-vision", "HDR10"},
+		{"dv 8.3 hlg", Picture{Transfer: "arib-std-b67", DolbyVision: &DolbyVision{Profile: 8, Level: 6, Compatibility: 3}}, "dolby-vision", "HLG"},
+		{"dv 10.3 sdr", Picture{Transfer: "bt709", DolbyVision: &DolbyVision{Profile: 10, Level: 6, Compatibility: 3}}, "dolby-vision", "SDR"},
+		{"dv 8.4", Picture{Transfer: "arib-std-b67", DolbyVision: &DolbyVision{Profile: 8, Level: 6, Compatibility: 4}}, "dolby-vision", "DOVIWithHLG"},
+		{"dv unknown profile", Picture{Transfer: "smpte2084", DolbyVision: &DolbyVision{Profile: 4, Level: 6, Compatibility: 0}}, "dolby-vision", "DOVIInvalid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.picture.HDR(); got != tc.wantHDR {
+				t.Errorf("HDR() = %q, want %q", got, tc.wantHDR)
+			}
+			if got := tc.picture.Stream().VideoRangeType; got != tc.wantVRT {
+				t.Errorf("Stream().VideoRangeType = %q, want %q", got, tc.wantVRT)
+			}
+		})
+	}
+}
+
+func TestReadingJSONAndStreams(t *testing.T) {
+	beside, err := json.Marshal(Reading{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(beside) != `{"tracks":[],"attachments":[]}` {
+		t.Fatalf("empty reading marshaled to %s, want {\"tracks\":[],\"attachments\":[]}", beside)
+	}
+
+	reading := Reading{
+		Picture: &Picture{
+			Index: 0, Codec: "hevc", Profile: "Main 10", Level: 153,
+			Width: 3840, Height: 2160, BitDepth: 10, FrameRate: 24,
+			LengthMs: 2000, Transfer: "smpte2084", HDR10Plus: true,
+			DolbyVision: &DolbyVision{Profile: 8, Level: 10, Compatibility: 1},
+		},
+		Tracks: []Track{
+			{Index: 1, Kind: "audio", Codec: "aac", Language: "eng", Channels: 2, SampleRate: 48000, Default: true},
+			{Index: 2, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "spa", Width: 1920, Height: 1080, Image: true},
+			{Index: 3, Kind: "subtitle", Codec: "dvd_subtitle", Image: true, Beside: true, Key: "a.idx", Version: "v1", PartnerKey: "a.sub", PartnerVersion: "v2", Fingerprint: "fp"},
+			{Index: 4, Kind: "subtitle", Codec: "dvb_subtitle", Image: true},
+		},
+		Attachments: []Attachment{
+			{Index: 5, FileName: "Regular.ttf", MimeType: "font/ttf"},
+		},
+	}
+
+	streams := reading.Streams()
+	if len(streams) != 6 {
+		t.Fatalf("got %d streams, want 6", len(streams))
+	}
+	if streams[0].Type != "Video" || streams[0].DurationTicks != 20_000_000 || streams[0].VideoRangeType != "DOVIWithHDR10Plus" || streams[0].Transfer() != "smpte2084" {
+		t.Fatalf("picture stream: %+v", streams[0])
+	}
+	if streams[1].Type != "Audio" || !streams[1].IsDefault || streams[1].IsImageSubtitleStream != nil {
+		t.Fatalf("audio stream: %+v", streams[1])
+	}
+	if streams[2].Type != "Subtitle" || streams[2].Codec != "PGSSUB" || !streams[2].IsImage() || !streams[2].SupportsExternalStream {
+		t.Fatalf("pgs stream: %+v", streams[2])
+	}
+	if streams[3].Codec != "DVDSUB" || !streams[3].IsExternal || !streams[3].IsBeside || streams[3].Path != "a.idx" || streams[3].FileETag != "v1" || streams[3].SubPath != "a.sub" || streams[3].SubETag != "v2" {
+		t.Fatalf("vobsub stream: %+v", streams[3])
+	}
+	if streams[4].Codec != "DVBSUB" || !streams[4].IsImage() || streams[4].SupportsExternalStream {
+		t.Fatalf("dvb stream: %+v", streams[4])
+	}
+	if streams[5].Type != "Attachment" || streams[5].FileName != "Regular.ttf" || streams[5].MimeType != "font/ttf" {
+		t.Fatalf("attachment stream: %+v", streams[5])
+	}
+}

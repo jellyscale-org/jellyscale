@@ -27,7 +27,7 @@ func TestAKilledWorkerLeavesNoFfmpegOfItsChapterPictureJobs(t *testing.T) {
 	made := filmVersion(t)
 	for range chapterSlots + 1 { // One more than the slots, so a job waits.
 		id := uuid.NewString()
-		r.addFilm(t, id, made, media.Reading{Picture: media.MediaStream{Type: "Video"}}, []byte(`[{"StartMs":0,"Name":"a"}]`))
+		r.addFilm(t, id, made, media.Reading{Picture: &media.Picture{Index: 0}}, []byte(`[{"startMs":0,"name":"a"}]`))
 	}
 
 	held := testenv.Hold(t, "ffmpeg") // The jobs' ffmpeg never ends of itself.

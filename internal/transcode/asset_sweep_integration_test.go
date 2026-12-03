@@ -79,16 +79,16 @@ type assetFilm struct{ id, library string }
 
 // streams of a film: a text track inside it (0), a PGS track (1), and a
 // subtitle file beside it (2) at the given fingerprint.
-func streams(fingerprint string) []media.MediaStream {
-	return []media.MediaStream{
-		{Index: 0, Type: "Subtitle", Codec: "subrip", IsTextSubtitleStream: true},
-		{Index: 1, Type: "Subtitle", Codec: "hdmv_pgs_subtitle"},
-		{Index: 2, Type: "Subtitle", Codec: "subrip", IsExternal: true, IsTextSubtitleStream: true, Path: "film.en.srt", Fingerprint: fingerprint},
+func streams(fingerprint string) []media.Track {
+	return []media.Track{
+		{Index: 0, Kind: "subtitle", Codec: "subrip", Text: true},
+		{Index: 1, Kind: "subtitle", Codec: "hdmv_pgs_subtitle", Image: true},
+		{Index: 2, Kind: "subtitle", Codec: "subrip", Beside: true, Text: true, Key: "film.en.srt", Fingerprint: fingerprint},
 	}
 }
 
 // addFilm makes the item and its source, at the etag and streams.
-func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) assetFilm {
+func (e *assetEnv) addFilm(library, name, etag string, st []media.Track) assetFilm {
 	e.t.Helper()
 	id := uuid.NewString()
 	raw, err := json.Marshal(media.Reading{Tracks: st})
@@ -107,12 +107,12 @@ func (e *assetEnv) addFilm(library, name, etag string, st []media.MediaStream) a
 // version is every asset of one version of a film, by what it is.
 type version struct {
 	text, sup, chapters, fonts []string
-	manifest, image            string
+	manifest                   string
 }
 
 func (v version) all() []string {
 	all := append(append(append(append([]string{}, v.text...), v.sup...), v.chapters...), v.fonts...)
-	all = append(all, v.manifest, v.image)
+	all = append(all, v.manifest)
 	return all
 }
 
@@ -121,11 +121,11 @@ func fontSum(name string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// putVersion stores the assets of the film's version (its etag and streams),
-// the fonts it names (by sum; stored if not already), and an image.
-func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.MediaStream, fonts ...string) version {
+// putVersion stores the assets of the film's version (its etag and streams)
+// and the fonts it names (by sum; stored if not already).
+func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.Track, fonts ...string) version {
 	e.t.Helper()
-	src := media.Source{ID: f.id, ETag: etag, Streams: st}
+	src := media.Source{ID: f.id, ETag: etag, Streams: (media.Reading{Tracks: st}).Streams()}
 	v := version{
 		text:     []string{subtitles.Key(src, 0), subtitles.Key(src, 2)},
 		sup:      []string{subtitles.SupKey(src, 1)},
@@ -133,8 +133,6 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.MediaStream, 
 	}
 	dir := library.ChapterDir(f.id, etag)
 	v.chapters = []string{library.ChapterKey(dir, 0), library.ChapterKey(dir, 1)}
-	digest := sha256.Sum256([]byte("image " + f.id + etag))
-	v.image = fmt.Sprintf("images/%s/%s", f.id, hex.EncodeToString(digest[:16]))
 	named := map[int]string{}
 	for i, sum := range fonts {
 		named[3+i] = sum
@@ -147,16 +145,10 @@ func (e *assetEnv) putVersion(f assetFilm, etag string, st []media.MediaStream, 
 	for _, key := range append(append(append(append([]string{}, v.text...), v.sup...), v.chapters...), v.fonts...) {
 		putSized(e.t, e.st, key, 10)
 	}
-	putSized(e.t, e.st, v.image, 10)
 	if err := e.st.Put(context.Background(), v.manifest, strings.NewReader(string(body))); err != nil {
 		e.t.Fatal(err)
 	}
 	return v
-}
-
-// current makes v the version whose image the item names.
-func (e *assetEnv) current(f assetFilm, v version) {
-	e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", f.id, v.image)
 }
 
 // remove deletes the item of a film that is gone, with its source and reading.
@@ -191,7 +183,6 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 			// A film that stays: its current version, and a font a removed film names too.
 			kept := e.addFilm(e.lib, "kept", "k1", streams("fp"))
 			keptV := e.putVersion(kept, "k1", streams("fp"), shared, onlyK)
-			e.current(kept, keptV)
 
 			// A film whose item was removed.
 			removed := e.addFilm(e.lib, "removed", "r1", streams("fp"))
@@ -202,15 +193,13 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 			changed := e.addFilm(e.lib, "changed", "c2", streams("fp"))
 			oldV := e.putVersion(changed, "c1", streams("fp"), old)
 			newV := e.putVersion(changed, "c2", streams("fp"), current)
-			e.current(changed, newV)
 
 			// A subtitle file beside the film edited (same file, new fingerprint): the old text goes.
 			edited := e.addFilm(e.lib, "edited", "e1", streams("fp2"))
 			editedOld := e.putVersion(edited, "e1", streams("fp1"))
 			editedNew := e.putVersion(edited, "e1", streams("fp2"))
-			e.current(edited, editedNew)
-			oldText := subtitles.Key(media.Source{ID: edited.id, ETag: "e1", Streams: streams("fp1")}, 2)
-			newText := subtitles.Key(media.Source{ID: edited.id, ETag: "e1", Streams: streams("fp2")}, 2)
+			oldText := subtitles.Key(media.Source{ID: edited.id, ETag: "e1", Streams: (media.Reading{Tracks: streams("fp1")}).Streams()}, 2)
+			newText := subtitles.Key(media.Source{ID: edited.id, ETag: "e1", Streams: (media.Reading{Tracks: streams("fp2")}).Streams()}, 2)
 			if oldText == newText {
 				t.Fatal("the fingerprint is not in the key of a subtitle file beside the film")
 			}
@@ -230,14 +219,12 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 
 			e.expect(removedV.text, false, "subtitle text of a removed file")
 			e.expect(removedV.sup, false, ".sup of a removed file")
-			e.expect([]string{removedV.image}, false, "the image of a removed file")
 			e.expect(removedV.chapters, false, "chapter pictures of a removed file")
 			e.expect([]string{removedV.manifest, subtitles.FontKey(onlyR)}, false, "the fonts manifest and a font of a removed file")
 			e.expect([]string{subtitles.FontKey(shared)}, true, "a font a removed film and a kept film share")
 
 			e.expect(oldV.text, false, "subtitle text of the previous version")
 			e.expect(oldV.sup, false, ".sup of the previous version")
-			e.expect([]string{oldV.image}, false, "the image of the previous version")
 			e.expect(oldV.chapters, false, "chapter pictures of the previous version")
 			e.expect([]string{oldV.manifest, subtitles.FontKey(old)}, false, "the manifest and a font of the previous version")
 
@@ -248,7 +235,7 @@ func TestTheAssetSweepRemovesWhatNoVersionNeedsAndKeepsTheRest(t *testing.T) {
 
 			// The log says how many objects of each kind went, and they add up to what was deleted.
 			total := 0
-			for _, kind := range []string{"subtitle", "sup", "image", "font", "chapter", "manifest"} {
+			for _, kind := range []string{"subtitle", "sup", "font", "chapter", "manifest"} {
 				match := regexp.MustCompile(`\b`+kind+`\w*=(\d+)`).FindAllStringSubmatch(e.logged.String(), -1)
 				for _, m := range match {
 					n, _ := strconv.Atoi(m[1])
@@ -284,10 +271,8 @@ func TestASweepListsTheMadeLocationOnceAndKeepsEveryFilmsAssets(t *testing.T) {
 
 			a := e.addFilm(e.lib, "a", "a1", streams("fp"))
 			av := e.putVersion(a, "a1", streams("fp"))
-			e.current(a, av)
 			b := e.addFilm(e.lib, "b", "b1", streams("fp"))
 			bv := e.putVersion(b, "b1", streams("fp"))
-			e.current(b, bv)
 			gone := e.addFilm(e.lib, "gone", "g1", streams("fp"))
 			goneV := e.putVersion(gone, "g1", streams("fp"))
 			e.remove(gone)
@@ -340,7 +325,6 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 				f := e.addFilm(e.lib, "f", "n2", streams("fp"))
 				old := e.putVersion(f, "o1", streams("fp"))
 				now := e.putVersion(f, "n2", streams("fp"))
-				e.current(f, now)
 				fontless := fontSum("written before its manifest")
 				putSized(t, e.st, subtitles.FontKey(fontless), 10)
 				if tc.kind == "chapters" {
@@ -366,28 +350,6 @@ func TestTheAssetSweepLeavesWhatARunningJobIsWritingAndRemovesItWhenTheJobHasEnd
 				e.expect(now.all(), true, "the current version, after the job ended")
 			})
 		}
-	}
-}
-
-// A title's made picture stays while its item names it, and one no item names
-// goes.
-func TestTheAssetSweepRemovesAnImageNoItemNamesAndKeepsTheNamedOne(t *testing.T) {
-	for _, tg := range targets(t) {
-		t.Run(tg.name, func(t *testing.T) {
-			tg := tg.fresh(t) // Its own prefix: no subtest sees another's leftovers.
-			e := newAssetEnv(t, tg)
-			e.cache.Put(tg.uri, e.st)
-			film := e.addFilm(e.lib, "film", "f1", streams("fp"))
-			named, unnamed := "images/"+film.id+"/named", "images/"+film.id+"/unnamed"
-			putSized(t, e.st, named, 10)
-			putSized(t, e.st, unnamed, 10)
-			e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", film.id, named)
-			if err := e.sweep(); err != nil {
-				t.Fatal(err)
-			}
-			e.expect([]string{named}, true, "the image the item names")
-			e.expect([]string{unnamed}, false, "an image no item names")
-		})
 	}
 }
 
@@ -477,10 +439,10 @@ func TestAnAssetSweepsPostgresQueriesDoNotGrowWithTheObjects(t *testing.T) {
 		for i := range films {
 			name := fmt.Sprintf("f%d", i)
 			kept := e.addFilm(e.lib, name, "k1", streams("fp"))
-			e.current(kept, e.putVersion(kept, "k1", streams("fp"), fontSum(name)))
+			e.putVersion(kept, "k1", streams("fp"), fontSum(name))
 			changed := e.addFilm(e.lib, name+"c", "c2", streams("fp"))
 			e.putVersion(changed, "c1", streams("fp"), fontSum(name+"old"))
-			e.current(changed, e.putVersion(changed, "c2", streams("fp")))
+			e.putVersion(changed, "c2", streams("fp"))
 			gone := e.addFilm(e.lib, name+"g", "g1", streams("fp"))
 			e.putVersion(gone, "g1", streams("fp"), fontSum(name+"gone"))
 			e.remove(gone)

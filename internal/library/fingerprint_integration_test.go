@@ -232,8 +232,8 @@ func TestAFilmWithLargeFontsFitsTheBoundsOfAnAttempt(t *testing.T) {
 			len(probe.Keyframes), probe.ImageCuesOverLimit)
 	}
 	attached := 0
-	for _, stream := range probe.Streams {
-		if strings.HasPrefix(stream.MimeType, "font/") {
+	for _, attachment := range probe.Attachments {
+		if strings.HasPrefix(attachment.MimeType, "font/") {
 			attached++
 		}
 	}

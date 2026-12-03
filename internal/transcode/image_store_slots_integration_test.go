@@ -35,7 +35,7 @@ func TestImageTrackJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	made := filmVersion(t)
 	for i := range films {
 		id := uuid.NewString()
-		reading := media.Reading{Picture: media.MediaStream{Type: "Video"}, Tracks: []media.MediaStream{{Type: "Subtitle", Index: 1, IsImageSubtitleStream: media.Ptr(true)}}}
+		reading := media.Reading{Picture: &media.Picture{}, Tracks: []media.Track{{Kind: "subtitle", Index: 1, Image: true}}}
 		r.addFilm(t, id, made, reading, nil)
 		film, found, err := r.sources.Source(context.Background(), id, "")
 		if err != nil || !found {

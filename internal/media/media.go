@@ -1,125 +1,362 @@
-// Package media is the one description of a film's file that every part of the
+// Package media is the description of a film's file that every part of the
 // engine shares: what the probe finds in it, what is stored and what the
 // playback decision reads.
 //
-// The JSON names are how a track is stored in a reading's tracks column.
+// Reading, Picture, Track, Attachment and Chapter are the stored JSON form.
+// MediaStream is the carried-over engine's in-memory form, built from a Reading
+// in Reading.Streams() and never stored.
 package media
 
-import "io"
+import (
+	"encoding/json"
+	"io"
+)
 
-// MediaStream is one track of a file: a video, audio or subtitle track, or an
-// attachment as the probe lists it, or a subtitle file beside the film.
+const (
+	transferPQ  = "smpte2084"
+	transferHLG = "arib-std-b67"
+	ticksPerMs  = 10_000
+)
+
+// DolbyVision is the stored Dolby Vision configuration of a picture.
+type DolbyVision struct {
+	Profile       int `json:"profile"`
+	Level         int `json:"level"`
+	Compatibility int `json:"compatibility"`
+}
+
+// Picture is the stored description of a film's picture track.
+type Picture struct {
+	Index       int          `json:"index"`
+	Codec       string       `json:"codec,omitempty"`
+	Profile     string       `json:"profile,omitempty"`
+	Level       int          `json:"level,omitempty"`
+	Width       int          `json:"width,omitempty"`
+	Height      int          `json:"height,omitempty"`
+	BitDepth    int          `json:"bitDepth,omitempty"`
+	FrameRate   float64      `json:"frameRate,omitempty"`
+	Interlaced  bool         `json:"interlaced,omitempty"`
+	BitRate     int64        `json:"bitrate,omitempty"`
+	LengthMs    int64        `json:"lengthMs,omitempty"`
+	Transfer    string       `json:"transfer,omitempty"`
+	HDR10Plus   bool         `json:"hdr10Plus,omitempty"`
+	DolbyVision *DolbyVision `json:"dolbyVision,omitempty"`
+}
+
+// HDR is the picture's high-dynamic-range kind: "dolby-vision", "hdr10-plus",
+// "hdr10", "hlg" or "sdr".
+func (p Picture) HDR() string {
+	if p.DolbyVision != nil {
+		return "dolby-vision"
+	}
+	switch p.Transfer {
+	case transferPQ:
+		if p.HDR10Plus {
+			return "hdr10-plus"
+		}
+		return "hdr10"
+	case transferHLG:
+		return "hlg"
+	default:
+		return "sdr"
+	}
+}
+
+// Stream is the engine's in-memory form of the picture.
+func (p Picture) Stream() MediaStream {
+	rangeType := p.videoRangeType()
+	videoRange := "HDR"
+	if rangeType == "SDR" || rangeType == "DOVIWithSDR" {
+		videoRange = "SDR"
+	}
+	stream := MediaStream{
+		Index:            p.Index,
+		Type:             "Video",
+		Codec:            p.Codec,
+		Profile:          p.Profile,
+		Level:            p.Level,
+		Width:            p.Width,
+		Height:           p.Height,
+		BitDepth:         p.BitDepth,
+		AverageFrameRate: p.FrameRate,
+		IsInterlaced:     p.Interlaced,
+		BitRate:          p.BitRate,
+		DurationTicks:    p.LengthMs * ticksPerMs,
+		ColorTransfer:    Ptr(p.Transfer),
+		VideoRange:       videoRange,
+		VideoRangeType:   rangeType,
+	}
+	if p.HDR10Plus {
+		stream.Hdr10PlusPresentFlag = Ptr(true)
+	}
+	if p.DolbyVision != nil {
+		stream.DvProfile = Ptr(p.DolbyVision.Profile)
+		stream.DvLevel = Ptr(p.DolbyVision.Level)
+		stream.DvBlSignalCompatibilityID = Ptr(p.DolbyVision.Compatibility)
+	}
+	return stream
+}
+
+func (p Picture) videoRangeType() string {
+	fallback := transferVideoRangeType(p.Transfer, p.HDR10Plus)
+	if p.DolbyVision == nil {
+		return fallback
+	}
+	withEL, withHDR10 := "DOVIWithEL", "DOVIWithHDR10"
+	if p.HDR10Plus {
+		withEL, withHDR10 = "DOVIWithELHDR10Plus", "DOVIWithHDR10Plus"
+	}
+	switch p.DolbyVision.Profile {
+	case 5:
+		return "DOVI"
+	case 7:
+		return withEL
+	case 8, 10:
+		switch p.DolbyVision.Compatibility {
+		case 1:
+			return withHDR10
+		case 2:
+			return "DOVIWithSDR"
+		case 3:
+			return fallback
+		case 4:
+			return "DOVIWithHLG"
+		}
+	}
+	return "DOVIInvalid"
+}
+
+func transferVideoRangeType(transfer string, hdr10Plus bool) string {
+	switch transfer {
+	case transferPQ:
+		if hdr10Plus {
+			return "HDR10Plus"
+		}
+		return "HDR10"
+	case transferHLG:
+		return "HLG"
+	}
+	return "SDR"
+}
+
+// Track is one stored audio or subtitle track of a reading: inside a film, or
+// from a file beside it.
+type Track struct {
+	Index            int    `json:"index"`
+	Kind             string `json:"kind"`
+	Codec            string `json:"codec,omitempty"`
+	Profile          string `json:"profile,omitempty"`
+	Language         string `json:"language,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Channels         int    `json:"channels,omitempty"`
+	SampleRate       int    `json:"sampleRate,omitempty"`
+	BitRate          int64  `json:"bitrate,omitempty"`
+	Width            int    `json:"width,omitempty"`
+	Height           int    `json:"height,omitempty"`
+	Text             bool   `json:"text,omitempty"`
+	Image            bool   `json:"image,omitempty"`
+	Default          bool   `json:"default,omitempty"`
+	Forced           bool   `json:"forced,omitempty"`
+	HearingImpaired  bool   `json:"hearingImpaired,omitempty"`
+	AudioDescription bool   `json:"audioDescription,omitempty"`
+	Commentary       bool   `json:"commentary,omitempty"`
+	Beside           bool   `json:"beside,omitempty"`
+	Key              string `json:"key,omitempty"`
+	Version          string `json:"version,omitempty"`
+	PartnerKey       string `json:"partnerKey,omitempty"`
+	PartnerVersion   string `json:"partnerVersion,omitempty"`
+	Fingerprint      string `json:"fingerprint,omitempty"`
+	PairPosition     int    `json:"pairPosition,omitempty"`
+	Unreadable       bool   `json:"unreadable,omitempty"`
+}
+
+var engineImageCodecs = map[string]string{
+	"hdmv_pgs_subtitle": "PGSSUB",
+	"dvd_subtitle":      "DVDSUB",
+	"dvb_subtitle":      "DVBSUB",
+}
+
+// Stream is the engine's in-memory form of the track.
+func (t Track) Stream() MediaStream {
+	stream := MediaStream{
+		Index:                t.Index,
+		Codec:                t.Codec,
+		Profile:              t.Profile,
+		Language:             t.Language,
+		Title:                t.Title,
+		Channels:             t.Channels,
+		SampleRate:           t.SampleRate,
+		BitRate:              t.BitRate,
+		Width:                t.Width,
+		Height:               t.Height,
+		IsTextSubtitleStream: t.Text,
+		IsDefault:            t.Default,
+		IsForced:             t.Forced,
+		IsHearingImpaired:    t.HearingImpaired,
+		IsAudioDescription:   t.AudioDescription,
+		IsCommentary:         t.Commentary,
+		IsBeside:             t.Beside,
+		IsExternal:           t.Beside,
+		Path:                 t.Key,
+		FileETag:             t.Version,
+		SubPath:              t.PartnerKey,
+		SubETag:              t.PartnerVersion,
+		Fingerprint:          t.Fingerprint,
+		PairPosition:         t.PairPosition,
+		Unreadable:           t.Unreadable,
+	}
+	switch t.Kind {
+	case "audio":
+		stream.Type = "Audio"
+	case "subtitle":
+		stream.Type = "Subtitle"
+		if engineCodec, ok := engineImageCodecs[t.Codec]; ok {
+			stream.Codec = engineCodec
+		}
+		stream.IsImageSubtitleStream = Ptr(t.Image)
+		stream.SupportsExternalStream = t.Text || t.Codec == "hdmv_pgs_subtitle" || t.Beside
+	}
+	return stream
+}
+
+// Attachment is one stored attachment of a reading, such as an embedded font or
+// cover image.
+type Attachment struct {
+	Index    int    `json:"index"`
+	FileName string `json:"fileName,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// Stream is the engine's in-memory form of the attachment.
+func (a Attachment) Stream() MediaStream {
+	return MediaStream{
+		Index:    a.Index,
+		Type:     "Attachment",
+		FileName: a.FileName,
+		MimeType: a.MimeType,
+	}
+}
+
+// Chapter is a chapter's start on the file's own clock in whole milliseconds,
+// and its name as the file gives it, nil for none.
+type Chapter struct {
+	StartMs int64   `json:"startMs"`
+	Name    *string `json:"name"`
+}
+
+// Reading is the stored track form of one reading: the real picture (omitted on
+// readings of files beside a film), its audio and subtitle tracks, and
+// attachments apart from them.
+type Reading struct {
+	Picture     *Picture     `json:"picture,omitempty"`
+	Tracks      []Track      `json:"tracks"`
+	Attachments []Attachment `json:"attachments"`
+}
+
+// MarshalJSON always writes tracks and attachments as JSON arrays, never null.
+func (reading Reading) MarshalJSON() ([]byte, error) {
+	type storedReading Reading
+	out := storedReading(reading)
+	if out.Tracks == nil {
+		out.Tracks = []Track{}
+	}
+	if out.Attachments == nil {
+		out.Attachments = []Attachment{}
+	}
+	return json.Marshal(out)
+}
+
+// Streams is the full list the playback engine reads, in the file's order.
+func (reading Reading) Streams() []MediaStream {
+	extra := 0
+	if reading.Picture != nil {
+		extra = 1
+	}
+	streams := make([]MediaStream, 0, len(reading.Tracks)+len(reading.Attachments)+extra)
+	if reading.Picture != nil {
+		streams = append(streams, reading.Picture.Stream())
+	}
+	for _, track := range reading.Tracks {
+		streams = append(streams, track.Stream())
+	}
+	for _, attachment := range reading.Attachments {
+		streams = append(streams, attachment.Stream())
+	}
+	return streams
+}
+
+// MediaStream is the carried-over engine's in-memory form of one stream: a
+// video, audio or subtitle track, an attachment, or a subtitle file beside the
+// film. It is never stored.
 type MediaStream struct {
-	Index int    `json:"Index"`
-	Type  string `json:"Type"`
+	Index int
+	Type  string
 
-	IsDefault              bool `json:"IsDefault"`
-	IsForced               bool `json:"IsForced"`
-	IsHearingImpaired      bool `json:"IsHearingImpaired"`
-	IsAudioDescription     bool `json:"IsAudioDescription"`
-	IsCommentary           bool `json:"IsCommentary"`
-	IsBeside               bool `json:"IsBeside"`
-	IsExternal             bool `json:"IsExternal"`
-	IsInterlaced           bool `json:"IsInterlaced"`
-	IsTextSubtitleStream   bool `json:"IsTextSubtitleStream"`
-	SupportsExternalStream bool `json:"SupportsExternalStream"`
+	IsDefault              bool
+	IsForced               bool
+	IsHearingImpaired      bool
+	IsAudioDescription     bool
+	IsCommentary           bool
+	IsBeside               bool
+	IsExternal             bool
+	IsInterlaced           bool
+	IsTextSubtitleStream   bool
+	SupportsExternalStream bool
 
-	Codec        string `json:"Codec,omitempty"`
-	Profile      string `json:"Profile,omitempty"`
-	Language     string `json:"Language,omitempty"`
-	Title        string `json:"Title,omitempty"`
-	DisplayTitle string `json:"DisplayTitle,omitempty"`
+	Codec    string
+	Profile  string
+	Language string
+	Title    string
 
-	Width         int   `json:"Width,omitempty"`
-	Height        int   `json:"Height,omitempty"`
-	Level         int   `json:"Level,omitempty"`
-	BitDepth      int   `json:"BitDepth,omitempty"`
-	Channels      int   `json:"Channels,omitempty"`
-	SampleRate    int   `json:"SampleRate,omitempty"`
-	BitRate       int64 `json:"BitRate,omitempty"`
-	DurationTicks int64 `json:"DurationTicks,omitempty"`
+	Width         int
+	Height        int
+	Level         int
+	BitDepth      int
+	Channels      int
+	SampleRate    int
+	BitRate       int64
+	DurationTicks int64
 
-	AverageFrameRate   float64 `json:"AverageFrameRate,omitempty"`
-	ReferenceFrameRate float64 `json:"ReferenceFrameRate,omitempty"`
+	AverageFrameRate float64
 
-	// The colour labels. ColorTransfer is sent, empty or not, for a video the probe read.
-	ColorTransfer  *string `json:"ColorTransfer,omitempty"`
-	VideoRange     string  `json:"VideoRange,omitempty"`
-	VideoRangeType string  `json:"VideoRangeType,omitempty"`
-	VideoDoViTitle string  `json:"VideoDoViTitle,omitempty"`
+	ColorTransfer  *string
+	VideoRange     string
+	VideoRangeType string
 
-	// The Dolby Vision configuration and the HDR10+ flag, which a file has or
-	// has not, and whose zero is a value.
-	DvVersionMajor            *int  `json:"DvVersionMajor,omitempty"`
-	DvVersionMinor            *int  `json:"DvVersionMinor,omitempty"`
-	DvProfile                 *int  `json:"DvProfile,omitempty"`
-	DvLevel                   *int  `json:"DvLevel,omitempty"`
-	RpuPresentFlag            *int  `json:"RpuPresentFlag,omitempty"`
-	ElPresentFlag             *int  `json:"ElPresentFlag,omitempty"`
-	BlPresentFlag             *int  `json:"BlPresentFlag,omitempty"`
-	DvBlSignalCompatibilityID *int  `json:"DvBlSignalCompatibilityId,omitempty"`
-	Hdr10PlusPresentFlag      *bool `json:"Hdr10PlusPresentFlag,omitempty"`
+	DvProfile                 *int
+	DvLevel                   *int
+	DvBlSignalCompatibilityID *int
+	Hdr10PlusPresentFlag      *bool
 
-	// IsImageSubtitleStream is sent for a subtitle track the probe read, true
-	// for a bitmap track that can be drawn into a transcode (PGS, VobSub, DVB).
-	IsImageSubtitleStream *bool `json:"IsImageSubtitleStream,omitempty"`
+	IsImageSubtitleStream *bool
 
-	// Path is a subtitle file's key in the media store, and SubPath the .sub of
-	// a VobSub pair whose .idx Path is. Fingerprint identifies the version of the
-	// file; FileSize and FileETag are the version of a .sup. Unreadable is a file
-	// a worker found it cannot read.
-	Path        string `json:"Path,omitempty"`
-	SubPath     string `json:"SubPath,omitempty"`
-	SubSize     int64  `json:"SubSize,omitempty"`
-	Fingerprint string `json:"Fingerprint,omitempty"`
-	FileSize    int64  `json:"FileSize,omitempty"`
-	FileETag    string `json:"FileETag,omitempty"`
-	Unreadable  bool   `json:"Unreadable,omitempty"`
-	// SubETag is the version of a pair's .sub, and PairPosition which of the
-	// pair's tracks this is.
-	SubETag      string `json:"SubETag,omitempty"`
-	PairPosition int    `json:"PairPosition,omitempty"`
+	Path         string
+	SubPath      string
+	Fingerprint  string
+	FileETag     string
+	Unreadable   bool
+	SubETag      string
+	PairPosition int
 
-	// FileName and MimeType are an attachment's, listed as a stream of type
-	// Attachment.
-	FileName string `json:"FileName,omitempty"`
-	MimeType string `json:"MimeType,omitempty"`
+	FileName string
+	MimeType string
 
 	// File is where a worker put a copy of the external image track to read it
 	// from. It is never stored.
-	File string `json:"-"`
+	File string
 	// OpenAt is set by a worker for a track inside the film whose cue points
 	// the scan read. For a run whose first frame is at time t (seconds on the
 	// film's clock) it says when the run must open the film to read the picture
 	// showing there, t if none is. Nil: the times are not known, and the run
 	// opens the film a fixed time early. It is never stored.
-	OpenAt func(t float64) (float64, error) `json:"-"`
+	OpenAt func(t float64) (float64, error)
 	// Stored is set by a worker for a track inside the film that is stored in the
 	// asset store as a file of its own, when the run begins mid-film. For
 	// a run whose first frame is at time t (seconds on the film's clock) it opens
 	// that file from the picture showing there, as a stream for a second input of
 	// ffmpeg. The run then opens the film at its cut and no earlier. Nil: the run
 	// reads the track from the film (OpenAt). It is never stored.
-	Stored func(t float64) (io.ReadCloser, error) `json:"-"`
-}
-
-// Reading is the stored track form of one reading: the real picture, its audio
-// and subtitle tracks, and attachments apart from them.
-type Reading struct {
-	Picture     MediaStream   `json:"picture"`
-	Tracks      []MediaStream `json:"tracks"`
-	Attachments []MediaStream `json:"attachments"`
-}
-
-// Streams is the full list the playback engine reads, in the file's order.
-func (reading Reading) Streams() []MediaStream {
-	streams := make([]MediaStream, 0, len(reading.Tracks)+len(reading.Attachments)+1)
-	if reading.Picture.Type == "Video" {
-		streams = append(streams, reading.Picture)
-	}
-	streams = append(streams, reading.Tracks...)
-	streams = append(streams, reading.Attachments...)
-	return streams
+	Stored func(t float64) (io.ReadCloser, error)
 }
 
 // IsImage says whether the stream is a bitmap subtitle track.

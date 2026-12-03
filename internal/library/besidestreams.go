@@ -42,10 +42,11 @@ func (files Besides) Streams() (streams []media.MediaStream, unknown bool) {
 			unknown = true
 			continue
 		}
-		for position, stream := range file.Reading.Tracks {
-			if position >= len(file.Numbers) || stream.Type != "Subtitle" || stream.PairPosition != 0 {
+		for position, track := range file.Reading.Tracks {
+			if position >= len(file.Numbers) || track.Kind != "subtitle" || track.PairPosition != 0 {
 				continue
 			}
+			stream := track.Stream()
 			stream.Index = file.Numbers[position]
 			streams = append(streams, stream)
 		}

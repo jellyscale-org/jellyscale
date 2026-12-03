@@ -27,10 +27,10 @@ const maxDuration = 100 * 365 * 86400
 // text.
 var textSubtitleCodecs = []string{"subrip", "ass", "ssa", "webvtt", "mov_text"}
 
-// imageSubtitleCodecs are the ffprobe names of the image codecs that can be
-// drawn into a transcode (PGS, VobSub, DVB), with the names Jellyfin lists them
-// under. Any other bitmap codec stays out of the listing: nothing delivers it.
-var imageSubtitleCodecs = map[string]string{"hdmv_pgs_subtitle": "PGSSUB", "dvd_subtitle": "DVDSUB", "dvb_subtitle": "DVBSUB"}
+// drawableImageSubtitleCodecs are the ffprobe names of the bitmap subtitle
+// codecs that can be drawn into a transcode. Any other bitmap codec stays in
+// the reading's track list with image=false: nothing delivers it.
+var drawableImageSubtitleCodecs = []string{"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
 
 // Probe is what a media file says about itself.
 type Probe struct {
@@ -39,16 +39,15 @@ type Probe struct {
 	Bitrate        int64
 	Width          int
 	Height         int
-	Picture        media.MediaStream
+	Picture        *media.Picture
 	PictureNumber  int
 	PictureTrackID uint32
 	LengthMs       *int64
 	StartMs        *int64
-	Streams        []media.MediaStream
+	Tracks         []media.Track
+	Attachments    []media.Attachment
 	// Chapters are never nil once probed: an empty list means the file has none.
-	// ProbeInput keeps the carried-over DTO for its callers; ReadFilm replaces it
-	// with StartMs and a nullable Name for the reading's stored form.
-	Chapters []map[string]any
+	Chapters []media.Chapter
 	// Keyframes are the video's keyframe times, from ReadKeyframes. Nil: not
 	// looked for, or it failed and a later scan tries again. Empty: the file
 	// has no index to read.
@@ -125,20 +124,15 @@ func (p Probe) wantsKeyframes() bool {
 	if p.Container != "mkv" && p.Container != "mp4" {
 		return false
 	}
-	return p.Picture.Type == "Video" && playback.CopyCodec(p.Picture.Codec)
+	return p.Picture != nil && playback.CopyCodec(p.Picture.Codec)
 }
 
 // sideData is what a stream says in its configuration; a Dolby Vision file's
-// is the "DOVI configuration record", whose fields Jellyfin lists on the stream.
+// is the "DOVI configuration record".
 type sideData struct {
-	Type         string `json:"side_data_type"`
-	VersionMajor int    `json:"dv_version_major"`
-	VersionMinor int    `json:"dv_version_minor"`
-	Profile      int    `json:"dv_profile"`
-	Level        int    `json:"dv_level"`
-	RPUPresent   int    `json:"rpu_present_flag"`
-	ELPresent    int    `json:"el_present_flag"`
-	BLPresent    int    `json:"bl_present_flag"`
+	Type    string `json:"side_data_type"`
+	Profile int    `json:"dv_profile"`
+	Level   int    `json:"dv_level"`
 	// BlCompatibility is the dv_bl_signal_compatibility_id: 0 for a base layer
 	// that is no HDR10, HLG or SDR picture (profile 5), 1 HDR10, 2 SDR, 4 HLG.
 	BlCompatibility int `json:"dv_bl_signal_compatibility_id"`
@@ -194,8 +188,17 @@ type ffprobeOutput struct {
 
 // ProbeInput runs ffprobe on a path or URL.
 func ProbeInput(ctx context.Context, input string) (Probe, error) {
-	probe, _, err := probeInput(ctx, input, false, nil, nil)
-	return probe, err
+	probe, parsed, err := probeInput(ctx, input, false, nil, nil)
+	if err != nil {
+		return Probe{}, err
+	}
+	chapters, cut, err := storedChaptersOf(parsed)
+	if err != nil {
+		return Probe{}, err
+	}
+	probe.Chapters = chapters
+	probe.noteLimit("a name", cut)
+	return probe, nil
 }
 
 // streamTrackID parses ffprobe's container track ID (e.g. "0x1" in MP4), or 0.
@@ -235,8 +238,9 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 		Container:    containerName(parsed.Format.FormatName),
 		RunTimeTicks: int64(duration * ticksPerSecond),
 		Bitrate:      bitrate,
-		Streams:      []media.MediaStream{},
-		Chapters:     chaptersOf(parsed),
+		Tracks:       []media.Track{},
+		Attachments:  []media.Attachment{},
+		Chapters:     []media.Chapter{},
 	}
 	if duration > 0 {
 		probe.LengthMs = media.Ptr(int64(duration * 1000))
@@ -263,50 +267,40 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			fileName, fileCut := cutName(stream.Tags["filename"])
 			mimeType, mimeCut := cutName(stream.Tags["mimetype"])
 			probe.noteLimit("a name", fileCut || mimeCut)
-			probe.Streams = append(probe.Streams, media.MediaStream{
-				Index: stream.Index, Type: "Attachment", FileName: fileName, MimeType: mimeType,
+			probe.Attachments = append(probe.Attachments, media.Attachment{
+				Index: stream.Index, FileName: fileName, MimeType: mimeType,
 			})
 			continue
-		}
-		kind, ok := map[string]string{"video": "Video", "audio": "Audio", "subtitle": "Subtitle"}[stream.CodecType]
-		if !ok {
-			continue
-		}
-		entry := media.MediaStream{
-			Index:              stream.Index,
-			Type:               kind,
-			Codec:              stream.CodecName,
-			IsDefault:          stream.Disposition.Default == 1,
-			IsForced:           stream.Disposition.Forced == 1,
-			IsHearingImpaired:  stream.Disposition.HearingImpaired == 1,
-			IsAudioDescription: stream.Disposition.VisualImpaired == 1,
-			IsCommentary:       stream.Disposition.Comment == 1,
-			Profile:            stream.Profile,
-			Title:              title,
-		}
-		if language != "" && language != "und" {
-			entry.Language = language
 		}
 		// Matroska has no bit rate field; mkvmerge and MakeMKV write it as a BPS tag
 		// ("BPS-eng" when the track has a language), which ffprobe leaves in the
 		// tags. A copied audio track is counted against the bitrate cap by it.
+		var streamBitRate int64
 		bps := cmp.Or(stream.BitRate, stream.Tags["BPS"], stream.Tags["BPS-"+stream.Tags["language"]])
 		if rate, err := strconv.ParseInt(bps, 10, 64); err == nil && rate > 0 {
-			entry.BitRate = rate
+			streamBitRate = rate
 		}
-		switch kind {
-		case "Video":
-			entry.Width, entry.Height = stream.Width, stream.Height
-			// What a client's CodecProfile can rule out. Level is ffprobe's
-			// number, 52 for H.264 level 5.2, as profiles write it.
-			entry.Level = max(stream.Level, 0)
-			entry.IsInterlaced = slices.Contains([]string{"tt", "bb", "tb", "bt"}, stream.FieldOrder)
-			// Always set on a video, empty or not.
-			entry.ColorTransfer = media.Ptr(stream.Transfer)
+		switch stream.CodecType {
+		case "video":
+			if probe.Picture != nil {
+				continue
+			}
+			picture := media.Picture{
+				Index:      stream.Index,
+				Codec:      stream.CodecName,
+				Profile:    stream.Profile,
+				Level:      max(stream.Level, 0),
+				Width:      stream.Width,
+				Height:     stream.Height,
+				BitDepth:   bitDepth(stream.PixFmt),
+				Interlaced: slices.Contains([]string{"tt", "bb", "tb", "bt"}, stream.FieldOrder),
+				BitRate:    streamBitRate,
+				Transfer:   stream.Transfer,
+			}
 			// HDR10+ is in the frames, not the stream, so one is read for the
 			// real picture when it can have it.
 			side := stream.SideData
-			if probe.Picture.Type == "" && (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
+			if (stream.CodecName == "hevc" || stream.CodecName == "av1") && stream.Transfer == playback.PQ {
 				plus, err := readHDR10PlusInput(ctx, input, videoOrdinal, true, reading)
 				if err != nil {
 					return Probe{}, ffprobeOutput{}, err
@@ -315,8 +309,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 					side = append(side, sideData{Type: hdr10PlusSideData})
 				}
 			}
-			addRangeLabels(&entry, stream.Transfer, side)
-			entry.BitDepth = bitDepth(stream.PixFmt)
+			picture.DolbyVision, picture.HDR10Plus = rangeFacts(side)
 			// The video can end before the audio does, and an HLS playlist
 			// has to stop where the video does. Matroska keeps the duration
 			// in a tag, as the end on the file's clock, so a video that
@@ -330,76 +323,51 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				ticks -= int64(max(start, 0) * ticksPerSecond)
 			}
 			if ticks > 0 {
-				entry.DurationTicks = ticks
+				picture.LengthMs = ticks / 10_000
 			}
-			entry.DisplayTitle = fmt.Sprintf("%dp %s %s", stream.Height, strings.ToUpper(stream.CodecName), cmp.Or(entry.VideoDoViTitle, entry.VideoRange))
 			if fps := frameRate(stream.AvgFrame); fps > 0 {
-				entry.AverageFrameRate = fps
-				// jellyfin-web divides a transcode's frame rate by this to show its speed.
-				entry.ReferenceFrameRate = fps
+				picture.FrameRate = fps
 			}
-			if probe.Picture.Type == "" {
-				probe.Picture = entry
-				probe.PictureNumber = videoOrdinal
-				probe.PictureTrackID = trackID
-				probe.Width, probe.Height = stream.Width, stream.Height
+			probe.Picture = &picture
+			probe.PictureNumber = videoOrdinal
+			probe.PictureTrackID = trackID
+			probe.Width, probe.Height = stream.Width, stream.Height
+
+		case "audio", "subtitle":
+			track := media.Track{
+				Index:            stream.Index,
+				Kind:             stream.CodecType,
+				Codec:            stream.CodecName,
+				Profile:          stream.Profile,
+				Title:            title,
+				BitRate:          streamBitRate,
+				Default:          stream.Disposition.Default == 1,
+				Forced:           stream.Disposition.Forced == 1,
+				HearingImpaired:  stream.Disposition.HearingImpaired == 1,
+				AudioDescription: stream.Disposition.VisualImpaired == 1,
+				Commentary:       stream.Disposition.Comment == 1,
 			}
-		case "Audio":
-			// Jellyfin gives the audio stream the range keys too.
-			entry.VideoRange, entry.VideoRangeType = "Unknown", "Unknown"
-			entry.Channels = stream.Channels
-			entry.DisplayTitle = displayAudio(language, stream.CodecName, stream.Channels, stream.Disposition.Default == 1)
-			if rate, err := strconv.Atoi(stream.SampleRate); err == nil {
-				entry.SampleRate = rate
+			if language != "" && language != "und" {
+				track.Language = language
 			}
-		case "Subtitle":
-			text := slices.Contains(textSubtitleCodecs, stream.CodecName)
-			name, image := imageSubtitleCodecs[stream.CodecName]
-			if image {
-				entry.Codec = name
-				// The canvas the bitmaps are placed on, which burning needs.
-				if stream.Width > 0 && stream.Height > 0 {
-					entry.Width, entry.Height = stream.Width, stream.Height
+			switch stream.CodecType {
+			case "audio":
+				track.Channels = stream.Channels
+				if rate, err := strconv.Atoi(stream.SampleRate); err == nil {
+					track.SampleRate = rate
+				}
+			case "subtitle":
+				track.Text = slices.Contains(textSubtitleCodecs, stream.CodecName)
+				track.Image = slices.Contains(drawableImageSubtitleCodecs, stream.CodecName)
+				if track.Image && stream.Width > 0 && stream.Height > 0 {
+					// The canvas the bitmaps are placed on, which burning needs.
+					track.Width, track.Height = stream.Width, stream.Height
 				}
 			}
-			entry.DisplayTitle = displaySubtitle(language, cmp.Or(name, stream.CodecName), stream.Disposition.Default == 1, stream.Disposition.Forced == 1)
-			// Text tracks are extracted and PGS ones copied out for the client;
-			// VobSub and DVB are only drawn into a transcode, and every other
-			// image codec stays in the reading's track list alone.
-			entry.IsTextSubtitleStream, entry.IsImageSubtitleStream = text, media.Ptr(image)
-			entry.SupportsExternalStream = text || stream.CodecName == "hdmv_pgs_subtitle"
+			probe.Tracks = append(probe.Tracks, track)
 		}
-		probe.Streams = append(probe.Streams, entry)
 	}
 	return probe, parsed, nil
-}
-
-// chaptersOf lists the chapters as Jellyfin's item DTO does: start positions in
-// ticks on the file's own clock, which is the clock transcodes keep (-copyts),
-// and a name, "Chapter 3" for one the file leaves untitled. ImageTag is
-// absent, which is how jellyfin-web knows there is no picture to ask for;
-// ImageDateModified is Jellyfin's "never" for a chapter with none.
-func chaptersOf(parsed ffprobeOutput) []map[string]any {
-	chapters := []map[string]any{}
-	for i, chapter := range parsed.Chapters {
-		start, err := strconv.ParseFloat(chapter.StartTime, 64)
-		if err != nil || !(start >= 0) {
-			continue
-		}
-		name := strings.TrimSpace(chapter.Tags["title"])
-		if name == "" {
-			name = fmt.Sprintf("Chapter %d", i+1)
-		}
-		chapters = append(chapters, map[string]any{
-			"StartPositionTicks": int64(min(start, maxDuration) * ticksPerSecond),
-			"Name":               name,
-			"ImageDateModified":  "0001-01-01T00:00:00.0000000Z",
-		})
-	}
-	slices.SortStableFunc(chapters, func(a, b map[string]any) int {
-		return cmp.Compare(a["StartPositionTicks"].(int64), b["StartPositionTicks"].(int64))
-	})
-	return chapters
 }
 
 // bitDepth reads the depth from ffprobe's pixel format name, "yuv420p10le"
@@ -418,103 +386,22 @@ func bitDepth(pixFmt string) int {
 // that hasHDR10Plus found in its frames.
 const hdr10PlusSideData = "HDR10+"
 
-// addRangeLabels sets the keys Jellyfin 12.4 puts on a video stream to say what
-// kind of HDR it is: VideoRange and VideoRangeType, the Dolby Vision fields of a
-// file that has them, and the HDR10+ flag.
-func addRangeLabels(entry *media.MediaStream, transfer string, side []sideData) {
+// rangeFacts extracts the Dolby Vision configuration record and HDR10+ flag
+// from a video stream's side data.
+func rangeFacts(side []sideData) (dv *media.DolbyVision, hdr10Plus bool) {
 	for _, d := range side {
 		switch {
-		case d.isDolbyVision():
-			entry.DvVersionMajor, entry.DvVersionMinor = media.Ptr(d.VersionMajor), media.Ptr(d.VersionMinor)
-			entry.DvProfile, entry.DvLevel = media.Ptr(d.Profile), media.Ptr(d.Level)
-			entry.RpuPresentFlag, entry.ElPresentFlag, entry.BlPresentFlag = media.Ptr(d.RPUPresent), media.Ptr(d.ELPresent), media.Ptr(d.BLPresent)
-			compatibility, _ := dolbyVisionBlCompatibility(side)
-			entry.DvBlSignalCompatibilityID = media.Ptr(compatibility)
-			entry.VideoDoViTitle = dolbyVisionTitle(d)
+		case d.isDolbyVision() && dv == nil:
+			dv = &media.DolbyVision{
+				Profile:       d.Profile,
+				Level:         d.Level,
+				Compatibility: d.BlCompatibility,
+			}
 		case d.Type == hdr10PlusSideData:
-			entry.Hdr10PlusPresentFlag = media.Ptr(true)
+			hdr10Plus = true
 		}
 	}
-	kind := rangeType(transfer, side)
-	entry.VideoRangeType = kind
-	entry.VideoRange = "HDR"
-	if kind == "SDR" || kind == "DOVIWithSDR" {
-		entry.VideoRange = "SDR"
-	}
-}
-
-// rangeType is Jellyfin's VideoRangeType.
-func rangeType(transfer string, side []sideData) string {
-	hdr10Plus := slices.ContainsFunc(side, func(d sideData) bool { return d.Type == hdr10PlusSideData })
-	fallback := transferRangeType(transfer, hdr10Plus)
-	for _, d := range side {
-		if d.isDolbyVision() {
-			return dolbyVisionRangeType(d, fallback, hdr10Plus)
-		}
-	}
-	return fallback
-}
-
-// transferRangeType is the label of a file with no Dolby Vision, and of one
-// whose Dolby Vision says nothing about its base layer (compatibility id 3).
-func transferRangeType(transfer string, hdr10Plus bool) string {
-	switch transfer {
-	case playback.PQ:
-		if hdr10Plus {
-			return "HDR10Plus"
-		}
-		return "HDR10"
-	case playback.HLG:
-		return "HLG"
-	}
-	return "SDR"
-}
-
-// dolbyVisionRangeType is Jellyfin's label for a Dolby Vision file: profile 5
-// is DOVI, profile 7 has an enhancement layer, and profiles 8 and 10 are named
-// by the picture their base layer shows (the compatibility id). fallback is
-// the label the transfer function gives.
-func dolbyVisionRangeType(dv sideData, fallback string, hdr10Plus bool) string {
-	withEL, withHDR10 := "DOVIWithEL", "DOVIWithHDR10"
-	if hdr10Plus {
-		withEL, withHDR10 = "DOVIWithELHDR10Plus", "DOVIWithHDR10Plus"
-	}
-	switch dv.Profile {
-	case 5:
-		return "DOVI"
-	case 7:
-		return withEL
-	case 8, 10:
-		switch dv.BlCompatibility {
-		case 1:
-			return withHDR10
-		case 2:
-			return "DOVIWithSDR"
-		case 3:
-			return fallback
-		case 4:
-			return "DOVIWithHLG"
-		}
-	}
-	return "DOVIInvalid"
-}
-
-// dolbyVisionTitle is "Dolby Vision Profile 8.1 (HDR10)": the profile, the
-// base layer's compatibility id when there is one, and the picture it shows.
-func dolbyVisionTitle(dv sideData) string {
-	title := fmt.Sprintf("Dolby Vision Profile %d", dv.Profile)
-	if dv.BlCompatibility > 0 {
-		title += fmt.Sprintf(".%d", dv.BlCompatibility)
-	}
-	switch dv.BlCompatibility {
-	case 1, 6:
-		title += " (HDR10)"
-	case 2:
-		title += " (SDR)"
-	case 4:
-		title += " (HLG)"
-	}
-	return title
+	return dv, hdr10Plus
 }
 
 // hasHDR10Plus keeps the carried-over helper's shape for its tool checks: one
@@ -624,52 +511,6 @@ func frameRate(value string) float64 {
 	return n / d
 }
 
-// displayAudio is the label of an audio track as Jellyfin writes it:
-// "English - AAC - 5.1 - Default".
-func displayAudio(language, codec string, channels int, isDefault bool) string {
-	layout := fmt.Sprintf("%d ch", channels)
-	switch channels {
-	case 1:
-		layout = "Mono"
-	case 2:
-		layout = "Stereo"
-	case 6:
-		layout = "5.1"
-	case 8:
-		layout = "7.1"
-	}
-	var parts []string
-	if language != "" && language != "und" {
-		name := language
-		if _, label, ok := parseLanguage(language); ok {
-			name = label
-		}
-		parts = append(parts, name)
-	}
-	parts = append(parts, strings.ToUpper(codec), layout)
-	if isDefault {
-		parts = append(parts, "Default")
-	}
-	return strings.Join(parts, " - ")
-}
-
-// displaySubtitle is the menu label, which clients show as it is. Like
-// Jellyfin's ("English - Default - SUBRIP") it says whether the track is the
-// default or forced, so two tracks in one language can be told apart.
-func displaySubtitle(language, codec string, isDefault, isForced bool) string {
-	var parts []string
-	if language != "" {
-		parts = append(parts, language)
-	}
-	if isDefault {
-		parts = append(parts, "Default")
-	}
-	if isForced {
-		parts = append(parts, "Forced")
-	}
-	return strings.Join(append(parts, strings.ToUpper(codec)), " - ")
-}
-
 // ReadVideoEnd returns where the last video frame ends on the file's clock, in
 // ticks. Neither a container's duration nor its tags say: they count from the
 // file's first stream, not from where the video begins, and can be the audio's
@@ -741,15 +582,4 @@ func videoEndOf(packets string, frameRate float64) (float64, bool) {
 		duration = 1 / frameRate
 	}
 	return last + duration, true
-}
-
-// dolbyVisionBlCompatibility is the base layer's signal compatibility of a
-// Dolby Vision stream, and false for any other.
-func dolbyVisionBlCompatibility(side []sideData) (int, bool) {
-	for _, d := range side {
-		if d.isDolbyVision() {
-			return d.BlCompatibility, true
-		}
-	}
-	return 0, false
 }

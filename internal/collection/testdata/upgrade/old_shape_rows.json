@@ -1,0 +1,591 @@
+{
+  "items": [
+    {
+      "id": "28c313bf-7f06-47ca-a2b4-d38abfc92055",
+      "kind": "film",
+      "name": "Marked",
+      "year": 2001,
+      "nameKey": "film|marked|2001|",
+      "created": 1
+    },
+    {
+      "id": "589a32c2-1cfe-4b03-ba7f-86b526270fcd",
+      "kind": "film",
+      "name": "Vision",
+      "year": 2001,
+      "nameKey": "film|vision|2001|",
+      "created": 2
+    }
+  ],
+  "mediaSources": [
+    {
+      "id": "19ebc620-3a34-474e-8854-40fc8fba90be",
+      "itemId": "28c313bf-7f06-47ca-a2b4-d38abfc92055",
+      "location": "films",
+      "storeKey": "Marked (2001).mkv",
+      "size": 20559,
+      "objectEtag": "504f-1816c11eeef33200",
+      "contentIdentity": "v1:20559:55fd1da376f02795cf7ecf4c9c91d00f55844f908041ab791a04b5804793fbb5",
+      "readKey": "film|marked|2001|",
+      "state": "present",
+      "readingId": "e66e6083-0ccd-44dc-a5da-1b9e6d86f79c",
+      "checkedToken": "504f-1816c11eeef33200",
+      "seenToken": "504f-1816c11eeef33200",
+      "nextIndex": 0,
+      "seen": true
+    },
+    {
+      "id": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "itemId": "589a32c2-1cfe-4b03-ba7f-86b526270fcd",
+      "location": "films",
+      "storeKey": "Vision (2001).mkv",
+      "size": 216009,
+      "objectEtag": "34bc9-1816c11eeef33200",
+      "contentIdentity": "v1:216009:0596a8f522df3d3d247d628fd87e30a7eda8cdb3b4ee4f662438030c51b81860",
+      "readKey": "film|vision|2001|",
+      "state": "present",
+      "readingId": "50b5a0c0-8fdc-47d9-8be7-eb3bf1d585ea",
+      "checkedToken": "34bc9-1816c11eeef33200",
+      "seenToken": "34bc9-1816c11eeef33200",
+      "nextIndex": 1029,
+      "seen": true
+    }
+  ],
+  "readings": [
+    {
+      "id": "d9928cea-bef9-4db3-b6d6-1da8b3cec070",
+      "kind": "subtitle",
+      "contentIdentity": "",
+      "fingerprint": "",
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "token": "0aaed0d436753823",
+      "trackListId": "c847b8d2-6e07-45c0-bf8f-35c3e980ceb9",
+      "state": "read",
+      "keyframeState": null,
+      "cueState": null,
+      "reader": 1,
+      "claimedReader": 0,
+      "container": null,
+      "lengthMs": null,
+      "startMs": null,
+      "tracks": {
+        "tracks": [
+          {
+            "Path": "Vision (2001).en.forced.srt",
+            "Type": "Subtitle",
+            "Codec": "subrip",
+            "Index": 0,
+            "FileETag": "2a-1816c11eeef33200",
+            "FileSize": 42,
+            "IsBeside": true,
+            "IsForced": true,
+            "Language": "eng",
+            "IsDefault": false,
+            "IsExternal": true,
+            "Fingerprint": "0aaed0d436753823",
+            "DisplayTitle": "English - Forced - SUBRIP - External",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": true,
+            "SupportsExternalStream": true
+          }
+        ],
+        "picture": {
+          "Type": "",
+          "Index": 0,
+          "IsBeside": false,
+          "IsForced": false,
+          "IsDefault": false,
+          "IsExternal": false,
+          "IsCommentary": false,
+          "IsInterlaced": false,
+          "IsHearingImpaired": false,
+          "IsAudioDescription": false,
+          "IsTextSubtitleStream": false,
+          "SupportsExternalStream": false
+        },
+        "attachments": []
+      },
+      "chapters": null,
+      "keyframes": null,
+      "videoEnd": null,
+      "imageCues": null
+    },
+    {
+      "id": "ecb78496-3002-4dff-b690-25ae0d74a9f1",
+      "kind": "subtitle",
+      "contentIdentity": "",
+      "fingerprint": "",
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "token": "2c77135234605466",
+      "trackListId": "9ffac186-d270-4250-b8fb-8519ec84a6f0",
+      "state": "read",
+      "keyframeState": null,
+      "cueState": null,
+      "reader": 1,
+      "claimedReader": 1,
+      "container": null,
+      "lengthMs": null,
+      "startMs": null,
+      "tracks": {
+        "tracks": [
+          {
+            "Path": "Vision (2001).idx",
+            "Type": "Subtitle",
+            "Codec": "DVDSUB",
+            "Index": 0,
+            "Width": 320,
+            "Height": 180,
+            "SubETag": "800-1816c11eeef33200",
+            "SubPath": "Vision (2001).sub",
+            "SubSize": 2048,
+            "FileETag": "150-1816c11eeef33200",
+            "FileSize": 336,
+            "IsBeside": true,
+            "IsForced": false,
+            "Language": "en",
+            "IsDefault": false,
+            "IsExternal": true,
+            "Fingerprint": "2c77135234605466",
+            "DisplayTitle": "English - DVDSUB - External",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "IsImageSubtitleStream": true,
+            "SupportsExternalStream": true
+          },
+          {
+            "Path": "Vision (2001).idx",
+            "Type": "Subtitle",
+            "Codec": "DVDSUB",
+            "Index": 1,
+            "Width": 320,
+            "Height": 180,
+            "SubETag": "800-1816c11eeef33200",
+            "SubPath": "Vision (2001).sub",
+            "SubSize": 2048,
+            "FileETag": "150-1816c11eeef33200",
+            "FileSize": 336,
+            "IsBeside": true,
+            "IsForced": false,
+            "Language": "de",
+            "IsDefault": false,
+            "IsExternal": true,
+            "Fingerprint": "2c77135234605466",
+            "DisplayTitle": "German - DVDSUB - External",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "PairPosition": 1,
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "IsImageSubtitleStream": true,
+            "SupportsExternalStream": true
+          }
+        ],
+        "picture": {
+          "Type": "",
+          "Index": 0,
+          "IsBeside": false,
+          "IsForced": false,
+          "IsDefault": false,
+          "IsExternal": false,
+          "IsCommentary": false,
+          "IsInterlaced": false,
+          "IsHearingImpaired": false,
+          "IsAudioDescription": false,
+          "IsTextSubtitleStream": false,
+          "SupportsExternalStream": false
+        },
+        "attachments": []
+      },
+      "chapters": null,
+      "keyframes": null,
+      "videoEnd": null,
+      "imageCues": null
+    },
+    {
+      "id": "950435f7-8456-48b8-9e1d-0aacb5a7f112",
+      "kind": "subtitle",
+      "contentIdentity": "",
+      "fingerprint": "",
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "token": "e8e8657334f67c0a",
+      "trackListId": "b109e327-b3e3-418a-804a-1de5d0e4f431",
+      "state": "read",
+      "keyframeState": null,
+      "cueState": null,
+      "reader": 1,
+      "claimedReader": 0,
+      "container": null,
+      "lengthMs": null,
+      "startMs": null,
+      "tracks": {
+        "tracks": [
+          {
+            "Path": "Vision (2001).fr.sdh.srt",
+            "Type": "Subtitle",
+            "Codec": "subrip",
+            "Index": 0,
+            "FileETag": "2a-1816c11eeef33200",
+            "FileSize": 42,
+            "IsBeside": true,
+            "IsForced": false,
+            "Language": "fra",
+            "IsDefault": false,
+            "IsExternal": true,
+            "Unreadable": true,
+            "Fingerprint": "e8e8657334f67c0a",
+            "DisplayTitle": "French - Hearing Impaired - SUBRIP - External",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "IsHearingImpaired": true,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": true,
+            "SupportsExternalStream": true
+          }
+        ],
+        "picture": {
+          "Type": "",
+          "Index": 0,
+          "IsBeside": false,
+          "IsForced": false,
+          "IsDefault": false,
+          "IsExternal": false,
+          "IsCommentary": false,
+          "IsInterlaced": false,
+          "IsHearingImpaired": false,
+          "IsAudioDescription": false,
+          "IsTextSubtitleStream": false,
+          "SupportsExternalStream": false
+        },
+        "attachments": []
+      },
+      "chapters": null,
+      "keyframes": null,
+      "videoEnd": null,
+      "imageCues": null
+    },
+    {
+      "id": "50b5a0c0-8fdc-47d9-8be7-eb3bf1d585ea",
+      "kind": "video",
+      "contentIdentity": "v1:216009:0596a8f522df3d3d247d628fd87e30a7eda8cdb3b4ee4f662438030c51b81860",
+      "fingerprint": "1:mkv:919dae613a6bec9223f480eb93ed05cb1ba08d0f219dae6510e7f49f1acbef18",
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "token": "34bc9-1816c11eeef33200",
+      "trackListId": "47b1af8f-d2bb-491b-bda7-7840083b2ebc",
+      "state": "read",
+      "keyframeState": "read",
+      "cueState": "read",
+      "reader": 1,
+      "claimedReader": 1,
+      "container": "mkv",
+      "lengthMs": 2025,
+      "startMs": 0,
+      "tracks": {
+        "tracks": [
+          {
+            "Type": "Audio",
+            "Codec": "aac",
+            "Index": 1,
+            "Title": "Main",
+            "Profile": "LC",
+            "Channels": 1,
+            "IsBeside": false,
+            "IsForced": false,
+            "Language": "eng",
+            "IsDefault": true,
+            "IsExternal": false,
+            "SampleRate": 48000,
+            "VideoRange": "Unknown",
+            "DisplayTitle": "English - AAC - Mono - Default",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "VideoRangeType": "Unknown",
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "SupportsExternalStream": false
+          },
+          {
+            "Type": "Audio",
+            "Codec": "ac3",
+            "Index": 2,
+            "BitRate": 96000,
+            "Channels": 1,
+            "IsBeside": false,
+            "IsForced": false,
+            "Language": "fre",
+            "IsDefault": false,
+            "IsExternal": false,
+            "SampleRate": 48000,
+            "VideoRange": "Unknown",
+            "DisplayTitle": "French - AC3 - Mono",
+            "IsCommentary": true,
+            "IsInterlaced": false,
+            "VideoRangeType": "Unknown",
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "SupportsExternalStream": false
+          },
+          {
+            "Type": "Subtitle",
+            "Codec": "PGSSUB",
+            "Index": 3,
+            "Width": 640,
+            "Height": 360,
+            "IsBeside": false,
+            "IsForced": false,
+            "Language": "spa",
+            "IsDefault": false,
+            "IsExternal": false,
+            "DisplayTitle": "spa - PGSSUB",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "IsImageSubtitleStream": true,
+            "SupportsExternalStream": true
+          }
+        ],
+        "picture": {
+          "Type": "Video",
+          "Codec": "hevc",
+          "Index": 0,
+          "Level": 63,
+          "Width": 640,
+          "Height": 360,
+          "DvLevel": 10,
+          "Profile": "Main 10",
+          "BitDepth": 10,
+          "IsBeside": false,
+          "IsForced": false,
+          "DvProfile": 8,
+          "IsDefault": true,
+          "IsExternal": false,
+          "VideoRange": "HDR",
+          "DisplayTitle": "360p HEVC Dolby Vision Profile 8.1 (HDR10)",
+          "IsCommentary": false,
+          "IsInterlaced": false,
+          "BlPresentFlag": 1,
+          "ColorTransfer": "smpte2084",
+          "DurationTicks": 20000000,
+          "ElPresentFlag": 0,
+          "DvVersionMajor": 1,
+          "DvVersionMinor": 0,
+          "RpuPresentFlag": 1,
+          "VideoDoViTitle": "Dolby Vision Profile 8.1 (HDR10)",
+          "VideoRangeType": "DOVIWithHDR10Plus",
+          "AverageFrameRate": 24,
+          "IsHearingImpaired": false,
+          "IsAudioDescription": false,
+          "ReferenceFrameRate": 24,
+          "Hdr10PlusPresentFlag": true,
+          "IsTextSubtitleStream": false,
+          "SupportsExternalStream": false,
+          "DvBlSignalCompatibilityId": 1
+        },
+        "attachments": [
+          {
+            "Type": "Attachment",
+            "Index": 4,
+            "FileName": "Regular.ttf",
+            "IsBeside": false,
+            "IsForced": false,
+            "MimeType": "font/ttf",
+            "IsDefault": false,
+            "IsExternal": false,
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "SupportsExternalStream": false
+          }
+        ]
+      },
+      "chapters": [
+        {
+          "Name": "Opening",
+          "StartMs": 0
+        },
+        {
+          "Name": null,
+          "StartMs": 700
+        },
+        {
+          "Name": "Ending",
+          "StartMs": 1500
+        }
+      ],
+      "keyframes": [
+        0
+      ],
+      "videoEnd": 20000000,
+      "imageCues": {
+        "3": {
+          "unit": 10000,
+          "codec": "pgs",
+          "points": [
+            [
+              0,
+              1389,
+              12460,
+              0
+            ],
+            [
+              2000000,
+              1389,
+              30401,
+              0
+            ],
+            [
+              12000000,
+              1389,
+              132950,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "e66e6083-0ccd-44dc-a5da-1b9e6d86f79c",
+      "kind": "video",
+      "contentIdentity": "v1:20559:55fd1da376f02795cf7ecf4c9c91d00f55844f908041ab791a04b5804793fbb5",
+      "fingerprint": "1:mkv:435dcb3dee2f503a965e4785ccb31e1434bb116acb41dd4d8f35590d5771b3fd",
+      "mediaSourceId": "19ebc620-3a34-474e-8854-40fc8fba90be",
+      "token": "504f-1816c11eeef33200",
+      "trackListId": "13e575ba-044f-4b0e-9603-5edb0f700c3c",
+      "state": "read",
+      "keyframeState": "read",
+      "cueState": "none",
+      "reader": 1,
+      "claimedReader": 1,
+      "container": "mkv",
+      "lengthMs": 2021,
+      "startMs": 0,
+      "tracks": {
+        "tracks": [
+          {
+            "Type": "Audio",
+            "Codec": "aac",
+            "Index": 1,
+            "Profile": "LC",
+            "Channels": 1,
+            "IsBeside": false,
+            "IsForced": false,
+            "Language": "eng",
+            "IsDefault": true,
+            "IsExternal": false,
+            "SampleRate": 48000,
+            "VideoRange": "Unknown",
+            "DisplayTitle": "English - AAC - Mono - Default",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "VideoRangeType": "Unknown",
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": false,
+            "SupportsExternalStream": false
+          },
+          {
+            "Type": "Subtitle",
+            "Codec": "subrip",
+            "Index": 2,
+            "IsBeside": false,
+            "IsForced": false,
+            "Language": "eng",
+            "IsDefault": false,
+            "IsExternal": false,
+            "Unreadable": true,
+            "DisplayTitle": "eng - SUBRIP",
+            "IsCommentary": false,
+            "IsInterlaced": false,
+            "IsHearingImpaired": false,
+            "IsAudioDescription": false,
+            "IsTextSubtitleStream": true,
+            "IsImageSubtitleStream": false,
+            "SupportsExternalStream": true
+          }
+        ],
+        "picture": {
+          "Type": "Video",
+          "Codec": "h264",
+          "Index": 0,
+          "Level": 12,
+          "Width": 320,
+          "Height": 180,
+          "Profile": "Constrained Baseline",
+          "BitDepth": 8,
+          "IsBeside": false,
+          "IsForced": false,
+          "IsDefault": false,
+          "IsExternal": false,
+          "VideoRange": "SDR",
+          "DisplayTitle": "180p H264 SDR",
+          "IsCommentary": false,
+          "IsInterlaced": false,
+          "ColorTransfer": "",
+          "DurationTicks": 20000000,
+          "VideoRangeType": "SDR",
+          "AverageFrameRate": 24,
+          "IsHearingImpaired": false,
+          "IsAudioDescription": false,
+          "ReferenceFrameRate": 24,
+          "IsTextSubtitleStream": false,
+          "SupportsExternalStream": false
+        },
+        "attachments": []
+      },
+      "chapters": [],
+      "keyframes": [
+        0
+      ],
+      "videoEnd": 20000000,
+      "imageCues": {}
+    }
+  ],
+  "sideFiles": [
+    {
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "key": "Vision (2001).en.forced.srt",
+      "partnerKey": "",
+      "readingId": "d9928cea-bef9-4db3-b6d6-1da8b3cec070",
+      "checkedToken": "2a-1816c11eeef33200",
+      "seenToken": "2a-1816c11eeef33200",
+      "numbers": [
+        1025
+      ]
+    },
+    {
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "key": "Vision (2001).fr.sdh.srt",
+      "partnerKey": "",
+      "readingId": "950435f7-8456-48b8-9e1d-0aacb5a7f112",
+      "checkedToken": "2a-1816c11eeef33200",
+      "seenToken": "2a-1816c11eeef33200",
+      "numbers": [
+        1026
+      ]
+    },
+    {
+      "mediaSourceId": "1c274418-6cb5-431f-91f0-49e99c639a96",
+      "key": "Vision (2001).idx",
+      "partnerKey": "Vision (2001).sub",
+      "readingId": "ecb78496-3002-4dff-b690-25ae0d74a9f1",
+      "checkedToken": "150-1816c11eeef33200\n800-1816c11eeef33200",
+      "seenToken": "150-1816c11eeef33200\n800-1816c11eeef33200",
+      "numbers": [
+        1027,
+        1028
+      ]
+    }
+  ]
+}

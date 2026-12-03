@@ -144,17 +144,11 @@ func readChaptersOf(probe *Probe, parsed ffprobeOutput, own *mp4ChapterData) err
 // Reading is the probe in the stored track form: the real picture, its audio
 // and subtitle tracks, and attachments apart from them.
 func (probe Probe) Reading() media.Reading {
-	reading := media.Reading{Picture: probe.Picture, Tracks: []media.MediaStream{}, Attachments: []media.MediaStream{}}
-	for _, stream := range probe.Streams {
-		switch stream.Type {
-		case "Video":
-		case "Attachment":
-			reading.Attachments = append(reading.Attachments, stream)
-		default:
-			reading.Tracks = append(reading.Tracks, stream)
-		}
+	return media.Reading{
+		Picture:     probe.Picture,
+		Tracks:      slices.Clone(probe.Tracks),
+		Attachments: slices.Clone(probe.Attachments),
 	}
-	return reading
 }
 
 // fillIndex fills in what a copied stream is cut from. A file with no index,
@@ -194,8 +188,12 @@ func readCutPoints(ctx context.Context, file *indexFile, input string, probe Pro
 	if probe.RunTimeTicks-last > playback.MaxCopySegment {
 		return nil, 0, noIndex("the last keyframe is more than 12 seconds before the end")
 	}
+	var frameRate float64
+	if probe.Picture != nil {
+		frameRate = probe.Picture.FrameRate
+	}
 	end, err := readVideoEnd(ctx, input, videoEndRead{lastKeyframe: last, videoNumber: probe.PictureNumber,
-		frameRate: probe.Picture.AverageFrameRate, ignoreChapters: true}, reading)
+		frameRate: frameRate, ignoreChapters: true}, reading)
 	if errors.Is(err, errNoLastPackets) {
 		// A file copied only in part still lists keyframes it doesn't hold.
 		return nil, 0, noIndex("the file holds no picture after the last keyframe its index names")
@@ -204,10 +202,10 @@ func readCutPoints(ctx context.Context, file *indexFile, input string, probe Pro
 }
 
 // fillImageCues reads where the packets of the image tracks of a Matroska film
-// lie, for those of the streams that are image tracks inside the film.
+// lie, for those of the tracks that are image tracks inside the film.
 func fillImageCues(ctx context.Context, file *indexFile, probe *Probe, log *slog.Logger) error {
 	probe.ImageCues = ImageCues{}
-	if !slices.ContainsFunc(probe.Streams, isFilmImageTrack) {
+	if !slices.ContainsFunc(probe.Tracks, isFilmImageTrack) {
 		return nil
 	}
 	found, err := readImageCues(file)
@@ -220,18 +218,18 @@ func fillImageCues(ctx context.Context, file *indexFile, probe *Probe, log *slog
 	case err != nil:
 		return fmt.Errorf("reading the image tracks' cue points: %w", err)
 	}
-	for _, stream := range probe.Streams {
-		if track, ok := found[stream.Index]; ok && isFilmImageTrack(stream) {
-			probe.ImageCues[stream.Index] = track
+	for _, track := range probe.Tracks {
+		if cue, ok := found[track.Index]; ok && isFilmImageTrack(track) {
+			probe.ImageCues[track.Index] = cue
 		}
 	}
 	return nil
 }
 
-// isFilmImageTrack says whether a stream is a bitmap subtitle track inside the
+// isFilmImageTrack says whether a track is a bitmap subtitle track inside the
 // film, not a file beside it.
-func isFilmImageTrack(stream media.MediaStream) bool {
-	return stream.Type == "Subtitle" && stream.IsImage() && stream.Fingerprint == ""
+func isFilmImageTrack(track media.Track) bool {
+	return track.Kind == "subtitle" && track.Image && track.Fingerprint == ""
 }
 
 // readFailure is the first read of a film that was given up on while a media

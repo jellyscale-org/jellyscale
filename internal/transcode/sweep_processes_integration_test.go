@@ -379,14 +379,12 @@ func TestTwoWorkersSweepingTheAssetStoresAtOnceEndWithTheObjectsOfOne(t *testing
 			shared := fontSum("shared")
 			kept := e.addFilm(e.lib, "kept", "k1", streams("fp"))
 			keptV := e.putVersion(kept, "k1", streams("fp"), shared, fontSum("k"))
-			e.current(kept, keptV)
 			removed := e.addFilm(e.lib, "removed", "r1", streams("fp"))
 			removedV := e.putVersion(removed, "r1", streams("fp"), shared, fontSum("r"))
 			e.remove(removed)
 			changed := e.addFilm(e.lib, "changed", "c2", streams("fp"))
 			oldV := e.putVersion(changed, "c1", streams("fp"), fontSum("old"))
 			newV := e.putVersion(changed, "c2", streams("fp"), fontSum("new"))
-			e.current(changed, newV)
 
 			dir := t.TempDir()
 			env := []string{"JELLYSCALE_TEST_SEGMENTS_URI=file://" + t.TempDir(), "JELLYSCALE_TEST_ASSET_URIS=" + tg.uri}
@@ -403,7 +401,7 @@ func TestTwoWorkersSweepingTheAssetStoresAtOnceEndWithTheObjectsOfOne(t *testing
 			e.expect(removedV.text, false, "a removed film's text")
 			e.expect(removedV.sup, false, "a removed film's .sup")
 			e.expect(removedV.chapters, false, "a removed film's chapter pictures")
-			e.expect([]string{removedV.manifest, removedV.image, oldV.manifest, oldV.image}, false, "a manifest and image of a removed film and of a previous version")
+			e.expect([]string{removedV.manifest, oldV.manifest}, false, "a manifest of a removed film and of a previous version")
 			e.expect(oldV.text, false, "the previous version's text")
 			e.expect([]string{"fonts/" + shared}, true, "a font a kept film names")
 		})

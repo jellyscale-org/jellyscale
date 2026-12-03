@@ -159,12 +159,8 @@ func TestChapterEntryReadsArePinnedAndReadOnlyTheirFirstFourKiB(t *testing.T) {
 	if len(calls) != 1 || calls[0].from != 100 || calls[0].length != 4<<10 || calls[0].version != object.ETag {
 		t.Fatalf("entry reads %+v; want one 4 KiB read at 100 pinned to %q", calls, object.ETag)
 	}
-	if len(result.chapters) != 1 {
-		t.Fatalf("chapters %v; want Opening", result.chapters)
-	}
-	name, _ := result.chapters[0]["Name"].(*string)
-	if name == nil || *name != "Opening" {
-		t.Errorf("chapters %v; want Opening", result.chapters)
+	if len(result.chapters) != 1 || result.chapters[0].Name == nil || *result.chapters[0].Name != "Opening" {
+		t.Errorf("chapters %+v; want Opening", result.chapters)
 	}
 }
 

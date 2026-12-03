@@ -35,7 +35,7 @@ func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
 	made := filmVersion(t)
 	for range films {
 		id := uuid.NewString()
-		r.addFilm(t, id, made, media.Reading{Picture: media.MediaStream{Type: "Video"}}, []byte(`[{"StartMs":0,"Name":"a"}]`))
+		r.addFilm(t, id, made, media.Reading{Picture: &media.Picture{Index: 0}}, []byte(`[{"startMs":0,"name":"a"}]`))
 	}
 
 	// Every chapter job's ffmpeg waits for a file the test writes, so the jobs
@@ -114,7 +114,7 @@ func TestChapterImageFailureIsLoggedAsOne(t *testing.T) {
 	var logged bytes.Buffer
 	r.log = slog.New(slog.NewTextHandler(&logged, nil))
 	item := r.spec.Item
-	r.updateReadings(t, `tracks = '{"picture":{"Type":"Video"}}', chapters = '[{"StartMs":0,"Name":"a"}]'`)
+	r.updateReadings(t, `tracks = '{"picture":{"index":0},"tracks":[],"attachments":[]}', chapters = '[{"startMs":0,"name":"a"}]'`)
 	// A file where the pictures' directory should be: the asset store can't write.
 	assets := strings.TrimPrefix(r.sources.Made, "file://")
 	// The directory is shared with other tests: put it back as it was.
@@ -153,7 +153,7 @@ func (r *rig) stringOf(t *testing.T, sql string) string {
 // it cut off, or restarts would make starts unbounded; the job is queued again.
 func TestStoppingAWorkerKeepsTheChapterAttempt(t *testing.T) {
 	r := newRig(t, nil)
-	r.updateReadings(t, `tracks = '{"picture":{"Type":"Video"}}', chapters = '[{"StartMs":0,"Name":"a"}]'`)
+	r.updateReadings(t, `tracks = '{"picture":{"index":0},"tracks":[],"attachments":[]}', chapters = '[{"startMs":0,"name":"a"}]'`)
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *image2pipe*) exec sleep 60;; esac\nexec %q \"$@\"\n", real)

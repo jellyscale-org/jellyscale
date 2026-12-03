@@ -39,6 +39,12 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 - **No GPU tone map matched the software picture.** Brightness on one scene: software 18.7; the GPU's video processor 6.5 and 25.6 by driver; OpenCL 13.4.
 - A GPU encoder is a different encoder family, so a stream can't mix it with x264 ([segments.md](segments.md)).
 
+## Readings
+
+- What is stored about a reading is jellyscale's: ffprobe's codec and transfer names, whole milliseconds, and no other server's labels. The engine's in-memory `MediaStream` is built from it in `Reading.Streams()` and never stored. (`Besides.Streams()` converts files beside a film the same way.)
+- **Stored shape:** `readings.tracks` holds `{picture, tracks, attachments}` (`picture` omitted for files beside a film; `tracks` and `attachments` are always JSON arrays). `picture` stores raw facts (`transfer`, `hdr10Plus`, `dolbyVision` `{profile, level, compatibility}`) with no stored HDR label; `Picture.HDR()` derives `sdr`, `hdr10`, `hdr10-plus`, `hlg` or `dolby-vision`. Bitmap subtitles store ffprobe's codec names (`hdmv_pgs_subtitle`, `dvd_subtitle`, `dvb_subtitle`) and `.ssa` keeps `ass`.
+- **Upgrade:** Migration `0009` rewrites every existing `readings` row in place under the migration lock and raises `minimum_revision` to 9. Upgrading stops every replica (`api` and `worker`) before starting the new version.
+
 ## Chapters
 
 - **The background reader stores them on the reading** as whole milliseconds on the file's clock and a nullable name. An untitled chapter has no name; no number is invented. An empty list means the file has none, while no list means it has not been read.
@@ -57,6 +63,6 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 - **At most 3 attempts per revision of a file**, counted before the store is touched and kept apart from the job row, so a job taken over after a lost lease is held to it too. A job that reaches the cap deletes what it made.
 - **A file replaced while its pictures are made fails the job** as the store's `changed`: a job reads one version. What it had made is never served, and the next scan's job makes the new version's pictures and removes the old.
 - **Failures are told apart:** a decode error skips that chapter for good; a store that can't be read, or a tool killed by a signal, fails the job without recording a skip.
-- **A frame is read at the stored chapter's `StartMs` on the file's clock**, scaled to at most 400 pixels wide, and tone mapped for an HDR film with the same filters playback uses. The job reads the checked reading's chapters and real picture, not the removed source-row copies.
+- **A frame is read at the stored chapter's `startMs` on the file's clock**, scaled to at most 400 pixels wide, and tone mapped for an HDR film with the same filters playback uses. The job reads the checked reading's chapters and real picture, not the removed source-row copies.
 - **Nothing is served while pictures are being made**, or for a revision of the file that has changed.
 - **Cost per film:** one ffmpeg run per chapter (a few ranged reads and one decoded frame) and a picture of 9 to 43 kB. Measured on synthetic sources only.

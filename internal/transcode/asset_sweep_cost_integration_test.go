@@ -44,7 +44,7 @@ func TestTheAssetSweepRereadsNoLibraryBeforeEachDelete(t *testing.T) {
 			}
 			// And one film that stays, so a read of the library has something to read.
 			keep := e.addFilm(e.lib, "kept", "n1", streams("fp"))
-			e.current(keep, e.putVersion(keep, "n1", streams("fp")))
+			e.putVersion(keep, "n1", streams("fp"))
 
 			proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
 			pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
@@ -62,8 +62,7 @@ func TestTheAssetSweepRereadsNoLibraryBeforeEachDelete(t *testing.T) {
 				readsRows := strings.Contains(sql, "FROM media_sources") || strings.Contains(sql, "FROM items")
 				whole := strings.Contains(sql, "jsonb_path_query_array") ||
 					strings.Contains(sql, "pg_try_advisory_xact_lock") ||
-					(readsRows && !strings.Contains(sql, "WHERE")) ||
-					strings.Contains(sql, "primary_image_key FROM items")
+					(readsRows && !strings.Contains(sql, "WHERE"))
 				if whole {
 					wholeLibrary.Add(1)
 				}

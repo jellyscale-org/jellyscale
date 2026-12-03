@@ -20,10 +20,10 @@ func listedTracks(reading media.Reading) []listedTrack {
 	var listed []listedTrack
 	for _, track := range reading.Tracks {
 		listed = append(listed, listedTrack{
-			kind: track.Type, codec: track.Codec, language: track.Language, title: track.Title, index: track.Index,
-			isDefault: track.IsDefault, forced: track.IsForced, hearingImpaired: track.IsHearingImpaired,
-			audioDescription: track.IsAudioDescription, commentary: track.IsCommentary,
-			beside: track.IsBeside, pairPosition: track.PairPosition,
+			kind: track.Kind, codec: track.Codec, language: track.Language, title: track.Title, index: track.Index,
+			isDefault: track.Default, forced: track.Forced, hearingImpaired: track.HearingImpaired,
+			audioDescription: track.AudioDescription, commentary: track.Commentary,
+			beside: track.Beside, pairPosition: track.PairPosition,
 		})
 	}
 	return listed

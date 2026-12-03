@@ -72,7 +72,7 @@ func besideReading(ctx context.Context, tx pgx.Tx, mediaSourceID string, seen li
 
 // storeBesideTracks stores everything read of a file beside a copy, at once.
 func storeBesideTracks(ctx context.Context, tx pgx.Tx, readingID string, held heldReading, found library.BesideTracks) error {
-	reading := media.Reading{Tracks: found.Tracks, Attachments: []media.MediaStream{}}
+	reading := media.Reading{Tracks: found.Tracks, Attachments: []media.Attachment{}}
 	trackList := uuid.NewString()
 	same := held.tracks != nil && held.trackList != "" && sameTrackList(*held.tracks, reading)
 	if same {

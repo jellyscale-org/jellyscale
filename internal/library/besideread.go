@@ -23,7 +23,7 @@ const (
 // BesideTracks are the tracks one file beside a film holds, each at its place
 // in the file, and the limits of ours that left some out.
 type BesideTracks struct {
-	Tracks []media.MediaStream
+	Tracks []media.Track
 	Limits []string
 }
 
@@ -43,20 +43,19 @@ func ReadBeside(ctx context.Context, films store.Store, video string, beside Bes
 	return readBesidePair(ctx, films, video, beside)
 }
 
-func besideSubtitle(video string, beside Beside) media.MediaStream {
+func besideSubtitle(video string, beside Beside) media.Track {
 	name, _ := parseSubtitleName(video, beside.File.Key)
-	stream := BesideStream(video, beside)
-	stream.Type, stream.Codec, stream.SupportsExternalStream = "Subtitle", name.Codec, true
-	stream.DisplayTitle = name.displayTitle()
-	return stream
+	track := BesideStream(video, beside)
+	track.Kind, track.Codec = "subtitle", name.Codec
+	return track
 }
 
 // TextBesideTrack is the track of a text subtitle file, which its name says
 // everything about: nothing of the file is read.
 func TextBesideTrack(video string, beside Beside) BesideTracks {
-	stream := besideSubtitle(video, beside)
-	stream.IsTextSubtitleStream = true
-	return BesideTracks{Tracks: []media.MediaStream{stream}}
+	track := besideSubtitle(video, beside)
+	track.Text = true
+	return BesideTracks{Tracks: []media.Track{track}}
 }
 
 // notOfItsKind is a file whose content is not what its name says.
@@ -75,10 +74,10 @@ func readBesideSup(ctx context.Context, films store.Store, video string, beside 
 	if string(head[:2]) != "PG" || head[10] != 0x16 {
 		return BesideTracks{}, notOfItsKind("it does not begin as a PGS file does")
 	}
-	stream := besideSubtitle(video, beside)
-	stream.IsImageSubtitleStream = media.Ptr(true)
-	stream.Width, stream.Height = int(binary.BigEndian.Uint16(head[13:])), int(binary.BigEndian.Uint16(head[15:]))
-	return BesideTracks{Tracks: []media.MediaStream{stream}}, nil
+	track := besideSubtitle(video, beside)
+	track.Image = true
+	track.Width, track.Height = int(binary.BigEndian.Uint16(head[13:])), int(binary.BigEndian.Uint16(head[15:]))
+	return BesideTracks{Tracks: []media.Track{track}}, nil
 }
 
 // readBesidePair gives a track for each "id:" line of a VobSub index, with that
@@ -111,12 +110,12 @@ func readBesidePair(ctx context.Context, films store.Store, video string, beside
 		case len(found.Tracks) == maxPairLanguages:
 			found.Limits = []string{"languages"}
 		default:
-			stream := besideSubtitle(video, beside)
-			stream.IsImageSubtitleStream = media.Ptr(true)
-			stream.PairPosition = len(found.Tracks)
-			stream.Index = stream.PairPosition
-			stream.Language = strings.ToLower(language[1])
-			found.Tracks = append(found.Tracks, stream)
+			track := besideSubtitle(video, beside)
+			track.Image = true
+			track.PairPosition = len(found.Tracks)
+			track.Index = track.PairPosition
+			track.Language = strings.ToLower(language[1])
+			found.Tracks = append(found.Tracks, track)
 		}
 	}
 	if err := lines.Err(); err != nil {
@@ -127,18 +126,8 @@ func readBesidePair(ctx context.Context, films store.Store, video string, beside
 	}
 	for position := range found.Tracks {
 		found.Tracks[position].Width, found.Tracks[position].Height = width, height
-		found.Tracks[position].DisplayTitle = pairTitle(video, beside, found.Tracks[position].Language)
 	}
 	return found, nil
-}
-
-// pairTitle is the menu label of a track of a pair, whose language is the
-// index's and not the file name's.
-func pairTitle(video string, beside Beside, language string) string {
-	name, _ := parseSubtitleName(video, beside.File.Key)
-	name.Language = strings.ToLower(language)
-	_, name.LanguageName, _ = parseLanguage(name.Language)
-	return name.displayTitle()
 }
 
 // readBesideAudio probes a sound file as a film is probed. Each sound stream in
@@ -156,11 +145,11 @@ func readBesideAudio(ctx context.Context, films store.Store, video string, besid
 	}
 	found := BesideTracks{Limits: probe.Limits}
 	named := BesideStream(video, beside)
-	for _, stream := range probe.Streams {
-		if stream.Type != "Audio" {
+	for _, track := range probe.Tracks {
+		if track.Kind != "audio" {
 			continue
 		}
-		found.Tracks = append(found.Tracks, besideSound(stream, named))
+		found.Tracks = append(found.Tracks, besideSound(track, named))
 	}
 	if len(found.Tracks) == 0 {
 		return BesideTracks{}, notOfItsKind("it has no sound")
@@ -168,19 +157,18 @@ func readBesideAudio(ctx context.Context, films store.Store, video string, besid
 	return found, nil
 }
 
-func besideSound(stream, named media.MediaStream) media.MediaStream {
-	stream.IsExternal, stream.IsBeside = true, true
-	stream.Path, stream.Fingerprint = named.Path, named.Fingerprint
-	stream.FileSize, stream.FileETag = named.FileSize, named.FileETag
-	if stream.Language == "" {
-		stream.Language = named.Language
+func besideSound(track, named media.Track) media.Track {
+	track.Beside = true
+	track.Key, track.Version, track.Fingerprint = named.Key, named.Version, named.Fingerprint
+	if track.Language == "" {
+		track.Language = named.Language
 	}
-	if stream.Title == "" {
-		stream.Title = named.Title
+	if track.Title == "" {
+		track.Title = named.Title
 	}
-	stream.IsDefault = stream.IsDefault || named.IsDefault
-	stream.IsForced = stream.IsForced || named.IsForced
-	stream.IsHearingImpaired = stream.IsHearingImpaired || named.IsHearingImpaired
-	stream.IsCommentary = stream.IsCommentary || named.IsCommentary
-	return stream
+	track.Default = track.Default || named.Default
+	track.Forced = track.Forced || named.Forced
+	track.HearingImpaired = track.HearingImpaired || named.HearingImpaired
+	track.Commentary = track.Commentary || named.Commentary
+	return track
 }

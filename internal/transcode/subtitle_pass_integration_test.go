@@ -97,11 +97,11 @@ func (r *rig) withUnextractableTrack(t *testing.T) media.Source {
 	if err := json.Unmarshal(raw, &reading); err != nil {
 		t.Fatal(err)
 	}
-	for _, stream := range reading.Tracks {
-		if stream.Type == "Subtitle" && stream.Index == 2 {
-			phantom := stream
+	for _, track := range reading.Tracks {
+		if track.Kind == "subtitle" && track.Index == 2 {
+			phantom := track
 			phantom.Index = 9
-			phantom.DisplayTitle = "Phantom"
+			phantom.Title = "Phantom"
 			reading.Tracks = append(reading.Tracks, phantom)
 			break
 		}

@@ -387,7 +387,7 @@ func TestAnMP4WithCoverArtBeforeItsTracksKeepsItsAudioKeyframesAndHidesChapters(
 		t.Errorf("%d chapters; want 3", len(probe.Chapters))
 	}
 	reading := probe.Reading()
-	if len(reading.Tracks) != 1 || reading.Tracks[0].Type != "Audio" {
+	if len(reading.Tracks) != 1 || reading.Tracks[0].Kind != "audio" {
 		t.Errorf("tracks = %+v; want only the audio track (chapter text track hidden)", reading.Tracks)
 	}
 	if len(reading.Attachments) != 1 {

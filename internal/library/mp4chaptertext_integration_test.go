@@ -64,8 +64,8 @@ func chapterNames(t *testing.T, body []byte) []string {
 	names := []string{}
 	for _, chapter := range probe.Chapters {
 		name := ""
-		if named, ok := chapter["Name"].(*string); ok && named != nil {
-			name = *named
+		if chapter.Name != nil {
+			name = *chapter.Name
 		}
 		names = append(names, name)
 	}

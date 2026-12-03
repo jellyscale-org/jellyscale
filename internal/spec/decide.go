@@ -424,13 +424,6 @@ func (s Source) Ticks() int64 {
 	return s.RunTimeTicks
 }
 
-// ParseStreams reads the stored track list of a checked reading.
-func ParseStreams(raw []byte) ([]media.MediaStream, error) {
-	var streams []media.MediaStream
-	err := json.Unmarshal(raw, &streams)
-	return streams, err
-}
-
 // FrameRate is the video's average frame rate, or 0 if unknown.
 func (s Source) FrameRate() float64 {
 	video, _ := s.video()

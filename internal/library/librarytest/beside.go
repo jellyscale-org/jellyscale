@@ -56,7 +56,7 @@ func storeBeside(ctx context.Context, tx pgx.Tx, mediaSourceID string, read besi
 	version := read.file.Version()
 	_, err := tx.Exec(ctx, `INSERT INTO readings (id, kind, media_source_id, token, state, tracks, track_list_id)
 		VALUES ($1, 'subtitle', $2, $3, 'read', $4, $5) ON CONFLICT DO NOTHING`, uuid.NewString(), mediaSourceID, version,
-		media.Reading{Tracks: read.found.Tracks, Attachments: []media.MediaStream{}}, uuid.NewString())
+		media.Reading{Tracks: read.found.Tracks, Attachments: []media.Attachment{}}, uuid.NewString())
 	if err != nil {
 		return err
 	}

@@ -20,7 +20,6 @@ func TestTheAssetSweepRemovesNoFontWhileAFolderCannotBeRead(test *testing.T) {
 	named := fontSum("named in the folder that can't be read")
 	hidden := env.addFilm(env.lib, "hidden", "h1", streams("fp"))
 	version := env.putVersion(hidden, "h1", streams("fp"), named)
-	env.current(hidden, version)
 	// An unrelated orphan outside the unreadable folder proves the sweep ran.
 	orphan := "subtitles/" + hidden.id + "/stale/0.json"
 	putSized(test, env.st, orphan, 10)

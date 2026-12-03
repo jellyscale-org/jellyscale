@@ -41,8 +41,8 @@ type listing struct {
 }
 
 // sweepAssets removes from the made location what no version of any file needs:
-// the subtitle text, .sup copies, stored image tracks, primary image, fonts
-// manifest and chapter pictures of a file that was removed (its item deleted) or
+// the subtitle text, .sup copies, stored image tracks, fonts manifest and
+// chapter pictures of a file that was removed (its item deleted) or
 // of the previous version of a changed file, and the fonts that no remaining
 // manifest names. The location is listed once, then Postgres is read (a handful
 // of queries, however many films), and only then is anything removed: a sweep
@@ -82,7 +82,7 @@ const tracksKnown = `('read', 'unsupported')`
 
 func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetState, error) {
 	state := assetState{began: began, keep: map[string]bool{}}
-	rows, err := w.Pool.Query(ctx, `SELECT m.id::text, m.object_etag, m.item_id::text,
+	rows, err := w.Pool.Query(ctx, `SELECT m.id::text, m.object_etag,
 			c.id IS NOT NULL, COALESCE(c.tracks, '{}'::jsonb), `+library.BesideColumn("m")+`
 		FROM media_sources m
 		LEFT JOIN checked_sources c ON c.id = m.id AND c.reading_state IN `+tracksKnown)
@@ -91,11 +91,10 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 	}
 	for rows.Next() {
 		var src media.Source
-		var itemID string
 		var checked bool
 		var reading media.Reading
 		var beside library.Besides
-		if err := rows.Scan(&src.ID, &src.ETag, &itemID, &checked, &reading, &beside); err != nil {
+		if err := rows.Scan(&src.ID, &src.ETag, &checked, &reading, &beside); err != nil {
 			rows.Close()
 			return state, err
 		}
@@ -104,7 +103,6 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 				"subtitles/"+src.ID+"/",
 				"attachments/"+src.ID+"/",
 				"chapters/"+src.ID+"/",
-				"images/"+itemID+"/",
 			)
 			continue
 		}
@@ -126,22 +124,6 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 		}
 		state.keep[subtitles.FontsKey(src.ID, src.ETag)] = true
 		state.keep[library.ChapterDir(src.ID, src.ETag)] = true
-	}
-	if err := rows.Err(); err != nil {
-		return state, err
-	}
-
-	rows, err = w.Pool.Query(ctx, "SELECT primary_image_key FROM items WHERE primary_image_key IS NOT NULL")
-	if err != nil {
-		return state, err
-	}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return state, err
-		}
-		state.keep[key] = true
 	}
 	if err := rows.Err(); err != nil {
 		return state, err
@@ -195,8 +177,6 @@ func assetKind(key string) string {
 		return "manifests"
 	case parts[0] == "fonts" && len(parts) == 2:
 		return "fonts"
-	case parts[0] == "images" && len(parts) == 3:
-		return "images"
 	case parts[0] == "chapters" && len(parts) == 4 && strings.HasSuffix(key, ".jpg"):
 		return "chapters"
 	}
@@ -241,7 +221,7 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 		orphans := w.unnamedFonts(ctx, uri, assets, fonts, append(kept, spared...))
 		_, failure = w.deleteOrphans(ctx, locks, uri, assets, orphans, state.began, removed)
 	}
-	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"], "images", removed["images"],
+	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
 		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"])
 	return failure
 }
@@ -420,9 +400,9 @@ func (a *assetLocks) close() {
 }
 
 // assetWanted asks Postgres about one object: whether its copy is unchecked,
-// whether the item names the image, whether the source's current version has the
-// object, and whether a job of the source (for a font, any fonts job) is writing
-// it or ended since the sweep began.
+// whether the source's current version has the object, and whether a job of
+// the source (for a font, any fonts job) is writing it or ended since the sweep
+// began.
 func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began time.Time) (bool, error) {
 	if kind == "fonts" {
 		var running bool
@@ -432,18 +412,7 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	}
 	uid, err := uuid.Parse(id)
 	if err != nil {
-		return false, nil // No item or source has this id.
-	}
-	if kind == "images" {
-		var wanted bool
-		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM items WHERE id = $1 AND (
-			primary_image_key = $2 OR EXISTS (
-				SELECT 1 FROM media_sources source WHERE source.item_id = items.id
-				AND NOT EXISTS (SELECT 1 FROM checked_sources checked WHERE checked.id = source.id
-					AND checked.reading_state IN `+tracksKnown+`)
-			)
-		))`, uid, key).Scan(&wanted)
-		return wanted, err
+		return false, nil // No source has this id.
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT kind FROM subtitle_jobs WHERE source_id = $1
 		AND (state IN ('queued', 'running') OR (kind = 'fonts' AND ended_at >= $2))`, uid, began)

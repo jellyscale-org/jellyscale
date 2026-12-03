@@ -52,7 +52,7 @@ func TestAJobWhoseReadFindsTheFileChangedHasTheCopyCheckedAgain(t *testing.T) {
 			testRig.awaitUnchecked(t)
 		}},
 		{"chapter pictures", func(t *testing.T, testRig *rig) {
-			testRig.updateReadings(t, `tracks = '{"picture":{"Type":"Video"}}', chapters = '[{"StartMs":0,"Name":"a"}]'`)
+			testRig.updateReadings(t, `tracks = '{"picture":{"index":0},"tracks":[],"attachments":[]}', chapters = '[{"startMs":0,"name":"a"}]'`)
 			testRig.worker(t, nil)
 			if err := library.EnqueueChapterImages(context.Background(), testRig.pool, true); err != nil {
 				t.Fatal(err)
