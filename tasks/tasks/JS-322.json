@@ -7,9 +7,10 @@
     "On a weak or crowded connection the picture steps down to a lighter version and back up when it can, while the film keeps playing, with no setting to find first.",
     "The versions offered are the original and a few lighter steps, 720p the usual floor, 480p only for an SD film or when nothing higher keeps it playing, none larger than the film.",
     "A viewer picks a quality and it stays until they choose automatic again; they can see which quality they are watching.",
-    "The design states the storage and CPU the steps cost."
+    "The design states the storage and CPU the steps cost.",
+    "A viewer far away on a weak connection browses Films and Shows without waiting on full-size posters: each poster comes no larger than the screen showing it needs, apps already released keep working unchanged, and the design states what the smaller posters cost in storage (D-20261202-poster-sizes)."
   ],
-  "domains": ["Playback", "Making"],
+  "domains": ["Playback", "Making", "Finding"],
   "ux": false,
   "core": true,
   "strong": true,
