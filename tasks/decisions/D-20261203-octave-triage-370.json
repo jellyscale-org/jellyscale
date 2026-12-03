@@ -1,0 +1,12 @@
+{
+  "id": "D-20261203-octave-triage-370",
+  "date": "2026-12-03",
+  "by": "product-owner",
+  "task": "Octave's request #370",
+  "brief": "Octave asks the server to say whether each trailer passed a flashing check, so a trailer may play by itself, muted, when a viewer rests on a title on the TV.",
+  "tradeoff": "None now. PRODUCT.md promises no trailers and no trailer that plays unasked, and trailers themselves are in the backlog (BL-20261128-trailers). Octave keeps trailers off by default until the server can say one passed, so no viewer is exposed meanwhile. The method and its cost are unproven.",
+  "decision": "defer",
+  "serves": "PRODUCT.md: \"Then: their own list, collections, more like a title ... previews while seeking, and intro skipping\" (no trailers among them); viewer safety is kept by Octave's default of trailers off.",
+  "entry": "Not planned. Kept as BL-20261203-trailer-flash-check, tied to BL-20261128-trailers. If trailers that play unasked are ever planned, an unchecked or failed trailer never plays unasked. Order unchanged.",
+  "replaces": []
+}
