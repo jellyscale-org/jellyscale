@@ -122,7 +122,7 @@ const brief = `## Task${id ? ` ${id}` : ''}\n${task}\n\n## Acceptance criteria\n
 const resolvedNote = resolved ? `\n\nThe lead corrected these locked check files after a dispute, on purpose; work from the corrected version and never restore the original: ${resolved.files.join(', ')}. ${resolved.note}` : ''
 
 // Model routing (docs/delivery.md, Models). Every model that edits a checkout is
-// Claude; a free model only runs the read-only helper. A core task's Check and
+// Claude; Haiku runs the fixed scripts. A core task's Check and
 // blind review, and everything that specs, checks, builds or reviews a strong task, get Opus.
 const HAIKU = { model: 'claude-agent/haiku', effort: 'max' }
 const SONNET = { model: 'claude-agent/sonnet', effort: 'high' }
@@ -134,8 +134,8 @@ const MODELS = {
   qa: SONNET,
   'adversarial-reviewer': SONNET,
   'ux-reviewer': HAIKU,
-  helper: { model: 'opencode/mimo-v2.6-flash-free', effort: 'low' },
-  logger: { model: 'claude-agent/sonnet', effort: 'low' },
+  helper: { model: 'claude-agent/haiku', effort: 'low' },
+  logger: { model: 'claude-agent/haiku', effort: 'low' },
 }
 const CORE = { check: OPUS, 'adversarial-reviewer': OPUS }
 const STRONG = { ...CORE, 'spec-writer': OPUS, implementer: OPUS, qa: OPUS }

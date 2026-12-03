@@ -64,7 +64,7 @@ Every hour the lead's scheduled check looks for new, updated or closed issues: j
 
 ## Models
 
-Every model that edits a checkout is Claude Sonnet or Claude Opus. Free models only read (D-20261202-workflow-fable).
+Every model that edits a checkout's tracked files is Claude Sonnet or Claude Opus. Free models only read (D-20261202-workflow-fable).
 
 | Work | Model |
 |---|---|
@@ -74,12 +74,13 @@ Every model that edits a checkout is Claude Sonnet or Claude Opus. Free models o
 | A `core` task | Check and blind review on `claude-agent/opus`, high |
 | A `strong` task | Spec, Check, Build, Fix and blind review on `claude-agent/opus`, high |
 | Product owner, tech lead, advisor | `claude-agent/opus`, high |
+| Running scripts and fixed commands: snapshots, file lists, the task log | `claude-agent/haiku` |
 | Reading logs, searching, summarising a run | A free model, read-only: `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free` |
 
 - A free model never edits a checkout and never runs the checks that decide a task. Check any "missing" or "not found" claim it makes, and any research claim, against the source.
 - Never give a free model a credential or private data, or work on the owner's servers: a free tier may keep what it is sent.
 - Opus also takes what Sonnet fails twice.
-- `.claude/workflows/build.js` names these models itself, and runs QA as a review. Its snapshots and file lists use a free model, which edits nothing in the checkout.
+- `.claude/workflows/build.js` names these models itself, and runs QA as a review. Its snapshots, file lists and task line are fixed scripts, run on Haiku (D-20261203-haiku-runs-scripts).
 - Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
 - A defect a review should have caught is recorded in `.results/tasks.jsonl` and brought to the product owner.
 

@@ -1,0 +1,12 @@
+{
+  "id": "D-20261203-haiku-runs-scripts",
+  "date": "2026-12-03",
+  "by": "owner",
+  "task": "JS-356",
+  "brief": "Which model runs scripts.",
+  "tradeoff": "A smaller model runs the fixed commands that decide nothing; it could report a command's result wrongly.",
+  "serves": "D-20261202-workflow-fable.",
+  "decision": "change",
+  "entry": "The owner: \"Just if you're going to run it scripts, use like Haiku for them since we want to keep our costs low.\" The lead's reading: agents that only run a script or a fixed command run on Claude Haiku.",
+  "replaces": []
+}
