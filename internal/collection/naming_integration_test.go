@@ -45,7 +45,7 @@ var namingShows = []fixture{
 	{"Form Show Twelve/Season 00/S00E01 - Other Special.mkv", episode("Form Show Twelve", -1, 0, 1, 1, "", "Other Special")},
 	{"Form Show Eight - S01E02 - Second Title.mkv", episode("Form Show Eight", -1, 1, 2, 2, "", "Second Title")},
 	{"Form Show Nine/Season 01/Form Show Nine - S01E01-E02 - Double Title.mkv", episode("Form Show Nine", -1, 1, 1, 2, "1-2", "Double Title")},
-	{"Form Show Ten/Season 01/Form Show Ten S01E03.mkv", episode("Form Show Ten", -1, 1, 3, 3, "", "Episode 3")},
+	{"Form Show Ten/Season 01/Form Show Ten S01E03.mkv", episode("Form Show Ten", -1, 1, 3, 3, "", "")},
 	{"Form Show Interview (2009)/Season 01/Form Show Interview (2009) - S01E02 - The Interview.mkv", episode("Form Show Interview", 2009, 1, 2, 2, "", "The Interview")},
 }
 
