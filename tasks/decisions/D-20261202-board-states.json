@@ -1,0 +1,12 @@
+{
+  "id": "D-20261202-board-states",
+  "date": "2026-12-02",
+  "by": "owner",
+  "task": "",
+  "brief": "Which states the Jellyscale board uses.",
+  "tradeoff": "Someone has to move cards through five states instead of three.",
+  "serves": "D-20261202-boards.",
+  "decision": "change",
+  "entry": "The owner, with a picture of the Octave board's states (Backlog, Next, In progress, Waiting on you, Done): \"Can you update the Jellyscale board to use these states?\" What puts a card in Next is the lead's choice.",
+  "replaces": []
+}
