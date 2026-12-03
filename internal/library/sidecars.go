@@ -38,16 +38,22 @@ func ListSidecars(ctx context.Context, films store.Store, video store.Object, ne
 }
 
 // subtitleCodecs maps the extensions of the subtitle files read beside a film
-// to the codec name Jellyfin lists them with.
+// to ffprobe's codec names (keeping "ass" for .ssa).
 // A .sub is not here: it is half of a VobSub track, listed by its .idx.
-var subtitleCodecs = map[string]string{".srt": "subrip", ".ass": "ass", ".ssa": "ass", ".vtt": "webvtt", ".sup": "PGSSUB", ".idx": "DVDSUB"}
+var subtitleCodecs = map[string]string{
+	".srt": "subrip",
+	".ass": "ass",
+	".ssa": "ass",
+	".vtt": "webvtt",
+	".sup": "hdmv_pgs_subtitle",
+	".idx": "dvd_subtitle",
+}
 
-// subtitleName is what a subtitle file's name says about it, in the way
-// Jellyfin 12.4 reads it ("Film (2024).en.forced.srt").
+// subtitleName is what a subtitle file's name says about it
+// ("Film (2024).en.forced.srt").
 type subtitleName struct {
 	Codec                  string
 	Language               string // ISO 639-3, or a tag such as pt-br; empty for none
-	LanguageName           string
 	Title                  string
 	Default, Forced, Hears bool
 	Commentary             bool
@@ -93,8 +99,8 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 		case lower == "cc" || lower == "hi" || lower == "sdh":
 			name.Hears = true
 		case name.Language == "":
-			if code, label, ok := parseLanguage(lower); ok {
-				name.Language, name.LanguageName = code, label
+			if code, ok := parseLanguage(lower); ok {
+				name.Language = code
 				continue
 			}
 			title = append(title, word)
@@ -121,65 +127,37 @@ var languageNames = sync.OnceValue(func() map[string]string {
 	return names
 })
 
-// specialLanguages are codes Jellyfin 12.4 lists as languages, in its names,
-// that the display package has no name for or reads as another language ("und"
-// as English).
-var specialLanguages = map[string]string{"mis": "Uncoded languages", "und": "Undetermined", "mul": "Multiple languages", "zxx": "No linguistic content"}
+// specialLanguages are valid ISO 639-2 codes that x/text/language/display has
+// no name for or reads as another language ("und" as English).
+var specialLanguages = []string{"mis", "und", "mul", "zxx"}
 
 // parseLanguage reads a two or three letter code, a code with a region
-// ("pt-br") or an English name, and returns the code Jellyfin lists
-// (ISO 639-3, or the tag as written for one with a region) and its name.
-func parseLanguage(word string) (code, label string, ok bool) {
+// ("pt-br") or an English name, and returns the ISO 639-3 code (or the tag as
+// written for one with a region).
+func parseLanguage(word string) (code string, ok bool) {
 	if full, found := languageNames()[word]; found {
 		word = full
 	}
-	if label, found := specialLanguages[word]; found {
-		return word, label, true
+	if slices.Contains(specialLanguages, word) {
+		return word, true
 	}
 	if len(word) != 2 && len(word) != 3 && !(len(word) == 5 && word[2] == '-') {
-		return "", "", false
+		return "", false
 	}
 	tag, err := language.Parse(word)
 	if err != nil {
-		return "", "", false
+		return "", false
 	}
 	base, _ := tag.Base()
-	label = display.English.Languages().Name(language.Make(base.String()))
-	if label == "" {
-		// A code with no name ("cht", "qaa") is a word of the title, as Jellyfin
-		// 12.4 reads it ("cht - Undefined - SUBRIP - External").
-		return "", "", false
+	if display.English.Languages().Name(language.Make(base.String())) == "" {
+		// A code with no name ("cht", "qaa") stays a word of the title.
+		return "", false
 	}
 	code = base.ISO3()
-	if region, confidence := tag.Region(); len(word) == 5 && confidence == language.Exact {
+	if _, confidence := tag.Region(); len(word) == 5 && confidence == language.Exact {
 		code = word
-		label += " (" + display.English.Regions().Name(region) + ")"
 	}
-	return code, label, true
-}
-
-// displayTitle is the menu label: the title, language, then the flags, as
-// Jellyfin writes it ("Japanese - Hearing Impaired - Default - Forced - SUBRIP - External").
-func (n subtitleName) displayTitle() string {
-	var parts []string
-	if n.Title != "" {
-		parts = append(parts, n.Title)
-	}
-	if n.Language == "" {
-		parts = append(parts, "Undefined")
-	} else {
-		parts = append(parts, n.LanguageName)
-	}
-	if n.Hears {
-		parts = append(parts, "Hearing Impaired")
-	}
-	if n.Default {
-		parts = append(parts, "Default")
-	}
-	if n.Forced {
-		parts = append(parts, "Forced")
-	}
-	return strings.Join(append(parts, strings.ToUpper(n.Codec), "External"), " - ")
+	return code, true
 }
 
 // sidecarSet is the subtitle files beside one video, in file name order, which
@@ -257,7 +235,7 @@ func externalStreams(video store.Object, set sidecarSet, old []media.MediaStream
 	for _, file := range set.files {
 		name, _ := parseSubtitleName(video.Key, file.Key)
 		image, isImage := set.images[file.Key]
-		if (name.Codec == "PGSSUB" || name.Codec == "DVDSUB") && !isImage {
+		if (name.Codec == "hdmv_pgs_subtitle" || name.Codec == "dvd_subtitle") && !isImage {
 			continue // Unreadable for good (describe), or not yet.
 		}
 		fingerprint := fingerprintOf(file)
@@ -274,32 +252,36 @@ func externalStreams(video store.Object, set sidecarSet, old []media.MediaStream
 		if index < 0 {
 			index, next = next, next+1
 		}
-		stream := media.MediaStream{
-			Index: index, Type: "Subtitle", Codec: name.Codec,
-			IsDefault: name.Default, IsForced: name.Forced, IsHearingImpaired: name.Hears,
-			IsExternal: true, IsTextSubtitleStream: true, SupportsExternalStream: true,
-			Path: file.Key, Fingerprint: fingerprint, DisplayTitle: name.displayTitle(),
+		track := media.Track{
+			Index:           index,
+			Kind:            "subtitle",
+			Codec:           name.Codec,
+			Default:         name.Default,
+			Forced:          name.Forced,
+			HearingImpaired: name.Hears,
+			Beside:          true,
+			Text:            !isImage,
+			Image:           isImage,
+			Key:             file.Key,
+			Fingerprint:     fingerprint,
+			Language:        name.Language,
+			Title:           name.Title,
+			// A file that can't be read for good stays hidden until it changes,
+			// and so does not cost a job every time it is listed.
+			Unreadable: unreadable,
 		}
 		if isImage {
-			stream.IsTextSubtitleStream, stream.IsImageSubtitleStream = false, media.Ptr(true)
-			stream.FileSize, stream.FileETag = file.Size, file.ETag
+			track.Version = file.ETag
 			if image.Width > 0 && image.Height > 0 {
-				stream.Width, stream.Height = image.Width, image.Height
+				track.Width, track.Height = image.Width, image.Height
 			}
 			if sub, paired := set.partners[file.Key]; paired {
-				stream.SubPath, stream.SubSize = sub.Key, sub.Size
-				// A pair's language is the one in its .idx, as Jellyfin has it, and
-				// not the file name's.
-				name.Language, name.LanguageName = image.Language, image.LanguageName
-				stream.DisplayTitle = name.displayTitle()
+				track.PartnerKey, track.PartnerVersion = sub.Key, sub.ETag
+				// A pair's language is the one in its .idx, and not the file name's.
+				track.Language = image.Language
 			}
 		}
-		stream.Language = name.Language
-		stream.Title = name.Title
-		// A file that can't be read for good stays hidden until it changes,
-		// and so does not cost a job every time it is listed.
-		stream.Unreadable = unreadable
-		streams = append(streams, stream)
+		streams = append(streams, track.Stream())
 	}
 	return streams, next
 }
@@ -326,8 +308,8 @@ func MarkUnreadable(ctx context.Context, pool *pgxpool.Pool, source media.Source
 			return err
 		}
 		changed := false
-		for position, stream := range reading.Tracks {
-			if stream.Index == index && stream.Fingerprint == fingerprint && !stream.Unreadable {
+		for position, track := range reading.Tracks {
+			if track.Index == index && track.Fingerprint == fingerprint && !track.Unreadable {
 				reading.Tracks[position].Unreadable = true
 				changed = true
 			}
@@ -352,7 +334,7 @@ func markBesideUnreadable(ctx context.Context, tx pgx.Tx, mediaSourceID string, 
 		FROM side_files s JOIN readings r ON r.id = s.reading_id,
 			jsonb_array_elements(r.tracks -> 'tracks') WITH ORDINALITY AS track(stored, position)
 		WHERE s.media_source_id = $1::uuid AND s.checked_token IS NOT NULL
-			AND s.numbers[track.position] = $2 AND track.stored ->> 'Fingerprint' = $3
+			AND s.numbers[track.position] = $2 AND track.stored ->> 'fingerprint' = $3
 		FOR UPDATE OF r`, mediaSourceID, index, fingerprint).Scan(&readingID, &position)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -360,15 +342,14 @@ func markBesideUnreadable(ctx context.Context, tx pgx.Tx, mediaSourceID string, 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE readings SET tracks = jsonb_set(tracks, ARRAY['tracks', $2::text, 'Unreadable'], 'true')
+	_, err = tx.Exec(ctx, `UPDATE readings SET tracks = jsonb_set(tracks, ARRAY['tracks', $2::text, 'unreadable'], 'true')
 		WHERE id = $1::uuid`, readingID, strconv.Itoa(position))
 	return err
 }
 
 // nextIndex is the index after the last of streams that are listed as tracks.
 // Attachments are not: ffprobe numbers them after the tracks, they are listed
-// apart (MediaAttachments), and counting them would leave a gap in the
-// MediaStreams a client reads DefaultSubtitleStreamIndex from by position.
+// apart, and counting them would leave a gap in the stream numbering.
 func nextIndex(streams []media.MediaStream) int {
 	next := 0
 	for _, stream := range streams {

@@ -126,7 +126,7 @@ func expectDisc(t *testing.T, film renamedFilm, found stored, when string) {
 
 func expectPlainRead(t *testing.T, film renamedFilm, found stored, when string) {
 	t.Helper()
-	if !found.Checked || found.State != "read" || found.LengthMs == nil || len(found.tracks(t).ofType("Audio")) != 1 {
+	if !found.Checked || found.State != "read" || found.LengthMs == nil || len(found.tracks(t).ofType("audio")) != 1 {
 		t.Errorf("%s: %s is checked %v, %q (%q); want checked and read with its audio track",
 			film.kind.extension, when, found.Checked, found.State, found.Reason)
 	}

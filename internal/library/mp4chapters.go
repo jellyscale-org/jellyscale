@@ -6,6 +6,7 @@ import (
 	"maps"
 	"unicode/utf16"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
 
@@ -23,7 +24,7 @@ type mp4ChapterData struct {
 	description *mp4Description
 	reads       []chapterRead
 	entries     []chapterEntry
-	chapters    []map[string]any
+	chapters    []media.Chapter
 	nameCut     bool
 }
 

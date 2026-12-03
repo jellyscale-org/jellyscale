@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -40,12 +41,15 @@ func scanned(t *testing.T, path, container string) playback.Source {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(probe.Streams)
-	streams, err := playback.ParseStreams(raw)
+	raw, err := json.Marshal(probe.Reading())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return playback.Source{Container: container, RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: streams}
+	var reading media.Reading
+	if err := json.Unmarshal(raw, &reading); err != nil {
+		t.Fatal(err)
+	}
+	return playback.Source{Container: container, RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: reading.Streams()}
 }
 
 // firstTwoCPUs is a CPU list of two cores this process may run on. A machine

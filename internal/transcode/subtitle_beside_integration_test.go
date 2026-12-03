@@ -72,7 +72,18 @@ func (b *besideRig) list(t *testing.T) {
 	}
 	own := []media.MediaStream{{Index: 0, Type: "Video"}, {Index: 1, Type: "Audio"}}
 	streams, next, _ := library.ListSidecars(ctx, b.films, store.Object{Key: "film.mkv"}, nearby, own, reading.Streams(), counter, b.log)
-	b.updateReadings(t, "tracks = $1", library.Probe{Streams: streams}.Reading())
+	tracks := []media.Track{{Index: 1, Kind: "audio"}}
+	for _, s := range streams {
+		if s.IsExternal {
+			tracks = append(tracks, media.Track{
+				Index: s.Index, Kind: "subtitle", Codec: s.Codec, Language: s.Language, Title: s.Title,
+				Text: s.IsTextSubtitleStream, Image: s.IsImage(), Beside: true,
+				Key: s.Path, Version: s.FileETag, PartnerKey: s.SubPath, PartnerVersion: s.SubETag,
+				Fingerprint: s.Fingerprint, Unreadable: s.Unreadable,
+			})
+		}
+	}
+	b.updateReadings(t, "tracks = $1", media.Reading{Picture: &media.Picture{Index: 0}, Tracks: tracks})
 	b.exec(t, "UPDATE media_sources SET next_index = $1 WHERE id = $2::uuid", next, b.spec.Source)
 }
 

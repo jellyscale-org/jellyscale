@@ -10,7 +10,6 @@ func newVersionedAssetFilm(test *testing.T, storeTarget target) (*assetEnv, asse
 	film := env.addFilm(env.lib, "film", "new", streams("fp"))
 	previous := env.putVersion(film, "old", streams("fp"), fontSum("previous "+film.id))
 	current := env.putVersion(film, "new", streams("fp"))
-	env.current(film, current)
 	return env, film, previous, current
 }
 

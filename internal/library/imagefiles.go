@@ -17,7 +17,6 @@ import (
 type imageFile struct {
 	Width, Height int    // The canvas; 0 when the file says none.
 	Language      string // Of a VobSub pair, as its .idx writes it ("en"); empty for a .sup.
-	LanguageName  string
 }
 
 // maxIndexFile bounds how much of an .idx is read; real ones are far smaller.
@@ -94,7 +93,6 @@ func readVobsubIndex(ctx context.Context, media store.Store, key string) (image 
 		}
 		if m := indexLanguage.FindStringSubmatch(line); m != nil {
 			image.Language = strings.ToLower(m[1])
-			_, image.LanguageName, _ = parseLanguage(image.Language)
 			return image, true, nil
 		}
 	}

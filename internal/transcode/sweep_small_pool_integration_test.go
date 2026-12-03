@@ -51,9 +51,9 @@ func TestASweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 func TestTheAssetSweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 	tg := targets(t)[0].fresh(t)
 	e := newAssetEnv(t, tg)
-	font, image := subtitles.FontKey(fontSum("none")), "images/"+uuid.NewString()+"/tag.jpg"
+	font, subtitle := subtitles.FontKey(fontSum("none")), "subtitles/"+uuid.NewString()+"/v1/0.json"
 	putSized(t, e.st, font, 10)
-	putSized(t, e.st, image, 10)
+	putSized(t, e.st, subtitle, 10)
 	e.cache.Put(tg.uri, e.st)
 	pool, err := dbtest.OpenDSN(context.Background(), e.r.dsn, db.WithMaxConns(1))
 	if err != nil {
@@ -68,7 +68,7 @@ func TestTheAssetSweepCompletesOnAPoolOfOneConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.expect([]string{font}, false, "a font no manifest names")
-	e.expect([]string{image}, false, "an image no item names")
+	e.expect([]string{subtitle}, false, "a subtitle no source names")
 }
 
 // An asset sweep takes its delete locks on one connection however many objects
@@ -81,7 +81,7 @@ func TestTheAssetSweepOpensOneLockConnectionWhateverTheOrphans(t *testing.T) {
 		e := newAssetEnv(t, tg)
 		var keys []string
 		for i := range orphans {
-			keys = append(keys, subtitles.FontKey(fontSum(fmt.Sprint("orphan", i))), "images/"+uuid.NewString()+"/tag.jpg")
+			keys = append(keys, subtitles.FontKey(fontSum(fmt.Sprint("orphan", i))), "subtitles/"+uuid.NewString()+"/v1/0.json")
 		}
 		for _, key := range keys {
 			putSized(t, e.st, key, 10)

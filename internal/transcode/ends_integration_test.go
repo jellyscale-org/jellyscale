@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 
@@ -27,18 +28,20 @@ func (r *rig) useFile(t *testing.T, name string) playback.Source {
 	if err != nil {
 		t.Fatal(err)
 	}
-	streams, _ := json.Marshal(probe.Streams)
-	reading, _ := json.Marshal(probe.Reading())
+	reading, err := json.Marshal(probe.Reading())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.pool.Exec(context.Background(), "UPDATE media_sources SET store_key = $1 WHERE id = $2::uuid", name, r.spec.Source); err != nil {
 		t.Fatal(err)
 	}
 	r.updateReadings(t, "container = $1, length_ms = $2, tracks = $3", probe.Container, probe.LengthMs, reading)
 	r.restat(t)
-	parsed, err := playback.ParseStreams(streams)
-	if err != nil {
+	var parsed media.Reading
+	if err := json.Unmarshal(reading, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	return playback.Source{RunTimeTicks: probe.RunTimeTicks, Streams: parsed}
+	return playback.Source{RunTimeTicks: probe.RunTimeTicks, Streams: parsed.Streams()}
 }
 
 // ffmpeg's hls muxer cuts segments only while video lasts, so a file whose
@@ -141,9 +144,10 @@ func TestReEncodedPlaylistOfAFilmThatStartsLate(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				streams, _ := json.Marshal(probe.Streams)
-				parsed, _ := playback.ParseStreams(streams)
-				layout := playback.Source{RunTimeTicks: probe.RunTimeTicks, Streams: parsed}.Layout(false)
+				raw, _ := json.Marshal(probe.Reading())
+				var parsed media.Reading
+				_ = json.Unmarshal(raw, &parsed)
+				layout := playback.Source{RunTimeTicks: probe.RunTimeTicks, Streams: parsed.Streams()}.Layout(false)
 
 				out := filepath.Join(dir, "out")
 				os.Mkdir(out, 0o755)

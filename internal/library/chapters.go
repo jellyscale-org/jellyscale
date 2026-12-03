@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+
+	"jellyscale/internal/media"
 )
 
 const maxChapters = 2_000
@@ -24,20 +26,20 @@ type namedChapter struct {
 	name    string
 }
 
-func chapterList(chapters []namedChapter) []map[string]any {
-	facts := make([]map[string]any, 0, len(chapters))
+func chapterList(chapters []namedChapter) []media.Chapter {
+	facts := make([]media.Chapter, 0, len(chapters))
 	for _, chapter := range chapters {
 		facts = append(facts, chapterFact(chapter))
 	}
 	return facts
 }
 
-func chapterFact(chapter namedChapter) map[string]any {
+func chapterFact(chapter namedChapter) media.Chapter {
 	var name *string
 	if chapter.name != "" {
 		name = &chapter.name
 	}
-	return map[string]any{"StartMs": chapter.startMs, "Name": name}
+	return media.Chapter{StartMs: chapter.startMs, Name: name}
 }
 
 type chapterSet struct {
@@ -61,8 +63,8 @@ func (chapters *chapterSet) put(id int, chapter namedChapter) error {
 	return nil
 }
 
-func (chapters *chapterSet) list() []map[string]any {
-	facts := make([]map[string]any, 0, len(chapters.order))
+func (chapters *chapterSet) list() []media.Chapter {
+	facts := make([]media.Chapter, 0, len(chapters.order))
 	for _, id := range chapters.order {
 		facts = append(facts, chapterFact(chapters.byID[id]))
 	}
@@ -72,7 +74,7 @@ func (chapters *chapterSet) list() []map[string]any {
 // storedChaptersOf is the reading's form: whole milliseconds on the file's
 // clock and a null name for an untitled chapter. ffprobe remains the source for
 // containers other than MP4. cut says a name was longer than it may be kept.
-func storedChaptersOf(parsed ffprobeOutput) (chapters []map[string]any, cut bool, err error) {
+func storedChaptersOf(parsed ffprobeOutput) (chapters []media.Chapter, cut bool, err error) {
 	if len(parsed.Chapters) > maxChapters {
 		return nil, false, &ChapterLimit{What: "chapters"}
 	}

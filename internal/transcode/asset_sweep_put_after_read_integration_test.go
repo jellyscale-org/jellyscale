@@ -77,7 +77,6 @@ func newAssetRace(t *testing.T, tg target) *assetRace {
 	}
 	r := &assetRace{t: t, e: e, f: f, font: fontSum("race font")}
 	r.v2 = e.putVersion(f, "n2", streams("fp"))
-	e.current(f, r.v2)
 	r.v1 = e.putVersion(f, "o1", streams("fp"), r.font)
 	r.gone = e.putVersion(gone, "g1", streams("fp"), fontSum("removed film's font"))
 	e.remove(gone)
@@ -105,16 +104,6 @@ func (a *assetRace) put(key string) {
 
 func (a *assetRace) writers() []raceWriter {
 	return []raceWriter{
-		{"an image put and named after the read", func(a *assetRace) []string {
-			a.put(a.v1.image)
-			a.e.exec("UPDATE items SET primary_image_key = $2 WHERE id = $1", a.f.id, a.v1.image)
-			return []string{a.v1.image}
-		}, func(t *testing.T, a *assetRace) {
-			var key string
-			if err := a.e.r.pool.QueryRow(context.Background(), "SELECT primary_image_key FROM items WHERE id = $1", a.f.id).Scan(&key); err != nil || key != a.v1.image {
-				t.Errorf("the item names %q (%v), not the image the scan put", key, err)
-			}
-		}},
 		{"a font and the manifest a fonts job puts", func(a *assetRace) []string {
 			manifest := subtitles.FontsKey(a.f.id, "n2")
 			body, err := json.Marshal(map[int]string{3: a.font})

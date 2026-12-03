@@ -16,13 +16,13 @@ func TestTheAssetSweepKeepsWhatWasMadeFromAFileBesideAFilm(test *testing.T) {
 		test.Run(candidate.name, func(test *testing.T) {
 			env := newAssetEnv(test, candidate.fresh(test))
 			film := env.addFilm(env.lib, "film", "e1", streams("fp"))
-			beside := media.MediaStream{Index: 2_000, Type: "Subtitle", Codec: "subrip", IsExternal: true, IsBeside: true,
-				IsTextSubtitleStream: true, Path: "film.fr.srt", Fingerprint: "beside"}
-			made := subtitles.Key(media.Source{ID: film.id, ETag: "e1", Streams: []media.MediaStream{beside}}, beside.Index)
+			beside := media.Track{Index: 2_000, Kind: "subtitle", Codec: "subrip", Beside: true,
+				Text: true, Key: "film.fr.srt", Fingerprint: "beside"}
+			made := subtitles.Key(media.Source{ID: film.id, ETag: "e1", Streams: []media.MediaStream{beside.Stream()}}, beside.Index)
 			putSized(test, env.st, made, 10)
 			env.exec(`INSERT INTO readings (id, kind, media_source_id, token, state, tracks)
 				VALUES (gen_random_uuid(), 'subtitle', $1::uuid, 'beside', 'read', $2)`, film.id,
-				media.Reading{Tracks: []media.MediaStream{beside}})
+				media.Reading{Tracks: []media.Track{beside}})
 			env.exec(`INSERT INTO side_files (media_source_id, key, reading_id, checked_token, seen_token, numbers)
 				SELECT $1::uuid, 'film.fr.srt', id, 'side', 'side', '{2000}' FROM readings
 				WHERE token = 'beside' AND media_source_id = $1::uuid`, film.id)

@@ -145,7 +145,7 @@ func editedInPlace(t *testing.T) (original, edited []byte) {
 func TestASameSizeEditTheContentIdentityMissesGetsNewTrackIdentities(t *testing.T) {
 	languagesAre := func(want ...string) func(t *testing.T, found stored) {
 		return func(t *testing.T, found stored) {
-			if got := languages(found.tracks(t).ofType("Audio")); !slices.Equal(got, want) {
+			if got := languages(found.tracks(t).ofType("audio")); !slices.Equal(got, want) {
 				t.Errorf("languages after the edit %v; want %v", got, want)
 			}
 		}
