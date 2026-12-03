@@ -6,13 +6,20 @@ package finding_test
 // answers read as an app reads them.
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/testenv/servertest"
 )
 
 func writeFile(t *testing.T, path string, content []byte) {
@@ -76,13 +83,37 @@ func (deploy *deployment) titleID(kind, name, label string) string {
 	return found[0]
 }
 
-// details are a title's details, without the poster, which no check here is about.
+// details are a title's details.
 func (deploy *deployment) details(id string) map[string]any {
 	deploy.t.Helper()
 	var body map[string]any
 	deploy.decode("/api/v1/titles/"+id, &body)
-	delete(body, "poster")
 	return body
+}
+
+// collectionTrackIDs are the track identities Collection gives each version of a
+// title, in its order.
+func (deploy *deployment) collectionTrackIDs(title string) map[string][]string {
+	deploy.t.Helper()
+	ctx := context.Background()
+	host, port := servertest.PostgresAddress(deploy.t)
+	pool, err := pgxpool.New(ctx, fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable",
+		deploy.db.User, deploy.db.Password, host, port, deploy.db.Name))
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	defer pool.Close()
+	versions, err := collection.Versions(ctx, pool, title)
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	ids := map[string][]string{}
+	for _, version := range versions {
+		for _, track := range version.Tracks {
+			ids[version.ID] = append(ids[version.ID], track.ID)
+		}
+	}
+	return ids
 }
 
 // objects reads a field that holds a list of objects, empty or not.

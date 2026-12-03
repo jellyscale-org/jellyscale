@@ -79,6 +79,8 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	deploy.putContent("Twin Tides (2004).mkv", markedClip(t))
+	// A picture the scan keeps as the film's, for which no link is given yet.
+	deploy.put("Twin Tides (2004).jpg")
 	deploy.putContent("Twin Tides (2004).fr.forced.srt", []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"))
 	deploy.putContent("Twin Tides (2004) - 2160p.mp4", readFile(t, hdr))
 	deploy.putContent("Twin Tides (2004) - 720p.mkv", clip(t, "green"))
@@ -89,10 +91,13 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	deploy.awaitReading()
 
 	id := deploy.titleID("films", "Twin Tides", "")
+	if got := deploy.count("SELECT count(*) FROM items WHERE id = $1 AND picture_key IS NOT NULL", id); got != 1 {
+		t.Fatal("the fixture's film was given no picture")
+	}
 	film := deploy.details(id)
 	versions := objects(t, film, "versions")
 	delete(film, "versions")
-	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"ready":true}`)
+	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":null,"ready":true}`)
 	if len(versions) != 2 {
 		t.Fatalf("%d versions, want the two whose files are there: %s", len(versions), asJSON(t, versions))
 	}
@@ -116,6 +121,7 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 		"hdr10": {`{"codec":"hevc","width":640,"height":360,"hdr":"hdr10"}`, high},
 	}
 	seen := map[string]bool{}
+	ownIDs := deploy.collectionTrackIDs(id)
 	for _, version := range versions {
 		picture, _ := version["picture"].(map[string]any)
 		hdr, _ := picture["hdr"].(string)
@@ -134,13 +140,19 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 		same(t, "the "+hdr+" version's picture", version["picture"], want.picture)
 		same(t, "the "+hdr+" version's chapters", version["chapters"], `[]`)
 		tracks := objects(t, version, "tracks")
+		var trackIDs []string
 		for _, track := range tracks {
 			trackID, _ := track["id"].(string)
 			if trackID == "" || seen["track "+trackID] {
 				t.Errorf("a track's id %v is empty or another track's", track["id"])
 			}
 			seen["track "+trackID] = true
+			trackIDs = append(trackIDs, trackID)
 			delete(track, "id")
+		}
+		versionID, _ := version["id"].(string)
+		if !slices.Equal(trackIDs, ownIDs[versionID]) {
+			t.Errorf("the %s version's track ids are %q, want the collection's own %q", hdr, trackIDs, ownIDs[versionID])
 		}
 		same(t, "the "+hdr+" version's tracks", tracks, want.tracks)
 	}

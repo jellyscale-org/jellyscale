@@ -51,6 +51,14 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	deploy.scan()
 	id := deploy.titleID("shows", "Cobble Court", "")
 	joined := deploy.titleID("shows", "Cobblecourt", "")
+	// The other show's season ids, as an app holds them before the two are one.
+	joinedSeasons := map[string]string{}
+	for _, season := range objects(t, deploy.details(joined), "seasons") {
+		joinedSeasons[fmt.Sprint(season["number"])], _ = season["id"].(string)
+	}
+	if joinedSeasons["2"] == "" || joinedSeasons["11"] == "" || len(joinedSeasons) != 2 {
+		t.Fatalf("before the join the other show has seasons %v, want 2 and 11", joinedSeasons)
+	}
 	for _, file := range other {
 		deploy.putContent(cobble+" {tmdb-77}/"+file, readFile(t, deploy.films+"/Cobblecourt (2014)/"+file))
 		deploy.remove("Cobblecourt (2014)/" + file)
@@ -83,7 +91,7 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	show := deploy.details(id)
 	seasons := objects(t, show, "seasons")
 	delete(show, "seasons")
-	same(t, "the show", show, `{"kind":"show","id":"`+id+`","name":"Cobble Court","year":2014}`)
+	same(t, "the show", show, `{"kind":"show","id":"`+id+`","name":"Cobble Court","year":2014,"poster":null}`)
 
 	var order []string
 	byNumber := map[string]map[string]any{}
@@ -160,6 +168,12 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 
 	if got := deploy.details(joined); got["id"] != id {
 		t.Errorf("the joined show's id answers %v, want %s", got["id"], id)
+	}
+	for number, old := range joinedSeasons {
+		kept, _ := byNumber[number]["id"].(string)
+		if got := deploy.details(old); got["id"] != kept || old == kept {
+			t.Errorf("the joined season %s's old id %s answers %v, want %s", number, old, got["id"], kept)
+		}
 	}
 	deploy.wantNotFound("a removed episode", held["1 Gone"])
 	deploy.wantNotFound("an episode of a removed season", held["3 Lost"])
