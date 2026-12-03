@@ -1,10 +1,10 @@
 {
   "id": "BL-20261128-trailers",
   "date": "2026-11-28",
-  "title": "A trailer kept beside a film is offered on its page",
+  "title": "A viewer plays a title's whole trailer from its page",
   "source": "Octave #321",
-  "description": "A viewer would play a film's trailer from its page when one is kept beside it, without touching their place or history. PRODUCT.md doesn't promise trailers; that trailers are never listed as films is planned (JS-303).",
-  "bringBack": "When stage 5 is split into tasks, with evidence of how many films in a collection have a trailer kept beside them.",
+  "description": "A viewer would play a film's trailer from its page when one is kept beside it, without touching their place or history. PRODUCT.md doesn't promise trailers; that trailers are never listed as films is planned (JS-303). The title's teaser trailer that plays by itself is planned (JS-362, JS-363). This item is now only a whole trailer played on request, which the owner hasn't decided.",
+  "bringBack": "When the owner answers whether a whole trailer may be played from a title's page (D-20261203-teasers), with evidence of how many films have a trailer kept beside them.",
   "status": "open",
-  "notes": ""
+  "notes": "Finding a title's trailers is built in JS-362; playing one in JS-363."
 }
