@@ -5,7 +5,7 @@
   "description": "Serves PRODUCT.md: \"Each release of jellyscale ships a specific, tested release of Octave Web\" and \"A fresh install opens in a browser.\" Octave asked for every server to serve Octave Web, with its TV approval page, by the time its Android TV app first ships (#318).",
   "acceptanceCriteria": [
     "A fresh install with its identity provider connected serves Octave Web at the server's address, with nothing for the operator to copy in or configure for it.",
-    "Each jellyscale release names the Octave Web release it ships, and that pair was tested together in Chromium and Firefox, directly and behind a proxy that ends HTTPS: signing in through PocketID as a browser's sign-in (JS-310), approving a TV, browsing Films and Shows and playing a film; and a viewer whose browser sign-in most likely ended by time is told so in hedged words.",
+    "Each jellyscale release names the Octave Web release it ships, and that pair was tested together in Chromium and Firefox, directly and behind a proxy that ends HTTPS: signing in through PocketID as a browser's sign-in (JS-310), approving a TV, browsing Films and Shows and playing a film; and a viewer whose browser sign-in has ended is told they are signed out and offered sign-in (D-20261202-web-signin-ended-words).",
     "An upgrade of jellyscale that changes the Octave Web it ships never leaves a viewer's open page unable to sign in again.",
     "Octave Web's pages are served with rules that stop scripts from other sources running in them, and the release check shows it."
   ],
