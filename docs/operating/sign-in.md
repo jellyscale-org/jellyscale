@@ -89,7 +89,7 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 
 ## Staying signed in, and losing access
 
-- **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. The server does not state why a sign-in ended, since a sign-out from another device at about the same time looks the same; Octave Web keeps `signedInAt` from the finish answer and the time of its last accepted request so it can tell the viewer in hedged words when either limit has passed.
+- **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. A viewer whose sign-in has ended is told they are signed out and offered sign-in; neither the server nor Octave Web says why.
 - Web sign-ins are listed among devices (`app` `web`) and signed out from the device list or with `account sign-out` like any other device.
 - Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). With PocketID, a passkey sign-in under a minute old passes without a tap. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
 - **Phones** do not ask for proof again: a browser still signed in to the provider asks only for Allow. To sign in as someone else on a phone, or after being refused, sign out at the provider first.
