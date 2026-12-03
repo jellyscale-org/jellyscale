@@ -78,6 +78,14 @@ func (scanner *Scanner) finish(ctx context.Context, held lease, known *catalogue
 		if err := known.changes().write(ctx, tx, held.scan); err != nil {
 			return err
 		}
+		// Which episodes are listed was decided above, for any show.
+		var shows []string
+		for _, show := range known.live(kindShow) {
+			shows = append(shows, show.ID)
+		}
+		if err := orderShows(ctx, tx, shows); err != nil {
+			return err
+		}
 		// What this finished scan leaves is what the next decides from. Only rows
 		// changed since the last finished one can differ.
 		if _, err := tx.Exec(ctx, `UPDATE media_sources SET finished_state = state, finished_location = location

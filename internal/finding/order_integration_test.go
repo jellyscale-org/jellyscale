@@ -59,7 +59,7 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	deploy.scan()
 	deploy.put(episodeKey("Brook", "Brook", 2))
 	deploy.scan()
-	if got := names(deploy.all("shows", "added", "desc", 0)); !slices.Equal(got, []string{"Brook", "meadow", "The Valley", "Orchard"}) {
+	if got := names(deploy.all("shows", "added", "desc", 0)); !slices.Equal(got, []string{"Brook", "meadow", "Quarry", "The Valley", "Orchard"}) {
 		t.Errorf("shows newest first, after Brook got an episode: %v", got)
 	}
 	// Brook's newest episode, one film and every episode of Quarry go; one film is renamed; one gets a second version.

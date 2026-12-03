@@ -47,7 +47,8 @@ func checkLetters(t *testing.T, deploy *deployment, kind, order string, groups [
 	start := 0
 	for index, each := range groups {
 		jumped := deploy.page(kind, url.Values{"order": {order}, "from": {letters[index].From}, "limit": {"200"}})
-		if rest := names(jumped.entries); !slices.Equal(rest, list[start:]) {
+		// A jump answers one page, so at most the first 200 of what is left.
+		if rest := names(jumped.entries); !slices.Equal(rest, list[start:min(len(list), start+200)]) {
 			t.Errorf("%s %s jump to %s: starts %q, want the list from %q", kind, order, each.letter, rest, list[start])
 		}
 		start += len(each.titles)
