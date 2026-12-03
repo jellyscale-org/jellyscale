@@ -7,6 +7,6 @@
   "tradeoff": "An issue reaches Octave's public board without the owner seeing it first. The board is a second view of the plan that the lead has to keep true.",
   "serves": "PRODUCT.md: jellyscale is the server and Octave is the client it is designed for.",
   "decision": "change",
-  "entry": "The owner: \"Now you can file issues on the Octave board with the `from:jellyscale` label. Make that a rule. Also make it a rule to progress a ticket across the board.\" Earlier the same day the owner asked for a GitHub project for JellyScale holding all open tasks and issues, and to make that board private. The lead reads \"the board\" in the second rule as the JellyScale board.",
+  "entry": "The owner: \"Now you can file issues on the Octave board with the `from:jellyscale` label. Make that a rule. Also make it a rule to progress a ticket across the board.\" Earlier the same day the owner asked for a GitHub project for Jellyscale holding all open tasks and issues, and to make that board private. The lead reads \"the board\" in the second rule as the Jellyscale board.",
   "replaces": []
 }

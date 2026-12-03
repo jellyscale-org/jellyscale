@@ -46,7 +46,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 
 ## The board
 
-The [JellyScale board](https://github.com/orgs/jellyscale-org/projects/2) (private) shows where each ticket is: a card for each task and each open jellyscale issue. `tasks/` stays the record; the board follows it (D-20261202-boards).
+The [Jellyscale board](https://github.com/orgs/jellyscale-org/projects/2) (private) shows where each ticket is: a card for each task and each open jellyscale issue. `tasks/` stays the record; the board follows it (D-20261202-boards).
 
 The lead moves a card as the work moves, in the same step as the work:
 
