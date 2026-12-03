@@ -1,0 +1,12 @@
+{
+  "id": "D-20261202-home-address-safeguards",
+  "date": "2026-12-02",
+  "by": "product-owner",
+  "task": "octave#513; JS-361, JS-324",
+  "brief": "Octave's answer on the home address: it agrees for a TV set up with only the home address, and asks for a sign-in that works only at home, the home address sent to apps only over HTTPS, a same-server check before a phone sends a sign-in, no redirects, the approval screen naming the device and the home address, and requests from outside refused by default. It asks whether JS-324's stream through the home address from outside was meant to be allowed. The lead told the owner that today a sign-in read at home would also work from anywhere over HTTPS.",
+  "tradeoff": "A TV signed in through the home address must be approved again to use the HTTPS address. A home address cannot be used from outside the home, port-forwarded or not, and the operator cannot change that. Phones don't move between home and away for now: a phone uses the home address only when set up with it. Anyone on the home network can still see what is watched and copy a home sign-in to use at home; that remains for the owner to accept.",
+  "decision": "change",
+  "serves": "PRODUCT.md: \"An operator may also turn on a plain home address for TV and phone apps at home ... with the risk said plainly\" and \"No film, and nothing personal, is reached without a signed-in person who is allowed it.\"",
+  "entry": "A sign-in given through the home address works only there; the home address answers only devices on the home network, with no setting to widen it; its links are answered without a redirect; the approval screen names the device and says it asks through the home address (JS-361). JS-324's stream from outside through the home address is not meant to be allowed: away limits hold whichever address a stream reaches. Telling a signed-in app the home address, and a same-server check, serve only phones moving between home and away, which wait in the backlog (BL-20261202-phone-home-and-away). JS-361 starts Spec only after the owner accepts the remaining home-network risk.",
+  "replaces": []
+}
