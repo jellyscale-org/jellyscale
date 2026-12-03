@@ -5,13 +5,13 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
@@ -154,17 +153,13 @@ func (r *recorder) firstErrors() map[string]error {
 	return out
 }
 
-// errorText is an error as a failure message should show it: a Postgres error
-// by its message and SQLSTATE, anything else by its text.
+// errorText is an error as a failure message should show it: every Postgres
+// detail field when it is a PgError, anything else by its text.
 func errorText(err error) string {
 	if err == nil {
 		return "none recorded"
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return fmt.Sprintf("%s (SQLSTATE %s)", pgErr.Message, pgErr.Code)
-	}
-	return err.Error()
+	return sqlError(err)
 }
 
 type driver struct {
@@ -187,11 +182,21 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 	if size == 0 {
 		size = db.DefaultMaxConns
 	}
-	pool, err := dbtest.OpenDSN(ctx, dsn, db.WithMaxConns(size))
+	sqlErrors := &sqlErrorLog{}
+	pool, err := dbtest.OpenDSN(ctx, dsn, db.WithMaxConns(size), withSQLTracer(sqlErrors, "stress"))
 	if err != nil {
 		return stress.Step{}, nil, err
 	}
 	defer pool.Close()
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		dumpEngineState(t, pool)
+		if errs := sqlErrors.String(); errs != "" {
+			t.Logf("stress SQL statement errors:\n%s", errs)
+		}
+	}()
 	d := &driver{cfg: cfg, pool: pool, segs: store.NewPosix(t.TempDir()), rec: &recorder{ops: map[string]*opLog{}}}
 	d.hub = &Hub{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.jobs = &Jobs{Pool: pool, Segments: d.segs, Hub: d.hub, WaitTimeout: 10 * time.Second}
@@ -233,7 +238,18 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 
 	step := stress.Step{Viewers: cfg.Viewers, Workers: cfg.Workers, Pool: int(size), Ops: d.rec.result(), PostgresCPU: cpu, Connections: conns}
 	t.Logf("pool %d\n%s", size, stress.Format([]stress.Step{step}))
-	return step, d.rec.firstErrors(), stress.RateShortfall(step)
+	firstErrors := d.rec.firstErrors()
+	if len(firstErrors) > 0 {
+		names := make([]string, 0, len(firstErrors))
+		for name := range firstErrors {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			t.Logf("stress op %s first error: %s", name, errorText(firstErrors[name]))
+		}
+	}
+	return step, firstErrors, stress.RateShortfall(step)
 }
 
 // clean removes the rows a run leaves. It gives up quickly: a test that holds a
@@ -245,6 +261,9 @@ func (d *driver) clean() {
 		"DELETE FROM transcode_viewers WHERE spec_hash LIKE 'stress-%'",
 		"DELETE FROM transcode_jobs WHERE spec_hash LIKE 'stress-%'",
 		"DELETE FROM transcode_nodes WHERE id LIKE 'stress-%'",
+		"DELETE FROM transcode_reaper WHERE holder LIKE 'stress-%'",
+		"DELETE FROM sweeps",
+		"DELETE FROM sweep_evictions",
 	} {
 		d.pool.Exec(ctx, statement) //nolint:errcheck
 	}

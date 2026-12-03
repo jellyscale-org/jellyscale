@@ -72,7 +72,9 @@ func workerProcess(id string) {
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
 		Lease: duration("JELLYSCALE_TEST_LEASE", 10*time.Second), Heartbeat: duration("JELLYSCALE_TEST_HEARTBEAT", 3*time.Second),
 		// Zero is production's 30 seconds, and a queue timeout of zero is production's 6.
-		Stall: duration("JELLYSCALE_TEST_STALL", 0), SubtitleStall: duration("JELLYSCALE_TEST_SUBTITLE_STALL", 0), QueueTimeout: duration("JELLYSCALE_TEST_QUEUE_TIMEOUT", 0)}
+		// Background sweeping stays off unless JELLYSCALE_TEST_SWEEP_EVERY asks for it.
+		Stall: duration("JELLYSCALE_TEST_STALL", 0), SubtitleStall: duration("JELLYSCALE_TEST_SUBTITLE_STALL", 0),
+		QueueTimeout: duration("JELLYSCALE_TEST_QUEUE_TIMEOUT", 0), SweepEvery: duration("JELLYSCALE_TEST_SWEEP_EVERY", 24*time.Hour)}
 	helperSettings(w)
 	if addr := os.Getenv("JELLYSCALE_TEST_LIVENESS"); addr != "" {
 		if w.LivenessConfig, err = through(dsn, addr); err != nil {
@@ -86,7 +88,7 @@ func workerProcess(id string) {
 	}
 	w.Hub = &Hub{Pool: pool, Log: log}
 	go w.Hub.Run(ctx)
-	go w.Present(ctx, "worker", "", 200*time.Millisecond)
+	go w.Present(ctx, "worker", "", w.heartbeat())
 	if os.Getenv("JELLYSCALE_TEST_SUBTITLES") != "" {
 		go w.RunSubtitles(ctx) // As main does; a test of subtitle jobs asks for it.
 	}
@@ -126,14 +128,22 @@ func (r *rig) workerProcess(t *testing.T, id string, segmentsDir string, env ...
 	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+id, "JELLYSCALE_TEST_SEGMENTS="+segmentsDir, "JELLYSCALE_TEST_SCRATCH="+r.scratch,
 		"JELLYSCALE_TEST_DATABASE_URL="+withApplicationName(t, r.dsn, app))
 	cmd.Env = append(cmd.Env, env...)
+	wantsSweep := false
 	for _, entry := range env {
+		if strings.HasPrefix(entry, "JELLYSCALE_TEST_SWEEP_EVERY=") {
+			wantsSweep = true
+		}
 		if dsn, ok := strings.CutPrefix(entry, "JELLYSCALE_TEST_DATABASE_URL="); ok {
 			if u, err := url.Parse(dsn); err == nil && u.Query().Get("application_name") != "" {
 				app = u.Query().Get("application_name")
 			}
 		}
 	}
-	cmd.Stderr = os.Stderr
+	if !wantsSweep {
+		r.holdSweepTurns(t)
+	}
+	var logs logBuffer
+	cmd.Stderr = &logs
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -141,11 +151,19 @@ func (r *rig) workerProcess(t *testing.T, id string, segmentsDir string, env ...
 	var once sync.Once
 	reaped := make(chan struct{})
 	go func() { cmd.Wait(); close(reaped) }() //nolint:errcheck
+	t.Cleanup(func() {                        // Runs after the kill cleanup below, so every line is flushed.
+		if t.Failed() {
+			if text := logs.String(); text != "" {
+				t.Logf("worker process %s log:\n%s", id, text)
+			}
+		}
+	})
 	t.Cleanup(func() {
 		once.Do(func() { cmd.Process.Signal(syscall.SIGCONT); cmd.Process.Kill() }) //nolint:errcheck
 		<-reaped
 		r.pool.Exec(context.Background(), "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND pid <> pg_backend_pid()", app) //nolint:errcheck
 	})
+	r.dumpOnFailure(t)
 	waitFor(t, "worker "+id+" to hold its lock and register", 30*time.Second, func() bool { return r.locked(id) })
 	return cmd
 }
@@ -742,6 +760,13 @@ func TestReapKeepsALiveNodeWhoseHashIsNegative(t *testing.T) {
 		t.Fatal("a live node whose id hashes negative was reaped")
 	}
 	live.Close()
+	// Close sends Terminate and closes the socket without waiting for Postgres
+	// to tear down the backend and release the advisory lock.
+	waitFor(t, "the liveness lock to leave pg_locks", 5*time.Second, func() bool {
+		var held bool
+		_ = r.pool.QueryRow(context.Background(), "SELECT "+lockHeld("$1"), id).Scan(&held)
+		return !held
+	})
 	if _, _, _, err := Reap(context.Background(), r.pool, ""); err != nil {
 		t.Fatal(err)
 	}

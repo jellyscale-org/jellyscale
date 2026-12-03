@@ -201,8 +201,8 @@ func TestStoppingOneOfTwoViewersLeavesTheOther(t *testing.T) {
 	if err := j.Stop(context.Background(), r.user, psid(0), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	// Several heartbeats pass; the job must still be there.
-	time.Sleep(time.Second)
+	// A heartbeat passes; the job must still be there.
+	r.awaitHeartbeats(t, 0, 1)
 	if len(r.ffmpegProcesses()) != 1 {
 		t.Fatal("stopping one viewer killed the other's ffmpeg")
 	}
@@ -299,7 +299,7 @@ func mustScalar(t *testing.T, r *rig, sql string) string {
 	t.Helper()
 	var value string
 	if err := r.pool.QueryRow(context.Background(), sql).Scan(&value); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s: %s", sql, sqlError(err))
 	}
 	return value
 }

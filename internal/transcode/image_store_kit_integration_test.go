@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,30 +49,6 @@ func (s *scannedFilm) storedObjects() map[string]int64 {
 		return nil
 	})
 	return found
-}
-
-// holdsAnObjectNotIn is whether the asset store holds an object that before did not.
-func (s *scannedFilm) holdsAnObjectNotIn(before map[string]int64) bool {
-	for key := range s.storedObjects() {
-		if _, held := before[key]; !held {
-			return true
-		}
-	}
-	return false
-}
-
-// takeTheAssetSweepsTurn is the test taking the turn to sweep the asset stores (sweeps, claimSweep) for the next nine
-// minutes (0.9 of the ten sweep periods of a minute that assetSweepEvery makes), so that no worker of the test sweeps
-// them on its own: the turn is a row that outlives the test's rows and is free again nine minutes after the last worker
-// of any earlier test took it, which can be when this test's worker starts,
-// and that sweep removes the replaced file's track before the test's own sweep or its wait is ready for it. The
-// test's own Sweep takes no turn.
-func (s *scannedFilm) takeTheAssetSweepsTurn(t *testing.T) {
-	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), `INSERT INTO sweeps (name) VALUES ('assets')
-		ON CONFLICT (name) DO UPDATE SET at = now()`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // storedSize is the bytes of every stored object.
@@ -178,23 +155,38 @@ func (s *scannedFilm) roleWorker(t *testing.T, role string, m meters, change ...
 func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, change ...func(*Worker)) (stop func()) {
 	t.Helper()
 	r := s.rig
-	pool, err := dbtest.OpenDSN(context.Background(), r.dsn)
+	id := uuid.NewString()
+	dsn, app := r.dsn, applicationNameOf(t, r.dsn)
+	if app == "" {
+		app = "rig-role-worker-" + id
+		dsn = withApplicationName(t, r.dsn, app)
+	}
+	pool, err := dbtest.OpenDSN(context.Background(), dsn, withSQLTracer(r.sqlErrors, "role-worker-"+id))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(sqlError(err))
 	}
 	var media storetest.Cache
-	w := &Worker{ID: uuid.NewString(), Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
-		Scratch: r.scratch, Slots: 1, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond, Lead: 8 * time.Second, NoHelpers: true}
+	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
+		Scratch: r.scratch, Slots: 1, Idle: 60 * time.Second, Lead: 8 * time.Second, NoHelpers: true}
 	w.Media = s.open(m)
 	for _, c := range change {
 		c(w)
 	}
+	if w.Log == nil {
+		w.Log = r.rigLog
+	} else if w.Log != r.rigLog {
+		w.Log = slog.New(teeHandler{first: w.Log.Handler(), second: r.rigLog.Handler()})
+	}
+	if w.SweepEvery == 0 {
+		w.SweepEvery = 24 * time.Hour
+		r.holdSweepTurns(t)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	w.Hub = &Hub{Pool: pool, Log: r.log}
+	w.Hub = &Hub{Pool: pool, Log: w.Log}
 	go w.Hub.Run(ctx)
 	var running sync.WaitGroup
 	running.Add(2)
-	go func() { defer running.Done(); w.Present(ctx, "worker", r.storeURI, 200*time.Millisecond) }()
+	go func() { defer running.Done(); w.Present(ctx, "worker", r.storeURI, w.heartbeat()) }()
 	go func() {
 		defer running.Done()
 		if role == "subtitles" {
@@ -209,9 +201,11 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 			cancel()
 			running.Wait()
 			pool.Close()
+			sessionsEnded(t, r.dsn, app)
 		})
 	}
 	t.Cleanup(stop)
+	r.dumpOnFailure(t)
 	waitFor(t, "worker "+w.ID+" to register", 30*time.Second, func() bool { return r.locked(w.ID) })
 	return stop
 }

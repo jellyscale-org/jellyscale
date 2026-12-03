@@ -36,11 +36,12 @@ func leakingWorker(t *testing.T, r *rig, id string) {
 	}
 	var media storetest.Cache
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
-		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond}
+		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, SweepEvery: 24 * time.Hour}
+	r.holdSweepTurns(t)
 	w.Hub = &Hub{Pool: pool, Log: r.log}
 	ctx := context.Background()
 	go w.Hub.Run(ctx)
-	go w.Present(ctx, "worker", "", 200*time.Millisecond)
+	go w.Present(ctx, "worker", "", w.heartbeat())
 	go w.Run(ctx)
 	waitFor(t, "worker "+id+" to register", 30*time.Second, func() bool { return r.locked(id) })
 }

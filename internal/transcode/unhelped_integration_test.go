@@ -21,9 +21,8 @@ import (
 // with the reasons lone_worker, helpers_off and no_room (a job that is not cut into chunks, an HEVC or AV1 fallback,
 // is the fourth, not_chunked: the process-level check of docs/transcoding.md's measurements covers it).
 //
-// The rig's heartbeat is 200 ms, which gives a job many more beats than production's 3 seconds in the same time: a
-// count of one over so many beats shows a rule that is once per job and not once per beat, and a production heartbeat
-// could only give fewer.
+// At production's 3 s heartbeat, waiting for two renewals after the job's speed
+// appears gives multiple beats to catch a rule that logs or counts once per beat.
 
 type jobLogs struct {
 	mu  sync.Mutex
@@ -79,7 +78,7 @@ func TestASlowJobThatGetsNoHelperSaysWhyOncePerJobAndReason(t *testing.T) {
 			waitFor(t, "the job's speed to show", 40*time.Second, func() bool {
 				return value(scrape(t, w), `jellyscale_transcode_job_speed_ratio{job="`+r.jobID(t)+`",kind="reencode"}`) > 0
 			})
-			time.Sleep(8 * time.Second) // Dozens of heartbeats.
+			r.awaitHeartbeats(t, 0, 2) // Multiple heartbeats pass: once per job, never once per beat.
 			var lines []string
 			for _, line := range strings.Split(logs.String(), "\n") {
 				if strings.Contains(line, "slow job gets no helper") {

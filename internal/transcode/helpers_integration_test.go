@@ -85,8 +85,7 @@ func (r *rig) ownStore(t *testing.T) string {
 func (r *rig) workers(t *testing.T, n, slots, chunk int, dir string, env ...string) *helperFleet {
 	t.Helper()
 	f := &helperFleet{cmds: map[string]*exec.Cmd{}}
-	all := append([]string{"JELLYSCALE_TEST_SLOTS=" + strconv.Itoa(slots), "JELLYSCALE_TEST_CHUNK=" + strconv.Itoa(chunk),
-		"JELLYSCALE_TEST_HEARTBEAT=200ms", "JELLYSCALE_TEST_LEASE=3s"}, env...)
+	all := append([]string{"JELLYSCALE_TEST_SLOTS=" + strconv.Itoa(slots), "JELLYSCALE_TEST_CHUNK=" + strconv.Itoa(chunk)}, env...)
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("helper-w%d", i)
 		f.cmds[id] = r.workerProcess(t, id, dir, all...)
@@ -469,11 +468,16 @@ func TestStoppingOneOfTwoViewersLeavesTheHelpers(t *testing.T) {
 	j := r.jobs(t)
 	r.playInBackground(t, j, psid(0))
 	r.keepWatching(t, j, psid(1))
-	waitFor(t, "a helper to run", 40*time.Second, func() bool { _, found := r.helperMaking(t); return found })
+	var helper job
+	waitFor(t, "a helper to run", 40*time.Second, func() bool {
+		var found bool
+		helper, found = r.helperMaking(t)
+		return found
+	})
 	if err := j.Stop(context.Background(), r.user, psid(1), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Second)
+	r.awaitHeartbeats(t, helper.ID, 1)
 	if len(running(r.jobsOf(t, r.hash))) < 2 {
 		t.Fatalf("stopping the viewer who only watched ended the jobs the other one needs: %+v", r.jobsOf(t, r.hash))
 	}
@@ -580,8 +584,7 @@ func TestMoreWorkersFinishTheFilmSooner(t *testing.T) {
 			}
 			id := fmt.Sprintf("speed-w%d", i)
 			set.cmds[id] = r.workerProcess(t, id, dir, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"JELLYSCALE_TEST_SLOTS=2", "JELLYSCALE_TEST_CHUNK=4", "JELLYSCALE_TEST_HELP_BELOW=1000",
-				"JELLYSCALE_TEST_HEARTBEAT=200ms", "JELLYSCALE_TEST_LEASE=3s")
+				"JELLYSCALE_TEST_SLOTS=2", "JELLYSCALE_TEST_CHUNK=4", "JELLYSCALE_TEST_HELP_BELOW=1000")
 		}
 		j := r.jobs(t)
 		_, timings[n] = r.playThrough(t, j, psid(0), 0, filmSegments)

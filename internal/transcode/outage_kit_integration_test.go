@@ -151,7 +151,7 @@ func newStack(t *testing.T, workers int, env ...string) *stack {
 
 // replicaJobs is a stream replica of its own: the pool goes through the replica proxy.
 func (s *stack) replicaJobs() *Jobs {
-	pool, err := dbtest.OpenDSN(context.Background(), s.replica.DSN())
+	pool, err := dbtest.OpenDSN(context.Background(), s.replica.DSN(), withSQLTracer(s.r.sqlErrors, "replica"))
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -172,10 +172,17 @@ func (s *stack) addWorker(env ...string) *outageWorker {
 	// that must see the pool as production opens it (a first use of a statement
 	// is a prepare and an execute, two round trips) passes productionPool.
 	mode := "&default_query_exec_mode=exec"
+	wantsSweep := false
 	for _, e := range env {
 		if e == productionPool {
 			mode = ""
 		}
+		if strings.HasPrefix(e, "JELLYSCALE_TEST_SWEEP_EVERY=") {
+			wantsSweep = true
+		}
+	}
+	if !wantsSweep {
+		s.r.holdSweepTurns(t)
 	}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+w.id, "JELLYSCALE_TEST_SEGMENTS="+s.seg, "JELLYSCALE_TEST_SCRATCH="+s.r.scratch,
@@ -198,6 +205,7 @@ func (s *stack) addWorker(env ...string) *outageWorker {
 		}
 	})
 	t.Cleanup(func() { w.kill() })
+	s.r.dumpOnFailure(t)
 	s.workers = append(s.workers, w)
 	waitFor(t, "worker "+w.id+" to hold its lock and register", 30*time.Second, func() bool { return s.r.locked(w.id) })
 	return w

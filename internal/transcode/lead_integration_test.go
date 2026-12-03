@@ -75,15 +75,18 @@ func (r *rig) keepWatching(t *testing.T, j *Jobs, psid string) (stop func()) {
 // asking, being stopped is no stall, no idleness and no abandonment of its
 // scratch directory; once they stop asking it ends as any job does.
 func TestAJobPausesAtItsLeadAndResumes(t *testing.T) {
+	// Longer than one production heartbeat (3 s) so the paused job's beat
+	// touches its scratch directory and resets its stall timer before either
+	// fires, while shorter than the 8 s wait below.
 	old := scratchIdle
-	scratchIdle = 2 * time.Second
+	scratchIdle = 5 * time.Second
 	defer func() { scratchIdle = old }()
 	r := newRig(t, nil)
 	var logs logBuffer
 	r.worker(t, func(w *Worker) {
 		w.Log = logs.logger()
 		w.Lead = 12 * time.Second // Segments 0 to 2.
-		w.Stall = 2 * time.Second
+		w.Stall = 5 * time.Second
 		w.Idle = 5 * time.Second
 	})
 	j := r.jobs(t)
@@ -94,7 +97,7 @@ func TestAJobPausesAtItsLeadAndResumes(t *testing.T) {
 	stopWatching := r.keepWatching(t, j, psid(0))
 	// Longer than the stall check, the idle timer and the scratch sweep allow.
 	other := &Worker{Scratch: r.scratch}
-	for end := time.Now().Add(7 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
 		other.clearScratch()
 	}
 	if !r.paused() || r.next(t) != 3 || r.stored(3) {
@@ -337,33 +340,11 @@ func TestAPausedCopyFromS3ResumesAndMakesTheSameSegments(t *testing.T) {
 			if failed := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed'"); failed != 0 {
 				t.Fatalf("%d jobs failed", failed)
 			}
-			// A slow runner can hold a renewal past the rig's 3 s lease; the
-			// waiting viewer then rightly starts a replacement. Only that
-			// give-up may replace the job: a pause or resume bug may not.
-			if bad := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state NOT IN ('done', 'cancelled')"); bad != 0 {
-				t.Fatalf("%d jobs neither done nor cancelled", bad)
+			if n := r.count(t, "SELECT count(*) FROM transcode_jobs"); n != 1 {
+				t.Fatalf("%d jobs, want the one that paused", n)
 			}
-			switch n := r.count(t, "SELECT count(*) FROM transcode_jobs"); n {
-			case 1:
-				if id := mustScalar(t, r, "SELECT id::text FROM transcode_jobs"); id != held {
-					t.Fatalf("job %s was replaced by %s without a recorded give-up", held, id)
-				}
-			case 2:
-				if r.count(t, "SELECT count(*) FROM transcode_jobs WHERE id = "+held) != 1 {
-					t.Fatalf("the job that paused (%s) is not one of the two jobs", held)
-				}
-				if state := mustScalar(t, r, "SELECT state FROM transcode_jobs WHERE id = "+held); state != "cancelled" {
-					t.Fatalf("the job that paused ended %s, want cancelled", state)
-				}
-				reason := mustScalar(t, r, "SELECT COALESCE(error, '') FROM transcode_jobs WHERE id = "+held)
-				if !strings.Contains(reason, "the lease was not renewed in time") {
-					t.Fatalf("the job that paused was replaced for %q, not an unanswered renewal", reason)
-				}
-			default:
-				t.Fatalf("%d jobs, want the one that paused or one replacement after an unanswered renewal", n)
-			}
-			if overlap := r.count(t, "SELECT count(*) FROM transcode_jobs a JOIN transcode_jobs b ON a.id < b.id WHERE COALESCE(a.ended_at, now()) > b.created_at"); overlap != 0 {
-				t.Fatalf("%d pairs of jobs overlapped, want the one that paused", overlap)
+			if id := mustScalar(t, r, "SELECT id::text FROM transcode_jobs"); id != held {
+				t.Fatalf("job %s was replaced by %s", held, id)
 			}
 			// A run from the start, with no bound, in a fresh store.
 			waitFor(t, "the paused job to end", 30*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
