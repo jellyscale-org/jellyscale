@@ -23,5 +23,5 @@
   "dependsOn": [
     "JS-311"
   ],
-  "notes": "Octave agreed for a TV set up with only the home address and set its conditions (octave#513, D-20261202-home-address-safeguards). A phone moving between home and away is not here (BL-20261202-phone-home-and-away): a phone uses the home address only when it is set up with it. Don't start Spec until the owner has accepted the home-network risk as stated in D-20261202-home-address-safeguards. Away-from-home limits on a stream are JS-324's."
+  "notes": "Octave agreed for a TV set up with only the home address and set its conditions (octave#513, D-20261202-home-address-safeguards). A phone moving between home and away is not here (BL-20261202-phone-home-and-away): a phone uses the home address only when it is set up with it. The owner accepted the home-network risk (D-20261202-home-address-accepted). Away-from-home limits on a stream are JS-324's."
 }
