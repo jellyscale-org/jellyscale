@@ -5,6 +5,7 @@ package finding_test
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -120,8 +121,10 @@ func TestOneRequestGivesWhereEachFirstLetterStartsAsPeopleReadNames(t *testing.T
 	checkLetters(t, deploy, "shows", "desc", descending(shows))
 }
 
-// No name written in the Latin script lands in "other", whichever of the
-// script's letters starts it.
+var digitsOrLatin = regexp.MustCompile(`^[#A-Z]$`)
+
+// Every name written in the Latin script lands under # or A to Z, whichever of
+// the script's letters starts it.
 func TestNoLatinScriptNameLandsInOther(t *testing.T) {
 	deploy := started(t)
 	count := 0
@@ -138,12 +141,14 @@ func TestNoLatinScriptNameLandsInOther(t *testing.T) {
 	}
 
 	letters := deploy.letters("films", "asc")
-	for index, each := range letters {
-		if each.Letter != "other" {
-			continue
+	if len(letters) == 0 {
+		t.Error("no letters for the Latin-script names")
+	}
+	for _, each := range letters {
+		if !digitsOrLatin.MatchString(each.Letter) {
+			jumped := deploy.page("films", url.Values{"from": {each.From}, "limit": {"200"}})
+			t.Errorf("Latin-script names under %q, want only # and A to Z; from there: %q", each.Letter, names(jumped.entries))
 		}
-		jumped := deploy.page("films", url.Values{"from": {letters[index].From}, "limit": {"200"}})
-		t.Errorf("Latin-script names under \"other\", from: %q", names(jumped.entries))
 	}
 	if got := len(deploy.all("films", "name", "asc", 200)); got != count {
 		t.Errorf("the list holds %d of the %d films", got, count)

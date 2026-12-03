@@ -23,29 +23,33 @@ import (
 func TestTitlesStoredBeforeSortFactsAreInOrderAfterTheUpgrade(t *testing.T) {
 	deploy := newDeployment(t)
 	applyMigrationsBefore(t, deploy.db, "0010_")
-	// The titles an older release's scans left: id, kind, parent, name, year, created, hidden.
+	// The titles an older release's scans left. Neither the ids nor the shows' own
+	// places in the order made agree with the added order, so that only the
+	// migration can give it: The Echo was made before Delta and got the newest
+	// listed episode, and Delta's newest episode is hidden.
 	runSQL(deploy, `INSERT INTO items (id, kind, parent_id, name, year, created, season, episode, hidden_since) VALUES
-		('10000000-0000-4000-8000-000000000001', 'film', NULL, 'The Zephyr', 1990, 1, NULL, NULL, NULL),
-		('10000000-0000-4000-8000-000000000002', 'show', NULL, 'Delta', 2000, 2, NULL, NULL, NULL),
-		('10000000-0000-4000-8000-000000000003', 'film', NULL, 'Mellow', NULL, 3, NULL, NULL, NULL),
-		('10000000-0000-4000-8000-000000000004', 'season', '10000000-0000-4000-8000-000000000002', '', NULL, 4, 1, NULL, NULL),
+		('10000000-0000-4000-8000-000000000093', 'film', NULL, 'The Zephyr', 1990, 1, NULL, NULL, NULL),
+		('10000000-0000-4000-8000-000000000022', 'show', NULL, 'The Echo', 2000, 2, NULL, NULL, NULL),
+		('10000000-0000-4000-8000-000000000091', 'film', NULL, 'Mellow', NULL, 3, NULL, NULL, NULL),
+		('10000000-0000-4000-8000-000000000004', 'season', '10000000-0000-4000-8000-000000000022', '', NULL, 4, 1, NULL, NULL),
 		('10000000-0000-4000-8000-000000000005', 'episode', '10000000-0000-4000-8000-000000000004', 'One', NULL, 5, 1, 1, NULL),
-		('10000000-0000-4000-8000-000000000006', 'film', NULL, 'Ångström', 2001, 6, NULL, NULL, NULL),
-		('10000000-0000-4000-8000-000000000007', 'show', NULL, 'Echo', 2000, 7, NULL, NULL, NULL),
-		('10000000-0000-4000-8000-000000000008', 'season', '10000000-0000-4000-8000-000000000007', '', NULL, 8, 1, NULL, NULL),
-		('10000000-0000-4000-8000-000000000009', 'episode', '10000000-0000-4000-8000-000000000008', 'One', NULL, 9, 1, 1, NULL),
-		('10000000-0000-4000-8000-000000000010', 'episode', '10000000-0000-4000-8000-000000000004', 'Two', NULL, 10, 1, 2, now()),
-		('10000000-0000-4000-8000-000000000011', 'film', NULL, 'Gone', 2001, 11, NULL, NULL, now())`)
+		('10000000-0000-4000-8000-000000000077', 'show', NULL, 'Delta', 2000, 6, NULL, NULL, NULL),
+		('10000000-0000-4000-8000-000000000007', 'season', '10000000-0000-4000-8000-000000000077', '', NULL, 7, 1, NULL, NULL),
+		('10000000-0000-4000-8000-000000000008', 'episode', '10000000-0000-4000-8000-000000000007', 'One', NULL, 8, 1, 1, NULL),
+		('10000000-0000-4000-8000-000000000009', 'episode', '10000000-0000-4000-8000-000000000004', 'Two', NULL, 9, 1, 2, NULL),
+		('10000000-0000-4000-8000-000000000010', 'episode', '10000000-0000-4000-8000-000000000007', 'Two', NULL, 10, 1, 2, now()),
+		('10000000-0000-4000-8000-000000000092', 'film', NULL, 'Ångström', 2001, 11, NULL, NULL, NULL),
+		('10000000-0000-4000-8000-000000000012', 'film', NULL, 'Gone', 2001, 12, NULL, NULL, now())`)
 	deploy.serve()
 	deploy.signIn()
 
 	checkLetters(t, deploy, "films", "asc", []group{{"A", []string{"Ångström"}}, {"M", []string{"Mellow"}}, {"Z", []string{"The Zephyr"}}})
+	checkLetters(t, deploy, "shows", "asc", []group{{"D", []string{"Delta"}}, {"E", []string{"The Echo"}}})
 	if got := names(deploy.all("films", "added", "asc", 0)); !slices.Equal(got, []string{"The Zephyr", "Mellow", "Ångström"}) {
 		t.Errorf("films in the order added: %q", got)
 	}
-	// Delta's newest episode is hidden, so Echo's is the newest listed.
-	if got := names(deploy.all("shows", "added", "desc", 0)); !slices.Equal(got, []string{"Echo", "Delta"}) {
-		t.Errorf("shows newest first: %q, want Echo then Delta", got)
+	if got := names(deploy.all("shows", "added", "desc", 0)); !slices.Equal(got, []string{"The Echo", "Delta"}) {
+		t.Errorf("shows newest first: %q, want The Echo then Delta", got)
 	}
 }
 

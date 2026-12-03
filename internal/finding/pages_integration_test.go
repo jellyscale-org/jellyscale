@@ -3,6 +3,7 @@
 package finding_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -88,13 +89,15 @@ func TestListsComeInPagesThatNeitherRepeatNorSkipATitle(t *testing.T) {
 		t.Errorf("450 films read 60 a page: %d entries, want each once in order; got %v", len(got), got)
 	}
 
-	// A title is added before the pages read so far, and later one that was read goes.
+	// A title is added before the pages read so far. Later one that was read goes,
+	// and so does the one next points at.
 	seen := names(first.entries)
 	deploy.put("Aaa Newcomer (2001).mkv")
 	deploy.scan()
 	second := deploy.page("films", url.Values{"from": {first.next}})
 	seen = append(seen, names(second.entries)...)
 	deploy.remove("Page 0002 (2001).mkv")
+	deploy.remove("Page 0121 (2001).mkv")
 	deploy.scan()
 	cursor := second.next
 	for cursor != "" {
@@ -105,10 +108,15 @@ func TestListsComeInPagesThatNeitherRepeatNorSkipATitle(t *testing.T) {
 			t.Fatal("the list never ended")
 		}
 	}
-	if !slices.Equal(seen, want) {
-		t.Errorf("pages read while a title was added and another removed: %d entries, want the 450 each once: %v", len(seen), seen)
+	kept := slices.DeleteFunc(slices.Clone(want), func(name string) bool { return name == "Page 0121" })
+	if !slices.Equal(seen, kept) {
+		t.Errorf("pages read while titles came and went: %d entries, want each of the other 449 once: %v", len(seen), seen)
 	}
 
+	// The padding changes nothing but the length: a shorter padded cursor is taken.
+	if got := deploy.get("/api/v1/films?" + url.Values{"from": {padded(t, first.next, 900)}}.Encode()); got.status != http.StatusOK {
+		t.Errorf("a padded cursor under 1024 characters: status %d, want 200: %s", got.status, got.body)
+	}
 	refused := map[string]url.Values{
 		"limit 0":                    {"limit": {"0"}},
 		"limit 201":                  {"limit": {"201"}},
@@ -118,7 +126,7 @@ func TestListsComeInPagesThatNeitherRepeatNorSkipATitle(t *testing.T) {
 		"an unknown order":           {"order": {"up"}},
 		"a parameter given twice":    {"limit": {"10", "10"}},
 		"a cursor that is none":      {"from": {"not-a-cursor"}},
-		"a cursor longer than 1024":  {"from": {strings.Repeat("A", 1025)}},
+		"a cursor longer than 1024":  {"from": {padded(t, first.next, 1025)}},
 		"a cursor of another sort":   {"sort": {"year"}, "from": {first.next}},
 		"a cursor of another order":  {"order": {"desc"}, "from": {first.next}},
 		"a cursor of added, by name": {"from": {deploy.page("films", url.Values{"sort": {"added"}}).next}},
@@ -131,6 +139,19 @@ func TestListsComeInPagesThatNeitherRepeatNorSkipATitle(t *testing.T) {
 	if got := deploy.get("/api/v1/films?limit=" + strconv.Itoa(1)); got.status != http.StatusOK {
 		t.Errorf("the smallest page: status %d, want 200: %s", got.status, got.body)
 	}
+}
+
+// padded is the cursor with spaces inside its JSON, which keep what it says, until
+// it is at least length characters. A cursor is base64url of JSON.
+func padded(t *testing.T, cursor string, length int) string {
+	t.Helper()
+	content, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(cursor, "="))
+	if err != nil || !json.Valid(content) {
+		t.Fatalf("the cursor %q is not base64url of JSON: %v", cursor, err)
+	}
+	spaces := base64.RawURLEncoding.DecodedLen(length) + 1 - len(content)
+	longer := string(content[:1]) + strings.Repeat(" ", max(spaces, 0)) + string(content[1:])
+	return base64.RawURLEncoding.EncodeToString([]byte(longer))
 }
 
 func wantInvalid(t *testing.T, label string, got answer) {

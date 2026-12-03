@@ -40,7 +40,7 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	deploy.scan()
 	deploy.put("The Elm (1987).mkv", episodeKey("The Valley (2012)", "The Valley (2012)", 1))
 	deploy.scan()
-	deploy.put("Fir.mkv", "Gone (2001).mkv")
+	deploy.put("Fir.mkv", "Gone (2001).mkv", episodeKey("Quarry (2001)", "Quarry (2001)", 1))
 	deploy.scan()
 	deploy.put("Harbour Song (1999).mkv")
 	deploy.scan()
@@ -62,9 +62,10 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 	if got := names(deploy.all("shows", "added", "desc", 0)); !slices.Equal(got, []string{"Brook", "meadow", "The Valley", "Orchard"}) {
 		t.Errorf("shows newest first, after Brook got an episode: %v", got)
 	}
-	// Brook's newest episode and one film go; one film is renamed; one gets a second version.
+	// Brook's newest episode, one film and every episode of Quarry go; one film is renamed; one gets a second version.
 	deploy.remove(episodeKey("Brook", "Brook", 2))
 	deploy.remove("Gone (2001).mkv")
+	deploy.remove(episodeKey("Quarry (2001)", "Quarry (2001)", 1))
 	deploy.rename("alder (1999).mkv", "Yew (1999).mkv")
 	deploy.put("Cedar (2005) - 1080p.mkv")
 	deploy.scan()
@@ -121,6 +122,10 @@ func TestFilmsAndShowsListEveryListedTitleInEachOrder(t *testing.T) {
 			}
 		}
 	}
+	// No other show starts with Q, so a hidden Quarry would show as a letter too.
+	checkLetters(t, deploy, "shows", "asc", []group{
+		{"B", []string{"Brook"}}, {"M", []string{"meadow"}}, {"O", []string{"Orchard"}}, {"V", []string{"The Valley"}},
+	})
 	// With no sort or order, a list is by name, ascending.
 	var plain struct {
 		Films []map[string]any `json:"films"`
