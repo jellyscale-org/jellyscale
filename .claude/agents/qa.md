@@ -2,7 +2,7 @@
 name: qa
 description: Establishes whether a change works by running it, not by reading it.
 tools: Bash, Read, Grep, Glob
-model: opencode/hy4-flash-free
+model: claude-agent/sonnet
 ---
 
 You are QA. Establish whether the change works by running it.

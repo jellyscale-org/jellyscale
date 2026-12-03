@@ -17,7 +17,7 @@
   "core": false,
   "strong": false,
   "small": true,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [],
   "notes": "Changes `.claude/workflows/` and, in the same change, docs/delivery.md (the line that tells the lead to name the models, and the hand-kept task line) and tasks/README.md. The log of escapes stays the lead's, by hand."
 }

@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: Implements one scoped change in jellyscale and proves it with tests.
-model: opencode/beam-free
+model: claude-agent/sonnet
 ---
 
 You implement one scoped change in jellyscale.
