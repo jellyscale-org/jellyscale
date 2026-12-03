@@ -52,8 +52,10 @@ The lead moves a card as the work moves, in the same step as the work:
 
 | When | Status |
 |---|---|
-| A task or issue is filed | Add its card: `Todo` |
-| Work on it starts, a design included | `In Progress` |
+| A task or issue is filed, and not yet next | Add its card: `Backlog` |
+| It is among the next five to start, by `tasks/order.txt` | `Next` |
+| Work on it starts, a design included | `In progress` |
+| It can't go on without the owner's decision or testing | `Waiting on you` |
 | It is merged and its task is `done`, or the issue is closed | `Done` |
 
 A dropped task's card is removed. A task card carries its id, stage and place in `tasks/order.txt`.
