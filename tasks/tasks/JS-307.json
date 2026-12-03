@@ -1,16 +1,13 @@
 {
   "id": "JS-307",
-  "title": "Octave can run a working jellyscale of any main-line build to build against",
+  "title": "An Octave developer runs a jellyscale of any main-line build, with films, and signs in",
   "phase": 1,
-  "description": "Serves PRODUCT.md, The API: \"Octave always has something to build against once the new contract is published: a working server for every change to it.\" Octave paused building against the earlier contract; it needs a server it can run itself. This is the first stop: with it, Octave builds sign-in and browsing again.",
+  "description": "Serves PRODUCT.md, The API: \"Octave always has something to build against once the new contract is published: a working server for every change to it.\" With it, Octave builds sign-in and browsing again.",
   "acceptanceCriteria": [
     "From published instructions, an Octave developer starts a server of any main-line build on their own machine in minutes, with a small collection of films and shows, without asking anyone, without any outside account and without anything private.",
     "The same instructions give a working sign-in through an identity provider on that machine, with ready-made people: an operator, a viewer, and one who is not let in. A browser and an Android phone emulator can sign in with each.",
-    "The developer can make that provider stop answering and shut a person out, and see what their app is then told.",
     "Nothing that makes testing easy works on a server an operator installs: no build has a way to sign in that skips the identity provider.",
-    "The collection holds the kinds of film the server handles so far, and grows as later tasks add kinds (several versions, tracks in several languages, subtitles of each kind, HDR).",
-    "Each contract change on main is served by the build that publishes it.",
-    "Octave gets an issue saying the server is ready to build against again, with what it serves so far."
+    "The collection holds the kinds of film the server handles so far, and grows as later tasks add kinds (several versions, tracks in several languages, subtitles of each kind, HDR)."
   ],
   "domains": [
     "Contract",
@@ -22,7 +19,7 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-306"
+    "JS-365"
   ],
   "notes": "First stop of the plan. The test films are made for the purpose, never taken from anyone's collection. An Android TV app can sign in only from JS-311, so at this stop it can't browse (D-20261128-idp-and-admin-plan). On the emulator a one-time login code from the test provider may stand in for a passkey (D-20261128-signin-answers). A browser already signed in to the provider asks only for Allow, as that person, so the instructions say how to change from one ready-made person to another. The address of any running jellyscale goes to the Octave web session directly, never on GitHub (D-20261129-addresses-by-direct-message)."
 }
