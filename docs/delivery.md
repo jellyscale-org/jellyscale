@@ -13,7 +13,7 @@ Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`
 **Every other task** runs the `build` workflow (`.claude/workflows/build.js`):
 
 1. **Spec.** A spec writer turns the criteria into checks and shows each fails today. It may sharpen a criterion, never weaken one. The checks are then locked.
-2. **Check.** One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? A blocker or major sends the checks back once. A blocker left after that stops the run.
+2. **Check.** One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? Check refuses, as a blocker, a spec in which a criterion has neither a check nor an entry saying why it can't be checked, and a new integration test that proves what an existing one proves. A blocker or major sends the checks back once. A blocker left after that stops the run.
 3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Disputing a locked check stops the run; the lead settles it from evidence. An implementer who finds a bug in a locked check fixes it with a blind reviewer's sign-off and reports it, and the run goes on.
 4. **Verify,** side by side:
    - **Run,** for a `strong` task: each criterion tried by hand. The checks and the whole affected packages run on the pull request.
@@ -21,7 +21,7 @@ Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`
    - **UX review,** for a task with `ux`.
 5. **Fix.** One round, for findings with evidence, at their cause. Only the reviewers whose findings were fixed look again. Evidenced findings left after that send the task back to Spec.
 
-A blocker or major needs evidence that runs: a failing test, or a command with its output. Without it the finding is a minor, except a rule of AGENTS.md or docs/testing.md that the diff breaks (shown by the diff) and, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing): that is a major, and the check is not locked until it is fixed. Minors never start a fix round and are not filed: the lead fixes one in the same change when that takes minutes, and the rest are dropped (D-20261202-workflow-fable).
+A finding needs evidence that runs: a failing test, or a command with its output. Without it the finding is dropped: it starts nothing, and the run lists it as dropped. A rule of AGENTS.md or docs/testing.md that the diff breaks is a major, shown by the diff; so is, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing). Minors never start a fix round and are not filed: the lead fixes one in the same change when that takes minutes, and the rest are dropped (D-20261202-workflow-fable).
 
 **Flags on a task**
 
@@ -41,7 +41,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 **After each task**
 
 - Set the task's `status` to `done` (or `dropped`) in its file.
-- Append one line per task, and one per defect that got past the reviews, to `.results/tasks.jsonl` ([tasks/README.md](../tasks/README.md) has the shape).
+- The run writes the task's line to `.results/tasks.jsonl` itself. Append one line by hand for each defect that got past the reviews, and for a small task, which has no run ([tasks/README.md](../tasks/README.md) has the shapes).
 - Bring the product owner, in one brief, the evidenced blockers and majors left unfixed and any untriaged issue from Octave.
 
 ## The board
@@ -64,29 +64,30 @@ Every hour the lead's scheduled check looks for new, updated or closed issues: j
 
 ## Models
 
-Every model that edits a checkout is Claude Sonnet or Claude Opus. Free models only read (D-20261202-workflow-fable).
+Every model that edits a checkout's tracked files is Claude Sonnet or Claude Opus. Free models only read (D-20261202-workflow-fable).
 
 | Work | Model |
 |---|---|
-| Build and Fix | `claude-agent/sonnet`, high |
+| Spec, Build and Fix | `claude-agent/sonnet`, high |
 | Check and blind review | `claude-agent/sonnet`, high |
-| Spec, design, UX review | `claude-agent/haiku`, max effort |
+| Design, UX review | `claude-agent/haiku`, max effort |
 | A `core` task | Check and blind review on `claude-agent/opus`, high |
-| A `strong` task | Check, Build, Fix and blind review on `claude-agent/opus`, high |
+| A `strong` task | Spec, Check, Build, Fix and blind review on `claude-agent/opus`, high |
 | Product owner, tech lead, advisor | `claude-agent/opus`, high |
+| Running scripts and fixed commands: snapshots, file lists, the task log | `claude-agent/haiku` |
 | Reading logs, searching, summarising a run | A free model, read-only: `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free` |
 
 - A free model never edits a checkout and never runs the checks that decide a task. Check any "missing" or "not found" claim it makes, and any research claim, against the source.
 - Never give a free model a credential or private data, or work on the owner's servers: a free tier may keep what it is sent.
 - Opus also takes what Sonnet fails twice.
-- Until `.claude/workflows/build.js` names these models itself (JS-356), start it with `models` set for the implementer and qa.
+- `.claude/workflows/build.js` names these models itself, and runs QA as a review. Its snapshots, file lists and task line are fixed scripts, run on Haiku (D-20261203-haiku-runs-scripts).
 - Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
 - A defect a review should have caught is recorded in `.results/tasks.jsonl` and brought to the product owner.
 
 ## Running it
 
 - **Roles** are files in `.claude/agents/`: `spec-writer`, `implementer`, `qa`, `adversarial-reviewer`, `designer`, `ux-reviewer`, `product-owner`, `tech-lead`, `advisor`. The workflow tells each agent to read its role file first; when you start one by hand, do the same. Keep reviewers blind.
-- **The workflow** is started with the Workflow tool as `build`, with `{ task, acceptance, tests, id, root, domains, ux, core, strong }`. `root` is the task's worktree, and `models` overrides a role's model for one run, as when the free models are out of allowance. It stops and returns when a check is disputed or a blocker stands; the lead settles it from evidence, corrects a wrong check, and resumes with `resolved`.
+- **The workflow** is started with the Workflow tool as `build`, with `{ task, acceptance, tests, id, root, domains, ux, core, strong }`. `root` is the task's worktree, and `models` overrides a role's model for one run. It stops and returns when a check is disputed or a blocker stands; the lead settles it from evidence, corrects a wrong check, and resumes with `resolved`.
 - **Model names** above are OpenCode's (`provider/model`), the harness the lead usually runs in. `CLAUDE.md` gives the names for Claude Code alone.
 - **Skills:** tell a role to load a skill it needs by name; don't rely on it choosing one.
 - **The advisor** is for the lead alone, when stuck after two attempts on the same question, at most once per task. Send only the question, the constraints and the least evidence.
