@@ -4,7 +4,7 @@ jellyscale is being rebuilt: a new plan and new server code, with only the video
 
 | | State |
 |---|---|
-| The new server | Nothing built. The plan is in `tasks/`, in `tasks/order.txt` order |
+| The new server | Being built: see below. The plan is in `tasks/`, in `tasks/order.txt` order |
 | The video engine | In the tree, with its tests. It still carries some of the earlier server's shapes; the new worker scans and reads films, but playback jobs are not wired ([engine/gaps.md](engine/gaps.md)) |
 | The earlier server | Removed from the tree (D-20261128-remove-old-server). The tag `pre-rebuild` keeps it, with its documents, and builds it. `main` builds the new API and worker roles, but no playback is served |
 | Octave | Asked to pause building against the earlier contract until a new one is published |
@@ -12,9 +12,9 @@ jellyscale is being rebuilt: a new plan and new server code, with only the video
 
 ## What is built
 
-Nothing of the new server. This section lists each capability as it lands, in the words of PRODUCT.md.
+This section lists each capability of the new server as it lands, in the words of PRODUCT.md.
 
-- **Sign in and watch — the API and the `api` start (JS-301):** an app can learn that jellyscale runs at an address, which versions it serves and what each version offers, without signing in; a developer can read the published contract from the running server. An operator starts the `api` role with one configuration file, and replicas agree on a database before any of them answers. No viewer data is served yet.
+- **Sign in and watch — the API and the `api` start (JS-301):** an app can learn that jellyscale runs at an address, which versions it serves and what each version offers, without signing in; a developer can read the published contract from the running server. An operator starts the `api` role with one configuration file, and replicas agree on a database before any of them answers.
 - **Sign in and watch — where films are kept:** an operator declares each place films are kept, and the place for what the server makes, on a local disk or in object storage, each with its own credentials from the environment, and `jellyscale location check` says before rollout what would be refused and which places answer. No role writes a place yet.
 
 ### Collection

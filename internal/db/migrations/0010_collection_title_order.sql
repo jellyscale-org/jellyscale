@@ -8,6 +8,9 @@ ALTER TABLE items
     ADD COLUMN sort_group text,
     ADD COLUMN added_order bigint NOT NULL DEFAULT 0;
 
+-- Before the shows' order is worked out, which looks titles up by their parent.
+CREATE INDEX items_parent_idx ON items (parent_id);
+
 -- A film is added when first listed; a show with its newest listed episode.
 UPDATE items SET added_order = created WHERE kind = 'film';
 UPDATE items s SET added_order = COALESCE((SELECT max(e.created) FROM items e
@@ -32,6 +35,5 @@ CREATE INDEX items_added_idx ON items (kind, added_order, id)
     WHERE kind IN ('film', 'show') AND hidden_since IS NULL AND merged_into IS NULL;
 CREATE INDEX items_letter_idx ON items (kind, sort_group, sort_name, id)
     WHERE kind IN ('film', 'show') AND hidden_since IS NULL AND merged_into IS NULL;
-CREATE INDEX items_parent_idx ON items (parent_id);
 
 UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 10);

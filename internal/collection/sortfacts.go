@@ -22,12 +22,27 @@ var sortLetters = strings.NewReplacer(
 	"ø", "o", "ł", "l", "æ", "ae", "œ", "oe", "ß", "ss", "ẞ", "ss", "ı", "i", "đ", "d", "ð", "d",
 	"ħ", "h", "ŧ", "t", "ŋ", "n", "þ", "th", "ə", "e", "ǝ", "e", "ɛ", "e")
 
+// tatweel only stretches an Arabic word.
+const tatweel = '\u0640'
+
+// invisible are the characters that are not seen, such as a soft hyphen, a
+// zero-width non-joiner and a variation selector.
+var invisible = []*unicode.RangeTable{unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point}
+
 // sortFacts is a name as a list sorts it, as people read it, and the letter it
 // is found under: #, A to Z, or other.
 func sortFacts(name string) (sortName, group string) {
-	read := strings.Map(withoutAccents, norm.NFKD.String(strings.ToLower(name)))
-	words := strings.Fields(strings.Map(sortRune, sortLetters.Replace(read)))
-	sortName = strings.Join(withoutArticle(words), " ")
+	// Lower case again: decomposing a sign such as № gives capitals.
+	decomposed := strings.ToLower(norm.NFKD.String(strings.ToLower(name)))
+	read := strings.Map(sortRune, sortLetters.Replace(strings.Map(withoutAccents, decomposed)))
+	var words []string
+	for _, word := range strings.Fields(read) {
+		// A mark with no letter or digit to sit on is not part of a name.
+		if word = strings.TrimLeftFunc(word, unicode.IsMark); word != "" {
+			words = append(words, word)
+		}
+	}
+	sortName = norm.NFC.String(strings.Join(withoutArticle(words), " "))
 	if len(sortName) > SortNameBytes {
 		// A letter cut in two is dropped.
 		sortName = strings.ToValidUTF8(sortName[:SortNameBytes], "")
@@ -42,13 +57,15 @@ func withoutAccents(letter rune) rune {
 	return letter
 }
 
-// sortRune keeps letters and digits; a sign becomes a space, as does a Latin
-// letter that is still not a to z.
+// sortRune keeps letters, their marks and digits, and removes what is not seen
+// as part of a word. A sign becomes a space, as does a Latin letter that is still
+// not a to z.
 func sortRune(letter rune) rune {
 	switch {
-	case letter == '\'' || letter == '’':
+	case letter == '\'' || letter == '’' || letter == tatweel || unicode.In(letter, invisible...):
 		return -1
-	case letter >= 'a' && letter <= 'z':
+	// The Japanese long vowel mark belongs to no script of its own.
+	case letter >= 'a' && letter <= 'z' || letter == 'ー' || unicode.IsMark(letter):
 		return letter
 	case unicode.IsLetter(letter) && unicode.In(letter, unicode.Latin, unicode.Common):
 		return ' '

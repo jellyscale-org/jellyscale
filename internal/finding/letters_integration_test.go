@@ -70,7 +70,7 @@ func descending(groups []group) []group {
 // letters that don't decompose, digits, signs and other scripts.
 func TestOneRequestGivesWhereEachFirstLetterStartsAsPeopleReadNames(t *testing.T) {
 	films := []group{
-		{"#", []string{"★★★", "10 Lanterns", "The 100"}},
+		{"#", []string{"◆✚◆", "10 Lanterns", "The 731"}},
 		{"A", []string{"A I Lights", "Æon Row", "An X Corner", "Ångström Road", "Anvil Bay"}},
 		{"D", []string{"Ðawn Pier", "Đelta Walk"}},
 		{"E", []string{"ECHO Hall", "Əmber Way"}},
@@ -85,7 +85,7 @@ func TestOneRequestGivesWhereEachFirstLetterStartsAsPeopleReadNames(t *testing.T
 		{"W", []string{"!Women Night"}},
 		{"X", []string{"The X Ridge"}},
 		{"Z", []string{"zebra Way"}},
-		{"other", []string{"Тихий Дон"}},
+		{"other", []string{"Квелта Орум"}},
 	}
 	// "A I Lights" is what the file "A.I. Lights" is named.
 	shows := []group{
