@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261202-phone-home-and-away",
+  "date": "2026-12-02",
+  "title": "A phone signed in away uses the home address when it is at home",
+  "source": "Octave #513",
+  "description": "A phone signed in on the HTTPS address would switch to the operator's home address at home, saving the operator's upload and proxy. Needs the server to tell a signed-in app its home address only over HTTPS, a separate sign-in for the home address, and a way for the app to confirm the home address is the same server before it sends anything. Until then a phone stays on HTTPS everywhere, or uses only the home address it was set up with.",
+  "bringBack": "Octave's phone app has started and Octave's owner has approved one sign-in using two addresses; or operators are seen to need it for their upload.",
+  "status": "open",
+  "notes": "The home-only sign-in is already built in JS-361."
+}
