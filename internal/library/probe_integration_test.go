@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -34,12 +33,13 @@ func TestProbeReportsVideoDuration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var video media.MediaStream
-		for _, s := range probe.Streams {
-			if s.Type == "Video" {
-				video = s
-			}
+		if probe.Picture == nil {
+			t.Fatalf("%s: no picture", name)
 		}
+		if probe.Picture.LengthMs < 1_900 || probe.Picture.LengthMs > 2_100 {
+			t.Errorf("%s: picture LengthMs %d, want about 2000", name, probe.Picture.LengthMs)
+		}
+		video := probe.Reading().Streams()[0]
 		if video.DurationTicks < 19_000_000 || video.DurationTicks > 21_000_000 {
 			t.Errorf("%s: video DurationTicks %d, want about 20000000", name, video.DurationTicks)
 		}
@@ -58,14 +58,15 @@ func TestProbeRecordsLevelFieldOrderAndRange(t *testing.T) {
 		args      []string
 		level     int
 		interlace bool
+		hdr       string
 		rangeType string
 		transfer  string
 	}{
-		{"plain", nil, 10, false, "SDR", ""},
-		{"level", []string{"-level", "5.2"}, 52, false, "SDR", ""},
-		{"interlaced", []string{"-vf", "interlace=scan=tff", "-flags", "+ilme+ildct"}, -1, true, "SDR", ""},
-		{"hdr", []string{"-x264-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"}, 10, false, "HDR10", "smpte2084"},
-		{"hlg", []string{"-x264-params", "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc"}, 10, false, "HLG", "arib-std-b67"},
+		{"plain", nil, 10, false, "sdr", "SDR", ""},
+		{"level", []string{"-level", "5.2"}, 52, false, "sdr", "SDR", ""},
+		{"interlaced", []string{"-vf", "interlace=scan=tff", "-flags", "+ilme+ildct"}, -1, true, "sdr", "SDR", ""},
+		{"hdr", []string{"-x264-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"}, 10, false, "hdr10", "HDR10", "smpte2084"},
+		{"hlg", []string{"-x264-params", "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc"}, 10, false, "hlg", "HLG", "arib-std-b67"},
 	}
 	for _, c := range cases {
 		file := filepath.Join(t.TempDir(), "v.mkv")
@@ -78,13 +79,19 @@ func TestProbeRecordsLevelFieldOrderAndRange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		video := probe.Streams[0]
-		// Always recorded, even empty, so a scan can tell a film that was never asked.
-		if video.ColorTransfer == nil || *video.ColorTransfer != c.transfer {
-			t.Errorf("%s: ColorTransfer %v, want %q", c.name, video.ColorTransfer, c.transfer)
+		picture := probe.Picture
+		if picture == nil {
+			t.Fatalf("%s: no picture", c.name)
 		}
-		if (video.Level != c.level && c.level >= 0) || video.IsInterlaced != c.interlace || video.VideoRangeType != c.rangeType {
-			t.Errorf("%s: level %v interlaced %v range %v, want %d %v %s", c.name, video.Level, video.IsInterlaced, video.VideoRangeType, c.level, c.interlace, c.rangeType)
+		if picture.Transfer != c.transfer {
+			t.Errorf("%s: Transfer %q, want %q", c.name, picture.Transfer, c.transfer)
+		}
+		if (picture.Level != c.level && c.level >= 0) || picture.Interlaced != c.interlace || picture.HDR() != c.hdr {
+			t.Errorf("%s: level %v interlaced %v hdr %q, want %d %v %s", c.name, picture.Level, picture.Interlaced, picture.HDR(), c.level, c.interlace, c.hdr)
+		}
+		video := probe.Reading().Streams()[0]
+		if video.ColorTransfer == nil || *video.ColorTransfer != c.transfer || video.VideoRangeType != c.rangeType {
+			t.Errorf("%s: engine stream transfer=%v range=%q, want %q %q", c.name, video.ColorTransfer, video.VideoRangeType, c.transfer, c.rangeType)
 		}
 	}
 }
@@ -106,7 +113,7 @@ func TestProbeRecordsBitDepth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := probe.Streams[0].BitDepth; got != c.depth {
+		if got := probe.Picture.BitDepth; got != c.depth {
 			t.Errorf("%s: bit depth %v, want %d", c.pixFmt, got, c.depth)
 		}
 		if !probe.wantsKeyframes() {
@@ -115,8 +122,8 @@ func TestProbeRecordsBitDepth(t *testing.T) {
 	}
 }
 
-// PGS, VobSub and DVB tracks are recorded as image tracks under the names
-// Jellyfin lists them by, and only PGS can be sent to the client as a file.
+// PGS, VobSub and DVB tracks are stored under ffprobe's codec names as image
+// tracks, and converted to the engine's names in Reading.Streams().
 func TestProbeRecordsImageSubtitles(t *testing.T) {
 	testenv.FFmpeg(t)
 	dir := t.TempDir()
@@ -134,22 +141,52 @@ func TestProbeRecordsImageSubtitles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index, want := range map[int]map[string]any{
-		1: {"Codec": "PGSSUB", "DisplayTitle": "eng - Default - Forced - PGSSUB", "Language": "eng", "Width": 1920.0, "Height": 1080.0, "SupportsExternalStream": true},
-		2: {"Codec": "DVDSUB", "DisplayTitle": "DVDSUB", "Width": 1920.0, "Height": 1080.0, "SupportsExternalStream": false},
-		3: {"Codec": "DVBSUB", "DisplayTitle": "DVBSUB", "SupportsExternalStream": false},
+	streams := probe.Reading().Streams()
+	for pos, want := range []struct {
+		index          int
+		stored         map[string]any
+		engineCodec    string
+		supportsExtern bool
+	}{
+		{
+			index:          1,
+			stored:         map[string]any{"codec": "hdmv_pgs_subtitle", "language": "eng", "width": 1920.0, "height": 1080.0, "default": true, "forced": true},
+			engineCodec:    "PGSSUB",
+			supportsExtern: true,
+		},
+		{
+			index:          2,
+			stored:         map[string]any{"codec": "dvd_subtitle", "width": 1920.0, "height": 1080.0},
+			engineCodec:    "DVDSUB",
+			supportsExtern: false,
+		},
+		{
+			index:          3,
+			stored:         map[string]any{"codec": "dvb_subtitle"},
+			engineCodec:    "DVBSUB",
+			supportsExtern: false,
+		},
 	} {
-		encoded, _ := json.Marshal(probe.Streams[index])
+		encoded, _ := json.Marshal(probe.Tracks[pos])
 		var got map[string]any
 		_ = json.Unmarshal(encoded, &got)
-		want["Index"], want["Type"], want["IsTextSubtitleStream"], want["IsImageSubtitleStream"] = float64(index), "Subtitle", false, true
-		for key, value := range want {
+		want.stored["index"], want.stored["kind"], want.stored["image"] = float64(want.index), "subtitle", true
+		for key, value := range want.stored {
 			if got[key] != value {
-				t.Errorf("stream %d: %s is %v, want %v (%v)", index, key, got[key], value, got)
+				t.Errorf("track %d: %s is %v, want %v (%v)", want.index, key, got[key], value, got)
 			}
 		}
-		if _, has := got["Width"]; index == 3 && has {
-			t.Errorf("stream 3: DVB says no size, and Width is %v", got["Width"])
+		for _, forbidden := range []string{"Type", "DisplayTitle", "SupportsExternalStream", "IsImageSubtitleStream", "text"} {
+			if _, has := got[forbidden]; has {
+				t.Errorf("track %d: unexpected stored key %q in %v", want.index, forbidden, got)
+			}
+		}
+		if _, has := got["width"]; want.index == 3 && has {
+			t.Errorf("track 3: DVB says no size, and width is %v", got["width"])
+		}
+		stream := streams[pos+1]
+		if stream.Codec != want.engineCodec || !stream.IsImage() || stream.SupportsExternalStream != want.supportsExtern {
+			t.Errorf("engine stream %d: codec=%q image=%v external=%v", want.index, stream.Codec, stream.IsImage(), stream.SupportsExternalStream)
 		}
 	}
 }
@@ -182,9 +219,9 @@ func TestProbeRecordsAudioBitrate(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got int64
-		for _, s := range probe.Streams {
-			if s.Type == "Audio" {
-				got = s.BitRate
+		for _, track := range probe.Tracks {
+			if track.Kind == "audio" {
+				got = track.BitRate
 			}
 		}
 		// mp4 reports what the encoder wrote, close to the asked-for rate.
@@ -226,10 +263,9 @@ func chapteredFilm(t *testing.T, file string, extra ...string) {
 	}
 }
 
-// The probe that lists the streams reads the chapters, in Matroska and MP4,
-// with the names and positions Jellyfin 12.4 gives (compat/captures/chapters-12.4.md),
-// on the file's clock: a film whose streams start 2 s late has its chapters
-// where the file says, not moved by that.
+// The probe reads chapters in Matroska and MP4 in whole milliseconds on the
+// file's clock (a film whose streams start 2 s late keeps its chapters where
+// the file says), with nil for an untitled chapter.
 func TestProbeReadsChapters(t *testing.T) {
 	testenv.FFmpeg(t)
 	for _, c := range []struct {
@@ -242,21 +278,18 @@ func TestProbeReadsChapters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []struct {
-			name  string
-			ticks int64
-		}{{"Opening", 0}, {"Middle Part", 200_000_000}, {"Chapter 3", 455_000_000}}
+		want := []media.Chapter{
+			{StartMs: 0, Name: media.Ptr("Opening")},
+			{StartMs: 20_000, Name: media.Ptr("Middle Part")},
+			{StartMs: 45_500, Name: nil},
+		}
 		if len(probe.Chapters) != len(want) {
-			t.Fatalf("%s: %d chapters: %v", c.name, len(probe.Chapters), probe.Chapters)
+			t.Fatalf("%s: %d chapters: %+v", c.name, len(probe.Chapters), probe.Chapters)
 		}
 		for i, w := range want {
 			got := probe.Chapters[i]
-			if got["Name"] != w.name || got["StartPositionTicks"] != w.ticks {
-				t.Errorf("%s: chapter %d is %v, want %s at %d", c.name, i, got, w.name, w.ticks)
-			}
-			// jellyfin-web asks for a chapter's image only when it has a tag.
-			if _, ok := got["ImageTag"]; ok {
-				t.Errorf("%s: chapter %d has an ImageTag", c.name, i)
+			if got.StartMs != w.StartMs || (got.Name == nil) != (w.Name == nil) || (w.Name != nil && *got.Name != *w.Name) {
+				t.Errorf("%s: chapter %d is %+v, want %+v", c.name, i, got, w)
 			}
 		}
 	}
@@ -303,12 +336,12 @@ func TestProbeReadsQuickTimeChapterTrack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(probe.Chapters) != 2 || probe.Chapters[0]["Name"] != "Opening" || probe.Chapters[1]["StartPositionTicks"] != int64(200_000_000) {
-		t.Errorf("chapters %v", probe.Chapters)
+	if len(probe.Chapters) != 2 || probe.Chapters[0].Name == nil || *probe.Chapters[0].Name != "Opening" || probe.Chapters[1].StartMs != 20_000 {
+		t.Errorf("chapters %+v", probe.Chapters)
 	}
-	for _, stream := range probe.Streams {
-		if stream.Type == "Subtitle" {
-			t.Errorf("the chapter track is listed as a subtitle track: %v", stream)
+	for _, track := range probe.Tracks {
+		if track.Kind == "subtitle" {
+			t.Errorf("the chapter track is listed as a subtitle track: %+v", track)
 		}
 	}
 }
@@ -380,34 +413,31 @@ func pointVideoAtTextTrack(t *testing.T, file []byte) []byte {
 
 // dolbyVisionFilms are the films of compat/captures/dolby-vision-12.4.json, by
 // the name they have there.
-var dolbyVisionFilms = map[string]testenv.HDRFilm{
-	"Plain Sdr Film (1990)":            {Base: "sdr"},
-	"Plain Pq Film (1991)":             {Base: "pq"},
-	"Plain Hlg Film (1992)":            {Base: "hlg"},
-	"Plain Plus Film (1993)":           {Base: "pq", HDR10Plus: true},
-	"Dolby Five Film (1994)":           {Base: "pq", DVProfile: 5},
-	"Dolby Seven Film (1995)":          {Base: "pq", DVProfile: 7, DVCompat: 6, DVEnhancement: true},
-	"Dolby Eight One Film (1996)":      {Base: "pq", DVProfile: 8, DVCompat: 1},
-	"Dolby Eight Two Film (1997)":      {Base: "sdr", DVProfile: 8, DVCompat: 2},
-	"Dolby Eight Four Film (1998)":     {Base: "hlg", DVProfile: 8, DVCompat: 4},
-	"Dolby Eight Zero Film (1999)":     {Base: "pq", DVProfile: 8},
-	"Dolby Eight Three Film (2000)":    {Base: "pq", DVProfile: 8, DVCompat: 3},
-	"Dolby Ten Film (2001)":            {Base: "av1", DVProfile: 10, DVCompat: 1},
-	"Dolby Eight One Plus Film (2002)": {Base: "pq", HDR10Plus: true, DVProfile: 8, DVCompat: 1},
-	"Dolby Seven Plus Film (2003)":     {Base: "pq", HDR10Plus: true, DVProfile: 7, DVCompat: 6, DVEnhancement: true},
-	"Dolby Five Plus Film (2004)":      {Base: "pq", HDR10Plus: true, DVProfile: 5},
+var dolbyVisionFilms = map[string]struct {
+	film    testenv.HDRFilm
+	wantHDR string
+}{
+	"Plain Sdr Film (1990)":            {testenv.HDRFilm{Base: "sdr"}, "sdr"},
+	"Plain Pq Film (1991)":             {testenv.HDRFilm{Base: "pq"}, "hdr10"},
+	"Plain Hlg Film (1992)":            {testenv.HDRFilm{Base: "hlg"}, "hlg"},
+	"Plain Plus Film (1993)":           {testenv.HDRFilm{Base: "pq", HDR10Plus: true}, "hdr10-plus"},
+	"Dolby Five Film (1994)":           {testenv.HDRFilm{Base: "pq", DVProfile: 5}, "dolby-vision"},
+	"Dolby Seven Film (1995)":          {testenv.HDRFilm{Base: "pq", DVProfile: 7, DVCompat: 6, DVEnhancement: true}, "dolby-vision"},
+	"Dolby Eight One Film (1996)":      {testenv.HDRFilm{Base: "pq", DVProfile: 8, DVCompat: 1}, "dolby-vision"},
+	"Dolby Eight Two Film (1997)":      {testenv.HDRFilm{Base: "sdr", DVProfile: 8, DVCompat: 2}, "dolby-vision"},
+	"Dolby Eight Four Film (1998)":     {testenv.HDRFilm{Base: "hlg", DVProfile: 8, DVCompat: 4}, "dolby-vision"},
+	"Dolby Eight Zero Film (1999)":     {testenv.HDRFilm{Base: "pq", DVProfile: 8}, "dolby-vision"},
+	"Dolby Eight Three Film (2000)":    {testenv.HDRFilm{Base: "pq", DVProfile: 8, DVCompat: 3}, "dolby-vision"},
+	"Dolby Ten Film (2001)":            {testenv.HDRFilm{Base: "av1", DVProfile: 10, DVCompat: 1}, "dolby-vision"},
+	"Dolby Eight One Plus Film (2002)": {testenv.HDRFilm{Base: "pq", HDR10Plus: true, DVProfile: 8, DVCompat: 1}, "dolby-vision"},
+	"Dolby Seven Plus Film (2003)":     {testenv.HDRFilm{Base: "pq", HDR10Plus: true, DVProfile: 7, DVCompat: 6, DVEnhancement: true}, "dolby-vision"},
+	"Dolby Five Plus Film (2004)":      {testenv.HDRFilm{Base: "pq", HDR10Plus: true, DVProfile: 5}, "dolby-vision"},
 }
 
-// dolbyVisionKeys are the fields of Jellyfin's video stream that say what kind
-// of HDR a film is. A key Jellyfin leaves out is left out here too.
-var dolbyVisionKeys = []string{"VideoRange", "VideoRangeType", "VideoDoViTitle", "DisplayTitle", "DvVersionMajor", "DvVersionMinor",
-	"DvProfile", "DvLevel", "RpuPresentFlag", "ElPresentFlag", "BlPresentFlag", "DvBlSignalCompatibilityId", "Hdr10PlusPresentFlag"}
-
-// The probe labels a film as Jellyfin 12.4 does: the range and its type for
-// SDR, HDR10, HDR10+, HLG and each Dolby Vision profile with the base layer it
-// has, the Dolby Vision fields, the HDR10+ flag, and the display title that
-// carries them.
-func TestProbeLabelsHDRAndDolbyVisionAsJellyfinDoes(t *testing.T) {
+// The probe stores raw HDR and Dolby Vision facts without Jellyfin labels,
+// derives Picture.HDR() from them, and Reading.Streams() reproduces the engine
+// fields the playback decision depends on.
+func TestProbeRecordsHDRAndDolbyVisionAndConvertsForEngine(t *testing.T) {
 	testenv.FFmpeg(t)
 	raw, err := os.ReadFile("../../compat/captures/dolby-vision-12.4.json")
 	if err != nil {
@@ -419,8 +449,9 @@ func TestProbeLabelsHDRAndDolbyVisionAsJellyfinDoes(t *testing.T) {
 	if err := json.Unmarshal(raw, &capture); err != nil {
 		t.Fatal(err)
 	}
-	for name, film := range dolbyVisionFilms {
+	for name, tc := range dolbyVisionFilms {
 		t.Run(name, func(t *testing.T) {
+			film := tc.film
 			film.Seconds = 1
 			file := filepath.Join(t.TempDir(), "film.mp4")
 			if err := testenv.MakeHDRFilm(file, film); err != nil {
@@ -430,23 +461,55 @@ func TestProbeLabelsHDRAndDolbyVisionAsJellyfinDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			encoded, _ := json.Marshal(probe.Streams[0])
-			var got map[string]any
-			_ = json.Unmarshal(encoded, &got)
-			want := capture.Files[name].Video
-			for _, key := range dolbyVisionKeys {
-				if !reflect.DeepEqual(got[key], want[key]) {
-					t.Errorf("%s is %v, Jellyfin %v", key, got[key], want[key])
+			if probe.Picture == nil {
+				t.Fatal("no picture")
+			}
+			if got := probe.Picture.HDR(); got != tc.wantHDR {
+				t.Errorf("Picture.HDR() = %q, want %q", got, tc.wantHDR)
+			}
+			encoded, _ := json.Marshal(probe.Picture)
+			var stored map[string]any
+			_ = json.Unmarshal(encoded, &stored)
+			for _, forbidden := range []string{"Type", "VideoRange", "VideoRangeType", "VideoDoViTitle", "DisplayTitle",
+				"DvProfile", "DvLevel", "DvVersionMajor", "DvVersionMinor", "RpuPresentFlag", "ElPresentFlag", "BlPresentFlag",
+				"DvBlSignalCompatibilityId", "Hdr10PlusPresentFlag", "hdr", "baseLayer"} {
+				if _, has := stored[forbidden]; has {
+					t.Errorf("stored picture has forbidden key %q: %s", forbidden, encoded)
 				}
 			}
-			// Jellyfin gives the audio stream the same two keys, as "Unknown".
-			encoded, _ = json.Marshal(probe.Streams[1])
-			var audio map[string]any
-			_ = json.Unmarshal(encoded, &audio)
-			for _, key := range []string{"VideoRange", "VideoRangeType"} {
-				if audio[key] != "Unknown" {
-					t.Errorf("the audio stream's %s is %v, Jellyfin %q", key, audio[key], "Unknown")
+			encodedAudio, _ := json.Marshal(probe.Tracks[0])
+			var storedAudio map[string]any
+			_ = json.Unmarshal(encodedAudio, &storedAudio)
+			for _, forbidden := range []string{"VideoRange", "VideoRangeType", "DisplayTitle", "Type"} {
+				if _, has := storedAudio[forbidden]; has {
+					t.Errorf("stored audio has forbidden key %q: %s", forbidden, encodedAudio)
 				}
+			}
+
+			// Verify Reading.Streams() feeds the engine the exact same values.
+			stream := probe.Reading().Streams()[0]
+			want := capture.Files[name].Video
+			if stream.VideoRange != want["VideoRange"] || stream.VideoRangeType != want["VideoRangeType"] {
+				t.Errorf("engine range=%q/%q, want %v/%v", stream.VideoRange, stream.VideoRangeType, want["VideoRange"], want["VideoRangeType"])
+			}
+			checkOptInt := func(field string, got *int) {
+				wantVal, wantSet := want[field]
+				if !wantSet {
+					if got != nil {
+						t.Errorf("%s = %d, want nil", field, *got)
+					}
+					return
+				}
+				if got == nil || float64(*got) != wantVal {
+					t.Errorf("%s = %v, want %v", field, got, wantVal)
+				}
+			}
+			checkOptInt("DvProfile", stream.DvProfile)
+			checkOptInt("DvLevel", stream.DvLevel)
+			checkOptInt("DvBlSignalCompatibilityId", stream.DvBlSignalCompatibilityID)
+			wantPlus, hasPlus := want["Hdr10PlusPresentFlag"].(bool)
+			if hasPlus != (stream.Hdr10PlusPresentFlag != nil && *stream.Hdr10PlusPresentFlag == wantPlus) {
+				t.Errorf("Hdr10PlusPresentFlag = %v, want %v (%v)", stream.Hdr10PlusPresentFlag, wantPlus, hasPlus)
 			}
 		})
 	}

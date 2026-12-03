@@ -53,16 +53,16 @@ func (r *rig) useBesideImage(t *testing.T, entry string, files map[string][]byte
 func (r *rig) marked(t *testing.T) bool {
 	t.Helper()
 	var marked bool
-	if err := r.pool.QueryRow(context.Background(), `SELECT tracks->'tracks' @> '[{"Index": 2, "Type": "Subtitle", "Unreadable": true}]' FROM checked_sources`).Scan(&marked); err != nil {
+	if err := r.pool.QueryRow(context.Background(), `SELECT tracks->'tracks' @> '[{"index": 2, "kind": "subtitle", "unreadable": true}]' FROM checked_sources`).Scan(&marked); err != nil {
 		t.Fatal(err)
 	}
 	return marked
 }
 
-const supEntry = `{"Index": 2, "Type": "Subtitle", "Codec": "PGSSUB", "IsExternal": true, "IsImageSubtitleStream": true, "IsTextSubtitleStream": false,
-	"Path": "damaged.sup", "Fingerprint": "f1", "Width": 1920, "Height": 1080}`
-const vobEntry = `{"Index": 2, "Type": "Subtitle", "Codec": "DVDSUB", "IsExternal": true, "IsImageSubtitleStream": true, "IsTextSubtitleStream": false,
-	"Path": "damaged.idx", "SubPath": "damaged.sub", "Fingerprint": "f1", "Width": 720, "Height": 480}`
+const supEntry = `{"index": 2, "kind": "subtitle", "codec": "hdmv_pgs_subtitle", "beside": true, "image": true,
+	"key": "damaged.sup", "fingerprint": "f1", "width": 1920, "height": 1080}`
+const vobEntry = `{"index": 2, "kind": "subtitle", "codec": "dvd_subtitle", "beside": true, "image": true,
+	"key": "damaged.idx", "partnerKey": "damaged.sub", "fingerprint": "f1", "width": 720, "height": 480}`
 
 // burn picks stream 2 (fingerprint f1) as a viewer, and returns how the pick
 // ended and how long it took.

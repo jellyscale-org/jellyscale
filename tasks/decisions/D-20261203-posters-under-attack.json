@@ -1,0 +1,12 @@
+{
+  "id": "D-20261203-posters-under-attack",
+  "date": "2026-12-03",
+  "by": "owner",
+  "task": "JS-306; JS-308",
+  "brief": "The lead asked: \"If a stranger deliberately attacks your server, is it acceptable for posters to go blank for a while, as long as films, sign-in and browsing keep working and you have nothing to set up?\" Fable 5.2 advised keeping posters public.",
+  "tradeoff": "A stranger who knows the server's address and a poster's address can make posters show as placeholders for a while, and can use up upload. Per-client limits at the operator's proxy stay optional.",
+  "serves": "PRODUCT.md: \"Installing is boring.\" and D-20261128-picture-access.",
+  "decision": "accept",
+  "entry": "The owner: \"1. Yes\". Posters stay public. The server protects itself with nothing for the operator to set; no per-client limits are built.",
+  "replaces": []
+}

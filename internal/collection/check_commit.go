@@ -183,7 +183,7 @@ func (reader *Reader) storeAttempt(ctx context.Context, tx pgx.Tx, job checkJob,
 	case found.readError != nil:
 		reason, limit := readingFailure(found.readError)
 		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, reason, limit)
-	case found.probe.Picture.Type == "":
+	case found.probe.Picture == nil:
 		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, "no-picture", "")
 	}
 	return storeFacts(ctx, tx, target.id, target.heldReading, found.probe)

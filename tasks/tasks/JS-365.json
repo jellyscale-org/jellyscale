@@ -1,0 +1,25 @@
+{
+  "id": "JS-365",
+  "title": "Posters load, on any address the app reached, in every browser",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"Posters, backdrops and photos of the people in a film may be public\" and \"Stable addresses viewers reach at home and away\". Octave asked for links that stay on the server's address (#326).",
+  "acceptanceCriteria": [
+    "A title's poster kept beside its files is served without a sign-in, at an address that reveals nothing else about the collection and changes when the picture does (D-20261128-picture-access).",
+    "Every link the server gives an app is on the address the app reached the server at and is answered there without a redirect, wherever the files are kept; the contract says so for every link it ever gives: media, playlists and all they name, subtitles, pictures and temporary picture links (D-20261128-octave-triage-324-328). The one exception is the page a person opens to approve a TV (JS-311), which is at the address where people sign in (D-20261128-tv-approval-review).",
+    "Signed in as a browser, a viewer's lists, a title's details and a poster load in Chromium and Firefox, directly and behind a proxy that ends HTTPS and rewrites the host."
+  ],
+  "domains": [
+    "Finding",
+    "Collection",
+    "Contract"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-364"
+  ],
+  "notes": "Posters may be public and pictures taken from films reach apps only through temporary links (D-20261128-picture-access); stage 1 serves only posters kept beside the files. Design: docs/design/JS-306.md, sections getPoster with picture-not-found and too-busy, Posters, Links, Roles and one address (the stream role, x-served-by and the prefix rule), Collection change 6, Platform rules 14 and 15. Lists and details give poster links from this part on. Build note: record the real range of poster sizes on the test installation (D-20261202-poster-sizes). Seams (D-20261201-test-seams): posterWait, how long a poster request waits for a read slot or a send (default 10 s); posterSends, sends at once per replica (256, may only be lowered from its measurement); posterProgress, the deadline on each write of a send (30 s); posterGate, which counts poster requests as they enter stream and holds store reads until a test opens it (production: nil, open); streamLimits, the stream role's connection limits (production: the 30 s total WriteTimeout)."
+}

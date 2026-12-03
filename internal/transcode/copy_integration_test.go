@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 
@@ -88,12 +89,15 @@ func codecSource(t *testing.T, name string, video []string, d delays, extra ...s
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(probe.Streams)
-	streams, err := playback.ParseStreams(raw)
+	raw, err := json.Marshal(probe.Reading())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return path, playback.Source{RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: streams}
+	var reading media.Reading
+	if err := json.Unmarshal(raw, &reading); err != nil {
+		t.Fatal(err)
+	}
+	return path, playback.Source{RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: reading.Streams()}
 }
 
 var copySpec = playback.Spec{AudioIndex: 1, AudioBitrate: 128_000, Copy: true}

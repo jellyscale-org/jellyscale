@@ -62,11 +62,15 @@ Who decided what, and what was given up. **Only these files are decisions.** A s
 
 ## The task log
 
-After each task, append one line per task and one per defect that got past the reviews to `.results/tasks.jsonl` (not in git):
+`.results/tasks.jsonl` in the main checkout (not in git). The `build` workflow appends a task's line when its run ends; the lead appends the escapes, one line per defect that got past the reviews, and a line for a task built without the workflow.
 
 ```json
-{"type": "task", "task": "JS-300", "date": "2026-12-01", "attempts": 1, "lead_corrections": 0, "minutes": {"spec": 20, "build": 50, "verify": 30}, "models": {"build": "opencode/beam-free"}, "findings": [{"reviewer": "adversarial", "round": 1, "severity": "major", "evidence": "test", "real": true, "fixed": true, "title": "..."}]}
+{"type": "task", "task": "JS-300", "date": "2026-12-01", "attempts": 2, "lead_corrections": 0, "stoppedAt": null, "resumed": false, "clean": true, "minutes": {"spec": 20, "check": 5, "build": 50, "verify": 30, "fix": 15}, "models": {"build": "claude-agent/sonnet"}, "findings": [{"reviewer": "adversarial", "round": 1, "severity": "major", "evidence": "test", "fixed": true, "title": "..."}]}
 {"type": "escape", "task": "JS-300", "date": "2026-12-01", "caught_by": "merge-queue", "defect": "...", "why_missed": "..."}
 ```
 
-`reviewer`: `check`, `qa`, `adversarial`, `ux` or `lead`. `evidence`: `test`, `command` or `reading`. `caught_by`: `merge-queue`, `ci`, `test-installation` or `user`. A model swapped for a fallback is named in `models`.
+- `attempts` is 2 when the run had a Fix round. `lead_corrections` is 1 when it was resumed with `resolved`.
+- `stoppedAt` names the phase of a run that stopped early. A `resumed` line repeats the stopped run's work and stands in for its line.
+- `minutes` and `models` are per phase; a phase that did not run has 0 minutes and no model.
+- `reviewer`: `check`, `qa`, `adversarial`, `ux` or `lead`. `evidence`: `test`, `command` or `reading` (dropped). `fixed`: it was sent back or to Fix, and the next look left nothing evidenced.
+- `caught_by`: `merge-queue`, `ci`, `test-installation` or `user`. A model swapped for a fallback is named in `models`.

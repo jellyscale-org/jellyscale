@@ -1,0 +1,26 @@
+{
+  "id": "JS-364",
+  "title": "A viewer opens any title and sees its versions, tracks, chapters, seasons and episodes",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"No codec, HDR format or subtitle kind is second-class\", \"chapters\" among what makes finding something to watch easy, and \"They can see what they get\". Octave asked for show and season names on episodes (#288), accessibility marks on tracks (#114) and chapters (#328).",
+  "acceptanceCriteria": [
+    "A title's details give its versions and, for each, every audio and subtitle track as itself, with its language and marks (default, forced, for the deaf or hard of hearing, audio description, commentary).",
+    "A title's details give each version's chapters in order, with their start times on the same timeline as the viewer's place, and their names; a chapter the file does not name says so, for the app to word, and a version without chapters says it has none (D-20261128-octave-triage-324-328).",
+    "A show's details give its seasons and episodes in order, and every episode carries its show's name and what an app needs to name its season: the season's number, specials marked, and a name only where the collection gives one, for the app to word otherwise (D-20261202-browsing-names).",
+    "Answer times for a list, a letter jump and a title's details are measured on a collection of 10,000 titles and stated, as are the time and size of reading a whole list page by page."
+  ],
+  "domains": [
+    "Finding",
+    "Collection",
+    "Contract"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-306"
+  ],
+  "notes": "A title not yet read or being checked has details that say it isn't ready. Design: docs/design/JS-306.md, sections getTitle and its refusal title-not-found, Title details, the episode-name statement of the migration, Collection changes 3, 4 and 5 and Collection rule 10. One version that can't be read never hides the others. Details give no poster link until JS-365. The measurement covers the lists and letter jumps of JS-306 and the details of this part."
+}

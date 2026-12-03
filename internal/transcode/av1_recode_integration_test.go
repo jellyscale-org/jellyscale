@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -79,12 +80,15 @@ func scanAV1Source(t *testing.T, name string) (path string, source playback.Sour
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(probe.Streams)
-	streams, err := playback.ParseStreams(raw)
+	raw, err := json.Marshal(probe.Reading())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return path, playback.Source{RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: streams}
+	var reading media.Reading
+	if err := json.Unmarshal(raw, &reading); err != nil {
+		t.Fatal(err)
+	}
+	return path, playback.Source{RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: reading.Streams()}
 }
 
 // av1Source is scanAV1Source for the film av1Film makes, whose copy layout differs from the 4 s grid.

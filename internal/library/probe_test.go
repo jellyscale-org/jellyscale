@@ -3,79 +3,66 @@ package library
 import (
 	"encoding/json"
 	"testing"
+
+	"jellyscale/internal/media"
 )
 
-// Two tracks in one language must read differently in a client's menu.
-func TestSubtitleLabelsTellTracksApart(t *testing.T) {
-	for _, c := range []struct {
-		language, codec     string
-		isDefault, isForced bool
-		want                string
-	}{
-		{"eng", "subrip", true, false, "eng - Default - SUBRIP"},
-		{"eng", "subrip", false, true, "eng - Forced - SUBRIP"},
-		{"", "ass", false, false, "ASS"},
-		{"fra", "PGSSUB", true, true, "fra - Default - Forced - PGSSUB"},
-	} {
-		if got := displaySubtitle(c.language, c.codec, c.isDefault, c.isForced); got != c.want {
-			t.Errorf("%+v: %q, want %q", c, got, c.want)
-		}
-	}
-}
-
-// A Dolby Vision file is mapped by its base layer, which profile 5 doesn't
-// have as HDR10 or HLG: the probe passes that on, from the side data ffprobe
-// writes.
-func TestDolbyVisionBaseLayerCompatibility(t *testing.T) {
+// A Dolby Vision file records its profile, level and base-layer compatibility
+// from the side data ffprobe writes, and leaves DolbyVision nil for any other.
+func TestDolbyVisionRangeFacts(t *testing.T) {
 	var parsed ffprobeOutput
 	raw := `{"streams":[{"side_data_list":[{"side_data_type":"Mastering display metadata"},` +
-		`{"side_data_type":"DOVI configuration record","dv_profile":5,"dv_bl_signal_compatibility_id":0}]}]}`
+		`{"side_data_type":"DOVI configuration record","dv_profile":5,"dv_level":6,"dv_bl_signal_compatibility_id":0}]}]}`
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		t.Fatal(err)
 	}
 	side := parsed.Streams[0].SideData
-	if bl, ok := dolbyVisionBlCompatibility(side); !ok || bl != 0 {
-		t.Errorf("profile 5: %d %v", bl, ok)
+	dv, plus := rangeFacts(side)
+	if dv == nil || dv.Profile != 5 || dv.Level != 6 || dv.Compatibility != 0 || plus {
+		t.Fatalf("profile 5: dv=%+v plus=%v", dv, plus)
 	}
-	if got := rangeType("smpte2084", side); got != "DOVI" {
-		t.Errorf("range %q", got)
+	pic := media.Picture{Transfer: "smpte2084", DolbyVision: dv}
+	if pic.HDR() != "dolby-vision" || pic.Stream().VideoRangeType != "DOVI" {
+		t.Errorf("HDR=%q VideoRangeType=%q", pic.HDR(), pic.Stream().VideoRangeType)
 	}
-	if _, ok := dolbyVisionBlCompatibility(side[:1]); ok {
-		t.Error("a file without Dolby Vision side data has a base layer compatibility")
+	if dv, _ := rangeFacts(side[:1]); dv != nil {
+		t.Errorf("a file without Dolby Vision side data gave %+v", dv)
 	}
 }
 
-// Chapters read as Jellyfin's DTO has them: titled as the file says, "Chapter N"
-// (N counting from 1 over the file's list) when it says nothing, in time order,
-// and never with an ImageTag.
-func TestChaptersAreNamedAndOrdered(t *testing.T) {
+// Chapters keep the file's order, whole milliseconds, a nil name when untitled,
+// and an empty list when the file has none.
+func TestStoredChaptersKeepFileOrderAndNullableNames(t *testing.T) {
 	var parsed ffprobeOutput
 	raw := `{"chapters":[
 		{"start_time":"20.000000","tags":{"title":"Middle"}},
-		{"start_time":"0.000000","tags":{"title":"  Opening "}},
-		{"start_time":"45.500000","tags":{"title":" "}},
+		{"start_time":"0.000000","tags":{"title":"Opening"}},
+		{"start_time":"45.500000","tags":{"title":""}},
 		{"start_time":"N/A","tags":{"title":"Broken"}},
 		{"start_time":"50.000000"}]}`
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	got := chaptersOf(parsed)
-	want := []struct {
-		name  string
-		ticks int64
-	}{{"Opening", 0}, {"Middle", 200_000_000}, {"Chapter 3", 455_000_000}, {"Chapter 5", 500_000_000}}
+	got, cut, err := storedChaptersOf(parsed)
+	if err != nil || cut {
+		t.Fatalf("storedChaptersOf: err=%v cut=%v", err, cut)
+	}
+	want := []media.Chapter{
+		{StartMs: 20_000, Name: media.Ptr("Middle")},
+		{StartMs: 0, Name: media.Ptr("Opening")},
+		{StartMs: 45_500, Name: nil},
+		{StartMs: 50_000, Name: nil},
+	}
 	if len(got) != len(want) {
-		t.Fatalf("%v", got)
+		t.Fatalf("got %+v", got)
 	}
 	for i, w := range want {
-		if got[i]["Name"] != w.name || got[i]["StartPositionTicks"] != w.ticks {
-			t.Errorf("chapter %d: %v, want %s at %d", i, got[i], w.name, w.ticks)
-		}
-		if _, ok := got[i]["ImageTag"]; ok {
-			t.Errorf("chapter %d has an ImageTag", i)
+		if got[i].StartMs != w.StartMs || (got[i].Name == nil) != (w.Name == nil) || (w.Name != nil && *got[i].Name != *w.Name) {
+			t.Errorf("chapter %d: got %+v, want %+v", i, got[i], w)
 		}
 	}
-	if none := chaptersOf(ffprobeOutput{}); none == nil || len(none) != 0 {
-		t.Errorf("no chapters: %#v", none)
+	none, _, err := storedChaptersOf(ffprobeOutput{})
+	if err != nil || none == nil || len(none) != 0 {
+		t.Errorf("no chapters: %#v (err=%v)", none, err)
 	}
 }

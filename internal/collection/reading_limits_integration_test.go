@@ -193,7 +193,7 @@ func TestANameOverOneKiBIsCutAndTheCutIsReported(t *testing.T) {
 	deploy.disk("films")
 	deploy.put("films", "Long (2001).mkv", smallFilm(t, ".mkv", "red", "-metadata:s:a:0", "title="+long))
 	deploy.startOn()
-	sound := deploy.awaitRead("films", "Long (2001).mkv").tracks(t).ofType("Audio")
+	sound := deploy.awaitRead("films", "Long (2001).mkv").tracks(t).ofType("audio")
 	if len(sound) != 1 || len(sound[0].Title) < 1000 || len(sound[0].Title) > 1024 || !utf8.ValidString(sound[0].Title) || !strings.HasPrefix(long, sound[0].Title) {
 		t.Errorf("the stored title is not the first KiB of it, as valid text: %+v", sound)
 	}

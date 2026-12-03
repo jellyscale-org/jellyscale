@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
@@ -156,7 +157,7 @@ func TestMP4ChapterTracksAreHiddenOnlyWhenLinked(t *testing.T) {
 			}
 			count := 0
 			for _, track := range probe.Reading().Tracks {
-				if track.Type == "Subtitle" {
+				if track.Kind == "subtitle" {
 					count++
 				}
 			}
@@ -210,12 +211,12 @@ func TestMP4ChapterReadsNameTheRealPictureAfterAChapterTrack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if probe.Picture.Index != 1 || probe.PictureNumber != 1 || probe.Picture.Codec != "hevc" || probe.Picture.VideoRangeType != "HDR10Plus" {
-		t.Errorf("the real picture is %+v, stream %d; want the second HEVC HDR10+ stream", probe.Picture, probe.PictureNumber)
+	if probe.Picture == nil || probe.Picture.Index != 1 || probe.PictureNumber != 1 || probe.Picture.Codec != "hevc" || probe.Picture.HDR() != "hdr10-plus" {
+		t.Errorf("the real picture is %+v, stream %d; want the second HEVC hdr10-plus stream", probe.Picture, probe.PictureNumber)
 	}
 	for _, track := range probe.Reading().Tracks {
-		if track.Type != "Audio" {
-			t.Errorf("the video chapter track left a %s track", track.Type)
+		if track.Kind != "audio" {
+			t.Errorf("the video chapter track left a %s track", track.Kind)
 		}
 	}
 	if len(probe.Chapters) != 0 {
@@ -257,28 +258,18 @@ func defaultParityChapters(t *testing.T, file string) []namedChapter {
 	return chapters
 }
 
-func parityFacts(t *testing.T, raw []map[string]any) []namedChapter {
+func parityFacts(t *testing.T, raw []media.Chapter) []namedChapter {
 	t.Helper()
 	if raw == nil {
 		t.Fatal("chapters are unread, not an empty list")
 	}
 	chapters := make([]namedChapter, 0, len(raw))
 	for _, fact := range raw {
-		start, ok := fact["StartMs"].(int64)
-		if !ok {
-			t.Fatalf("chapter start is %#v", fact["StartMs"])
-		}
 		name := ""
-		if fact["Name"] != nil {
-			pointer, named := fact["Name"].(*string)
-			if !named {
-				t.Fatalf("chapter name is %#v", fact["Name"])
-			}
-			if pointer != nil {
-				name = *pointer
-			}
+		if fact.Name != nil {
+			name = *fact.Name
 		}
-		chapters = append(chapters, namedChapter{startMs: start, name: name})
+		chapters = append(chapters, namedChapter{startMs: fact.StartMs, name: name})
 	}
 	return chapters
 }

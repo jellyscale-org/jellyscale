@@ -39,7 +39,7 @@ func BesideKind(key string) string {
 // says everything about.
 func IsTextBeside(key string) bool {
 	codec := subtitleCodecs[strings.ToLower(path.Ext(key))]
-	return codec != "" && codec != "PGSSUB" && codec != "DVDSUB"
+	return codec != "" && codec != "hdmv_pgs_subtitle" && codec != "dvd_subtitle"
 }
 
 // Token is the version of the file, and of its partner on a line of its own.
@@ -131,12 +131,12 @@ func StatBeside(ctx context.Context, films store.Store, key, partner string) (fo
 }
 
 // BesideStream is the part of a track that its file and name give.
-func BesideStream(video string, beside Beside) media.MediaStream {
+func BesideStream(video string, beside Beside) media.Track {
 	name, _ := parseBesideName(video, beside.File.Key)
-	return media.MediaStream{
-		IsDefault: name.Default, IsForced: name.Forced, IsHearingImpaired: name.Hears, IsCommentary: name.Commentary,
-		IsExternal: true, IsBeside: true, Language: name.Language, Title: name.Title,
-		Path: beside.File.Key, Fingerprint: beside.Version(), FileSize: beside.File.Size, FileETag: beside.File.ETag,
-		SubPath: beside.Partner.Key, SubSize: beside.Partner.Size, SubETag: beside.Partner.ETag,
+	return media.Track{
+		Default: name.Default, Forced: name.Forced, HearingImpaired: name.Hears, Commentary: name.Commentary,
+		Beside: true, Language: name.Language, Title: name.Title,
+		Key: beside.File.Key, Version: beside.File.ETag, Fingerprint: beside.Version(),
+		PartnerKey: beside.Partner.Key, PartnerVersion: beside.Partner.ETag,
 	}
 }

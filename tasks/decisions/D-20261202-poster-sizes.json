@@ -1,0 +1,11 @@
+{
+  "id": "D-20261202-poster-sizes",
+  "date": "2026-12-02",
+  "by": "product-owner",
+  "task": "JS-306; JS-322",
+  "brief": "Referred by the tech lead. Posters served exactly as stored make a grid of 60 cost about 6 to 60 MB on first load (0.1 to 1 MB each, unmeasured). Option (a): as stored in stage 1, smaller versions in stage 3. Option (b): smaller versions in stage 1, adding a background job and a storage-budget entry and delaying browsing.",
+  "tradeoff": "Until stage 3, a viewer far away on a weak connection waits for full-size posters the first time they open a grid; at home, and on later visits once posters are cached, nothing is lost. Stage 1's viewers are the test installation's few, mostly at home.",
+  "serves": "PRODUCT.md: \"gives its viewers an experience designed for them, at home or far away on a weak connection\", and the road: stage 3 is \"Watching from anywhere\".",
+  "decision": "accept",
+  "entry": "Option (a): posters are served as stored in stage 1, and JS-322 gains the criterion that posters come no larger than the screen showing them needs, with apps already released working unchanged. Condition: JS-306 records the real sizes of the posters on the test installation as a range, with no titles, so stage 3 is planned from a measurement. Revisit sooner if remote viewers browse before stage 3 lands, or the measured sizes are larger than the brief's range."
+}

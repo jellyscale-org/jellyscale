@@ -10,10 +10,9 @@ import (
 	"jellyscale/internal/store"
 )
 
-// The names and results are those captured from Jellyfin 12.4
-// (compat/captures/subtitles-12.4.md): the language, flags and menu label it
-// gave each file beside "Ext Film (2024).mkv".
-func TestSubtitleNamesReadLikeJellyfin(t *testing.T) {
+// Subtitle file names beside a film give codec, language, title and marks
+// ("Ext Film (2024).en.forced.srt").
+func TestSubtitleNamesParseLanguageTitleAndMarks(t *testing.T) {
 	const video = "Movies/Ext Film (2024)/Ext Film (2024).mkv"
 	for _, c := range []struct {
 		file           string
@@ -21,38 +20,37 @@ func TestSubtitleNamesReadLikeJellyfin(t *testing.T) {
 		language       string
 		title          string
 		def, forced, h bool
-		display        string
 	}{
-		{"en.srt", "subrip", "eng", "", false, false, false, "English - SUBRIP - External"},
-		{"English.srt", "subrip", "eng", "", false, false, false, "English - SUBRIP - External"},
-		{"eng.hi.srt", "subrip", "eng", "", false, false, true, "English - Hearing Impaired - SUBRIP - External"},
-		{"de.sdh.srt", "subrip", "deu", "", false, false, true, "German - Hearing Impaired - SUBRIP - External"},
-		{"deu.srt", "subrip", "deu", "", false, false, false, "German - SUBRIP - External"},
-		{"es.forced.srt", "subrip", "spa", "", false, true, false, "Spanish - Forced - SUBRIP - External"},
-		{"en.Forced.srt", "subrip", "eng", "", false, true, false, "English - Forced - SUBRIP - External"},
-		{"foreign.srt", "subrip", "", "", false, true, false, "Undefined - Forced - SUBRIP - External"},
-		{"fr.default.srt", "subrip", "fra", "", true, false, false, "French - Default - SUBRIP - External"},
-		{"ja.forced.default.sdh.srt", "subrip", "jpn", "", true, true, true, "Japanese - Hearing Impaired - Default - Forced - SUBRIP - External"},
-		{"it.vtt", "webvtt", "ita", "", false, false, false, "Italian - WEBVTT - External"},
-		{"ja.ass", "ass", "jpn", "", false, false, false, "Japanese - ASS - External"},
-		{"ko.ssa", "ass", "kor", "", false, false, false, "Korean - ASS - External"},
-		{"nl.srt", "subrip", "nld", "", false, false, false, "Dutch - SUBRIP - External"},
-		{"pt-BR.srt", "subrip", "pt-br", "", false, false, false, "Portuguese (Brazil) - SUBRIP - External"},
-		{"srt", "subrip", "", "", false, false, false, "Undefined - SUBRIP - External"},
-		{"cc.srt", "subrip", "", "", false, false, true, "Undefined - Hearing Impaired - SUBRIP - External"},
-		{"en.commentary.srt", "subrip", "eng", "commentary", false, false, false, "commentary - English - SUBRIP - External"},
-		{"commentary.es.srt", "subrip", "spa", "commentary", false, false, false, "commentary - Spanish - SUBRIP - External"},
-		{"en_US.srt", "subrip", "", "en_US", false, false, false, "en_US - Undefined - SUBRIP - External"},
-		{"zz.srt", "subrip", "", "zz", false, false, false, "zz - Undefined - SUBRIP - External"},
-		// Observed on Jellyfin 12.4 (subtitles-12.4.md): a code it has no name for
-		// is a word of the title, and a few are languages with names of their own.
-		{"cht.srt", "subrip", "", "cht", false, false, false, "cht - Undefined - SUBRIP - External"},
-		{"qaa.srt", "subrip", "", "qaa", false, false, false, "qaa - Undefined - SUBRIP - External"},
-		{"und.srt", "subrip", "und", "", false, false, false, "Undetermined - SUBRIP - External"},
-		{"mis.srt", "subrip", "mis", "", false, false, false, "Uncoded languages - SUBRIP - External"},
-		{"mul.srt", "subrip", "mul", "", false, false, false, "Multiple languages - SUBRIP - External"},
-		{"zxx.srt", "subrip", "zxx", "", false, false, false, "No linguistic content - SUBRIP - External"},
-		{"fil.srt", "subrip", "fil", "", false, false, false, "Filipino - SUBRIP - External"},
+		{"en.srt", "subrip", "eng", "", false, false, false},
+		{"English.srt", "subrip", "eng", "", false, false, false},
+		{"eng.hi.srt", "subrip", "eng", "", false, false, true},
+		{"de.sdh.srt", "subrip", "deu", "", false, false, true},
+		{"deu.srt", "subrip", "deu", "", false, false, false},
+		{"es.forced.srt", "subrip", "spa", "", false, true, false},
+		{"en.Forced.srt", "subrip", "eng", "", false, true, false},
+		{"foreign.srt", "subrip", "", "", false, true, false},
+		{"fr.default.srt", "subrip", "fra", "", true, false, false},
+		{"ja.forced.default.sdh.srt", "subrip", "jpn", "", true, true, true},
+		{"it.vtt", "webvtt", "ita", "", false, false, false},
+		{"ja.ass", "ass", "jpn", "", false, false, false},
+		{"ko.ssa", "ass", "kor", "", false, false, false},
+		{"nl.srt", "subrip", "nld", "", false, false, false},
+		{"pt-BR.srt", "subrip", "pt-br", "", false, false, false},
+		{"srt", "subrip", "", "", false, false, false},
+		{"cc.srt", "subrip", "", "", false, false, true},
+		{"en.commentary.srt", "subrip", "eng", "commentary", false, false, false},
+		{"commentary.es.srt", "subrip", "spa", "commentary", false, false, false},
+		{"en_US.srt", "subrip", "", "en_US", false, false, false},
+		{"zz.srt", "subrip", "", "zz", false, false, false},
+		{"cht.srt", "subrip", "", "cht", false, false, false},
+		{"qaa.srt", "subrip", "", "qaa", false, false, false},
+		{"und.srt", "subrip", "und", "", false, false, false},
+		{"mis.srt", "subrip", "mis", "", false, false, false},
+		{"mul.srt", "subrip", "mul", "", false, false, false},
+		{"zxx.srt", "subrip", "zxx", "", false, false, false},
+		{"fil.srt", "subrip", "fil", "", false, false, false},
+		{"de.sup", "hdmv_pgs_subtitle", "deu", "", false, false, false},
+		{"fr.idx", "dvd_subtitle", "fra", "", false, false, false},
 	} {
 		key := "Movies/Ext Film (2024)/Ext Film (2024)." + c.file
 		got, ok := parseSubtitleName(video, key)
@@ -60,8 +58,8 @@ func TestSubtitleNamesReadLikeJellyfin(t *testing.T) {
 			t.Errorf("%s is not read as a subtitle of the film", c.file)
 			continue
 		}
-		if got.Codec != c.codec || got.Language != c.language || got.Title != c.title || got.Default != c.def || got.Forced != c.forced || got.Hears != c.h || got.displayTitle() != c.display {
-			t.Errorf("%s: %+v, label %q", c.file, got, got.displayTitle())
+		if got.Codec != c.codec || got.Language != c.language || got.Title != c.title || got.Default != c.def || got.Forced != c.forced || got.Hears != c.h {
+			t.Errorf("%s: got %+v, want %+v", c.file, got, c)
 		}
 	}
 }

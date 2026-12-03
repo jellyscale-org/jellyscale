@@ -23,7 +23,7 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-306",
+    "JS-365",
     "JS-319"
   ],
   "notes": "From stage 5's artwork and metadata, ordered right after stage 1 because a TV home is mostly titles and artwork (#299). Pages for each person stay in the backlog (BL-20261128-people-pages)."

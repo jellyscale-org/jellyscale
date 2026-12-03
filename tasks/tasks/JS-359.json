@@ -16,7 +16,7 @@
   "core": true,
   "strong": false,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [],
   "notes": "Found by the review of 2026-12-02: no open task owned this. Before JS-306, which publishes title details. The decision that reads another server's device statement and the spec built from a query string stay with the playback tasks (JS-308, JS-312). The tech lead says which names; the engine's page in docs/engine/ changes in the same change."
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -42,12 +43,15 @@ func hdrSource(t *testing.T, film testenv.HDRFilm) (path string, source playback
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(probe.Streams)
-	streams, err := playback.ParseStreams(raw)
+	raw, err := json.Marshal(probe.Reading())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return path, playback.Source{Container: "mp4", RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: streams}
+	var reading media.Reading
+	if err := json.Unmarshal(raw, &reading); err != nil {
+		t.Fatal(err)
+	}
+	return path, playback.Source{Container: "mp4", RunTimeTicks: probe.RunTimeTicks, Keyframes: keyframes, VideoEnd: end, Streams: reading.Streams()}
 }
 
 // Copying HDR video goes through the worker's own ffmpeg path (CopyCommand and

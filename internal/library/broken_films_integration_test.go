@@ -166,8 +166,8 @@ func TestAPQStreamThatBeginsBetweenKeyframesIsRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reading it ended with %v", err)
 			}
-			if probe.Picture.Codec != name || probe.Picture.VideoRangeType != "HDR10" {
-				t.Errorf("picture %q %q; want %s HDR10", probe.Picture.Codec, probe.Picture.VideoRangeType, name)
+			if probe.Picture == nil || probe.Picture.Codec != name || probe.Picture.HDR() != "hdr10" {
+				t.Errorf("picture %+v; want %s hdr10", probe.Picture, name)
 			}
 		})
 	}

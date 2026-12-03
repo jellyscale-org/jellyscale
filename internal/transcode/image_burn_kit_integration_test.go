@@ -5,7 +5,6 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -398,19 +397,14 @@ func (s *scannedFilm) besideTrack(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("the film's source: found %v: %v", found, err)
 	}
-	streams := source.Streams
-	raw, err := json.Marshal(streams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stream := range streams {
+	for _, stream := range source.Streams {
 		if stream.IsImage() && stream.Fingerprint != "" {
 			s.track, s.fingerprint = stream.Index, stream.Fingerprint
 			s.burnt()
 			return
 		}
 	}
-	t.Fatalf("the scan listed no image file beside the film: %s", raw)
+	t.Fatalf("the scan listed no image file beside the film: %+v", source.Streams)
 }
 
 // plain makes the spec the film's without the track.

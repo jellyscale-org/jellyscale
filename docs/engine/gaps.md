@@ -17,8 +17,10 @@ Known gaps of the carried-over code, as facts for whoever plans and designs. Not
 
 - **A spec is built from a request's query string** (`playback.ParseParams`, `Query`, `MasterURL`), validated every time. The product wants it built from a stored plan.
 - **The decision reads another server's device statement** (`playback.ParseRequest`, `Decide`) and answers in its shapes and reason names.
-- **Viewers and stops are keyed by a play session, a user and a device** as the earlier API named them (`transcode_viewers`).
-- **Stored tracks and chapters keep the earlier server's field names** (`readings.tracks` and `.chapters`), labels such as `VideoRangeType` and menu titles included. Chapter starts are now milliseconds and an absent name is null.
+- **Viewers and stops are keyed by a play session, a user and a device** as the earlier API named them (`transcode_viewers`, `play_session_id`).
+- **The 100-nanosecond clock remains on playback-internal indices** (`readings.keyframes`, `video_end`, `dropped_keyframes`, `image_cues`), owned by the playback tasks.
+- **Inherited table and column nouns remain in Postgres** (`items`, `media_sources`, `play_session_id`), owned by the playback tasks.
+- **The engine's in-memory `MediaStream` shape remains** (`internal/media`, built from stored readings in `Reading.Streams()` and `Besides.Streams()` for `internal/spec`, `internal/subtitles` and `internal/transcode`), owned by the playback tasks.
 - **Tests replay recorded observations in `compat/captures/`**, including the device statement most transcode tests use.
 - **The engine's log lines, metrics and refusal reasons** use the earlier API's words.
 - A database of the earlier server is not migrated.

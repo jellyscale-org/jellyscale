@@ -361,8 +361,8 @@ func TestATrackThatCannotBeExtractedIsKeptListedNotReadAgainAndTheOtherIsStored(
 	cueFilm{codec: "copy", seconds: 60, noise: "1M", cues: []testenv.Cue{top(6, 50)}}.write(t, media, "film")
 	size := filmBytes(t, media)
 	s := newScanned(t, media, t.TempDir())
-	s.updateReadings(t, `tracks = jsonb_set(tracks, '{tracks}', tracks->'tracks' || jsonb_build_array((SELECT elem || '{"Index": 9}'::jsonb
-		FROM jsonb_array_elements(tracks->'tracks') elem WHERE elem->>'Index' = '2')))`)
+	s.updateReadings(t, `tracks = jsonb_set(tracks, '{tracks}', tracks->'tracks' || jsonb_build_array((SELECT elem || '{"index": 9}'::jsonb
+		FROM jsonb_array_elements(tracks->'tracks') elem WHERE elem->>'index' = '2')))`)
 	if len(s.source(t).Streams) < 4 {
 		t.Fatalf("the film has no phantom track: %+v", s.source(t).Streams)
 	}

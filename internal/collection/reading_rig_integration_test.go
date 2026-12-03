@@ -77,34 +77,24 @@ func smallFilm(t *testing.T, extension, color string, more ...string) []byte {
 }
 
 // trackFact is one stored track.
-type trackFact struct {
-	media.MediaStream
-	IsAudioDescription bool
-	IsCommentary       bool
-	IsBeside           bool
-}
+type trackFact = media.Track
 
 // readingTracks is a reading's stored tracks column.
 type readingTracks struct {
-	Picture     media.MediaStream
-	Tracks      []trackFact
-	Attachments []media.MediaStream
+	media.Reading
 }
 
 func (stored readingTracks) ofType(kind string) []trackFact {
 	var found []trackFact
 	for _, track := range stored.Tracks {
-		if track.Type == kind {
+		if track.Kind == kind {
 			found = append(found, track)
 		}
 	}
 	return found
 }
 
-type chapterFact struct {
-	StartMs int64
-	Name    *string
-}
+type chapterFact = media.Chapter
 
 // stored is what is stored of the present copy at one key.
 type stored struct {

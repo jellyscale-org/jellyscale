@@ -39,19 +39,15 @@ type Version struct {
 
 // Picture is a version's picture.
 type Picture struct {
-	Codec, Profile                 string
-	Level, Width, Height, BitDepth int
-	FrameRate                      float64
-	Interlaced                     bool
-	HDR                            string // SDR, HDR10, HDR10Plus, HLG or a kind of DOVI.
-	DolbyVisionProfile             *int
-	DolbyVisionBaseLayer           *int
+	Codec         string
+	Width, Height int
+	HDR           string // sdr, hdr10, hdr10-plus, hlg or dolby-vision.
 }
 
 // Track is an audio or subtitle track of one version.
 type Track struct {
 	ID               string
-	Kind             string // Audio or Subtitle.
+	Kind             string // audio or subtitle.
 	Codec            string
 	Channels         int
 	Image            bool // A subtitle track of pictures, not of text.
@@ -65,10 +61,7 @@ type Track struct {
 
 // Chapter is a chapter's start on the file's own clock, and its name as the
 // file gives it, nil for none.
-type Chapter struct {
-	StartMs int64
-	Name    *string
-}
+type Chapter = media.Chapter
 
 // listedSQL narrows a title's copies to those a viewer can be given.
 const listedSQL = `item_id = $1::uuid AND state IN ('present', 'held')`
@@ -94,9 +87,11 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 		version := Version{ID: found.ID, State: found.State, Reason: found.Reason}
 		if version.State == "read" && reading != nil {
 			version.Reason, version.LengthMs, version.Chapters = "", length, chapters
-			version.Picture = pictureOf(reading.Picture)
-			for position, stream := range reading.Tracks {
-				version.Tracks = append(version.Tracks, trackOf(trackList, position, stream))
+			if reading.Picture != nil {
+				version.Picture = pictureOf(*reading.Picture)
+			}
+			for position, track := range reading.Tracks {
+				version.Tracks = append(version.Tracks, trackOf(trackList, position, track))
 			}
 		}
 		versions = append(versions, version)
@@ -186,19 +181,20 @@ func absentTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackList str
 	return ErrTrackGone
 }
 
-func pictureOf(stream media.MediaStream) Picture {
+func pictureOf(picture media.Picture) Picture {
 	return Picture{
-		Codec: stream.Codec, Profile: stream.Profile, Level: stream.Level, Width: stream.Width, Height: stream.Height,
-		BitDepth: stream.BitDepth, FrameRate: stream.AverageFrameRate, Interlaced: stream.IsInterlaced,
-		HDR: stream.VideoRangeType, DolbyVisionProfile: stream.DvProfile, DolbyVisionBaseLayer: stream.DvBlSignalCompatibilityID,
+		Codec:  picture.Codec,
+		Width:  picture.Width,
+		Height: picture.Height,
+		HDR:    picture.HDR(),
 	}
 }
 
-func trackOf(trackList string, position int, stream media.MediaStream) Track {
+func trackOf(trackList string, position int, track media.Track) Track {
 	return Track{
-		ID: trackList + "." + strconv.Itoa(position), Kind: stream.Type, Codec: stream.Codec, Channels: stream.Channels,
-		Image: stream.IsImage(), Beside: stream.IsBeside, Language: stream.Language, Title: stream.Title,
-		Default: stream.IsDefault, Forced: stream.IsForced, HearingImpaired: stream.IsHearingImpaired,
-		AudioDescription: stream.IsAudioDescription, Commentary: stream.IsCommentary,
+		ID: trackList + "." + strconv.Itoa(position), Kind: track.Kind, Codec: track.Codec, Channels: track.Channels,
+		Image: track.Image, Beside: track.Beside, Language: track.Language, Title: track.Title,
+		Default: track.Default, Forced: track.Forced, HearingImpaired: track.HearingImpaired,
+		AudioDescription: track.AudioDescription, Commentary: track.Commentary,
 	}
 }

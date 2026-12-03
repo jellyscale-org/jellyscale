@@ -68,17 +68,17 @@ func markedFilm(t *testing.T, extension string) []byte {
 // mp4Tracks are markedFilm's tracks in MP4, which also flags the first track of
 // each kind as the default one.
 func mp4Tracks() []string {
-	return []string{"Audio|eng|default", "Audio|fre|commentary", "Audio|", "Audio|eng|audioDescription",
-		"Subtitle|eng|default|forced", "Subtitle|ger|hearingImpaired"}
+	return []string{"audio|eng|default", "audio|fre|commentary", "audio|", "audio|eng|audioDescription",
+		"subtitle|eng|default|forced", "subtitle|ger|hearingImpaired"}
 }
 
 // described is one track as an operator would describe it: what it is, its
 // language and the marks it has.
 func described(track trackFact) string {
-	words := []string{track.Type, track.Language}
+	words := []string{track.Kind, track.Language}
 	for mark, set := range map[string]bool{
-		"default": track.IsDefault, "forced": track.IsForced, "hearingImpaired": track.IsHearingImpaired,
-		"audioDescription": track.IsAudioDescription, "commentary": track.IsCommentary,
+		"default": track.Default, "forced": track.Forced, "hearingImpaired": track.HearingImpaired,
+		"audioDescription": track.AudioDescription, "commentary": track.Commentary,
 	} {
 		if set {
 			words = append(words, mark)
@@ -97,13 +97,13 @@ func describedAll(tracks []trackFact) []string {
 }
 
 func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
-	inMKV := []string{"Audio|eng|default", "Audio|fre|commentary", "Audio|", "Audio|eng|audioDescription",
-		"Subtitle|eng|forced", "Subtitle|ger|hearingImpaired"}
+	inMKV := []string{"audio|eng|default", "audio|fre|commentary", "audio|", "audio|eng|audioDescription",
+		"subtitle|eng|forced", "subtitle|ger|hearingImpaired"}
 	for _, each := range []struct {
 		extension, container string
 		want                 []string
 	}{
-		{".mkv", "mkv", append(inMKV, "Subtitle|spa")},
+		{".mkv", "mkv", append(inMKV, "subtitle|spa")},
 		{".mp4", "mp4", mp4Tracks()},
 	} {
 		t.Run(each.container, func(t *testing.T) {
@@ -117,8 +117,8 @@ func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
 			if got := describedAll(facts.Tracks); !slices.Equal(got, each.want) {
 				t.Errorf("tracks, in file order:\n got %q\nwant %q", got, each.want)
 			}
-			if facts.Picture.Codec != "h264" || facts.Picture.Width != 320 || facts.Picture.Height != 180 {
-				t.Errorf("the picture is %s %dx%d; want the film's own h264 320x180, not its cover", facts.Picture.Codec, facts.Picture.Width, facts.Picture.Height)
+			if facts.Picture == nil || facts.Picture.Codec != "h264" || facts.Picture.Width != 320 || facts.Picture.Height != 180 {
+				t.Errorf("the picture is %+v; want the film's own h264 320x180, not its cover", facts.Picture)
 			}
 			if found.Container != each.container || found.LengthMs == nil || *found.LengthMs < 1900 || *found.LengthMs > 2200 {
 				t.Errorf("container %q, length %v ms; want %s of about 2000 ms", found.Container, found.LengthMs, each.container)
@@ -127,7 +127,7 @@ func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
 				if facts.Tracks[2].Title != "Director commentary" {
 					t.Errorf("the unflagged commentary's title is %q", facts.Tracks[2].Title)
 				}
-				if !facts.Tracks[4].IsTextSubtitleStream || !facts.Tracks[6].IsImage() {
+				if !facts.Tracks[4].Text || !facts.Tracks[6].Image || facts.Tracks[6].Codec != "hdmv_pgs_subtitle" {
 					t.Errorf("subtitle tracks are not told apart as text and image: %+v %+v", facts.Tracks[4], facts.Tracks[6])
 				}
 			}
@@ -163,7 +163,7 @@ func TestChaptersKeepTheirStartAndNameAndNoneIsToldApartFromUnread(t *testing.T)
 		{"mp4 with only its text track", ".mp4", "chpl", linked},
 		// With no link the text track is no chapter track: it is a subtitle
 		// track of the file, as ffprobe lists it, and Nero names the chapters.
-		{"mp4 with its text track unlinked", ".mp4", "chap", append(slices.Clone(linked), "Subtitle|eng")},
+		{"mp4 with its text track unlinked", ".mp4", "chap", append(slices.Clone(linked), "subtitle|eng")},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			body := markedFilm(t, each.extension)
@@ -197,11 +197,11 @@ func TestEachKindOfHDRIsKnown(t *testing.T) {
 		made       testenv.HDRFilm
 		dolby      int
 	}{
-		{"Ten", "HDR10", testenv.HDRFilm{Base: "pq"}, 0},
-		{"Plus", "HDR10Plus", testenv.HDRFilm{Base: "pq", HDR10Plus: true}, 0},
-		{"Hybrid", "HLG", testenv.HDRFilm{Base: "hlg"}, 0},
-		{"Standard", "SDR", testenv.HDRFilm{Base: "sdr"}, 0},
-		{"Vision", "DOVIWithHDR10", testenv.HDRFilm{Base: "pq", DVProfile: 8, DVCompat: 1}, 8},
+		{"Ten", "hdr10", testenv.HDRFilm{Base: "pq"}, 0},
+		{"Plus", "hdr10-plus", testenv.HDRFilm{Base: "pq", HDR10Plus: true}, 0},
+		{"Hybrid", "hlg", testenv.HDRFilm{Base: "hlg"}, 0},
+		{"Standard", "sdr", testenv.HDRFilm{Base: "sdr"}, 0},
+		{"Vision", "dolby-vision", testenv.HDRFilm{Base: "pq", DVProfile: 8, DVCompat: 1}, 8},
 	}
 	deploy := newRig(t)
 	deploy.disk("films")
@@ -216,11 +216,11 @@ func TestEachKindOfHDRIsKnown(t *testing.T) {
 	deploy.startOn()
 	for _, each := range films {
 		shown := deploy.awaitRead("films", each.name+" (2001).mp4").tracks(t).Picture
-		if shown.VideoRangeType != each.want || shown.Codec != "hevc" || shown.Width != 640 || shown.Height != 360 {
-			t.Errorf("%s: %s %dx%d %s; want hevc 640x360 %s", each.name, shown.Codec, shown.Width, shown.Height, shown.VideoRangeType, each.want)
+		if shown == nil || shown.HDR() != each.want || shown.Codec != "hevc" || shown.Width != 640 || shown.Height != 360 {
+			t.Errorf("%s: %+v; want hevc 640x360 %s", each.name, shown, each.want)
 		}
-		if each.dolby != 0 && (shown.DvProfile == nil || *shown.DvProfile != each.dolby) {
-			t.Errorf("%s: Dolby Vision profile %v; want %d", each.name, shown.DvProfile, each.dolby)
+		if each.dolby != 0 && (shown == nil || shown.DolbyVision == nil || shown.DolbyVision.Profile != each.dolby) {
+			t.Errorf("%s: Dolby Vision %+v; want profile %d", each.name, shown.DolbyVision, each.dolby)
 		}
 	}
 }
@@ -324,7 +324,7 @@ func TestEverySubtitleAndSoundFileBesideAFilmIsListed(t *testing.T) {
 	})
 	var listed, sounds []string
 	for _, each := range found {
-		if !each.track.IsBeside && !each.track.IsExternal {
+		if !each.track.Beside {
 			t.Errorf("%s is not marked as beside the film", described(each.track))
 		}
 		listed = append(listed, described(each.track))
@@ -334,8 +334,8 @@ func TestEverySubtitleAndSoundFileBesideAFilmIsListed(t *testing.T) {
 	}
 	slices.Sort(listed)
 	// A name's language becomes its three-letter code; a .idx keeps its own.
-	want := []string{"Audio|ita|commentary", "Subtitle|de", "Subtitle|en", "Subtitle|fra|forced",
-		"Subtitle|nld|commentary", "Subtitle|spa|hearingImpaired"}
+	want := []string{"audio|ita|commentary", "subtitle|de", "subtitle|en", "subtitle|fra|forced",
+		"subtitle|nld|commentary", "subtitle|spa|hearingImpaired"}
 	if !slices.Equal(listed, want) {
 		t.Errorf("the tracks beside the film:\n got %q\nwant %q", listed, want)
 	}

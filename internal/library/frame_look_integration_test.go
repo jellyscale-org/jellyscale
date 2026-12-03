@@ -75,9 +75,9 @@ func TestAPQFilmWhoseFirstPictureLiesBeyondTheLookIsStoppedAsOurLimit(t *testing
 			films, object := written(t, "cut.mkv", fileBytesForParity(t, cut))
 			probe, err := quietRead(films, object)
 			if decodesBeforeItsKeyframe(t, cut) {
-				if err != nil || probe.Picture.Codec != codec || probe.Picture.VideoRangeType != "HDR10" {
-					t.Errorf("this decoder makes pictures before the keyframe, and reading it ended with %v, picture %q %q; want it read as %s HDR10",
-						err, probe.Picture.Codec, probe.Picture.VideoRangeType, codec)
+				if err != nil || probe.Picture == nil || probe.Picture.Codec != codec || probe.Picture.HDR() != "hdr10" {
+					t.Errorf("this decoder makes pictures before the keyframe, and reading it ended with %v, picture %+v; want it read as %s hdr10",
+						err, probe.Picture, codec)
 				}
 				return
 			}
