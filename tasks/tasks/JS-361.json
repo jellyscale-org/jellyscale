@@ -1,0 +1,27 @@
+{
+  "id": "JS-361",
+  "title": "An operator can let TV and phone apps at home reach the server by a plain home address",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"An operator may also turn on a plain home address for TV and phone apps at home\" (D-20261202-home-address) and the road's stage 1, \"Android TV and phones first\". Today the server answers apps only at its one HTTPS address, so a TV at home must reach it through the operator's proxy.",
+  "acceptanceCriteria": [
+    "A fresh install has no home address; an operator turns one on in the deployment configuration, and the documentation says plainly that anyone on that network can see what is watched and the credentials apps send.",
+    "With it on, a TV or phone app at home finds, browses and plays every film through the home address as it does through the HTTPS address, and every link it is given is on the home address.",
+    "A TV app that knows only the home address can be signed in by approving it from a phone, the approval happening on the HTTPS address.",
+    "A device signed out, or a person shut out, is refused on the home address at the same moment as on the HTTPS address.",
+    "A browser that opens the home address gets nothing that signs it in or plays a film, and is told the HTTPS address to use instead."
+  ],
+  "domains": [
+    "Contract",
+    "People",
+    "Platform"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-311"
+  ],
+  "notes": "Needs Octave to agree that its TV and phone apps may use plain HTTP for this address and how an app learns or is given it; ask on Octave's issue board before Spec. Away-from-home limits on a stream through the home address are JS-324's."
+}

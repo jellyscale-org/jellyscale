@@ -7,7 +7,8 @@
     "The operator states in the admin area how much upload remote viewers may use, and who is household, friends or community; remote streams together stay within it, and a change acts without stopping anyone's film.",
     "When it is full, streams step down to fit instead of anyone being refused, the household before friends and friends before a community.",
     "The operator can set the highest quality a person gets away from home, none unless they set it, chosen from the versions offered and so never below the floor; that person is told why, and at home nothing changes.",
-    "A viewer whose picture stepped down for this can see why."
+    "A viewer whose picture stepped down for this can see why.",
+    "A stream through the home address from outside the home network gets the same share and away-from-home limit as any other stream from away."
   ],
   "domains": [
     "Playback",
@@ -22,5 +23,5 @@
     "JS-322",
     "JS-334"
   ],
-  "notes": "Coarse: sharpened when stage 3 is planned in detail. Needs circles (household, friends, community), which come with stage 4's people work; stage 3's detail settles which comes first."
+  "notes": "Coarse: sharpened when stage 3 is planned in detail. Needs circles (household, friends, community), which come with stage 4's people work; stage 3's detail settles which comes first. A home address (JS-361, D-20261202-home-address) must not let a stream from away escape these limits."
 }
