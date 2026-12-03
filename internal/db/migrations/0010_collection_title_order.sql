@@ -10,6 +10,8 @@ ALTER TABLE items
 
 -- Before the shows' order is worked out, which looks titles up by their parent.
 CREATE INDEX items_parent_idx ON items (parent_id);
+-- So the updates below are planned from the data, also where nothing has been analysed.
+ANALYZE items;
 
 -- A film is added when first listed; a show with its newest listed episode.
 UPDATE items SET added_order = created WHERE kind = 'film';

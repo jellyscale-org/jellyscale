@@ -29,6 +29,10 @@ const tatweel = '\u0640'
 // zero-width non-joiner and a variation selector.
 var invisible = []*unicode.RangeTable{unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point}
 
+// Decomposing splits the Thai and Lao vowel am in two, and composing does not
+// join it again.
+var amVowels = strings.NewReplacer("\u0e4d\u0e32", "\u0e33", "\u0ecd\u0eb2", "\u0eb3")
+
 // sortFacts is a name as a list sorts it, as people read it, and the letter it
 // is found under: #, A to Z, or other.
 func sortFacts(name string) (sortName, group string) {
@@ -42,7 +46,7 @@ func sortFacts(name string) (sortName, group string) {
 			words = append(words, word)
 		}
 	}
-	sortName = norm.NFC.String(strings.Join(withoutArticle(words), " "))
+	sortName = amVowels.Replace(norm.NFC.String(strings.Join(withoutArticle(words), " ")))
 	if len(sortName) > SortNameBytes {
 		// A letter cut in two is dropped.
 		sortName = strings.ToValidUTF8(sortName[:SortNameBytes], "")

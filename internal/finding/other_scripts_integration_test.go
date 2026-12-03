@@ -20,8 +20,8 @@ func TestNamesWrittenWithMarksSortAsOneWord(t *testing.T) {
 			"أب 417", "إا 417", "مب 417", "مـت 417", "م‌ث 417",
 			// Hindi vowel signs.
 			"कमल 417", "काला 417", "दम 417", "दिल 417", "सर 417", "सारा 417",
-			// Thai.
-			"กบ 417", "กิน 417",
+			// Thai, then Lao: the vowel am comes before the vowel i.
+			"กบ 417", "กำ 417", "กิน 417", "ນຳ 417", "ນິ 417",
 			// Japanese voiced marks, and the long vowel mark.
 			"カサ 417", "ガス 417", "コト 417", "ゴマ 417", "ハシ 417", "バス 417", "ルア 417", "ルー 417",
 		}},
