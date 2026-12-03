@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261203-trailer-flash-check",
+  "date": "2026-12-03",
+  "title": "A trailer says whether it passed a flashing check before it plays unasked",
+  "source": "Octave #370",
+  "description": "A viewer resting on a title on the TV would see its trailer play by itself, muted, only when the trailer is known to flash no more than three times in any one second; one that failed or is unchecked never plays unasked. Protects viewers who can be harmed by flashing. Depends on trailers being offered at all (BL-20261128-trailers). Until then Octave keeps trailers off by default, which is safe.",
+  "bringBack": "When BL-20261128-trailers comes back and the owner wants trailers to play unasked, with evidence of a method the tech lead finds reliable and its processing cost per trailer measured on the test installation.",
+  "status": "open",
+  "notes": "If it comes back, the safe default holds: unchecked or failed means never played unasked."
+}
