@@ -169,6 +169,13 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 - Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
 - Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
 
+### 2026-12-02: GitHub shut a shard's runner down in the merge queue
+
+The shard `rest` of a merge group ended after 26 minutes with "The runner has received a shutdown signal". 1506 results passed and none had failed, and the same shard had passed on the pull request just before, in 30 minutes.
+
+- Cause: outside the repository; the log names nothing of ours. Why GitHub shut the machine down is not known.
+- Changed: nothing in the code or CI. No check had failed, so the owner had the change queued again. A second time is a reason to look for something that exhausts the runner.
+
 ### 2026-12-02: the shards' cached packages could not be installed, run after run
 
 `integration shard (1of6)` (run 46897674945) timed out in `test/apt.sh` after 5 minutes. The cache hit, `dpkg` refused `mesa-va-drivers` 25.2.8-0ubuntu0.24.04.4 on an image with `mesa-libgallium` ...04.5, and the mirror fallback stalled on the runner's Azure mirror.
