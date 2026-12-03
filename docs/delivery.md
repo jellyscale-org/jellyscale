@@ -16,7 +16,7 @@ Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`
 2. **Check.** One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? A blocker or major sends the checks back once. A blocker left after that stops the run.
 3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Disputing a locked check stops the run; the lead settles it from evidence. An implementer who finds a bug in a locked check fixes it with a blind reviewer's sign-off and reports it, and the run goes on.
 4. **Verify,** side by side:
-   - **Run:** the checks and the whole affected packages once, then each criterion tried by hand.
+   - **Run,** for a `strong` task: each criterion tried by hand. The checks and the whole affected packages run on the pull request.
    - **Blind review:** one adversarial reviewer tries to break it, and says whether it is in the right place and what it costs. It sees the task, the checks, the diff and the documents, never the implementer's reasoning.
    - **UX review,** for a task with `ux`.
 5. **Fix.** One round, for findings with evidence, at their cause. Only the reviewers whose findings were fixed look again. Evidenced findings left after that send the task back to Spec.
@@ -32,7 +32,7 @@ A blocker or major needs evidence that runs: a failing test, or a command with i
 
 **Landing**
 
-- The merge queue is the one full gate. Locally, run what the change touches, whole.
+- The pull request runs the integration tier of every package the change reaches, and the engine's and browser tiers when it reaches them (docs/testing.md); `lint-and-unit` and `integration` must pass before the change is queued, and the lead holds back one whose browser jobs fail (`browser` is not yet a required check). The merge queue runs every package again on the exact commit that lands. Locally, run what the change touches, whole.
 - Fix a queue failure at its cause on a new commit and queue again.
 - Before landing, finish every item on the run's `unfinished` list, and delete any test whose subject is not what the server does.
 - A task that gives a viewer or operator something is listed as built in `docs/status.md` only with a line saying which app, on which kind of device, exercised it on the test installation. The next task does not wait for that; the next stage of the road does.

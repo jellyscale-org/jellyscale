@@ -17,7 +17,9 @@
 # holds, as -run '^(A|B)$' <package>, a blank line between two runs, so a test
 # name in two packages runs once in each. A test not in the file counts as its median, so a
 # new test lands somewhere on its own. The same inputs always give the same split.
-# The shard "rest" runs every other package, whole. The lists come from the compiler
+# The shard "rest" runs every other package, whole, or of the packages SHARD_PACKAGES names
+# (./dir, space-separated), those that are not dealt: a pull request's scope
+# (test/changes.sh). The lists come from the compiler
 # (`go test -list`), so a new test or package lands in a shard on its own;
 # test/check-shards.sh checks that the shards add up to the whole tier.
 set -euo pipefail
@@ -65,7 +67,9 @@ deal() {
     }'
 }
 if [[ $shard == rest ]]; then
-  packages=$(go list -buildvcs=false -tags integration ./... | grep -vE "/($(IFS='|'; echo "${dealt[*]}"))\$")
+  # shellcheck disable=SC2086
+  packages=$(go list -buildvcs=false -tags integration ${SHARD_PACKAGES:-./...} | { grep -vE "/($(IFS='|'; echo "${dealt[*]}"))\$" || true; })
+  [[ -n $packages ]] || { echo "shard.sh: rest has no package${SHARD_PACKAGES:+ among $SHARD_PACKAGES}" >&2; exit 1; }
   if [[ $mode == args && -z $part ]]; then echo "$packages"; exit 0; fi
   # shellcheck disable=SC2086
   mine=$(names $packages)

@@ -6,7 +6,7 @@ export const meta = {
     { title: 'Spec', detail: 'acceptance criteria become executable checks that fail today' },
     { title: 'Check', detail: 'one blind review of the design and the checks, before anything is built' },
     { title: 'Build', detail: 'one implementer, until the checks pass; the checks are locked' },
-    { title: 'Verify', detail: 'QA runs it; one blind adversarial review; UX when the task has ux' },
+    { title: 'Verify', detail: 'One blind adversarial review; QA by hand for a strong task; UX when the task has ux' },
     { title: 'Fix', detail: 'one round, evidenced findings only' },
   ],
 }
@@ -240,14 +240,15 @@ if (touched.length || built.disputes.length) {
   return { clean: false, stoppedAt: 'Build', reason: touched.length ? 'locked checks changed' : 'checks disputed', touched, disputes: built.disputes, spec, base, specTree, head, build: built }
 }
 
-// ---- Verify: QA runs it, one blind reviewer tries to break it, UX when the task has ux.
+// ---- Verify: one blind reviewer tries to break it, QA by hand for a strong task, UX when the task has ux.
 let reviewersNote = ''
 const setNote = () => { reviewersNote = `Someone else has built the task above. You are reviewing it, not doing it: never edit, stash or change the working tree. Inspect the change with \`git diff ${base} ${head}\` (the checks were written first, in \`git diff ${base} ${specTree}\`). To build or test, use your own export: \`git archive ${head} | tar -x -C <a directory of your own>\`, and run every command from inside it. Remove your export, any workdir and anything you started before you finish; remove containers with \`docker rm -fv\`.${resolvedNote}` }
 const reviewers = (round) => {
   const list = [
-    { key: 'qa', file: 'qa', focus: `${round === 1 ? 'Run what your role file lists, once, then try each acceptance criterion by hand.' : 'This round reviews fixes: rerun the whole of every package the fixes touch, and recheck the criteria they affect.'}\nHead tree: ${head}\nRecorded results: ${root}/.results/${head} (read-only; your role file says how to use them)` },
     { key: 'adversarial', file: 'adversarial-reviewer', focus: `This is the review after a build. Break it where the locked checks do not look, and say whether it is in the right place and what it costs.${core ? ' This task is core: it touches stored data, access, or the engine\'s jobs, leases or stores. Weigh the design, now that it is built, as carefully as the defects.' : ''}` },
   ]
+  // The checks and whole packages run on the pull request; a strong task is also tried by hand.
+  if (strong) list.push({ key: 'qa', file: 'qa', focus: round === 1 ? 'Try each acceptance criterion by hand.' : 'This round reviews fixes: recheck by hand the criteria they affect.' })
   if (ux) list.push({ key: 'ux', file: 'ux-reviewer', focus: 'Review what was built, as a viewer or operator would meet it. Check the affected flow once, on the app, API or configuration a person would use.' })
   return list
 }
