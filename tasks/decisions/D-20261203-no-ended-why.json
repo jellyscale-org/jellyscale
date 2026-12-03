@@ -1,0 +1,12 @@
+{
+  "id": "D-20261203-no-ended-why",
+  "date": "2026-12-03",
+  "by": "owner",
+  "task": "JS-310; JS-317",
+  "brief": "Whether a signed-out viewer should be told why their browser sign-in likely ended.",
+  "tradeoff": "A viewer whose sign-in ended by time is not told the cause.",
+  "serves": "PRODUCT.md: \"What can't be done is said plainly.\" The viewer is told they are signed out and what to do.",
+  "decision": "accept",
+  "entry": "The owner: \"No, I don't think that we should. In terms of the session ending, I don't think we need to communicate to a user why their session ended.\"",
+  "replaces": []
+}
