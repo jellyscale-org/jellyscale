@@ -258,7 +258,12 @@ jobs:
           nproc
           ffmpeg -version | head -1
           ffmpeg -version | head -1 | grep -q '^ffmpeg version 6\.1' || { echo 'CI must test ffmpeg 6.1, the oldest jellyscale supports'; exit 1; }
-      - run: bash test/integration.sh
+      - run: |
+          # A runner that runs out of memory is shut down with nothing in the log to say so
+          # (actions/runner-images#15202): print what is left while the tests run.
+          while sleep 15; do awk '/^(MemAvailable|SwapFree):/ {printf "%s %d MiB  ", $1, $2/1024} END {print ""}' /proc/meminfo; done &
+          trap "kill $!" EXIT
+          bash test/integration.sh
         env:
           INTEGRATION_SHARD: ${{ matrix.shard }}
           INTEGRATION_PROCS: ${{ matrix.procs }}

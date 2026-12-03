@@ -173,8 +173,8 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 
 The shard `rest` of a merge group ended after 26 minutes with "The runner has received a shutdown signal". 1506 results passed and none had failed, and the same shard had passed on the pull request just before, in 30 minutes.
 
-- Cause: outside the repository; the log names nothing of ours. Why GitHub shut the machine down is not known.
-- Changed: nothing in the code or CI. No check had failed, so the owner had the change queued again. A second time is a reason to look for something that exhausts the runner.
+- Cause: not known. A runner that runs out of memory and swap ends with this same message and no out-of-memory line (actions/runner-images#15202), so memory is neither shown nor ruled out.
+- Changed: each integration shard prints the memory and swap left every 15 seconds, so a repeat shows whether they ran out. No check had failed, so the owner had the change queued again.
 
 ### 2026-12-02: the shards' cached packages could not be installed, run after run
 
