@@ -10,19 +10,69 @@ const titleValues = `parent_id = NULLIF($3, '')::uuid, name = $4, year = NULLIF(
 	tmdb_id = NULLIF($8, ''), imdb_id = NULLIF($9, ''), season = NULLIF($10, -1), episode = NULLIF($11, -1),
 	episode_last = NULLIF($12, -1), linked_to = NULLIF($13, '')::uuid, merged_into = NULLIF($14, '')::uuid,
 	hidden_since = CASE WHEN $15 THEN COALESCE(hidden_since, now()) END,
-	picture_location = NULLIF($16, ''), picture_key = NULLIF($17, ''), picture_version = NULLIF($18, '')`
+	picture_location = NULLIF($16, ''), picture_key = NULLIF($17, ''), picture_version = NULLIF($18, ''),
+	sort_name = $19, sort_group = $20`
 
 func writeTitle(ctx context.Context, tx pgx.Tx, changed *title) error {
 	if changed.stored == nil {
-		if _, err := tx.Exec(ctx, "INSERT INTO items (id, kind, created) VALUES ($1, $2, $3)", changed.ID, changed.Kind, changed.created); err != nil {
+		if err := insertTitle(ctx, tx, changed); err != nil {
 			return err
 		}
+	}
+	// Only films and shows are listed, so only they have sort facts.
+	var sortName, sortGroup *string
+	if changed.Kind == kindFilm || changed.Kind == kindShow {
+		read, group := sortFacts(changed.Name)
+		sortName, sortGroup = &read, &group
 	}
 	_, err := tx.Exec(ctx, "UPDATE items SET kind = $2, "+titleValues+" WHERE id = $1",
 		changed.ID, changed.Kind, changed.Parent, changed.Name, changed.Year, changed.NameKey, changed.Label, changed.TMDB, changed.IMDb,
 		changed.Season, changed.First, changed.Last, changed.LinkedTo, changed.MergedInto, changed.Hidden,
-		changed.PictureLocation, changed.PictureKey, changed.PictureVersion)
+		changed.PictureLocation, changed.PictureKey, changed.PictureVersion, sortName, sortGroup)
 	return err
+}
+
+func insertTitle(ctx context.Context, tx pgx.Tx, added *title) error {
+	// A film is added in the order it is first listed. A show's order is its
+	// newest episode's, written by orderShows.
+	var addedOrder int64
+	if added.Kind == kindFilm {
+		addedOrder = added.created
+	}
+	_, err := tx.Exec(ctx, "INSERT INTO items (id, kind, created, added_order) VALUES ($1, $2, $3, $4)",
+		added.ID, added.Kind, added.created, addedOrder)
+	return err
+}
+
+// orderShows sorts each show among the titles named by its newest listed
+// episode. Only a show whose order changed is written, so that a rescan of an
+// unchanged collection writes no row.
+func orderShows(ctx context.Context, tx pgx.Tx, ids []string) error {
+	_, err := tx.Exec(ctx, `UPDATE items s SET added_order = newest.created FROM (
+			SELECT shows.id, COALESCE(max(e.created), 0) AS created FROM items shows
+			LEFT JOIN items r ON r.parent_id = shows.id
+			LEFT JOIN items e ON e.parent_id = r.id AND e.kind = 'episode' AND e.hidden_since IS NULL
+			WHERE shows.kind = 'show' AND shows.id = ANY($1::uuid[])
+			GROUP BY shows.id) AS newest
+		WHERE s.id = newest.id AND s.added_order <> newest.created`, ids)
+	return err
+}
+
+// lineage is the titles written and those they are or were under.
+func (known *catalogue) lineage(written []*title) []string {
+	var ids []string
+	for _, changed := range written {
+		starts := []string{changed.ID}
+		if changed.stored != nil {
+			starts = append(starts, changed.stored.Parent)
+		}
+		for _, id := range starts {
+			for ; id != ""; id = known.titles[id].Parent {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 // seenOfIdentitySQL says whether the content in $7 has a reading with a
@@ -113,7 +163,13 @@ func (known *catalogue) writeBatches(ctx context.Context, held lease) error {
 	batches := known.changes().batches()
 	known.notes = nil
 	for _, batch := range batches {
-		err := held.transaction(ctx, func(tx pgx.Tx) error { return batch.write(ctx, tx, held.scan) })
+		err := held.transaction(ctx, func(tx pgx.Tx) error {
+			if err := batch.write(ctx, tx, held.scan); err != nil {
+				return err
+			}
+			// A scan that stops after this batch leaves its shows in order.
+			return orderShows(ctx, tx, known.lineage(batch.titles))
+		})
 		if err != nil {
 			return err
 		}
