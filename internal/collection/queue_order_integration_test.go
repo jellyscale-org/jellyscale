@@ -5,12 +5,15 @@ package collection_test
 // What the queue takes next, and what a reader that was away may still write.
 
 import (
+	"context"
 	"os"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 
 	"jellyscale/internal/testenv"
+	"jellyscale/internal/testenv/servertest"
 )
 
 // letOne lets the one held probe with this process go.
@@ -53,6 +56,73 @@ func TestANewFilmIsReadBeforeAnyIsReadAgain(t *testing.T) {
 	if deploy.number("SELECT count(*) FROM readings WHERE id::text = $1 AND worker IS NULL AND attempts = 0", reading.ID) != 1 {
 		t.Error("a film was read again while a new one waited")
 	}
+}
+
+// claimTurn is the advisory lock every claim of a check takes, so that claims
+// take turns.
+const claimTurn int64 = 0x6A735F636865636B
+
+// A worker frozen between taking the claims' turn and committing must not keep
+// every other worker from checking. Forced: the test has the turn until a claim
+// of the first worker waits for it, stops that worker and lets the turn go.
+func TestAWorkerFrozenInsideAClaimHoldsNoOtherWorkerUpAndTakesNothingWhenResumed(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	frozen := deploy.startOn()
+	holder := servertest.Connect(t, deploy.db.Name)
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	turn := func(statement string) {
+		if _, err := holder.Exec(context.Background(), statement, claimTurn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn("SELECT pg_advisory_lock($1)")
+	const key = "Frozen (2001).mkv"
+	deploy.put("films", key, smallFilm(t, ".mkv", "red"))
+	deploy.scan(frozen)
+	eventually(t, "a claim of the first worker waiting for its turn", func() (bool, string) {
+		waiting := deploy.number(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+		return waiting > 0, "no claim waiting"
+	})
+	if err := frozen.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = frozen.Signal(syscall.SIGCONT) })
+	turn("SELECT pg_advisory_unlock($1)")
+
+	other := deploy.workerWith()
+	deploy.awaitRead("films", key)
+	deploy.awaitReadersAtRest()
+	other.Terminate()
+	other.ExitCode(t)
+	before := deploy.rowVersions()
+
+	if err := frozen.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	frozen.Await(t, "the failed claim and its reason", regexp.MustCompile(
+		`"level":"WARN","msg":"taking work on a film from the queue failed","error":"[^"]+`))
+	const later = "Later (2002).mkv"
+	deploy.put("films", later, smallFilm(t, ".mkv", "blue"))
+	deploy.scan(frozen)
+	deploy.awaitRead("films", later)
+	for _, line := range strings.Split(before, ";") {
+		if !strings.Contains(deploy.rowVersions(), line) {
+			t.Errorf("the resumed worker wrote the film another had read: %s is gone", line)
+		}
+	}
+}
+
+// rowVersions is every reading and copy with the transaction that last wrote it.
+func (deploy *rig) rowVersions() string {
+	deploy.t.Helper()
+	const written = `SELECT string_agg(line, ';' ORDER BY line) AS state FROM (
+		SELECT 'reading ' || id::text || ' ' || xmin::text AS line FROM readings
+		UNION ALL SELECT 'copy ' || id::text || ' ' || xmin::text FROM media_sources) AS lines`
+	return rowsOf[struct {
+		State string `db:"state"`
+	}](deploy.t, deploy.db.Name, written)[0].State
 }
 
 func TestAReaderResumedAfterAnotherTookItsFilmWritesNothing(t *testing.T) {

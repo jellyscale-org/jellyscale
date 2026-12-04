@@ -91,6 +91,19 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-04: a worker frozen inside a claim stopped every other worker's checks
+
+`TestAReaderResumedAfterAnotherTookItsFilmWritesNothing` (`internal/collection`) failed in a pull request's run with `no the film read by the second worker within 1m30s; last seen:` and nothing after it, on a change that touched no reader code.
+
+- Cause: the application. Every claim of a check takes one advisory lock for all workers, in a transaction (`claimCopy`). The test stops the first worker as soon as its first probe runs, while that worker's other readers may still be claiming. One stopped between taking the lock and committing leaves its session `idle in transaction` with the lock held. Nothing in the server or the database's settings ends it, so every other worker's check claim waits behind it, and each reader asks for those first: no film is checked or read by anyone. A suspended or cut-off machine would do the same.
+- Not shown: that the failed run was this interleaving; its log holds no sessions or locks. In 8 unforced runs the first worker's other claim transactions began from 8 ms before to 19 ms after the claim that started the probe.
+- Forced, on the change and on `main`: the test holds the lock itself, adds a second film and scans, waits until a claim of the first worker waits for the lock, stops that worker and lets the lock go. The same message follows, with the first worker's session idle in transaction holding the lock and the second worker's claims waiting.
+- Changed: every connection the server opens sets `idle_in_transaction_session_timeout` to 5 s (`internal/db`), so Postgres ends the frozen session and its locks go. The resumed worker's claim fails with SQLSTATE 25P03, which it logs at warn, and its loop goes on. The test above is unchanged.
+- Checks, forced: `TestAWorkerFrozenInsideAClaimHoldsNoOtherWorkerUpAndTakesNothingWhenResumed` (`internal/collection`) and `TestAWorkerFrozenInsideAHelperDecisionStopsNoPlayAndGoesOnWorking` (`internal/transcode`, the engine's `helpers` lock). Without the setting the first fails with `no reading of Frozen (2001).mkv within 1m30s`, the second with `a Play did not start`.
+- Audited, every transaction for work other than the database's while open. An asset's put held its lock in a transaction: it now holds a shared session lock. `scan report` wrote to its reader inside its transaction: it now writes after. Still inside one: the sweep's delete of a segment, under the spec's lock that every Play of the spec takes after `helpers`. A session lock there would let a frozen sweeper stop every Play for good. A delete that outlasts 5 s now loses the lock while it is still in flight.
+- A test's own pool does not have the setting: `dbtest.OpenDSN` replaces the connection's settings. A test of what it does opens with `dbtest.OpenServerDSN`.
+- Limits. A process frozen with several transactions queued for one lock gives it up 5 s at a time for each (the collection check's three readers: about 15 s). Session locks are no transaction and are not ended: the asset sweep's lock over a delete, which that source's puts, or every font put, wait for; the turns to sweep and to check accounts; the migration lock. A scan frozen for over 5 s inside a batch is stopped as failed, although its lease has not lapsed.
+
 ### 2026-12-01: a wait for two blocked sessions could only ever see one
 
 `TestTwoFinishesOfOneCodeAtOnceMakeOneSignIn` (`internal/people`) held a code's row and waited for two sessions blocked by the holder, and hung to its bound on a right build.

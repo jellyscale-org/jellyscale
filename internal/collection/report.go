@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,16 @@ const reportedColumns = "SELECT id, trigger, state, requested_at, COALESCE(cause
 // stopped one after it, each with its lines. disagree says that running workers
 // declare different films locations, which keeps a scan waiting.
 func Report(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.Writer) error {
+	// Written to out only after the transaction: a reader of out that is slow, as a pager is, would end it.
+	var report bytes.Buffer
+	if err := readReport(ctx, pool, disagree, &report); err != nil {
+		return err
+	}
+	_, err := report.WriteTo(out)
+	return err
+}
+
+func readReport(ctx context.Context, pool *pgxpool.Pool, disagree bool, out io.Writer) error {
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, reportedColumns+`WHERE state IN ('waiting', 'running')
 				OR id = (SELECT max(id) FROM scans WHERE state = 'finished')

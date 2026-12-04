@@ -35,6 +35,9 @@ const DefaultMaxConns = 16
 // startupWait bounds a connection that is accepted but never answers.
 const startupWait = 5 * time.Second
 
+// idleInTransaction ends a session left idle in a transaction, so that a frozen or cut-off process can't keep its locks.
+const idleInTransaction = "5s"
+
 // Option changes how Open sets up the pool.
 type Option func(*pgxpool.Config)
 
@@ -100,7 +103,7 @@ func configFrom(settings Settings) (*pgxpool.Config, error) {
 	connection.Password = settings.Password
 	connection.Database = settings.Name
 	connection.Fallbacks = nil
-	connection.RuntimeParams = map[string]string{}
+	connection.RuntimeParams = map[string]string{"idle_in_transaction_session_timeout": idleInTransaction}
 	connection.SSLCertMode = "disable"
 	connection.SSLNegotiation = ""
 	connection.KerberosSrvName = ""
