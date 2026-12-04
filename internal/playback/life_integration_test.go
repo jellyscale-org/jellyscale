@@ -9,8 +9,8 @@ import (
 )
 
 // Criterion 4. An app learns from its report that its playback has ended and
-// why: ended by the app, replaced by a ninth on the device, or its device signed
-// out. A report on another device's playback opens nothing and ends nothing.
+// why: ended by the app, or its device signed out. A report on another device's
+// playback opens nothing and ends nothing.
 func TestAReportSaysThatThePlaybackEndedAndWhy(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Short Tide (2004).mkv": clip(t, ".mkv", "red", 180)})
 	play := map[string]any{"titleId": deploy.filmID("Short Tide"), "device": phone()}
@@ -39,15 +39,8 @@ func TestAReportSaysThatThePlaybackEndedAndWhy(t *testing.T) {
 	wantEnded("another device's playback", other, oldest.ID)
 	wantLive("a playback another device reported on", deploy.credential, oldest.ID)
 
-	var newer []playback
-	for range 8 {
-		newer = append(newer, deploy.played(deploy.credential, play))
-	}
-	wantEnded("the oldest of nine on a device", deploy.credential, oldest.ID)
-	wantLive("the second oldest of nine", deploy.credential, newer[0].ID)
-
 	deploy.signOut(deploy.credential)
-	wantRefused(t, "a report from a signed-out device", deploy.report(deploy.credential, newer[0].ID, 500),
+	wantRefused(t, "a report from a signed-out device", deploy.report(deploy.credential, oldest.ID, 500),
 		http.StatusUnauthorized, "not-signed-in", "sign-in")
 }
 

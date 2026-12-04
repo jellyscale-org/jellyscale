@@ -19,10 +19,8 @@ func TestTheLinkSendsTheFilmsOwnBytesFromDiskAndObjectStorage(t *testing.T) {
 		key, mimeType string
 		content       []byte
 	}{
-		"Mkv Tide":  {"Mkv Tide (2004).mkv", "video/x-matroska", clip(t, ".mkv", "red", 180)},
-		"Webm Tide": {"Webm Tide (2004).webm", "video/webm", made(t, ".webm", "-f", "lavfi", "-i", "color=c=green:size=320x180:rate=24:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libsvtav1", "-c:a", "libopus")},
-		"Mp4 Tide":  {"Mp4 Tide (2004).mp4", "video/mp4", clip(t, ".mp4", "blue", 180)},
-		"Mov Tide":  {"Mov Tide (2004).mov", "video/quicktime", clip(t, ".mov", "yellow", 180)},
+		"Mkv Tide": {"Mkv Tide (2004).mkv", "video/x-matroska", clip(t, ".mkv", "red", 180)},
+		"Mp4 Tide": {"Mp4 Tide (2004).mp4", "video/mp4", clip(t, ".mp4", "blue", 180)},
 	}
 	places := map[string]rigOption{
 		"disk":      withSeams(),

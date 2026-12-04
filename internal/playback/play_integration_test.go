@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"testing"
 
+	"jellyscale/internal/collection/collectiontest"
 	"jellyscale/internal/testenv"
 )
 
@@ -304,19 +305,10 @@ func TestPlayOnAVersionBeingGotReadyIsRefusedAndAReadyOnePlays(t *testing.T) {
 	ids["Check Tide 480"] = deploy.versionOfHeight(ids["Check Tide"], 480)
 	// No worker runs from here, so the states set below stay as set.
 	deploy.worker.Kill()
-	readingOf := func(key string) string {
-		return "id = (SELECT reading_id FROM media_sources WHERE store_key = '" + key + "')"
-	}
-	runSQL := func(statement string) {
-		t.Helper()
-		if got := deploy.count("WITH changed AS (" + statement + " RETURNING 1) SELECT count(*) FROM changed"); got != 1 {
-			t.Fatalf("%s changed %d rows, want 1", statement, got)
-		}
-	}
-	runSQL("UPDATE readings SET state = 'waiting' WHERE " + readingOf("Wait Tide (2004).mkv"))
-	runSQL("UPDATE readings SET state = 'waiting' WHERE " + readingOf("Alone Tide (2004).mkv"))
-	runSQL("UPDATE media_sources SET checked_token = NULL WHERE store_key = 'Check Tide (2004).mkv'")
-	runSQL("UPDATE media_sources SET checked_token = NULL WHERE store_key = 'Checked Alone Tide (2004).mkv'")
+	collectiontest.Unread(t, deploy.db.Name, "Wait Tide (2004).mkv")
+	collectiontest.Unread(t, deploy.db.Name, "Alone Tide (2004).mkv")
+	collectiontest.BeingChecked(t, deploy.db.Name, "Check Tide (2004).mkv")
+	collectiontest.BeingChecked(t, deploy.db.Name, "Checked Alone Tide (2004).mkv")
 
 	for _, name := range []string{"Alone Tide", "Checked Alone Tide"} {
 		wantRefused(t, name+", none named", deploy.play(deploy.credential, map[string]any{"titleId": ids[name], "device": phone()}),
