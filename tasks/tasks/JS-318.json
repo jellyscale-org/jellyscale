@@ -28,5 +28,6 @@
     "JS-312",
     "JS-334"
   ],
-  "notes": "Versions made ahead are a later choice of the operator's and go first under the budget when they come (Making rule 5)."
+  "notes": "Versions made ahead are a later choice of the operator's and go first under the budget when they come (Making rule 5).",
+  "priority": "P2"
 }

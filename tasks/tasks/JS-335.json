@@ -23,5 +23,6 @@
     "JS-334",
     "JS-339"
   ],
-  "notes": "From stage 4's devices; viewers' own list and the operator's from the deployment are JS-339. Who is watching what now is stage 6 (JS-328)."
+  "notes": "From stage 4's devices; viewers' own list and the operator's from the deployment are JS-339. Who is watching what now is stage 6 (JS-328).",
+  "priority": "P2"
 }

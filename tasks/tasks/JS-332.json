@@ -26,5 +26,6 @@
     "JS-322",
     "JS-334"
   ],
-  "notes": "Ordered last: it is off by default and viewers feel the other stages more. It comes forward if viewers are measured waiting, or films stalling, where a version made ahead would cure it (D-20261128-architecture-questions). No choice of unwatched titles only: what was made would show which titles someone had watched."
+  "notes": "Ordered last: it is off by default and viewers feel the other stages more. It comes forward if viewers are measured waiting, or films stalling, where a version made ahead would cure it (D-20261128-architecture-questions). No choice of unwatched titles only: what was made would show which titles someone had watched.",
+  "priority": "P2"
 }

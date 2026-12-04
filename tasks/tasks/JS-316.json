@@ -22,5 +22,6 @@
   "dependsOn": [
     "JS-314"
   ],
-  "notes": "Hiding tracks in languages a viewer doesn't use is stage 4 (JS-326), with profiles. The operator's setting itself comes with JS-334. The design says how a viewer's languages avoid starting on an unflagged commentary, and measures how often commentary is unflagged; if that can't be avoided without guessing from titles, come back to the product owner. Until a beside-file audio track can play it is never chosen automatically, and picking it gives a reason, never another track."
+  "notes": "Hiding tracks in languages a viewer doesn't use is stage 4 (JS-326), with profiles. The operator's setting itself comes with JS-334. The design says how a viewer's languages avoid starting on an unflagged commentary, and measures how often commentary is unflagged; if that can't be avoided without guessing from titles, come back to the product owner. Until a beside-file audio track can play it is never chosen automatically, and picking it gives a reason, never another track.",
+  "priority": "P1"
 }

@@ -22,5 +22,6 @@
   "dependsOn": [
     "JS-304"
   ],
-  "notes": "The tech lead advises before the next engine change. Line numbers are as of 2026-12-01. A failing check has its cause fixed: no retry, no wider margin. If one fails in the merge queue before this task's turn, fix it then."
+  "notes": "The tech lead advises before the next engine change. Line numbers are as of 2026-12-01. A failing check has its cause fixed: no retry, no wider margin. If one fails in the merge queue before this task's turn, fix it then.",
+  "priority": "P3"
 }
