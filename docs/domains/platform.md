@@ -27,3 +27,6 @@ Hold domain logic. Leak a backend's types or credentials.
 11. Nothing fails silently: every failure is reported with its reason.
 12. A design states what it costs in network, storage and database as well as CPU, at the scale PRODUCT.md names.
 13. Work a role must finish before it serves is done before it reports ready.
+14. A role serving stored bytes streams them from the store to the response and never holds a whole file in memory. A slot that limits store reads is released once the store has answered, never held while a client reads. A send is limited by the number open at once and by a deadline on progress, never by a total time, so a slow viewer gets the whole file and a client that stops reading is cut.
+15. A role that serves bytes checks its open-file limit at start, and refuses to start when its hard open-file limit is below 4,096, with `Not started: the open-file limit is {hard}; jellyscale stream needs 4,096.`
+16. Ranges of stored bytes are answered by Go's `http.ServeContent`. A `Range` header naming more than 8 ranges is ignored and the whole file is sent. A range past the end is Contract's `invalid-range` refusal, never `ServeContent`'s own text.

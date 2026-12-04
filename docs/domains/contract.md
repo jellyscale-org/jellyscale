@@ -20,3 +20,4 @@ Hold domain logic or SQL.
 4. Additions are compatible: an app ignores fields, reasons and actions it doesn't know. A change that would break a supported Octave release is a new version, served beside the old.
 5. Names and shapes are jellyscale's own, chosen for Octave. None is kept because another server used it.
 6. Every change to the contract reaches Octave as an issue saying what changed and what each platform must do.
+7. A media link carries its own permission and works with only what it carries. Its handler reads no credential, cookie or page key and runs no sign-in code, and no log carries a request's `Cookie` or `Authorization`. Octave Web fetches media with `credentials: "omit"`. A check sends a cookie with a media link and gets the same answer as without (D-20261202-octave-triage-344-356).
