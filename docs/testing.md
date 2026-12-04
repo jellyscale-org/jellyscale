@@ -91,6 +91,13 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-04: a lossless fixture was refused by the statement written for it
+
+Three Play checks that send a large film (`internal/playback`: an end or a sign-out on every replica, a link that can't be checked, a slow viewer) failed at Play with `device-cannot-play` on a right build, before reaching what they prove.
+
+- Cause: the film is x264 at `-qp 0` so that its size is the same on every machine, and lossless H.264 is profile `High 4:4:4 Predictive` (ffprobe). The phone statement listed `constrained-baseline`, `baseline`, `main` and `high`, and Play matches the profile, as it must.
+- Changed: the statement lists `high-4:4:4-predictive` too, reported to the lead as a change to a written check. Probe a fixture's profile and level before writing the statement that plays it.
+
 ### 2026-12-01: a wait for two blocked sessions could only ever see one
 
 `TestTwoFinishesOfOneCodeAtOnceMakeOneSignIn` (`internal/people`) held a code's row and waited for two sessions blocked by the holder, and hung to its bound on a right build.
