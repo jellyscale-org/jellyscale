@@ -17,10 +17,9 @@
   "core": false,
   "strong": false,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [
     "JS-307"
   ],
-  "notes": "How is the tech lead's. Serving a released Octave Web inside the server stays JS-317. The instructions name no address of anyone's server.",
-  "priority": "P0"
+  "notes": "How is the tech lead's. Serving a released Octave Web inside the server stays JS-317. The instructions name no address of anyone's server. Closed as delivered by JS-307 (d28a329e's successor 29d6b73): its -web option sets the server's public address to the developer's own web server. Left to M1's demonstration: a run with a real Octave Web build (product manager, 2026-12-04)."
 }
