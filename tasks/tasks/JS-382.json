@@ -1,0 +1,27 @@
+{
+  "id": "JS-382",
+  "title": "Play holds up on every player and under load",
+  "phase": 1,
+  "priority": "P0",
+  "description": "Serves PRODUCT.md: \"A film the device can play is sent as it is\" and \"Failures are invisible.\" The second landing of JS-308.",
+  "acceptanceCriteria": [
+    "One playback, device or flood of unknown links can't take what other viewers need; a link already accepted is never held up by unknown-link lookups; the limits on people who aren't signed in still hold.",
+    "A device holds at most eight playbacks; a ninth Play ends the oldest.",
+    "Proven on Media3 on an Android TV and an Android phone emulator and in Firefox, and in Chromium behind a proxy that ends HTTPS and rewrites the host, with the time to the first picture stated for each.",
+    "Sign-out and end cut every replica within seconds, also while many films play."
+  ],
+  "domains": [
+    "Playback",
+    "Contract",
+    "People"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-308"
+  ],
+  "notes": "Also carries the stream role's open-file limit and join rule from JS-306, and the per-link cache and sweeper if the tech lead keeps them (D-20261204-js308-review). The checks for this are already written on JS-308's spec."
+}
