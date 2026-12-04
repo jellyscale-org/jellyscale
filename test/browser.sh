@@ -54,7 +54,8 @@ clean; trap finish EXIT; trap 'exit 143' TERM HUP INT
 result_start
 [[ $# -eq 0 ]] && result_name=browser
 
-docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 >/dev/null || exit 1
+# fsync=off, as test/integration.sh: a disposable Postgres has nothing to keep, and no check waits for the runner's disk.
+docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 -c fsync=off >/dev/null || exit 1
 port=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 ready=0
 for _ in $(seq 1 120); do
