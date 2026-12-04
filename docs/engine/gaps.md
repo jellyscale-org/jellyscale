@@ -64,7 +64,7 @@ What a frozen or slow process can still do to the locks playback shares:
 
 - **The sweep's delete of a segment can outlive its lock.** It runs inside the transaction that holds the spec's lock, which is ended after 5 s idle, so a slower delete can remove a segment a new job has just stored.
 - **The asset sweep holds a session lock across a delete.** A frozen sweeper keeps it until its connection dies, and that source's puts, or every font put, wait for it.
-- **A frozen process can queue several transactions on one shared lock** (`helpers`, the check claims'). Each is ended after 5 s in turn, so the others wait 5 s for each. A check of a worker frozen inside a helper decision once refused a Play on a loaded machine, likely for this against the 6 s queue timeout (JS-320).
+- **A frozen process can queue several transactions on one shared lock** (`helpers`). Each is ended after 5 s in turn, so the others wait 5 s for each. (The collection's check claims take turns inside a process first, so a frozen worker holds them up once.) A check of a worker frozen inside a helper decision once refused a Play on a loaded machine, likely for this against the 6 s queue timeout (JS-320).
 
 ## For some films or some moments
 

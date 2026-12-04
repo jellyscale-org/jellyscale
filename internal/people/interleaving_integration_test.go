@@ -24,6 +24,13 @@ import (
 // through a proxy of its own, and returns its address and the proxy.
 func (deploy *deployment) serveThroughProxy(listen string) (string, *testenv.DBProxy) {
 	deploy.t.Helper()
+	base, proxy, _ := deploy.startThroughProxy(listen)
+	return base, proxy
+}
+
+// startThroughProxy is serveThroughProxy that also returns the replica's process.
+func (deploy *deployment) startThroughProxy(listen string) (string, *testenv.DBProxy, *servertest.Process) {
+	deploy.t.Helper()
 	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
 	host, port, err := net.SplitHostPort(proxy.Addr())
 	if err != nil {
@@ -32,8 +39,8 @@ func (deploy *deployment) serveThroughProxy(listen string) (string, *testenv.DBP
 	lines := servertest.WithSetting(deploy.t, deploy.lines, "database.host", host)
 	lines = servertest.WithSetting(deploy.t, lines, "database.port", port)
 	lines = servertest.WithSetting(deploy.t, lines, "listen", listen)
-	_, base := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
-	return base, proxy
+	process, base := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
+	return base, proxy, process
 }
 
 // servePublicThroughProxy is serveThroughProxy at the address the provider returns to.
@@ -42,7 +49,10 @@ func (deploy *deployment) servePublicThroughProxy() (string, *testenv.DBProxy) {
 }
 
 // holdStatement keeps the first statement holding text from reaching Postgres
-// until release. held is closed when the server has sent it.
+// until release, and what Postgres sends on its connection meanwhile from the
+// server: as a frozen or cut-off process does, the server learns only at release
+// that Postgres ended a transaction left idle. held is closed when the server
+// has sent the statement.
 func holdStatement(t *testing.T, proxy *testenv.DBProxy, text string) (held <-chan struct{}, release func()) {
 	t.Helper()
 	arrived, until := make(chan struct{}), make(chan struct{})
@@ -53,7 +63,8 @@ func holdStatement(t *testing.T, proxy *testenv.DBProxy, text string) (held <-ch
 		func() {
 			close(arrived)
 			<-until
-		}, nil)
+		},
+		func() { <-until })
 	return arrived, release
 }
 

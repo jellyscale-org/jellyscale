@@ -42,6 +42,11 @@ type Reader struct {
 	// Disagree says whether the running workers declare different films
 	// locations. Nothing is taken from the queue while they do.
 	Disagree func(context.Context, pgx.Tx) (bool, error)
+
+	// claiming keeps this process to one claim of a check at a time, so that
+	// frozen inside one it holds every other worker's claims up for one
+	// idle-in-transaction limit, not one for each of its readers.
+	claiming sync.Mutex
 }
 
 // takeWork takes one piece of work of one kind and does it, if there is any.
