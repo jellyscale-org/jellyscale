@@ -4,11 +4,16 @@ package finding_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // In name order a run of digits counts by its value wherever it is in a name,
@@ -111,8 +116,8 @@ func TestNamesThatDifferOnlyInLeadingZerosKeepOneOrder(t *testing.T) {
 	}
 }
 
-// storedBefore is the database a server leaves that compared digits one by one:
-// its titles hold that release's sort names.
+// storedBefore is the database a server leaves that compared digits one by one,
+// after the upgrade: its titles held that release's sort names.
 func storedBefore(t *testing.T) *deployment {
 	t.Helper()
 	deploy := newDeployment(t)
@@ -135,6 +140,10 @@ func storedBefore(t *testing.T) *deployment {
 // and in one order with those listed after it.
 func TestTitlesListedBeforeAndAfterTheUpgradeSortNumbersAlike(t *testing.T) {
 	deploy := storedBefore(t)
+	// No older server starts against the upgraded database.
+	if _, minimum := servertest.Mark(t, deploy.db.Name); minimum < 12 {
+		t.Errorf("the upgraded database takes a server at revision %d, want 12 or later", minimum)
+	}
 	checkLetters(t, deploy, "films", "asc", []group{
 		{"#", []string{"2 Harbours", "007 Docks", "10 Lanterns"}},
 		{"A", []string{"Alder"}},
@@ -156,26 +165,105 @@ func TestTitlesListedBeforeAndAfterTheUpgradeSortNumbersAlike(t *testing.T) {
 	})
 }
 
-// A cursor given before the upgrade names a place in the old order, so it is
-// refused and no page is answered from it. A year order holds names too.
-func TestACursorByNameFromBeforeTheUpgradeIsRefused(t *testing.T) {
+// cursorOf writes a cursor as a client holds it: base64url of its JSON.
+func cursorOf(content string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(content))
+}
+
+// oldID is the id of one of the titles storedBefore holds.
+const oldID = "20000000-0000-4000-8000-00000000000%d"
+
+// A name or year cursor made under another sort rule names a place in another
+// order, so the app is told to read the list again and no page is answered.
+func TestACursorMadeUnderAnotherSortRuleIsRefusedAsListChanged(t *testing.T) {
 	deploy := storedBefore(t)
-	// As that release wrote a cursor: base64url of its JSON.
-	for label, old := range map[string]struct {
-		sort, order, name string
-		added, id         int
-	}{
-		"at a numbered name":           {"name", "asc", "part 10", 1, 1},
-		"at a name with no number":     {"name", "asc", "alder", 3, 3},
-		"at the start of a letter":     {"name", "asc", "10 lanterns", 4, 4},
-		"descending":                   {"name", "desc", "part 2", 2, 2},
-		"by year, which holds a name":  {"year", "asc", "part 10", 1, 1},
-		"by year descending, likewise": {"year", "desc", "part 2", 2, 2},
-	} {
-		cursor := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil,
-			`{"s":%q,"o":%q,"n":%q,"y":2001,"a":%d,"i":"20000000-0000-4000-8000-00000000000%d"}`,
-			old.sort, old.order, old.name, old.added, old.id))
-		query := url.Values{"sort": {old.sort}, "order": {old.order}, "from": {cursor}}
-		wantInvalid(t, "a cursor from before the upgrade, "+label, deploy.get("/api/v1/films?"+query.Encode()))
+	// As the release before wrote them: no rule, and every value of the title.
+	before := func(sort, order, name string, added, id int) string {
+		return fmt.Sprintf(`{"s":%q,"o":%q,"n":%q,"y":2001,"a":%d,"i":"`+oldID+`"}`, sort, order, name, added, id)
 	}
+	ofRule := func(sort string, rule int) string {
+		return fmt.Sprintf(`{"s":%q,"o":"asc","n":"alder","y":2001,"v":%d,"i":"`+oldID+`"}`, sort, rule, 3)
+	}
+	for label, stale := range map[string]struct{ kind, sort, order, cursor string }{
+		"at a numbered name":       {"films", "name", "asc", before("name", "asc", "part 10", 1, 1)},
+		"at a name with no number": {"films", "name", "asc", before("name", "asc", "alder", 3, 3)},
+		"descending":               {"films", "name", "desc", before("name", "desc", "part 2", 2, 2)},
+		"by year, which holds one": {"films", "year", "asc", before("year", "asc", "part 10", 1, 1)},
+		"by year descending":       {"films", "year", "desc", before("year", "desc", "part 2", 2, 2)},
+		"of shows":                 {"shows", "name", "asc", before("name", "asc", "station 10", 0, 7)},
+		"naming an earlier rule":   {"films", "name", "asc", ofRule("name", 1)},
+		"naming a later rule":      {"films", "name", "asc", ofRule("name", 3)},
+		"by year, of a later rule": {"films", "year", "asc", ofRule("year", 3)},
+	} {
+		query := url.Values{"sort": {stale.sort}, "order": {stale.order}, "from": {cursorOf(stale.cursor)}}
+		wantRefused(t, "a cursor "+label, deploy.get("/api/v1/"+stale.kind+"?"+query.Encode()), http.StatusBadRequest, "list-changed", "reload")
+	}
+	// Asked for another sort, it is a request no app should make.
+	asked := url.Values{"sort": {"year"}, "from": {cursorOf(before("name", "asc", "alder", 3, 3))}}
+	wantInvalid(t, "an old name cursor asked by year", deploy.get("/api/v1/films?"+asked.Encode()))
+}
+
+// A cursor of the added order holds no name, so one given before the upgrade
+// still pages on from where it was.
+func TestAnAddedOrderCursorFromBeforeTheUpgradeStillPages(t *testing.T) {
+	deploy := storedBefore(t)
+	for _, each := range []struct {
+		order, name string
+		added       int
+		want        []string
+	}{
+		{"asc", "part 2", 2, []string{"Part 2", "Alder", "10 Lanterns", "2 Harbours", "007 Docks"}},
+		{"desc", "2 harbours", 5, []string{"2 Harbours", "10 Lanterns", "Alder", "Part 2", "Part 10"}},
+	} {
+		old := fmt.Sprintf(`{"s":"added","o":%q,"n":%q,"y":2001,"a":%d,"i":"`+oldID+`"}`, each.order, each.name, each.added, each.added)
+		query := url.Values{"sort": {"added"}, "order": {each.order}, "limit": {"2"}, "from": {cursorOf(old)}}
+		var got []string
+		for range each.want {
+			found := deploy.page("films", query)
+			got = append(got, names(found.entries)...)
+			if found.next == "" {
+				break
+			}
+			query.Set("from", found.next)
+		}
+		if !slices.Equal(got, each.want) {
+			t.Errorf("added %s from an old cursor: %q, want %q", each.order, got, each.want)
+		}
+	}
+}
+
+// A cursor holds what its sort orders by and nothing else, so that a change of
+// the name rules touches only the cursors that hold a name.
+func TestACursorCarriesOnlyWhatItsSortOrdersBy(t *testing.T) {
+	deploy := started(t)
+	// A year and a label, so that every value there is could be carried.
+	deploy.put("Gate (2001) {edition-Redux}.mkv", "Pier (2002) {edition-Redux}.mkv")
+	deploy.scan()
+	check := func(label, cursor string, want []string) {
+		t.Helper()
+		content, err := base64.RawURLEncoding.DecodeString(cursor)
+		var held map[string]any
+		if err != nil || json.Unmarshal(content, &held) != nil {
+			t.Fatalf("%s: the cursor %q is not base64url of JSON: %v", label, cursor, err)
+		}
+		if got := slices.Sorted(maps.Keys(held)); !slices.Equal(got, want) {
+			t.Errorf("%s: the cursor holds %v, want %v: %s", label, got, want, content)
+			return
+		}
+		if rule, named := held["v"]; named && rule != float64(2) {
+			t.Errorf("%s: the cursor names sort rule %v, want 2", label, rule)
+		}
+	}
+	byName := []string{"i", "l", "n", "o", "s", "v", "y"}
+	for sort, want := range map[string][]string{"name": byName, "year": byName, "added": {"a", "i", "o", "s"}} {
+		for _, order := range []string{"asc", "desc"} {
+			next := deploy.page("films", url.Values{"sort": {sort}, "order": {order}, "limit": {"1"}}).next
+			check("by "+sort+" "+order, next, want)
+		}
+	}
+	letters := deploy.letters("films", "asc")
+	if len(letters) == 0 {
+		t.Fatal("no letters")
+	}
+	check("a letter", letters[0].From, byName)
 }
