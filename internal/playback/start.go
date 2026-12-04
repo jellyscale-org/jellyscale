@@ -89,7 +89,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, DeviceCannotPlay, CannotPlayYet, FilmUnreadable}
+var refusalOrder = []Refusal{NotReady, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind.
@@ -159,9 +159,14 @@ func assess(device Device, version collection.Version, copies []collection.Copy)
 		each.refusal = NotReady
 		return each
 	}
+	// Copies come present first, so a held one first means none is there.
 	at := slices.IndexFunc(copies, func(found collection.Copy) bool { return found.VersionID == version.ID })
 	if at < 0 {
 		each.refusal = NotReady
+		return each
+	}
+	if copies[at].Held {
+		each.refusal = FilmGone
 		return each
 	}
 	each.copy = copies[at]

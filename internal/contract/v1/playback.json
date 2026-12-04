@@ -81,7 +81,7 @@
       "status": 410,
       "action": "reload",
       "owner": "Playback",
-      "meaning": "The film's file can no longer be found.",
+      "meaning": "The film's file can no longer be found: at Play, no version of the title has a file that is there; for a playback, its file went while it played.",
       "example": {
         "service": "jellyscale",
         "reason": "film-gone",
@@ -103,7 +103,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file, nor is a version whose file is missing. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -187,6 +187,7 @@
           "not-ready",
           "cannot-play-yet",
           "device-cannot-play",
+          "film-gone",
           "film-unreadable",
           "version-not-found",
           "title-not-found",
@@ -315,6 +316,21 @@
                       "action": "ask-operator"
                     }
                   }
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "film-gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "film-gone",
+                  "action": "reload"
                 }
               }
             }

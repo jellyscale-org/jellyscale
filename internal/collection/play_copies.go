@@ -22,6 +22,8 @@ type Copy struct {
 	Container string
 	StartMs   int64
 	Reading   media.Reading
+	// Held is a copy that is missing but still listed: it can't be played.
+	Held bool
 }
 
 // Copies are the title's checked copies of versions that were read, present
@@ -30,7 +32,7 @@ type Copy struct {
 // version yet.
 func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []Copy, checking []string, err error) {
 	rows, err := pool.Query(ctx, `SELECT reading_id::text, location, store_key, object_etag, size,
-			COALESCE(container, ''), COALESCE(start_ms, 0), tracks
+			COALESCE(container, ''), COALESCE(start_ms, 0), tracks, state = 'held'
 		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
 		ORDER BY state = 'held', added_at, id`, titleID)
 	if err != nil {
@@ -39,7 +41,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	var found Copy
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size,
-		&found.Container, &found.StartMs, &tracks}, func() error {
+		&found.Container, &found.StartMs, &tracks, &found.Held}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
