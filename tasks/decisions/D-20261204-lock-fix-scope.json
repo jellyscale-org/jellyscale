@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-lock-fix-scope",
+  "date": "2026-12-04",
+  "by": "product-manager",
+  "task": "JS-312; JS-320",
+  "brief": "The lock fix was cut to ending only transactions idle for 5 s: without that much a frozen machine stops all film reading.",
+  "tradeoff": "Until JS-312 and JS-320, two cases are unguarded: a slow store delete that outlives its lock, and a frozen process that queues several transactions on a shared lock. No viewer is exposed before the server makes things for playback.",
+  "serves": "PRODUCT.md, goal 2: \"no single process's loss stops playback\", and \"Failures are invisible.\"",
+  "decision": "accept",
+  "entry": "The narrower fix is accepted. The two remaining cases are planned on JS-312 and JS-320, and the gaps note points to them. If the 5 s limit can end a transaction that is still working, the store-delete criterion moves to JS-312.",
+  "replaces": []
+}

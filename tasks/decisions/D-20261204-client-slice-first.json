@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-client-slice-first",
+  "date": "2026-12-04",
+  "by": "owner",
+  "task": "JS-307; JS-308; JS-365; JS-366",
+  "brief": "A review recommended driving one thin slice to a real Octave build before anything else is hardened: sign in, list Films, play one file as it is.",
+  "tradeoff": "Posters (JS-365) and Octave's view of sign-in failures (JS-366) move after pressing Play. Android TV is not in the first slice, because it can't sign in until TV approval (JS-311).",
+  "serves": "AGENTS.md: \"Call nothing working until a real player or a real store has exercised it\", and PRODUCT.md, The API: \"Octave always has something to build against\".",
+  "decision": "change",
+  "entry": "The owner: \"But I believe Fable; we consulted it, and it gave us a recommended priority, which was to have a client actually consuming Jelly Scale.\" Recorded by the product manager: the order puts a real Octave build signing in, listing Films and playing one film as it is ahead of everything not needed for that. Octave is told when the server it can run lands (JS-307). A throwaway trial on a real Android TV and iPhone informs the engine's redesign.",
+  "replaces": []
+}

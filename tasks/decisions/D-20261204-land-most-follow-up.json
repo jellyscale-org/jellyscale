@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-land-most-follow-up",
+  "date": "2026-12-04",
+  "by": "owner",
+  "task": "",
+  "brief": "Nearly finished side-lane work (JS-360, JS-348) was held for its last findings, and minor findings were dropped rather than filed.",
+  "tradeoff": "A task can land without every criterion or finding settled. What is left waits as a follow-up ticket in the order the product manager gives it. Nothing that breaks a never-rule lands. This changes the minor-findings rule of D-20261202-workflow-fable.",
+  "serves": "PRODUCT.md, The road there: \"Each stage is usable on its own.\"",
+  "decision": "change",
+  "entry": "The owner: \"if Gemini solved 90% of the problem that it was supposed to, I'm okay with asking the product owner what priority it is to make the fixes to that or the upgrades to that. Not necessarily spend our time right now focusing on how do we handle the security of the application with logging. And for the small findings that you mentioned, I think those ought to have been follow-up tickets that are prioritized either at some other time, but that would be up to the PM.\" Recorded by the product manager: work that does most of its job lands after its one fix round, and what is left becomes follow-up tickets the product manager prioritises. It never lands while it breaks a never-rule, credentials in logs included (D-20261204-detailed-logs).",
+  "replaces": []
+}
