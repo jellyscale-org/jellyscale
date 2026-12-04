@@ -174,7 +174,7 @@ func IsAway(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &connectErr) || errors.As(err, &opErr) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
-		strings.Contains(err.Error(), "conn closed")
+		isConnClosed(err)
 }
 
 // goneAway is called with every error a query or connection met.
@@ -193,7 +193,7 @@ func (tracker *Outage) goneAway(err error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Warn("Postgres is away; requests that need it wait, and workers go on", "cause", awayCause(err), "detail", safelog.Cause(err))
+	log.Warn("Postgres is away; requests that need it wait, and workers go on", "cause", awayCause(err), "detail", safelog.Detail(err))
 	go tracker.watch()
 }
 

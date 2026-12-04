@@ -148,7 +148,7 @@ func (service *Service) Finish(ctx context.Context, pending Pending, answer url.
 		return "", false, Failure{
 			Refusal: refusalFor(failed),
 			Cause:   "the provider sent the browser back with " + codeWords(failed),
-			Detail:  safelog.OAuthCodeWords(failed),
+			Detail:  failed,
 		}
 	}
 	if code == "" {
@@ -218,7 +218,7 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	oauth := service.oauth(provider)
 	token, err := oauth.Exchange(service.withClient(ctx), code, oauth2.VerifierOption(pending.Verifier))
 	if code := verdictCode(err); code != "" {
-		return signedIn{}, Failure{Refusal: refusalFor(code), Cause: failureWords(err), Detail: safelog.Cause(err)}
+		return signedIn{}, Failure{Refusal: refusalFor(code), Cause: failureWords(err), Detail: safelog.Detail(err)}
 	}
 	if err != nil {
 		return signedIn{}, unavailableWith(failureWords(err), err)

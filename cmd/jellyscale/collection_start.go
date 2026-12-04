@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -15,9 +16,15 @@ import (
 
 // reportCrash names where a role or a command crashed. Only a deferred call of
 // it recovers.
-func reportCrash() {
+func reportCrash(cfg *config.Config) {
 	if recovered := recover(); recovered != nil {
-		printStartCrash("Not started", contract.CrashLocation(), safelog.PanicCause(recovered), safelog.CrashFrames())
+		location := contract.CrashLocation()
+		cause := safelog.PanicCause(recovered)
+		frames := safelog.CrashFrames()
+		if cfg != nil && cfg.Logs.Detailed {
+			slog.Error("the process crashed while starting", "location", location, "crash", cause, "stack", frames, "detail", panicDetail(recovered))
+		}
+		printStartCrash("Not started", location, cause, frames)
 		os.Exit(1)
 	}
 }
@@ -30,6 +37,22 @@ func printStartCrash(prefix, location, cause, frames string) {
 	}
 	if frames != "" {
 		fmt.Printf("Frames: %s\n", frames)
+	}
+}
+
+func panicDetail(recovered any) string {
+	if err, ok := recovered.(error); ok {
+		return safelog.Detail(err)
+	}
+	return fmt.Sprint(recovered)
+}
+
+func logStartDetail(cfg config.Config, message string, err error) {
+	if !cfg.Logs.Detailed || err == nil {
+		return
+	}
+	if detail := safelog.Detail(err); detail != "" {
+		slog.Error(message, "detail", detail)
 	}
 }
 

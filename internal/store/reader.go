@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -175,6 +176,7 @@ func InputAdmitting(ctx context.Context, files Store, key string, size int64, ve
 	}
 	path := "/" + hex.EncodeToString(token)
 	server := &http.Server{
+		ErrorLog:          log.Default(),
 		ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != path {

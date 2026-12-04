@@ -27,4 +27,4 @@ Hold domain logic. Leak a backend's types or credentials.
 11. Nothing fails silently: every failure is reported with its reason.
 12. A design states what it costs in network, storage and database as well as CPU, at the scale PRODUCT.md names.
 13. Work a role must finish before it serves is done before it reports ready.
-14. A log line carries only the words the code names: fixed phrases, codes and type names from `internal/safelog`. Never an error's text, a panic value, a stack, a path, a key or a value from a request.
+14. A log line never carries a credential: configured secrets are removed by value, and request credentials reach queries and errors only as hashes. With detailed logs off, a line carries only words the code names: never an error's text, a panic value, a path, a key or a value from a request. With them on, `detail` carries the failure's own text.

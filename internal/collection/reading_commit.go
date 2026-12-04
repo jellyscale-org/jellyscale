@@ -65,7 +65,7 @@ func (reader *Reader) commit(ctx context.Context, job readingJob, record func(co
 		return record(ctx, tx, held)
 	})
 	if err != nil {
-		slog.Warn("recording the end of a film reading failed", "location", job.location, "reading", job.readingID, "detail", safelog.Cause(err))
+		slog.Warn("recording the end of a film reading failed", "location", job.location, "reading", job.readingID, "error", causeOf(err), "detail", safelog.Detail(err))
 		reader.abandon(giveBack, job)
 	}
 }
@@ -139,7 +139,7 @@ func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReadi
 // storeUndecodable records facts that do not decode as a failed read, to be
 // tried again. Unlike storeFailure it keeps nothing, read before or not.
 func storeUndecodable(ctx context.Context, tx pgx.Tx, readingID string, held heldReading, cause error) error {
-	slog.Warn("what was read of a film does not decode as stored", "reading", readingID, "error", cause)
+	slog.Warn("what was read of a film does not decode as stored", "reading", readingID, "error", causeOf(cause), "detail", safelog.Detail(cause))
 	_, err := tx.Exec(ctx, `UPDATE readings SET state = 'failed', reason = 'read-failed', limits_hit = '{}',
 		retry_at = clock_timestamp() + make_interval(secs => $2), track_list_id = NULL, container = NULL,
 		length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL, keyframes = NULL, video_end = NULL,
@@ -167,7 +167,7 @@ func storeFailure(ctx context.Context, tx pgx.Tx, location, readingID string, he
 		readerVersion, limitsRevision())
 	if err == nil && (state != held.state || reason != held.reason) {
 		slog.Warn("a film could not be read", "location", location, "reading", readingID,
-			"reason", reason, "limit", limit, "detail", safelog.Cause(cause))
+			"reason", reason, "limit", limit, "detail", safelog.Detail(cause))
 	}
 	return err
 }

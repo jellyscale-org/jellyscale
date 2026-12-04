@@ -75,7 +75,7 @@ func (reader *Reader) work(ctx context.Context, takes []takeWork) {
 	for ctx.Err() == nil {
 		worked, err := reader.next(ctx, takes)
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("taking work on a film from the queue failed", "detail", safelog.Cause(err))
+			slog.Warn("taking work on a film from the queue failed", "error", causeOf(err), "detail", safelog.Detail(err))
 		}
 		if worked {
 			continue
@@ -200,7 +200,7 @@ func (reader *Reader) readFilm(ctx context.Context, job readingJob) (probe libra
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("reading a film crashed", "location", job.location, "reading", job.readingID,
-				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames())
+				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames(), "detail", panicDetail(crashed))
 			err = errCrashed
 		}
 	}()

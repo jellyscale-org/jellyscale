@@ -44,7 +44,7 @@ func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func
 		return record(ctx, tx, reason)
 	})
 	if err != nil {
-		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
+		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", causeOf(err), "detail", safelog.Detail(err))
 		reader.abandonCheck(giveBack, job)
 	}
 }
@@ -193,7 +193,7 @@ func (reader *Reader) storeAttempt(ctx context.Context, tx pgx.Tx, job checkJob,
 
 func giveUpRecheck(ctx context.Context, tx pgx.Tx, job checkJob, found examined) error {
 	slog.Warn("a film could not be read again after a limit was raised", "location", job.location, "copy", job.sourceID,
-		"detail", safelog.Cause(found.readError))
+		"error", causeOf(found.readError), "detail", safelog.Detail(found.readError))
 	_, err := tx.Exec(ctx, `UPDATE readings r SET unfingerprinted_revision = $2 FROM media_sources m
 		WHERE m.id = $1::uuid AND r.id = m.reading_id`, job.sourceID, limitsRevision())
 	if err != nil {

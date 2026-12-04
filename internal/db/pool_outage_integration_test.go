@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jellyscale/internal/safelog"
 	"jellyscale/internal/testenv"
 )
 
@@ -57,7 +58,7 @@ func (buffer *logBuffer) String() string {
 func TestAPoolLogsPostgresGoingAwayAndBackWithAFixedReason(t *testing.T) {
 	var logs logBuffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	slog.SetDefault(slog.New(safelog.Handler(&logs, false)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	ctx := context.Background()

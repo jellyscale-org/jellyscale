@@ -107,17 +107,14 @@ func (remote *S3) Check(ctx context.Context) string {
 	case errors.Is(err, ErrTimeout):
 		return "the store did not answer within 10 seconds"
 	case errors.Is(err, ErrUnreachable):
-		if errors.As(err, &failed) && failed.detail != "" {
-			return "the store could not be reached: " + failed.detail
+		if errors.As(err, &failed) && failed.checkReason != "" {
+			return "the store could not be reached: " + failed.checkReason
 		}
 		return "the store could not be reached"
 	case errors.As(err, &failed):
-		if failed.detail != "" {
-			return "the store answered with an error (" + failed.detail + ")"
-		}
-		return "the store answered with an error (" + failed.cause + ")"
+		return "the store answered with an error (" + checkStatusCode(failed) + ")"
 	}
-	return safelog.Cause(err) // The caller gave up.
+	return "the check stopped" // The caller gave up.
 }
 
 func refusedCheckReason(err error) string {
@@ -125,16 +122,27 @@ func refusedCheckReason(err error) string {
 	if !errors.As(err, &failed) {
 		return "the store refused the credentials or access"
 	}
+	summary := checkStatusCode(failed)
 	switch failed.s3Code {
 	case "InvalidAccessKeyId":
-		return "the store rejected the access key id (" + failed.cause + ")"
+		return "the store rejected the access key id (" + summary + ")"
 	case "SignatureDoesNotMatch":
-		return "the store rejected the secret access key (" + failed.cause + ")"
+		return "the store rejected the secret access key (" + summary + ")"
 	case "AccessDenied":
-		return "the store refused access to the bucket or prefix (" + failed.cause + ")"
+		return "the store refused access to the bucket or prefix (" + summary + ")"
 	default:
-		return "the store refused the credentials or access (" + failed.cause + ")"
+		return "the store refused the credentials or access (" + summary + ")"
 	}
+}
+
+func checkStatusCode(failed *fault) string {
+	if failed.status == 0 {
+		return failed.cause
+	}
+	if failed.s3Code != "" {
+		return fmt.Sprintf("HTTP %d %s", failed.status, failed.s3Code)
+	}
+	return fmt.Sprintf("HTTP %d", failed.status)
 }
 
 // listOne asks for one key under prefix: unlike a HEAD, its answer names a
@@ -313,7 +321,7 @@ func (body *s3Body) Read(into []byte) (int, error) {
 	case errors.Is(err, syscall.ECONNRESET):
 		return count, cut(body.store.name, syscall.ECONNRESET)
 	}
-	return count, report(&fault{kind: ErrFailed, location: body.store.name, cause: "the body could not be read", detail: safelog.Cause(err)})
+	return count, report(&fault{kind: ErrFailed, location: body.store.name, cause: "the body could not be read", detail: safelog.Detail(err)})
 }
 
 func (body *s3Body) Close() error {

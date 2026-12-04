@@ -94,7 +94,7 @@ func reasonFor(operation string, err error) string {
 	if db.IsAway(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "unavailable"
 	}
-	LogFailureDetail(operation, db.Cause(err, Location()), safelog.Cause(err))
+	LogFailureDetail(operation, db.Cause(err, Location()), safelog.Detail(err))
 	return "failed"
 }
 

@@ -19,18 +19,23 @@ type answering interface {
 // runLocationCheck runs every start check of every role, and asks each
 // location whether it answers. It writes nothing.
 func runLocationCheck(args []string) {
-	defer reportCrash()
+	var cfg config.Config
+	defer reportCrash(&cfg)
 	path := configFlag(args)
-	cfg := readConfig(path)
-	configureLogs(cfg)
+	cfg = readConfig(path)
 	var problems []string
-	if _, err := config.Password(); err != nil {
+	password, err := config.Password()
+	if err != nil {
 		problems = append(problems, err.Error())
 	}
-	if _, _, err := config.IdentitySecrets(); err != nil {
+	clientSecret, sealKey, err := config.IdentitySecrets()
+	if err != nil {
 		problems = append(problems, err.Error())
 	}
 	credentials, unusable := checkLocations(path, cfg)
+	secrets := append([]string{password, clientSecret}, sealKeySecrets(sealKey)...)
+	secrets = append(secrets, locationSecrets(credentials)...)
+	configureLogs(cfg, secrets...)
 	if problems = append(problems, unusable...); len(problems) > 0 {
 		refuse(problems...)
 	}
@@ -58,6 +63,7 @@ func askLocations(cfg config.Config, credentials map[string]config.Credentials) 
 	for _, location := range cfg.Locations {
 		files, err := openLocation(location, cfg.Made, credentials[location.Name])
 		if err != nil {
+			logStartDetail(cfg, "could not open location "+location.Name, err)
 			refuse(fmt.Sprintf("Not started: %s.", err))
 		}
 		opened[location.Name] = files

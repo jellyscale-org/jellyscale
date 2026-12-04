@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -34,9 +35,16 @@ var accountChanges = map[string]accountChange{
 }
 
 func runAccount(args []string) {
+	var cfg config.Config
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			printStartCrash("Not done", contract.CrashLocation(), safelog.PanicCause(recovered), safelog.CrashFrames())
+			location := contract.CrashLocation()
+			cause := safelog.PanicCause(recovered)
+			frames := safelog.CrashFrames()
+			if cfg.Logs.Detailed {
+				slog.Error("the account command crashed", "location", location, "crash", cause, "stack", frames, "detail", panicDetail(recovered))
+			}
+			printStartCrash("Not done", location, cause, frames)
 			os.Exit(1)
 		}
 	}()
@@ -51,12 +59,12 @@ func runAccount(args []string) {
 		fmt.Println("Not done: name what to do with accounts: list, devices, off, on or sign-out.")
 		os.Exit(1)
 	}
-	cfg, err := config.Read(configFlag(args))
+	var err error
+	cfg, err = config.Read(configFlag(args))
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	configureLogs(cfg)
 	accountID := ""
 	if index := slices.Index(args, "--account"); index >= 0 && index+1 < len(args) {
 		accountID = args[index+1]
@@ -80,8 +88,10 @@ func runAccount(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+	configureLogs(cfg, password)
 	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
 	if err != nil {
+		logStartDetail(cfg, "could not open the database", db.Underlying(err))
 		fmt.Println(err)
 		os.Exit(1)
 	}
@@ -89,30 +99,30 @@ func runAccount(args []string) {
 
 	switch verb {
 	case "list":
-		listAccounts(pool, cfg.Identity)
+		listAccounts(cfg, pool, cfg.Identity)
 		return
 	case "devices":
-		listAccountDevices(pool, accountID)
+		listAccountDevices(cfg, pool, accountID)
 		return
 	case "sign-out":
 		deviceID := ""
 		if deviceIndex >= 0 && deviceIndex+1 < len(args) {
 			deviceID = args[deviceIndex+1]
 		}
-		signOutAccount(pool, accountID, deviceID, everyDevice)
+		signOutAccount(cfg, pool, accountID, deviceID, everyDevice)
 		return
 	}
 	ended, err := change.apply(context.Background(), pool, accountID)
 	if err != nil {
-		accountError(err)
+		accountError(cfg, err)
 	}
 	fmt.Printf("Account %s %s. Devices ended: %d.\n", accountID, change.done, ended)
 }
 
-func listAccountDevices(pool *pgxpool.Pool, accountID string) {
+func listAccountDevices(cfg config.Config, pool *pgxpool.Pool, accountID string) {
 	devices, err := people.AccountDevices(context.Background(), pool, accountID)
 	if err != nil {
-		accountError(err)
+		accountError(cfg, err)
 	}
 	fmt.Println("id\tapp\tname\tsignedInAt\tlastUsedAt")
 	for _, device := range devices {
@@ -131,22 +141,22 @@ func listAccountDevices(pool *pgxpool.Pool, accountID string) {
 	}
 }
 
-func signOutAccount(pool *pgxpool.Pool, accountID, deviceID string, everyDevice bool) {
+func signOutAccount(cfg config.Config, pool *pgxpool.Pool, accountID, deviceID string, everyDevice bool) {
 	if everyDevice {
 		ended, err := people.SignOutAll(context.Background(), pool, accountID)
 		if err != nil {
-			accountError(err)
+			accountError(cfg, err)
 		}
 		fmt.Printf("Account %s: %d devices signed out.\n", accountID, ended)
 		return
 	}
 	if err := people.SignOutOne(context.Background(), pool, accountID, deviceID); err != nil {
-		accountError(err)
+		accountError(cfg, err)
 	}
 	fmt.Printf("Device %s is signed out.\n", deviceID)
 }
 
-func accountError(err error) {
+func accountError(cfg config.Config, err error) {
 	if errors.Is(err, people.ErrNoAccount) {
 		fmt.Println("Not done: no account has that id.")
 		os.Exit(1)
@@ -155,13 +165,13 @@ func accountError(err error) {
 		fmt.Println("Not done: no device of that account has that id.")
 		os.Exit(1)
 	}
-	notDone(err)
+	notDone(cfg, err)
 }
 
-func listAccounts(pool *pgxpool.Pool, identity config.Identity) {
+func listAccounts(cfg config.Config, pool *pgxpool.Pool, identity config.Identity) {
 	accounts, err := people.Accounts(context.Background(), pool, identity)
 	if err != nil {
-		notDone(err)
+		notDone(cfg, err)
 	}
 	fmt.Println("id\tissuer\tsubject\tname\temail\tstate\tisOperator\tdevices\tcheck")
 	for _, account := range accounts {
@@ -176,12 +186,8 @@ func listAccounts(pool *pgxpool.Pool, identity config.Identity) {
 	}
 }
 
-func notDone(err error) {
-	cause := db.Cause(err, contract.Location())
-	if detail := safelog.Cause(err); detail != "" && detail != cause {
-		fmt.Printf("Not done: %s (%s).\n", cause, detail)
-	} else {
-		fmt.Printf("Not done: %s.\n", cause)
-	}
+func notDone(cfg config.Config, err error) {
+	logStartDetail(cfg, "account command failed", err)
+	fmt.Printf("Not done: %s.\n", db.Cause(err, contract.Location()))
 	os.Exit(1)
 }

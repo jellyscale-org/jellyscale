@@ -13,12 +13,14 @@ import (
 // fault is a store's failure at a location. Its text names no key, endpoint,
 // path or credential, and none of a library's error text leaves the store.
 type fault struct {
-	kind     error
-	location string
-	cause    string // For the log: an errno's name or an HTTP status.
-	s3Code   string // Allow-listed or safe raw S3 API error code, when present.
-	detail   string // Safe detailed cause from safelog.Cause, for detailed logs and Check.
-	also     error  // A plain sentinel the fault is too, such as io.ErrUnexpectedEOF.
+	kind        error
+	location    string
+	cause       string // For the log: an errno's name or an HTTP status.
+	status      int    // HTTP status code for Check start failures.
+	s3Code      string // Safe-shaped S3 API error code for Check start failures.
+	checkReason string // Fixed words or errno name for unreachable Check start failures.
+	detail      string // Detailed error text from safelog.Detail, for detailed logs.
+	also        error  // A plain sentinel the fault is too, such as io.ErrUnexpectedEOF.
 }
 
 func (failed *fault) Error() string {

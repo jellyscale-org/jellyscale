@@ -15,13 +15,14 @@ import (
 
 // runScanRequest queues a scan. It calls no running server.
 func runScanRequest(args []string) {
-	defer reportCrash()
+	var cfg config.Config
+	defer reportCrash(&cfg)
 	clearPostgresEnv()
 
 	path := configFlag(args)
-	cfg := readConfig(path)
-	configureLogs(cfg)
+	cfg = readConfig(path)
 	password := databasePassword()
+	configureLogs(cfg, password)
 	if len(cfg.Locations) == 0 {
 		refuse(config.NoLocations(path)...)
 	}
@@ -29,11 +30,13 @@ func runScanRequest(args []string) {
 	ctx := context.Background()
 	pool, err := db.OpenMigrated(ctx, databaseSettings(cfg, password))
 	if err != nil {
+		logStartDetail(cfg, "could not open the database", db.Underlying(err))
 		refuse(err.Error())
 	}
 	defer pool.Close()
 	queued, err := collection.Request(ctx, pool, gone)
 	if err != nil {
+		logStartDetail(cfg, "could not queue the scan", err)
 		refuse(db.StepRefusal(err, "queueing the scan", contract.Location()))
 	}
 	fmt.Println(queued)
@@ -63,15 +66,17 @@ func goneFlags(args []string, films []config.Location) []string {
 
 // runScanReport prints what the latest scans found.
 func runScanReport(args []string) {
-	defer reportCrash()
+	var cfg config.Config
+	defer reportCrash(&cfg)
 	clearPostgresEnv()
 
-	cfg := readConfig(configFlag(args))
-	configureLogs(cfg)
+	cfg = readConfig(configFlag(args))
 	password := databasePassword()
+	configureLogs(cfg, password)
 	ctx := context.Background()
 	pool, err := db.OpenMigrated(ctx, databaseSettings(cfg, password))
 	if err != nil {
+		logStartDetail(cfg, "could not open the database", db.Underlying(err))
 		refuse(err.Error())
 	}
 	defer pool.Close()
@@ -80,6 +85,7 @@ func runScanReport(args []string) {
 		err = collection.Report(ctx, pool, disagree, os.Stdout)
 	}
 	if err != nil {
+		logStartDetail(cfg, "could not read the scan report", err)
 		refuse(db.StepRefusal(err, "reading the scan report", contract.Location()))
 	}
 }

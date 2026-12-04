@@ -50,7 +50,7 @@ func (scanner *Scanner) Run(ctx context.Context) {
 				scanner.say(blocked.Error())
 			}
 		case err != nil && ctx.Err() == nil:
-			slog.Warn("taking a scan from the queue failed: "+stopCause(err), "detail", safelog.Cause(err))
+			slog.Warn("taking a scan from the queue failed: "+stopCause(err), "detail", safelog.Detail(err))
 		case next != nil:
 			scanner.run(ctx, *next)
 			continue
@@ -88,7 +88,7 @@ func (scanner *Scanner) run(ctx context.Context, next claimed) {
 	}
 	if err := scanner.stop(context.WithoutCancel(ctx), held, cause); err != nil {
 		// The lease lapses, and a worker takes the scan over.
-		slog.Warn("marking a scan stopped failed: "+stopCause(err), "detail", safelog.Cause(err))
+		slog.Warn("marking a scan stopped failed: "+stopCause(err), "detail", safelog.Detail(err))
 	}
 	scanner.say(stoppedLine(next.id, cause))
 }

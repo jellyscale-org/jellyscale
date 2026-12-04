@@ -152,7 +152,7 @@ func checkMigrations() error {
 }
 
 func badMigrationFiles(reason string) error {
-	return stepRefusal(fmt.Sprintf("the embedded migration files are invalid (%s) at %s", reason, here(1)), "checking the database", "Report it with its location.")
+	return stepRefusal(fmt.Sprintf("the embedded migration files are invalid (%s) at %s", reason, here(1)), "checking the database", "Report it with its location.", nil)
 }
 
 func latestRevision() (int, error) {

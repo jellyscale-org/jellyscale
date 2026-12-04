@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+
+	"jellyscale/internal/safelog"
 )
 
 // lockedBuffer collects output that a goroutine may write while the check reads it.
@@ -57,6 +59,6 @@ func probeServer(t *testing.T, operationID, path string) *Server {
 func captureLog(t *testing.T, out io.Writer) {
 	t.Helper()
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
+	slog.SetDefault(slog.New(safelog.Handler(out, false)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 }

@@ -7,12 +7,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"syscall"
 	"time"
 
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"golang.org/x/sys/unix"
 
 	"jellyscale/internal/safelog"
 )
@@ -87,12 +89,18 @@ func (remote *S3) classify(err error) (failed *fault, mayPass bool) {
 	var response *smithyhttp.ResponseError
 	var unsent *smithyhttp.RequestSendError
 	var timed net.Error
-	detail := safelog.Cause(err)
+	detail := safelog.Detail(err)
 	switch {
 	case errors.Is(err, errStalled):
 		return remote.timedOut(), true
 	case errors.As(err, &dropped):
-		return &fault{kind: ErrUnreachable, location: remote.name, cause: "no HTTP answer", detail: safelog.Cause(dropped.err)}, true
+		return &fault{
+			kind:        ErrUnreachable,
+			location:    remote.name,
+			cause:       "no HTTP answer",
+			checkReason: unreachableCheckReason(dropped.err),
+			detail:      safelog.Detail(dropped.err),
+		}, true
 	case errors.As(err, &response) && response.HTTPStatusCode() >= http.StatusMultipleChoices:
 		failed, mayPass = remote.classifyStatus(response.HTTPStatusCode(), errorCode(err))
 		failed.detail = detail
@@ -101,10 +109,30 @@ func (remote *S3) classify(err error) (failed *fault, mayPass bool) {
 		if errors.As(err, &timed) && timed.Timeout() {
 			return remote.timedOut(), false
 		}
-		return &fault{kind: ErrUnreachable, location: remote.name, cause: "no HTTP answer", detail: detail}, true
+		return &fault{
+			kind:        ErrUnreachable,
+			location:    remote.name,
+			cause:       "no HTTP answer",
+			checkReason: unreachableCheckReason(err),
+			detail:      detail,
+		}, true
 	}
 	cut := errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 	return &fault{kind: ErrFailed, location: remote.name, cause: "an answer that could not be read", detail: detail}, cut
+}
+
+func unreachableCheckReason(err error) string {
+	var dnsErr *net.DNSError
+	var errno syscall.Errno
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "the host refused the connection"
+	case errors.As(err, &dnsErr):
+		return "the host name could not be resolved"
+	case errors.As(err, &errno):
+		return unix.ErrnoName(errno)
+	}
+	return ""
 }
 
 func errorCode(err error) string {
@@ -115,14 +143,17 @@ func errorCode(err error) string {
 	return ""
 }
 
-// loggedCodes are the well-known error codes of a store. Unknown codes with a
-// safe token shape are also preserved so operators are not blinded to them.
+// loggedCodes are the error codes of a store that an always-on log line may carry.
 var loggedCodes = []string{"NoSuchBucket", "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "SlowDown", "InternalError"}
 
+var safeS3Code = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
 func (remote *S3) classifyStatus(status int, code string) (failed *fault, mayPass bool) {
-	failed = &fault{kind: ErrFailed, location: remote.name, cause: fmt.Sprintf("HTTP %d", status)}
-	if slices.Contains(loggedCodes, code) || safelog.IsSafeCode(code) {
+	failed = &fault{kind: ErrFailed, location: remote.name, cause: fmt.Sprintf("HTTP %d", status), status: status}
+	if slices.Contains(loggedCodes, code) {
 		failed.cause += " " + code
+	}
+	if safeS3Code.MatchString(code) {
 		failed.s3Code = code
 	}
 	switch {

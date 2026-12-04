@@ -142,7 +142,7 @@ func (reader *Reader) commitBesideCheck(ctx context.Context, job besideJob, reco
 		return record(ctx, tx, reason)
 	})
 	if err != nil {
-		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
+		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", causeOf(err), "detail", safelog.Detail(err))
 		// A database that refuses the record is given the same minute as a refused read.
 		reader.releaseBesideCheck(giveBack, job, readerRetry)
 	}
@@ -184,7 +184,7 @@ func (reader *Reader) releaseBesideCheck(ctx context.Context, job besideJob, wai
 		worker = NULL, lease_expires_at = NULL WHERE media_source_id = $1::uuid AND key = $2 AND worker = $3`,
 		job.sourceID, job.key, reader.Worker, wait.Seconds())
 	if err != nil {
-		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
+		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "error", causeOf(err), "detail", safelog.Detail(err))
 	}
 }
 

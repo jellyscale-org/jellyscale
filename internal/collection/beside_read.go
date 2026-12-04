@@ -162,7 +162,7 @@ func (reader *Reader) readBesideFile(ctx context.Context, job besideReadingJob) 
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("reading a file beside a film crashed", "location", job.location, "reading", job.readingID,
-				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames())
+				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames(), "detail", panicDetail(crashed))
 			err = errCrashed
 		}
 	}()
@@ -190,7 +190,7 @@ func (reader *Reader) uncheckBesideChanged(ctx context.Context, job besideReadin
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	if err := UncheckBeside(ctx, reader.Pool, job.sourceID, job.key, token); err != nil {
-		slog.Warn("unchecking a changed file failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
+		slog.Warn("unchecking a changed file failed", "location", job.location, "copy", job.sourceID, "error", causeOf(err), "detail", safelog.Detail(err))
 	}
 }
 
@@ -235,7 +235,7 @@ func (reader *Reader) commitBesideReading(ctx context.Context, job besideReading
 	})
 	if err != nil {
 		slog.Warn("recording the end of a reading of a file beside a film failed",
-			"location", job.location, "reading", job.readingID, "detail", safelog.Cause(err))
+			"location", job.location, "reading", job.readingID, "error", causeOf(err), "detail", safelog.Detail(err))
 		reader.abandon(giveBack, readingJob{copyJob: copyJob{location: job.location}, readingID: job.readingID})
 	}
 }

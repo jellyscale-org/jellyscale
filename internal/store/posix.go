@@ -66,7 +66,7 @@ func (location *Posix) Check(ctx context.Context) string {
 	case errors.As(err, &errno):
 		return unix.ErrnoName(errno)
 	case err != nil:
-		return safelog.Cause(err) // The caller gave up.
+		return "the check stopped" // The caller gave up.
 	case !info.IsDir():
 		return "it is not a folder"
 	}
@@ -159,7 +159,7 @@ func (location *Posix) fail(err error) error {
 	case errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTEMPTY):
 		kind = ErrBadKey // A folder's key was written.
 	}
-	return report(&fault{kind: kind, location: location.Name, cause: cause, detail: safelog.Cause(err)})
+	return report(&fault{kind: kind, location: location.Name, cause: cause, detail: safelog.Detail(err)})
 }
 
 func (location *Posix) notFound() error { return &fault{kind: ErrNotFound, location: location.Name} }
@@ -193,7 +193,7 @@ func (location *Posix) unreachable(err error) error {
 	if errors.As(err, &errno) {
 		cause = unix.ErrnoName(errno)
 	}
-	return &fault{kind: ErrUnreachable, location: location.Name, cause: cause, detail: safelog.Cause(err)}
+	return &fault{kind: ErrUnreachable, location: location.Name, cause: cause, detail: safelog.Detail(err)}
 }
 
 // onRoot makes a disk call on the location's folder.

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/media"
+	"jellyscale/internal/safelog"
 )
 
 var (
@@ -106,7 +107,7 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 func readVersion(id, trackList string, length *int64, tracks, chapters []byte) Version {
 	reading, found, err := decodeFacts(tracks, chapters)
 	if err != nil {
-		slog.Warn("a film's stored facts do not decode", "reading", id, "error", err)
+		slog.Warn("a film's stored facts do not decode", "reading", id, "error", causeOf(err), "detail", safelog.Detail(err))
 		return Version{ID: id, State: "failed", Reason: "read-failed"}
 	}
 	version := Version{ID: id, State: "read", LengthMs: length, Chapters: found}
@@ -176,7 +177,7 @@ func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, ve
 		}
 		var reading media.Reading
 		if err := json.Unmarshal(tracks, &reading); err != nil {
-			slog.Warn("the stored tracks of a file beside a film do not decode", "reading", versionID, "error", err)
+			slog.Warn("the stored tracks of a file beside a film do not decode", "reading", versionID, "error", causeOf(err), "detail", safelog.Detail(err))
 			return nil
 		}
 		for position, stream := range reading.Tracks {

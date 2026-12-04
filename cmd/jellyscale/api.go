@@ -9,6 +9,9 @@ import (
 	"net"
 	"os"
 	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
@@ -18,15 +21,20 @@ import (
 )
 
 func runAPI(args []string) {
+	var cfg config.Config
 	var ready bool
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			location := contract.CrashLocation()
 			cause := safelog.PanicCause(recovered)
 			frames := safelog.CrashFrames()
+			detail := panicDetail(recovered)
 			if ready {
-				slog.Error("the api process crashed", "location", location, "crash", cause, "stack", frames)
+				slog.Error("the api process crashed", "location", location, "crash", cause, "stack", frames, "detail", detail)
 				os.Exit(1)
+			}
+			if cfg.Logs.Detailed {
+				slog.Error("the api process crashed while starting", "location", location, "crash", cause, "stack", frames, "detail", detail)
 			}
 			printStartCrash("Not started", location, cause, frames)
 			os.Exit(1)
@@ -35,14 +43,16 @@ func runAPI(args []string) {
 	clearPostgresEnv()
 
 	path := configFlag(args)
-	cfg, err := config.Read(path)
+	var err error
+	cfg, err = config.Read(path)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	configureLogs(cfg)
 	password, passwordErr := config.Password()
 	clientSecret, sealKey, secretsErr := config.IdentitySecrets()
+	secrets := append([]string{password, clientSecret}, sealKeySecrets(sealKey)...)
+	configureLogs(cfg, secrets...)
 	if err := errors.Join(passwordErr, secretsErr); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -50,12 +60,14 @@ func runAPI(args []string) {
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress}
 	server, err := contract.New(dependencies)
 	if err != nil {
+		logStartDetail(cfg, "could not start the api server", err)
 		fmt.Printf("Not started: %s.\n", err)
 		os.Exit(1)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
+		logStartDetail(cfg, "could not listen on "+cfg.Listen, err)
 		fmt.Printf("Not started: cannot listen on %s: %s.\n", cfg.Listen, config.PlainReason(err))
 		os.Exit(1)
 	}
@@ -68,6 +80,7 @@ func runAPI(args []string) {
 
 	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
 	if err != nil {
+		logStartDetail(cfg, "could not open the database", db.Underlying(err))
 		fmt.Println(err)
 		os.Exit(1)
 	}
@@ -79,16 +92,18 @@ func runAPI(args []string) {
 		SealKey:       sealKey,
 	})
 	if err != nil {
+		logStartDetail(cfg, "could not start identity", err)
 		fmt.Println("Not started: JELLYSCALE_IDENTITY_SEAL_KEY could not be used as a seal key. Check its length.")
 		os.Exit(1)
 	}
 	dependencies.People = signIns
 
-	fillSortFacts(context.Background(), pool)
+	fillSortFacts(context.Background(), cfg, pool)
 	select {
 	case err := <-serveErrors:
 		if err != nil {
-			fmt.Printf("Not started: cannot listen on %s: %s.\n", cfg.Listen, safelog.Cause(err))
+			logStartDetail(cfg, "could not listen on "+cfg.Listen, err)
+			fmt.Printf("Not started: cannot listen on %s: %s.\n", cfg.Listen, config.PlainReason(err))
 			os.Exit(1)
 		}
 	default:
@@ -98,9 +113,19 @@ func runAPI(args []string) {
 	go signIns.CheckSignIns(context.Background())
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
-		slog.Error("the HTTP listener stopped", "listen", cfg.Listen, "detail", safelog.Cause(err))
+		slog.Error("the HTTP listener stopped", "listen", cfg.Listen, "cause", listenStopCause(err, contract.Location()), "detail", safelog.Detail(err))
 		os.Exit(1)
 	}
+}
+
+func listenStopCause(err error, location string) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		if name := unix.ErrnoName(errno); name != "" {
+			return name
+		}
+	}
+	return "an unexpected error at " + location
 }
 
 func configFlag(args []string) string {
@@ -141,11 +166,11 @@ func clearPostgresEnv() {
 	}
 }
 
-// serverErrors turns the HTTP server's own error lines into an event the
-// design names. Their library text and their request text are never printed.
+// serverErrors turns the HTTP server's and standard log package's lines into a
+// counted event, carrying the raw line in detail only when detailed logs are on.
 type serverErrors struct{}
 
 func (serverErrors) Write(data []byte) (int, error) {
-	contract.LogFailureDetail("api", "an unexpected error at "+contract.Location(), safelog.HTTPServerError(data))
+	contract.LogFailureDetail("api", "an unexpected error at "+contract.Location(), strings.TrimSpace(string(data)))
 	return len(data), nil
 }

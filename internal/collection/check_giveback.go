@@ -56,6 +56,6 @@ func (reader *Reader) giveBackCheck(ctx context.Context, job checkJob, wait time
 		return reader.returnFirstReading(ctx, tx, job)
 	})
 	if err != nil {
-		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
+		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "error", causeOf(err), "detail", safelog.Detail(err))
 	}
 }

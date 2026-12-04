@@ -3,6 +3,7 @@ package people
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -52,7 +53,19 @@ func (transport providerTransport) RoundTrip(request *http.Request) (*http.Respo
 	if request.URL == nil || !allowProviderURL(transport.issuer, request.URL) {
 		return nil, errDisallowedHTTP
 	}
-	return transport.base.RoundTrip(request)
+	response, err := transport.base.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	// Strip error bodies and status reason phrases from failed GETs so a
+	// provider cannot echo a Bearer token or other secret into go-oidc errors.
+	if request.Method == http.MethodGet && response.StatusCode >= http.StatusBadRequest {
+		_ = response.Body.Close()
+		response.Body = http.NoBody
+		response.ContentLength = 0
+		response.Status = strings.TrimSpace(fmt.Sprintf("%d %s", response.StatusCode, http.StatusText(response.StatusCode)))
+	}
+	return response, nil
 }
 
 // refuseProviderRedirect refuses every back-channel redirect before any

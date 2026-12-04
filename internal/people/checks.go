@@ -54,7 +54,7 @@ func (service *Service) CheckSignIns(ctx context.Context) {
 // logged by the pool.
 func report(message string, err error) {
 	if !db.IsAway(err) {
-		slog.Error(message, "cause", db.Cause(err, "the sign-in check"), "detail", safelog.Cause(err))
+		slog.Error(message, "cause", db.Cause(err, "the sign-in check"), "detail", safelog.Detail(err))
 	}
 }
 
@@ -232,7 +232,7 @@ func failureDetail(err error) string {
 	if errors.As(err, &failure) && failure.Detail != "" {
 		return failure.Detail
 	}
-	return safelog.Cause(err)
+	return safelog.Detail(err)
 }
 
 // verdictCode is the OAuth error the provider answered a token request with, or
@@ -342,7 +342,7 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 			return nil
 		}
 		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
-			"account", checked.accountID, "cause", "the database could not order the check", "detail", safelog.Cause(orderErr))
+			"account", checked.accountID, "cause", "the database could not order the check", "detail", safelog.Detail(orderErr))
 		endOrder, endOrderKnown, _ := service.tryGroupsOrder(ctx)
 		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
 	}

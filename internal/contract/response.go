@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 
@@ -75,7 +76,7 @@ func guard(operation string, final http.ResponseWriter, run func(http.ResponseWr
 		if recovered := recover(); recovered == nil {
 			return
 		} else {
-			LogFailureDetail(operation, "a crash at "+CrashLocation(), safelog.PanicCause(recovered))
+			LogFailureDetail(operation, "a crash at "+CrashLocation(), panicDetail(recovered))
 		}
 		if answer.sent {
 			panic(http.ErrAbortHandler)
@@ -86,6 +87,13 @@ func guard(operation string, final http.ResponseWriter, run func(http.ResponseWr
 	}()
 	run(answer)
 	if err := answer.send(); err != nil {
-		LogFailureDetail(operation, "an unexpected error at "+Location(), safelog.Cause(err))
+		LogFailureDetail(operation, "an unexpected error at "+Location(), safelog.Detail(err))
 	}
+}
+
+func panicDetail(recovered any) string {
+	if err, ok := recovered.(error); ok {
+		return safelog.Detail(err)
+	}
+	return fmt.Sprint(recovered)
 }
