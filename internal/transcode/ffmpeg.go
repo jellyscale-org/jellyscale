@@ -57,7 +57,10 @@ const (
 // which is after the packet of a cue that began earlier and is still showing; so
 // the run opens early enough to read that packet (cueStart), and drops the
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
-func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder) (*exec.Cmd, error) {
+//
+// outOfStep is called, if given, for a restart that cannot be put in step with a run from zero (below), so that the
+// caller, which knows the film, can say so.
+func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, outOfStep ...func()) (*exec.Cmd, error) {
 	seek := float64(start * playback.SegmentSeconds)
 	hasAudio := spec.AudioIndex >= 0
 	copied := spec.AudioCopy != ""
@@ -91,6 +94,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 			first = max(base, 0)
 			if keyframe, err = firstFrameAt(ctx, input, seek+first); err != nil {
 				return nil, err
+			}
+			for _, tell := range outOfStep {
+				tell()
 			}
 		case err != nil:
 			return nil, err

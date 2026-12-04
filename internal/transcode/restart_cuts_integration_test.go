@@ -70,12 +70,16 @@ func TestARestartCutsEverySegmentWhereARunFromTheStartDoes(t *testing.T) {
 }
 
 // A film whose picture starts long after its sound, past where the first frame is looked for, is still restarted, and
-// the restart makes its segments. Where they fall against a run from the film's start is not checked: such a film is
+// the restart makes its segments and says it may be out of step. Where they fall against a run from the film's start is not checked: such a film is
 // restarted as before, counted from the file's start, out of step with that run.
 func TestAFilmWhosePictureStartsLongAfterItsSoundIsStillRestarted(t *testing.T) {
 	testenv.FFmpeg(t)
 	source := filmOfRate(t, "24000/1001", 40, "3", false)
-	resumed := encodeSmall(t, source, 4)
+	told := false
+	resumed := encodeSmall(t, source, 4, func() { told = true })
+	if !told {
+		t.Error("the restart did not say that it may be out of step")
+	}
 	for n := 4; n < 9; n++ {
 		segment := join(t, filepath.Join(resumed, "init.mp4"), filepath.Join(resumed, fmt.Sprintf("%d.m4s", n)))
 		if frames := times(t, segment, "v:0", "frame=pts_time"); len(frames) == 0 {
@@ -105,12 +109,12 @@ func filmOfRate(t *testing.T, rate string, seconds int, late string, gaps bool) 
 }
 
 // encodeSmall is encode with a smaller picture: these films are long, and the checks are about where segments fall.
-func encodeSmall(t *testing.T, input string, start int) string {
+func encodeSmall(t *testing.T, input string, start int, outOfStep ...func()) string {
 	t.Helper()
 	spec := testSpec
 	spec.Width, spec.Height = 320, 180
 	dir := t.TempDir()
-	cmd, err := Command(context.Background(), input, spec, start, dir, "", nil, x264)
+	cmd, err := Command(context.Background(), input, spec, start, dir, "", nil, x264, outOfStep...)
 	if err != nil {
 		t.Fatal(err)
 	}
