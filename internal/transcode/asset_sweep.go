@@ -304,7 +304,8 @@ func assetLockName(key string) string {
 
 // lockedAssets is an asset store whose puts of what a job writes hold the
 // object's asset lock for the put alone, so the sweep never deletes between
-// asking for an object and removing it while a put of it lands.
+// asking for an object and removing it while a put of it lands. Puts share the
+// lock, so that a frozen worker's holds up the sweep and no other put.
 type lockedAssets struct {
 	store.Store
 	pool *pgxpool.Pool
@@ -314,15 +315,25 @@ func (l lockedAssets) Put(ctx context.Context, key string, body io.Reader) error
 	if assetKind(key) == "" {
 		return l.Store.Put(ctx, key, body)
 	}
-	tx, err := l.pool.Begin(ctx)
+	// A session's lock, since no transaction may be open while a store is written.
+	conn, err := l.pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", assetLockName(key)); err != nil {
+	defer unlockAndRelease(ctx, conn)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock_shared(hashtextextended($1, 0))", assetLockName(key)); err != nil {
 		return err
 	}
 	return l.Store.Put(ctx, key, body)
+}
+
+// unlockAndRelease gives a pooled connection back with no lock held. One that cannot unlock is closed, which unlocks.
+func unlockAndRelease(ctx context.Context, conn *pgxpool.Conn) {
+	ctx = context.WithoutCancel(ctx)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock_all()"); err != nil {
+		conn.Conn().Close(ctx) //nolint:errcheck
+	}
+	conn.Release()
 }
 
 // jobAssets opens the asset store of a job's put.

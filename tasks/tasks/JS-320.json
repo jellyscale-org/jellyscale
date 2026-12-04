@@ -23,5 +23,5 @@
     "JS-313",
     "JS-315"
   ],
-  "notes": "Coarse: sharpened when stage 2 is planned in detail."
+  "notes": "Coarse: sharpened when stage 2 is planned in detail. Its proof includes a worker frozen inside a helper decision, which once refused a Play with no worker free under load; the likely cause is several queued 5 s transactions against a 6 s queue timeout: find the cause, no retry or longer timeout. Its proof runs workers with production's idle-transaction setting. A machine frozen mid-statement, not only idle in a transaction, is among the frozen machines its criterion covers."
 }
