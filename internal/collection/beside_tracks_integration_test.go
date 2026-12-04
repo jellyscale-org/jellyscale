@@ -169,7 +169,7 @@ func TestTheEngineIsGivenOnlyTheTracksBesideAFilmItCanDeliver(t *testing.T) {
 		}
 	}
 	slices.Sort(given)
-	if want := []string{"Subtitle en DVDSUB", "Subtitle fra subrip"}; !slices.Equal(given, want) {
+	if want := []string{"Subtitle eng DVDSUB", "Subtitle fra subrip"}; !slices.Equal(given, want) {
 		t.Errorf("the engine is given beside the film %q; want %q", given, want)
 	}
 

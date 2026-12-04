@@ -106,10 +106,10 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	standard := wantTracks(
 		wantTrack{kind: eng.kind, codec: eng.codec, language: eng.language, title: eng.title, channels: eng.channels, set: []string{"default"}},
 		eng,
-		wantTrack{kind: "audio", codec: "aac", language: `"fre"`, title: `"Notes"`, channels: "2", set: []string{"commentary"}},
+		wantTrack{kind: "audio", codec: "aac", language: `"fra"`, title: `"Notes"`, channels: "2", set: []string{"commentary"}},
 		wantTrack{kind: "audio", codec: "aac", language: "null", title: "null", channels: "1", set: []string{"audioDescription"}},
 		wantTrack{kind: "subtitle", codec: "subrip", language: `"eng"`, title: "null", channels: "null", set: []string{"text", "forced"}},
-		wantTrack{kind: "subtitle", codec: "subrip", language: `"ger"`, title: "null", channels: "null", set: []string{"text", "hearingImpaired"}},
+		wantTrack{kind: "subtitle", codec: "subrip", language: `"deu"`, title: "null", channels: "null", set: []string{"text", "hearingImpaired"}},
 		wantTrack{kind: "subtitle", codec: "hdmv_pgs_subtitle", language: `"spa"`, title: "null", channels: "null", set: []string{"image"}},
 		// The file beside the film comes after the tracks inside it.
 		wantTrack{kind: "subtitle", codec: "subrip", language: `"fra"`, title: "null", channels: "null", set: []string{"text", "beside", "forced"}},
@@ -375,5 +375,100 @@ func TestOnlyAListedTitleHasDetailsAndOnlyForASignedInDevice(t *testing.T) {
 		if !strings.Contains(got.header.Get("Cache-Control"), "no-store") || !strings.Contains(vary, "authorization") {
 			t.Errorf("%s: Cache-Control %q, Vary %q; want no-store and a Vary on the credential", what, got.header.Get("Cache-Control"), vary)
 		}
+	}
+}
+
+// Every audio and subtitle track — inside a film or in a file beside it of any
+// kind — gives its language in the contract's one canonical form, or null when
+// undetermined.
+func TestEveryTrackGivesItsLanguageInTheContractsSingleForm(t *testing.T) {
+	deploy := started(t)
+	folder := t.TempDir()
+	cues := filepath.Join(folder, "cues.srt")
+	srt := []byte("1\n00:00:00,100 --> 00:00:01,500\nsynthetic\n")
+	writeFile(t, cues, srt)
+	film := made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=red:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=duration=2", "-i", cues,
+		"-map", "0:v",
+		"-map", "1:a", "-map", "1:a", "-map", "1:a", "-map", "1:a", "-map", "1:a", "-map", "1:a",
+		"-map", "2:s", "-map", "2:s", "-map", "2:s", "-map", "2:s",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt",
+		"-metadata:s:a:0", "language=ger",
+		"-metadata:s:a:1", "language=fre",
+		"-metadata:s:a:2", "language=dut",
+		"-metadata:s:a:3", "language=en",
+		"-metadata:s:a:4", "language=pt-BR",
+		"-metadata:s:a:5", "language=und",
+		"-metadata:s:s:0", "language=ger",
+		"-metadata:s:s:1", "language=fre",
+		"-metadata:s:s:2", "language=zh-Hant",
+		"-metadata:s:s:3", "language=und",
+		"-default_mode", "passthrough")
+
+	cue := testenv.Cue{Start: 0.2, End: 1.2, X: 10, Y: 10, W: 40, H: 20}
+	idx, sub := testenv.VobSub(320, 180, cue)
+	idx = append(idx, []byte(
+		"\nid: de, index: 1\ntimestamp: 00:00:00:200, filepos: 000000000"+
+			"\nid: fre, index: 2\ntimestamp: 00:00:00:200, filepos: 000000000"+
+			"\nid: --, index: 3\ntimestamp: 00:00:00:200, filepos: 000000000\n")...)
+	sideMKA := made(t, ".mka", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "ac3", "-metadata:s:a:0", "language=ger")
+	sideAC3 := made(t, ".ac3", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "ac3")
+
+	deploy.putContent("One Form (2009).mkv", film)
+	deploy.putContent("One Form (2009).dut.ac3", sideAC3)
+	deploy.putContent("One Form (2009).ger.srt", srt)
+	deploy.putContent("One Form (2009).idx", idx)
+	deploy.putContent("One Form (2009).sub", sub)
+	deploy.putContent("One Form (2009).mka", sideMKA)
+	deploy.putContent("One Form (2009).nl.sup", testenv.PGS(320, 180, cue))
+	deploy.putContent("One Form (2009).pt-BR.srt", srt)
+	deploy.putContent("One Form (2009).und.srt", srt)
+	deploy.scan()
+	deploy.awaitReading()
+
+	details := deploy.details(deploy.titleID("films", "One Form", ""))
+	versions := objects(t, details, "versions")
+	if len(versions) != 1 {
+		t.Fatalf("got %d versions, want 1", len(versions))
+	}
+	var got []string
+	for _, tr := range objects(t, versions[0], "tracks") {
+		lang := "<null>"
+		if s, ok := tr["language"].(string); ok {
+			lang = s
+		}
+		beside := "in"
+		if tr["beside"] == true {
+			beside = "beside"
+		}
+		got = append(got, tr["kind"].(string)+"|"+tr["codec"].(string)+"|"+beside+"|"+lang)
+	}
+	want := []string{
+		// Embedded audio and subtitles, in file order.
+		"audio|aac|in|deu",
+		"audio|aac|in|fra",
+		"audio|aac|in|nld",
+		"audio|aac|in|eng",
+		"audio|aac|in|por-BR",
+		"audio|aac|in|<null>",
+		"subtitle|subrip|in|deu",
+		"subtitle|subrip|in|fra",
+		"subtitle|subrip|in|zho-Hant",
+		"subtitle|subrip|in|<null>",
+		// Beside files, in file name order.
+		"audio|ac3|beside|nld",
+		"subtitle|subrip|beside|deu",
+		"subtitle|dvd_subtitle|beside|eng",
+		"subtitle|dvd_subtitle|beside|deu",
+		"subtitle|dvd_subtitle|beside|fra",
+		"subtitle|dvd_subtitle|beside|<null>",
+		"audio|ac3|beside|deu",
+		"subtitle|hdmv_pgs_subtitle|beside|nld",
+		"subtitle|subrip|beside|por-BR",
+		"subtitle|subrip|beside|<null>",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("track languages:\n got %q\nwant %q", got, want)
 	}
 }

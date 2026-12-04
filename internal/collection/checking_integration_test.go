@@ -160,11 +160,11 @@ func TestASameSizeEditTheContentIdentityMissesGetsNewTrackIdentities(t *testing.
 		made            func(t *testing.T) (original, edited []byte)
 		after           func(t *testing.T, found stored)
 	}{
-		{"a language in an MKV track header", ".mkv", editedInPlace, languagesAre("eng", "ger")},
+		{"a language in an MKV track header", ".mkv", editedInPlace, languagesAre("deu", "eng")},
 		// Everything reported stays the same, and two positions exchange what they hold.
 		{"two subtitle track numbers swapped in an MKV", ".mkv", subtitleNumbersSwapped, func(*testing.T, stored) {}},
 		{"a chapter behind a second SeekHead", ".mkv", chapterBehindSecondSeekHead, renamed},
-		{"a language in an MP4 index at the end", ".mp4", mp4LanguageAtEnd, languagesAre("eng", "ger")},
+		{"a language in an MP4 index at the end", ".mp4", mp4LanguageAtEnd, languagesAre("deu", "eng")},
 		{"an MP4 chapter name in its text entry only", ".mp4", mp4ChapterTextRenamed, renamed},
 	} {
 		t.Run(each.name, func(t *testing.T) {

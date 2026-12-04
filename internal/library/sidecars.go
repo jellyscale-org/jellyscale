@@ -12,12 +12,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/text/language"
-	"golang.org/x/text/language/display"
 
 	"jellyscale/internal/media"
 	"jellyscale/internal/store"
@@ -53,7 +50,7 @@ var subtitleCodecs = map[string]string{
 // ("Film (2024).en.forced.srt").
 type subtitleName struct {
 	Codec                  string
-	Language               string // ISO 639-3, or a tag such as pt-br; empty for none
+	Language               string // ISO 639-3, optionally with a BCP 47 script or region (such as por-BR); empty for none
 	Title                  string
 	Default, Forced, Hears bool
 	Commentary             bool
@@ -85,6 +82,7 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 	}
 	var name subtitleName
 	var title []string
+	hasLanguage := false
 	for _, word := range strings.Split(rest, ".") {
 		switch lower := strings.ToLower(word); {
 		case word == "":
@@ -98,9 +96,10 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 			name.Forced = true
 		case lower == "cc" || lower == "hi" || lower == "sdh":
 			name.Hears = true
-		case name.Language == "":
+		case !hasLanguage:
 			if code, ok := parseLanguage(lower); ok {
 				name.Language = code
+				hasLanguage = true
 				continue
 			}
 			title = append(title, word)
@@ -110,54 +109,6 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 	}
 	name.Title = strings.Join(title, " ")
 	return name, true
-}
-
-// languageNames maps English language names to codes, so "Film.English.srt"
-// reads like "Film.en.srt". Built once.
-var languageNames = sync.OnceValue(func() map[string]string {
-	names := map[string]string{}
-	for a := 'a'; a <= 'z'; a++ {
-		for b := 'a'; b <= 'z'; b++ {
-			code := string([]rune{a, b})
-			if tag, err := language.Parse(code); err == nil {
-				names[strings.ToLower(display.English.Languages().Name(tag))] = code
-			}
-		}
-	}
-	return names
-})
-
-// specialLanguages are valid ISO 639-2 codes that x/text/language/display has
-// no name for or reads as another language ("und" as English).
-var specialLanguages = []string{"mis", "und", "mul", "zxx"}
-
-// parseLanguage reads a two or three letter code, a code with a region
-// ("pt-br") or an English name, and returns the ISO 639-3 code (or the tag as
-// written for one with a region).
-func parseLanguage(word string) (code string, ok bool) {
-	if full, found := languageNames()[word]; found {
-		word = full
-	}
-	if slices.Contains(specialLanguages, word) {
-		return word, true
-	}
-	if len(word) != 2 && len(word) != 3 && !(len(word) == 5 && word[2] == '-') {
-		return "", false
-	}
-	tag, err := language.Parse(word)
-	if err != nil {
-		return "", false
-	}
-	base, _ := tag.Base()
-	if display.English.Languages().Name(language.Make(base.String())) == "" {
-		// A code with no name ("cht", "qaa") stays a word of the title.
-		return "", false
-	}
-	code = base.ISO3()
-	if _, confidence := tag.Region(); len(word) == 5 && confidence == language.Exact {
-		code = word
-	}
-	return code, true
 }
 
 // sidecarSet is the subtitle files beside one video, in file name order, which
