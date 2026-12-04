@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-hardening-follows-application",
+  "date": "2026-12-04",
+  "by": "owner",
+  "task": "",
+  "brief": "Engine test hardening and safe logs were ordered ahead of pressing Play (JS-308), whose dependencies were all done.",
+  "tradeoff": "Engine test isolation, CI scoping and log details wait until after stage 1's application work. Merge-queue failures from a flaky check are fixed when they happen rather than ahead of time.",
+  "serves": "PRODUCT.md, goal 1: \"Playback never surprises a viewer.\"",
+  "decision": "change",
+  "entry": "The owner: \"Remember that hardening shouldn't outpace the application.\" and \"I'm surprised that the product owner is focusing on this because, from my perspective, safe logs are not necessarily an afterthought, but a low priority after we have application functionality.\" Recorded by the product manager: hardening is ordered after the application functionality viewers and operators are still missing. It moves ahead only when that functionality depends on it, or to fix a check that is failing the merge queue on a correct build at that moment. Work already built is finished, not thrown away.",
+  "replaces": []
+}
