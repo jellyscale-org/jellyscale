@@ -57,9 +57,9 @@ func (transport providerTransport) RoundTrip(request *http.Request) (*http.Respo
 	if err != nil {
 		return nil, err
 	}
-	// Strip error bodies and status reason phrases from failed GETs so a
-	// provider cannot echo a Bearer token or other secret into go-oidc errors.
-	if request.Method == http.MethodGet && response.StatusCode >= http.StatusBadRequest {
+	// go-oidc quotes the body and status of a GET answered with anything but 200,
+	// where a provider could echo a Bearer token or other secret.
+	if request.Method == http.MethodGet && response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
 		response.Body = http.NoBody
 		response.ContentLength = 0

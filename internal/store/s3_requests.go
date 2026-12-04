@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -124,7 +125,21 @@ func (remote *S3) classify(err error) (failed *fault, mayPass bool) {
 func unreachableCheckReason(err error) string {
 	var dnsErr *net.DNSError
 	var errno syscall.Errno
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	var sysRoots x509.SystemRootsError
 	switch {
+	case errors.As(err, &unknownAuth):
+		return "its certificate is signed by an unknown authority"
+	case errors.As(err, &hostErr):
+		return "its certificate is not valid for " + hostErr.Host
+	case errors.As(err, &certInvalid) && certInvalid.Reason == x509.Expired:
+		return "its certificate has expired or is not yet valid"
+	case errors.As(err, &certInvalid):
+		return "its certificate is not valid"
+	case errors.As(err, &sysRoots):
+		return "system root certificates are unavailable"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "the host refused the connection"
 	case errors.As(err, &dnsErr):

@@ -6,7 +6,7 @@ For the operator: how to see why a role failed to start or why a failure happene
 
 A role or operator command that cannot start prints `Not started:` (or `Not done:` for `account` commands) in fixed words naming which part failed — the configuration file, the address it listens on, the database, the identity provider setup, or a declared location — and why, then exits non-zero. Start-up failures never carry raw library error text; once configuration is read and `logs.detailed = true`, jellyscale also writes one log line carrying `detail`.
 
-`jellyscale location check --config <file>` checks every declared location before rollout and reports why any location does not answer (such as a missing bucket, a rejected access key id or secret access key, refused access, the store's HTTP status and error code, an unresolved host name, or a refused connection).
+`jellyscale location check --config <file>` checks every declared location before rollout and reports why any location does not answer (such as a missing bucket, a rejected access key id or secret access key, refused access, the store's HTTP status and error code, an unresolved host name, a refused connection, or a TLS failure).
 
 ## Detailed logs
 

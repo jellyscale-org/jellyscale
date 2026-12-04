@@ -73,11 +73,11 @@ func guard(operation string, final http.ResponseWriter, run func(http.ResponseWr
 	headers := final.Header().Clone()
 	answer := &answerWriter{final: final}
 	defer func() {
-		if recovered := recover(); recovered == nil {
+		recovered := recover()
+		if recovered == nil {
 			return
-		} else {
-			LogFailureDetail(operation, "a crash at "+CrashLocation(), panicDetail(recovered))
 		}
+		LogFailureDetail(operation, "a crash at "+CrashLocation(), panicDetail(recovered))
 		if answer.sent {
 			panic(http.ErrAbortHandler)
 		}

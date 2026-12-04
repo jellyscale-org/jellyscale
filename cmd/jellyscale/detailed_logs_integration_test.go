@@ -152,6 +152,72 @@ func TestDetailedLogsCarryCausesWithoutCredentials(t *testing.T) {
 		}
 	})
 
+	// net/http quotes the first bytes of a reply nobody asked for.
+	t.Run("a stray reply from the token endpoint never leaks its token", func(t *testing.T) {
+		t.Parallel()
+		const strayToken = "SECRET_STRAY_REFRESH_TOKEN_999"
+		var idp *httptest.Server
+		idp = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/.well-known/openid-configuration":
+				writer.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(writer, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"jwks_uri":%q}`,
+					idp.URL, idp.URL+"/authorize", idp.URL+"/token", idp.URL+"/jwks")
+			case "/token":
+				conn, buffered, err := http.NewResponseController(writer).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				t.Cleanup(func() { conn.Close() })
+				// One write, so the stray bytes are there when the reply has been read.
+				fmt.Fprintf(buffered, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}%s", strayToken)
+				if err := buffered.Flush(); err != nil {
+					t.Error(err)
+				}
+			default:
+				http.NotFound(writer, request)
+			}
+		}))
+		t.Cleanup(idp.Close)
+
+		db := servertest.NewDatabase(t)
+		lines := withSetting(servertest.Settings(t, db, "127.0.0.1:0"), "identity.issuer", idp.URL)
+		lines = servertest.WithAppended(lines, "logs.detailed = true")
+		process, base := startServerWithEnv(t, servertest.Env(db.Password), lines)
+
+		started := sendNoRedirect(t, base+"/api/v1/sign-in?app=android-mobile&challenge="+reqChallenge+"&state="+reqState+"&redirected=1")
+		authorize, err := url.Parse(started.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := http.NewRequest(http.MethodGet, base+"/api/v1/sign-in/return?state="+url.QueryEscape(authorize.Query().Get("state"))+"&code="+reqCodeMarker, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cookie := range started.Cookies() {
+			back.AddCookie(cookie)
+		}
+		answer, err := http.DefaultTransport.RoundTrip(back)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+
+		awaitOutputLine(t, process, "in api: 1 in the last minute.")
+		out := process.Out().String()
+		process.Terminate()
+		process.ExitCode(t)
+
+		detail, _ := findJSONLog(t, out, "in api: 1 in the last minute.")["detail"].(string)
+		if want := "Unsolicited response received on idle HTTP channel"; detail != want {
+			t.Errorf("detail = %q, want %q", detail, want)
+		}
+		if strings.Contains(out, strayToken) {
+			t.Errorf("token leaked:\n%s", out)
+		}
+	})
+
 	t.Run("S3 store refusing wrong secret with logs.detailed true hides credentials", func(t *testing.T) {
 		t.Parallel()
 		s3Server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {

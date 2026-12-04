@@ -120,12 +120,10 @@ func runAPI(args []string) {
 
 func listenStopCause(err error, location string) string {
 	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		if name := unix.ErrnoName(errno); name != "" {
-			return name
-		}
+	if !errors.As(err, &errno) || unix.ErrnoName(errno) == "" {
+		return "an unexpected error at " + location
 	}
-	return "an unexpected error at " + location
+	return unix.ErrnoName(errno)
 }
 
 func configFlag(args []string) string {
@@ -171,6 +169,11 @@ func clearPostgresEnv() {
 type serverErrors struct{}
 
 func (serverErrors) Write(data []byte) (int, error) {
-	contract.LogFailureDetail("api", "an unexpected error at "+contract.Location(), strings.TrimSpace(string(data)))
+	line := strings.TrimSpace(string(data))
+	// net/http goes on to quote the stray reply's bytes, which may be a token's.
+	if strings.HasPrefix(line, "Unsolicited response received on idle HTTP channel") {
+		line, _, _ = strings.Cut(line, " starting with")
+	}
+	contract.LogFailureDetail("api", "an unexpected error at "+contract.Location(), line)
 	return len(data), nil
 }
