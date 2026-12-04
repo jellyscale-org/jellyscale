@@ -44,7 +44,7 @@ concurrency:
 # runs the shards again, with every package of rest and the browser jobs, on the exact
 # commit that lands. The label ci:full runs that whole set on the pull request. A change
 # of only documents (.claude/, tasks/, docs/ and Markdown) skips them. One that changes
-# nothing the video engine depends on runs the shard "rest" and not the six that hold
+# nothing the video engine depends on runs the shard "rest" and not the twelve that hold
 # the engine's tests. test/changes.sh decides all of it. A change with only documents and
 # nothing under .claude/ (a plan change) skips lint-and-unit too: the plan is not
 # tested in CI (owner, 2026-11-22). That is safe because neither the application nor
@@ -111,11 +111,14 @@ jobs:
             if [[ $scope == only:* ]]; then rest=${scope#only:}; rest=${rest# }; fi
             if [[ $code == true && $browser_said == skip:* ]]; then browser=false browser_why=${browser_said#skip: }; fi
           fi
-          # The shards that run: the engine's six, and rest unless a pull request reached none of it.
+          # The shards that run: the engine's twelve, and rest unless a pull request reached none of it.
           shards="" matrix=""
           if [ "$engine" = true ]; then
-            shards="0/6 1/6 2/6 3/6 4/6 5/6"
-            matrix='{"name":"0of6","shard":"0/6","procs":2},{"name":"1of6","shard":"1/6","procs":2},{"name":"2of6","shard":"2/6","procs":2},{"name":"3of6","shard":"3/6","procs":2},{"name":"4of6","shard":"4/6","procs":2},{"name":"5of6","shard":"5/6","procs":2}'
+            # One test process each: two on a 4-CPU runner starved Postgres and ffmpeg of CPU (docs/testing.md).
+            for i in $(seq 0 11); do
+              shards="${shards:+$shards }$i/12"
+              matrix="${matrix:+$matrix,}{\"name\":\"${i}of12\",\"shard\":\"$i/12\",\"procs\":1}"
+            done
           fi
           if [ -n "$rest" ]; then
             packages=""
@@ -214,8 +217,8 @@ jobs:
 
   # Everything the integration tier needs is installed here, so a test that
   # can't run fails, and test/report.sh fails the job if any test is skipped.
-  # internal/transcode holds most of the time and is dealt out in six by test; the
-  # seventh shard is every other package (test/shard.sh). A job runs its shard as `procs` go test
+  # internal/transcode holds most of the time and is dealt out in twelve by test; the
+  # thirteenth shard is every other package (test/shard.sh). A job runs its shard as `procs` go test
   # processes at once, each with a Postgres of its own (INTEGRATION_PROCS, test/integration.sh).
   integration-shard:
     name: integration shard (${{ matrix.name }})
@@ -225,7 +228,7 @@ jobs:
     timeout-minutes: 60 # Above the tests' own limit of 45, set in test/integration.sh.
     strategy:
       fail-fast: false
-      # Without the engine's six shards when nothing it depends on changed, and with rest
+      # Without the engine's twelve shards when nothing it depends on changed, and with rest
       # only for a pull request's packages (test/changes.sh, and the changes job).
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
@@ -313,7 +316,7 @@ jobs:
           if [ "$SHARDS" != success ]; then echo "the integration shards: $SHARDS"; exit 1; fi
           if [ -z "$EXPECTED" ]; then echo "the changes job named no shard"; exit 1; fi
           if [ "$ENGINE" = false ]; then
-            echo "the engine's six shards did not run: ${ENGINE_WHY#skip: }" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "the engine's twelve shards did not run: ${ENGINE_WHY#skip: }" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$REST" != all ]; then
             echo "a pull request: the shard rest ran only the packages the change reaches: ${REST:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
