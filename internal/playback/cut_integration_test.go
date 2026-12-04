@@ -10,10 +10,11 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// A read at this pace takes over 70 s for the large film: far longer than the
-// 10 s a right build takes to cut a send, so a send that is never cut ends whole.
+// A read at this pace takes about 13 s for the large film (66 MiB): longer than
+// the 5 s a right build takes to cut a send, so a send that is never cut ends
+// whole, and short enough that one rechecked far less often ends whole too.
 const (
-	paceChunk = 32 << 10
+	paceChunk = 256 << 10
 	pacePause = 50 * time.Millisecond
 )
 
