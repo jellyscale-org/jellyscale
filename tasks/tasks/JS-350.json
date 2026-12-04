@@ -18,5 +18,6 @@
   "small": true,
   "status": "todo",
   "dependsOn": [],
-  "notes": "Needs a small seam in production code (D-20261201-test-seams)."
+  "notes": "Needs a small seam in production code (D-20261201-test-seams).",
+  "priority": "P3"
 }

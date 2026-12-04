@@ -21,7 +21,8 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-308"
+    "JS-313"
   ],
-  "notes": "From BL-20261201-seek-cancels-staying-viewer and BL-20261201-seek-head-start. Don't copy another rule over: a rule that keeps jobs nobody needs is no fix."
+  "notes": "From BL-20261201-seek-cancels-staying-viewer and BL-20261201-seek-head-start. Don't copy another rule over: a rule that keeps jobs nobody needs is no fix.",
+  "priority": "P2"
 }

@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261204-dev-server-remote-docker",
+  "date": "2026-12-04",
+  "title": "The developer server refuses a remote Docker",
+  "source": "Blind try of JS-307",
+  "description": "With a remote Docker context, containers are created on another machine and nothing checks for it.",
+  "bringBack": "When an Octave developer reports it.",
+  "status": "open",
+  "notes": ""
+}

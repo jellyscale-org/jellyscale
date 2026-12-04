@@ -7,12 +7,20 @@
     "The next episode, and a film a viewer is about to resume, start as fast as a film sent as it is, even when they must be converted.",
     "Getting ready never slows anything a viewer is waiting for, and what it makes counts toward the budget and goes when unused."
   ],
-  "domains": ["Playback", "Making", "Place"],
+  "domains": [
+    "Playback",
+    "Making",
+    "Place"
+  ],
   "ux": false,
   "core": true,
   "strong": true,
   "small": false,
   "status": "todo",
-  "dependsOn": ["JS-313", "JS-318"],
-  "notes": "Coarse: sharpened when stage 3 is planned in detail."
+  "dependsOn": [
+    "JS-313",
+    "JS-318"
+  ],
+  "notes": "Coarse: sharpened when stage 3 is planned in detail.",
+  "priority": "P2"
 }

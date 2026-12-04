@@ -19,5 +19,6 @@
   "dependsOn": [
     "JS-307"
   ],
-  "notes": "The Octave issue lists what the server serves so far, with no address in it (D-20261129-addresses-by-direct-message). Telling Octave the server is ready moved to JS-307 (D-20261204-client-slice-first)."
+  "notes": "The Octave issue lists what the server serves so far, with no address in it (D-20261129-addresses-by-direct-message). Telling Octave the server is ready moved to JS-307 (D-20261204-client-slice-first).",
+  "priority": "P0"
 }

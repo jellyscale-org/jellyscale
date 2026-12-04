@@ -20,5 +20,6 @@
   "dependsOn": [
     "JS-352"
   ],
-  "notes": "Needs a seam in the worker (D-20261201-test-seams). Held behind the checkpoint."
+  "notes": "Needs a seam in the worker (D-20261201-test-seams). Held behind the checkpoint.",
+  "priority": "P3"
 }

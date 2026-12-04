@@ -25,5 +25,6 @@
     "JS-315",
     "JS-316"
   ],
-  "notes": "Before stage 3's picture steps and separate audio are designed (D-20261128-architecture-questions). Needs a real Apple device, asked of the owner; if none can be had, the product owner decides whether stage 3 goes ahead without it. What the player is seen to do goes to docs/players.md. Apple TV is not part of this."
+  "notes": "Before stage 3's picture steps and separate audio are designed (D-20261128-architecture-questions). Needs a real Apple device, asked of the owner; if none can be had, the product owner decides whether stage 3 goes ahead without it. What the player is seen to do goes to docs/players.md. Apple TV is not part of this.",
+  "priority": "P2"
 }

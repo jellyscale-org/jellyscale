@@ -1,10 +1,10 @@
 {
   "id": "JS-320",
-  "title": "A machine lost mid-film costs at most a moment of buffering",
+  "title": "A machine lost mid-film costs at most a moment of buffering, also for converted films",
   "phase": 2,
   "description": "Serves PRODUCT.md: \"Failures are invisible. A machine that dies mid-film costs at most a moment of buffering, never the stream, the place in the film or the subtitles.\" and goal 2. The engine's failover is carried over in stage 1 but not proven with the new server's playback on Octave's players.",
   "acceptanceCriteria": [
-    "Losing any one machine running any role mid-film costs a viewer at most a moment of buffering, never the stream, the place or the subtitles, shown on Media3 and in a browser.",
+    "Losing any one machine running any role while a film is converted or has subtitles made for it costs a viewer at most a moment of buffering, never the stream, the place or the subtitles, shown on Media3 and in a browser.",
     "A worker removed on purpose while films play costs no viewer a stall.",
     "The operator sees what was lost, when, and what took over.",
     "A machine that freezes rather than dies costs other viewers at most a moment of buffering, and never stops films being read for anyone else."
@@ -21,7 +21,9 @@
   "status": "todo",
   "dependsOn": [
     "JS-313",
-    "JS-315"
+    "JS-315",
+    "JS-375"
   ],
-  "notes": "Coarse: sharpened when stage 2 is planned in detail. Its proof includes a worker frozen inside a helper decision, which once refused a Play with no worker free under load; the likely cause is several queued 5 s transactions against a 6 s queue timeout: find the cause, no retry or longer timeout. Its proof runs workers with production's idle-transaction setting. A machine frozen mid-statement, not only idle in a transaction, is among the frozen machines its criterion covers."
+  "notes": "Coarse: sharpened when stage 2 is planned in detail. Its proof includes a worker frozen inside a helper decision, which once refused a Play with no worker free under load; the likely cause is several queued 5 s transactions against a 6 s queue timeout: find the cause, no retry or longer timeout. Its proof runs workers with production's idle-transaction setting. A machine frozen mid-statement, not only idle in a transaction, is among the frozen machines its criterion covers. Films sent as they are are proven by JS-375.",
+  "priority": "P2"
 }
