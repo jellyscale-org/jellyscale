@@ -74,15 +74,24 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 			return nil, err
 		}
 	}
-	// A restart's video has to begin at the first frame at or after the cut, as a
-	// run from zero's segment does; seamPlan says where to seek for that.
+	// A restart's video has to begin at the frame a run from zero's segment begins
+	// at; seamPlan says where to seek for that.
 	var keyframe float64
+	var framesBefore int64 // The video frames of a run from the film's start before the restart's first one
 	var grid int64
 	trim := ""
 	early := math.Inf(1) // The start of the earliest cue still showing at the cut, when there is one
 	if start > 0 {
-		var err error
-		if keyframe, err = firstFrameAt(ctx, input, seek+max(base, 0)); err != nil {
+		// The run from the start counts its frames from its first one, and keyframesAt puts its segment's first
+		// frame by that count. The frame is then found half a frame before its time: a probe's times are rounded to the
+		// container's clock (a millisecond in Matroska), which puts a frame a tenth of a millisecond before a
+		// segment's time at or after it.
+		first, err := firstFrameAt(ctx, input, max(base, 0))
+		if err != nil {
+			return nil, err
+		}
+		framesBefore = boundaryFrame(seek, frameDuration)
+		if keyframe, err = firstFrameAt(ctx, input, first+(float64(framesBefore)-0.5)*frameDuration); err != nil {
 			return nil, err
 		}
 		if image != nil && !external && !stored {
@@ -192,7 +201,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	args = append(args,
 		"-crf", "23", "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
 		"-x264-params", enc.params, "-forced-idr", "1",
-		"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", playback.SegmentSeconds),
+		"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
 	)
 	if spec.ToneMap != "" {
 		// The stream says what the picture now is; a player would otherwise guess
@@ -212,7 +221,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	}
 	args = append(args,
 		"-output_ts_offset", strconv.Itoa(tsOffset),
-		"-f", "hls", "-hls_time", strconv.Itoa(playback.SegmentSeconds), "-hls_playlist_type", "vod", "-hls_list_size", "0",
+		// Every keyframe is a cut, and keyframesAt puts one only at a segment's time. A length of 4 would cut a restart
+		// late: the muxer counts it from the run's own first packet, not from the segment's time.
+		"-f", "hls", "-hls_time", "0.001", "-hls_playlist_type", "vod", "-hls_list_size", "0",
 		"-hls_segment_type", "fmp4", "-hls_flags", "temp_file", "-start_number", strconv.Itoa(start),
 		"-hls_fmp4_init_filename", "init.mp4",
 		// Without these the muxer rebases to zero behind an edit list, and
@@ -228,6 +239,38 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		cmd.Dir = dir // Where the subtitle filter finds its file; dir is absolute.
 	}
 	return cmd, nil
+}
+
+// keyframesAt is the -force_key_frames of a run that begins at segment start, framesBefore frames after the film's
+// first: a keyframe on the first frame at or after each segment's time on the clock of a run from the film's start.
+// ffmpeg counts t from the run's own first frame (ref_pts in fftools/ffmpeg_enc.c, 6.1 to 9.1), so a restart that
+// compared t alone would cut a later segment one frame late wherever that segment's first frame sits closer to its time
+// than the restart's did. The frame count is taken back out of t and the frames before are added, so the time compared
+// is the very double a run from the start computes (frames times the encoder's frame duration): that matters where a
+// frame lands exactly on a segment's time, as every boundary's does at 25 and 30 fps.
+// A restart's first frame is always a keyframe and counts as its segment's, so that a frame found otherwise than the
+// count says cannot make a segment of its own: the muxer cuts at every keyframe.
+// shortcut: the encoder's time base is taken to be one frame of the source's r_frame_rate, as for a constant frame rate;
+// a variable one may round a frame either way, upgrade if a film with one is seen to cut a restart differently.
+func keyframesAt(start int, framesBefore int64, frameDuration float64) string {
+	if start == 0 {
+		return fmt.Sprintf("expr:gte(t,n_forced*%d)", playback.SegmentSeconds)
+	}
+	frame := strconv.FormatFloat(frameDuration, 'g', -1, 64)
+	return fmt.Sprintf("expr:eq(n,0)+gte((round(t/%s)+%d)*%s,(n_forced+%d)*%d)", frame, framesBefore, frame, start, playback.SegmentSeconds)
+}
+
+// boundaryFrame is the frame, counted from the first, that a run from the film's start makes the first at or after
+// seconds: the first whose count times the frame duration, the double ffmpeg compares (keyframesAt), is not below it.
+func boundaryFrame(seconds, frameDuration float64) int64 {
+	n := int64(math.Ceil(seconds / frameDuration))
+	for n > 0 && float64(n-1)*frameDuration >= seconds {
+		n--
+	}
+	for float64(n)*frameDuration < seconds {
+		n++
+	}
+	return n
 }
 
 // audioGrid is the time, in samples, of the first AAC packet a run from the
@@ -267,9 +310,11 @@ type encoder struct {
 	reorderFrames int
 }
 
+// x264's keyint is far off: every keyframe is a cut (Command), so x264 must add none of its own, as it would after 250
+// frames in a segment of a film over 62.5 fps.
 var x264 = encoder{
 	videoArgs:     []string{"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "51"},
-	params:        "bframes=2:b-adapt=0:open-gop=0:scenecut=0",
+	params:        "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
 	reorderFrames: 2,
 }
 
