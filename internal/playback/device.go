@@ -1,0 +1,169 @@
+package playback
+
+import (
+	"slices"
+	"strings"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+)
+
+// Device is what a player says it plays. A value it doesn't know is ignored,
+// and a missing list means none.
+type Device struct {
+	Delivery   []string          `json:"delivery"`
+	File       FileCapability    `json:"file"`
+	Video      []VideoCapability `json:"video"`
+	Audio      []AudioCapability `json:"audio"`
+	CannotPlay []CannotPlay      `json:"cannotPlay"`
+}
+
+// FileCapability is how the player takes a whole file.
+type FileCapability struct {
+	Containers   []string `json:"containers"`
+	ChoosesAudio bool     `json:"choosesAudio"`
+	Subtitles    []string `json:"subtitles"`
+}
+
+// VideoCapability is one kind of picture the player shows.
+type VideoCapability struct {
+	Codec               string   `json:"codec"`
+	Profiles            []string `json:"profiles"`
+	MaxLevel            int      `json:"maxLevel"`
+	MaxWidth            int      `json:"maxWidth"`
+	MaxHeight           int      `json:"maxHeight"`
+	MaxFrameRate        float64  `json:"maxFrameRate"`
+	Interlaced          bool     `json:"interlaced"`
+	Ranges              []string `json:"ranges"`
+	DolbyVisionProfiles []int    `json:"dolbyVisionProfiles"`
+}
+
+// AudioCapability is one kind of sound the player plays.
+type AudioCapability struct {
+	Codec       string `json:"codec"`
+	MaxChannels int    `json:"maxChannels"`
+}
+
+// CannotPlay is a version, or one of its audio tracks, the player failed on
+// though it said it could play it.
+type CannotPlay struct {
+	VersionID string  `json:"versionId"`
+	TrackID   *string `json:"trackId"`
+}
+
+// A frame rate stated as 60 covers a picture of 59.94 and of 60.
+const frameRateSlack = 0.01
+
+// playsAsItIs says whether the device plays the copy as it is, and the range it
+// shows the picture in. A version whose default sound it can't play doesn't
+// play as it is, so a film is never sent silent.
+func (device Device) playsAsItIs(version collection.Version, found collection.Copy) (string, bool) {
+	if !slices.Contains(device.Delivery, "file") || !slices.Contains(device.File.Containers, found.Container) {
+		return "", false
+	}
+	if device.cannot(version.ID, "") || found.Reading.Picture == nil {
+		return "", false
+	}
+	if sound, has := defaultAudio(version); has && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
+		return "", false
+	}
+	for _, video := range device.Video {
+		if shown, ok := video.shows(*found.Reading.Picture); ok {
+			return shown, true
+		}
+	}
+	return "", false
+}
+
+// cannot says whether the device named the version (trackID "") or one of its
+// tracks as one it failed on.
+func (device Device) cannot(versionID, trackID string) bool {
+	return slices.ContainsFunc(device.CannotPlay, func(failed CannotPlay) bool {
+		if !strings.EqualFold(failed.VersionID, versionID) {
+			return false
+		}
+		if trackID == "" {
+			return failed.TrackID == nil
+		}
+		return failed.TrackID != nil && strings.EqualFold(*failed.TrackID, trackID)
+	})
+}
+
+func (device Device) playsAudio(track collection.Track) bool {
+	return slices.ContainsFunc(device.Audio, func(audio AudioCapability) bool {
+		return audio.Codec == track.Codec && track.Channels <= audio.MaxChannels
+	})
+}
+
+// shows says whether this kind of picture covers the picture, and the range it
+// is shown in.
+func (video VideoCapability) shows(picture media.Picture) (string, bool) {
+	fits := video.Codec == picture.Codec &&
+		(picture.Profile == "" || slices.Contains(video.Profiles, profileName(picture.Profile))) &&
+		picture.Level <= video.MaxLevel &&
+		picture.Width <= video.MaxWidth && picture.Height <= video.MaxHeight &&
+		picture.FrameRate <= video.MaxFrameRate+frameRateSlack &&
+		(!picture.Interlaced || video.Interlaced)
+	if !fits {
+		return "", false
+	}
+	hdr := picture.HDR()
+	if slices.Contains(video.Ranges, hdr) && (hdr != "dolby-vision" || slices.Contains(video.DolbyVisionProfiles, picture.DolbyVision.Profile)) {
+		return hdr, true
+	}
+	base := baseRange(picture)
+	if base != "" && slices.Contains(video.Ranges, base) {
+		return base, true
+	}
+	return "", false
+}
+
+// baseRange is the range a screen that can't show the picture's own shows it
+// in: HDR10+ as HDR10, and Dolby Vision profile 8 as its base layer.
+func baseRange(picture media.Picture) string {
+	if picture.DolbyVision == nil {
+		if picture.HDR() == "hdr10-plus" {
+			return "hdr10"
+		}
+		return ""
+	}
+	if picture.DolbyVision.Profile != 8 {
+		return ""
+	}
+	switch picture.DolbyVision.Compatibility {
+	case 1:
+		return "hdr10"
+	case 2:
+		return "sdr"
+	case 4:
+		return "hlg"
+	}
+	return ""
+}
+
+// profileName is ffprobe's profile name as a statement gives it: "Main 10" is
+// "main-10".
+func profileName(profile string) string {
+	return strings.ReplaceAll(strings.ToLower(profile), " ", "-")
+}
+
+// defaultAudio is the sound a player plays when it chooses none: the track
+// inside the file marked the default, else its first.
+func defaultAudio(version collection.Version) (collection.Track, bool) {
+	var first *collection.Track
+	for index, track := range version.Tracks {
+		if track.Kind != "audio" || track.Beside {
+			continue
+		}
+		if track.Default {
+			return track, true
+		}
+		if first == nil {
+			first = &version.Tracks[index]
+		}
+	}
+	if first == nil {
+		return collection.Track{}, false
+	}
+	return *first, true
+}

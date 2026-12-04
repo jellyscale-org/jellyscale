@@ -1,0 +1,67 @@
+// Package playback is one viewing from Play to its end: which version plays
+// and why, the playback's stored plan, the link a player fetches it through,
+// its reports and its end. It knows no HTTP and runs no media tool.
+package playback
+
+import (
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Refusal is why a playback can't start or has ended, as the contract names
+// its reason.
+type Refusal string
+
+func (refusal Refusal) Error() string { return string(refusal) }
+
+const (
+	NotReady         Refusal = "not-ready"
+	CannotPlayYet    Refusal = "cannot-play-yet"
+	DeviceCannotPlay Refusal = "device-cannot-play"
+	FilmUnreadable   Refusal = "film-unreadable"
+	VersionNotFound  Refusal = "version-not-found"
+	Ended            Refusal = "playback-ended"
+	FilmChanged      Refusal = "film-changed"
+	FilmGone         Refusal = "film-gone"
+	// InvalidStart is a start before the version's own clock begins.
+	InvalidStart Refusal = "invalid-request"
+)
+
+const (
+	// ReportEvery is how often an app reports while its playback is open.
+	ReportEvery = 10 * time.Second
+	// Silence is how long a playback lasts without a report.
+	Silence = 2 * time.Minute
+	// Recheck is how often a running send asks again whether its playback lives.
+	Recheck      = 5 * time.Second
+	databaseWait = 5 * time.Second
+)
+
+var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// Service starts, keeps and ends playbacks.
+type Service struct {
+	Pool *pgxpool.Pool
+	// Silence is how long a playback lasts without a report: Silence, unless a
+	// check shortens it.
+	Silence time.Duration
+}
+
+// liveSQL is the one condition that says a playback is live: it has no end and
+// its last report is newer than the silence limit, on the database's clock.
+// silenceMs names the query parameter that holds the limit in milliseconds.
+func liveSQL(silenceMs int) string {
+	return "(ended_at IS NULL AND reported_at > now() - $" + strconv.Itoa(silenceMs) + "::bigint * interval '1 millisecond')"
+}
+
+// silentEndSQL is when a playback that fell silent ended: its last report and the limit.
+func silentEndSQL(silenceMs int) string {
+	return "reported_at + $" + strconv.Itoa(silenceMs) + "::bigint * interval '1 millisecond'"
+}
+
+func (service *Service) silenceMs() int64 {
+	return service.Silence.Milliseconds()
+}

@@ -1,0 +1,1581 @@
+{
+  "x-reasons": {
+    "not-ready": {
+      "status": 409,
+      "action": "retry",
+      "owner": "Playback",
+      "meaning": "This film is still being got ready. Try again in a few minutes.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "not-ready",
+        "action": "retry"
+      }
+    },
+    "cannot-play-yet": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "This kind of film, a disc image or disc folder, can't be played yet.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "cannot-play-yet",
+        "action": "choose-another"
+      }
+    },
+    "device-cannot-play": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "This device can't play this film as it is, or can't play its sound, and the server can't convert it yet.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "device-cannot-play",
+        "action": "choose-another"
+      }
+    },
+    "film-unreadable": {
+      "status": 422,
+      "action": "ask-operator",
+      "owner": "Playback",
+      "meaning": "This film's file couldn't be read. The operator's scan report says why.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "film-unreadable",
+        "action": "ask-operator"
+      }
+    },
+    "version-not-found": {
+      "status": 404,
+      "action": "reload",
+      "owner": "Playback",
+      "meaning": "The title has no version with that id. Read the title again.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "version-not-found",
+        "action": "reload"
+      }
+    },
+    "playback-ended": {
+      "status": 410,
+      "action": "play-again",
+      "owner": "Playback",
+      "meaning": "This playback has ended: it was stopped, its app stopped reporting, or its device was signed out. Playing again starts where the app asks. Every refused media link answers this, so a link reveals nothing; the app learns why from its report.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "playback-ended",
+        "action": "play-again"
+      }
+    },
+    "film-changed": {
+      "status": 410,
+      "action": "play-again",
+      "owner": "Playback",
+      "meaning": "The film's file was replaced or touched while it played, and it hasn't been confirmed to be the same film. Play again once it is ready.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "film-changed",
+        "action": "play-again"
+      }
+    },
+    "film-gone": {
+      "status": 410,
+      "action": "reload",
+      "owner": "Playback",
+      "meaning": "The film's file can no longer be found.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "film-gone",
+        "action": "reload"
+      }
+    }
+  },
+  "paths": {
+    "/api/{version}/playbacks": {
+      "post": {
+        "operationId": "startPlayback",
+        "x-who-may-call": "signed-in-device",
+        "security": [
+          {
+            "deviceCredential": []
+          },
+          {
+            "webSessionCookie": [],
+            "webPageKey": []
+          }
+        ],
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlayRequest"
+              },
+              "example": {
+                "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                "startMs": 2712000,
+                "device": {
+                  "delivery": [
+                    "file"
+                  ],
+                  "file": {
+                    "containers": [
+                      "mp4",
+                      "mkv"
+                    ],
+                    "choosesAudio": true,
+                    "subtitles": [
+                      "subrip",
+                      "ass",
+                      "hdmv_pgs_subtitle"
+                    ]
+                  },
+                  "video": [
+                    {
+                      "codec": "hevc",
+                      "profiles": [
+                        "main",
+                        "main-10"
+                      ],
+                      "maxLevel": 153,
+                      "maxWidth": 3840,
+                      "maxHeight": 2160,
+                      "maxFrameRate": 60,
+                      "interlaced": false,
+                      "ranges": [
+                        "sdr",
+                        "hdr10",
+                        "hlg"
+                      ],
+                      "dolbyVisionProfiles": []
+                    }
+                  ],
+                  "audio": [
+                    {
+                      "codec": "eac3",
+                      "maxChannels": 6
+                    },
+                    {
+                      "codec": "aac",
+                      "maxChannels": 2
+                    }
+                  ],
+                  "cannotPlay": [
+                    {
+                      "versionId": "c41e8a2b-7f3d-4c6e-9a5b-1d2e3f4a5b6c",
+                      "trackId": null
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-refusals": [
+          "not-ready",
+          "cannot-play-yet",
+          "device-cannot-play",
+          "film-unreadable",
+          "version-not-found",
+          "title-not-found",
+          "invalid-request",
+          "not-signed-in",
+          "wrong-origin",
+          "version-not-served",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "201": {
+            "description": "The playback, how it plays and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playback"
+                },
+                "example": {
+                  "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+                  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                  "chosen": {
+                    "asked": "c41e8a2b-7f3d-4c6e-9a5b-1d2e3f4a5b6c",
+                    "because": "not-ready"
+                  },
+                  "delivery": "file",
+                  "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/film.mkv",
+                  "mimeType": "video/x-matroska",
+                  "lengthMs": 5712000,
+                  "fileStartMs": 0,
+                  "startMs": 2712000,
+                  "how": {
+                    "as": "as-it-is",
+                    "picture": {
+                      "sent": "as-it-is",
+                      "codec": "hevc",
+                      "width": 3840,
+                      "height": 2160,
+                      "hdr": "hdr10-plus",
+                      "shown": "hdr10"
+                    },
+                    "sound": {
+                      "sent": "as-it-is"
+                    },
+                    "container": {
+                      "sent": "as-it-is"
+                    },
+                    "why": []
+                  },
+                  "audio": [
+                    {
+                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "delivery": "in-file",
+                      "fileOrder": 0,
+                      "reason": null
+                    },
+                    {
+                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+                      "delivery": "unavailable",
+                      "fileOrder": 1,
+                      "reason": "cannot-play"
+                    }
+                  ],
+                  "subtitles": [
+                    {
+                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "delivery": "in-file",
+                      "fileOrder": 0,
+                      "reason": null
+                    },
+                    {
+                      "trackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
+                      "delivery": "unavailable",
+                      "fileOrder": null,
+                      "reason": "not-yet"
+                    }
+                  ],
+                  "reportEveryMs": 10000,
+                  "endsAfterSilenceMs": 120000
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "not-ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "not-ready",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "cannot-play-yet, device-cannot-play, film-unreadable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "cannot-play-yet": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "cannot-play-yet",
+                      "action": "choose-another"
+                    }
+                  },
+                  "device-cannot-play": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "device-cannot-play",
+                      "action": "choose-another"
+                    }
+                  },
+                  "film-unreadable": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "film-unreadable",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "version-not-found, title-not-found, version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "version-not-found": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-found",
+                      "action": "reload"
+                    }
+                  },
+                  "title-not-found": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "title-not-found",
+                      "action": "reload"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "invalid-request",
+                  "action": "update-app"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "not-signed-in",
+                  "action": "sign-in"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "wrong-origin",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/{version}/playbacks/{playbackId}/reports": {
+      "post": {
+        "operationId": "reportPlayback",
+        "x-who-may-call": "signed-in-device",
+        "security": [
+          {
+            "deviceCredential": []
+          },
+          {
+            "webSessionCookie": [],
+            "webPageKey": []
+          }
+        ],
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. A refusal says it has ended and why, and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "playbackId",
+            "in": "path",
+            "required": true,
+            "description": "The playback's id, a uuid in any letter case. It names the playback to its own device and opens nothing.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaybackReport"
+              },
+              "example": {
+                "positionMs": 2741000,
+                "paused": false
+              }
+            }
+          }
+        },
+        "x-refusals": [
+          "playback-ended",
+          "film-changed",
+          "film-gone",
+          "invalid-request",
+          "not-signed-in",
+          "wrong-origin",
+          "version-not-served",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "204": {
+            "description": "The playback lives."
+          },
+          "410": {
+            "description": "playback-ended, film-changed, film-gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "playback-ended": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "playback-ended",
+                      "action": "play-again"
+                    }
+                  },
+                  "film-changed": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "film-changed",
+                      "action": "play-again"
+                    }
+                  },
+                  "film-gone": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "film-gone",
+                      "action": "reload"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "invalid-request",
+                  "action": "update-app"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "not-signed-in",
+                  "action": "sign-in"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "wrong-origin",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "version-not-served",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/{version}/playbacks/{playbackId}": {
+      "delete": {
+        "operationId": "endPlayback",
+        "x-who-may-call": "signed-in-device",
+        "security": [
+          {
+            "deviceCredential": []
+          },
+          {
+            "webSessionCookie": [],
+            "webPageKey": []
+          }
+        ],
+        "description": "Ends the device's playback: its link stops working on every replica within seconds. 204 also when it had already ended, and for an id the device doesn't have, which is left as it is. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "playbackId",
+            "in": "path",
+            "required": true,
+            "description": "The playback's id, a uuid in any letter case. It names the playback to its own device and opens nothing.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b"
+          }
+        ],
+        "x-refusals": [
+          "not-signed-in",
+          "wrong-origin",
+          "version-not-served",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "204": {
+            "description": "The playback has ended."
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "not-signed-in",
+                  "action": "sign-in"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "wrong-origin",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "version-not-served",
+                  "action": "ask-operator"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stream/{version}/playbacks/{link}/{file}": {
+      "get": {
+        "operationId": "getPlaybackFile",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
+        "x-served-by": "stream",
+        "description": "The playback's film. The file's own bytes, at the server's own address, never redirected, from local disk and object storage alike. Byte ranges as RFC 9110 says: one range answers 206, several multipart/byteranges, and If-Range is honoured; a Range naming more than 8 ranges is ignored and the whole file sent. A send is never cut for taking long, only when the client stops reading. The link is checked against the database with every request, and a running send at least every five seconds: it stops within seconds of the playback's end or its device's sign-out, on every replica, what is being sent included. A link that can't be checked is unavailable. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "description": "The playback's link secret: 43 characters of unpadded base64url, exact.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "description": "film. and the extension the link was given with. Any other extension is playback-ended; any other name in the folder is not-offered.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "film.mkv"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "invalid-range",
+          "not-offered",
+          "version-not-served",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "200": {
+            "description": "The whole file.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "bytes"
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The playback's mimeType."
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Strong, from the version of the file the playback plays."
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "video/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The ranges asked for.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "bytes"
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The playback's mimeType."
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Strong, from the version of the file the playback plays."
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "video/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "invalid-range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "invalid-range",
+                  "action": "update-app"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered, version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headPlaybackFile",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
+        "x-served-by": "stream",
+        "description": "The playback's film's headers, without its bytes. The file's own bytes, at the server's own address, never redirected, from local disk and object storage alike. Byte ranges as RFC 9110 says: one range answers 206, several multipart/byteranges, and If-Range is honoured; a Range naming more than 8 ranges is ignored and the whole file sent. A send is never cut for taking long, only when the client stops reading. The link is checked against the database with every request, and a running send at least every five seconds: it stops within seconds of the playback's end or its device's sign-out, on every replica, what is being sent included. A link that can't be checked is unavailable. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "description": "The playback's link secret: 43 characters of unpadded base64url, exact.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "description": "film. and the extension the link was given with. Any other extension is playback-ended; any other name in the folder is not-offered.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "film.mkv"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "invalid-range",
+          "not-offered",
+          "version-not-served",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "200": {
+            "description": "The whole file.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "bytes"
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The playback's mimeType."
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Strong, from the version of the file the playback plays."
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "video/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The ranges asked for.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "bytes"
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The playback's mimeType."
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Strong, from the version of the file the playback plays."
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "video/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "invalid-range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "invalid-range",
+                  "action": "update-app"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered, version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PlayRequest": {
+        "type": "object",
+        "required": [
+          "titleId",
+          "device"
+        ],
+        "properties": {
+          "titleId": {
+            "type": "string",
+            "description": "The title to play. A joined id plays the title it was joined into, as getTitle answers."
+          },
+          "versionId": {
+            "type": "string",
+            "description": "The version the viewer chose. Without it the server chooses: a version that plays as it is before one being got ready, then the larger picture, then getTitle's order."
+          },
+          "startMs": {
+            "type": "integer",
+            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is invalid-request; past the version's end is taken as its end. Without it the version's own start."
+          },
+          "device": {
+            "$ref": "#/components/schemas/DeviceStatement"
+          }
+        }
+      },
+      "DeviceStatement": {
+        "type": "object",
+        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none.",
+        "properties": {
+          "delivery": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How the player takes a film: file, a whole file with byte ranges. Open: later versions add hls."
+          },
+          "file": {
+            "type": "object",
+            "properties": {
+              "containers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The containers the server stores: mkv (Matroska, WebM included), mp4 (MP4, MOV and their kin), ts, or ffprobe's demuxer name for any other. List mkv only for a player that plays Matroska, and mp4 for one that plays MP4. Open: webm and mov come later as values of their own."
+              },
+              "choosesAudio": {
+                "type": "boolean",
+                "description": "false for a player that plays only a file's default audio, such as a browser's video element."
+              },
+              "subtitles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "ffprobe's codec names of the subtitles the player shows from inside a file."
+              }
+            }
+          },
+          "video": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VideoCapability"
+            }
+          },
+          "audio": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AudioCapability"
+            }
+          },
+          "cannotPlay": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CannotPlay"
+            },
+            "description": "Versions, or a version's audio track, this player failed on though the statement said it plays them. Such a version, or one with such a track as its default, is never sent as it is to this player. The app keeps the list; the server stores none of it."
+          }
+        }
+      },
+      "VideoCapability": {
+        "type": "object",
+        "required": [
+          "codec",
+          "profiles",
+          "maxLevel",
+          "maxWidth",
+          "maxHeight",
+          "maxFrameRate",
+          "interlaced",
+          "ranges"
+        ],
+        "properties": {
+          "codec": {
+            "type": "string",
+            "description": "ffprobe's codec name, as getTitle gives it."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "ffprobe's profile names in lower case with hyphens: main-10."
+          },
+          "maxLevel": {
+            "type": "integer",
+            "description": "ffprobe's level number: 153 for HEVC 5.1, 52 for H.264 5.2."
+          },
+          "maxWidth": {
+            "type": "integer"
+          },
+          "maxHeight": {
+            "type": "integer"
+          },
+          "maxFrameRate": {
+            "type": "number"
+          },
+          "interlaced": {
+            "type": "boolean",
+            "description": "Whether the player shows interlaced pictures."
+          },
+          "ranges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "From sdr, hdr10, hdr10-plus, hlg, dolby-vision. HDR10+ plays on a player that shows hdr10, shown as hdr10. Dolby Vision profile 8.1, 8.4 and 8.2 plays on one that shows its base layer's range, shown as that range."
+          },
+          "dolbyVisionProfiles": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "The Dolby Vision profiles shown as Dolby Vision, with dolby-vision in ranges."
+          }
+        }
+      },
+      "AudioCapability": {
+        "type": "object",
+        "required": [
+          "codec",
+          "maxChannels"
+        ],
+        "properties": {
+          "codec": {
+            "type": "string",
+            "description": "ffprobe's codec name."
+          },
+          "maxChannels": {
+            "type": "integer"
+          }
+        }
+      },
+      "CannotPlay": {
+        "type": "object",
+        "required": [
+          "versionId",
+          "trackId"
+        ],
+        "properties": {
+          "versionId": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "null for the version; an audio track's id for that track."
+          }
+        }
+      },
+      "Playback": {
+        "type": "object",
+        "required": [
+          "id",
+          "titleId",
+          "versionId",
+          "chosen",
+          "delivery",
+          "link",
+          "mimeType",
+          "lengthMs",
+          "fileStartMs",
+          "startMs",
+          "how",
+          "audio",
+          "subtitles",
+          "reportEveryMs",
+          "endsAfterSilenceMs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names the playback to its device, for reports and its end. It opens nothing."
+          },
+          "titleId": {
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string",
+            "description": "The version that plays."
+          },
+          "chosen": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Chosen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null when the asked version plays, or none was asked."
+          },
+          "delivery": {
+            "type": "string",
+            "description": "file: link is the whole file, with byte ranges. Open: an app shows a value it doesn't know as converted, or by its action."
+          },
+          "link": {
+            "type": "string",
+            "description": "A path reference on the address the app reached, under /api/stream/{version}/playbacks/{link}/. It opens this playback only, carries its own permission and works with only what it carries: send no credential, cookie or page key with it. It stops working when the playback ends or its device is signed out."
+          },
+          "mimeType": {
+            "type": "string",
+            "description": "The link's Content-Type, from the file's own extension."
+          },
+          "lengthMs": {
+            "type": "integer"
+          },
+          "fileStartMs": {
+            "type": "integer",
+            "description": "Where the version's own clock starts."
+          },
+          "startMs": {
+            "type": "integer",
+            "description": "Where to start, on the version's own clock."
+          },
+          "how": {
+            "$ref": "#/components/schemas/How"
+          },
+          "audio": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackDelivery"
+            },
+            "description": "Every audio track of the version, each as itself."
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackDelivery"
+            },
+            "description": "Every subtitle track of the version, each as itself."
+          },
+          "reportEveryMs": {
+            "type": "integer",
+            "description": "Report at least this often while the playback is open, paused and hidden included."
+          },
+          "endsAfterSilenceMs": {
+            "type": "integer",
+            "description": "Silent this long, the playback has ended for good; Play again starts where the app asks."
+          }
+        }
+      },
+      "Chosen": {
+        "type": "object",
+        "required": [
+          "asked",
+          "because"
+        ],
+        "properties": {
+          "asked": {
+            "type": "string",
+            "description": "The version asked for."
+          },
+          "because": {
+            "type": "string",
+            "description": "The reason it would have been refused. Open: an app shows a value it doesn't know as converted, or by its action."
+          }
+        }
+      },
+      "How": {
+        "type": "object",
+        "required": [
+          "as",
+          "picture",
+          "sound",
+          "container",
+          "why"
+        ],
+        "description": "What the viewer gets, and why.",
+        "properties": {
+          "as": {
+            "type": "string",
+            "description": "as-it-is: the file is sent as it is. Open: an app shows a value it doesn't know as converted, or by its action."
+          },
+          "picture": {
+            "type": "object",
+            "required": [
+              "sent",
+              "codec",
+              "width",
+              "height",
+              "hdr",
+              "shown"
+            ],
+            "properties": {
+              "sent": {
+                "type": "string",
+                "description": "as-it-is. Open: an app shows a value it doesn't know as converted, or by its action."
+              },
+              "codec": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "hdr": {
+                "type": "string",
+                "description": "The picture's own range: sdr, hdr10, hdr10-plus, hlg or dolby-vision."
+              },
+              "shown": {
+                "type": "string",
+                "description": "The range this player shows it in. Open: an app shows a value it doesn't know as converted, or by its action."
+              }
+            }
+          },
+          "sound": {
+            "type": "object",
+            "required": [
+              "sent"
+            ],
+            "properties": {
+              "sent": {
+                "type": "string",
+                "description": "as-it-is. Open: an app shows a value it doesn't know as converted, or by its action."
+              }
+            }
+          },
+          "container": {
+            "type": "object",
+            "required": [
+              "sent"
+            ],
+            "properties": {
+              "sent": {
+                "type": "string",
+                "description": "as-it-is. Open: an app shows a value it doesn't know as converted, or by its action."
+              }
+            }
+          },
+          "why": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why anything is converted; empty when nothing is. Open: an app shows a value it doesn't know as converted, or by its action."
+          }
+        }
+      },
+      "TrackDelivery": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "delivery",
+          "fileOrder",
+          "reason"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string",
+            "description": "The track's id, as getTitle gives it."
+          },
+          "delivery": {
+            "type": "string",
+            "description": "in-file: the player picks it from the file, at fileOrder; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
+          },
+          "fileOrder": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Its place, from 0, among the file's tracks of its kind; null for a file beside the film."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a file beside the film, which this release can't send. Open: an app shows a value it doesn't know as converted, or by its action."
+          }
+        }
+      },
+      "PlaybackReport": {
+        "type": "object",
+        "required": [
+          "positionMs"
+        ],
+        "properties": {
+          "positionMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Where the player is, on the version's own clock."
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}
