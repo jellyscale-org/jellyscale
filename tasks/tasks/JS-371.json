@@ -1,0 +1,27 @@
+{
+  "id": "JS-371",
+  "title": "A film keeps playing when its file is touched or moved, and a film a viewer waits for is got ready first",
+  "phase": 1,
+  "priority": "P1",
+  "description": "Serves PRODUCT.md: \"Failures are invisible\", \"New films just appear … one removed or renamed keeps everyone's history\" and \"Play starts in seconds and keeps up.\" Part four of Play (JS-308). Until it lands, a file touched mid-film ends its playback with the place kept, and a pressed film can wait behind other reads. It lands before M5.",
+  "acceptanceCriteria": [
+    "When only a file's version token changes during playback, the file is checked at once, and a confirmed match plays on with at most a moment of buffering on every player JS-308 proved; if it has changed or can't be confirmed, playback ends with a true reason and the place is kept.",
+    "A playback keeps going when its file is touched or moved, or another copy of it serves, without its content changing; where the content really changed, it ends with a plain reason, the place is kept, and Play works again once the new file is read.",
+    "What a viewer is waiting for never waits behind the reading or checking of other films: after Play is refused because a film is not yet read or still being checked, that film is read or checked ahead of those nobody is waiting for, on any worker; work that gave way is not counted as a failure, is due again, and the operator can see why it waits.",
+    "Measured on real players and stated: a check during playback of a film with 80 scattered chapter names on delayed object storage, and of one with 340 MiB of fonts; a pressed film behind two long reads; a pressed film with very large fonts while a full recheck is queued."
+  ],
+  "domains": [
+    "Playback",
+    "Collection",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-370"
+  ],
+  "notes": "From JS-308's split (D-20261204-thin-play-first, D-20261204-js308-review). How long a request is held for a check stays within what Media3 (8 s) and hls.js (10 s) wait for a first byte. A re-stamp mid-film must not break the player's own validation of what it already has. A job that ends `file changed` is started again repeatedly, which likely can't succeed until a scan records the new version of the file: settle it here. An ffmpeg run that opens an MP4 with scattered chapter text may make about one request per chapter: test it, and don't only add the ignore-chapters flag without handling the extra stream it shows (D-20261129-mp4-chapter-reading). First reads and rereads give way to viewer work; checks, the playing-film check included, never pause; this covers other workers and long reads that start again from nothing each time (D-20261130-viewer-order-and-read-time). If playback stops for more than a moment, or a pressed film waits more than a few minutes, come back to the product manager. A version whose copy is being checked is shown as being got ready rather than left out of the title's details, so an app can explain a refusal at Play."
+}

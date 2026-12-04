@@ -27,6 +27,7 @@ New planning and process documents (decisions, task records, backlog, designs) a
 | For | Read |
 |---|---|
 | What to build | [PRODUCT.md](PRODUCT.md) |
+| What is delivered next, what is a priority and what is a distraction | [PRD.md](PRD.md) |
 | What is built, and what is in the tree | [docs/status.md](docs/status.md) |
 | The rules a change must keep | [DOMAINS.md](DOMAINS.md), then `docs/domains/<domain>.md` for each domain the task names, and always `docs/domains/platform.md` |
 | The intended design | [ARCHITECTURE.md](ARCHITECTURE.md) |

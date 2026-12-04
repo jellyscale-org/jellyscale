@@ -1,0 +1,27 @@
+{
+  "id": "JS-373",
+  "title": "A TV is approved by scanning its code, on one calm screen, also from a phone app",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"A TV is approved from a phone, by scanning or typing the code it shows, on one calm screen that asks them to go on only if that TV is in front of them\". Part two of TV approval (JS-311).",
+  "acceptanceCriteria": [
+    "Beside the short code, the TV is given an address to show as a QR code. It opens the approval page at the address where people sign in to Octave Web, with that code filled in, and still filled in after signing in on the way, so nothing is typed; scanning approves nothing and the same screen and checks apply. For someone who can't scan, the TV also shows where to go to type the code (D-20261128-tv-approval-qr, D-20261128-tv-approval-review).",
+    "Approval is one calm screen: it asks whether to sign in this TV, shows the code to match and the device and app asking, and says in one line to go on only if that TV is in front of them and to cancel if someone sent them the code. Approving is the confirmation, with no box to tick, extra step, warning heading, caution sign or alarm colour. Cancel is as prominent as approve and neither is chosen for them; cancelling approves nothing and ends that code. Octave's issue states this, with suggested words (D-20261128-tv-approval-calm-screen).",
+    "A person approves from a phone app they are signed in to without proving themselves again (D-20261128-signin-owner-allow-only).",
+    "Proven with Media3's Android TV emulator approving from Octave Web in Chromium, or from a stand-in when Octave's builds don't yet do it.",
+    "A TV waiting to be approved doesn't fail because the server cuts off a wait or an answer while its code is still good. The stated limits on people who aren't signed in still hold."
+  ],
+  "domains": [
+    "People",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-311"
+  ],
+  "notes": "From JS-311's split (D-20261204-thin-play-first). The approval page's code stays in the query through a web sign-in's return, which keeps path and query. Octave's TV sign-in is octave#398.",
+  "priority": "P0"
+}

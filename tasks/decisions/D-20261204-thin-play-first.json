@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-thin-play-first",
+  "date": "2026-12-04",
+  "by": "product-manager",
+  "task": "JS-308; JS-311; JS-369; JS-375; JS-376; JS-377",
+  "brief": "A devil's advocate review of the PRD draft found four problems: Play held behind tasks it doesn't need, TV sign-in unbuilt while a builder could take it, a first milestone Octave couldn't show, and the first proof of scale waiting on every conversion.",
+  "tradeoff": "Several people signed in on one TV (#329) waits for JS-374; until then a TV holds one person at a time. Developer servers made before JS-367 sort numbers digit by digit until it lands, and JS-367 then recomputes their names. The video engine's test isolation and timing fixes wait until a milestone needs them or one fails the merge queue on a correct build. JS-358 is dropped; each task is split when it is next.",
+  "serves": "PRODUCT.md, The API: \"Octave always has something to build against\", and goal 2: \"no single process's loss stops playback.\"",
+  "decision": "change",
+  "entry": "M1 is Octave Web in Chromium playing a film as it is from a jellyscale on the developer's own machine (JS-307, JS-369, JS-308). JS-308 is split into JS-308, JS-370, JS-380 and JS-371 (as revised by D-20261204-js308-review, which folded JS-372 into JS-308); JS-311 into JS-311, JS-373 and JS-374, built by a second builder beside Play. JS-307 no longer waits for JS-367. Losing a machine while films play as they are (JS-375) is proven before conversions, and more workers converting more films at once (JS-376) is planned with JS-320. JS-354 follows conversions; JS-368 lands before JS-319. A track language given in two forms is planned as JS-377.",
+  "replaces": []
+}

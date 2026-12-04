@@ -20,5 +20,6 @@
   "dependsOn": [
     "JS-347"
   ],
-  "notes": "Gives up: a rare-codec fault outside those paths is found up to a day later (D-20261201-test-failure-plan). The review of 2026-12-02 (D-20261202-workflow-fable): of the 619 engine tests timed in test/shard-times.txt, the 50 longest take 53% of the 4.6 hours and the 100 longest 71%. Size this after JS-353, which makes many of them run without a real encoder."
+  "notes": "Gives up: a rare-codec fault outside those paths is found up to a day later (D-20261201-test-failure-plan). The review of 2026-12-02 (D-20261202-workflow-fable): of the 619 engine tests timed in test/shard-times.txt, the 50 longest take 53% of the 4.6 hours and the 100 longest 71%. Size this after JS-353, which makes many of them run without a real encoder.",
+  "priority": "P3"
 }

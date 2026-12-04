@@ -33,5 +33,6 @@
   "dependsOn": [
     "JS-305"
   ],
-  "notes": "Ordered before JS-319, which uses the same way of giving a person their account. What is lost while the provider is down: new sign-ins, TV approvals, and noticing a removal made at the provider. Add tests that a provider giving no refresh token is refused as unable to renew, keeping no account or grant, and that a listed subject is an operator without the group while others are not (tech lead)."
+  "notes": "Ordered before JS-319, which uses the same way of giving a person their account. What is lost while the provider is down: new sign-ins, TV approvals, and noticing a removal made at the provider. Add tests that a provider giving no refresh token is refused as unable to renew, keeping no account or grant, and that a listed subject is an operator without the group while others are not (tech lead).",
+  "priority": "P2"
 }

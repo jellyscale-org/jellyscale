@@ -26,5 +26,6 @@
     "JS-324",
     "JS-326"
   ],
-  "notes": "Criterion 4 follows the owner's answer on stream limits, and criterion 1 the answer on making teasers ready ahead (D-20261203-teasers)."
+  "notes": "Criterion 4 follows the owner's answer on stream limits, and criterion 1 the answer on making teasers ready ahead (D-20261203-teasers).",
+  "priority": "P2"
 }

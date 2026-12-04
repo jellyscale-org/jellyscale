@@ -31,5 +31,6 @@
     "JS-338",
     "JS-343"
   ],
-  "notes": "Octave's design shows five moods and 'Any mood' (no filter); the names are Octave's, and what each means is the design's proposal for the owner. Moods are a setting of the admin area (D-20261128-admin-settings-ownership). No AI here (BL-20261201-ai-help-choosing). Octave asked for the server-wide named filters this task makes (#356, D-20261202-octave-triage-344-356). Design inputs: each mood has a stated place in the order; the contract states how many there can be at most; a mood whose parts an older app does not know is left out by that app, never an error; the admin area tells the operator, in words, when a mood names something the collection no longer has."
+  "notes": "Octave's design shows five moods and 'Any mood' (no filter); the names are Octave's, and what each means is the design's proposal for the owner. Moods are a setting of the admin area (D-20261128-admin-settings-ownership). No AI here (BL-20261201-ai-help-choosing). Octave asked for the server-wide named filters this task makes (#356, D-20261202-octave-triage-344-356). Design inputs: each mood has a stated place in the order; the contract states how many there can be at most; a mood whose parts an older app does not know is left out by that app, never an error; the admin area tells the operator, in words, when a mood names something the collection no longer has.",
+  "priority": "P2"
 }

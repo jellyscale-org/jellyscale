@@ -20,5 +20,6 @@
   "dependsOn": [
     "JS-306"
   ],
-  "notes": "Only the order changes: group rules, articles and the folding steps stay. Before JS-307, so no installation stores the old sort names (D-20261203-numbers-sort-by-value). The design states what it does with \"1,000\" and Roman numerals. Whether to amend the sort-facts migration or add one is the tech lead's."
+  "notes": "Only the order changes: group rules, articles and the folding steps stay. Before JS-307, so no installation stores the old sort names (D-20261203-numbers-sort-by-value). The design states what it does with \"1,000\" and Roman numerals. Whether to amend the sort-facts migration or add one is the tech lead's.",
+  "priority": "P0"
 }

@@ -26,5 +26,6 @@
   "dependsOn": [
     "JS-313"
   ],
-  "notes": "Audit group 3; the several-languages file comes first within it, as the one finding that hits every affected film. That a drawn subtitle costs a re-encode is stage 3 (JS-323). Apple's own player must be able to use what this serves without a later breaking contract change: the design says how, from Apple's published requirements and what has been observed, and what is unproven. If a choice would force such a change, come back to the product owner (D-20261129-octave-triage-2; JS-333 proves it)."
+  "notes": "Audit group 3; the several-languages file comes first within it, as the one finding that hits every affected film. That a drawn subtitle costs a re-encode is stage 3 (JS-323). Apple's own player must be able to use what this serves without a later breaking contract change: the design says how, from Apple's published requirements and what has been observed, and what is unproven. If a choice would force such a change, come back to the product owner (D-20261129-octave-triage-2; JS-333 proves it).",
+  "priority": "P1"
 }

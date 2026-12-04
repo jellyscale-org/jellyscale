@@ -1,0 +1,26 @@
+{
+  "id": "JS-380",
+  "title": "Films already playing go on while the database can't be reached",
+  "phase": 2,
+  "priority": "P1",
+  "description": "Serves PRODUCT.md: \"Nothing breaks the viewers' evening\" (D-20261129-sign-out-during-database-outage). Part three of Play (JS-308). Until it lands, a database outage stops films that are playing.",
+  "acceptanceCriteria": [
+    "While the database can't be reached, a film already playing is not stopped for that, for up to ten minutes, on every replica, also one that had not served it.",
+    "Meanwhile nothing new starts, a playback or device already known to have ended or signed out stays refused, and an app is told plainly that the server is unavailable.",
+    "A playback is never ended for the reports it couldn't send during the outage."
+  ],
+  "domains": [
+    "Playback",
+    "People",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [
+    "JS-308"
+  ],
+  "notes": "From JS-308's split (D-20261204-js308-review)."
+}
