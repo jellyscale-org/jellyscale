@@ -385,6 +385,18 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # A check makes its test film with ffmpeg; installed as the integration shards do (test/apt.sh).
+      - id: image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: /home/runner/apt-debs
+          key: apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-${{ steps.image.outputs.ImageVersion }}
+          restore-keys: apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-
+      - run: bash test/apt.sh ffmpeg fontconfig fonts-dejavu-core
+        env:
+          APT_DEBS: /home/runner/apt-debs
+        timeout-minutes: 5
       - id: playwright
         run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6

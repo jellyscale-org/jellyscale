@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the browser tier (build tag browser): Go tests that start the real server, a
 # disposable PocketID and Postgres, and drive Chromium and Firefox with Playwright
-# (test/browser) through a test proxy. Needs Docker, Go, Node 20 or later with npm, the
+# (test/browser) through a test proxy. Needs Docker, Go, Node 20 or later with npm, ffmpeg and ffprobe, the
 # browsers installed for the Playwright version of test/browser/package-lock.json, and the
 # system libraries they load (a browser that can't start says which is missing).
 # A test that lacks any of them fails; none is skipped, and this script says exactly
@@ -17,9 +17,9 @@ set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
 missing=()
-for tool in docker go node npm; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+for tool in docker go node npm ffmpeg ffprobe; do command -v "$tool" >/dev/null || missing+=("$tool"); done
 if [[ ${#missing[@]} -gt 0 ]]; then
-  echo "test/browser.sh needs ${missing[*]} on PATH (it needs docker, go, and node 20 or later with npm)" >&2
+  echo "test/browser.sh needs ${missing[*]} on PATH (it needs docker, go, ffmpeg, ffprobe, and node 20 or later with npm)" >&2
   exit 1
 fi
 node_major=$(node --version | sed 's/^v\([0-9]*\).*/\1/')
