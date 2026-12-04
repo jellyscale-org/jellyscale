@@ -19,5 +19,6 @@
   "dependsOn": [
     "JS-347"
   ],
-  "notes": "Documents only. After JS-347 lands, which edits docs/testing.md. Product-owner decision files written before 2026-12-02 stand as they are."
+  "notes": "Documents only. After JS-347 lands, which edits docs/testing.md. Product-owner decision files written before 2026-12-02 stand as they are.",
+  "priority": "P3"
 }

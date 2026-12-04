@@ -25,5 +25,6 @@
   "dependsOn": [
     "JS-330"
   ],
-  "notes": "Right after the information that carries genres (JS-330, JS-331). From stage 5's filters (#114, in part)."
+  "notes": "Right after the information that carries genres (JS-330, JS-331). From stage 5's filters (#114, in part).",
+  "priority": "P2"
 }

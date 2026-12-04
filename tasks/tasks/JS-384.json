@@ -1,0 +1,22 @@
+{
+  "id": "JS-384",
+  "title": "A film converted in more than one run joins without a doubled or missing frame or a gap in its sound",
+  "phase": 1,
+  "priority": "P0",
+  "description": "Serves PRODUCT.md: \"Seeking and resuming just work … the picture, sound and subtitles are right from the first frame\" and \"Failures are invisible.\"",
+  "acceptanceCriteria": [
+    "A run that starts partway through a film whose picture and sound start together cuts every segment where an unbroken run would, frame for frame, with its sound in step, at constant and variable frame rates.",
+    "Every film that could be restarted before still can.",
+    "The checks that compare runs fail on a restart that counts from its own first frame, and pass when a test's lease is lost."
+  ],
+  "domains": [
+    "Making"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [],
+  "notes": "Cause: forced keyframes are counted from the first frame a run's encoder receives (-force_key_frames expr:gte(t,n_forced*4)), not the film's clock, so a restarted run cuts many later segments a frame late (docs/testing.md). Copies are unaffected. Found by a check; not seen on a real player. Cost limit: one day (product manager, 2026-12-04)."
+}

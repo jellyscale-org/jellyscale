@@ -30,5 +30,6 @@
     "JS-330",
     "JS-334"
   ],
-  "notes": "Octave must show The Movie Database's logo and its notice that the app is not endorsed by it; ask on Octave's board. Pictures follow D-20261128-picture-access: posters, backdrops and photos of people may be public."
+  "notes": "Octave must show The Movie Database's logo and its notice that the app is not endorsed by it; ask on Octave's board. Pictures follow D-20261128-picture-access: posters, backdrops and photos of people may be public.",
+  "priority": "P2"
 }

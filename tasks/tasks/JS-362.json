@@ -26,5 +26,6 @@
     "JS-318",
     "JS-334"
   ],
-  "notes": "The design is sketched for the owner first; the owner approves where a teaser comes from and how it is told from a longer trailer before Spec (D-20261203-teasers). Criterion 4 stands only if the owner wants it. Octave asked for each teaser's picture shape (#321): a design input. Playing a teaser is JS-363."
+  "notes": "The design is sketched for the owner first; the owner approves where a teaser comes from and how it is told from a longer trailer before Spec (D-20261203-teasers). Criterion 4 stands only if the owner wants it. Octave asked for each teaser's picture shape (#321): a design input. Playing a teaser is JS-363.",
+  "priority": "P2"
 }

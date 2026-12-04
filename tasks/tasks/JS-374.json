@@ -1,0 +1,23 @@
+{
+  "id": "JS-374",
+  "title": "One TV holds several people's sign-ins at once",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"A shared TV holds the household's profiles, each with its own history\", for accounts until profiles come in stage 4. Asked by Octave (#329). Part three of TV approval (JS-311).",
+  "acceptanceCriteria": [
+    "One TV app can hold several people's sign-ins at once, each approved separately: each has its own history and Continue watching and is a device of its own, the app switches between them without signing in again, and ending one leaves the others (D-20261129-octave-triage-2)."
+  ],
+  "domains": [
+    "People",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-373"
+  ],
+  "notes": "From JS-311's split (D-20261204-thin-play-first). Until it lands, a TV holds one person at a time. Profiles on a shared TV are JS-326.",
+  "priority": "P2"
+}
