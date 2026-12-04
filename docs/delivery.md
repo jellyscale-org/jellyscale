@@ -19,10 +19,14 @@ Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`
    - **Run,** for a `strong` task: each criterion tried by hand. The checks and the whole affected packages run on the pull request.
    - **Blind review:** one adversarial reviewer tries to break it, and says whether it is in the right place and what it costs. It sees the task, the checks, the diff and the documents, never the implementer's reasoning.
    - **UX review,** for a task with `ux`.
-5. **Fix.** One round, for findings with evidence, at their cause. Only the reviewers whose findings were fixed look again. 
-   **Most of the job lands.** After its one Fix round, a task that delivers most of its criteria lands, unless what is left breaks a rule that says never: a credential or personal data where it must not be (D-20261204-detailed-logs); data lost; a film or anything personal reached without access; something a viewer or operator has today taken away; a rule of AGENTS.md or docs/testing.md broken by the diff; or a failure left silent. Everything else left over goes to the product manager in one brief as follow-up tickets: each unmet criterion, and each evidenced finding not fixed. The product manager places each one in the order or the backlog. The landed task's notes say which criterion moved to which follow-up, and docs/status.md says only what was delivered. A task that breaks a never-rule, or delivers less than most of its job, goes back to Spec. When it is unclear what counts as most, ask the product manager (D-20261204-land-most-follow-up).
+5. **Decide.** Nothing is reworked on the lead's own judgement. If anything is left (a finding, an unmet criterion, a failed run), the lead sends the product manager one short brief: what is done, what is left, what it would cost, and what a viewer or operator would notice. The product manager decides (D-20261204-north-star):
+   - **Land it** and file the rest as follow-ups, which is the default for work that does most of its job (D-20261204-land-most-follow-up);
+   - **Fix now,** one round, within the cost it sets; only the reviewers whose findings were fixed look again;
+   - **Park it** and go on with features.
 
-A finding needs evidence that runs: a failing test, or a command with its output. Without it the finding is dropped: it starts nothing, and the run lists it as dropped. A rule of AGENTS.md or docs/testing.md that the diff breaks is a major, shown by the diff; so is, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing). Minors never start a fix round. The lead fixes one in the same change when that takes minutes. The rest go to the product manager as follow-ups, and it drops, backlogs or plans each (D-20261204-land-most-follow-up).
+   Nothing lands that breaks a rule that says never: a credential or personal data where it must not be (D-20261204-detailed-logs); data lost; a film or anything personal reached without access; something a viewer or operator has today taken away; a rule of AGENTS.md or docs/testing.md broken by the diff; or a failure left silent. The product manager decides when it is fixed. A landed task's notes say what moved to which follow-up, and docs/status.md says only what was delivered.
+
+A finding needs evidence that runs: a failing test, or a command with its output. Without it the finding is dropped: it starts nothing, and the run lists it as dropped. A rule of AGENTS.md or docs/testing.md that the diff breaks is a major, shown by the diff; so is, in Check, a proposed test with a pattern docs/testing.md bans (a sleep or poll without a forced interleaving, process-wide state, a raw byte total, a shortened production timing). Minors never start a fix round. The lead fixes one in the same change when that takes minutes. The rest go in the same brief, and the product manager drops, backlogs or plans each (D-20261204-land-most-follow-up).
 
 **Flags on a task**
 
@@ -34,7 +38,7 @@ A finding needs evidence that runs: a failing test, or a command with its output
 **Landing**
 
 - The pull request runs the integration tier of every package the change reaches, and the engine's and browser tiers when it reaches them (docs/testing.md); `lint-and-unit` and `integration` must pass before the change is queued, and the lead holds back one whose browser jobs fail (`browser` is not yet a required check). The merge queue runs every package again on the exact commit that lands. Locally, run what the change touches, whole.
-- Fix a queue failure at its cause on a new commit and queue again.
+- A queue failure goes to the product manager before anyone works on it. What is fixed is fixed at its cause on a new commit, never retried, and queued again.
 - Before landing, finish every item on the run's `unfinished` list, and delete any test whose subject is not what the server does.
 - A task that gives a viewer or operator something is listed as built in `docs/status.md` only with a line saying which app, on which kind of device, exercised it on the test installation. The next task does not wait for that; the next stage of the road does.
 - The test installation may be redeployed after a task. Any other change to the owner's servers needs the owner's approval (D-20261128-standing-instructions).
