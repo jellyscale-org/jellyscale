@@ -108,6 +108,8 @@ func (reader *Reader) claimFirstRead(ctx context.Context) (*checkJob, error) {
 // claimCopy takes the copy query picks, and returns nil when there is none. The
 // claim counts the attempt and sets the next retry time.
 func (reader *Reader) claimCopy(ctx context.Context, recheck bool, query string, args ...any) (*checkJob, error) {
+	reader.claiming.Lock()
+	defer reader.claiming.Unlock()
 	var job *checkJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(claimLock)); err != nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/oauth2"
 
 	"jellyscale/internal/db"
@@ -155,6 +156,7 @@ type grant struct {
 	id        int64
 	accountID string
 	token     string
+	sealed    []byte // As it was read: storing a renewed token replaces only this.
 	due       bool
 }
 
@@ -182,7 +184,7 @@ func (service *Service) newestGrant(ctx context.Context, from querier, accountID
 		if err != nil {
 			continue
 		}
-		found.token = string(token)
+		found.token, found.sealed = string(token), sealed
 		return found, true, nil
 	}
 	return grant{}, false, rows.Err()
@@ -296,17 +298,21 @@ func failureWords(err error) string {
 }
 
 // keep stores the token the provider gave, before anything else: the one sent
-// is spent. Then it confirms and applies the groups the provider says now.
+// is spent. Then it confirms and applies the groups the provider says now. The
+// token replaces only the one sent, or itself stored by an attempt whose answer
+// was lost: a replica that resumes after another renewed the grant writes none.
 func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.Token, startOrder int64, orderKnown bool) error {
 	sealed := service.seal([]byte(fresh.RefreshToken), service.grantPurpose(checked.accountID)...)
 	grantPresent := true
 	for {
 		attempt, cancel := context.WithTimeout(ctx, databaseWait)
-		stored, err := service.pool.Exec(attempt, `UPDATE provider_grants SET refresh_sealed = $2 WHERE id = $1`, checked.id, sealed)
+		stored, err := service.pool.Exec(attempt, `UPDATE provider_grants SET refresh_sealed = $2 WHERE id = $1 AND refresh_sealed IN ($2, $3)`,
+			checked.id, sealed, checked.sealed)
 		cancel()
 		if err == nil && stored.RowsAffected() == 0 {
-			// The grant row ended meanwhile; still apply learned groups below in
-			// case another sign-in code is pending for the account.
+			// The grant row ended, or another replica renewed it, meanwhile; still
+			// apply learned groups below in case another sign-in code is pending
+			// for the account.
 			grantPresent = false
 			break
 		}
@@ -324,7 +330,7 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 		if !grantPresent {
 			return nil
 		}
-		return service.clearNoOperatorGroupRenewal(ctx, checked)
+		return saveAgain(ctx, func() error { return service.clearNoOperatorGroupRenewal(ctx, checked) })
 	}
 	if !orderKnown {
 		if !grantPresent {
@@ -333,7 +339,7 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
 			"account", checked.accountID, "cause", "the database could not order the check")
 		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
-		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
+		return saveAgain(ctx, func() error { return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown) })
 	}
 
 	var subject string
@@ -352,14 +358,35 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
 			"account", checked.accountID, "cause", renewalGroupsCause(confirmErr))
 		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
-		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
+		return saveAgain(ctx, func() error { return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown) })
 	}
 
 	endOrder, err := service.nextGroupsOrder(ctx)
 	if err != nil {
 		return err
 	}
-	return service.applyRenewalGroups(ctx, checked, groups, startOrder, endOrder)
+	return saveAgain(ctx, func() error { return service.applyRenewalGroups(ctx, checked, groups, startOrder, endOrder) })
+}
+
+// saveAgain runs a save of what a renewal learned again for as long as its
+// transaction is ended under it: by Postgres, when the process paused inside it
+// past the idle-in-transaction limit (25P03), or with its connection, which is
+// how a pooler passes that on. Each save is ordered against newer answers, so
+// one run twice changes nothing more.
+func saveAgain(ctx context.Context, save func() error) error {
+	for {
+		err := save()
+		if err == nil || !transactionEnded(err) || ctx.Err() != nil {
+			return err
+		}
+		report("Could not store what a sign-in check learned; trying again", err)
+		time.Sleep(storePause)
+	}
+}
+
+func transactionEnded(err error) bool {
+	var pgErr *pgconn.PgError
+	return db.IsAway(err) || (errors.As(err, &pgErr) && pgErr.Code == "25P03")
 }
 
 // markRenewalFailed schedules a retry under the account lock so a concurrent
