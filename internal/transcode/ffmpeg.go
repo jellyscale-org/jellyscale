@@ -82,18 +82,30 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	trim := ""
 	early := math.Inf(1) // The start of the earliest cue still showing at the cut, when there is one
 	if start > 0 {
-		// The run from the start counts its frames from its first one, and keyframesAt puts its segment's first
-		// frame by that count. The frame is then found half a frame before its time: a probe's times are rounded to the
-		// container's clock (a millisecond in Matroska), which puts a frame a tenth of a millisecond before a
-		// segment's time at or after it.
 		first, err := firstFrameAt(ctx, input, max(base, 0))
-		if err != nil {
+		switch {
+		case errors.Is(err, errNoFrame):
+			// shortcut: a film whose picture starts more than 2 s after its file does is restarted at the first frame
+			// after the segment's time counted from the file's start, as before, which is out of step with a run from
+			// the film's start (that counts from its picture's first frame); upgrade when such a film is to be aligned.
+			first = max(base, 0)
+			if keyframe, err = firstFrameAt(ctx, input, seek+first); err != nil {
+				return nil, err
+			}
+		case err != nil:
 			return nil, err
+		default:
+			// The run from the start counts its frames from its first one, and keyframesAt puts its segment's first
+			// frame by that count. The frame is found half a frame before the time that count gives it: a probe's
+			// times are rounded to the container's clock (a millisecond in Matroska), which puts a frame a tenth of
+			// a millisecond before a segment's time at or after it.
+			if keyframe, err = firstFrameAt(ctx, input, first+(float64(boundaryFrame(seek, frameDuration))-0.5)*frameDuration); err != nil {
+				return nil, err
+			}
 		}
-		framesBefore = boundaryFrame(seek, frameDuration)
-		if keyframe, err = firstFrameAt(ctx, input, first+(float64(framesBefore)-0.5)*frameDuration); err != nil {
-			return nil, err
-		}
+		// Counted from the frame found, not from the count: a film with frames missing has a gap where the run from
+		// the start repeats a frame, and the restart begins at the next frame there is.
+		framesBefore = int64(math.Round((keyframe - first) / frameDuration))
 		if image != nil && !external && !stored {
 			// The frames before the cut are decoded and dropped by trim, not -ss,
 			// so the first one kept is the same on every ffmpeg.
@@ -250,8 +262,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 // frame lands exactly on a segment's time, as every boundary's does at 25 and 30 fps.
 // A restart's first frame is always a keyframe and counts as its segment's, so that a frame found otherwise than the
 // count says cannot make a segment of its own: the muxer cuts at every keyframe.
-// shortcut: the encoder's time base is taken to be one frame of the source's r_frame_rate, as for a constant frame rate;
-// a variable one may round a frame either way, upgrade if a film with one is seen to cut a restart differently.
+// shortcut: the encoder's time base is taken to be one frame of the source's r_frame_rate, which is what ffmpeg's
+// constant-rate output used for every film tested (constant rates, and one with frames missing); upgrade if a film whose
+// output rate is another is seen to cut a restart differently.
 func keyframesAt(start int, framesBefore int64, frameDuration float64) string {
 	if start == 0 {
 		return fmt.Sprintf("expr:gte(t,n_forced*%d)", playback.SegmentSeconds)
@@ -685,10 +698,13 @@ func firstFrameAt(ctx context.Context, input string, t float64) (float64, error)
 		}
 	}
 	if math.IsInf(first, 1) {
-		return 0, fmt.Errorf("no video frame at %.3fs", t)
+		return 0, fmt.Errorf("%w at %.3fs", errNoFrame, t)
 	}
 	return first, nil
 }
+
+// errNoFrame is firstFrameAt's answer when no video frame is within 2 s after its time.
+var errNoFrame = errors.New("no video frame")
 
 // cueLookback is how far before its cut a run begins that draws an image track
 // whose cue times are not known: MPEG-TS, a Matroska file without cue points for

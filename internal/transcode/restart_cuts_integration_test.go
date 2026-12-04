@@ -20,37 +20,38 @@ import (
 //   - a frame sits a tenth of a millisecond before segment 25's time (30000/1001 and 60000/1001), which Matroska's
 //     millisecond clock rounds onto it: a restart that takes the probe's time for the frame's begins a frame early;
 //   - every boundary's frame lands exactly on its time (25, 30 fps): the times compared must be the same doubles;
-//   - the picture begins after the sound, so after the file's start time (8 of 24000/1001 has a frame in between).
+//   - the picture begins after the sound, so after the file's start time (8 of 24000/1001 has a frame in between);
+//   - frames are missing (10 to 12 of every 50), and the frames at segment 10's time are among them: the run from the
+//     start repeats the frame before them, and a restart there begins at the next frame there is, so its own first
+//     segment cannot be the run from the start's and the check begins with the next.
 func TestARestartCutsEverySegmentWhereARunFromTheStartDoes(t *testing.T) {
 	testenv.FFmpeg(t)
 	for _, c := range []struct {
 		name, rate string
 		seconds    int
 		late       string // How long after the sound the picture begins, as -itsoffset takes it
+		gaps       bool   // Frames 10 to 12 of every 50 are left out
 		restarts   []int
 	}{
-		{"24000/1001", "24000/1001", 60, "", []int{3, 8, 9}},
-		{"30000/1001", "30000/1001", 120, "", []int{8, 25}},
-		{"60000/1001", "60000/1001", 120, "", []int{25}},
-		{"25", "25", 60, "", []int{3, 8}},
-		{"30", "30", 60, "", []int{3, 8}},
-		{"24000/1001, the picture 20 ms after the sound", "24000/1001", 60, "0.02", []int{8}},
+		{"24000/1001", "24000/1001", 60, "", false, []int{3, 8, 9}},
+		{"30000/1001", "30000/1001", 120, "", false, []int{8, 25}},
+		{"60000/1001", "60000/1001", 120, "", false, []int{25}},
+		{"25", "25", 60, "", false, []int{3, 8}},
+		{"30", "30", 60, "", false, []int{3, 8}},
+		{"24000/1001, the picture 20 ms after the sound", "24000/1001", 60, "0.02", false, []int{8}},
+		{"24000/1001 with frames missing", "24000/1001", 60, "", true, []int{10}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			source := filepath.Join(t.TempDir(), "film.mkv")
-			args := []string{"-nostdin", "-v", "error", "-y"}
-			if c.late != "" {
-				args = append(args, "-itsoffset", c.late)
-			}
-			args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=320x180:rate=%s:duration=%d", c.rate, c.seconds),
-				"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:sample_rate=48000:duration=%d", c.seconds),
-				"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "flac", source)
-			run(t, "ffmpeg", args...)
+			source := filmOfRate(t, c.rate, c.seconds, c.late, c.gaps)
 			total := c.seconds / 4
 			whole := encodeSmall(t, source, 0)
 			for _, restart := range c.restarts {
 				resumed := encodeSmall(t, source, restart)
-				for n := restart; n < total; n++ {
+				from := restart
+				if c.gaps {
+					from++
+				}
+				for n := from; n < total; n++ {
 					segment := func(dir string) string {
 						return join(t, filepath.Join(dir, "init.mp4"), filepath.Join(dir, fmt.Sprintf("%d.m4s", n)))
 					}
@@ -66,6 +67,41 @@ func TestARestartCutsEverySegmentWhereARunFromTheStartDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A film whose picture starts long after its sound, past where the first frame is looked for, is still restarted, and
+// the restart makes its segments. Where they fall against a run from the film's start is not checked: such a film is
+// restarted as before, counted from the file's start, out of step with that run.
+func TestAFilmWhosePictureStartsLongAfterItsSoundIsStillRestarted(t *testing.T) {
+	testenv.FFmpeg(t)
+	source := filmOfRate(t, "24000/1001", 40, "3", false)
+	resumed := encodeSmall(t, source, 4)
+	for n := 4; n < 9; n++ {
+		segment := join(t, filepath.Join(resumed, "init.mp4"), filepath.Join(resumed, fmt.Sprintf("%d.m4s", n)))
+		if frames := times(t, segment, "v:0", "frame=pts_time"); len(frames) == 0 {
+			t.Errorf("segment %d of the restart has no picture", n)
+		}
+	}
+}
+
+// filmOfRate writes a film of a test picture at rate and a tone, seconds long, as Matroska. late is how long after the
+// sound the picture begins (as -itsoffset takes it, "" for not); with gaps, frames 10 to 12 of every 50 are left out
+// and the others keep their times.
+func filmOfRate(t *testing.T, rate string, seconds int, late string, gaps bool) string {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), "film.mkv")
+	args := []string{"-nostdin", "-v", "error", "-y"}
+	if late != "" {
+		args = append(args, "-itsoffset", late)
+	}
+	args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=320x180:rate=%s:duration=%d", rate, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:sample_rate=48000:duration=%d", seconds))
+	if gaps {
+		args = append(args, "-vf", "select=not(between(mod(n\\,50)\\,10\\,12))", "-fps_mode", "passthrough")
+	}
+	args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "flac", source)
+	run(t, "ffmpeg", args...)
+	return source
 }
 
 // encodeSmall is encode with a smaller picture: these films are long, and the checks are about where segments fall.
