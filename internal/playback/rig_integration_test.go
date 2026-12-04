@@ -688,12 +688,13 @@ func theBigFilm(t *testing.T) []byte {
 
 // phone is a statement of a player that plays H.264, AV1, AAC and Opus in MKV
 // (WebM included) and MP4 (MOV included), chooses its audio and shows SubRip.
+// Its H.264 includes the lossless profile the large film is made in.
 func phone() map[string]any {
 	return map[string]any{
 		"delivery": []string{"file"},
 		"file":     map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": []string{"subrip"}},
 		"video": []map[string]any{
-			{"codec": "h264", "profiles": []string{"constrained-baseline", "baseline", "main", "high"}, "maxLevel": 52,
+			{"codec": "h264", "profiles": []string{"constrained-baseline", "baseline", "main", "high", "high-4:4:4-predictive"}, "maxLevel": 52,
 				"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false, "ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{}},
 			{"codec": "av1", "profiles": []string{"main"}, "maxLevel": 31,
 				"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false, "ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{}},
