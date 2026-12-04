@@ -489,7 +489,7 @@ var (
 		"close", "readdir", "evalsymlinks", "openat", "chmod", "chown", "link",
 		"symlink", "readlink", "seek", "sync", "truncate", "chdir",
 	}
-	linkOps = []string{"rename", "link", "symlink"}
+	linkOps      = []string{"rename", "link", "symlink"}
 	syscallNames = []string{
 		"connect", "bind", "listen", "accept", "accept4", "read", "write",
 		"open", "openat", "stat", "lstat", "fstat", "mkdir", "mkdirat",
@@ -500,10 +500,10 @@ var (
 		"dial", "listen", "accept", "read", "write", "close",
 		"setdeadline", "setreaddeadline", "setwritedeadline",
 	}
-	netKinds   = []string{"tcp", "tcp4", "tcp6", "udp", "udp4", "udp6", "unix", "ip", "ip4", "ip6"}
-	urlOps     = []string{"Get", "Post", "Put", "Head", "Delete", "Patch", "Do", "parse"}
-	toolNames  = []string{"ffmpeg", "ffprobe", "nice"}
-	s3Services = []string{"S3"}
+	netKinds     = []string{"tcp", "tcp4", "tcp6", "udp", "udp4", "udp6", "unix", "ip", "ip4", "ip6"}
+	urlOps       = []string{"Get", "Post", "Put", "Head", "Delete", "Patch", "Do", "parse"}
+	toolNames    = []string{"ffmpeg", "ffprobe", "nice"}
+	s3Services   = []string{"S3"}
 	s3Operations = []string{
 		"ListObjectsV2", "HeadObject", "GetObject", "PutObject", "DeleteObject",
 	}
@@ -532,18 +532,18 @@ var tlsAlertNames = map[uint8]string{
 }
 
 var oauthCodeDescriptions = map[string]string{
-	"invalid_client":         "the identity provider rejected jellyscale's client id or client secret (invalid_client)",
-	"unauthorized_client":    "the identity provider does not allow this client to perform this sign-in (unauthorized_client)",
-	"invalid_grant":          "the identity provider rejected the sign-in code or refresh token (invalid_grant)",
-	"access_denied":          "the identity provider denied access (access_denied)",
-	"invalid_scope":          "the identity provider rejected a requested scope (invalid_scope)",
-	"invalid_request":        "the identity provider rejected the request (invalid_request)",
-	"unsupported_grant_type": "the identity provider does not support this grant type (unsupported_grant_type)",
-	"server_error":           "the identity provider had an internal error (server_error)",
+	"invalid_client":          "the identity provider rejected jellyscale's client id or client secret (invalid_client)",
+	"unauthorized_client":     "the identity provider does not allow this client to perform this sign-in (unauthorized_client)",
+	"invalid_grant":           "the identity provider rejected the sign-in code or refresh token (invalid_grant)",
+	"access_denied":           "the identity provider denied access (access_denied)",
+	"invalid_scope":           "the identity provider rejected a requested scope (invalid_scope)",
+	"invalid_request":         "the identity provider rejected the request (invalid_request)",
+	"unsupported_grant_type":  "the identity provider does not support this grant type (unsupported_grant_type)",
+	"server_error":            "the identity provider had an internal error (server_error)",
 	"temporarily_unavailable": "the identity provider is temporarily unavailable (temporarily_unavailable)",
-	"login_required":         "the identity provider requires sign-in (login_required)",
-	"consent_required":       "the identity provider requires consent (consent_required)",
-	"interaction_required":   "the identity provider requires user interaction (interaction_required)",
+	"login_required":          "the identity provider requires sign-in (login_required)",
+	"consent_required":        "the identity provider requires consent (consent_required)",
+	"interaction_required":    "the identity provider requires user interaction (interaction_required)",
 }
 
 var s3CodeDescriptions = map[string]string{

@@ -84,6 +84,7 @@ func runAPI(args []string) {
 	}
 	dependencies.People = signIns
 
+	fillSortFacts(context.Background(), pool)
 	select {
 	case err := <-serveErrors:
 		if err != nil {

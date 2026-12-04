@@ -1,6 +1,6 @@
 # What the engine does not do yet
 
-Known gaps of the carried-over code, as facts for whoever plans and designs. Nothing here is a plan or a priority: the product owner decides what is closed and when. See [README.md](README.md) for how to read this.
+Known gaps of the carried-over code, as facts for whoever plans and designs. Nothing here is a plan or a priority: the product manager decides what is closed and when. See [README.md](README.md) for how to read this.
 
 ## Against the product
 

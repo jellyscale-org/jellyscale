@@ -1,0 +1,12 @@
+{
+  "id": "D-20261203-numbers-sort-by-value",
+  "date": "2026-12-03",
+  "by": "product-owner",
+  "task": "JS-367",
+  "brief": "Names sort numbers digit by digit, and other scripts by code point (Ukrainian і after я).",
+  "tradeoff": "None for numbers. Other scripts keep code-point order, already accepted in D-20261202-browsing-names (b).",
+  "serves": "PRODUCT.md: \"the whole collection one press away with sorting and filters\".",
+  "decision": "change",
+  "entry": "Numbers in a name sort by value (\"Part 2\" before \"Part 10\"), decided before any installation stores sort names; a later change needs a migration recomputing them. D-20261202-browsing-names (b) covers the order within other scripts.",
+  "replaces": []
+}

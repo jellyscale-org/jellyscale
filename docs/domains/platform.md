@@ -26,4 +26,5 @@ Hold domain logic. Leak a backend's types or credentials.
 10. A path built from a key can't leave its store's root.
 11. Nothing fails silently: every failure is reported with its reason.
 12. A design states what it costs in network, storage and database as well as CPU, at the scale PRODUCT.md names.
-13. A log line carries only the words the code names: fixed phrases, codes and type names from `internal/safelog`. Never an error's text, a panic value, a stack, a path, a key or a value from a request.
+13. Work a role must finish before it serves is done before it reports ready.
+14. A log line carries only the words the code names: fixed phrases, codes and type names from `internal/safelog`. Never an error's text, a panic value, a stack, a path, a key or a value from a request.

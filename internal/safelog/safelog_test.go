@@ -35,7 +35,9 @@ type customWrapError struct {
 	inner  error
 }
 
-func (e *customWrapError) Error() string { return "wrapper carrying " + e.secret + ": " + e.inner.Error() }
+func (e *customWrapError) Error() string {
+	return "wrapper carrying " + e.secret + ": " + e.inner.Error()
+}
 func (e *customWrapError) Unwrap() error { return e.inner }
 
 // The slog ReplaceAttr guard replaces any error attribute with safelog.Cause,

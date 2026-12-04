@@ -1,0 +1,19 @@
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/contract"
+	"jellyscale/internal/db"
+)
+
+// fillSortFacts gives older titles their sort facts, which the api role needs
+// before it is ready: lists and letters leave out or misplace a title without.
+func fillSortFacts(ctx context.Context, pool *pgxpool.Pool) {
+	if err := collection.FillSortFacts(ctx, pool); err != nil {
+		refuse(db.StepRefusal(err, "filling the sort order of titles", contract.Location()))
+	}
+}
