@@ -53,6 +53,10 @@ type Dependencies struct {
 	Stores map[string]store.Store
 	// SendProgress is how long a send may go without the client taking a byte.
 	SendProgress time.Duration
+	// LinkLookupGate, when set, is called while a link the replica has not
+	// accepted holds a lookup slot, before its lookup: a check's way to hold
+	// lookups. Nil in production.
+	LinkLookupGate func()
 }
 
 // Server answers the contract's operations and refuses everything else.
@@ -67,6 +71,8 @@ type Server struct {
 	role       string // Dependencies.Role, fixed at New.
 	// returnAddresses is where a sign-in returns to, for each app value.
 	returnAddresses map[string]string
+	// links is what a stream replica keeps about playback links.
+	links *playbackLinks
 }
 
 // New joins the fragments and checks that every operation has one handler and
@@ -108,6 +114,7 @@ func New(deps *Dependencies) (*Server, error) {
 		deps:            deps,
 		role:            deps.Role,
 		returnAddresses: returnAddresses,
+		links:           newPlaybackLinks(deps.LinkLookupGate),
 	}, nil
 }
 
