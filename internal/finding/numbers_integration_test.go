@@ -121,7 +121,7 @@ func TestNamesThatDifferOnlyInLeadingZerosKeepOneOrder(t *testing.T) {
 func storedBefore(t *testing.T) *deployment {
 	t.Helper()
 	deploy := newDeployment(t)
-	applyMigrationsBefore(t, deploy.db, "0012_")
+	applyMigrationsBefore(t, deploy.db, "0013_")
 	runSQL(deploy, `INSERT INTO items (id, kind, name, name_key, year, created, added_order, sort_name, sort_group) VALUES
 		('20000000-0000-4000-8000-000000000001', 'film', 'Part 10', 'part 10', 2001, 1, 1, 'part 10', 'P'),
 		('20000000-0000-4000-8000-000000000002', 'film', 'Part 2', 'part 2', 2001, 2, 2, 'part 2', 'P'),
@@ -141,8 +141,8 @@ func storedBefore(t *testing.T) *deployment {
 func TestTitlesListedBeforeAndAfterTheUpgradeSortNumbersAlike(t *testing.T) {
 	deploy := storedBefore(t)
 	// No older server starts against the upgraded database.
-	if _, minimum := servertest.Mark(t, deploy.db.Name); minimum < 12 {
-		t.Errorf("the upgraded database takes a server at revision %d, want 12 or later", minimum)
+	if _, minimum := servertest.Mark(t, deploy.db.Name); minimum < 13 {
+		t.Errorf("the upgraded database takes a server at revision %d, want 13 or later", minimum)
 	}
 	checkLetters(t, deploy, "films", "asc", []group{
 		{"#", []string{"2 Harbours", "007 Docks", "10 Lanterns"}},

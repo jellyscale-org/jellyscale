@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-prd",
+  "date": "2026-12-04",
+  "by": "owner",
+  "task": "",
+  "brief": "The owner asked what the product is, what is delivered, whether it is on time, what is a priority and what is a distraction, and for priorities that can be queried.",
+  "tradeoff": "None for viewers or operators. The product manager keeps PRD.md and every task's and open issue's priority current.",
+  "serves": "PRODUCT.md, The road there: \"The product manager plans from this order.\"",
+  "decision": "change",
+  "entry": "The owner: \"Well, we can clarify the PRD. We can even have the devil's advocate, like, we should have a devil's advocate attack a PRD, but we should come up with a PRD. If we don't have one, the product manager should be responsible for maintaining a product vision. So, what is our product? What are we delivering? Are we on time? What is a distraction? What is not? What is a priority? What is not? That is the responsibility of the product manager with ownership responsibilities.\" and \"If there's nothing obvious within the GitHub API that indicates priority, then we ought to add an attribute to each task that indicates priority for us so that we can query those easily.\" Recorded by the product manager: PRD.md says what is delivered next, as milestones each with a \"done when\", and how being on time and distractions are judged; PRODUCT.md stays the full description. Every task and open issue carries a priority from P0 to P3, in the task's `priority` field and the board's Priority field, kept by the product manager.",
+  "replaces": []
+}

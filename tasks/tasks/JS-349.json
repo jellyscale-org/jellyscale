@@ -20,5 +20,6 @@
   "dependsOn": [
     "JS-348"
   ],
-  "notes": "Causes in the review are reasoned from the code, not reproduced; the builder confirms them first."
+  "notes": "Causes in the review are reasoned from the code, not reproduced; the builder confirms them first.",
+  "priority": "P3"
 }

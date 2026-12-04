@@ -74,6 +74,7 @@ const openToAll = "anyone-with-address"
 // reviewers of the contract; the checks read only the access it names.
 type declaration struct {
 	WhoMayCall string                     `json:"x-who-may-call"`
+	ServedBy   string                     `json:"x-served-by"`
 	Responses  map[string]json.RawMessage `json:"responses"`
 }
 
@@ -133,6 +134,15 @@ func checkDeclared(t *testing.T, base string, op operation) {
 	}
 	target := base + strings.ReplaceAll(op.path, "{version}", "v1")
 	res := servertest.Send(t, strings.ToUpper(op.method), target, nil)
+	// The api role offers none of another role's operations.
+	if op.ServedBy != "" {
+		// A HEAD answer has no body to name its reason.
+		headOnly := strings.ToUpper(op.method) == http.MethodHead
+		if res.Status != http.StatusNotFound || !headOnly && res.Document(t)["reason"] != "not-offered" {
+			t.Errorf("%s is served by %s, but api answered %d: %s, want not-offered", name, op.ServedBy, res.Status, res.Body)
+		}
+		return
+	}
 	if op.WhoMayCall != openToAll {
 		if res.Status != http.StatusUnauthorized {
 			t.Errorf("%s declares %q but answered %d without a sign-in, want 401", name, op.WhoMayCall, res.Status)

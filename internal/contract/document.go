@@ -32,6 +32,7 @@ type operation struct {
 	OperationID    string            `json:"operationId"`
 	WhoMayCall     string            `json:"x-who-may-call"`
 	WhyOpen        string            `json:"x-why-open"`
+	ServedBy       string            `json:"x-served-by"`     // The role that serves it: "stream", or "" for api.
 	ReturnAddress  map[string]string `json:"x-returnAddress"` // signIn's, by app value.
 	OptionalFields []string          `json:"x-optional-fields"`
 }
@@ -59,7 +60,7 @@ type joined struct {
 
 // knownWhoMayCall is the set the contract can name. A fragment naming anything
 // else stops the start rather than serving an operation nobody understands.
-var knownWhoMayCall = map[string]bool{"anyone-with-address": true, "signed-in-device": true}
+var knownWhoMayCall = map[string]bool{"anyone-with-address": true, "signed-in-device": true, "playback-link": true}
 
 // knownSections are the top-level parts of a fragment. A section a release
 // does not know can only be a mistake: joining it would drop it quietly.

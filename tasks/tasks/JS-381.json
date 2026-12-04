@@ -1,0 +1,25 @@
+{
+  "id": "JS-381",
+  "title": "A WebM or QuickTime film is offered to the devices that play that kind",
+  "phase": 1,
+  "priority": "P1",
+  "description": "Serves PRODUCT.md: \"Any film plays, and plays well … an AV1 web release.\" The server stores WebM as Matroska and QuickTime as MP4, so a device is told the wrong kind.",
+  "acceptanceCriteria": [
+    "A film's container is told to apps as what the file is, WebM and QuickTime included, also for films read before this change.",
+    "A WebM or QuickTime film plays as it is on a device that says it plays that kind, and is refused with a reason on one that doesn't."
+  ],
+  "domains": [
+    "Collection",
+    "Playback",
+    "Contract"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [
+    "JS-308"
+  ],
+  "notes": "A follow-up of JS-308's design review (D-20261204-land-most-follow-up)."
+}

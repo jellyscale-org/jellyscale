@@ -22,5 +22,6 @@
   "dependsOn": [
     "JS-304"
   ],
-  "notes": "The lease keeper dropping its connection on one slow answer is a separate, unproven production matter (BL-20261201-keeper-reconnect)."
+  "notes": "The lease keeper dropping its connection on one slow answer is a separate, unproven production matter (BL-20261201-keeper-reconnect). Parked 2026-12-04 after its one CI run (PR #384, draft). TestTheScanReadsNoMoreOfAFilmForItsImageTrackAndNothingThatGrowsWithTheFilm/PGS_remuxed_by_mkvmerge, in a file this change edits, failed with a byte-read difference outside its band. Cause not investigated. Engine shards took 23 to 27 minutes each. Resumes after JS-341 lands, starting with that check; criterion 5 is a follow-up, JS-378 (D-20261204-land-most-follow-up).",
+  "priority": "P3"
 }

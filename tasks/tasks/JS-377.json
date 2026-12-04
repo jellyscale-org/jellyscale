@@ -1,0 +1,22 @@
+{
+  "id": "JS-377",
+  "title": "Every track gives its language the same way, wherever it was found",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"Their languages come first\" and \"with the audio and subtitles they chose\". Seen while building JS-307: an image subtitle file beside a film gave its language as two letters, where other tracks give three. Not yet investigated.",
+  "acceptanceCriteria": [
+    "Every audio and subtitle track a title lists, inside the film or in a file beside it and of every kind, gives its language in the one form the contract states, or says it has none.",
+    "Films already read give their tracks' languages in that form after the upgrade, with nothing for the operator to do."
+  ],
+  "domains": [
+    "Collection",
+    "Contract"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [],
+  "notes": "Confirm first with a real file of that kind; if every track already agrees with the contract, close it as not reproduced. Octave names tracks from these (octave#548). ger/deu, fre/fra, dut/nld and the two-letter codes (en, de, …) are one language each, wherever the code came from (inside the file, a file name or an .idx).",
+  "priority": "P0"
+}

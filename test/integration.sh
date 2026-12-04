@@ -62,10 +62,19 @@ clean() {
   docker rm -fv "${pgs[@]}" "$sw" "$ga" >/dev/null 2>&1
   docker ps -aq --filter "label=jellyscale-it-run=$$" | xargs -r docker rm -fv >/dev/null 2>&1
 }
+# Postgres's own log of a failed run: each statement that failed, took over a second or waited for a lock, with what
+# it waited for. It tells a stall inside Postgres from a session that held a row.
+keep_postgres_logs() {
+  [[ -n ${results:-} ]] || return 0
+  local k
+  for k in "${!pgs[@]}"; do docker logs "${pgs[$k]}" >"$results/postgres-${ks[$k]}.log" 2>&1; done
+  echo "Postgres's logs: $results/postgres-*.log"
+}
 finish() {
   local status=$?
   trap '' TERM HUP INT
   for pid in $(jobs -p); do pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; done
+  [[ $status -eq 0 ]] || keep_postgres_logs
   clean; result_finish $status; rm -rf "$work"
 }
 clean; trap finish EXIT; trap 'exit 143' TERM HUP INT
@@ -82,8 +91,11 @@ fi
 # ("too many clients already", SQLSTATE 53300), failing tests at random.
 # A process has a whole Postgres, not a database in a shared one: some tests end
 # backends chosen from pg_locks, which is cluster-wide.
+# fsync=off: a disposable Postgres has nothing to keep, and a commit that waits for the runner's disk holds its rows
+# meanwhile. One such wait of 8 s cut a job whose worker and Postgres were both up (docs/testing.md).
 for pg in "${pgs[@]}"; do
-  docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 >/dev/null || exit 1
+  docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 \
+    -c fsync=off -c log_min_duration_statement=1000 -c log_lock_waits=on -c 'log_line_prefix=%m [%p] %a ' >/dev/null || exit 1
 done
 urls=()
 for pg in "${pgs[@]}"; do

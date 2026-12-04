@@ -34,5 +34,6 @@
     "JS-330",
     "JS-337"
   ],
-  "notes": "From the owner's idea of choosing a title by mood. A mood is a name for a saved filter. The operator's starter moods are JS-344. A profile's age limit ('Children watching: U and PG only') is who may see what and stays in stage 4 (JS-326). AI is not here (BL-20261201-ai-help-choosing). Age ratings of different countries have different scales: the design lists which it orders and which it leaves unordered."
+  "notes": "From the owner's idea of choosing a title by mood. A mood is a name for a saved filter. The operator's starter moods are JS-344. A profile's age limit ('Children watching: U and PG only') is who may see what and stays in stage 4 (JS-326). AI is not here (BL-20261201-ai-help-choosing). Age ratings of different countries have different scales: the design lists which it orders and which it leaves unordered.",
+  "priority": "P2"
 }

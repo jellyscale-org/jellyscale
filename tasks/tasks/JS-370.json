@@ -1,0 +1,26 @@
+{
+  "id": "JS-370",
+  "title": "Play starts at the viewer's place, and chapters land where they begin",
+  "phase": 1,
+  "priority": "P0",
+  "description": "Serves PRODUCT.md: \"Seeking and resuming just work\" and \"Their place is always one press away.\" Part two of Play (JS-308).",
+  "acceptanceCriteria": [
+    "Positions the app reports reach the viewer's place in the title, whichever version they watched, also a report that arrives just after the playback ended, unless the device was signed out.",
+    "Play with no start given starts at the viewer's place in the title, on whichever version plays, also after a playback ended because it stopped reporting.",
+    "Seeking to a chapter's start lands where that chapter begins, also for a film whose own clock doesn't start at zero, on every player JS-308 proved."
+  ],
+  "domains": [
+    "Playback",
+    "Place",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": false,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [
+    "JS-308"
+  ],
+  "notes": "From JS-308's split (D-20261204-thin-play-first, D-20261204-js308-review). How each player counts its clock is written to docs/players.md. That an older report never undoes a newer one across devices is JS-309's."
+}

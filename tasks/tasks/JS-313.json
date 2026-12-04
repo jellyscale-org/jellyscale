@@ -27,5 +27,6 @@
   "dependsOn": [
     "JS-312"
   ],
-  "notes": "Lighter picture steps and following the connection are stage 3 (JS-322); until then a re-encode makes one quality, SDR at most 1080 lines, on a 4K or HDR screen too (D-20261128-architecture-questions). Before the design, the results of a trial of Dolby Vision profile 5 go to the product owner."
+  "notes": "Lighter picture steps and following the connection are stage 3 (JS-322); until then a re-encode makes one quality, SDR at most 1080 lines, on a 4K or HDR screen too (D-20261128-architecture-questions). Before the design, the results of a trial of Dolby Vision profile 5 go to the product owner.",
+  "priority": "P1"
 }

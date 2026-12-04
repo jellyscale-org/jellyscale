@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-browser-default-audio",
+  "date": "2026-12-04",
+  "by": "product-manager",
+  "task": "JS-308",
+  "brief": "A file sent as it is plays only its default audio track in a browser. Acceptable for now?",
+  "tradeoff": "For browser viewers only and for now: they cannot pick another audio language. The TV and phone apps are not affected.",
+  "serves": "PRODUCT.md, \"Any film plays\": \"the audio and subtitles they chose\".",
+  "decision": "accept",
+  "entry": "Until JS-312 and JS-316 land, a viewer in a browser watching a film sent as it is hears only its default audio track. They can't pick another language, and other tracks show as unavailable with the reason. A film whose default audio the browser can't play is refused as one the device can't play, never played silent. It ends when the picture can be kept as it is while the sound is chosen.",
+  "replaces": []
+}

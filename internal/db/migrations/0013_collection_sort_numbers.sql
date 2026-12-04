@@ -5,4 +5,4 @@
 
 UPDATE items SET sort_name = NULL, sort_group = NULL WHERE sort_group IS NOT NULL;
 
-UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 12);
+UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 13);

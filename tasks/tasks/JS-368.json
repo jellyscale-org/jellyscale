@@ -20,5 +20,6 @@
   "strong": false,
   "small": false,
   "status": "todo",
-  "notes": "Found during JS-306 and JS-367 and never planned; matching has done this since before the rebuild. Must land before JS-319 carries real viewers' histories, so no history is attached to a joined title. Not built at the same time as JS-365. The design says what a history on a joined title follows when it becomes two. How is the tech lead's."
+  "notes": "Found during JS-306 and JS-367 and never planned; matching has done this since before the rebuild. Must land before JS-319 carries real viewers' histories, so no history is attached to a joined title. Not built at the same time as JS-365. The design says what a history on a joined title follows when it becomes two. How is the tech lead's.",
+  "priority": "P2"
 }
