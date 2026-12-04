@@ -90,8 +90,9 @@ func TestAJobPausesAtItsLeadAndResumes(t *testing.T) {
 	if _, err := r.fetch(t, j, psid(0), 0); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the job to stop at its lead", 20*time.Second, func() bool { return r.paused() && r.next(t) == 3 })
+	// Asking from the first request on: a viewer silent for the idle time has left, and its job rightly ends.
 	stopWatching := r.keepWatching(t, j, psid(0))
+	waitFor(t, "the job to stop at its lead", 20*time.Second, func() bool { return r.paused() && r.next(t) == 3 })
 	// Longer than the stall check, the idle timer and the scratch sweep allow.
 	other := &Worker{Scratch: r.scratch}
 	for end := time.Now().Add(7 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
@@ -320,8 +321,10 @@ func TestAPausedCopyFromS3ResumesAndMakesTheSameSegments(t *testing.T) {
 				if _, err := r.fetch(t, j, psid(0), 0); err != nil {
 					t.Fatal(err)
 				}
-				waitFor(t, "the copy to stop at its lead", 30*time.Second, func() bool { return r.paused() && r.next(t) == 2 })
+				// The viewer goes on asking from its first request, as a player does: one that falls silent for
+				// the worker's idle time has left, and its job rightly ends, while the test waits.
 				r.keepWatching(t, j, psid(0))
+				waitFor(t, "the copy to stop at its lead", 30*time.Second, func() bool { return r.paused() && r.next(t) == 2 })
 				time.Sleep(20 * time.Second)
 				if !r.paused() || r.stored(2) || r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'running'") != 1 {
 					t.Fatal("the copy did not hold at its lead")
