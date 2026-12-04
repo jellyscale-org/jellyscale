@@ -2,6 +2,8 @@ package collection
 
 import (
 	"context"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,6 +16,10 @@ import (
 // SortNameBytes bounds a sort name, so that an index entry and a list's cursor
 // stay bounded whatever a file is called.
 const SortNameBytes = 400
+
+// SortRule numbers the rules that make a sort name. A list's cursor carries it, so
+// a change of the rules raises it and ships a migration that empties the sort facts.
+const SortRule = 2
 
 const fillBatch = 500
 
@@ -33,6 +39,17 @@ var invisible = []*unicode.RangeTable{unicode.Cf, unicode.Variation_Selector, un
 // join it again.
 var amVowels = strings.NewReplacer("\u0e4d\u0e32", "\u0e33", "\u0ecd\u0eb2", "\u0eb3")
 
+var digitRuns = regexp.MustCompile(`[0-9]+`)
+
+// byValue writes a run of digits so that code-point order is the order of its
+// value: how many digits it has without leading zeros, then those digits. A count
+// is written as a 9 for each nine in it and then the rest, so that a longer number
+// always reads higher.
+func byValue(run string) string {
+	digits := strings.TrimLeft(run, "0")
+	return strings.Repeat("9", len(digits)/9) + strconv.Itoa(len(digits)%9) + digits
+}
+
 // sortFacts is a name as a list sorts it, as people read it, and the letter it
 // is found under: #, A to Z, or other.
 func sortFacts(name string) (sortName, group string) {
@@ -47,6 +64,8 @@ func sortFacts(name string) (sortName, group string) {
 		}
 	}
 	sortName = amVowels.Replace(norm.NFC.String(strings.Join(withoutArticle(words), " ")))
+	// Before the cut, which then bounds a name of many numbers too.
+	sortName = digitRuns.ReplaceAllStringFunc(sortName, byValue)
 	if len(sortName) > SortNameBytes {
 		// A letter cut in two is dropped.
 		sortName = strings.ToValidUTF8(sortName[:SortNameBytes], "")

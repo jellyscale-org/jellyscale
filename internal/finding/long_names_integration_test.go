@@ -15,18 +15,21 @@ func TestEveryCursorGivenForALongNameIsTakenBack(t *testing.T) {
 	// One sign of three bytes reads as thirty-three bytes of letters and spaces.
 	long := strings.Repeat("ﷺ", 60)
 	edition := strings.Repeat("e", 60)
-	deploy.put(long+"a (2001).mkv", long+"b (2001).mkv",
+	// Each half reads as two numbers, and a number sorts as more than its digits.
+	numbers := strings.Repeat("½ ", 80)
+	deploy.put(long+"a (2001).mkv", long+"b (2001).mkv", numbers+"a (2001).mkv", numbers+"b (2001).mkv",
 		"Short (2001) {edition-"+edition+"1}.mkv", "Short (2001) {edition-"+edition+"2}.mkv")
 	deploy.scan()
-	if got := deploy.listedTitles("film"); got != 4 {
-		t.Fatalf("the fixture made %d listed films, want 4", got)
+	const films = 6
+	if got := deploy.listedTitles("film"); got != films {
+		t.Fatalf("the fixture made %d listed films, want %d", got, films)
 	}
 
 	for _, sort := range []string{"name", "year", "added"} {
 		for _, order := range []string{"asc", "desc"} {
 			query := url.Values{"sort": {sort}, "order": {order}, "limit": {"1"}}
 			seen := map[any]bool{}
-			for range 4 {
+			for range films {
 				page := deploy.page("films", query)
 				for _, entry := range page.entries {
 					seen[entry["id"]] = true
@@ -39,8 +42,8 @@ func TestEveryCursorGivenForALongNameIsTakenBack(t *testing.T) {
 					break
 				}
 			}
-			if len(seen) != 4 {
-				t.Errorf("by %s %s, one a page: %d of the 4 films", sort, order, len(seen))
+			if len(seen) != films {
+				t.Errorf("by %s %s, one a page: %d of the %d films", sort, order, len(seen), films)
 			}
 		}
 	}
