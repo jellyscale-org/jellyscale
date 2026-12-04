@@ -192,7 +192,8 @@ const busyScans = "SELECT count(*) FROM scans WHERE state IN ('waiting', 'runnin
 
 // busyReading counts the copies and readings the workers have still to look at.
 const busyReading = `SELECT (SELECT count(*) FROM media_sources WHERE state = 'present' AND unchecked AND retry_at IS NULL OR worker IS NOT NULL)
-	+ (SELECT count(*) FROM readings WHERE state = 'waiting' AND retry_at IS NULL OR worker IS NOT NULL)`
+	+ (SELECT count(*) FROM readings WHERE state = 'waiting' AND retry_at IS NULL OR worker IS NOT NULL)
+	+ (SELECT count(*) FROM side_files WHERE checked_token IS NULL AND retry_at IS NULL OR worker IS NOT NULL)`
 
 // scan has the worker, started on the first call, scan the films as they are now,
 // and waits until no scan is left. Lists need nothing the readers add.

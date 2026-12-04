@@ -169,6 +169,14 @@ Parity runs differed on UTF-16 names and on a track whose timescale differed fro
 - Cause: after a BOM, ffmpeg reads `length / 2` UTF-16 units, not `length` units. Its edit-list reader also converts duration with `track timescale / movie timescale`, the reverse of the intuitive conversion.
 - Changed: the parser follows those observed rules, and the parity fixtures cover both byte orders, unnamed entries and differing timescales on ffmpeg 6.1 and the current build.
 
+### 2026-12-04: a paused copy's segment differed after the rig's short lease gave the job up
+
+`TestAPausedCopyFromS3ResumesAndMakesTheSameSegments/seaweedfs` failed in a merge group with "segment 8 differs between a paused run and a run from the start".
+
+- Cause: the rig's workers have a 3 s lease. A renewal timed out, the job was given up and its replacement started at segment 8. The test allows the replacement, but a copy spliced there is not byte for byte the copy run from the start.
+- Application: not at fault in what the log shows.
+- Changed: this test's workers have production's 10 s lease and 3 s heartbeat.
+
 ### 2026-12-02: GitHub shut a shard's runner down in the merge queue
 
 The shard `rest` of a merge group ended after 26 minutes with "The runner has received a shutdown signal". 1506 results passed and none had failed, and the same shard had passed on the pull request just before, in 30 minutes.

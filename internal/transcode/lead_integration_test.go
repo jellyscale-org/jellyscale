@@ -293,6 +293,9 @@ func TestAPausedCopyFromS3ResumesAndMakesTheSameSegments(t *testing.T) {
 				stop := r.worker(t, func(w *Worker) {
 					w.Media = fromS3
 					w.Lead = lead
+					// Production's lease: on the rig's 3 s one a slow renewal gives the job
+					// up, and the spliced film is not byte for byte the one run from the start.
+					w.Lease, w.Heartbeat = 10*time.Second, 3*time.Second
 					w.Stall = 10 * time.Second
 					w.Idle = 10 * time.Second
 				})

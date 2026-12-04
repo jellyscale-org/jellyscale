@@ -2,7 +2,10 @@ package collection
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +53,8 @@ type Track struct {
 	Kind             string // audio or subtitle.
 	Codec            string
 	Channels         int
-	Image            bool // A subtitle track of pictures, not of text.
+	Text             bool // A subtitle track of text.
+	Image            bool // A subtitle track of pictures.
 	Beside           bool
 	Language, Title  string
 	Default, Forced  bool
@@ -81,27 +85,71 @@ func Versions(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]Versio
 	var found Version
 	var trackList string
 	var length *int64
-	var reading *media.Reading
-	var chapters []Chapter
-	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.State, &found.Reason, &trackList, &length, &reading, &chapters}, func() error {
+	var tracks, chapters []byte
+	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.State, &found.Reason, &trackList, &length, &tracks, &chapters}, func() error {
 		version := Version{ID: found.ID, State: found.State, Reason: found.Reason}
-		if version.State == "read" && reading != nil {
-			version.Reason, version.LengthMs, version.Chapters = "", length, chapters
-			if reading.Picture != nil {
-				version.Picture = pictureOf(*reading.Picture)
-			}
-			for position, track := range reading.Tracks {
-				version.Tracks = append(version.Tracks, trackOf(trackList, position, track))
-			}
+		if version.State == "read" {
+			version = readVersion(found.ID, trackList, length, tracks, chapters)
 		}
 		versions = append(versions, version)
-		length, reading, chapters = nil, nil, nil
+		length = nil
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return versions, addBesideTracks(ctx, pool, titleID, versions)
+}
+
+// readVersion is a version that was read. Each is decoded on its own, so that
+// one whose stored facts do not decode is a failed one and hides no other.
+func readVersion(id, trackList string, length *int64, tracks, chapters []byte) Version {
+	reading, found, err := decodeFacts(tracks, chapters)
+	if err != nil {
+		slog.Warn("a film's stored facts do not decode", "reading", id, "error", err)
+		return Version{ID: id, State: "failed", Reason: "read-failed"}
+	}
+	version := Version{ID: id, State: "read", LengthMs: length, Chapters: found}
+	if reading.Picture != nil {
+		version.Picture = pictureOf(*reading.Picture)
+	}
+	for position, track := range reading.Tracks {
+		version.Tracks = append(version.Tracks, trackOf(trackList, position, track))
+	}
+	return version
+}
+
+// decodeFacts reads a video's stored tracks and chapters.
+func decodeFacts(tracks, chapters []byte) (media.Reading, []Chapter, error) {
+	var reading media.Reading
+	if err := json.Unmarshal(tracks, &reading); err != nil {
+		return media.Reading{}, nil, fmt.Errorf("tracks: %w", err)
+	}
+	found := []Chapter{}
+	if chapters == nil {
+		return reading, found, nil
+	}
+	if err := json.Unmarshal(chapters, &found); err != nil {
+		return media.Reading{}, nil, fmt.Errorf("chapters: %w", err)
+	}
+	return reading, found, nil
+}
+
+// ReadyTitles are those of the titles with a version that was read, asked for
+// all of them at once. It does not decode what was read.
+func ReadyTitles(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (map[string]bool, error) {
+	rows, err := pool.Query(ctx, `SELECT DISTINCT item_id::text FROM checked_sources
+		WHERE item_id = ANY($1::uuid[]) AND state IN ('present', 'held') AND reading_state = 'read'`, titleIDs)
+	if err != nil {
+		return nil, err
+	}
+	ready := map[string]bool{}
+	var id string
+	_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+		ready[id] = true
+		return nil
+	})
+	return ready, err
 }
 
 // usedBesideTracksSQL joins a title's checked copies to the files beside them
@@ -120,15 +168,20 @@ func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, ve
 		return err
 	}
 	var versionID, trackList string
-	var reading media.Reading
-	_, err = pgx.ForEachRow(rows, []any{&versionID, &trackList, &reading}, func() error {
+	var tracks []byte
+	_, err = pgx.ForEachRow(rows, []any{&versionID, &trackList, &tracks}, func() error {
 		at := slices.IndexFunc(versions, func(version Version) bool { return version.ID == versionID })
-		if at >= 0 && versions[at].State == "read" {
-			for position, stream := range reading.Tracks {
-				versions[at].Tracks = append(versions[at].Tracks, trackOf(trackList, position, stream))
-			}
+		if at < 0 || versions[at].State != "read" {
+			return nil
 		}
-		reading = media.Reading{}
+		var reading media.Reading
+		if err := json.Unmarshal(tracks, &reading); err != nil {
+			slog.Warn("the stored tracks of a file beside a film do not decode", "reading", versionID, "error", err)
+			return nil
+		}
+		for position, stream := range reading.Tracks {
+			versions[at].Tracks = append(versions[at].Tracks, trackOf(trackList, position, stream))
+		}
 		return nil
 	})
 	return err
@@ -193,7 +246,7 @@ func pictureOf(picture media.Picture) Picture {
 func trackOf(trackList string, position int, track media.Track) Track {
 	return Track{
 		ID: trackList + "." + strconv.Itoa(position), Kind: track.Kind, Codec: track.Codec, Channels: track.Channels,
-		Image: track.Image, Beside: track.Beside, Language: track.Language, Title: track.Title,
+		Text: track.Text, Image: track.Image, Beside: track.Beside, Language: track.Language, Title: track.Title,
 		Default: track.Default, Forced: track.Forced, HearingImpaired: track.HearingImpaired,
 		AudioDescription: track.AudioDescription, Commentary: track.Commentary,
 	}
