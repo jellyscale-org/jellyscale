@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -68,6 +69,12 @@ func serve(ctx context.Context, set options) error {
 	if err := checkTools(ctx); err != nil {
 		return err
 	}
+	// Taken before anything is made, so a port in use is said at once and leaves nothing.
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", set.port))
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
@@ -118,7 +125,8 @@ func serve(ctx context.Context, set options) error {
 		"JELLYSCALE_IDENTITY_SEAL_KEY="+secret(),
 	)
 	roles, cancel := context.WithCancel(ctx)
-	ended := make(chan error, 2)
+	names := []string{"api", "worker", "stream"}
+	ended := make(chan error, len(names))
 	running := 0
 	defer func() {
 		cancel()
@@ -126,16 +134,19 @@ func serve(ctx context.Context, set options) error {
 			<-ended
 		}
 	}()
-	ready := make(chan struct{}, 2)
-	for _, role := range []string{"api", "worker"} {
-		if err := startRole(roles, binary, role, config, env, ready, ended); err != nil {
+	ready := map[string]<-chan string{}
+	for _, role := range names {
+		listening, err := startRole(roles, binary, role, config, env, ended)
+		if err != nil {
 			return err
 		}
+		ready[role] = listening
 		running++
 	}
-	for range running {
+	addresses := map[string]string{}
+	for _, role := range names {
 		select {
-		case <-ready:
+		case addresses[role] = <-ready[role]:
 		case err := <-ended:
 			running--
 			return err
@@ -143,6 +154,8 @@ func serve(ctx context.Context, set options) error {
 			return nil
 		}
 	}
+	front := serveFront(listener, addresses["api"], addresses["stream"])
+	defer front.Close()
 	printReady(set, films)
 	select {
 	case err := <-ended:
@@ -178,7 +191,7 @@ func writeConfig(path, work string, set options, database postgres, identity pro
 		return err
 	}
 	lines := []string{
-		fmt.Sprintf("listen = 127.0.0.1:%d", set.port),
+		"listen = 127.0.0.1:0", // Each role takes a free port; the front sends requests to it.
 		"publicAddress = " + set.publicAddress(),
 		"database.host = 127.0.0.1",
 		"database.port = " + database.port,
@@ -197,9 +210,10 @@ func writeConfig(path, work string, set options, database postgres, identity pro
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
 
-// startRole runs one role of the server, shows what it writes, tells ready when
-// it says it is, and tells ended when it exits.
-func startRole(ctx context.Context, binary, role, config string, env []string, ready chan<- struct{}, ended chan<- error) error {
+// startRole runs one role of the server and shows what it writes. When the role
+// says it is ready, the returned channel gives the address it said it listens
+// on, empty for one that listens on none. ended is told when it exits.
+func startRole(ctx context.Context, binary, role, config string, env []string, ended chan<- error) (<-chan string, error) {
 	command := exec.CommandContext(ctx, binary, role, "--config", config)
 	command.Env = env
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
@@ -207,14 +221,19 @@ func startRole(ctx context.Context, binary, role, config string, env []string, r
 	reader, writer := io.Pipe()
 	command.Stdout, command.Stderr = writer, writer
 	if err := command.Start(); err != nil {
-		return err
+		return nil, err
 	}
+	ready := make(chan string, 1)
 	go func() {
+		address := ""
 		lines := bufio.NewScanner(reader)
 		for lines.Scan() {
 			fmt.Printf("%-6s | %s\n", role, lines.Text())
+			if listening, found := strings.CutPrefix(lines.Text(), "Listening on "); found {
+				address = strings.TrimSuffix(listening, ".")
+			}
 			if strings.HasPrefix(lines.Text(), "Ready: ") {
-				ready <- struct{}{}
+				ready <- address
 			}
 		}
 		_, _ = io.Copy(io.Discard, reader) // A line too long to show must not block the role.
@@ -224,7 +243,7 @@ func startRole(ctx context.Context, binary, role, config string, env []string, r
 		_ = writer.Close()
 		ended <- fmt.Errorf("the %s role ended (%v); its lines are above", role, err)
 	}()
-	return nil
+	return ready, nil
 }
 
 func printReady(set options, films string) {
