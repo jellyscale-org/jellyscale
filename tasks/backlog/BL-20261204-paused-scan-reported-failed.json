@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261204-paused-scan-reported-failed",
+  "date": "2026-12-04",
+  "title": "A paused scan is not reported as failed",
+  "source": "Review of the frozen-worker lock fix",
+  "description": "A scan on a machine paused for more than 5 s is reported failed when nothing was wrong with the films.",
+  "bringBack": "The first time an operator or the test installation sees it. If such a scan loses anything instead of the next one picking it up, it is no longer minor: back to the product manager.",
+  "status": "open",
+  "notes": ""
+}

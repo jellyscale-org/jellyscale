@@ -49,11 +49,7 @@ func workerProcess(id string) {
 		os.Exit(1)
 	}
 	dsn := os.Getenv("JELLYSCALE_TEST_DATABASE_URL")
-	open := dbtest.OpenDSN
-	if os.Getenv("JELLYSCALE_TEST_SERVER_SESSIONS") != "" { // For a test of what the server's session settings do.
-		open = dbtest.OpenServerDSN
-	}
-	pool, err := open(ctx, dsn)
+	pool, err := dbtest.OpenDSN(ctx, dsn)
 	if err != nil {
 		fail("database", err)
 	}
