@@ -91,14 +91,6 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
-<<<<<<< HEAD
-### 2026-12-04: a lossless fixture was refused by the statement written for it
-
-Three Play checks that send a large film (`internal/playback`: an end or a sign-out on every replica, a link that can't be checked, a slow viewer) failed at Play with `device-cannot-play` on a right build, before reaching what they prove.
-
-- Cause: the film is x264 at `-qp 0` so that its size is the same on every machine, and lossless H.264 is profile `High 4:4:4 Predictive` (ffprobe). The phone statement listed `constrained-baseline`, `baseline`, `main` and `high`, and Play matches the profile, as it must.
-- Changed: the statement lists `high-4:4:4-predictive` too, reported to the lead as a change to a written check. Probe a fixture's profile and level before writing the statement that plays it.
-=======
 ### 2026-12-04: a restarted re-encode cuts its later segments one frame late, and a replaced reference showed it
 
 `TestASeekGetsItsSegment_truehd_2/burnt/seek` and the `through a helper's chunk` checks of `truehd_2/burnt`, `flac_2/plain` and `dts_6/burnt` failed in one pull request's run of the engine's shard 5 (run 47323747426, ffmpeg 6.1, two processes on the runner), on a change that touched no engine code: at the seam with the run from the start's neighbour, two audio packets doubled or shifted (`first difference at 187: 1043.97867 against 1043.95733`, `worst difference 42.667 ms`) and a video frame missing (`video: 288 against 287`).
@@ -133,7 +125,14 @@ Three Play checks that send a large film (`internal/playback`: an end or a sign-
 - Audited, every transaction for work other than the database's while open. An asset's put held its lock in a transaction: it now holds a shared session lock. `scan report` wrote to its reader inside its transaction: it now writes after. Still inside one: the sweep's delete of a segment, under the spec's lock that every Play of the spec takes after `helpers`. A session lock there would let a frozen sweeper stop every Play for good. A delete that outlasts 5 s now loses the lock while it is still in flight.
 - A test's own pool does not have the setting: `dbtest.OpenDSN` replaces the connection's settings. A test of what it does runs a real server process.
 - Limits. A process frozen with several transactions queued for one lock gives it up 5 s at a time for each (the engine's `helpers`; the collection check's readers now claim one at a time, so a frozen worker holds the claims up once). Session locks are no transaction and are not ended: the asset sweep's lock over a delete, which that source's puts, or every font put, wait for; the turns to sweep and to check accounts; the migration lock. A scan frozen for over 5 s inside a batch is stopped as failed, although its lease has not lapsed.
->>>>>>> origin/main
+
+### 2026-12-04: a lossless fixture was refused by the statement written for it
+
+Three Play checks that send a large film (`internal/playback`: an end or a sign-out on every replica, a link that can't be checked, a slow viewer) failed at Play with `device-cannot-play` on a right build, before reaching what they prove.
+
+- Cause: the film is x264 at `-qp 0` so that its size is the same on every machine, and lossless H.264 is profile `High 4:4:4 Predictive` (ffprobe). The phone statement listed `constrained-baseline`, `baseline`, `main` and `high`, and Play matches the profile, as it must.
+- Changed: the statement lists `high-4:4:4-predictive` too, reported to the lead as a change to a written check. Probe a fixture's profile and level before writing the statement that plays it.
+
 
 ### 2026-12-01: a wait for two blocked sessions could only ever see one
 
