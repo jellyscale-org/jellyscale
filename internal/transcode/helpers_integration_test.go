@@ -468,16 +468,12 @@ func TestStoppingOneOfTwoViewersLeavesTheHelpers(t *testing.T) {
 	j := r.jobs(t)
 	r.playInBackground(t, j, psid(0))
 	r.keepWatching(t, j, psid(1))
-	var helper job
-	waitFor(t, "a helper to run", 40*time.Second, func() bool {
-		var found bool
-		helper, found = r.helperMaking(t)
-		return found
-	})
+	waitFor(t, "a helper to run", 40*time.Second, func() bool { _, found := r.helperMaking(t); return found })
 	if err := j.Stop(context.Background(), r.user, psid(1), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	r.awaitHeartbeats(t, helper.ID, 1)
+	// Fails if any running job is ended: a replacement started since would hide it from the count below.
+	r.awaitHeartbeats(t, 1)
 	if len(running(r.jobsOf(t, r.hash))) < 2 {
 		t.Fatalf("stopping the viewer who only watched ended the jobs the other one needs: %+v", r.jobsOf(t, r.hash))
 	}
@@ -714,14 +710,16 @@ func TestAHelperThatAlwaysFailsIsNotRetriedOnEveryBeat(t *testing.T) {
 	r := newRig(t, nil)
 	r.workers(t, 3, 1, 4, r.ownStore(t))
 	j := r.jobs(t)
-	_, total := r.playThrough(t, j, psid(0), 0, filmSegments)
-	failed := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE helper AND state = 'failed'")
-	if failed == 0 {
+	r.playThrough(t, j, psid(0), 0, filmSegments)
+	if r.count(t, "SELECT count(*) FROM transcode_jobs WHERE helper AND state = 'failed'") == 0 {
 		t.Fatal("no helper failed: the test's ffmpeg did not fail them")
 	}
-	// Each chunk may fail once per failureMemory the film took to play.
-	chunks := (filmSegments + 3) / 4
-	if most := chunks * (int(total/failureMemory) + 1); failed > most {
-		t.Errorf("%d helpers failed in %v, more than %d (one per chunk per %v): they are retried on every beat", failed, total.Round(time.Second), most, failureMemory)
+	// The order of events, not a count over the run's length: no helper was queued for a chunk (4 segments) sooner
+	// than failureMemory after an earlier one failed there. Both times are Postgres's own.
+	if early := r.count(t, `SELECT count(*) FROM transcode_jobs failed JOIN transcode_jobs again
+			ON again.helper AND again.spec_hash = failed.spec_hash AND again.start_segment / 4 = failed.start_segment / 4
+				AND again.created_at >= failed.ended_at AND again.created_at < failed.ended_at + make_interval(secs => $1)
+		WHERE failed.helper AND failed.state = 'failed'`, failureMemory.Seconds()); early != 0 {
+		t.Errorf("%d helpers were queued for a chunk within %v of a failed one: they are retried on every beat", early, failureMemory)
 	}
 }

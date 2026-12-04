@@ -84,12 +84,21 @@ These classes of test caused most of the failures that reached the merge queue.
 - **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
 - **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
 - **Never assert a count of bytes an asynchronous reader took.** Assert which ranges were opened.
-- **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error.
+- **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error. The errors are in Postgres's server log, which `test/integration.sh` keeps as `postgres-<n>.log` in a failed run's log directory.
 - **Fix the class.** When a cause is proved, search for its siblings and fix them in the same change, or list each with why it is safe.
 
 ## Recording a failure
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
+
+### 2026-12-03: a worker process's log capture hung a test for good, and two rig periods broke checks
+
+The engine's rig moved to production timings and began keeping worker processes' logs.
+
+- A test hung until the binary's 45 minute timeout. Cause: the rig gave the process a `Writer` as its stderr, so `exec` copied it on a goroutine, and the test and the rig both called `Wait` on the command. Only one of two such calls sees the copy end. The rig now gives the process a pipe of its own.
+- `TestAPausedHelperLetsGoOfItsSlotAtOnce` got no helper: its processes refreshed their rows every job heartbeat (10 s there), which is as long as a row is counted. Worker processes now refresh at `LivenessHeartbeat()`.
+- `TestAStoppedHelpersCoresAreFreeBeforeItsNextHeartbeat` failed 3 of 4 runs when the in-process workers, whose heartbeat it sets to 10 s, refreshed at 3 s instead, and passed 4 of 4 at 10 s. Why was not found.
+- `TestABurntImageSubtitleGetsHelpers` relied on the rig's old 200 ms heartbeat: a job asks for one helper a heartbeat. It now sets 500 ms itself.
 
 ### 2026-12-01: a wait for two blocked sessions could only ever see one
 

@@ -182,21 +182,11 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 	if size == 0 {
 		size = db.DefaultMaxConns
 	}
-	sqlErrors := &sqlErrorLog{}
-	pool, err := dbtest.OpenDSN(ctx, dsn, db.WithMaxConns(size), withSQLTracer(sqlErrors, "stress"))
+	pool, err := dbtest.OpenDSN(ctx, dsn, db.WithMaxConns(size))
 	if err != nil {
 		return stress.Step{}, nil, err
 	}
 	defer pool.Close()
-	defer func() {
-		if !t.Failed() {
-			return
-		}
-		dumpEngineState(t, pool)
-		if errs := sqlErrors.String(); errs != "" {
-			t.Logf("stress SQL statement errors:\n%s", errs)
-		}
-	}()
 	d := &driver{cfg: cfg, pool: pool, segs: store.NewPosix(t.TempDir()), rec: &recorder{ops: map[string]*opLog{}}}
 	d.hub = &Hub{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.jobs = &Jobs{Pool: pool, Segments: d.segs, Hub: d.hub, WaitTimeout: 10 * time.Second}
@@ -213,6 +203,7 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 
 	workers, err := d.startWorkers(ctx, t, dsn)
 	if err != nil {
+		dumpEngineState(t, pool) // Before d.clean deletes the rows.
 		return stress.Step{}, nil, err
 	}
 	defer workers.close()
@@ -249,7 +240,11 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 			t.Logf("stress op %s first error: %s", name, errorText(firstErrors[name]))
 		}
 	}
-	return step, firstErrors, stress.RateShortfall(step)
+	shortfall := stress.RateShortfall(step)
+	if shortfall != nil {
+		dumpEngineState(t, pool) // Before the workers close and d.clean deletes the rows.
+	}
+	return step, firstErrors, shortfall
 }
 
 // clean removes the rows a run leaves. It gives up quickly: a test that holds a

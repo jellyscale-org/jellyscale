@@ -202,7 +202,7 @@ func TestStoppingOneOfTwoViewersLeavesTheOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A heartbeat passes; the job must still be there.
-	r.awaitHeartbeats(t, 0, 1)
+	r.awaitHeartbeats(t, 1)
 	if len(r.ffmpegProcesses()) != 1 {
 		t.Fatal("stopping one viewer killed the other's ffmpeg")
 	}

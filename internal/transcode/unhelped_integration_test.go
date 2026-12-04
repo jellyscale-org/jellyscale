@@ -78,7 +78,7 @@ func TestASlowJobThatGetsNoHelperSaysWhyOncePerJobAndReason(t *testing.T) {
 			waitFor(t, "the job's speed to show", 40*time.Second, func() bool {
 				return value(scrape(t, w), `jellyscale_transcode_job_speed_ratio{job="`+r.jobID(t)+`",kind="reencode"}`) > 0
 			})
-			r.awaitHeartbeats(t, 0, 2) // Multiple heartbeats pass: once per job, never once per beat.
+			r.awaitHeartbeats(t, 2) // Multiple heartbeats pass: once per job, never once per beat.
 			var lines []string
 			for _, line := range strings.Split(logs.String(), "\n") {
 				if strings.Contains(line, "slow job gets no helper") {

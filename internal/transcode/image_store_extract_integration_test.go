@@ -294,8 +294,9 @@ func TestAnExtractionThatEndsForAReasonNotTheFilmsStoresNothingAndIsTakenUpAgain
 		s.forgetTrack(t)
 		held := newMeters(s, 0)
 		held.film.gate, held.film.first = make(chan struct{}), &atomic.Bool{}
-		// Short lease (3 s, 900 ms heartbeat) so the 4 s wait below outlasts a lease
-		// and proves the displaced worker stores nothing after losing it.
+		// A short lease (3 s, 900 ms heartbeat) so the 4 s wait below outlasts one and shows the displaced worker
+		// stores nothing. What it could hide: a worker that learns of the loss only at its next heartbeat and stores
+		// within production's 3 s of the take-over, or that stores between 4 s and production's 10 s lease.
 		stop := s.roleWorker(t, "subtitles", held, func(w *Worker) { w.Lease, w.Heartbeat = 3*time.Second, 900*time.Millisecond })
 		defer stop()
 		s.askForTracks(t, s.pool)

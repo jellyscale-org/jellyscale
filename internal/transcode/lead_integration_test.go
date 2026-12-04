@@ -75,18 +75,19 @@ func (r *rig) keepWatching(t *testing.T, j *Jobs, psid string) (stop func()) {
 // asking, being stopped is no stall, no idleness and no abandonment of its
 // scratch directory; once they stop asking it ends as any job does.
 func TestAJobPausesAtItsLeadAndResumes(t *testing.T) {
-	// Longer than one production heartbeat (3 s) so the paused job's beat
-	// touches its scratch directory and resets its stall timer before either
-	// fires, while shorter than the 8 s wait below.
 	old := scratchIdle
-	scratchIdle = 5 * time.Second
+	scratchIdle = 2 * time.Second
 	defer func() { scratchIdle = old }()
 	r := newRig(t, nil)
 	var logs logBuffer
 	r.worker(t, func(w *Worker) {
 		w.Log = logs.logger()
 		w.Lead = 12 * time.Second // Segments 0 to 2.
-		w.Stall = 5 * time.Second
+		w.Stall = 2 * time.Second
+		// A beat is what touches a paused job's scratch and puts off its stall, so several must fall inside the
+		// 2 s of each. What 500 ms in place of production's 3 s could hide: a paused job tended too rarely for
+		// production, say every tenth beat, which is 5 s here and 30 s there, or a beat too slow only at 3 s.
+		w.Heartbeat = 500 * time.Millisecond
 		w.Idle = 5 * time.Second
 	})
 	j := r.jobs(t)
@@ -97,7 +98,7 @@ func TestAJobPausesAtItsLeadAndResumes(t *testing.T) {
 	stopWatching := r.keepWatching(t, j, psid(0))
 	// Longer than the stall check, the idle timer and the scratch sweep allow.
 	other := &Worker{Scratch: r.scratch}
-	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	for end := time.Now().Add(7 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
 		other.clearScratch()
 	}
 	if !r.paused() || r.next(t) != 3 || r.stored(3) {

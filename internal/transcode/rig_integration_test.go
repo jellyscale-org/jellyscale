@@ -5,6 +5,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -97,7 +98,6 @@ type rig struct {
 	log        *slog.Logger
 	rigLog     *slog.Logger // The rig's own logger backed by logs, even if a test replaces r.log.
 	logs       *logBuffer
-	sqlErrors  *sqlErrorLog
 	dumpedOnce *sync.Once
 	kept       []*keptWorker
 }
@@ -107,11 +107,16 @@ type rig struct {
 // cleanup order, so the snapshot sees the live jobs, nodes, viewers and locks.
 func (r *rig) dumpOnFailure(t *testing.T) {
 	t.Helper()
-	t.Cleanup(func() {
-		if t.Failed() {
-			r.dumpedOnce.Do(func() { dumpEngineStateOnce(t, r.pool) })
-		}
-	})
+	t.Cleanup(func() { r.dumpIfFailed(t) })
+}
+
+// dumpIfFailed is also called by a worker's stop before it stops anything: a test's deferred stop runs before
+// every cleanup.
+func (r *rig) dumpIfFailed(t *testing.T) {
+	t.Helper()
+	if t.Failed() {
+		r.dumpedOnce.Do(func() { dumpEngineStateOnce(t, r.pool) })
+	}
 }
 
 // holdSweepTurns marks the segment and asset sweep turns taken now, so a
@@ -125,34 +130,41 @@ func (r *rig) holdSweepTurns(t *testing.T) {
 	}
 }
 
-// awaitHeartbeats waits for a running job's lease_expires_at to advance n
-// times, proving that n real heartbeats have run without sleeping. When jobID
-// is 0 it watches the most recently created running job of the rig's spec.
-func (r *rig) awaitHeartbeats(t *testing.T, jobID int64, n int) {
+// awaitHeartbeats returns once every job running now has had n heartbeats of production timing dealt with, or
+// has finished. A put renews a lease too, so one renewal proves nothing. But a job's keeper is one goroutine whose
+// heartbeat falls due within a heartbeat from now, so a renewal Postgres made n+1 heartbeats from now or later
+// (lease_expires_at less the lease; a claim's longer lease reads as the future) follows n heartbeats whose
+// answers it has acted on. It fails the test if one of the jobs is cancelled or fails, or none is left running.
+func (r *rig) awaitHeartbeats(t *testing.T, n int) {
 	t.Helper()
-	readLease := func() (time.Time, bool) {
-		var lease time.Time
-		var err error
-		if jobID > 0 {
-			err = r.pool.QueryRow(context.Background(), "SELECT lease_expires_at FROM transcode_jobs WHERE id = $1 AND state = 'running'", jobID).Scan(&lease)
-		} else {
-			err = r.pool.QueryRow(context.Background(), "SELECT lease_expires_at FROM transcode_jobs WHERE spec_hash = $1 AND state = 'running' ORDER BY id DESC LIMIT 1", r.hash).Scan(&lease)
+	var since time.Time
+	var watched []int64
+	if err := r.pool.QueryRow(context.Background(), "SELECT now(), array_agg(id) FROM transcode_jobs WHERE state = 'running'").Scan(&since, &watched); err != nil {
+		t.Fatal(sqlError(err))
+	}
+	if len(watched) == 0 {
+		t.Fatal("no running job to observe heartbeats of")
+	}
+	after := since.Add(time.Duration(n+1) * liveTiming("heartbeat"))
+	var running int
+	waitFor(t, "heartbeats of every running job", time.Minute, func() bool {
+		var waiting int
+		var ended []int64
+		err := r.pool.QueryRow(context.Background(), `SELECT
+				count(*) FILTER (WHERE state = 'running'),
+				count(*) FILTER (WHERE state = 'running' AND lease_expires_at - make_interval(secs => $2) NOT BETWEEN $3 AND now()),
+				array_agg(id) FILTER (WHERE state IN ('cancelled', 'failed'))
+			FROM transcode_jobs WHERE id = ANY($1)`, watched, defaultLease.Seconds(), after).Scan(&running, &waiting, &ended)
+		if err != nil {
+			t.Fatal(sqlError(err))
 		}
-		return lease, err == nil
-	}
-	prev, ok := readLease()
-	if !ok {
-		t.Fatalf("no running job found to observe heartbeats (id=%d)", jobID)
-	}
-	for beat := 1; beat <= n; beat++ {
-		waitFor(t, "a heartbeat renewal to advance the lease", 30*time.Second, func() bool {
-			now, ok := readLease()
-			if ok && now.After(prev) {
-				prev = now
-				return true
-			}
-			return false
-		})
+		if len(ended) > 0 {
+			t.Fatalf("jobs %v were ended while their heartbeats were awaited: %+v", ended, r.jobsOf(t, r.hash))
+		}
+		return waiting == 0
+	})
+	if running == 0 {
+		t.Fatalf("none of jobs %v lived through %d heartbeats", watched, n)
 	}
 }
 
@@ -227,8 +239,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	dsn := testenv.DatabaseURL(t)
 	testenv.NoStrays(t, dsn) // First, so it runs after every cleanup of the rig's workers and of the test.
 	dir := film(t)
-	sqlErrors := &sqlErrorLog{}
-	pool, err := dbtest.OpenDSN(context.Background(), dsn, withSQLTracer(sqlErrors, "rig"))
+	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(sqlError(err))
 	}
@@ -245,18 +256,13 @@ func newRig(t *testing.T, segments store.Store) *rig {
 		}
 	})
 	logs := &logBuffer{}
-	rigLog := logs.logger()
+	// To stderr as well, so that a test that hangs, and runs no cleanup, still printed its workers' lines.
+	rigLog := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, logs), nil))
 	r := &rig{dsn: dsn, pool: pool, sources: &library.Sources{Pool: pool}, scratch: t.TempDir(),
-		log: rigLog, rigLog: rigLog, logs: logs, sqlErrors: sqlErrors, dumpedOnce: &sync.Once{}}
+		log: rigLog, rigLog: rigLog, logs: logs, dumpedOnce: &sync.Once{}}
 	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		if text := r.logs.String(); text != "" {
+		if text := r.logs.String(); t.Failed() && text != "" {
 			t.Logf("rig worker logs:\n%s", text)
-		}
-		if errs := r.sqlErrors.String(); errs != "" {
-			t.Logf("recorded SQL statement errors:\n%s", errs)
 		}
 	})
 	r.dumpOnFailure(t)
@@ -378,7 +384,7 @@ func (testRig *rig) refile(test *testing.T) {
 // jobs is one stream replica: its own pool, as in production.
 func (r *rig) jobs(t *testing.T) *Jobs {
 	t.Helper()
-	pool, err := dbtest.OpenDSN(context.Background(), r.dsn, withSQLTracer(r.sqlErrors, "jobs"))
+	pool, err := dbtest.OpenDSN(context.Background(), r.dsn)
 	if err != nil {
 		t.Fatal(sqlError(err))
 	}
@@ -407,7 +413,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		app = "rig-worker-" + id
 		dsn = withApplicationName(t, r.dsn, app)
 	}
-	pool, err := dbtest.OpenDSN(context.Background(), dsn, withSQLTracer(r.sqlErrors, "worker-"+id))
+	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(sqlError(err))
 	}
@@ -449,7 +455,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		registered.Add(1)
 		go func() {
 			defer registered.Done()
-			// A test that sets a heartbeat registers at it, as main does.
+			// A test that sets a heartbeat registers at it.
 			w.Present(ctx, "worker", r.storeURI, w.heartbeat())
 		}()
 		subtitlesDone := make(chan struct{})
@@ -471,6 +477,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
+			r.dumpIfFailed(t)
 			cancel()
 			<-done
 			pool.Close()

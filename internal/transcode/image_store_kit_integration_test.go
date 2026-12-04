@@ -161,7 +161,7 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 		app = "rig-role-worker-" + id
 		dsn = withApplicationName(t, r.dsn, app)
 	}
-	pool, err := dbtest.OpenDSN(context.Background(), dsn, withSQLTracer(r.sqlErrors, "role-worker-"+id))
+	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(sqlError(err))
 	}
@@ -198,6 +198,7 @@ func (s *scannedFilm) startRoleWorker(t *testing.T, role string, m meters, chang
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
+			r.dumpIfFailed(t)
 			cancel()
 			running.Wait()
 			pool.Close()

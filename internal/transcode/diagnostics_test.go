@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"jellyscale/internal/db"
 )
 
 // sqlError formats err with every Postgres detail field when err carries a
@@ -47,77 +45,6 @@ func sqlError(err error) string {
 		return err.Error()
 	}
 	return err.Error() + " [" + strings.Join(extra, "; ") + "]"
-}
-
-const maxRecordedSQLErrors = 200
-
-// sqlErrorLog collects failed SQL statements from every pool opened by a test
-// rig or driver, so a failed test prints each statement's exact error.
-type sqlErrorLog struct {
-	mu      sync.Mutex
-	entries []string
-	dropped int
-}
-
-func (l *sqlErrorLog) record(actor, sql string, err error) {
-	if l == nil || err == nil || errors.Is(err, pgx.ErrNoRows) {
-		return
-	}
-	line := fmt.Sprintf("%s [%s] %s => %s", time.Now().UTC().Format("15:04:05.000"), actor, compactSQL(sql), sqlError(err))
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.entries) >= maxRecordedSQLErrors {
-		l.dropped++
-		return
-	}
-	l.entries = append(l.entries, line)
-}
-
-func (l *sqlErrorLog) String() string {
-	if l == nil {
-		return ""
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.entries) == 0 {
-		return ""
-	}
-	var out strings.Builder
-	for _, entry := range l.entries {
-		out.WriteString(entry)
-		out.WriteByte('\n')
-	}
-	if l.dropped > 0 {
-		fmt.Fprintf(&out, "... (%d more statement errors omitted)\n", l.dropped)
-	}
-	return out.String()
-}
-
-type tracedSQLKey struct{}
-
-type sqlErrorTracer struct {
-	log   *sqlErrorLog
-	actor string
-}
-
-func (t *sqlErrorTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, tracedSQLKey{}, data.SQL)
-}
-
-func (t *sqlErrorTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if data.Err == nil {
-		return
-	}
-	sql, _ := ctx.Value(tracedSQLKey{}).(string)
-	t.log.record(t.actor, sql, data.Err)
-}
-
-func withSQLTracer(log *sqlErrorLog, actor string) db.Option {
-	return func(cfg *pgxpool.Config) {
-		if log != nil {
-			cfg.ConnConfig.Tracer = &sqlErrorTracer{log: log, actor: actor}
-		}
-	}
 }
 
 func compactSQL(sql string) string {
@@ -177,11 +104,11 @@ func dumpEngineState(t testing.TB, pool *pgxpool.Pool) {
 	if pool == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	var out strings.Builder
 	writeSection := func(name, query string, format func(pgx.Rows) (string, error)) {
+		// A bound for each section: a table the test left locked must not hide the sections after it.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		fmt.Fprintf(&out, "=== %s ===\n", name)
 		rows, err := pool.Query(ctx, query)
 		if err != nil {

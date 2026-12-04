@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -88,7 +89,9 @@ func workerProcess(id string) {
 	}
 	w.Hub = &Hub{Pool: pool, Log: log}
 	go w.Hub.Run(ctx)
-	go w.Present(ctx, "worker", "", w.heartbeat())
+	// Production's period whatever the jobs' heartbeat: tests give these processes 10 s and more, and a row refreshed
+	// that seldom is at times not counted, so no helper is asked of its worker.
+	go w.Present(ctx, "worker", "", LivenessHeartbeat())
 	if os.Getenv("JELLYSCALE_TEST_SUBTITLES") != "" {
 		go w.RunSubtitles(ctx) // As main does; a test of subtitle jobs asks for it.
 	}
@@ -142,16 +145,33 @@ func (r *rig) workerProcess(t *testing.T, id string, segmentsDir string, env ...
 	if !wantsSweep {
 		r.holdSweepTurns(t)
 	}
-	var logs logBuffer
-	cmd.Stderr = &logs
+	// A pipe of the rig's own, not a Writer for exec to copy to: tests Wait on this command beside the rig, and only
+	// one of two Waits would see exec's copy end, the other blocking for good.
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = write
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	write.Close()
+	var logs logBuffer
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		defer read.Close()
+		io.Copy(io.MultiWriter(os.Stderr, &logs), read) //nolint:errcheck // Stderr as it comes: a hung test runs no cleanup.
+	}()
 	var once sync.Once
 	reaped := make(chan struct{})
 	go func() { cmd.Wait(); close(reaped) }() //nolint:errcheck
 	t.Cleanup(func() {                        // Runs after the kill cleanup below, so every line is flushed.
+		select {
+		case <-copied:
+		case <-time.After(10 * time.Second): // Only a bound: a child of the worker may hold the pipe open.
+		}
 		if t.Failed() {
 			if text := logs.String(); text != "" {
 				t.Logf("worker process %s log:\n%s", id, text)
@@ -647,7 +667,10 @@ func TestAStoppedWorkerIsNotReaped(t *testing.T) {
 func TestAJobPausedAtItsLeadIsNotReaped(t *testing.T) {
 	slowAt(t, "2")
 	r := newRig(t, nil)
-	r.worker(t, func(w *Worker) { w.Lead = 8 * time.Second })
+	// A lease of 6 s and a heartbeat of 1.5 s, so that the test outlasts a lease sooner than at 10 s and 3 s. What
+	// this could hide: a paused job whose renewals go wrong only at production's figures, or only after many leases,
+	// and a renewal that takes between 0.75 s and production's 1.5 s, which this test would fail instead.
+	r.worker(t, func(w *Worker) { w.Lead, w.Lease, w.Heartbeat = 8*time.Second, 6*time.Second, 1500*time.Millisecond })
 	j := r.jobs(t)
 	if _, err := r.fetch(t, j, psid(0), 0); err != nil {
 		t.Fatal(err)
@@ -655,11 +678,18 @@ func TestAJobPausedAtItsLeadIsNotReaped(t *testing.T) {
 	stop := r.keepWatching(t, j, psid(0))
 	defer stop()
 	waitFor(t, "the job to pause at its lead", 20*time.Second, func() bool { return r.paused() })
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	var pausedWith time.Time
+	if err := r.pool.QueryRow(context.Background(), "SELECT lease_expires_at FROM transcode_jobs WHERE state = 'running'").Scan(&pausedWith); err != nil {
+		t.Fatal(sqlError(err))
+	}
+	// Until the lease the job paused with has run out: only a renewal made while paused keeps it from here.
+	waitFor(t, "the lease the job paused with to run out", time.Minute, func() bool {
+		ranOut := r.count(t, "SELECT count(*) WHERE $1::timestamptz < now()", pausedWith) == 1
 		if _, _, _, err := Reap(context.Background(), r.pool, ""); err != nil {
 			t.Fatal(err)
 		}
-	}
+		return ranOut
+	})
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND lease_expires_at > now()"); n != 1 || !r.paused() {
 		t.Fatalf("the paused job was reaped: %d running with a lease, paused %v", n, r.paused())
 	}

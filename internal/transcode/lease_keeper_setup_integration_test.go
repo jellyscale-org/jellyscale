@@ -153,6 +153,8 @@ func TestACopyOfASidecarImageFileThatIsSlowButMovingIsNotCutAsStalled(t *testing
 // and the job is given up with the stall's reason, though the keeper's connection
 // answers every renewal. The lease is shortened to 3 s (900 ms heartbeat), matching
 // the moving-copy check above, so the hang ends in seconds rather than a full 10 s lease.
+// What the shorter lease could hide: a stall cut bound to a constant of a few seconds
+// and not to the lease, which at production's 10 s would cut a copy that may yet move.
 func TestACopyOfASidecarImageFileThatStoppedMovingIsCutAsStalled(t *testing.T) {
 	testenv.FFmpeg(t)
 	good := testenv.PGS(1920, 1080, testenv.Cue{Start: 6, End: 10, X: 660, Y: 100, W: 600, H: 120})

@@ -137,7 +137,10 @@ func TestABurntImageSubtitleGetsHelpers(t *testing.T) {
 			s.fresh(t)
 			path := os.Getenv("PATH")
 			slow(t)
-			s.workers(t, 2, 2, 2, s.ownStore(t))
+			// A job asks for one helper a heartbeat, and the first job ends within two of production's 3 s. The heartbeat
+			// is 500 ms so that helpers are asked for all the film's chunks. What this could hide: at production's
+			// figure a film this short gets one helper, so nothing here shows chunks inside and outside a cue then.
+			s.workers(t, 2, 2, 2, s.ownStore(t), "JELLYSCALE_TEST_HEARTBEAT=500ms")
 			j := s.jobs(t)
 			s.playThrough(t, j, psid(0), 0, segments)
 			t.Setenv("PATH", path) // The pictures are looked at at full speed.

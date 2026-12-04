@@ -194,7 +194,7 @@ func TestAReencodeUnderRealTimeBesideItsWorkersExtractionIsCountedWithItsOwnReas
 	})
 	counter := `jellyscale_transcode_unhelped_jobs_total{capacity="assumed",reason="own_extraction"}`
 	waitFor(t, "the slow job to be counted beside the extraction", learnHang, func() bool { return value(scrape(t, host), counter) >= 1 })
-	r.awaitHeartbeats(t, 0, 2) // Multiple heartbeats: once for the job, not once for each.
+	r.awaitHeartbeats(t, 2) // Multiple heartbeats: once for the job, not once for each.
 	if got := value(scrape(t, host), counter); got != 1 {
 		t.Errorf("the worker counts %v jobs beside its own extraction, want 1", got)
 	}
