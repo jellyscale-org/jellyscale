@@ -31,6 +31,7 @@ A task is one capability a viewer or operator would notice, with its checks and 
 | `ux`, `core`, `strong`, `small` | How it is built and reviewed ([docs/delivery.md](../docs/delivery.md)) |
 | `status` | `todo`, `in_progress`, `done` or `dropped` |
 | `dependsOn`, `notes` | |
+| `priority` | `P0` to `P3`, set by the product manager on every open task; PRD.md says what each means. The project board's Priority field mirrors it |
 
 A task that makes media states what it costs in storage.
 

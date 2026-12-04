@@ -28,3 +28,4 @@ Run media tools; write history rules.
 10. What the server tells a running playback can be replayed after a reconnect. A lost wakeup only delays.
 11. During an upgrade, no replica serves a plan it doesn't understand.
 12. Playback reports positions to Place and asks Making for work. It keeps no history and runs no tool.
+13. A media link is checked against Postgres on every request, and a running send at least every five seconds; a link that can't be checked is `unavailable` and a running send is cut. A playback is live while it has no end and its last report is newer than the silence limit; one condition decides that everywhere, and a report never revives a playback.

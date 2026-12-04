@@ -73,11 +73,15 @@ func uncachedOperation(op operation) bool {
 // serve runs a declared operation for a version that is served and a caller
 // the contract names.
 func (server *Server) serve(operation operation, writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if operation.ServedBy != server.role {
+		server.refuse(writer, "not-offered", "")
+		return
+	}
 	if named, versioned := params["version"]; versioned && !server.servedVersion(writer, named) {
 		return
 	}
 	switch operation.WhoMayCall {
-	case "anyone-with-address":
+	case "anyone-with-address", "playback-link":
 	case "signed-in-device":
 		signed, ok := server.signedIn(writer, request, operation.OperationID)
 		if !ok {

@@ -16,7 +16,7 @@
   "core": false,
   "strong": false,
   "small": true,
-  "status": "todo",
+  "status": "dropped",
   "dependsOn": [],
-  "notes": "The product owner's work: the plan only, no code. A task is split when it is next to be built, the first of them before JS-306."
+  "notes": "The product owner's work: the plan only, no code. A task is split when it is next to be built, the first of them before JS-306. Dropped on 2026-12-04: the five-criteria rule stands in tasks/README.md (D-20261202-workflow-fable), and each task is split when it is next to be built (D-20261204-thin-play-first)."
 }

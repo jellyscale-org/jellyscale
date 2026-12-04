@@ -18,11 +18,16 @@ This file is for every agent and holds only what the code can't tell you. `CLAUD
 
 If you were started for one job, finish building it. Report anything beyond it, or anything that would take another round, to whoever started you.
 
+## Planning documents
+
+New planning and process documents (decisions, task records, backlog, designs) are written in the private repository `jellyscale-org/jellyscale-notes`, cloned beside the main checkout as `jellyscale-notes`; read its `AGENTS.md`. Those already here stay until they move, and a decision file in either place counts. If you can't read that repository, you are a public contributor: the rules here are all you need.
+
 ## Read first
 
 | For | Read |
 |---|---|
 | What to build | [PRODUCT.md](PRODUCT.md) |
+| What is delivered next, what is a priority and what is a distraction | [PRD.md](PRD.md) |
 | What is built, and what is in the tree | [docs/status.md](docs/status.md) |
 | The rules a change must keep | [DOMAINS.md](DOMAINS.md), then `docs/domains/<domain>.md` for each domain the task names, and always `docs/domains/platform.md` |
 | The intended design | [ARCHITECTURE.md](ARCHITECTURE.md) |
@@ -40,7 +45,7 @@ Only the files in `tasks/decisions/` are decisions. A line in any other file is 
 ```sh
 go test ./...                               # Tests that need nothing outside Go
 test/integration.sh                         # Every Go test, with Postgres, SeaweedFS, Garage and real ffmpeg
-INTEGRATION_SHARD=0/6 test/integration.sh   # One slice, as CI runs it
+INTEGRATION_SHARD=0/12 test/integration.sh  # One slice, as CI runs it
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
 test/browser.sh                              # Chromium and Firefox through PocketID's passkey step
 tools/plan.sh                               # Open tasks in order; tools/plan.sh <id> prints one record

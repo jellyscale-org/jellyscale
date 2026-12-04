@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261204-stress-driver-margin",
+  "date": "2026-12-04",
+  "title": "The stress driver's check keeps room under its time limit",
+  "source": "Review of JS-348",
+  "description": "One engine check now takes 18 to 19 s of its 24 s limit, from 12 to 14 s. Nobody notices it today.",
+  "bringBack": "The first time it fails a queue run, as a fix for a failing check.",
+  "status": "open",
+  "notes": "A follow-up of JS-348 (D-20261204-land-most-follow-up)."
+}

@@ -26,6 +26,7 @@ Postgres and the stores (local disk or S3-compatible) are the only things the ro
 6. **Cost is more than CPU.** A design states its network, storage and database cost at the scale PRODUCT.md names. Copying a film is cheap in CPU and expensive in reads from object storage, for example.
 7. **Images follow what a role needs,** not one image per service.
 8. **No state another replica needs lives in one process.** Any replica answers any request.
+9. **`stream` starts like the worker:** configuration refused in one run, locations asked and reported, Postgres opened, then ready.
 
 ## What comes over, and what is new
 

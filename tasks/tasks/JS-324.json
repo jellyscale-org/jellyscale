@@ -23,5 +23,6 @@
     "JS-322",
     "JS-334"
   ],
-  "notes": "Coarse: sharpened when stage 3 is planned in detail. Needs circles (household, friends, community), which come with stage 4's people work; stage 3's detail settles which comes first. A home address (JS-361, D-20261202-home-address) must not let a stream from away escape these limits."
+  "notes": "Coarse: sharpened when stage 3 is planned in detail. Needs circles (household, friends, community), which come with stage 4's people work; stage 3's detail settles which comes first. A home address (JS-361, D-20261202-home-address) must not let a stream from away escape these limits.",
+  "priority": "P2"
 }

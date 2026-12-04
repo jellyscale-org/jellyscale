@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the browser tier (build tag browser): Go tests that start the real server, a
 # disposable PocketID and Postgres, and drive Chromium and Firefox with Playwright
-# (test/browser) through a test proxy. Needs Docker, Go, Node 20 or later with npm, the
+# (test/browser) through a test proxy. Needs Docker, Go, Node 20 or later with npm, ffmpeg and ffprobe, the
 # browsers installed for the Playwright version of test/browser/package-lock.json, and the
 # system libraries they load (a browser that can't start says which is missing).
 # A test that lacks any of them fails; none is skipped, and this script says exactly
@@ -17,9 +17,9 @@ set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
 missing=()
-for tool in docker go node npm; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+for tool in docker go node npm ffmpeg ffprobe; do command -v "$tool" >/dev/null || missing+=("$tool"); done
 if [[ ${#missing[@]} -gt 0 ]]; then
-  echo "test/browser.sh needs ${missing[*]} on PATH (it needs docker, go, and node 20 or later with npm)" >&2
+  echo "test/browser.sh needs ${missing[*]} on PATH (it needs docker, go, ffmpeg, ffprobe, and node 20 or later with npm)" >&2
   exit 1
 fi
 node_major=$(node --version | sed 's/^v\([0-9]*\).*/\1/')
@@ -54,7 +54,8 @@ clean; trap finish EXIT; trap 'exit 143' TERM HUP INT
 result_start
 [[ $# -eq 0 ]] && result_name=browser
 
-docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 >/dev/null || exit 1
+# fsync=off, as test/integration.sh: a disposable Postgres has nothing to keep, and no check waits for the runner's disk.
+docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 -c fsync=off >/dev/null || exit 1
 port=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 ready=0
 for _ in $(seq 1 120); do

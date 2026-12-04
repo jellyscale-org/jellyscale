@@ -1,0 +1,205 @@
+package contract
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/finding"
+	"jellyscale/internal/playback"
+)
+
+// playRequestLimit leaves room for a long cannotPlay list.
+const playRequestLimit = 64 << 10
+
+func init() {
+	registerIn("playback.json", "startPlayback", (*Server).startPlayback)
+	registerIn("playback.json", "reportPlayback", (*Server).reportPlayback)
+	registerIn("playback.json", "endPlayback", (*Server).endPlayback)
+	registerIn("playback.json", "getPlaybackFile", (*Server).sendPlaybackFile)
+	registerIn("playback.json", "headPlaybackFile", (*Server).sendPlaybackFile)
+}
+
+type playAnswer struct {
+	ID                 string       `json:"id"`
+	TitleID            string       `json:"titleId"`
+	VersionID          string       `json:"versionId"`
+	Chosen             *chosenOne   `json:"chosen"`
+	Delivery           string       `json:"delivery"`
+	Link               string       `json:"link"`
+	MimeType           string       `json:"mimeType"`
+	LengthMs           int64        `json:"lengthMs"`
+	FileStartMs        int64        `json:"fileStartMs"`
+	StartMs            int64        `json:"startMs"`
+	How                how          `json:"how"`
+	Audio              []trackAsked `json:"audio"`
+	Subtitles          []trackAsked `json:"subtitles"`
+	ReportEveryMs      int64        `json:"reportEveryMs"`
+	EndsAfterSilenceMs int64        `json:"endsAfterSilenceMs"`
+}
+
+type chosenOne struct {
+	Asked   string `json:"asked"`
+	Because string `json:"because"`
+}
+
+type how struct {
+	As        string      `json:"as"`
+	Picture   pictureSent `json:"picture"`
+	Sound     partSent    `json:"sound"`
+	Container partSent    `json:"container"`
+	Why       []string    `json:"why"`
+}
+
+type pictureSent struct {
+	Sent   string `json:"sent"`
+	Codec  string `json:"codec"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	HDR    string `json:"hdr"`
+	Shown  string `json:"shown"`
+}
+
+type partSent struct {
+	Sent string `json:"sent"`
+}
+
+type trackAsked struct {
+	TrackID   string  `json:"trackId"`
+	Delivery  string  `json:"delivery"`
+	FileOrder *int    `json:"fileOrder"`
+	Reason    *string `json:"reason"`
+}
+
+func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	var body struct {
+		TitleID   string           `json:"titleId"`
+		VersionID string           `json:"versionId"`
+		StartMs   *int64           `json:"startMs"`
+		Device    *playback.Device `json:"device"`
+	}
+	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
+		return
+	}
+	if body.Device == nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), body.TitleID)
+	if err != nil {
+		server.refuseFinding(writer, "startPlayback", err)
+		return
+	}
+	titleID, versions, playable := playableTitle(details)
+	if !playable {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	viewer := viewerOf(request)
+	started, err := server.deps.Playback.Start(request.Context(),
+		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
+		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs, Device: *body.Device})
+	if err != nil {
+		server.refusePlayback(writer, "startPlayback", err)
+		return
+	}
+	writeJSON(writer, http.StatusCreated, playAnswerOf(started, strings.ToLower(params["version"]), server.deps.Playback))
+}
+
+// playableTitle is a film's or an episode's id and versions. A show or a season
+// has none.
+func playableTitle(details finding.Details) (string, []collection.Version, bool) {
+	switch {
+	case details.Film != nil:
+		return details.Film.ID, details.Film.Versions, true
+	case details.Episode != nil:
+		return details.Episode.ID, details.Episode.Versions, true
+	}
+	return "", nil, false
+}
+
+// playAnswerOf is the answer to Play. Its link is on the version the app asked in.
+func playAnswerOf(started playback.Started, version string, service *playback.Service) playAnswer {
+	answer := playAnswer{
+		ID: started.ID, TitleID: started.TitleID, VersionID: started.VersionID,
+		Delivery: "file", Link: "/api/stream/" + version + "/playbacks/" + started.Secret + "/film" + started.Extension,
+		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StartMs: started.StartMs,
+		How: how{As: "as-it-is", Picture: pictureSent{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
+			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown},
+			Sound: partSent{Sent: "as-it-is"}, Container: partSent{Sent: "as-it-is"}, Why: []string{}},
+		Audio: tracksAsked(started.Audio), Subtitles: tracksAsked(started.Subtitles),
+		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
+	}
+	if started.Chosen != nil {
+		answer.Chosen = &chosenOne{Asked: started.Chosen.Asked, Because: string(started.Chosen.Because)}
+	}
+	return answer
+}
+
+func tracksAsked(tracks []playback.TrackSent) []trackAsked {
+	asked := make([]trackAsked, len(tracks))
+	for index, track := range tracks {
+		asked[index] = trackAsked{TrackID: track.TrackID, Delivery: track.Delivery, FileOrder: track.FileOrder}
+		if track.Reason != "" {
+			asked[index].Reason = &track.Reason
+		}
+	}
+	return asked
+}
+
+func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	var body struct {
+		PositionMs *int64 `json:"positionMs"`
+		Paused     bool   `json:"paused"`
+	}
+	if !server.readBody(writer, request, "reportPlayback", bodyLimit, &body) {
+		return
+	}
+	if body.PositionMs == nil || *body.PositionMs < 0 {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs)
+	if err != nil {
+		server.refusePlayback(writer, "reportPlayback", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (server *Server) endPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if err := server.deps.Playback.End(request.Context(), viewerOf(request).DeviceID, params["playbackId"]); err != nil {
+		server.refusePlayback(writer, "endPlayback", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+// readBody reads a JSON body of at most limit bytes into into, and answers a
+// request it refuses.
+func (server *Server) readBody(writer http.ResponseWriter, request *http.Request, operation string, limit int64, into any) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, limit))
+	if isReadTimeout(err) {
+		LogFailure(operation, "a request timed out")
+		writer.Header().Set("Connection", "close")
+		server.refuse(writer, "request-timed-out", "")
+		return false
+	}
+	if err != nil || json.Unmarshal(raw, into) != nil {
+		server.refuse(writer, "invalid-request", "")
+		return false
+	}
+	return true
+}
+
+func (server *Server) refusePlayback(writer http.ResponseWriter, operation string, err error) {
+	var refused playback.Refusal
+	if errors.As(err, &refused) {
+		server.refuse(writer, string(refused), "")
+		return
+	}
+	server.refuseError(writer, operation, err)
+}

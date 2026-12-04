@@ -1,0 +1,27 @@
+{
+  "id": "JS-375",
+  "title": "A machine lost while films play as they are costs at most a moment of buffering",
+  "phase": 2,
+  "description": "Serves PRODUCT.md: \"A machine that dies mid-film costs at most a moment of buffering, never the stream, the place in the film or the subtitles\" and goal 2, \"no single process's loss stops playback\". The first proof that jellyscale runs as several copies of each part, before conversions exist.",
+  "acceptanceCriteria": [
+    "With two or more copies of every role, stopping any one machine while films are sent as they are costs each viewer at most a moment of buffering, never the stream or their place, shown in Octave Web or a stand-in in Chromium and on Media3 on an Android TV emulator.",
+    "A machine that freezes rather than dies costs the same at most, and never stops films being read for anyone else.",
+    "A copy of any role added or removed on purpose while films play stalls no one.",
+    "The operator sees what was lost, when, and what took over."
+  ],
+  "domains": [
+    "Playback",
+    "Platform"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-308",
+    "JS-370"
+  ],
+  "notes": "Shown with real processes stopped and frozen. JS-320 proves the same for converted films and subtitles (D-20261204-thin-play-first).",
+  "priority": "P1"
+}

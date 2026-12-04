@@ -29,7 +29,8 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-308"
+    "JS-370"
   ],
-  "notes": "Profiles on a shared TV are stage 4; until then a person is their account's one profile."
+  "notes": "Profiles on a shared TV are stage 4; until then a person is their account's one profile.",
+  "priority": "P0"
 }

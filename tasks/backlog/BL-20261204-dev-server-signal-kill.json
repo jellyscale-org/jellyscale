@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261204-dev-server-signal-kill",
+  "date": "2026-12-04",
+  "title": "The developer server cleans up when signalled in the background",
+  "source": "Blind try of JS-307",
+  "description": "A background INT or TERM sent to the `go run` process leaves containers, roles and a folder behind.",
+  "bringBack": "When an Octave developer reports it.",
+  "status": "open",
+  "notes": ""
+}

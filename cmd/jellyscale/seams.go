@@ -1,0 +1,21 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"time"
+)
+
+// seam is a timing a check may change through JELLYSCALE_TEST_<name>. Unset, it
+// is production's.
+func seam(name string, production time.Duration) time.Duration {
+	value, set := os.LookupEnv("JELLYSCALE_TEST_" + name)
+	if !set {
+		return production
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed <= 0 {
+		refuse(fmt.Sprintf("Not started: JELLYSCALE_TEST_%s is not a duration.", name))
+	}
+	return parsed
+}
