@@ -1,0 +1,10 @@
+{
+  "id": "BL-20261204-one-shot-command-log-lines",
+  "date": "2026-12-04",
+  "title": "A one-shot command's last log lines are never lost",
+  "source": "Review of JS-360",
+  "description": "When a one-shot server command exits, lines from the web-server library can be lost from its log, so an operator may miss what it said last. No operator is known to have needed one.",
+  "bringBack": "With JS-328, or sooner when an operator is shown to have lost a line they needed from such a command.",
+  "status": "open",
+  "notes": "A follow-up of JS-360 (D-20261204-land-most-follow-up)."
+}

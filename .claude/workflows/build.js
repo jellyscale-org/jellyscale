@@ -7,7 +7,6 @@ export const meta = {
     { title: 'Check', detail: 'one blind review of the design and the checks, before anything is built' },
     { title: 'Build', detail: 'one implementer, until the checks pass; the checks are locked' },
     { title: 'Verify', detail: 'One blind adversarial review; QA by hand for a strong task; UX when the task has ux' },
-    { title: 'Fix', detail: 'one round, evidenced findings only' },
   ],
 }
 
@@ -373,33 +372,13 @@ if (!open.length && result.missing.length) {
   open = blocking(result)
 }
 
-// ---- Fix: one round, then back to Spec if anything evidenced remains.
-if (open.length) {
-  phase('Fix')
-  const list = open.map((f, i) => `${i + 1}. [${f.severity}] ${f.title} (${f.file ?? 'no file'})\nScenario: ${f.scenario}\nEvidence (${f.evidenceKind}): ${f.evidence}`).join('\n\n')
-  const fixed = await solo(`${read('implementer')}${brief}${locked}${resolvedNote}\n\n## Evidenced findings\n${list}\n\nFor each real defect, find the cause that let it through, not only the case reported: if the design would let other cases of the same kind through, fix the design and test it with a second case of that kind. Add a test that catches it. If a finding is wrong, say why with evidence instead of changing code. Don't commit.`, { label: 'fix', phase: 'Fix', as: 'implementer', schema: IMPLEMENTED })
-  if (!fixed) throw new Error('fixer returned nothing')
-  built = fixed
-  head = await snapshot('snapshot fix', 'Fix')
-  touched = await lockedChanged(head, 'locked checks after fix')
-  if (touched.length || fixed.disputes.length) {
-    return finish({ clean: false, stoppedAt: 'Fix', reason: touched.length ? 'locked checks changed' : 'checks disputed', touched, disputes: fixed.disputes, spec, base, specTree, head, history })
-  }
-  setNote()
-  const fixedFor = [...new Set(open.map((f) => f.reviewer))]
-  result = await verify(2, [...new Set([...fixedFor, ...result.missing])])
-  history.push({ round: 2, ...result })
-  open = blocking(result)
-  for (const key of fixedFor) if (!result.missing.includes(key) && !open.some((f) => f.reviewer === key)) markFixed(key, 1)
-  log(`Verify 2: ${result.findings.length} finding(s), ${open.length} evidenced and blocking`)
-}
+// ---- No automatic fix: the lead takes what is open to the product manager (docs/delivery.md, Decide).
 
 const all = evidenced(history.flatMap((h) => h.findings))
 return finish({
   // Items the implementer left undone are the lead's to finish, never clean.
   clean: open.length === 0 && result.missing.length === 0 && !(built.unfinished ?? []).length,
-  // Evidenced findings left after the one fix round mean the checks missed something.
-  backToSpec: open.length > 0,
+  forProductManager: open.length > 0,
   id, base, specTree, head,
   open,
   unreviewed: result.missing,
