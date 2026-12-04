@@ -16,10 +16,9 @@
   "core": true,
   "strong": true,
   "small": false,
-  "status": "todo",
+  "status": "dropped",
   "dependsOn": [
     "JS-308"
   ],
-  "notes": "From JS-308's split (D-20261204-thin-play-first). Octave's TV player is octave#554; where it can't yet play from a server, a stand-in on the same player library proves it.",
-  "priority": "P0"
+  "notes": "From JS-308's split (D-20261204-thin-play-first). Octave's TV player is octave#554; where it can't yet play from a server, a stand-in on the same player library proves it. Dropped on 2026-12-04: folded into JS-308 (D-20261204-js308-review)."
 }

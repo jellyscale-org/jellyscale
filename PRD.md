@@ -15,17 +15,17 @@ Operators who run it for a household, friends and family, or a community. Viewer
 A milestone is done when its "done when" sentence has been shown. Octave builds its side at the same time, and each milestone names the Octave work it waits on.
 
 **M1. A real app plays a film.** Done when an Octave developer starts jellyscale from main on their own machine with the test films, opens their own build of Octave Web at that server's address in Chromium, signs in and presses Play on a film. A film the browser can play is sent as it is, and the time to the first picture is stated.
-- Tasks: JS-308 (the first of Play's four parts). Done: JS-307 and, with it, JS-369: Octave can run a server and sign in from its own web build.
+- Tasks: JS-308 (the first of Play's four parts; then JS-370, JS-380, JS-371). Done: JS-307 and, with it, JS-369: Octave can run a server and sign in from its own web build.
 - Octave: lists and title pages on the contract (octave#546, #548), and its web player on Play.
 
 **M2. Octave works on a TV and remembers your place.** Done when a TV running Octave is approved from Octave Web on a phone, lists Films with posters and plays a film as it is. A film stopped on the TV then carries on in the browser at the same place, and shows in Continue watching.
-- Tasks: JS-311, JS-373, JS-370, JS-372, JS-309, JS-365, JS-366, JS-367, JS-377.
+- Tasks: JS-311, JS-373, JS-370, JS-309, JS-365, JS-366, JS-367, JS-377.
 - Octave: TV sign-in (octave#398), the TV player (octave#554) and the approval screen.
 
-**M3. First proof that it scales.** Done when, with two copies of every part running, stopping any one machine while films play as they are costs viewers at most a moment of buffering. Task: JS-375.
+**M3. First proof that it scales.** Done when, with two copies of every part running, stopping any one machine while films play as they are costs viewers at most a moment of buffering. Tasks: JS-375, and JS-380 (films already playing go on through a database outage).
 
 **M4. Any film plays.** Done when a Dolby Vision or HDR rip, a DVD rip with image subtitles and an AV1 release each play on a TV, a phone and a browser, in the languages the viewer chose.
-- Tasks: JS-371, JS-342, JS-312 to JS-316, JS-345.
+- Tasks: JS-371, JS-342, JS-381, JS-312 to JS-316, JS-345.
 - Octave: playing converted streams and subtitles.
 
 **M5. Stage 1 done: the test installation moves over.** Done when its people sign in to the new server, find their history, and you approve the switch.
@@ -37,7 +37,7 @@ Then, as already decided (D-20261128-outside-metadata), titles' information from
 ## What "horizontally scalable" means, as tests
 
 1. **Every part runs as several copies that share only the database and the stores.** Proven for the API by the Go tests only: copies start together and agree, and signing out takes effect on every copy. Workers run no playback yet, so they are unproven.
-2. **Losing any one machine mid-film costs at most a moment of buffering.** Films played as they are at M3 (JS-375); converted films and a database switchover at M6 (JS-320, JS-321).
+2. **Losing any one machine mid-film costs at most a moment of buffering.** Films played as they are at M3 (JS-375); converted films and a database switchover at M6 (JS-320, JS-321). Films already playing through a database outage: JS-380 (M3).
 3. **More machines, more viewers, shown as counts.** With a given number of workers, the server takes the conversions it says it has room for and tells the next viewer plainly that it is busy. One more worker, with no restart, lets more start (JS-376, M6).
 4. **The cluster grows and shrinks by itself on Kubernetes.** Stage 6 (JS-328).
 
@@ -49,7 +49,7 @@ No date has been set, so we can't be late yet. The facts:
 - The biggest task took longest: JS-304, with 18 criteria, ran from 30 November to 2 December. Every task is now at most five criteria.
 - How long a task takes to build hasn't been logged since the reset. Unmeasured.
 
-**A floor, not a forecast:** at about one small task a day per builder, as on 3 and 4 December, M1 is two or three tasks away, and M2 about seven per builder. Play is the first work with real players, and the video engine isn't wired for it yet. The real pace is unmeasured until JS-308 lands.
+**A floor, not a forecast:** at about one small task a day per builder, as on 3 and 4 December, M1 is one task away (JS-308), and M2 about seven per builder. Play is the first work with real players, and the video engine isn't wired for it yet. The real pace is unmeasured until JS-308 lands.
 
 **How we judge it:** you set a date for each milestone, or decide there is none. Each week the product manager reports, for each milestone, the tasks done and left and the date its "done when" was shown. A milestone is on time if it is shown by its date.
 

@@ -19,8 +19,8 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-370",
-    "JS-372"
+    "JS-308",
+    "JS-370"
   ],
   "notes": "Shown with real processes stopped and frozen. JS-320 proves the same for converted films and subtitles (D-20261204-thin-play-first).",
   "priority": "P1"

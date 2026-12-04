@@ -1,29 +1,26 @@
 {
   "id": "JS-370",
-  "title": "A film keeps the viewer's place and its link through pauses, seeks and slow connections",
+  "title": "Play starts at the viewer's place, and chapters land where they begin",
   "phase": 1,
-  "description": "Serves PRODUCT.md: \"Seeking and resuming just work\" and \"What can't be done is said plainly.\" Part two of Play (JS-308).",
+  "priority": "P0",
+  "description": "Serves PRODUCT.md: \"Seeking and resuming just work\" and \"Their place is always one press away.\" Part two of Play (JS-308).",
   "acceptanceCriteria": [
-    "Play starts at the viewer's place in the title unless the app asks for another, and positions the app reports reach the viewer's history. A playback that stops reporting for long enough has ended and never revives, and Play then starts again at the place without an error.",
-    "The link survives a 30 minute pause and a seek. While the database can't be reached, a film already playing is not stopped for that, for up to ten minutes; nothing new starts, and a playback already known to have ended stays refused (D-20261129-sign-out-during-database-outage).",
-    "An app can always find out that its playback has ended and why, even with a player that doesn't report a refused link.",
-    "A film sent as it is isn't cut off only because sending an answer takes long, as on a slow connection. The stated limits on people who aren't signed in still hold.",
-    "Seeking to a chapter's start lands where that chapter begins, also for a film whose own clock doesn't start at zero."
+    "Positions the app reports reach the viewer's place in the title, whichever version they watched, also a report that arrives just after the playback ended, unless the device was signed out.",
+    "Play with no start given starts at the viewer's place in the title, on whichever version plays, also after a playback ended because it stopped reporting.",
+    "Seeking to a chapter's start lands where that chapter begins, also for a film whose own clock doesn't start at zero, on every player JS-308 proved."
   ],
   "domains": [
     "Playback",
-    "Contract",
     "Place",
-    "People"
+    "Contract"
   ],
   "ux": false,
   "core": true,
-  "strong": true,
-  "small": false,
+  "strong": false,
+  "small": true,
   "status": "todo",
   "dependsOn": [
     "JS-308"
   ],
-  "notes": "From JS-308's split (D-20261204-thin-play-first). JS-308's notes on long responses and poster floods apply.",
-  "priority": "P0"
+  "notes": "From JS-308's split (D-20261204-thin-play-first, D-20261204-js308-review). How each player counts its clock is written to docs/players.md. That an older report never undoes a newer one across devices is JS-309's."
 }
