@@ -11,7 +11,7 @@ on:
   merge_group:
   # The whole of every tier on main once a day, so that what a merge group left out of
   # the engine's shards is found within a day (test/changes.sh). A red run is fixed on
-  # main before a new task is built (docs/testing.md).
+  # main before a new task is built (docs/testing.md), and reported in an issue (ci-red).
   schedule:
     - cron: "23 2 * * *"
 
@@ -31,7 +31,11 @@ concurrency:
 # integration is the last job of a fan-out: its shards (the "integration shard"
 # jobs) run the integration tier side by side, and the job named integration
 # fails if any shard failed or was cancelled, or if a shard that had to run did not,
-# or the shards did not add up to every test they had (test/check-shards.sh).
+# or the shards did not add up to every test they had (test/check-shards.sh). Until it
+# ends (docs/testing.md), a red engine shard is advisory on a pull request or in the
+# merge queue whose change touches nothing under internal/transcode/ (test/changes.sh):
+# integration passes, checking rest alone, and the job ci-red opens or comments on an
+# issue. rest always blocks, and so does every shard of the daily run.
 #
 # browser is the last job of a smaller fan-out: its two jobs (the "browser run" jobs, one for
 # each of Chromium and Firefox) run Go tests that drive the browser (test/browser.sh), and the
@@ -62,6 +66,8 @@ jobs:
       why: ${{ steps.diff.outputs.why }}
       engine: ${{ steps.diff.outputs.engine }}
       engine-why: ${{ steps.diff.outputs.engine-why }}
+      engine-blocks: ${{ steps.diff.outputs.engine-blocks }}
+      engine-blocks-why: ${{ steps.diff.outputs.engine-blocks-why }}
       rest: ${{ steps.diff.outputs.rest }}
       shards: ${{ steps.diff.outputs.shards }}
       matrix: ${{ steps.diff.outputs.matrix }}
@@ -89,7 +95,7 @@ jobs:
           pull_request) said=$(bash test/changes.sh "$PR_BASE...$PR_HEAD") ;;
           merge_group) said=$(bash test/changes.sh "$QUEUE_BASE" "$QUEUE_HEAD") ;;
           esac
-          { read -r kind || true; read -r engine_why || true; read -r scope || true; read -r browser_said || true; } <<<"$said"
+          { read -r kind || true; read -r engine_why || true; read -r scope || true; read -r browser_said || true; read -r engine_said || true; } <<<"$said"
           case $GITHUB_EVENT_NAME in
           pull_request | merge_group)
             if [[ $kind == plan || $kind == docs-only ]]; then
@@ -101,6 +107,11 @@ jobs:
           # The engine's shards run unless the script said, in so many words, to skip them.
           engine=true
           [[ $engine_why != skip:* ]] || engine=false
+          # A red engine shard blocks unless the script said, in so many words, that it is advisory:
+          # never on the daily run or a push, which run no diff.
+          engine_said=${engine_said:-blocking: no diff was read}
+          engine_blocks=true engine_blocks_why="a red engine shard blocks: ${engine_said#blocking: }"
+          if [[ $engine_said == advisory:* ]]; then engine_blocks=false engine_blocks_why="a red engine shard is advisory: ${engine_said#advisory: }"; fi
           # Every package of rest, and the browser tier, run unless a pull request's scope says,
           # in so many words, which of them its change reaches. The merge queue runs them all.
           rest=all
@@ -138,6 +149,8 @@ jobs:
             echo "why=$why"
             echo "engine=$engine"
             echo "engine-why=$engine_why"
+            echo "engine-blocks=$engine_blocks"
+            echo "engine-blocks-why=$engine_blocks_why"
             echo "rest=$rest"
             echo "shards=$shards"
             echo "matrix=[$matrix]"
@@ -145,7 +158,7 @@ jobs:
             echo "browser-why=$browser_why"
           } >> "$GITHUB_OUTPUT"
           echo "integration shards: $code${why:+ ($why)}, plan change: $plan"
-          echo "engine shards: $engine${engine_why:+ ($engine_why)}"
+          echo "engine shards: $engine${engine_why:+ ($engine_why)}; $engine_blocks_why"
           echo "packages of rest: ${rest:-none}"
           echo "browser jobs: $browser${browser_why:+ ($browser_why)}"
 
@@ -192,6 +205,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       total: ${{ steps.count.outputs.total }}
+      rest-total: ${{ steps.count.outputs.rest-total }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -200,6 +214,7 @@ jobs:
       - id: count
         env:
           ENGINE: ${{ needs.changes.outputs.engine }}
+          ENGINE_BLOCKS: ${{ needs.changes.outputs.engine-blocks }}
           REST: ${{ needs.changes.outputs.rest }}
         run: |
           if [ "$REST" != all ]; then
@@ -214,6 +229,13 @@ jobs:
             total=$(go test -tags integration -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
           fi
           echo "total=$total" >> "$GITHUB_OUTPUT"
+          # rest's own count, for a run whose red engine shards are advisory: rest is then checked alone.
+          if [ "$ENGINE" = true ] && [ "$ENGINE_BLOCKS" = false ] && [ -n "$REST" ]; then
+            packages=""
+            [ "$REST" = all ] || packages=$REST
+            rest_total=$(SHARD_PACKAGES=$packages bash test/shard.sh count rest)
+            echo "rest-total=$rest_total" >> "$GITHUB_OUTPUT"
+          fi
 
   # Everything the integration tier needs is installed here, so a test that
   # can't run fails, and test/report.sh fails the job if any test is skipped.
@@ -289,6 +311,8 @@ jobs:
 
   # The required check "integration". It passes when every shard that had to run passed
   # and they ran every test they had between them, or when none had to run (see changes).
+  # When a red engine shard is advisory (see changes), it passes with only engine shards
+  # red, checking that rest ran every test it had, and names the red shards for ci-red.
   integration:
     needs: [changes, integration-total, integration-shard]
     if: always()
@@ -296,7 +320,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # For the shards' durations below.
+      actions: read # For each shard's result, and the shards' durations below.
+    outputs:
+      advisory: ${{ steps.decide.outputs.advisory }}
     steps:
       - id: decide
         env:
@@ -305,16 +331,36 @@ jobs:
           WHY: ${{ needs.changes.outputs.why }}
           ENGINE: ${{ needs.changes.outputs.engine }}
           ENGINE_WHY: ${{ needs.changes.outputs.engine-why }}
+          ENGINE_BLOCKS: ${{ needs.changes.outputs.engine-blocks }}
+          ENGINE_BLOCKS_WHY: ${{ needs.changes.outputs.engine-blocks-why }}
           REST: ${{ needs.changes.outputs.rest }}
           EXPECTED: ${{ needs.changes.outputs.shards }}
           TOTAL: ${{ needs.integration-total.result }}
           SHARDS: ${{ needs.integration-shard.result }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$CHANGES" != success ]; then echo "the changes job: $CHANGES"; exit 1; fi
           if [ "$CODE" = false ]; then echo "the integration shards did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$TOTAL" != success ]; then echo "counting the tests: $TOTAL"; exit 1; fi
-          if [ "$SHARDS" != success ]; then echo "the integration shards: $SHARDS"; exit 1; fi
           if [ -z "$EXPECTED" ]; then echo "the changes job named no shard"; exit 1; fi
+          if [ "$SHARDS" != success ] && [ "$ENGINE_BLOCKS" != false ]; then echo "the integration shards: $SHARDS ($ENGINE_BLOCKS_WHY)"; exit 1; fi
+          if [ "$SHARDS" != success ]; then
+            # Each shard's own result, by its job's name: rest and a shard that did not report block.
+            results=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '
+              .jobs[] | select(.name | startswith("integration shard (")) | "\(.name | ltrimstr("integration shard (") | rtrimstr(")")) \(.conclusion)"')
+            advisory=""
+            for shard in $EXPECTED; do
+              name=${shard/\//of}
+              conclusion=$(awk -v name="$name" '$1 == name { print $2 }' <<<"$results")
+              if [ "$conclusion" = success ]; then continue; fi
+              if [ -z "$conclusion" ]; then echo "the shard $name left no result"; exit 1; fi
+              if [ "$name" = rest ]; then echo "the shard rest: $conclusion"; exit 1; fi
+              advisory="${advisory:+$advisory }$name"
+            done
+            if [ -z "$advisory" ]; then echo "the integration shards: $SHARDS, though each shard says success"; exit 1; fi
+            echo "advisory, not failing: the engine shards $advisory are red ($ENGINE_BLOCKS_WHY); ci-red reports them in an issue" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "advisory=$advisory" >> "$GITHUB_OUTPUT"
+          fi
           if [ "$ENGINE" = false ]; then
             echo "the engine's twelve shards did not run: ${ENGINE_WHY#skip: }" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
@@ -332,7 +378,18 @@ jobs:
           merge-multiple: true
           path: shards
       - if: steps.decide.outputs.run == 'true'
-        run: bash test/check-shards.sh integration shards ${{ needs.integration-total.outputs.total }} ${{ steps.decide.outputs.shards }}
+        env:
+          ADVISORY: ${{ steps.decide.outputs.advisory }}
+          EXPECTED: ${{ steps.decide.outputs.shards }}
+          TOTAL: ${{ needs.integration-total.outputs.total }}
+          REST_TOTAL: ${{ needs.integration-total.outputs.rest-total }}
+        run: |
+          # shellcheck disable=SC2086
+          if [ -z "$ADVISORY" ]; then bash test/check-shards.sh integration shards "$TOTAL" $EXPECTED; exit 0; fi
+          # Advisory engine shards are not added up: rest, which blocks, is checked alone.
+          case " $EXPECTED " in *" rest "*) ;; *) echo "only engine shards ran, and the red ones are advisory"; exit 0 ;; esac
+          find shards -name 'shard-integration-*of*.txt' -delete
+          bash test/check-shards.sh integration shards "$REST_TOTAL" rest
       # How long each shard took and how far apart they are: the slowest sets the
       # wall time, and a spread is what test/shard-times.txt should be refreshed for.
       - if: always() && steps.decide.outputs.run == 'true'
@@ -442,6 +499,66 @@ jobs:
           path: records
       - if: steps.decide.outputs.run == 'true'
         run: bash test/check-browsers.sh records chromium firefox
+
+  # Nothing red passes silently (docs/testing.md): an engine shard that integration let pass as
+  # advisory, and a red daily run, open the issue below or comment on it while it is open, naming
+  # the run and the tests that failed. Not from a fork's pull request.
+  ci-red:
+    needs: [changes, lint-and-unit, integration-shard, integration, browser]
+    if: >-
+      always()
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (needs.integration.outputs.advisory != ''
+        || (github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      # The shards' test records; a shard that left none is still reported, by the run's link.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: integration-shard-*
+          path: shard-logs
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ADVISORY: ${{ needs.integration.outputs.advisory }}
+          PR: ${{ github.event.pull_request.number }}
+          RESULTS: "lint-and-unit ${{ needs.lint-and-unit.result }}, integration ${{ needs.integration.result }}, browser ${{ needs.browser.result }}"
+        run: |
+          title="CI: a red engine shard or daily run"
+          where="$GITHUB_EVENT_NAME on $GITHUB_REF_NAME"
+          [ -z "$PR" ] || where="pull request #$PR"
+          {
+            if [ -n "$ADVISORY" ]; then
+              echo "Red engine shards, advisory so not blocking, in $where (it touches nothing under internal/transcode/): $ADVISORY."
+            else
+              echo "The daily run on main is red: $RESULTS."
+            fi
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT (commit $GITHUB_SHA)"
+            echo
+            echo "Failed tests, by shard:"
+            found=false
+            for dir in shard-logs/integration-shard-*/; do
+              [ -d "$dir" ] || continue
+              shard=${dir#shard-logs/integration-shard-}
+              tests=$(find "$dir" -name tests.json -exec cat {} + | jq -rR 'fromjson? | select(.Action == "fail" and .Test != null) | .Test' | sort -u)
+              [ -n "$tests" ] || continue
+              found=true
+              echo "- ${shard%/}:"
+              head -50 <<<"$tests" | sed 's/.*/  - `&`/'
+            done
+            [ "$found" = true ] || echo "- none in the shards' test records: the run's logs say what failed"
+          } >body.md
+          number=$(gh issue list --state open --limit 500 --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi
 
   # When lint-and-unit fails in a run whose media jobs run, they would go on for up to an hour
   # for a run that can't be merged: cancel the run. Only this run (its own id) is cancelled; the
