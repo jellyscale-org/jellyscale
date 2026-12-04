@@ -6,7 +6,7 @@
   "acceptanceCriteria": [
     "A start that fails says which thing failed (the database, the identity provider, a place films are kept, the address it listens on) and why, in words an operator can act on.",
     "An operator who turns on detailed logs sees the cause of each failure the server logs, beside the line it logs today. With them off, the logs are as they are now.",
-    "No log line, detailed or not, carries a film's title or path, a credential, or a value taken from a request."
+    "No log line or start failure ever carries a credential. With detailed logs off, no line carries a film's title or path, or a value taken from a request; with them on, a failure's own error text is shown, which may carry them (D-20261204-detailed-logs)."
   ],
   "domains": [
     "Platform",
@@ -18,5 +18,5 @@
   "small": false,
   "status": "todo",
   "dependsOn": [],
-  "notes": "Found by the review of 2026-12-02. Wanted before the new server first runs on the test installation. A library's error text can carry an address or a path: how it is made safe is the tech lead's."
+  "notes": "Found by the review of 2026-12-02. Wanted before the new server first runs on the test installation. A library's error text can carry an address or a path: how it is made safe is the tech lead's. The owner decided what detailed logs may carry (D-20261204-detailed-logs)."
 }

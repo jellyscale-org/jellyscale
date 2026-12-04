@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-detailed-logs",
+  "date": "2026-12-04",
+  "by": "owner",
+  "task": "JS-360",
+  "brief": "Criterion 3 of JS-360 said no log line carries a film's title or path, a credential, or a value taken from a request. Options: credentials never, the rest only with detailed logs on (recommended: real error messages, including film titles and paths, when you switch detail on); credentials never, everything else always; or keep it as written.",
+  "tradeoff": "A detailed log may name films, files and values people sent, so it is not safe to paste anywhere without reading it. Credentials are never in it.",
+  "serves": "PRODUCT.md: \"Nothing is hidden\" and \"Every failure is reported with its reason.\"",
+  "decision": "change",
+  "entry": "The owner, first: \"That wasnt a requirement from me...\" and, to the recommended option: \"I agree\". Credentials are never logged. With detailed logs off, no film title, path or request value is logged. With them on, a failure's own error text is shown.",
+  "replaces": []
+}
