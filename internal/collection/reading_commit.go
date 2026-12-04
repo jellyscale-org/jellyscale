@@ -114,16 +114,36 @@ func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReadi
 		trackList = held.trackList
 	}
 	limits := append([]string{}, probe.Limits...)
-	_, err := tx.Exec(ctx, `UPDATE readings SET state = 'read', reason = NULL, failed_limit = NULL, retry_at = NULL,
+	var tracks, chapters []byte
+	err := tx.QueryRow(ctx, `UPDATE readings SET state = 'read', reason = NULL, failed_limit = NULL, retry_at = NULL,
 		reader = $2, worker = NULL, lease_expires_at = NULL, limits_hit = $3, track_list_id = $4, container = $5,
 		length_ms = $6, start_ms = $7, tracks = $8, chapters = $9, keyframes = $10, video_end = $11, image_cues = $12,
 		keyframe_state = $13, cue_state = $14, limits_revision = $15, keyframe_limit = NULLIF($16, ''),
-		cue_limit = NULLIF($17, '') WHERE id = $1::uuid`,
+		cue_limit = NULLIF($17, '') WHERE id = $1::uuid RETURNING tracks, chapters`,
 		readingID, readerVersion, limits, trackList, probe.Container, probe.LengthMs, probe.StartMs, found,
 		probe.Chapters, probe.Keyframes, probe.VideoEnd, probe.ImageCues,
 		indexState(probe.Keyframes != nil, len(probe.Keyframes), probe.KeyframesOverLimit),
 		indexState(probe.ImageCues != nil, len(probe.ImageCues), probe.ImageCuesOverLimit), limitsRevision(),
-		probe.KeyframesLimit, probe.ImageCuesLimit)
+		probe.KeyframesLimit, probe.ImageCuesLimit).Scan(&tracks, &chapters)
+	if err != nil {
+		return err
+	}
+	// What a viewer could not be given is not kept as read.
+	if _, _, err := decodeFacts(tracks, chapters); err != nil {
+		return storeUndecodable(ctx, tx, readingID, held, err)
+	}
+	return nil
+}
+
+// storeUndecodable records facts that do not decode as a failed read, to be
+// tried again. Unlike storeFailure it keeps nothing, read before or not.
+func storeUndecodable(ctx context.Context, tx pgx.Tx, readingID string, held heldReading, cause error) error {
+	slog.Warn("what was read of a film does not decode as stored", "reading", readingID, "error", cause)
+	_, err := tx.Exec(ctx, `UPDATE readings SET state = 'failed', reason = 'read-failed', limits_hit = '{}',
+		retry_at = clock_timestamp() + make_interval(secs => $2), track_list_id = NULL, container = NULL,
+		length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL, keyframes = NULL, video_end = NULL,
+		image_cues = NULL, keyframe_state = NULL, cue_state = NULL, keyframe_limit = NULL, cue_limit = NULL
+		WHERE id = $1::uuid`, readingID, retryDelay(held.attempts).Seconds())
 	return err
 }
 

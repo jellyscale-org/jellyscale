@@ -126,9 +126,6 @@ func readVideo(found video, alone bool, readBefore []string) (read reading, reas
 func readEpisode(stem, folder string, code episodeCode) (reading, string) {
 	read := reading{Kind: kindEpisode, Season: code.Season, First: code.First, Last: code.Last}
 	read.Name = episodeTitle(stem[code.End:])
-	if read.Name == "" {
-		read.Name = fmt.Sprintf("Episode %d", code.First)
-	}
 	if code.Last > code.First {
 		read.Label = fmt.Sprintf("%d-%d", code.First, code.Last)
 	}

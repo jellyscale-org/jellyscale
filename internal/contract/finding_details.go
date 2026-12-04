@@ -1,0 +1,198 @@
+package contract
+
+import (
+	"cmp"
+	"net/http"
+	"slices"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/finding"
+)
+
+// The details of each kind of title. No release serves posters yet, so poster is
+// always null.
+type filmDetails struct {
+	Kind string `json:"kind"`
+	film
+	Ready    bool            `json:"ready"`
+	Versions []versionAnswer `json:"versions"`
+}
+
+type showDetails struct {
+	Kind string `json:"kind"`
+	show
+	Seasons []seasonAnswer `json:"seasons"`
+}
+
+type seasonAnswer struct {
+	ID       string          `json:"id"`
+	Number   int             `json:"number"`
+	Specials bool            `json:"specials"`
+	Name     *string         `json:"name"`
+	Episodes []episodeAnswer `json:"episodes"`
+}
+
+type seasonDetails struct {
+	Kind string `json:"kind"`
+	seasonAnswer
+	ShowID   string `json:"showId"`
+	ShowName string `json:"showName"`
+}
+
+type episodeAnswer struct {
+	ID             string  `json:"id"`
+	Number         *int    `json:"number"`
+	LastNumber     *int    `json:"lastNumber"`
+	Name           *string `json:"name"`
+	SeasonNumber   int     `json:"seasonNumber"`
+	SeasonSpecials bool    `json:"seasonSpecials"`
+	SeasonName     *string `json:"seasonName"`
+	ShowName       string  `json:"showName"`
+	Ready          bool    `json:"ready"`
+}
+
+type episodeDetails struct {
+	Kind string `json:"kind"`
+	episodeAnswer
+	ShowID   string          `json:"showId"`
+	SeasonID string          `json:"seasonId"`
+	Versions []versionAnswer `json:"versions"`
+}
+
+// versionAnswer's facts are null unless it is ready.
+type versionAnswer struct {
+	ID       string          `json:"id"`
+	State    string          `json:"state"`
+	Reason   string          `json:"reason,omitempty"`
+	LengthMs *int64          `json:"lengthMs"`
+	Picture  *pictureAnswer  `json:"picture"`
+	Tracks   []trackAnswer   `json:"tracks"`
+	Chapters []chapterAnswer `json:"chapters"`
+}
+
+type pictureAnswer struct {
+	Codec  string `json:"codec"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	HDR    string `json:"hdr"`
+}
+
+type trackAnswer struct {
+	ID               string  `json:"id"`
+	Kind             string  `json:"kind"`
+	Codec            string  `json:"codec"`
+	Language         *string `json:"language"`
+	Title            *string `json:"title"`
+	Channels         *int    `json:"channels"`
+	Text             bool    `json:"text"`
+	Image            bool    `json:"image"`
+	Beside           bool    `json:"beside"`
+	Default          bool    `json:"default"`
+	Forced           bool    `json:"forced"`
+	HearingImpaired  bool    `json:"hearingImpaired"`
+	AudioDescription bool    `json:"audioDescription"`
+	Commentary       bool    `json:"commentary"`
+}
+
+type chapterAnswer struct {
+	StartMs int64   `json:"startMs"`
+	Name    *string `json:"name"`
+}
+
+func (server *Server) getTitle(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), params["titleId"])
+	if err != nil {
+		server.refuseFinding(writer, "getTitle", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, detailsAnswer(details))
+}
+
+func detailsAnswer(details finding.Details) any {
+	switch {
+	case details.Show != nil:
+		found := details.Show
+		seasons := make([]seasonAnswer, len(found.Seasons))
+		for index, season := range found.Seasons {
+			seasons[index] = seasonOf(season)
+		}
+		return showDetails{Kind: "show", show: show{ID: found.ID, Name: found.Name, Year: found.Year}, Seasons: seasons}
+	case details.Season != nil:
+		found := details.Season
+		return seasonDetails{Kind: "season", seasonAnswer: seasonOf(found.Season), ShowID: found.ShowID, ShowName: found.ShowName}
+	case details.Episode != nil:
+		found := details.Episode
+		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
+			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions)}
+	}
+	found := details.Film
+	return filmDetails{Kind: "film", film: film{ID: found.ID, Name: found.Name, Label: found.Label, Year: found.Year},
+		Ready: found.Ready, Versions: versionsOf(found.Versions)}
+}
+
+// Season 0 holds the specials.
+func seasonOf(season finding.Season) seasonAnswer {
+	episodes := make([]episodeAnswer, len(season.Episodes))
+	for index, episode := range season.Episodes {
+		episodes[index] = episodeOf(episode)
+	}
+	return seasonAnswer{ID: season.ID, Number: season.Number, Specials: season.Number == 0, Name: season.Name, Episodes: episodes}
+}
+
+func episodeOf(episode finding.Episode) episodeAnswer {
+	return episodeAnswer{ID: episode.ID, Number: episode.Number, LastNumber: episode.LastNumber, Name: episode.Name,
+		SeasonNumber: episode.SeasonNumber, SeasonSpecials: episode.SeasonNumber == 0, SeasonName: episode.SeasonName,
+		ShowName: episode.ShowName, Ready: episode.Ready}
+}
+
+func versionsOf(versions []collection.Version) []versionAnswer {
+	answers := make([]versionAnswer, len(versions))
+	for index, version := range versions {
+		answers[index] = versionOf(version)
+	}
+	return answers
+}
+
+// failureReasons are the reasons of a failed version an app is told apart. Any
+// other is unreadable.
+var failureReasons = map[string]string{"over-limit": "limit", "not-a-video": "not-a-video", "no-picture": "no-picture"}
+
+func versionOf(version collection.Version) versionAnswer {
+	answer := versionAnswer{ID: version.ID, State: version.State}
+	if version.State == "failed" {
+		answer.Reason = cmp.Or(failureReasons[version.Reason], "unreadable")
+	}
+	if version.State != "read" {
+		return answer
+	}
+	answer.State, answer.LengthMs = "ready", version.LengthMs
+	picture := pictureAnswer(version.Picture)
+	answer.Picture = &picture
+	answer.Tracks = make([]trackAnswer, len(version.Tracks))
+	for index, track := range version.Tracks {
+		answer.Tracks[index] = trackOf(track)
+	}
+	answer.Chapters = make([]chapterAnswer, len(version.Chapters))
+	for index, chapter := range version.Chapters {
+		answer.Chapters[index] = chapterAnswer(chapter)
+	}
+	// The file's list need not be in order.
+	slices.SortStableFunc(answer.Chapters, func(one, other chapterAnswer) int { return cmp.Compare(one.StartMs, other.StartMs) })
+	return answer
+}
+
+func trackOf(track collection.Track) trackAnswer {
+	answer := trackAnswer{ID: track.ID, Kind: track.Kind, Codec: track.Codec,
+		Text: track.Text, Image: track.Image, Beside: track.Beside, Default: track.Default, Forced: track.Forced,
+		HearingImpaired: track.HearingImpaired, AudioDescription: track.AudioDescription, Commentary: track.Commentary}
+	if track.Language != "" {
+		answer.Language = &track.Language
+	}
+	if track.Title != "" {
+		answer.Title = &track.Title
+	}
+	if track.Channels > 0 {
+		answer.Channels = &track.Channels
+	}
+	return answer
+}
