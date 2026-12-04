@@ -1,5 +1,5 @@
-// Package finding reads titles for a viewer: the Films and Shows lists, and where
-// each first letter starts in them.
+// Package finding reads titles for a viewer: the Films and Shows lists, where
+// each first letter starts in them, and one title's details.
 package finding
 
 import (

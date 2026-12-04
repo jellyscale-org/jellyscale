@@ -16,6 +16,7 @@ func init() {
 	registerIn("finding.json", "listShows", listing("listShows", finding.Shows, "shows", showAnswer))
 	registerIn("finding.json", "listFilmLetters", letterIndex("listFilmLetters", finding.Films))
 	registerIn("finding.json", "listShowLetters", letterIndex("listShowLetters", finding.Shows))
+	registerIn("finding.json", "getTitle", (*Server).getTitle)
 }
 
 // film and show are list entries. No release serves posters yet, so poster is
@@ -96,6 +97,10 @@ func letterIndex(operation string, kind finding.Kind) handler {
 }
 
 func (server *Server) refuseFinding(writer http.ResponseWriter, operation string, err error) {
+	if errors.Is(err, finding.ErrNotFound) {
+		server.refuse(writer, "title-not-found", "")
+		return
+	}
 	if errors.Is(err, finding.ErrInvalid) {
 		server.refuse(writer, "invalid-request", "")
 		return
