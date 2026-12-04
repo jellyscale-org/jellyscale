@@ -3,7 +3,7 @@
 ```sh
 go test ./...                               # Tests that need nothing outside Go
 test/integration.sh                         # Every Go test, with disposable Postgres, SeaweedFS, Garage and real ffmpeg
-INTEGRATION_SHARD=0/6 test/integration.sh   # One slice, as CI runs it
+INTEGRATION_SHARD=0/12 test/integration.sh  # One slice, as CI runs it
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
 test/browser.sh                             # The browser tier: Chromium and Firefox, with disposable Postgres and PocketID
 JELLYSCALE_BROWSERS=firefox test/browser.sh # One browser, as CI runs it
@@ -31,10 +31,10 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 | When | What runs |
 |---|---|
 | A pull request, a change of documents only | Nothing more. With nothing under `.claude/`, not even `lint-and-unit` |
-| A pull request, any other change | `lint-and-unit`; the whole integration tier of each package it changes and of each package whose tests are built from one (the shard `rest`, with only those packages); the engine's six shards when it touches what the engine depends on; the browser jobs when it touches what their tests are built from. With the label `ci:full`, what the merge queue runs, with all seven shards whatever changed |
+| A pull request, any other change | `lint-and-unit`; the whole integration tier of each package it changes and of each package whose tests are built from one (the shard `rest`, with only those packages); the engine's twelve shards when it touches what the engine depends on; the browser jobs when it touches what their tests are built from. With the label `ci:full`, what the merge queue runs, with all thirteen shards whatever changed |
 | The merge queue, a change of documents only | Nothing more. With nothing under `.claude/`, not even `lint-and-unit` |
 | The merge queue, a change that touches nothing the engine depends on | `lint-and-unit`, the integration shard `rest` (every package but `internal/transcode`) and the browser jobs |
-| The merge queue, any other change | `lint-and-unit`, all seven integration shards and the browser jobs |
+| The merge queue, any other change | `lint-and-unit`, all thirteen integration shards and the browser jobs |
 | A push to `main` | `lint-and-unit` and the CI caches: the change was tested in its merge group |
 | Daily on `main` (02:23 UTC) | Everything, whatever changed |
 
@@ -45,8 +45,9 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 - **The engine's shards also run** for a file no Go package owns (`go.mod`, `test/`, `tools/`, `.github/`, `compat/`), for anything under `internal/testenv/`, for a deleted or renamed file, and when the diff or `go list` fails.
 - **Not seen:** a file an engine test reads, or a program it builds, from a package it does not import. Don't add one.
 - **What a pull request reaches** is worked out the same way, for every package with tests: the compiler's list of what its tests are built from (`go list -deps -test`). A changed `_test.go` file reaches only its own package. A program the code builds with the go command (the server, which `internal/testenv/servertest` builds for the tests that start it) counts as imported by the package that builds it, when the command and its package are written on one line, as `"go", "build"` is; such a line that names no package runs everything, and a command written any other way is not seen. A path no package owns, a deleted or renamed file, and a diff or `go list` that fails run everything, as for the engine. A file one package's tests read from a package they don't import is not seen on the pull request; the merge queue, which runs every package, finds it.
+- **An engine shard runs one test process:** two on a 4-CPU runner starved Postgres and ffmpeg of CPU. `rest` runs four.
 - **A shard with fewer tests than processes** (a pull request's `rest` can be small) runs as one process for each test it shares (`test/integration.sh`).
-- `test/changes.sh <base> <head>` prints the decisions and why, with the checkout at `<head>`. The `changes` job prints them, and the `integration` check says why the six shards did not run and which packages `rest` ran, and fails if a shard that had to run left no record or the shards ran fewer tests than the compiler lists for those packages.
+- `test/changes.sh <base> <head>` prints the decisions and why, with the checkout at `<head>`. The `changes` job prints them, and the `integration` check says why the twelve shards did not run and which packages `rest` ran, and fails if a shard that had to run left no record or the shards ran fewer tests than the compiler lists for those packages.
 - This holds while the merge queue requires every queued entry's checks to pass (grouping `ALLGREEN`). If only a group's last entry had to pass, a later change could carry an earlier one's untested engine change into `main`.
 
 ## The browser tier
@@ -90,6 +91,14 @@ These classes of test caused most of the failures that reached the merge queue.
 ## Recording a failure
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
+
+### 2026-12-04: four engine checks failed on runners where two test processes starved Postgres and ffmpeg
+
+Four engine checks failed in a day, each on a change that did not touch it: the restart checks of `truehd_2/burnt`, `flac_2/plain` and `dts_6/burnt` (run 47323747426, shard 5; the record below of a restarted re-encode), the paused copy and the timed rise (merge-queue run 47347079955, shards 1 and 4; the next record below), and `TestAStoppedHelpersCoresAreFreeBeforeItsNextHeartbeat` (run 47363109122, shard 4: `not true by the bound: the seek's job to run`).
+
+- Cause, the shape of CI: each engine shard ran two test processes on a 4-CPU runner, each with 2 ffmpeg slots and helpers (one 4K re-encode takes 4 cores), beside two Postgres, SeaweedFS and Garage. The rig's 3 s lease, with its 200 ms heartbeat, needs each renewal answered within 100 ms and gives a job up after 2.5 s without one. Shard 5 of run 47323747426 logged 114 heartbeat failures (`transcode heartbeat failed`, each counted once, from its `tests.json`; its console log repeats some, 165 lines). In run 47363109122 the failing check's jobs ran at 0.46 to 0.49x, and one got no helper for `no_room`.
+- Changed: `.github/workflows/ci.yml` deals `internal/transcode` over twelve shards (`0of12` to `11of12`), each one test process; `rest` keeps four. No test script changed. The twelve hold 641 tests, the count `go test -tags integration -list '.*' ./internal/transcode` gives; estimated from `test/shard-times.txt`, each runs 1,398 s (23.3 minutes) of tests, against go test's limit of 45 minutes.
+- Still exposed: the rig's lease. A Postgres pause of 2.5 s still gives a job up, and a test whose viewer only keeps watching gets no replacement. The rig at production's timings (a 10 s lease and 3 s heartbeat; branch `js-348`) is the remaining fix.
 
 ### 2026-12-04: two engine checks lost their job on a starved runner, and their viewers did not ask again
 
