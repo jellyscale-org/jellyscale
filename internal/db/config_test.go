@@ -1,7 +1,6 @@
 package db
 
 import (
-	"maps"
 	"testing"
 )
 
@@ -38,8 +37,8 @@ func TestConnectionConfigHasNoLibraryDefaults(t *testing.T) {
 	if len(connection.Fallbacks) != 0 {
 		t.Errorf("connection has %d fallbacks, want none", len(connection.Fallbacks))
 	}
-	if own := map[string]string{"idle_in_transaction_session_timeout": "5s"}; !maps.Equal(connection.RuntimeParams, own) {
-		t.Errorf("connection has runtime parameters %v, want only the server's own %v", connection.RuntimeParams, own)
+	if len(connection.RuntimeParams) != 0 {
+		t.Errorf("connection has library runtime parameters %v, want none", connection.RuntimeParams)
 	}
 	if connection.TLSConfig == nil || connection.TLSConfig.ServerName != settings.Host {
 		t.Errorf("TLS does not verify the configured host: %v", connection.TLSConfig)

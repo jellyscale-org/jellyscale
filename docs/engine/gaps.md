@@ -58,6 +58,14 @@ These were proven only through the earlier server's routes, command or scanner, 
 | Old and new releases run side by side through an upgrade and a rollback: output versions across two builds, an older worker beside new ones, films read by an older release | `output_version` on rows of two versions in one build | JS-328 | `cmd/jellyscale` `output_version*`; `internal/transcode` `image_burn_upgrade`, and the older-release cases of `one_reaper`, `image_store_runs`, `image_burn_size` |
 | A process told to stop finishes what it is sending, and readiness fails first and only where Postgres can't be reached | Workers stop cleanly | JS-320, JS-328 | `cmd/jellyscale` `failover`, `config_loud` |
 
+## For whoever wires up playback
+
+What a frozen or slow process can still do to the locks playback shares:
+
+- **The sweep's delete of a segment can outlive its lock.** It runs inside the transaction that holds the spec's lock, which is ended after 5 s idle, so a slower delete can remove a segment a new job has just stored.
+- **The asset sweep holds a session lock across a delete.** A frozen sweeper keeps it until its connection dies, and that source's puts, or every font put, wait for it.
+- **A frozen process can queue several transactions on one shared lock** (`helpers`, the check claims'). Each is ended after 5 s in turn, so the others wait 5 s for each.
+
 ## For some films or some moments
 
 - **Dolby Vision profile 5** is always re-encoded, and whether its colours come out right has never been observed.

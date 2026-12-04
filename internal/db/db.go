@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -35,8 +36,10 @@ const DefaultMaxConns = 16
 // startupWait bounds a connection that is accepted but never answers.
 const startupWait = 5 * time.Second
 
-// idleInTransaction ends a session left idle in a transaction, so that a frozen or cut-off process can't keep its locks.
-const idleInTransaction = "5s"
+// idleInTransaction has Postgres end a session left idle in a transaction, so
+// that a frozen or cut-off process can't keep its locks. It is a statement and
+// not a startup parameter, which a pooler refuses.
+const idleInTransaction = "SET idle_in_transaction_session_timeout = '5s'"
 
 // Option changes how Open sets up the pool.
 type Option func(*pgxpool.Config)
@@ -103,13 +106,17 @@ func configFrom(settings Settings) (*pgxpool.Config, error) {
 	connection.Password = settings.Password
 	connection.Database = settings.Name
 	connection.Fallbacks = nil
-	connection.RuntimeParams = map[string]string{"idle_in_transaction_session_timeout": idleInTransaction}
+	connection.RuntimeParams = map[string]string{}
 	connection.SSLCertMode = "disable"
 	connection.SSLNegotiation = ""
 	connection.KerberosSrvName = ""
 	connection.KerberosSpn = ""
 	connection.ConnectTimeout = startupWait
 	connection.DialFunc = (&net.Dialer{Timeout: startupWait}).DialContext
+	connection.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+		_, err := conn.Exec(ctx, idleInTransaction).ReadAll()
+		return err
+	}
 
 	tlsConfig, err := buildTLS(settings.TLS, settings.Host, settings.CAFile)
 	if err != nil {

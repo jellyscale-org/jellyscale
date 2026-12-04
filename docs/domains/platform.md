@@ -27,4 +27,4 @@ Hold domain logic. Leak a backend's types or credentials.
 11. Nothing fails silently: every failure is reported with its reason.
 12. A design states what it costs in network, storage and database as well as CPU, at the scale PRODUCT.md names.
 13. Work a role must finish before it serves is done before it reports ready.
-14. Every connection ends a transaction left idle for more than 5 s (`idle_in_transaction_session_timeout`). No transaction waits on anything but the database while it is open. A worker whose transaction was ended treats it as a failed claim, logs it, and tries again. Reason: a frozen, suspended or cut-off machine must not hold a shared lock, and so stop every other worker or every Play, for longer than one queue wait.
+14. Every connection ends a transaction left idle for more than 5 s (`idle_in_transaction_session_timeout`, set by a statement when it connects), so that a frozen, suspended or cut-off machine keeps no idle transaction's locks. A claim whose transaction was ended has failed: the worker logs it and tries again.
