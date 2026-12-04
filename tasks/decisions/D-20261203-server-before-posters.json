@@ -1,0 +1,12 @@
+{
+  "id": "D-20261203-server-before-posters",
+  "date": "2026-12-03",
+  "by": "product-owner",
+  "task": "JS-307; JS-365",
+  "brief": "Octave puts the lists next and has no ready-made server to try them against (jellyscale-org/octave#546).",
+  "tradeoff": "Posters come one task later.",
+  "serves": "PRODUCT.md, The API: \"Octave always has something to build against once the new contract is published: a working server for every change to it.\"",
+  "decision": "change",
+  "entry": "A server Octave can run (JS-307) moves ahead of posters (JS-365), after title details (JS-364) and the numbers sort (JS-367), on which it depends.",
+  "replaces": []
+}
