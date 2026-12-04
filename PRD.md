@@ -15,7 +15,7 @@ Operators who run it for a household, friends and family, or a community. Viewer
 A milestone is done when its "done when" sentence has been shown. Octave builds its side at the same time, and each milestone names the Octave work it waits on.
 
 **M1. A real app plays a film.** Done when an Octave developer starts jellyscale from main on their own machine with the test films, opens their own build of Octave Web at that server's address in Chromium, signs in and presses Play on a film. A film the browser can play is sent as it is, and the time to the first picture is stated.
-- Tasks: JS-308 (the first of Play's four parts; then JS-370, JS-380, JS-371). Done: JS-307 and, with it, JS-369: Octave can run a server and sign in from its own web build.
+- Tasks: JS-308 (the first of Play's four parts; then JS-370, JS-380, JS-371), JS-383. Done: JS-307 and, with it, JS-369: Octave can run a server and sign in from its own web build.
 - Octave: lists and title pages on the contract (octave#546, #548), and its web player on Play.
 
 **M2. Octave works on a TV and remembers your place.** Done when a TV running Octave is approved from Octave Web on a phone, lists Films with posters and plays a film as it is. A film stopped on the TV then carries on in the browser at the same place, and shows in Continue watching.

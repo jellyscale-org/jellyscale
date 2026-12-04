@@ -8,7 +8,8 @@
     "One playback, device or flood of unknown links can't take what other viewers need; a link already accepted is never held up by unknown-link lookups; the limits on people who aren't signed in still hold.",
     "A device holds at most eight playbacks; a ninth Play ends the oldest.",
     "Proven on Media3 on an Android TV and an Android phone emulator and in Firefox, and in Chromium behind a proxy that ends HTTPS and rewrites the host, with the time to the first picture stated for each.",
-    "Sign-out and end cut every replica within seconds, also while many films play."
+    "Sign-out and end cut every replica within seconds, also while many films play.",
+    "A playback's record is deleted a stated time after it ends."
   ],
   "domains": [
     "Playback",
