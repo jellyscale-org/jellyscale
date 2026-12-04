@@ -12,6 +12,10 @@ jellyscale began as a server for another project's apps. It is now being rebuilt
 
 [docs/status.md](docs/status.md) is kept current.
 
+## Building a client
+
+[docs/client-development.md](docs/client-development.md): one command runs a disposable jellyscale from your checkout, with an identity provider, people and invented films.
+
 ## Documentation
 
 - [PRODUCT.md](PRODUCT.md): what jellyscale is for, and the experience it should give.
