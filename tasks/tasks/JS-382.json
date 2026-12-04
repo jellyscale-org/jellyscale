@@ -24,5 +24,5 @@
   "dependsOn": [
     "JS-308"
   ],
-  "notes": "Also carries the stream role's open-file limit and join rule from JS-306, and the per-link cache and sweeper if the tech lead keeps them (D-20261204-js308-review). The checks for this are already written on JS-308's spec."
+  "notes": "Also carries the stream role's open-file limit and join rule from JS-306, and the per-link cache and sweeper if the tech lead keeps them (D-20261204-js308-review). The checks for this are already written on JS-308's spec. From JS-308's review: add the playbacks indexes the design names (live, by device); look at reducing the store Stat each media request makes (a HEAD on object storage)."
 }

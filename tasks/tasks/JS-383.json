@@ -20,5 +20,5 @@
   "dependsOn": [
     "JS-308"
   ],
-  "notes": "Cost limit: half a day (product manager, 2026-12-04)."
+  "notes": "Cost limit: half a day (product manager, 2026-12-04). The developer doesn't read or copy any password by hand; the stream route comes with the server, with no proxy to set up; the developer page stops saying playback is not built and says how to press Play and what to expect. M1 is done when this lands and an Octave developer presses Play on their own machine."
 }
