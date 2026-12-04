@@ -5,8 +5,11 @@ package playback_test
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 
 	"jellyscale/internal/collection/collectiontest"
@@ -44,6 +47,26 @@ func silent(t *testing.T) []byte {
 	return made(t, ".mkv", "-f", "lavfi", "-i", "color=c=gray:size=320x180:rate=24:duration=2", "-c:v", "libx264", "-preset", "ultrafast")
 }
 
+// startOf is where a film's own clock starts, in milliseconds, as ffprobe reads
+// the file and the server keeps it. ffmpeg 6.1 starts a film with AAC at -23 ms
+// for the sound's priming, and later versions at 0.
+func startOf(t *testing.T, content []byte) int64 {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "film")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	start, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		t.Fatalf("ffprobe gave the start %q: %v", out, err)
+	}
+	return int64(start * 1000)
+}
+
 var (
 	playbackID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	mkvLink    = regexp.MustCompile(`^/api/stream/v1/playbacks/[A-Za-z0-9_-]{43}/film\.mkv$`)
@@ -55,8 +78,10 @@ var (
 // a subtitle it doesn't show and one beside the film are each given a reason. A
 // film with no sound plays.
 func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
+	twin := subtitled(t)
+	start := asJSON(t, startOf(t, twin))
 	deploy := started(t, map[string][]byte{
-		"Twin Tide (2004).mkv":    subtitled(t),
+		"Twin Tide (2004).mkv":    twin,
 		"Twin Tide (2004).en.srt": []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"),
 		"Quiet Tide (2004).mkv":   silent(t),
 	})
@@ -85,7 +110,7 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 	delete(got, "id")
 	delete(got, "link")
 	same(t, "the answer", got, `{"titleId":"`+titleID+`","versionId":"`+film.ID+`","chosen":null,
-		"delivery":"file","mimeType":"video/x-matroska","lengthMs":`+asJSON(t, film.LengthMs)+`,"fileStartMs":0,"startMs":0,
+		"delivery":"file","mimeType":"video/x-matroska","lengthMs":`+asJSON(t, film.LengthMs)+`,"fileStartMs":`+start+`,"startMs":`+start+`,
 		"how":{"as":"as-it-is","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"},
 			"sound":{"sent":"as-it-is"},"container":{"sent":"as-it-is"},"why":[]},
 		"audio":[{"trackId":"`+audio[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
@@ -211,9 +236,10 @@ func TestPlayChoosesAVersionThatPlaysAsItIsThenTheLargerPicture(t *testing.T) {
 // start before the film's clock begins is refused, and one past its end is
 // taken as the end.
 func TestPlayStartsWhereTheAppAsks(t *testing.T) {
-	// The film's own clock starts at 2 s.
+	// The film's own clock starts at 2 s, less the sound's priming on some ffmpeg.
 	late := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=olive:size=320x180:rate=24:duration=2",
 		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-output_ts_offset", "2")
+	start := startOf(t, late)
 	deploy := started(t, map[string][]byte{"Late Tide (2004).mkv": late})
 	titleID := deploy.filmID("Late Tide")
 	film := deploy.onlyVersion(titleID)
@@ -223,16 +249,16 @@ func TestPlayStartsWhereTheAppAsks(t *testing.T) {
 		StartMs     int64 `json:"startMs"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "startMs": 3000, "device": phone()}), http.StatusCreated, &got)
-	if got.FileStartMs != 2000 || got.StartMs != 3000 {
-		t.Errorf("asked to start at 3000: fileStartMs %d, startMs %d; want 2000 and 3000", got.FileStartMs, got.StartMs)
+	if got.FileStartMs != start || got.StartMs != 3000 {
+		t.Errorf("asked to start at 3000: fileStartMs %d, startMs %d; want %d and 3000", got.FileStartMs, got.StartMs, start)
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": phone()}), http.StatusCreated, &got)
-	if got.StartMs != 2000 {
-		t.Errorf("asked for no start: startMs %d, want the film's own start, 2000", got.StartMs)
+	if got.StartMs != start {
+		t.Errorf("asked for no start: startMs %d, want the film's own start, %d", got.StartMs, start)
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "startMs": 999999, "device": phone()}), http.StatusCreated, &got)
-	if got.StartMs != 2000+film.LengthMs {
-		t.Errorf("asked to start past the end: startMs %d, want its end, %d", got.StartMs, 2000+film.LengthMs)
+	if got.StartMs != start+film.LengthMs {
+		t.Errorf("asked to start past the end: startMs %d, want its end, %d", got.StartMs, start+film.LengthMs)
 	}
 	wantRefused(t, "a start before the film's clock begins",
 		deploy.play(deploy.credential, map[string]any{"titleId": titleID, "startMs": 1000, "device": phone()}),
