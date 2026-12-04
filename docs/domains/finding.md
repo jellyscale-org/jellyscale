@@ -21,4 +21,4 @@ Read a title without a viewer; write a title; rank by other people's viewing.
 3. Nothing is ranked or hidden by what other people watch. A suggestion comes from the titles themselves and from the viewer, and shows its reason.
 4. Films and Shows hold everything the viewer may see, however the operator keeps the files.
 5. Lists filter and sort on stored facts. An answer is shaped at the edge.
-6. A cursor carries only the values its sort orders by. A name or year cursor also carries the sort rule it was made under, and one made under another rule is refused as `list-changed` with `reload`.\n
+6. A cursor carries only the values its sort orders by. A name or year cursor also carries the sort rule it was made under, and one made under another rule is refused as `list-changed` with `reload`.

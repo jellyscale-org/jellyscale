@@ -54,7 +54,7 @@ func byValue(run string) string {
 // is found under: #, A to Z, or other.
 func sortFacts(name string) (sortName, group string) {
 	// Lower case again: decomposing a sign such as № gives capitals.
-	decomposed := strings.ToLower(norm.NFKD.String(strings.ToLower(name)))
+	decomposed := strings.ToLower(norm.NFKD.String(numbersApart(strings.ToLower(name))))
 	read := strings.Map(sortRune, sortLetters.Replace(strings.Map(withoutAccents, decomposed)))
 	var words []string
 	for _, word := range strings.Fields(read) {
@@ -71,6 +71,33 @@ func sortFacts(name string) (sortName, group string) {
 		sortName = strings.ToValidUTF8(sortName[:SortNameBytes], "")
 	}
 	return sortName, groupOf(sortName)
+}
+
+// numbersApart puts a space where decomposing would join two numbers into one:
+// beside a character that reads as digits without being one, such as ½ or ².
+// Forms of a digit, such as a full-width one, are digits and still join.
+func numbersApart(name string) string {
+	var apart strings.Builder
+	var afterNumber, afterDigit bool // What the last character that is seen read as and was.
+	for _, letter := range name {
+		read := strings.Map(sortRune, strings.Map(withoutAccents, norm.NFKD.String(string(letter))))
+		if read == "" {
+			apart.WriteRune(letter)
+			continue
+		}
+		digit := unicode.IsDigit(letter)
+		if afterNumber && isNumeral(rune(read[0])) && !(digit && afterDigit) {
+			apart.WriteByte(' ')
+		}
+		apart.WriteRune(letter)
+		afterNumber, afterDigit = isNumeral(rune(read[len(read)-1])), digit
+	}
+	return apart.String()
+}
+
+// isNumeral is a digit that counts by its value in a sort name.
+func isNumeral(letter rune) bool {
+	return letter >= '0' && letter <= '9'
 }
 
 func withoutAccents(letter rune) rune {
