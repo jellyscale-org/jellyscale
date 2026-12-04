@@ -41,17 +41,9 @@ Then, as already decided (D-20261128-outside-metadata), titles' information from
 3. **More machines, more viewers, shown as counts.** With a given number of workers, the server takes the conversions it says it has room for and tells the next viewer plainly that it is busy. One more worker, with no restart, lets more start (JS-376, M6).
 4. **The cluster grows and shrinks by itself on Kubernetes.** Stage 6 (JS-328).
 
-## Are we on time?
+## Progress
 
-No date has been set, so we can't be late yet. The facts:
-- The product was reset on 27 November. The new server's first change merged on 28 November.
-- 16 tasks (132 criteria) merged in seven days. None has been used by a real app or device. No film plays yet.
-- The biggest task took longest: JS-304, with 18 criteria, ran from 30 November to 2 December. Every task is now at most five criteria.
-- How long a task takes to build hasn't been logged since the reset. Unmeasured.
-
-**A floor, not a forecast:** at about one small task a day per builder, as on 3 and 4 December, M1 is one task away (JS-308), and M2 about seven per builder. Play is the first work with real players, and the video engine isn't wired for it yet. The real pace is unmeasured until JS-308 lands.
-
-**How we judge it:** you set a date for each milestone, or decide there is none. Each week the product manager reports, for each milestone, the tasks done and left and the date its "done when" was shown. A milestone is on time if it is shown by its date.
+There are no due dates. A milestone is done when its "done when" has been shown; until then the product manager keeps what is done and left for it.
 
 ## Priority
 
