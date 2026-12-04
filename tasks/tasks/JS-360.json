@@ -18,6 +18,6 @@
   "small": false,
   "status": "todo",
   "dependsOn": [],
-  "notes": "Found by the review of 2026-12-02. Wanted before the new server first runs on the test installation. A library's error text can carry an address or a path: how it is made safe is the tech lead's.",
+  "notes": "Found by the review of 2026-12-02. Wanted before the new server first runs on the test installation. A library's error text can carry an address or a path: how it is made safe is the tech lead's. Parked on its branch (js-360). Before it lands, a badly malformed reply from the identity provider's token endpoint (a non-number expires_in, no HTTP status line, a header without a colon) must not put its text into a detailed log, since the library's parse error quotes it and can carry a token (D-20261204-detailed-logs). Seen with a fake provider only. The fix is in people's provider code, with one test.",
   "priority": "P3"
 }
