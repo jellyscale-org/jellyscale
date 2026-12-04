@@ -5,9 +5,9 @@
   "priority": "P0",
   "description": "Serves PRODUCT.md: \"Seeking and resuming just work … the picture, sound and subtitles are right from the first frame\" and \"Failures are invisible.\"",
   "acceptanceCriteria": [
-    "A run that starts partway through a film cuts every segment where an unbroken run would, frame for frame, with its sound in step.",
-    "Joins after a seek into stored segments, after a helper's chunk and after a failover play with no doubled or missing frame and no gap in sound.",
-    "The checks that compare runs fail on a restart counting from its own first frame, and pass when a test's lease is lost."
+    "A run that starts partway through a film whose picture and sound start together cuts every segment where an unbroken run would, frame for frame, with its sound in step, at constant and variable frame rates.",
+    "Every film that could be restarted before still can.",
+    "The checks that compare runs fail on a restart that counts from its own first frame, and pass when a test's lease is lost."
   ],
   "domains": [
     "Making"

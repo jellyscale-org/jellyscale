@@ -25,7 +25,7 @@ A milestone is done when its "done when" sentence has been shown. Octave builds 
 **M3. First proof that it scales.** Done when, with two copies of every part running, stopping any one machine while films play as they are costs viewers at most a moment of buffering. Tasks: JS-375, and JS-380 (films already playing go on through a database outage).
 
 **M4. Any film plays.** Done when a Dolby Vision or HDR rip, a DVD rip with image subtitles and an AV1 release each play on a TV, a phone and a browser, in the languages the viewer chose.
-- Tasks: JS-371, JS-342, JS-381, JS-312 to JS-316, JS-345.
+- Tasks: JS-371, JS-342, JS-381, JS-385, JS-312 to JS-316, JS-345.
 - Octave: playing converted streams and subtitles.
 
 **M5. Stage 1 done: the test installation moves over.** Done when its people sign in to the new server, find their history, and you approve the switch.
