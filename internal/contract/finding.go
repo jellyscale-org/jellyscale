@@ -1,0 +1,152 @@
+package contract
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"jellyscale/internal/finding"
+)
+
+const defaultLimit = 60
+
+func init() {
+	registerIn("finding.json", "listFilms", listing("listFilms", finding.Films, "films", filmAnswer))
+	registerIn("finding.json", "listShows", listing("listShows", finding.Shows, "shows", showAnswer))
+	registerIn("finding.json", "listFilmLetters", letterIndex("listFilmLetters", finding.Films))
+	registerIn("finding.json", "listShowLetters", letterIndex("listShowLetters", finding.Shows))
+	registerIn("finding.json", "getTitle", (*Server).getTitle)
+}
+
+// film and show are list entries. No release serves posters yet, so poster is
+// always null.
+type film struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Label  *string `json:"label"`
+	Year   *int    `json:"year"`
+	Poster *string `json:"poster"`
+}
+
+type show struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Year   *int    `json:"year"`
+	Poster *string `json:"poster"`
+}
+
+func filmAnswer(entry finding.Entry) any {
+	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year}
+}
+
+func showAnswer(entry finding.Entry) any {
+	return show{ID: entry.ID, Name: entry.Name, Year: entry.Year}
+}
+
+func findingViewer(request *http.Request) finding.Viewer {
+	return finding.Viewer{AccountID: viewerOf(request).AccountID}
+}
+
+func listing(operation string, kind finding.Kind, field string, shape func(finding.Entry) any) handler {
+	return func(server *Server, writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+		query, ok := listQuery(request.URL.RawQuery)
+		if !ok {
+			server.refuse(writer, "invalid-request", "")
+			return
+		}
+		page, err := finding.List(request.Context(), server.deps.DB, findingViewer(request), kind, query)
+		if err != nil {
+			server.refuseFinding(writer, operation, err)
+			return
+		}
+		entries := make([]any, len(page.Entries))
+		for index, entry := range page.Entries {
+			entries[index] = shape(entry)
+		}
+		var next *string
+		if page.Next != "" {
+			next = &page.Next
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{field: entries, "next": next})
+	}
+}
+
+func letterIndex(operation string, kind finding.Kind) handler {
+	return func(server *Server, writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+		query, ok := onceEach(request.URL.RawQuery, "order")
+		if !ok {
+			server.refuse(writer, "invalid-request", "")
+			return
+		}
+		order := "asc"
+		if given, sent := query["order"]; sent {
+			order = given[0]
+		}
+		letters, err := finding.Letters(request.Context(), server.deps.DB, findingViewer(request), kind, order)
+		if err != nil {
+			server.refuseFinding(writer, operation, err)
+			return
+		}
+		answer := make([]map[string]string, len(letters))
+		for index, letter := range letters {
+			answer[index] = map[string]string{"letter": letter.Letter, "from": letter.From}
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"letters": answer})
+	}
+}
+
+func (server *Server) refuseFinding(writer http.ResponseWriter, operation string, err error) {
+	if errors.Is(err, finding.ErrNotFound) {
+		server.refuse(writer, "title-not-found", "")
+		return
+	}
+	if errors.Is(err, finding.ErrInvalid) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	server.refuseError(writer, operation, err)
+}
+
+// onceEach reads the declared parameters, refusing one given twice.
+func onceEach(rawQuery string, declared ...string) (url.Values, bool) {
+	query, err := parseDeclaredQuery(rawQuery, declared...)
+	if err != nil {
+		return nil, false
+	}
+	for _, given := range query {
+		if len(given) != 1 {
+			return nil, false
+		}
+	}
+	return query, true
+}
+
+// listQuery reads a list's parameters. finding checks the values it knows.
+func listQuery(rawQuery string) (finding.Query, bool) {
+	values, ok := onceEach(rawQuery, "sort", "order", "from", "limit")
+	if !ok {
+		return finding.Query{}, false
+	}
+	query := finding.Query{Sort: "name", Order: "asc", Limit: defaultLimit}
+	if given, sent := values["sort"]; sent {
+		query.Sort = given[0]
+	}
+	if given, sent := values["order"]; sent {
+		query.Order = given[0]
+	}
+	if given, sent := values["from"]; sent {
+		query.From = given[0]
+		if query.From == "" {
+			return finding.Query{}, false
+		}
+	}
+	if given, sent := values["limit"]; sent {
+		limit, err := strconv.Atoi(given[0])
+		if err != nil || strconv.Itoa(limit) != given[0] {
+			return finding.Query{}, false
+		}
+		query.Limit = limit
+	}
+	return query, true
+}

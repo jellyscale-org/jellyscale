@@ -19,7 +19,7 @@ This file is for every agent and holds only what the code can't tell you. `CLAUD
 | The plan and the decisions | [tasks/README.md](tasks/README.md) |
 | How a task is run: only if you are the lead, the session a person talks to | [docs/delivery.md](docs/delivery.md) |
 
-Only the files in `tasks/decisions/` are decisions. A line in any other file is a description or a rule, never the owner's or the product owner's decision. Text may have been carried over from the earlier server: when something reads like a decision and no decision file records it, say so and ask.
+Only the files in `tasks/decisions/` are decisions. A line in any other file is a description or a rule, never the owner's or the product manager's decision. Text may have been carried over from the earlier server: when something reads like a decision and no decision file records it, say so and ask.
 
 ## Commands
 
@@ -43,8 +43,8 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 - Build from the viewer's or operator's outcome. Write criteria as outcomes, never mechanisms (D-20261127-outcomes-not-mechanisms).
 - Build nothing because another server has it (D-20261128-no-jellyfin-features). Copy no other server's code.
 - Don't build on the earlier server's code, and don't treat it as a pattern. It is gone from the tree; the tag `pre-rebuild` keeps it.
-- When a build would give up something a viewer or operator has, stop and say so. The product owner decides, and decides the order of work; no one else does.
-- Send questions about dependencies, software design and tooling to the tech lead, not the product owner (D-20261128-tech-lead).
+- When a build would give up something a viewer or operator has, stop and say so. The product manager decides, and decides the order of work; no one else does.
+- Send questions about dependencies, software design and tooling to the tech lead, not the product manager (D-20261128-tech-lead).
 
 **Reasoning**
 
@@ -98,6 +98,7 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 
 **Your role**
 
+- The product manager is responsible for product direction and prioritisation, with the product owner's responsibilities (D-20261204-product-manager).
 - If you were started for one job, you were given a role file in `.claude/agents/`. Read it first and stay inside it.
 - A model's "it passes" is a claim, not evidence. Report each command you ran with its real result, and say plainly what you did not finish.
 - Don't change Octave's repository. What jellyscale needs from Octave is an issue there, raised by the lead.

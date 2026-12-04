@@ -1,0 +1,233 @@
+// Package finding reads titles for a viewer: the Films and Shows lists, where
+// each first letter starts in them, and one title's details.
+package finding
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// MaxLimit is the largest page of a list.
+const MaxLimit = 200
+
+// ErrInvalid is a sort, order, limit or cursor this server won't accept.
+var ErrInvalid = errors.New("invalid list request")
+
+// Viewer is who titles are read for. Every account may see the whole collection,
+// so nothing is narrowed by it yet; no read is made without one.
+type Viewer struct{ AccountID string }
+
+// Kind is what a list holds.
+type Kind string
+
+const (
+	Films Kind = "film"
+	Shows Kind = "show"
+)
+
+// Query asks for one page of a list.
+type Query struct {
+	Sort  string // name, year or added.
+	Order string // asc or desc.
+	From  string // The cursor the page starts at, "" for the start of the list.
+	Limit int
+}
+
+// Entry is a title as a list holds it.
+type Entry struct {
+	ID    string
+	Name  string
+	Label *string // The cut or part; nil for none.
+	Year  *int    // nil for none.
+}
+
+// Page is a part of a list.
+type Page struct {
+	Entries []Entry
+	Next    string // The cursor of the first entry after the page, "" at the end.
+}
+
+// Letter is where the titles under one first letter start.
+type Letter struct {
+	Letter string // #, A to Z, or other.
+	From   string
+}
+
+// direction is how an order reads its keys. An undated title's year reads as
+// undated, which puts it last.
+type direction struct {
+	keyword  string
+	atOrPast string
+	undated  int32
+}
+
+var directions = map[string]direction{
+	"asc":  {keyword: "ASC", atOrPast: ">=", undated: 10000},
+	"desc": {keyword: "DESC", atOrPast: "<=", undated: 0},
+}
+
+var sorts = []string{"name", "year", "added"}
+
+// Only the start of a label orders titles, which bounds a cursor. labelKey is
+// written as the indexes have it.
+const (
+	labelRunes = 40
+	labelKey   = `left(label, 40) COLLATE "C"`
+)
+
+// key is a column a list is ordered by, and a position's value of it.
+type key struct {
+	column string
+	value  any
+}
+
+// keys are a sort's columns, each as an index of the migrations has it.
+func (at position) keys(sort string, way direction) []key {
+	year := at.Year
+	if year == 0 {
+		year = way.undated
+	}
+	byName := key{"sort_name", at.Name}
+	byYear := key{fmt.Sprintf("COALESCE(year, %d)", way.undated), year}
+	byLabel := key{labelKey, at.Label}
+	byID := key{"id", at.ID}
+	switch sort {
+	case "year":
+		return []key{byYear, byName, byLabel, byID}
+	case "added":
+		return []key{{"added_order", at.Added}, byID}
+	}
+	return []key{byName, byYear, byLabel, byID}
+}
+
+func orderBy(keys []key, way direction) string {
+	var columns []string
+	for _, each := range keys {
+		columns = append(columns, each.column+" "+way.keyword)
+	}
+	return strings.Join(columns, ", ")
+}
+
+// listed is the titles of a kind that a list holds. The kind is written into the
+// statement, never taken from a request, so that the partial indexes serve it.
+func listed(kind Kind) string {
+	return fmt.Sprintf("kind = '%s' AND hidden_since IS NULL AND merged_into IS NULL", kind)
+}
+
+// The id is renamed, so that ORDER BY id means the column and its index.
+const columns = `id::text AS shown_id, name, NULLIF(label, '') AS shown_label, year,
+	COALESCE(sort_name, '') AS read_name, ` + labelKey + ` AS label_key, added_order`
+
+// row is a listed title with the position a cursor names it by.
+type row struct {
+	entry Entry
+	at    position
+}
+
+func (found *row) targets() []any {
+	return []any{&found.entry.ID, &found.entry.Name, &found.entry.Label, &found.entry.Year,
+		&found.at.Name, &found.at.Label, &found.at.Added}
+}
+
+// cursor names where the title is in a sort and order.
+func (found row) cursor(sort, order string) (string, error) {
+	at := found.at
+	at.Sort, at.Order, at.ID = sort, order, found.entry.ID
+	if found.entry.Year != nil {
+		at.Year = int32(*found.entry.Year)
+	}
+	return at.encode()
+}
+
+// List is one page of the viewer's films or shows.
+func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Query) (Page, error) {
+	way, known := directions[query.Order]
+	if !known || !slices.Contains(sorts, query.Sort) || query.Limit < 1 || query.Limit > MaxLimit {
+		return Page{}, ErrInvalid
+	}
+	statement := "SELECT " + columns + " FROM items WHERE " + listed(kind)
+	var values []any
+	if query.From != "" {
+		at, err := decode(query.From, query.Sort, query.Order)
+		if err != nil {
+			return Page{}, err
+		}
+		var names, places []string
+		for _, each := range at.keys(query.Sort, way) {
+			values = append(values, each.value)
+			names = append(names, each.column)
+			places = append(places, fmt.Sprintf("$%d", len(values)))
+		}
+		statement += fmt.Sprintf(" AND (%s) %s (%s)", strings.Join(names, ", "), way.atOrPast, strings.Join(places, ", "))
+	}
+	// One more than the page says where the next one starts.
+	values = append(values, query.Limit+1)
+	statement += fmt.Sprintf(" ORDER BY %s LIMIT $%d", orderBy(position{}.keys(query.Sort, way), way), len(values))
+
+	rows, err := pool.Query(ctx, statement, values...)
+	if err != nil {
+		return Page{}, err
+	}
+	var found []row
+	var next row
+	_, err = pgx.ForEachRow(rows, next.targets(), func() error {
+		found = append(found, next)
+		next = row{}
+		return nil
+	})
+	if err != nil {
+		return Page{}, err
+	}
+	page := Page{Entries: []Entry{}}
+	for index, each := range found {
+		if index == query.Limit {
+			page.Next, err = each.cursor(query.Sort, query.Order)
+			return page, err
+		}
+		page.Entries = append(page.Entries, each.entry)
+	}
+	return page, nil
+}
+
+// letterGroups are the first letters in ascending name order.
+var letterGroups = strings.Fields("# A B C D E F G H I J K L M N O P Q R S T U V W X Y Z other")
+
+// Letters says where each first letter that holds a title starts in the list by
+// name, in the order asked for.
+func Letters(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, order string) ([]Letter, error) {
+	way, known := directions[order]
+	if !known {
+		return nil, ErrInvalid
+	}
+	groups := slices.Clone(letterGroups)
+	if order == "desc" {
+		slices.Reverse(groups)
+	}
+	// One index probe for each group.
+	statement := fmt.Sprintf(`SELECT wanted.letter, first.* FROM unnest($1::text[]) WITH ORDINALITY AS wanted(letter, place)
+		CROSS JOIN LATERAL (SELECT %s FROM items WHERE %s AND sort_group = wanted.letter ORDER BY %s LIMIT 1) AS first
+		ORDER BY wanted.place`, columns, listed(kind), orderBy(position{}.keys("name", way), way))
+	rows, err := pool.Query(ctx, statement, groups)
+	if err != nil {
+		return nil, err
+	}
+	letters := []Letter{}
+	var letter string
+	var first row
+	_, err = pgx.ForEachRow(rows, append([]any{&letter}, first.targets()...), func() error {
+		from, err := first.cursor("name", order)
+		if err != nil {
+			return err
+		}
+		letters = append(letters, Letter{Letter: letter, From: from})
+		first = row{}
+		return nil
+	})
+	return letters, err
+}

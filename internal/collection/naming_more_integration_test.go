@@ -30,14 +30,14 @@ func TestAFileOfSeveralEpisodesIsListedOnceSayingWhich(t *testing.T) {
 		return fixture{show + "/Season 01/" + key, episode(show, -1, 1, number, number, "", name)}
 	}
 	runNaming(t, []fixture{
-		many("Me Dash", "Me Dash S01E01-02.mkv", 2, "1-2", "Episode 1"),
+		many("Me Dash", "Me Dash S01E01-02.mkv", 2, "1-2", ""),
 		many("Me Three", "Me Three S01E01-02-03 - Trio.mkv", 3, "1-3", "Trio"),
 		many("Me Spaced", "Me Spaced S01E01 - E02 - Pair.mkv", 2, "1-2", "Pair"),
-		many("Me Cross", "Me Cross 1x01-1x02.mkv", 2, "1-2", "Episode 1"),
-		many("Me Run", "Me.Run.S01E01E02E03.1080p.mkv", 3, "1-3", "Episode 1"),
-		many("Me Full", "Me Full S01E01-S01E02.mkv", 2, "1-2", "Episode 1"),
+		many("Me Cross", "Me Cross 1x01-1x02.mkv", 2, "1-2", ""),
+		many("Me Run", "Me.Run.S01E01E02E03.1080p.mkv", 3, "1-3", ""),
+		many("Me Full", "Me Full S01E01-S01E02.mkv", 2, "1-2", ""),
 		one("Me Hours", "Me Hours S01E02 - 24 Hours.mkv", 2, "24 Hours"),
-		one("Me Size", "Me Size S01E01-720p.mkv", 1, "Episode 1"),
+		one("Me Size", "Me Size S01E01-720p.mkv", 1, ""),
 		one("Me Days", "Me Days - 1x03 - 100 Days.mkv", 3, "100 Days"),
 	}, nil)
 }
