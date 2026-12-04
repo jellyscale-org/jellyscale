@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/safelog"
 )
 
 // commitCheck records the end of a check in one transaction, if it may still
@@ -42,7 +44,7 @@ func (reader *Reader) commitCheck(ctx context.Context, job checkJob, record func
 		return record(ctx, tx, reason)
 	})
 	if err != nil {
-		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "error", err)
+		slog.Warn("recording the end of a check failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
 		reader.abandonCheck(giveBack, job)
 	}
 }
@@ -182,16 +184,16 @@ func (reader *Reader) storeAttempt(ctx context.Context, tx pgx.Tx, job checkJob,
 	switch {
 	case found.readError != nil:
 		reason, limit := readingFailure(found.readError)
-		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, reason, limit)
+		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, reason, limit, found.readError)
 	case found.probe.Picture == nil:
-		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, "no-picture", "")
+		return storeFailure(ctx, tx, job.location, target.id, target.heldReading, "no-picture", "", nil)
 	}
 	return storeFacts(ctx, tx, target.id, target.heldReading, found.probe)
 }
 
 func giveUpRecheck(ctx context.Context, tx pgx.Tx, job checkJob, found examined) error {
 	slog.Warn("a film could not be read again after a limit was raised", "location", job.location, "copy", job.sourceID,
-		"error", found.readError)
+		"detail", safelog.Cause(found.readError))
 	_, err := tx.Exec(ctx, `UPDATE readings r SET unfingerprinted_revision = $2 FROM media_sources m
 		WHERE m.id = $1::uuid AND r.id = m.reading_id`, job.sourceID, limitsRevision())
 	if err != nil {

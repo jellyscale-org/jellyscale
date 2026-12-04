@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"jellyscale/internal/safelog"
 )
 
 const (
@@ -64,7 +66,7 @@ func (location *Posix) Check(ctx context.Context) string {
 	case errors.As(err, &errno):
 		return unix.ErrnoName(errno)
 	case err != nil:
-		return err.Error() // The caller gave up.
+		return safelog.Cause(err) // The caller gave up.
 	case !info.IsDir():
 		return "it is not a folder"
 	}
@@ -157,7 +159,7 @@ func (location *Posix) fail(err error) error {
 	case errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTEMPTY):
 		kind = ErrBadKey // A folder's key was written.
 	}
-	return report(&fault{kind: kind, location: location.Name, cause: cause})
+	return report(&fault{kind: kind, location: location.Name, cause: cause, detail: safelog.Cause(err)})
 }
 
 func (location *Posix) notFound() error { return &fault{kind: ErrNotFound, location: location.Name} }
@@ -191,7 +193,7 @@ func (location *Posix) unreachable(err error) error {
 	if errors.As(err, &errno) {
 		cause = unix.ErrnoName(errno)
 	}
-	return &fault{kind: ErrUnreachable, location: location.Name, cause: cause}
+	return &fault{kind: ErrUnreachable, location: location.Name, cause: cause, detail: safelog.Cause(err)}
 }
 
 // onRoot makes a disk call on the location's folder.

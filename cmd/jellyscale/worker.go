@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
+	"jellyscale/internal/safelog"
 	"jellyscale/internal/transcode"
 )
 
@@ -32,6 +34,7 @@ func runWorker(args []string) {
 
 	path := configFlag(args)
 	cfg := readConfig(path)
+	configureLogs(cfg)
 	password := databasePassword()
 	credentials, problems := checkLocations(path, cfg)
 	if len(problems) > 0 {
@@ -55,7 +58,7 @@ func runWorker(args []string) {
 		refuse(err.Error())
 	}
 	if err != nil {
-		refuse("Not started: the worker could not be recorded in the database. Check Postgres, then start again.")
+		refuse(db.StepRefusal(err, "recording the worker in the database", contract.Location()))
 	}
 	reporting := make(chan struct{})
 	go func() {
@@ -64,7 +67,7 @@ func runWorker(args []string) {
 	}()
 	queued, err := collection.RequestAtStart(ctx, pool)
 	if err != nil {
-		refuse("Not started: the scan at start could not be queued. Check Postgres, then start again.")
+		refuse(db.StepRefusal(err, "queueing the scan at start", contract.Location()))
 	}
 	fmt.Println(queued)
 	fmt.Println("Ready: jellyscale worker.")
@@ -86,7 +89,7 @@ func runWorker(args []string) {
 	leaving, cancel := context.WithTimeout(context.Background(), removeBound)
 	defer cancel()
 	if err := node.Remove(leaving, pool); err != nil {
-		slog.Warn("the stopping worker stays recorded until it is found silent")
+		slog.Warn("the stopping worker stays recorded until it is found silent", "detail", safelog.Cause(err))
 	}
 }
 
@@ -101,7 +104,7 @@ func keepReporting(ctx context.Context, pool *pgxpool.Pool, node transcode.Worke
 		case <-ticker.C:
 		}
 		if err := node.Renew(ctx, pool); err != nil && ctx.Err() == nil {
-			slog.Warn("the worker could not say it is running")
+			slog.Warn("the worker could not say it is running", "detail", safelog.Cause(err))
 		}
 	}
 }

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/safelog"
 	"jellyscale/internal/store"
 )
 
@@ -60,7 +60,7 @@ func (reader *Reader) check(ctx context.Context, job checkJob) {
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The copy may be another worker's now.
 	case errors.Is(err, errOurFault):
-		slog.Warn("checking a file failed", "location", job.location, "copy", job.sourceID, "error", err)
+		slog.Warn("checking a file failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
 		reader.abandonCheck(record, job)
 	case errors.Is(err, errMovedOn):
 		reader.uncheckMovedOn(record, job, found.token)
@@ -81,7 +81,7 @@ func (reader *Reader) check(ctx context.Context, job checkJob) {
 		reader.finishCheckFault(record, job, storeReason(err))
 		reader.uncheckChanged(record, job.copyJob, found.token, err)
 	case err != nil:
-		slog.Warn("checking a file failed", "location", job.location, "copy", job.sourceID, "error", err)
+		slog.Warn("checking a file failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
 		reader.finishCheckFault(record, job, "read-failed")
 	default:
 		reader.finishCheck(record, job, found)
@@ -95,7 +95,7 @@ func (reader *Reader) examine(ctx context.Context, job checkJob) (found examined
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("checking a film crashed", "location", job.location, "copy", job.sourceID,
-				"crash", crashed, "stack", string(debug.Stack()))
+				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames())
 			err = errCrashed
 		}
 	}()
@@ -197,6 +197,6 @@ func (reader *Reader) uncheckChanged(ctx context.Context, job copyJob, token str
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	if err := Uncheck(ctx, reader.Pool, job.sourceID, token); err != nil {
-		slog.Warn("unchecking a changed file failed", "location", job.location, "copy", job.sourceID, "error", err)
+		slog.Warn("unchecking a changed file failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
 	}
 }

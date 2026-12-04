@@ -127,33 +127,32 @@ func migrationBody(revision int) ([]byte, error) {
 func checkMigrations() error {
 	entries, err := fs.ReadDir(migrationSource, "migrations")
 	if err != nil {
-		return badMigrationFiles()
+		return badMigrationFiles("migration files could not be read")
 	}
 	seen := map[int]bool{}
 	latest := 0
 	for _, entry := range entries {
 		number, _, ok := strings.Cut(entry.Name(), "_")
 		if entry.IsDir() || !ok || len(number) != 4 {
-			return badMigrationFiles()
+			return badMigrationFiles("badly named migration file")
 		}
 		revision, err := strconv.Atoi(number)
 		if err != nil || revision < 1 || seen[revision] {
-			return badMigrationFiles()
+			return badMigrationFiles("repeated or invalid migration revision")
 		}
 		seen[revision] = true
 		latest = max(latest, revision)
 	}
 	for revision := 1; revision <= latest; revision++ {
 		if !seen[revision] {
-			return badMigrationFiles()
+			return badMigrationFiles("missing migration revision")
 		}
 	}
 	return nil
 }
 
-func badMigrationFiles() error {
-	cause, advice := unexpectedCause(here(1))
-	return stepRefusal(cause, "checking the database", advice)
+func badMigrationFiles(reason string) error {
+	return stepRefusal(fmt.Sprintf("the embedded migration files are invalid (%s) at %s", reason, here(1)), "checking the database", "Report it with its location.")
 }
 
 func latestRevision() (int, error) {

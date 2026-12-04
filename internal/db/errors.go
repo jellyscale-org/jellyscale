@@ -1,13 +1,22 @@
 package db
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sys/unix"
+
+	"jellyscale/internal/safelog"
 )
 
 const (
@@ -56,25 +65,103 @@ func connectRefusal(err error, settings Settings) error {
 			return named(fmt.Sprintf("database %s does not exist. Create it, or point database.name at one that does", settings.Name))
 		}
 		if strings.HasPrefix(pgErr.Code, "08") {
-			return cannotReach(settings)
+			return cannotReach(err, settings)
 		}
 		cause, advice := fixedCause(pgErr.Code)
 		return stepRefusal(cause, "connecting to Postgres", advice)
 	}
 
-	message := strings.ToLower(err.Error())
-	if settings.TLS != "disable" && (strings.Contains(message, "tls") || strings.Contains(message, "x509") || strings.Contains(message, "certificate")) {
-		return tlsRefusal(settings)
+	if settings.TLS != "disable" {
+		if reason, advice, ok := tlsFailureReason(err, settings.Host); ok {
+			return tlsRefusalWith(settings, reason, advice)
+		}
 	}
-	return cannotReach(settings)
+	return cannotReach(err, settings)
 }
 
-func cannotReach(settings Settings) error {
+func cannotReach(err error, settings Settings) error {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return named(fmt.Sprintf("cannot reach Postgres at %s:%d: the host refused the connection. Check database.host, database.port and that Postgres is running", settings.Host, settings.Port))
+	case errors.As(err, &dnsErr):
+		return named(fmt.Sprintf("cannot reach Postgres at %s:%d: the host name could not be resolved. Check database.host and DNS", settings.Host, settings.Port))
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		return named(fmt.Sprintf("cannot reach Postgres at %s:%d: it did not answer within 5 seconds. Check database.host, database.port, firewalls and that Postgres is running", settings.Host, settings.Port))
+	}
+	if detail := safelog.Cause(err); detail != "" {
+		return named(fmt.Sprintf("cannot reach Postgres at %s:%d: %s. Check database.host, database.port and that Postgres is running", settings.Host, settings.Port, detail))
+	}
 	return named(fmt.Sprintf("cannot reach Postgres at %s:%d. Check database.host, database.port and that Postgres is running", settings.Host, settings.Port))
 }
 
-func tlsRefusal(settings Settings) error {
-	return named(fmt.Sprintf("the TLS connection to Postgres failed with database.tls set to %s. Check database.caFile and the server's certificate. The connection is not retried without TLS", settings.TLS))
+func caFileRefusal(err error, settings Settings) error {
+	if errors.Is(err, errBadCAFile) {
+		return named("database.caFile holds no valid PEM certificate. Check database.caFile")
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return named("cannot read database.caFile: it does not exist. Check database.caFile")
+	case errors.Is(err, os.ErrPermission):
+		return named("cannot read database.caFile: permission is denied. Check database.caFile")
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		if name := unix.ErrnoName(errno); name != "" {
+			return named(fmt.Sprintf("cannot read database.caFile: %s. Check database.caFile", name))
+		}
+	}
+	if reason, advice, ok := tlsFailureReason(err, settings.Host); ok {
+		return tlsRefusalWith(settings, reason, advice)
+	}
+	return tlsRefusalWith(settings, safelog.Cause(err), "Check database.caFile and the server's certificate.")
+}
+
+func tlsRefusalWith(settings Settings, reason, advice string) error {
+	if reason != "" {
+		return &refusal{fmt.Sprintf("Not started: the TLS connection to Postgres failed with database.tls set to %s: %s. %s The connection is not retried without TLS.", settings.TLS, reason, advice)}
+	}
+	return &refusal{fmt.Sprintf("Not started: the TLS connection to Postgres failed with database.tls set to %s. %s The connection is not retried without TLS.", settings.TLS, advice)}
+}
+
+// tlsFailureReason classifies Postgres TLS failures strictly by Go error type
+// and pgconn's exact TLS refusal error, never by substring search (which would
+// match a host name containing "tls").
+func tlsFailureReason(err error, host string) (reason, advice string, ok bool) {
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	var sysRoots x509.SystemRootsError
+	var constraintErr x509.ConstraintViolationError
+	var insecureAlg x509.InsecureAlgorithmError
+	var criticalExt x509.UnhandledCriticalExtension
+	var recordHeader tls.RecordHeaderError
+	var alertErr tls.AlertError
+	var verifyErr *tls.CertificateVerificationError
+	switch {
+	case safelog.IsServerRefusedTLS(err) || errors.As(err, &recordHeader):
+		return "Postgres does not accept TLS connections", "Turn on TLS in Postgres, or set database.tls = disable.", true
+	case errors.As(err, &unknownAuth):
+		return "its certificate is signed by an unknown authority", "Check database.caFile and the server's certificate.", true
+	case errors.As(err, &hostErr):
+		return fmt.Sprintf("its certificate is not valid for %s", host), "Check database.host and the server's certificate.", true
+	case errors.As(err, &certInvalid):
+		return safelog.Cause(certInvalid), "Renew or replace the server's certificate.", true
+	case errors.As(err, &sysRoots):
+		return "system root certificates are unavailable", "Check database.caFile and the system certificate store.", true
+	case errors.As(err, &constraintErr):
+		return safelog.Cause(constraintErr), "Check database.caFile and the server's certificate.", true
+	case errors.As(err, &insecureAlg):
+		return safelog.Cause(insecureAlg), "Check database.caFile and the server's certificate.", true
+	case errors.As(err, &criticalExt):
+		return safelog.Cause(criticalExt), "Check database.caFile and the server's certificate.", true
+	case errors.As(err, &alertErr):
+		return safelog.Cause(alertErr), "Check database.caFile and the server's certificate.", true
+	case errors.As(err, &verifyErr):
+		return safelog.Cause(verifyErr), "Check database.caFile and the server's certificate.", true
+	}
+	return "", "", false
 }
 
 func migrationRefusal(err error, settings Settings) error {
@@ -91,11 +178,45 @@ func migrationRefusal(err error, settings Settings) error {
 		cause, advice := fixedCause(pgErr.Code)
 		return stepRefusal(cause, "migrating the database", advice)
 	}
-	if strings.Contains(strings.ToLower(err.Error()), "certificate") && settings.TLS != "disable" {
-		return tlsRefusal(settings)
+	if settings.TLS != "disable" {
+		if reason, advice, ok := tlsFailureReason(err, settings.Host); ok {
+			return tlsRefusalWith(settings, reason, advice)
+		}
+	}
+	if IsAway(err) {
+		cause := causeConnectionFailed
+		if detail := safelog.Cause(err); detail != "" {
+			cause += " (" + detail + ")"
+		}
+		return stepRefusal(cause, "migrating the database", "Check database.host, database.port and that Postgres is running.")
 	}
 	cause, advice := unexpectedCause(handled)
+	if detail := safelog.Cause(err); detail != "" {
+		cause += " (" + detail + ")"
+	}
 	return stepRefusal(cause, "migrating the database", advice)
+}
+
+// StepRefusal names a failed database start-up step (such as recording a worker
+// or queueing a scan) with db.Cause words followed by the safe cause detail.
+func StepRefusal(err error, step, location string) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		cause, advice := fixedCause(pgErr.Code)
+		return stepRefusal(cause, step, advice).Error()
+	}
+	if IsAway(err) {
+		cause := causeConnectionFailed
+		if detail := safelog.Cause(err); detail != "" {
+			cause += " (" + detail + ")"
+		}
+		return stepRefusal(cause, step, "Check database.host, database.port and that Postgres is running.").Error()
+	}
+	cause, advice := unexpectedCause(location)
+	if detail := safelog.Cause(err); detail != "" {
+		cause += " (" + detail + ")"
+	}
+	return stepRefusal(cause, step, advice).Error()
 }
 
 // Cause names a failed query in the fixed words of the logs and messages, never

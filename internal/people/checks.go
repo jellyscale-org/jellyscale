@@ -14,6 +14,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/safelog"
 )
 
 // Noticing that the provider no longer lets a person in: one replica at a time
@@ -53,7 +54,7 @@ func (service *Service) CheckSignIns(ctx context.Context) {
 // logged by the pool.
 func report(message string, err error) {
 	if !db.IsAway(err) {
-		slog.Error(message, "cause", db.Cause(err, "the sign-in check"))
+		slog.Error(message, "cause", db.Cause(err, "the sign-in check"), "detail", safelog.Cause(err))
 	}
 }
 
@@ -211,9 +212,9 @@ func (service *Service) checkAccount(ctx context.Context, accountID string) erro
 // checkGrant renews one grant and acts on the answer. again is true when the
 // account's newest grant should be checked now.
 func (service *Service) checkGrant(ctx context.Context, checked grant) (again bool, err error) {
-	fresh, startOrder, orderKnown, err := service.renew(ctx, checked.token)
+	fresh, startOrder, orderKnown, orderErr, err := service.renew(ctx, checked.token)
 	if err == nil {
-		return false, service.keep(ctx, checked, fresh, startOrder, orderKnown)
+		return false, service.keep(ctx, checked, fresh, startOrder, orderKnown, orderErr)
 	}
 	switch verdictCode(err) {
 	case "access_denied":
@@ -221,8 +222,17 @@ func (service *Service) checkGrant(ctx context.Context, checked grant) (again bo
 	case "invalid_grant":
 		return service.applyVerdict(ctx, checked, service.dropGrant)
 	}
-	slog.Warn("Could not check a sign-in at the provider", "account", checked.accountID, "cause", failureWords(err))
+	slog.Warn("Could not check a sign-in at the provider", "account", checked.accountID,
+		"cause", failureWords(err), "detail", failureDetail(err))
 	return false, service.markRenewalFailed(ctx, checked)
+}
+
+func failureDetail(err error) string {
+	var failure Failure
+	if errors.As(err, &failure) && failure.Detail != "" {
+		return failure.Detail
+	}
+	return safelog.Cause(err)
 }
 
 // verdictCode is the OAuth error the provider answered a token request with, or
@@ -238,14 +248,14 @@ func verdictCode(err error) string {
 
 // tryGroupsOrder allocates a sequence order without stalling a renewal retry
 // during a brief database outage.
-func (service *Service) tryGroupsOrder(ctx context.Context) (int64, bool) {
+func (service *Service) tryGroupsOrder(ctx context.Context) (int64, bool, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var order int64
 	if err := service.pool.QueryRow(queryCtx, `SELECT nextval('accounts_groups_order_seq')`).Scan(&order); err != nil {
-		return 0, false
+		return 0, false, err
 	}
-	return order, true
+	return order, true, nil
 }
 
 // renew presents the token to the provider, allocating a fresh start order
@@ -253,22 +263,23 @@ func (service *Service) tryGroupsOrder(ctx context.Context) (int64, bool) {
 // interval. A brief database outage does not prevent retrying within the
 // provider's rotation grace; when the start order could not be allocated,
 // orderKnown is false so groups are treated as unconfirmed.
-func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token, int64, bool, error) {
+func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token, int64, bool, error, error) {
 	provider, err := service.discover(ctx)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, false, nil, err
 	}
 	oauth := service.oauth(provider)
 	started := time.Now()
 	for {
 		var startOrder int64
 		var orderKnown bool
+		var orderErr error
 		if service.settings.OperatorGroup != "" {
-			startOrder, orderKnown = service.tryGroupsOrder(ctx)
+			startOrder, orderKnown, orderErr = service.tryGroupsOrder(ctx)
 		}
 		fresh, err := oauth.TokenSource(service.withClient(ctx), &oauth2.Token{RefreshToken: token}).Token()
 		if err == nil || verdictCode(err) != "" || time.Since(started)+lostRetryPause >= answerGrace {
-			return fresh, startOrder, orderKnown, err
+			return fresh, startOrder, orderKnown, orderErr, err
 		}
 		time.Sleep(lostRetryPause)
 	}
@@ -297,7 +308,7 @@ func failureWords(err error) string {
 
 // keep stores the token the provider gave, before anything else: the one sent
 // is spent. Then it confirms and applies the groups the provider says now.
-func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.Token, startOrder int64, orderKnown bool) error {
+func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.Token, startOrder int64, orderKnown bool, orderErr error) error {
 	sealed := service.seal([]byte(fresh.RefreshToken), service.grantPurpose(checked.accountID)...)
 	grantPresent := true
 	for {
@@ -331,8 +342,8 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 			return nil
 		}
 		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
-			"account", checked.accountID, "cause", "the database could not order the check")
-		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
+			"account", checked.accountID, "cause", "the database could not order the check", "detail", safelog.Cause(orderErr))
+		endOrder, endOrderKnown, _ := service.tryGroupsOrder(ctx)
 		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
 	}
 
@@ -350,8 +361,8 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 			return nil
 		}
 		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
-			"account", checked.accountID, "cause", renewalGroupsCause(confirmErr))
-		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
+			"account", checked.accountID, "cause", renewalGroupsCause(confirmErr), "detail", failureDetail(confirmErr))
+		endOrder, endOrderKnown, _ := service.tryGroupsOrder(ctx)
 		return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown)
 	}
 
@@ -457,7 +468,7 @@ func (service *Service) readRenewalGroups(ctx context.Context, subject string, f
 			return nil, false, Failure{Refusal: ProviderRefused, Cause: "the renewed ID token names another person"}
 		}
 		if err := idToken.Claims(&claims); err != nil {
-			return nil, false, unavailable("the ID token could not be read")
+			return nil, false, unavailableWith("the ID token could not be read", err)
 		}
 	}
 	groups, known, err := service.groups(ctx, provider, claims, fresh, subject)

@@ -14,6 +14,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
+
+	"jellyscale/internal/safelog"
 )
 
 const (
@@ -143,7 +145,11 @@ func (service *Service) Finish(ctx context.Context, pending Pending, answer url.
 	failed, _ := singleQueryParam(answer, "error")
 	code, _ := singleQueryParam(answer, "code")
 	if failed != "" {
-		return "", false, Failure{Refusal: refusalFor(failed), Cause: "the provider sent the browser back with " + codeWords(failed)}
+		return "", false, Failure{
+			Refusal: refusalFor(failed),
+			Cause:   "the provider sent the browser back with " + codeWords(failed),
+			Detail:  safelog.OAuthCodeWords(failed),
+		}
 	}
 	if code == "" {
 		return "", false, unavailable("the provider sent the browser back with no code")
@@ -212,10 +218,10 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	oauth := service.oauth(provider)
 	token, err := oauth.Exchange(service.withClient(ctx), code, oauth2.VerifierOption(pending.Verifier))
 	if code := verdictCode(err); code != "" {
-		return signedIn{}, Failure{Refusal: refusalFor(code), Cause: failureWords(err)}
+		return signedIn{}, Failure{Refusal: refusalFor(code), Cause: failureWords(err), Detail: safelog.Cause(err)}
 	}
 	if err != nil {
-		return signedIn{}, unavailable(failureWords(err))
+		return signedIn{}, unavailableWith(failureWords(err), err)
 	}
 	raw, ok := token.Extra("id_token").(string)
 	if !ok {
@@ -239,7 +245,7 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 	}
 	claims := map[string]any{}
 	if err := idToken.Claims(&claims); err != nil || idToken.Subject == "" {
-		return signedIn{}, unavailable("the ID token names nobody")
+		return signedIn{}, unavailableWith("the ID token names nobody", err)
 	}
 	if pending.Web && !freshAuthTime(claims, pending.Started, time.Now()) {
 		return signedIn{}, ProviderDidNotAsk
@@ -250,7 +256,7 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 		if errors.As(err, &failure) {
 			return signedIn{}, failure
 		}
-		return signedIn{}, unavailable("the provider's userinfo could not be read")
+		return signedIn{}, unavailableWith("the provider's userinfo could not be read", err)
 	}
 	name, _ := claims["name"].(string)
 	email, _ := claims["email"].(string)

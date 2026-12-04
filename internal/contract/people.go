@@ -15,6 +15,7 @@ import (
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
+	"jellyscale/internal/safelog"
 )
 
 const (
@@ -93,7 +94,7 @@ func reasonFor(operation string, err error) string {
 	if db.IsAway(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "unavailable"
 	}
-	LogFailure(operation, db.Cause(err, Location()))
+	LogFailureDetail(operation, db.Cause(err, Location()), safelog.Cause(err))
 	return "failed"
 }
 
@@ -103,7 +104,7 @@ func logPeopleFailure(operation string, err error) {
 		return
 	}
 	if failure.Refusal == people.ProviderUnavailable || failure.Refusal == people.ProviderRefused || failure.Refusal == people.TooBusy {
-		LogFailure(operation, failure.Cause)
+		LogFailureDetail(operation, failure.Cause, failure.Detail)
 	}
 	if failure.Bound != "" {
 		LogFailure(operation, failure.Bound)

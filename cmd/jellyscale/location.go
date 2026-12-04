@@ -19,8 +19,10 @@ type answering interface {
 // runLocationCheck runs every start check of every role, and asks each
 // location whether it answers. It writes nothing.
 func runLocationCheck(args []string) {
+	defer reportCrash()
 	path := configFlag(args)
 	cfg := readConfig(path)
+	configureLogs(cfg)
 	var problems []string
 	if _, err := config.Password(); err != nil {
 		problems = append(problems, err.Error())

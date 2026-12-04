@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -13,12 +14,21 @@ import (
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
+	"jellyscale/internal/safelog"
 )
 
 func runAPI(args []string) {
+	var ready bool
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
+			location := contract.CrashLocation()
+			cause := safelog.PanicCause(recovered)
+			frames := safelog.CrashFrames()
+			if ready {
+				slog.Error("the api process crashed", "location", location, "crash", cause, "stack", frames)
+				os.Exit(1)
+			}
+			printStartCrash("Not started", location, cause, frames)
 			os.Exit(1)
 		}
 	}()
@@ -30,6 +40,7 @@ func runAPI(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+	configureLogs(cfg)
 	password, passwordErr := config.Password()
 	clientSecret, sealKey, secretsErr := config.IdentitySecrets()
 	if err := errors.Join(passwordErr, secretsErr); err != nil {
@@ -68,16 +79,25 @@ func runAPI(args []string) {
 		SealKey:       sealKey,
 	})
 	if err != nil {
-		fmt.Printf("Not started: an unexpected error at %s. Report it with its location.\n", contract.Location())
+		fmt.Println("Not started: JELLYSCALE_IDENTITY_SEAL_KEY could not be used as a seal key. Check its length.")
 		os.Exit(1)
 	}
 	dependencies.People = signIns
 
+	select {
+	case err := <-serveErrors:
+		if err != nil {
+			fmt.Printf("Not started: cannot listen on %s: %s.\n", cfg.Listen, safelog.Cause(err))
+			os.Exit(1)
+		}
+	default:
+	}
 	server.Ready()
+	ready = true
 	go signIns.CheckSignIns(context.Background())
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
-		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
+		slog.Error("the HTTP listener stopped", "listen", cfg.Listen, "detail", safelog.Cause(err))
 		os.Exit(1)
 	}
 }
@@ -125,6 +145,6 @@ func clearPostgresEnv() {
 type serverErrors struct{}
 
 func (serverErrors) Write(data []byte) (int, error) {
-	contract.LogFailure("api", "an unexpected error at "+contract.Location())
+	contract.LogFailureDetail("api", "an unexpected error at "+contract.Location(), safelog.HTTPServerError(data))
 	return len(data), nil
 }

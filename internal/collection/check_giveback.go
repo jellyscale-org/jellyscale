@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/safelog"
 )
 
 // The ways a check ends with nothing to say about the file.
@@ -54,6 +56,6 @@ func (reader *Reader) giveBackCheck(ctx context.Context, job checkJob, wait time
 		return reader.returnFirstReading(ctx, tx, job)
 	})
 	if err != nil {
-		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "error", err)
+		slog.Warn("giving back a check failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
 	}
 }

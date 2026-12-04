@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"jellyscale/internal/safelog"
 )
 
 // fault is a store's failure at a location. Its text names no key, endpoint,
@@ -14,6 +16,8 @@ type fault struct {
 	kind     error
 	location string
 	cause    string // For the log: an errno's name or an HTTP status.
+	s3Code   string // Allow-listed or safe raw S3 API error code, when present.
+	detail   string // Safe detailed cause from safelog.Cause, for detailed logs and Check.
 	also     error  // A plain sentinel the fault is too, such as io.ErrUnexpectedEOF.
 }
 
@@ -36,8 +40,9 @@ func report(failed *fault) *fault {
 	if failed.kind == ErrNotFound {
 		return failed
 	}
-	if count := lines.due(failed.location+"\x00"+failed.kind.Error(), 1); count > 0 {
-		slog.Warn(fmt.Sprintf("Store %s at location %s: %d in the last minute; last cause %s.", faultName(failed.kind), failed.location, count, failed.cause))
+	if count, detail := lines.due(failed.location+"\x00"+failed.kind.Error(), 1, failed.detail); count > 0 {
+		slog.Warn(fmt.Sprintf("Store %s at location %s: %d in the last minute; last cause %s.", faultName(failed.kind), failed.location, count, failed.cause),
+			"detail", detail)
 	}
 	return failed
 }
@@ -67,7 +72,7 @@ func reportSkipped(location string, skipped []Skipped) {
 		kinds[entry.Kind]++
 	}
 	for kind, found := range kinds {
-		if count := lines.due(location+"\x00skipped\x00"+kind, found); count > 0 {
+		if count, _ := lines.due(location+"\x00skipped\x00"+kind, found, ""); count > 0 {
 			slog.Warn(fmt.Sprintf("Skipped %d entries of kind %s in location %s.", count, kind, location))
 		}
 	}
@@ -82,6 +87,7 @@ type throttle struct {
 type tally struct {
 	logged  time.Time
 	pending int
+	details safelog.DetailList
 }
 
 var lines = &throttle{tallies: map[string]*tally{}}
@@ -90,7 +96,7 @@ var lines = &throttle{tallies: map[string]*tally{}}
 // while one was logged within the last minute.
 // shortcut: events held back are logged with the next one after the minute, not
 // at its end; add a timer if an operator needs the last count of a burst.
-func (limiter *throttle) due(line string, events int) int {
+func (limiter *throttle) due(line string, events int, detail string) (int, string) {
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
 	counted := limiter.tallies[line]
@@ -99,12 +105,14 @@ func (limiter *throttle) due(line string, events int) int {
 		limiter.tallies[line] = counted
 	}
 	counted.pending += events
+	counted.details.Add(detail)
 	if time.Since(counted.logged) < time.Minute {
-		return 0
+		return 0, ""
 	}
 	count := counted.pending
-	counted.logged, counted.pending = time.Now(), 0
-	return count
+	formatted := counted.details.Format()
+	counted.logged, counted.pending, counted.details = time.Now(), 0, safelog.DetailList{}
+	return count, formatted
 }
 
 // whole is a body of left bytes: it ends there, and one that ends before them

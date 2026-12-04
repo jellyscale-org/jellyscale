@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"runtime/debug"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/safelog"
 	"jellyscale/internal/store"
 )
 
@@ -140,13 +140,13 @@ func (reader *Reader) readBeside(ctx context.Context, job besideReadingJob) {
 	case errors.Is(context.Cause(working), errLeaseLost):
 		// The reading may be another worker's now.
 	case errors.Is(attempt.Err(), context.DeadlineExceeded):
-		reader.finishBesideFailed(record, job, "over-limit", "time")
+		reader.finishBesideFailed(record, job, "over-limit", "time", attempt.Err())
 	case storeReason(err) != "":
 		reader.finishBesideStoreFault(record, job, storeReason(err))
 		reader.uncheckBesideChanged(record, job, found.token, err)
 	case err != nil:
 		reason, limit := readingFailure(err)
-		reader.finishBesideFailed(record, job, reason, limit)
+		reader.finishBesideFailed(record, job, reason, limit, err)
 	default:
 		reader.commitBesideReading(record, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
 			if err := storeBesideTracks(ctx, tx, job.readingID, held, found.tracks); err != nil {
@@ -162,7 +162,7 @@ func (reader *Reader) readBesideFile(ctx context.Context, job besideReadingJob) 
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("reading a file beside a film crashed", "location", job.location, "reading", job.readingID,
-				"crash", crashed, "stack", string(debug.Stack()))
+				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames())
 			err = errCrashed
 		}
 	}()
@@ -190,7 +190,7 @@ func (reader *Reader) uncheckBesideChanged(ctx context.Context, job besideReadin
 	ctx, cancel := context.WithTimeout(ctx, recordBound)
 	defer cancel()
 	if err := UncheckBeside(ctx, reader.Pool, job.sourceID, job.key, token); err != nil {
-		slog.Warn("unchecking a changed file failed", "location", job.location, "copy", job.sourceID, "error", err)
+		slog.Warn("unchecking a changed file failed", "location", job.location, "copy", job.sourceID, "detail", safelog.Cause(err))
 	}
 }
 
@@ -235,7 +235,7 @@ func (reader *Reader) commitBesideReading(ctx context.Context, job besideReading
 	})
 	if err != nil {
 		slog.Warn("recording the end of a reading of a file beside a film failed",
-			"location", job.location, "reading", job.readingID, "error", err)
+			"location", job.location, "reading", job.readingID, "detail", safelog.Cause(err))
 		reader.abandon(giveBack, readingJob{copyJob: copyJob{location: job.location}, readingID: job.readingID})
 	}
 }
@@ -246,9 +246,9 @@ func clearBesideFault(ctx context.Context, tx pgx.Tx, job besideReadingJob) erro
 	return err
 }
 
-func (reader *Reader) finishBesideFailed(ctx context.Context, job besideReadingJob, reason, limit string) {
+func (reader *Reader) finishBesideFailed(ctx context.Context, job besideReadingJob, reason, limit string, cause error) {
 	reader.commitBesideReading(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
-		if err := storeFailure(ctx, tx, job.location, job.readingID, held, reason, limit); err != nil {
+		if err := storeFailure(ctx, tx, job.location, job.readingID, held, reason, limit, cause); err != nil {
 			return err
 		}
 		return clearBesideFault(ctx, tx, job)

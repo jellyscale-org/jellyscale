@@ -45,9 +45,9 @@ func TestRefusedConnectionPrintsNoLibraryText(t *testing.T) {
 		t.Errorf("the server started with no Postgres at the configured port")
 	}
 	out := process.Out().String()
-	want := fmt.Sprintf("Not started: cannot reach Postgres at 127.0.0.1:%d. Check database.host, database.port and that Postgres is running.", port)
+	want := fmt.Sprintf("Not started: cannot reach Postgres at 127.0.0.1:%d: the host refused the connection. Check database.host, database.port and that Postgres is running.", port)
 	if !strings.Contains(out, want) {
-		t.Errorf("the refusal does not name the address:\n%s", out)
+		t.Errorf("the refusal does not name the address and cause:\n%s", out)
 	}
 	for _, forbidden := range []string{"dial tcp", "connection refused", "connect: ", "failed to connect"} {
 		if strings.Contains(out, forbidden) {
@@ -87,9 +87,9 @@ func TestSilentPostgresStopsTheStart(t *testing.T) {
 		t.Errorf("the server started on a Postgres that never answered")
 	}
 	out := process.Out().String()
-	want := fmt.Sprintf("Not started: cannot reach Postgres at %s:%d. Check database.host, database.port and that Postgres is running.", address.IP, address.Port)
+	want := fmt.Sprintf("Not started: cannot reach Postgres at %s:%d: it did not answer within 5 seconds. Check database.host, database.port, firewalls and that Postgres is running.", address.IP, address.Port)
 	if !strings.Contains(out, want) {
-		t.Errorf("the refusal does not name the address:\n%s", out)
+		t.Errorf("the refusal does not name the address and timeout:\n%s", out)
 	}
 	for _, forbidden := range []string{"i/o timeout", "context deadline", "test set-up stop:", "dial tcp"} {
 		if strings.Contains(out, forbidden) {

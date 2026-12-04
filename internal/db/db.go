@@ -56,7 +56,7 @@ func open(ctx context.Context, settings Settings, setUp func(context.Context, *p
 	}
 	config, err := configFrom(settings)
 	if err != nil {
-		return nil, tlsRefusal(settings)
+		return nil, caFileRefusal(err, settings)
 	}
 	config.MaxConns = DefaultMaxConns
 	for _, option := range options {

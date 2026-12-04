@@ -7,6 +7,7 @@ import (
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
+	"jellyscale/internal/safelog"
 )
 
 // The start-up steps that the worker role, the scan commands and the location
@@ -16,8 +17,19 @@ import (
 // it recovers.
 func reportCrash() {
 	if recovered := recover(); recovered != nil {
-		fmt.Printf("Not started: a crash at %s. Report it with its location.\n", contract.CrashLocation())
+		printStartCrash("Not started", contract.CrashLocation(), safelog.PanicCause(recovered), safelog.CrashFrames())
 		os.Exit(1)
+	}
+}
+
+func printStartCrash(prefix, location, cause, frames string) {
+	if cause != "" {
+		fmt.Printf("%s: a crash at %s (%s). Report it with its location.\n", prefix, location, cause)
+	} else {
+		fmt.Printf("%s: a crash at %s. Report it with its location.\n", prefix, location)
+	}
+	if frames != "" {
+		fmt.Printf("Frames: %s\n", frames)
 	}
 }
 

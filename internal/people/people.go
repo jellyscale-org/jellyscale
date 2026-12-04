@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/config"
+	"jellyscale/internal/safelog"
 )
 
 // Refusal is why something was not done, as the contract names its reason.
@@ -36,6 +37,7 @@ func (refusal Refusal) Error() string { return string(refusal) }
 type Failure struct {
 	Refusal Refusal
 	Cause   string
+	Detail  string // Safe underlying cause from safelog.Cause, for detailed logs.
 	Bound   string // Optional counted bound cause logged alongside Cause.
 }
 
@@ -45,6 +47,11 @@ func (failure Failure) Unwrap() error { return failure.Refusal }
 
 // unavailable is a sign-in that can't be checked now, and why.
 func unavailable(cause string) error { return Failure{Refusal: ProviderUnavailable, Cause: cause} }
+
+// unavailableWith records the safe detail of the underlying error for detailed logs.
+func unavailableWith(cause string, err error) error {
+	return Failure{Refusal: ProviderUnavailable, Cause: cause, Detail: safelog.Cause(err)}
+}
 
 const (
 	SignInEnded         Refusal = "sign-in-ended"

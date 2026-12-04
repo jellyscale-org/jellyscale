@@ -20,6 +20,7 @@ var fixedFileAndListenReasons = []string{
 	"permission is denied",
 	"the address is in use",
 	"the address is not available on this machine",
+	"the host name could not be resolved",
 }
 
 // A listen host that does not resolve is named by one of the design's words, and a file error
@@ -39,8 +40,8 @@ func TestStartUpNamesListenAndFileErrorsInTheFixedWords(t *testing.T) {
 		if !found {
 			t.Fatalf("no refusal names the listen address:\n%s", out)
 		}
-		if !slices.Contains(fixedFileAndListenReasons, reason) {
-			t.Errorf("the listen reason is %q; want one of %v", reason, fixedFileAndListenReasons)
+		if reason != "the host name could not be resolved" || !slices.Contains(fixedFileAndListenReasons, reason) {
+			t.Errorf("the listen reason is %q; want %q", reason, "the host name could not be resolved")
 		}
 	})
 

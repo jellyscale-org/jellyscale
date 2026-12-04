@@ -9,6 +9,7 @@ import (
 
 	"jellyscale/internal/library"
 	"jellyscale/internal/media"
+	"jellyscale/internal/safelog"
 )
 
 // heldReading is what a reading and the copy it is read from hold when an
@@ -64,7 +65,7 @@ func (reader *Reader) commit(ctx context.Context, job readingJob, record func(co
 		return record(ctx, tx, held)
 	})
 	if err != nil {
-		slog.Warn("recording the end of a film reading failed", "location", job.location, "reading", job.readingID, "error", err)
+		slog.Warn("recording the end of a film reading failed", "location", job.location, "reading", job.readingID, "detail", safelog.Cause(err))
 		reader.abandon(giveBack, job)
 	}
 }
@@ -90,9 +91,9 @@ func (reader *Reader) finishRead(ctx context.Context, job readingJob, probe libr
 }
 
 // finishFailed records why an attempt read nothing.
-func (reader *Reader) finishFailed(ctx context.Context, job readingJob, reason, limit string) {
+func (reader *Reader) finishFailed(ctx context.Context, job readingJob, reason, limit string, cause error) {
 	reader.commit(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
-		if err := storeFailure(ctx, tx, job.location, job.readingID, held, reason, limit); err != nil {
+		if err := storeFailure(ctx, tx, job.location, job.readingID, held, reason, limit, cause); err != nil {
 			return err
 		}
 		return clearCopyFault(ctx, tx, job)
@@ -129,7 +130,7 @@ func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReadi
 
 // storeFailure records why a reading came to nothing. A film that was read
 // before keeps what was read then.
-func storeFailure(ctx context.Context, tx pgx.Tx, location, readingID string, held heldReading, reason, limit string) error {
+func storeFailure(ctx context.Context, tx pgx.Tx, location, readingID string, held heldReading, reason, limit string, cause error) error {
 	state := "failed"
 	if held.state == "read" {
 		state = "read"
@@ -145,7 +146,8 @@ func storeFailure(ctx context.Context, tx pgx.Tx, location, readingID string, he
 		readingID, state, reason, limit, retriedOnItsOwn(reason, limit), retryDelay(held.attempts).Seconds(),
 		readerVersion, limitsRevision())
 	if err == nil && (state != held.state || reason != held.reason) {
-		slog.Warn("a film could not be read", "location", location, "reading", readingID, "reason", reason, "limit", limit)
+		slog.Warn("a film could not be read", "location", location, "reading", readingID,
+			"reason", reason, "limit", limit, "detail", safelog.Cause(cause))
 	}
 	return err
 }

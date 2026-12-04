@@ -16,6 +16,7 @@ import (
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
+	"jellyscale/internal/safelog"
 )
 
 // The operator's account commands write Postgres only: they call no running
@@ -35,7 +36,7 @@ var accountChanges = map[string]accountChange{
 func runAccount(args []string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("Not done: a crash at %s. Report it with its location.\n", contract.CrashLocation())
+			printStartCrash("Not done", contract.CrashLocation(), safelog.PanicCause(recovered), safelog.CrashFrames())
 			os.Exit(1)
 		}
 	}()
@@ -55,6 +56,7 @@ func runAccount(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+	configureLogs(cfg)
 	accountID := ""
 	if index := slices.Index(args, "--account"); index >= 0 && index+1 < len(args) {
 		accountID = args[index+1]
@@ -175,6 +177,11 @@ func listAccounts(pool *pgxpool.Pool, identity config.Identity) {
 }
 
 func notDone(err error) {
-	fmt.Printf("Not done: %s.\n", db.Cause(err, contract.Location()))
+	cause := db.Cause(err, contract.Location())
+	if detail := safelog.Cause(err); detail != "" && detail != cause {
+		fmt.Printf("Not done: %s (%s).\n", cause, detail)
+	} else {
+		fmt.Printf("Not done: %s.\n", cause)
+	}
 	os.Exit(1)
 }

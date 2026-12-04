@@ -3,6 +3,8 @@ package contract
 import (
 	"maps"
 	"net/http"
+
+	"jellyscale/internal/safelog"
 )
 
 // holdLimit is the most of an answer that waits, unsent, for its operation to
@@ -72,8 +74,9 @@ func guard(operation string, final http.ResponseWriter, run func(http.ResponseWr
 	defer func() {
 		if recovered := recover(); recovered == nil {
 			return
+		} else {
+			LogFailureDetail(operation, "a crash at "+CrashLocation(), safelog.PanicCause(recovered))
 		}
-		LogFailure(operation, "a crash at "+CrashLocation())
 		if answer.sent {
 			panic(http.ErrAbortHandler)
 		}
@@ -83,6 +86,6 @@ func guard(operation string, final http.ResponseWriter, run func(http.ResponseWr
 	}()
 	run(answer)
 	if err := answer.send(); err != nil {
-		LogFailure(operation, "an unexpected error at "+Location())
+		LogFailureDetail(operation, "an unexpected error at "+Location(), safelog.Cause(err))
 	}
 }

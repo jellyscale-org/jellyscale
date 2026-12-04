@@ -17,6 +17,7 @@ type Config struct {
 	PublicAddress string // Where apps and browsers reach the server.
 	Database      Database
 	Identity      Identity
+	Logs          Logs
 	// Locations are in the order the file first names them. Made is the name of
 	// the one for what the server makes; the others are for films.
 	Locations []Location
@@ -32,7 +33,7 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), logsKeys(), []key{{name: madeKey}})
 }
 
 // secretVariables are the settings that may not be written in the file, and the
@@ -130,6 +131,7 @@ func Read(path string) (Config, error) {
 		Listen:        values["listen"],
 		PublicAddress: values["publicAddress"],
 		Identity:      identityFrom(values),
+		Logs:          Logs{Detailed: values["logs.detailed"] == "true"},
 		Locations:     locations,
 		Made:          values[madeKey],
 		Database: Database{

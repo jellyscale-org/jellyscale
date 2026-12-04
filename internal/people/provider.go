@@ -137,7 +137,7 @@ func (service *Service) fetchDiscovery() (*oidc.Provider, error) {
 	// The provider keeps this context to fetch its keys later.
 	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), service.client), service.settings.Issuer)
 	if err != nil {
-		return nil, unavailable(discoveryCause(err))
+		return nil, unavailableWith(discoveryCause(err), err)
 	}
 	if err := service.validateDiscoveryEndpoints(provider); err != nil {
 		return nil, err
@@ -153,7 +153,7 @@ func (service *Service) validateDiscoveryEndpoints(provider *oidc.Provider) erro
 		UserInfo  string `json:"userinfo_endpoint"`
 	}
 	if err := provider.Claims(&endpoints); err != nil {
-		return unavailable("the provider's discovery document could not be read")
+		return unavailableWith("the provider's discovery document could not be read", err)
 	}
 	required := []string{endpoints.Authorize, endpoints.Token, endpoints.JWKS}
 	for _, raw := range required {
@@ -236,7 +236,7 @@ func (service *Service) verify(ctx context.Context, provider *oidc.Provider, raw
 	verifier := provider.Verifier(&oidc.Config{SkipClientIDCheck: true, SkipIssuerCheck: true})
 	token, err := verifier.Verify(ctx, raw)
 	if err != nil {
-		return nil, unavailable(verifyCause(err))
+		return nil, unavailableWith(verifyCause(err), err)
 	}
 	if token.Issuer != service.settings.Issuer {
 		return nil, Failure{Refusal: ProviderRefused, Cause: "the ID token names another issuer"}
@@ -280,7 +280,7 @@ func (service *Service) groups(ctx context.Context, provider *oidc.Provider, cla
 	info, err := provider.UserInfo(oidc.ClientContext(ctx, service.client), oauth2.StaticTokenSource(token))
 	if err != nil {
 		if cause, ok := transportCause(err); ok {
-			return nil, false, unavailable(cause)
+			return nil, false, unavailableWith(cause, err)
 		}
 		return nil, false, err
 	}

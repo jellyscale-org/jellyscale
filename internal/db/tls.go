@@ -3,9 +3,11 @@ package db
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"fmt"
+	"errors"
 	"os"
 )
+
+var errBadCAFile = errors.New("bad CA file")
 
 // buildTLS makes the connection's TLS config, or none when TLS is off. A
 // verify-full failure stops the start; there is no fallback to plaintext.
@@ -21,7 +23,7 @@ func buildTLS(mode, host, caFile string) (*tls.Config, error) {
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("bad CA file")
+			return nil, errBadCAFile
 		}
 		cfg.RootCAs = pool
 	} else {

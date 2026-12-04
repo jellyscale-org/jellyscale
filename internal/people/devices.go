@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/safelog"
 )
 
 const (
@@ -75,7 +76,7 @@ func (service *Service) recordLastUse(deviceID string) {
 	_, err := service.pool.Exec(ctx, `UPDATE devices SET last_used_at = now()
 		WHERE id = $1 AND last_used_at < now() - interval '5 minutes'`, deviceID)
 	if err != nil {
-		slog.Error("Failed " + db.Cause(err, "the last-use write") + " in ViewerOf")
+		slog.Error("Failed "+db.Cause(err, "the last-use write")+" in ViewerOf", "detail", safelog.Cause(err))
 	}
 }
 

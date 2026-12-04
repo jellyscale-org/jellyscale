@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+
+	"jellyscale/internal/config"
+	"jellyscale/internal/safelog"
 )
 
 // main only dispatches to a role or an operator command. Each one lives in its
 // own file and owns its own start-up checks.
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{ReplaceAttr: utcTimes})))
+	slog.SetDefault(slog.New(safelog.Handler(os.Stdout, false)))
 	switch {
 	case len(os.Args) >= 2 && os.Args[1] == "api":
 		runAPI(os.Args[2:])
@@ -29,10 +32,7 @@ func main() {
 	}
 }
 
-// utcTimes writes log times in UTC, whatever zone the machine is in.
-func utcTimes(_ []string, attr slog.Attr) slog.Attr {
-	if attr.Value.Kind() == slog.KindTime {
-		attr.Value = slog.TimeValue(attr.Value.Time().UTC())
-	}
-	return attr
+// configureLogs turns detailed logs on or off from the configuration file.
+func configureLogs(cfg config.Config) {
+	slog.SetDefault(slog.New(safelog.Handler(os.Stdout, cfg.Logs.Detailed)))
 }

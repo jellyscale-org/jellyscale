@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/library"
+	"jellyscale/internal/safelog"
 	"jellyscale/internal/store"
 )
 
@@ -75,7 +75,7 @@ func (reader *Reader) work(ctx context.Context, takes []takeWork) {
 	for ctx.Err() == nil {
 		worked, err := reader.next(ctx, takes)
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("taking work on a film from the queue failed", "error", err)
+			slog.Warn("taking work on a film from the queue failed", "detail", safelog.Cause(err))
 		}
 		if worked {
 			continue
@@ -180,15 +180,15 @@ func (reader *Reader) read(ctx context.Context, job readingJob) {
 		// The reading may be another worker's now.
 	case errors.Is(attempt.Err(), context.DeadlineExceeded):
 		// The attempt's own time ends it: our limit, not the file's.
-		reader.finishFailed(record, job, "over-limit", "time")
+		reader.finishFailed(record, job, "over-limit", "time", attempt.Err())
 	case storeReason(err) != "":
 		reader.finishStoreFault(record, job, storeReason(err))
 		reader.uncheckChanged(record, job.copyJob, job.etag, err)
 	case err != nil:
 		reason, limit := readingFailure(err)
-		reader.finishFailed(record, job, reason, limit)
+		reader.finishFailed(record, job, reason, limit, err)
 	case probe.Picture == nil:
-		reader.finishFailed(record, job, "no-picture", "")
+		reader.finishFailed(record, job, "no-picture", "", nil)
 	default:
 		reader.finishRead(record, job, probe)
 	}
@@ -200,7 +200,7 @@ func (reader *Reader) readFilm(ctx context.Context, job readingJob) (probe libra
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			slog.Error("reading a film crashed", "location", job.location, "reading", job.readingID,
-				"crash", crashed, "stack", string(debug.Stack()))
+				"crash", safelog.PanicCause(crashed), "stack", safelog.CrashFrames())
 			err = errCrashed
 		}
 	}()

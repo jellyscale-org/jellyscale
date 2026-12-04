@@ -8,6 +8,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/config"
+	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
 	"jellyscale/internal/transcode"
 )
@@ -19,6 +20,7 @@ func runScanRequest(args []string) {
 
 	path := configFlag(args)
 	cfg := readConfig(path)
+	configureLogs(cfg)
 	password := databasePassword()
 	if len(cfg.Locations) == 0 {
 		refuse(config.NoLocations(path)...)
@@ -32,7 +34,7 @@ func runScanRequest(args []string) {
 	defer pool.Close()
 	queued, err := collection.Request(ctx, pool, gone)
 	if err != nil {
-		refuse("Not started: the scan could not be queued. Check Postgres, then ask again.")
+		refuse(db.StepRefusal(err, "queueing the scan", contract.Location()))
 	}
 	fmt.Println(queued)
 }
@@ -65,6 +67,7 @@ func runScanReport(args []string) {
 	clearPostgresEnv()
 
 	cfg := readConfig(configFlag(args))
+	configureLogs(cfg)
 	password := databasePassword()
 	ctx := context.Background()
 	pool, err := db.OpenMigrated(ctx, databaseSettings(cfg, password))
@@ -77,6 +80,6 @@ func runScanReport(args []string) {
 		err = collection.Report(ctx, pool, disagree, os.Stdout)
 	}
 	if err != nil {
-		refuse("Not started: the report could not be read. Check Postgres, then ask again.")
+		refuse(db.StepRefusal(err, "reading the scan report", contract.Location()))
 	}
 }

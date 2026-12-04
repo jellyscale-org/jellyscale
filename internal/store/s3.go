@@ -19,6 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"jellyscale/internal/safelog"
 )
 
 const connectBound = 5 * time.Second
@@ -101,15 +103,38 @@ func (remote *S3) Check(ctx context.Context) string {
 	case errors.Is(err, errNoBucket):
 		return "the bucket does not exist"
 	case errors.Is(err, ErrRefused):
-		return "the store refused the credentials or access"
+		return refusedCheckReason(err)
 	case errors.Is(err, ErrTimeout):
 		return "the store did not answer within 10 seconds"
 	case errors.Is(err, ErrUnreachable):
+		if errors.As(err, &failed) && failed.detail != "" {
+			return "the store could not be reached: " + failed.detail
+		}
 		return "the store could not be reached"
 	case errors.As(err, &failed):
-		return "the store answered with an error"
+		if failed.detail != "" {
+			return "the store answered with an error (" + failed.detail + ")"
+		}
+		return "the store answered with an error (" + failed.cause + ")"
 	}
-	return err.Error() // The caller gave up.
+	return safelog.Cause(err) // The caller gave up.
+}
+
+func refusedCheckReason(err error) string {
+	var failed *fault
+	if !errors.As(err, &failed) {
+		return "the store refused the credentials or access"
+	}
+	switch failed.s3Code {
+	case "InvalidAccessKeyId":
+		return "the store rejected the access key id (" + failed.cause + ")"
+	case "SignatureDoesNotMatch":
+		return "the store rejected the secret access key (" + failed.cause + ")"
+	case "AccessDenied":
+		return "the store refused access to the bucket or prefix (" + failed.cause + ")"
+	default:
+		return "the store refused the credentials or access (" + failed.cause + ")"
+	}
 }
 
 // listOne asks for one key under prefix: unlike a HEAD, its answer names a
@@ -288,7 +313,7 @@ func (body *s3Body) Read(into []byte) (int, error) {
 	case errors.Is(err, syscall.ECONNRESET):
 		return count, cut(body.store.name, syscall.ECONNRESET)
 	}
-	return count, report(&fault{kind: ErrFailed, location: body.store.name, cause: "the body could not be read"})
+	return count, report(&fault{kind: ErrFailed, location: body.store.name, cause: "the body could not be read", detail: safelog.Cause(err)})
 }
 
 func (body *s3Body) Close() error {

@@ -13,6 +13,8 @@ import (
 
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"jellyscale/internal/safelog"
 )
 
 var (
@@ -85,21 +87,24 @@ func (remote *S3) classify(err error) (failed *fault, mayPass bool) {
 	var response *smithyhttp.ResponseError
 	var unsent *smithyhttp.RequestSendError
 	var timed net.Error
+	detail := safelog.Cause(err)
 	switch {
 	case errors.Is(err, errStalled):
 		return remote.timedOut(), true
 	case errors.As(err, &dropped):
-		return &fault{kind: ErrUnreachable, location: remote.name, cause: "no HTTP answer"}, true
+		return &fault{kind: ErrUnreachable, location: remote.name, cause: "no HTTP answer", detail: safelog.Cause(dropped.err)}, true
 	case errors.As(err, &response) && response.HTTPStatusCode() >= http.StatusMultipleChoices:
-		return remote.classifyStatus(response.HTTPStatusCode(), errorCode(err))
+		failed, mayPass = remote.classifyStatus(response.HTTPStatusCode(), errorCode(err))
+		failed.detail = detail
+		return failed, mayPass
 	case errors.As(err, &unsent):
 		if errors.As(err, &timed) && timed.Timeout() {
 			return remote.timedOut(), false
 		}
-		return &fault{kind: ErrUnreachable, location: remote.name, cause: "no HTTP answer"}, true
+		return &fault{kind: ErrUnreachable, location: remote.name, cause: "no HTTP answer", detail: detail}, true
 	}
 	cut := errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
-	return &fault{kind: ErrFailed, location: remote.name, cause: "an answer that could not be read"}, cut
+	return &fault{kind: ErrFailed, location: remote.name, cause: "an answer that could not be read", detail: detail}, cut
 }
 
 func errorCode(err error) string {
@@ -110,13 +115,15 @@ func errorCode(err error) string {
 	return ""
 }
 
-// loggedCodes are the error codes of a store that a log line may carry.
+// loggedCodes are the well-known error codes of a store. Unknown codes with a
+// safe token shape are also preserved so operators are not blinded to them.
 var loggedCodes = []string{"NoSuchBucket", "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "SlowDown", "InternalError"}
 
 func (remote *S3) classifyStatus(status int, code string) (failed *fault, mayPass bool) {
 	failed = &fault{kind: ErrFailed, location: remote.name, cause: fmt.Sprintf("HTTP %d", status)}
-	if slices.Contains(loggedCodes, code) {
+	if slices.Contains(loggedCodes, code) || safelog.IsSafeCode(code) {
 		failed.cause += " " + code
+		failed.s3Code = code
 	}
 	switch {
 	case code == "NoSuchBucket":

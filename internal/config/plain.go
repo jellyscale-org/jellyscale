@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net"
 	"os"
 	"syscall"
 
@@ -12,6 +13,7 @@ import (
 // error text is never shown: some errors have a fixed phrase, and any other OS
 // error is named by its errno.
 func PlainReason(err error) string {
+	var dnsErr *net.DNSError
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return "it does not exist"
@@ -19,12 +21,12 @@ func PlainReason(err error) string {
 		return "permission is denied"
 	case errors.Is(err, syscall.EADDRINUSE):
 		return "the address is in use"
+	case errors.As(err, &dnsErr):
+		return "the host name could not be resolved"
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) && errno != syscall.EADDRNOTAVAIL {
 		return unix.ErrnoName(errno)
 	}
-	// What is left has no errno: a listen host that does not resolve, or has no
-	// address to listen on.
 	return "the address is not available on this machine"
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/safelog"
 )
 
 // Outage is a process's knowledge of whether Postgres is away: a switchover or
@@ -191,7 +193,7 @@ func (tracker *Outage) goneAway(err error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Warn("Postgres is away; requests that need it wait, and workers go on", "cause", awayCause(err))
+	log.Warn("Postgres is away; requests that need it wait, and workers go on", "cause", awayCause(err), "detail", safelog.Cause(err))
 	go tracker.watch()
 }
 
