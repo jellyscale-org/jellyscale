@@ -1,21 +1,22 @@
 {
   "id": "JS-384",
-  "title": "A seek in a film with TrueHD, FLAC or DTS sound keeps the sound in step, and its check fails only for that",
+  "title": "A film converted in more than one run joins without a doubled or missing frame or a gap in its sound",
   "phase": 1,
   "priority": "P0",
-  "description": "Serves PRODUCT.md: \"Seeking and resuming just work.\" An engine check of seeks failed a change that touched no engine code.",
+  "description": "Serves PRODUCT.md: \"Seeking and resuming just work … the picture, sound and subtitles are right from the first frame\" and \"Failures are invisible.\"",
   "acceptanceCriteria": [
-    "The cause of the failure is known and recorded in docs/testing.md: the check, or the engine putting sound out of step.",
-    "If the cause is the check, it fails only on a wrong build, with no skip, retry or longer timeout. If the engine is wrong, the product manager decides where it is fixed."
+    "A run that starts partway through a film cuts every segment where an unbroken run would, frame for frame, with its sound in step.",
+    "Joins after a seek into stored segments, after a helper's chunk and after a failover play with no doubled or missing frame and no gap in sound.",
+    "The checks that compare runs fail on a restart counting from its own first frame, and pass when a test's lease is lost."
   ],
   "domains": [
     "Making"
   ],
   "ux": false,
-  "core": false,
+  "core": true,
   "strong": false,
-  "small": true,
+  "small": false,
   "status": "todo",
   "dependsOn": [],
-  "notes": "Half a day to find the cause, a day in all if it is the check; at the limit, stop and report."
+  "notes": "Cause: forced keyframes are counted from the first frame a run's encoder receives (-force_key_frames expr:gte(t,n_forced*4)), not the film's clock, so a restarted run cuts many later segments a frame late (docs/testing.md). Copies are unaffected. Found by a check; not seen on a real player. Cost limit: one day (product manager, 2026-12-04)."
 }
