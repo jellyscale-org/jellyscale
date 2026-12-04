@@ -18,6 +18,10 @@ This file is for every agent and holds only what the code can't tell you. `CLAUD
 
 If you were started for one job, finish building it. Report anything beyond it, or anything that would take another round, to whoever started you.
 
+## Planning documents
+
+New planning and process documents (decisions, task records, backlog, designs) are written in the private repository `jellyscale-org/jellyscale-notes`, cloned beside the main checkout as `jellyscale-notes`; read its `AGENTS.md`. Those already here stay until they move, and a decision file in either place counts. If you can't read that repository, you are a public contributor: the rules here are all you need.
+
 ## Read first
 
 | For | Read |
