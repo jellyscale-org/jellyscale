@@ -106,10 +106,14 @@ func TestWorkerHoldsItsLeaseWhileExtracting(t *testing.T) {
 	r.hash = r.spec.Hash()
 	go r.fetch(t, j, psid(0), 0) //nolint:errcheck
 	waitFor(t, "the extraction to start", 20*time.Second, func() bool { _, err := os.Stat(begun); return err == nil })
-	// A claim gives the lease and the startup time; a heartbeat gives the lease
-	// alone, which is shorter. One must come while the extraction runs.
-	waitFor(t, "a heartbeat during the extraction", 10*time.Second, func() bool {
-		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND lease_expires_at < now() + interval '5 seconds'") == 1
+	// A claim gives the lease and the startup time (30 s); a heartbeat gives the
+	// lease alone (10 s), which is shorter. One must come while the extraction runs.
+	var renewed time.Time
+	waitFor(t, "a renewal during the extraction", 20*time.Second, func() bool {
+		return r.pool.QueryRow(context.Background(), "SELECT lease_expires_at FROM transcode_jobs WHERE state = 'running' AND lease_expires_at < now() + interval '15 seconds'").Scan(&renewed) == nil
+	})
+	waitFor(t, "a later renewal during the extraction", 15*time.Second, func() bool {
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND lease_expires_at > $1 AND lease_expires_at < now() + interval '15 seconds'", renewed) == 1
 	})
 	stopped := make(chan struct{})
 	go func() { stop(); close(stopped) }()

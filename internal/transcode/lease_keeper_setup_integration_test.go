@@ -120,10 +120,12 @@ func (l *logLines) has(sub string) bool {
 }
 
 // The setup of a burn of a sidecar image track copies the file out of the store before
-// the loop turns. The rig's lease is 3 s and the copy here takes 6 s, in twenty
-// pieces: slow, and never still for longer than a lease. It is no stall, so the job
-// is not cut and makes its first segment. A build that counts only the loop's turns
-// cuts the job at the lease, again and again, and the pick never gets its segment.
+// the loop turns. The lease is shortened to 3 s (with production's 3/10 heartbeat,
+// 900 ms) so a 6 s copy in twenty pieces outlasts one lease while never sitting still
+// for one. What the shorter lease could hide: a copy stall at production's 10 s lease;
+// the cut rule is in units of the lease. It is no stall, so the job is not cut and
+// makes its first segment. A build that counts only the loop's turns cuts the job at
+// the lease, again and again, and the pick never gets its segment.
 func TestACopyOfASidecarImageFileThatIsSlowButMovingIsNotCutAsStalled(t *testing.T) {
 	testenv.FFmpeg(t)
 	good := testenv.PGS(1920, 1080, testenv.Cue{Start: 6, End: 10, X: 660, Y: 100, W: 600, H: 120})
@@ -131,6 +133,7 @@ func TestACopyOfASidecarImageFileThatIsSlowButMovingIsNotCutAsStalled(t *testing
 	r.useBesideImage(t, supEntry, map[string][]byte{"damaged.sup": good})
 	log := &logLines{}
 	r.worker(t, func(w *Worker) {
+		w.Lease, w.Heartbeat = 3*time.Second, 900*time.Millisecond
 		w.Log = slog.New(slog.NewTextHandler(log, nil))
 		open := w.Media
 		w.Media = func(uri string) (store.Store, error) {
@@ -148,7 +151,10 @@ func TestACopyOfASidecarImageFileThatIsSlowButMovingIsNotCutAsStalled(t *testing
 
 // A copy that has stopped moving is a hang, and is cut as one: no byte for a lease
 // and the job is given up with the stall's reason, though the keeper's connection
-// answers every renewal.
+// answers every renewal. The lease is shortened to 3 s (900 ms heartbeat), matching
+// the moving-copy check above, so the hang ends in seconds rather than a full 10 s lease.
+// What the shorter lease could hide: a stall cut bound to a constant of a few seconds
+// and not to the lease, which at production's 10 s would cut a copy that may yet move.
 func TestACopyOfASidecarImageFileThatStoppedMovingIsCutAsStalled(t *testing.T) {
 	testenv.FFmpeg(t)
 	good := testenv.PGS(1920, 1080, testenv.Cue{Start: 6, End: 10, X: 660, Y: 100, W: 600, H: 120})
@@ -156,6 +162,7 @@ func TestACopyOfASidecarImageFileThatStoppedMovingIsCutAsStalled(t *testing.T) {
 	r.useBesideImage(t, supEntry, map[string][]byte{"damaged.sup": good})
 	log := &logLines{}
 	r.worker(t, func(w *Worker) {
+		w.Lease, w.Heartbeat = 3*time.Second, 900*time.Millisecond
 		w.Log = slog.New(slog.NewTextHandler(log, nil))
 		open := w.Media
 		w.Media = func(uri string) (store.Store, error) {

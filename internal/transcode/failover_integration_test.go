@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -72,7 +73,9 @@ func workerProcess(id string) {
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
 		Lease: duration("JELLYSCALE_TEST_LEASE", 10*time.Second), Heartbeat: duration("JELLYSCALE_TEST_HEARTBEAT", 3*time.Second),
 		// Zero is production's 30 seconds, and a queue timeout of zero is production's 6.
-		Stall: duration("JELLYSCALE_TEST_STALL", 0), SubtitleStall: duration("JELLYSCALE_TEST_SUBTITLE_STALL", 0), QueueTimeout: duration("JELLYSCALE_TEST_QUEUE_TIMEOUT", 0)}
+		// Background sweeping stays off unless JELLYSCALE_TEST_SWEEP_EVERY asks for it.
+		Stall: duration("JELLYSCALE_TEST_STALL", 0), SubtitleStall: duration("JELLYSCALE_TEST_SUBTITLE_STALL", 0),
+		QueueTimeout: duration("JELLYSCALE_TEST_QUEUE_TIMEOUT", 0), SweepEvery: duration("JELLYSCALE_TEST_SWEEP_EVERY", 24*time.Hour)}
 	helperSettings(w)
 	if addr := os.Getenv("JELLYSCALE_TEST_LIVENESS"); addr != "" {
 		if w.LivenessConfig, err = through(dsn, addr); err != nil {
@@ -86,7 +89,9 @@ func workerProcess(id string) {
 	}
 	w.Hub = &Hub{Pool: pool, Log: log}
 	go w.Hub.Run(ctx)
-	go w.Present(ctx, "worker", "", 200*time.Millisecond)
+	// Production's period whatever the jobs' heartbeat: tests give these processes 10 s and more, and a row refreshed
+	// that seldom is at times not counted, so no helper is asked of its worker.
+	go w.Present(ctx, "worker", "", LivenessHeartbeat())
 	if os.Getenv("JELLYSCALE_TEST_SUBTITLES") != "" {
 		go w.RunSubtitles(ctx) // As main does; a test of subtitle jobs asks for it.
 	}
@@ -126,26 +131,59 @@ func (r *rig) workerProcess(t *testing.T, id string, segmentsDir string, env ...
 	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+id, "JELLYSCALE_TEST_SEGMENTS="+segmentsDir, "JELLYSCALE_TEST_SCRATCH="+r.scratch,
 		"JELLYSCALE_TEST_DATABASE_URL="+withApplicationName(t, r.dsn, app))
 	cmd.Env = append(cmd.Env, env...)
+	wantsSweep := false
 	for _, entry := range env {
+		if strings.HasPrefix(entry, "JELLYSCALE_TEST_SWEEP_EVERY=") {
+			wantsSweep = true
+		}
 		if dsn, ok := strings.CutPrefix(entry, "JELLYSCALE_TEST_DATABASE_URL="); ok {
 			if u, err := url.Parse(dsn); err == nil && u.Query().Get("application_name") != "" {
 				app = u.Query().Get("application_name")
 			}
 		}
 	}
-	cmd.Stderr = os.Stderr
+	if !wantsSweep {
+		r.holdSweepTurns(t)
+	}
+	// A pipe of the rig's own, not a Writer for exec to copy to: tests Wait on this command beside the rig, and only
+	// one of two Waits would see exec's copy end, the other blocking for good.
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = write
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	write.Close()
+	var logs logBuffer
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		defer read.Close()
+		io.Copy(io.MultiWriter(os.Stderr, &logs), read) //nolint:errcheck // Stderr as it comes: a hung test runs no cleanup.
+	}()
 	var once sync.Once
 	reaped := make(chan struct{})
 	go func() { cmd.Wait(); close(reaped) }() //nolint:errcheck
+	t.Cleanup(func() {                        // Runs after the kill cleanup below, so every line is flushed.
+		select {
+		case <-copied:
+		case <-time.After(10 * time.Second): // Only a bound: a child of the worker may hold the pipe open.
+		}
+		if t.Failed() {
+			if text := logs.String(); text != "" {
+				t.Logf("worker process %s log:\n%s", id, text)
+			}
+		}
+	})
 	t.Cleanup(func() {
 		once.Do(func() { cmd.Process.Signal(syscall.SIGCONT); cmd.Process.Kill() }) //nolint:errcheck
 		<-reaped
 		r.pool.Exec(context.Background(), "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND pid <> pg_backend_pid()", app) //nolint:errcheck
 	})
+	r.dumpOnFailure(t)
 	waitFor(t, "worker "+id+" to hold its lock and register", 30*time.Second, func() bool { return r.locked(id) })
 	return cmd
 }
@@ -629,7 +667,10 @@ func TestAStoppedWorkerIsNotReaped(t *testing.T) {
 func TestAJobPausedAtItsLeadIsNotReaped(t *testing.T) {
 	slowAt(t, "2")
 	r := newRig(t, nil)
-	r.worker(t, func(w *Worker) { w.Lead = 8 * time.Second })
+	// A lease of 6 s and a heartbeat of 1.5 s, so that the test outlasts a lease sooner than at 10 s and 3 s. What
+	// this could hide: a paused job whose renewals go wrong only at production's figures, or only after many leases,
+	// and a renewal that takes between 0.75 s and production's 1.5 s, which this test would fail instead.
+	r.worker(t, func(w *Worker) { w.Lead, w.Lease, w.Heartbeat = 8*time.Second, 6*time.Second, 1500*time.Millisecond })
 	j := r.jobs(t)
 	if _, err := r.fetch(t, j, psid(0), 0); err != nil {
 		t.Fatal(err)
@@ -637,11 +678,18 @@ func TestAJobPausedAtItsLeadIsNotReaped(t *testing.T) {
 	stop := r.keepWatching(t, j, psid(0))
 	defer stop()
 	waitFor(t, "the job to pause at its lead", 20*time.Second, func() bool { return r.paused() })
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	var pausedWith time.Time
+	if err := r.pool.QueryRow(context.Background(), "SELECT lease_expires_at FROM transcode_jobs WHERE state = 'running'").Scan(&pausedWith); err != nil {
+		t.Fatal(sqlError(err))
+	}
+	// Until the lease the job paused with has run out: only a renewal made while paused keeps it from here.
+	waitFor(t, "the lease the job paused with to run out", time.Minute, func() bool {
+		ranOut := r.count(t, "SELECT count(*) WHERE $1::timestamptz < now()", pausedWith) == 1
 		if _, _, _, err := Reap(context.Background(), r.pool, ""); err != nil {
 			t.Fatal(err)
 		}
-	}
+		return ranOut
+	})
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND lease_expires_at > now()"); n != 1 || !r.paused() {
 		t.Fatalf("the paused job was reaped: %d running with a lease, paused %v", n, r.paused())
 	}
@@ -742,6 +790,13 @@ func TestReapKeepsALiveNodeWhoseHashIsNegative(t *testing.T) {
 		t.Fatal("a live node whose id hashes negative was reaped")
 	}
 	live.Close()
+	// Close sends Terminate and closes the socket without waiting for Postgres
+	// to tear down the backend and release the advisory lock.
+	waitFor(t, "the liveness lock to leave pg_locks", 5*time.Second, func() bool {
+		var held bool
+		_ = r.pool.QueryRow(context.Background(), "SELECT "+lockHeld("$1"), id).Scan(&held)
+		return !held
+	})
 	if _, _, _, err := Reap(context.Background(), r.pool, ""); err != nil {
 		t.Fatal(err)
 	}

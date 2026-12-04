@@ -5,6 +5,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -85,17 +86,86 @@ func film(t *testing.T) string {
 }
 
 type rig struct {
-	dsn      string
-	pool     *pgxpool.Pool
-	sources  *library.Sources
-	spec     playback.Spec
-	hash     string
-	user     string
-	segments store.Store
-	scratch  string
-	storeURI string // What workers register as their transcodeStore.
-	log      *slog.Logger
-	kept     []*keptWorker
+	dsn        string
+	pool       *pgxpool.Pool
+	sources    *library.Sources
+	spec       playback.Spec
+	hash       string
+	user       string
+	segments   store.Store
+	scratch    string
+	storeURI   string // What workers register as their transcodeStore.
+	log        *slog.Logger
+	rigLog     *slog.Logger // The rig's own logger backed by logs, even if a test replaces r.log.
+	logs       *logBuffer
+	dumpedOnce *sync.Once
+	kept       []*keptWorker
+}
+
+// dumpOnFailure logs live database rows and locks once when the test fails.
+// Calling it again after a worker's stop cleanup puts it before stop in LIFO
+// cleanup order, so the snapshot sees the live jobs, nodes, viewers and locks.
+func (r *rig) dumpOnFailure(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() { r.dumpIfFailed(t) })
+}
+
+// dumpIfFailed is also called by a worker's stop before it stops anything: a test's deferred stop runs before
+// every cleanup.
+func (r *rig) dumpIfFailed(t *testing.T) {
+	t.Helper()
+	if t.Failed() {
+		r.dumpedOnce.Do(func() { dumpEngineStateOnce(t, r.pool) })
+	}
+}
+
+// holdSweepTurns marks the segment and asset sweep turns taken now, so a
+// worker started without an explicit SweepEvery does not sweep stores in the
+// background while a test runs. Explicit Worker.Sweep calls ignore the turns.
+func (r *rig) holdSweepTurns(t *testing.T) {
+	t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `INSERT INTO sweeps (name, at) VALUES ('segments', now()), ('assets', now())
+		ON CONFLICT (name) DO UPDATE SET at = now()`); err != nil {
+		t.Fatalf("holding sweep turns: %s", sqlError(err))
+	}
+}
+
+// awaitHeartbeats returns once every job running now has had n heartbeats of production timing dealt with, or
+// has finished. A put renews a lease too, so one renewal proves nothing. But a job's keeper is one goroutine whose
+// heartbeat falls due within a heartbeat from now, so a renewal Postgres made n+1 heartbeats from now or later
+// (lease_expires_at less the lease; a claim's longer lease reads as the future) follows n heartbeats whose
+// answers it has acted on. It fails the test if one of the jobs is cancelled or fails, or none is left running.
+func (r *rig) awaitHeartbeats(t *testing.T, n int) {
+	t.Helper()
+	var since time.Time
+	var watched []int64
+	if err := r.pool.QueryRow(context.Background(), "SELECT now(), array_agg(id) FROM transcode_jobs WHERE state = 'running'").Scan(&since, &watched); err != nil {
+		t.Fatal(sqlError(err))
+	}
+	if len(watched) == 0 {
+		t.Fatal("no running job to observe heartbeats of")
+	}
+	after := since.Add(time.Duration(n+1) * liveTiming("heartbeat"))
+	var running int
+	waitFor(t, "heartbeats of every running job", time.Minute, func() bool {
+		var waiting int
+		var ended []int64
+		err := r.pool.QueryRow(context.Background(), `SELECT
+				count(*) FILTER (WHERE state = 'running'),
+				count(*) FILTER (WHERE state = 'running' AND lease_expires_at - make_interval(secs => $2) NOT BETWEEN $3 AND now()),
+				array_agg(id) FILTER (WHERE state IN ('cancelled', 'failed'))
+			FROM transcode_jobs WHERE id = ANY($1)`, watched, defaultLease.Seconds(), after).Scan(&running, &waiting, &ended)
+		if err != nil {
+			t.Fatal(sqlError(err))
+		}
+		if len(ended) > 0 {
+			t.Fatalf("jobs %v were ended while their heartbeats were awaited: %+v", ended, r.jobsOf(t, r.hash))
+		}
+		return waiting == 0
+	})
+	if running == 0 {
+		t.Fatalf("none of jobs %v lived through %d heartbeats", watched, n)
+	}
 }
 
 // keptWorker is a worker the rig started, which fresh ends and starts again around the truncate that forgets the
@@ -171,7 +241,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	dir := film(t)
 	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(sqlError(err))
 	}
 	t.Cleanup(pool.Close)
 	// The rig only truncates tables, so what a test makes besides rows stays for every
@@ -185,8 +255,17 @@ func newRig(t *testing.T, segments store.Store) *rig {
 			}
 		}
 	})
+	logs := &logBuffer{}
+	// To stderr as well, so that a test that hangs, and runs no cleanup, still printed its workers' lines.
+	rigLog := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, logs), nil))
 	r := &rig{dsn: dsn, pool: pool, sources: &library.Sources{Pool: pool}, scratch: t.TempDir(),
-		log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+		log: rigLog, rigLog: rigLog, logs: logs, dumpedOnce: &sync.Once{}}
+	t.Cleanup(func() {
+		if text := r.logs.String(); t.Failed() && text != "" {
+			t.Logf("rig worker logs:\n%s", text)
+		}
+	})
+	r.dumpOnFailure(t)
 	if segments == nil {
 		segments = store.NewPosix(t.TempDir())
 	}
@@ -194,10 +273,10 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
+			t.Fatalf("%s: %s", sql, sqlError(err))
 		}
 	}
-	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images CASCADE")
+	exec("TRUNCATE items, media_sources, readings, side_files, scans, scan_notes, transcode_jobs, transcode_viewers, transcode_nodes, transcode_reaper, subtitle_jobs, chapter_images, sweeps, sweep_evictions CASCADE")
 	item := uuid.NewString()
 	r.user = uuid.NewString()
 	r.setMade(t, "file://"+dir)
@@ -307,7 +386,7 @@ func (r *rig) jobs(t *testing.T) *Jobs {
 	t.Helper()
 	pool, err := dbtest.OpenDSN(context.Background(), r.dsn)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(sqlError(err))
 	}
 	t.Cleanup(pool.Close)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -336,11 +415,12 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 	}
 	pool, err := dbtest.OpenDSN(context.Background(), dsn)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(sqlError(err))
 	}
 	var media storetest.Cache
+	// Lease and Heartbeat stay zero so the worker runs at production timings (10 s and 3 s).
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, ChapterImages: true, Segments: r.segments, Log: r.log, Media: media.Open,
-		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond,
+		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second,
 		// A whole film's lead, so a job runs to the end unless a test bounds it.
 		Lead: time.Hour,
 		// D-064: what a worker counts is the lesser of the CPUs it may use and its ceiling, and it learns from its
@@ -356,8 +436,18 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 	if change != nil {
 		change(w)
 	}
+	if w.Log == nil {
+		w.Log = r.rigLog
+	} else if w.Log != r.rigLog {
+		w.Log = slog.New(teeHandler{first: w.Log.Handler(), second: r.rigLog.Handler()})
+	}
+	// Background store sweeping stays off unless the test asked for a sweep period.
+	if w.SweepEvery == 0 {
+		w.SweepEvery = 24 * time.Hour
+		r.holdSweepTurns(t)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	w.Hub = &Hub{Pool: pool, Log: r.log}
+	w.Hub = &Hub{Pool: pool, Log: w.Log}
 	go w.Hub.Run(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -365,8 +455,8 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		registered.Add(1)
 		go func() {
 			defer registered.Done()
-			// A test that sets a heartbeat registers at it, as main does.
-			w.Present(ctx, "worker", r.storeURI, orDefault(w.Heartbeat, 200*time.Millisecond))
+			// A test that sets a heartbeat registers at it.
+			w.Present(ctx, "worker", r.storeURI, w.heartbeat())
 		}()
 		subtitlesDone := make(chan struct{})
 		go func() {
@@ -387,6 +477,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
+			r.dumpIfFailed(t)
 			cancel()
 			<-done
 			pool.Close()
@@ -396,6 +487,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		})
 	}
 	t.Cleanup(stop)
+	r.dumpOnFailure(t)
 	// Registration runs beside the worker, and a slow commit on a loaded machine
 	// delays it by a heartbeat or more; a test that asks for a slot before then
 	// finds no worker at all (TestAFailedHelperDoesNotFailTheViewer in CI).
@@ -445,7 +537,7 @@ func (r *rig) count(t *testing.T, sql string, args ...any) int {
 	t.Helper()
 	var n int
 	if err := r.pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
-		t.Fatalf("%s: %v", sql, err)
+		t.Fatalf("%s: %s", sql, sqlError(err))
 	}
 	return n
 }

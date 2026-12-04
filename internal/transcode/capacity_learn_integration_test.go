@@ -52,11 +52,11 @@ import (
 // is starved it injects the figures (fakeKernel) and holds the job's speed with a paced ffmpeg, so that the figure learned is
 // the same on a 2-CPU runner and on 16 CPUs; the real starved worker is the process-level check.
 //
-// Timings. The rig's heartbeat is 200 ms, so a sample can come every 200 ms and not every 3 s: a check that needs no sample
-// to count in some span must keep every job in it younger than the 15 s a job waits before it counts, or give it none that
-// the injected CPU would make count. The design's gaps are in units of the lease, which a check shortens with Lease
-// (the timed rise's check, 2 s, so that its first gap is 60 s and not 5 minutes). No check passes or fails on how long
-// something took, but for a lower bound that a slow machine cannot break: a timed rise does not come before its gap.
+// Timings. The rig uses production's 10 s lease and 3 s heartbeat, so a sample comes every 3 s and seven samples after
+// the 15 s job warm-up take about 36 s. Negative checks watch for at least that long so a broken build still lowers and
+// fails them. The design's gaps are in units of the lease, which the timed-rise check shortens with Lease and Heartbeat
+// (2 s and 600 ms, so that its first gap is 60 s and not 5 minutes). No check passes or fails on how long something took,
+// but for a lower bound that a slow machine cannot break: a timed rise does not come before its gap.
 
 // i5Speed is the i5-6500's speed on the 3.2 row, as measured: what a job makes on a worker throttled to it.
 const i5Speed = 0.88
@@ -321,10 +321,15 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 	}
 	// The queued job above is the test's own artefact: a play admitted before convergence whose job was never claimed. At the
 	// 0.65 share a learned 2.3 can host a shared play, so a queued 3.2 job still counts on the lone worker until it is dead,
-	// which it is after the queue timeout; a 0.8 play asked for inside that window would be refused for its cores. So wait,
-	// with a hang bound and no sleep, until the job has ended; the criterion's meaning (a play the worker holds is admitted)
-	// is the check above and the next play's.
-	waitFor(t, "the queued job to end", learnHang, func() bool { return r.state(t, queued) != "queued" })
+	// which it is after the queue timeout; a 0.8 play asked for inside that window would be refused for its cores. Ask
+	// Refusal (which expires stale queued jobs without needing a background sweep) until the job has ended; the criterion's
+	// meaning (a play the worker holds is admitted) is the check above and the next play's.
+	j := r.jobs(t)
+	checkSpec := r.costSpec(t, "sdr1080")
+	waitFor(t, "the queued job to end", learnHang, func() bool {
+		_, _, _ = j.Refusal(context.Background(), checkSpec, r.user, deviceOf(3))
+		return r.state(t, queued) != "queued"
+	})
 	// Criterion 14: the worker's capacity is learned now, and a slow job of its own that gets no helper is counted under that
 	// source (the line and the counter name it).
 	stopSlow := r.playAs(t, r.costSpec(t, "sdr1080"), 3)
@@ -367,7 +372,7 @@ func TestAJobSlowedByItsSourceReadLeavesTheFigureAlone(t *testing.T) {
 	start := r.rowCores(t, w.ID)
 	stop := r.playAs(t, r.costSpec(t, "sdr1080"), 0)
 	defer stop()
-	watchFigure(t, r, w, start, 18*time.Second)
+	watchFigure(t, r, w, start, 40*time.Second)
 	if got := logLinesWith(logs.String(), "transcode capacity moved"); len(got) != 0 {
 		t.Errorf("the capacity moved for a job that waited: %v", got)
 	}
@@ -425,7 +430,7 @@ func TestAJobSlowedByAnS3SourceReadLeavesTheFigureAlone(t *testing.T) {
 			start := r.rowCores(t, w.ID)
 			stop := r.playAs(t, r.costSpec(t, "sdr1080"), 0)
 			defer stop()
-			watchFigure(t, r, w, start, 18*time.Second)
+			watchFigure(t, r, w, start, 40*time.Second)
 		})
 		break // One target.
 	}
@@ -448,27 +453,27 @@ func (s slowPuts) Put(ctx context.Context, key string, body io.Reader) error {
 	return s.Store.Put(ctx, key, body)
 }
 
-// Criterion 5: a slowed store upload. ffmpeg writes to scratch and is not paced by uploads, so its own speed (here 2x) stays
+// Criterion 5: a slowed store upload. ffmpeg writes to scratch and is not paced by uploads, so its own speed (here 1.5x) stays
 // over 1.2 while the segments reach the store at 0.8x (5 s for each 4 s segment, one after another), and the worker's CPU is
 // starved. A figure taken from the rate the segments are stored at reads that as a slow CPU and lowers; ffmpeg's own speed
 // does not. The lease is 12 s so that a 5 s upload is slow and not given up.
 func TestAJobWhoseUploadsAreSlowLeavesTheFigureAlone(t *testing.T) {
-	paced(t, 2)
+	paced(t, 1.5)
 	r := newRig(t, slowPuts{Store: newPosixSegments(t), delay: 5 * time.Second})
 	w, _ := r.learner(t, starvedKernel(), func(worker *Worker) { worker.Lease = 12 * time.Second })
 	start := r.rowCores(t, w.ID)
 	stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "sdr1080")), 0)
 	defer stop()
-	// The first segment came after one 5 s upload; a worker whose figure followed the stored rate would have lowered it 17 s
-	// after the job's first output, at 0.8x with the CPU starved.
-	watchFigure(t, r, w, start, 18*time.Second)
+	// The first segment came after one 5 s upload; at production's 3 s heartbeat a worker whose figure followed the
+	// stored rate would have lowered it after the 15 s warm-up and seven 3 s samples (about 36 s).
+	watchFigure(t, r, w, start, 40*time.Second)
 }
 
 func newPosixSegments(t *testing.T) store.Store { return store.NewPosix(t.TempDir()) }
 
 // Criterion 5: time spent paused at the lead. A job that reached its lead (4 s past the furthest segment asked for) and
 // waits there, with the CPU starved and no second job: the figure stays. The job is paused before it is old enough to count
-// at the rig's heartbeat, so what this shows is that a paused job's time is not read as a slow job's (a speed that counted
+// at production's heartbeat, so what this shows is that a paused job's time is not read as a slow job's (a speed that counted
 // the wall time the job spent stopped reads far under 1.2 and lowers the figure).
 func TestAJobPausedAtItsLeadLeavesTheFigureAlone(t *testing.T) {
 	paced(t, 0.8)
@@ -478,7 +483,7 @@ func TestAJobPausedAtItsLeadLeavesTheFigureAlone(t *testing.T) {
 	stop := r.playAs(t, r.costSpec(t, "sdr1080"), 0)
 	defer stop()
 	waitFor(t, "the job to pause at its lead", learnHang, func() bool { return r.paused() })
-	watchFigure(t, r, w, start, 14*time.Second)
+	watchFigure(t, r, w, start, 38*time.Second)
 	if !r.paused() {
 		t.Error("the job did not stay paused")
 	}

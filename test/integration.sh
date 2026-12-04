@@ -62,10 +62,18 @@ clean() {
   docker rm -fv "${pgs[@]}" "$sw" "$ga" >/dev/null 2>&1
   docker ps -aq --filter "label=jellyscale-it-run=$$" | xargs -r docker rm -fv >/dev/null 2>&1
 }
+# Postgres's own log has every failed statement of every connection, with its detail: what explains a failed run.
+keep_postgres_logs() {
+  [[ -n ${results:-} ]] || return 0
+  local k
+  for k in "${!pgs[@]}"; do docker logs "${pgs[$k]}" >"$results/postgres-${ks[$k]}.log" 2>&1; done
+  echo "Postgres server logs (each failed statement and its detail): $results/postgres-*.log"
+}
 finish() {
   local status=$?
   trap '' TERM HUP INT
   for pid in $(jobs -p); do pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; done
+  [[ $status -eq 0 ]] || keep_postgres_logs
   clean; result_finish $status; rm -rf "$work"
 }
 clean; trap finish EXIT; trap 'exit 143' TERM HUP INT
@@ -83,7 +91,7 @@ fi
 # A process has a whole Postgres, not a database in a shared one: some tests end
 # backends chosen from pg_locks, which is cluster-wide.
 for pg in "${pgs[@]}"; do
-  docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 >/dev/null || exit 1
+  docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 -c 'log_line_prefix=%m [%p] %a ' >/dev/null || exit 1
 done
 urls=()
 for pg in "${pgs[@]}"; do

@@ -29,13 +29,11 @@ func scanRead(t *testing.T, film cueFilm, seconds int, withTrack bool) int64 {
 }
 
 // scanTrackCost is the most the scan may read more for a film's image track
-// than for the same film without it. The scan's own reads vary by up to 6 MB
-// from run to run on a busy machine (its frame grab reads ahead until it is
-// stopped; a 3 MB bound failed under load with
-// nothing wrong, the "extra" coming out as -6 MB), while the read it guards
-// against, the track's packets over the whole film, adds the film's size: 32 MB
-// for the 256 s film, and 24 MB more than for the 64 s one. 12 MB lies between.
-const scanTrackCost = 12 << 20
+// than for the same film without it. ReadFilm probes headers and indexes without
+// grabbing a video frame, while the read this guards against — scanning the
+// track's packets over the whole film — adds the film's size (32 MB for the
+// 256 s film, and 24 MB more than for the 64 s one).
+const scanTrackCost = 3 << 20
 
 // The scan reads no more of a film because it has an image track, and what it
 // reads does not grow with the film: in a film four times as long (1 Mbps

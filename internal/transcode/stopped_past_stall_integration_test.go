@@ -115,6 +115,7 @@ func stallWorker(t *testing.T, r *rig, segments, slow string) (*exec.Cmd, *logBu
 	log := &logBuffer{}
 	cmd.Stderr = log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	r.holdSweepTurns(t)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -25,6 +25,9 @@ import (
 func TestStressDriverCallsEveryOperationAtItsRate(t *testing.T) {
 	step, firstErrors, err := runStress(context.Background(), t, testenv.DatabaseURL(t), stressConfig{Viewers: 8, Workers: 2, Specs: 4, Duration: 6 * time.Second})
 	if err != nil {
+		for name, opErr := range firstErrors {
+			t.Logf("%s first error: %s", name, errorText(opErr))
+		}
 		t.Fatal(err)
 	}
 	if step.Viewers != 8 || step.Workers != 2 {

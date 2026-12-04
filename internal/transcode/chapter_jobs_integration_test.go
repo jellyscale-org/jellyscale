@@ -103,7 +103,7 @@ func TestChapterImageJobsHaveSlotsOfTheirOwn(t *testing.T) {
 func (r *rig) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
+		t.Fatalf("%s: %s", sql, sqlError(err))
 	}
 }
 
@@ -144,7 +144,7 @@ func (r *rig) stringOf(t *testing.T, sql string) string {
 	t.Helper()
 	var value string
 	if err := r.pool.QueryRow(context.Background(), sql).Scan(&value); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s: %s", sql, sqlError(err))
 	}
 	return value
 }

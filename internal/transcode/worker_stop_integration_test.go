@@ -140,7 +140,12 @@ func TestAWorkerAWriteOfWhichIsInFlightWhenItsTestEndsIsStoppedWithItBeforeTheNe
 				r := newRig(t, nil)
 				j := r.jobs(t)
 				r.dsn = withApplicationName(t, r.dsn, app)
-				r.worker(t, slowWorker)
+				r.worker(t, func(worker *Worker) {
+					slowWorker(worker)
+					if w.table == "sweeps" {
+						worker.SweepEvery = time.Minute
+					}
+				})
 				w.startJob(t, r, j)
 				waitFor(t, w.name+" of the worker to be in flight in Postgres", 40*time.Second, func() bool { return inFlight(admin, app, w.statement) })
 			})

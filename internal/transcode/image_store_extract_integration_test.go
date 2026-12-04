@@ -294,7 +294,10 @@ func TestAnExtractionThatEndsForAReasonNotTheFilmsStoresNothingAndIsTakenUpAgain
 		s.forgetTrack(t)
 		held := newMeters(s, 0)
 		held.film.gate, held.film.first = make(chan struct{}), &atomic.Bool{}
-		stop := s.roleWorker(t, "subtitles", held)
+		// A short lease (3 s, 900 ms heartbeat) so the 4 s wait below outlasts one and shows the displaced worker
+		// stores nothing. What it could hide: a worker that learns of the loss only at its next heartbeat and stores
+		// within production's 3 s of the take-over, or that stores between 4 s and production's 10 s lease.
+		stop := s.roleWorker(t, "subtitles", held, func(w *Worker) { w.Lease, w.Heartbeat = 3*time.Second, 900*time.Millisecond })
 		defer stop()
 		s.askForTracks(t, s.pool)
 		waitFor(t, "the extraction to begin its read", time.Minute, held.film.gated.Load)
@@ -303,7 +306,7 @@ func TestAnExtractionThatEndsForAReasonNotTheFilmsStoresNothingAndIsTakenUpAgain
 			t.Fatal(err)
 		}
 		close(held.film.gate)
-		time.Sleep(4 * time.Second) // Longer than a lease: whatever the first worker was to do with its read, it has.
+		time.Sleep(4 * time.Second) // Longer than the 3 s lease: whatever the first worker was to do with its read, it has.
 		if got := s.storedObjects(); len(got) != 0 {
 			t.Errorf("a worker that lost its lease stored %v", got)
 		}
@@ -415,11 +418,7 @@ func TestAfterTheFileIsReplacedAMidFilmRunDrawsAndReadsByTheNewFilesTrack(t *tes
 	s.fresh(t)
 	s.burnt()
 	s.askForTracks(t, s.pool)
-	// A sweep of the asset store by a worker of the test may remove the old file's track at any point, as it
-	// should: what this waits for is an object the store did not hold, with the extraction over.
-	waitFor(t, "the new file's track", time.Minute, func() bool {
-		return s.holdsAnObjectNotIn(before) && s.jobRowsIn(t, "queued")+s.jobRowsIn(t, "running") == 0
-	})
+	s.waitStored(t, 2)
 	again := quiet(t, m.film)
 	stop()
 	if again > old.film+(4<<20) || again < old.film/2 {

@@ -85,8 +85,7 @@ func (r *rig) ownStore(t *testing.T) string {
 func (r *rig) workers(t *testing.T, n, slots, chunk int, dir string, env ...string) *helperFleet {
 	t.Helper()
 	f := &helperFleet{cmds: map[string]*exec.Cmd{}}
-	all := append([]string{"JELLYSCALE_TEST_SLOTS=" + strconv.Itoa(slots), "JELLYSCALE_TEST_CHUNK=" + strconv.Itoa(chunk),
-		"JELLYSCALE_TEST_HEARTBEAT=200ms", "JELLYSCALE_TEST_LEASE=3s"}, env...)
+	all := append([]string{"JELLYSCALE_TEST_SLOTS=" + strconv.Itoa(slots), "JELLYSCALE_TEST_CHUNK=" + strconv.Itoa(chunk)}, env...)
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("helper-w%d", i)
 		f.cmds[id] = r.workerProcess(t, id, dir, all...)
@@ -473,7 +472,8 @@ func TestStoppingOneOfTwoViewersLeavesTheHelpers(t *testing.T) {
 	if err := j.Stop(context.Background(), r.user, psid(1), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Second)
+	// Fails if any running job is ended: a replacement started since would hide it from the count below.
+	r.awaitHeartbeats(t, 1)
 	if len(running(r.jobsOf(t, r.hash))) < 2 {
 		t.Fatalf("stopping the viewer who only watched ended the jobs the other one needs: %+v", r.jobsOf(t, r.hash))
 	}
@@ -580,8 +580,7 @@ func TestMoreWorkersFinishTheFilmSooner(t *testing.T) {
 			}
 			id := fmt.Sprintf("speed-w%d", i)
 			set.cmds[id] = r.workerProcess(t, id, dir, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"JELLYSCALE_TEST_SLOTS=2", "JELLYSCALE_TEST_CHUNK=4", "JELLYSCALE_TEST_HELP_BELOW=1000",
-				"JELLYSCALE_TEST_HEARTBEAT=200ms", "JELLYSCALE_TEST_LEASE=3s")
+				"JELLYSCALE_TEST_SLOTS=2", "JELLYSCALE_TEST_CHUNK=4", "JELLYSCALE_TEST_HELP_BELOW=1000")
 		}
 		j := r.jobs(t)
 		_, timings[n] = r.playThrough(t, j, psid(0), 0, filmSegments)
@@ -711,14 +710,16 @@ func TestAHelperThatAlwaysFailsIsNotRetriedOnEveryBeat(t *testing.T) {
 	r := newRig(t, nil)
 	r.workers(t, 3, 1, 4, r.ownStore(t))
 	j := r.jobs(t)
-	_, total := r.playThrough(t, j, psid(0), 0, filmSegments)
-	failed := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE helper AND state = 'failed'")
-	if failed == 0 {
+	r.playThrough(t, j, psid(0), 0, filmSegments)
+	if r.count(t, "SELECT count(*) FROM transcode_jobs WHERE helper AND state = 'failed'") == 0 {
 		t.Fatal("no helper failed: the test's ffmpeg did not fail them")
 	}
-	// Each chunk may fail once per failureMemory the film took to play.
-	chunks := (filmSegments + 3) / 4
-	if most := chunks * (int(total/failureMemory) + 1); failed > most {
-		t.Errorf("%d helpers failed in %v, more than %d (one per chunk per %v): they are retried on every beat", failed, total.Round(time.Second), most, failureMemory)
+	// The order of events, not a count over the run's length: no helper was queued for a chunk (4 segments) sooner
+	// than failureMemory after an earlier one failed there. Both times are Postgres's own.
+	if early := r.count(t, `SELECT count(*) FROM transcode_jobs failed JOIN transcode_jobs again
+			ON again.helper AND again.spec_hash = failed.spec_hash AND again.start_segment / 4 = failed.start_segment / 4
+				AND again.created_at >= failed.ended_at AND again.created_at < failed.ended_at + make_interval(secs => $1)
+		WHERE failed.helper AND failed.state = 'failed'`, failureMemory.Seconds()); early != 0 {
+		t.Errorf("%d helpers were queued for a chunk within %v of a failed one: they are retried on every beat", early, failureMemory)
 	}
 }

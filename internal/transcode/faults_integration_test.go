@@ -1297,6 +1297,7 @@ func runFaultSchedule(t *testing.T, seed uint64, index int, plan faultSchedule) 
 	r.setMade(t, "file://"+dir)
 	r.restat(t)
 	r.updateReadings(t, "length_ms = 150000")
+	s.r.holdSweepTurns(t) // The schedule's workers are started by spawn, not by the stack.
 	c := &chaos{t: t, seed: seed, index: index, plan: plan, r: r, s: s, ctx: ctx, cancel: cancel, started: time.Now(), judged: map[string]int{}, slowDir: t.TempDir()}
 	other, otherHash := r.otherSpec()
 	c.specs, c.hashes = [2]playback.Spec{r.spec, other}, [2]string{r.hash, otherHash}

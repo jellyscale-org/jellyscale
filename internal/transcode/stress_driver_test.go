@@ -5,13 +5,13 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
@@ -154,17 +153,13 @@ func (r *recorder) firstErrors() map[string]error {
 	return out
 }
 
-// errorText is an error as a failure message should show it: a Postgres error
-// by its message and SQLSTATE, anything else by its text.
+// errorText is an error as a failure message should show it: every Postgres
+// detail field when it is a PgError, anything else by its text.
 func errorText(err error) string {
 	if err == nil {
 		return "none recorded"
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return fmt.Sprintf("%s (SQLSTATE %s)", pgErr.Message, pgErr.Code)
-	}
-	return err.Error()
+	return sqlError(err)
 }
 
 type driver struct {
@@ -208,6 +203,7 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 
 	workers, err := d.startWorkers(ctx, t, dsn)
 	if err != nil {
+		dumpEngineState(t, pool) // Before d.clean deletes the rows.
 		return stress.Step{}, nil, err
 	}
 	defer workers.close()
@@ -233,7 +229,22 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 
 	step := stress.Step{Viewers: cfg.Viewers, Workers: cfg.Workers, Pool: int(size), Ops: d.rec.result(), PostgresCPU: cpu, Connections: conns}
 	t.Logf("pool %d\n%s", size, stress.Format([]stress.Step{step}))
-	return step, d.rec.firstErrors(), stress.RateShortfall(step)
+	firstErrors := d.rec.firstErrors()
+	if len(firstErrors) > 0 {
+		names := make([]string, 0, len(firstErrors))
+		for name := range firstErrors {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			t.Logf("stress op %s first error: %s", name, errorText(firstErrors[name]))
+		}
+	}
+	shortfall := stress.RateShortfall(step)
+	if shortfall != nil {
+		dumpEngineState(t, pool) // Before the workers close and d.clean deletes the rows.
+	}
+	return step, firstErrors, shortfall
 }
 
 // clean removes the rows a run leaves. It gives up quickly: a test that holds a
@@ -245,6 +256,9 @@ func (d *driver) clean() {
 		"DELETE FROM transcode_viewers WHERE spec_hash LIKE 'stress-%'",
 		"DELETE FROM transcode_jobs WHERE spec_hash LIKE 'stress-%'",
 		"DELETE FROM transcode_nodes WHERE id LIKE 'stress-%'",
+		"DELETE FROM transcode_reaper WHERE holder LIKE 'stress-%'",
+		"DELETE FROM sweeps",
+		"DELETE FROM sweep_evictions",
 	} {
 		d.pool.Exec(ctx, statement) //nolint:errcheck
 	}

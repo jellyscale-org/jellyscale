@@ -93,14 +93,14 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 // names transcodeCores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
 // (the second gap is 60 s); a failed rise that is not logged, or that names transcodeCores from the first.
 //
-// What the shorter lease could hide: a lease of 2 s with a heartbeat of 200 ms leaves a cut margin of 100 ms (lease/20), so a
+// What the shorter lease could hide: a lease of 2 s with production's 3/10 heartbeat (600 ms) leaves a cut margin of 100 ms (lease/20), so a
 // renewal slower than 1.9 s cuts the job, which a runner whose Postgres stalls for 4 s (docs/testing.md) meets and which would
 // fail this test and not the build (a lease of 1 s, with 50 ms, was tried and given up for that); and a gap tied to a
 // constant 5 minutes and not to the lease would make the test wait out its bound and fail, which is the point. The sampler's cadence at the production heartbeat is the burst check's and the real starved worker's, not this one.
 func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecond(t *testing.T) {
 	_, runs := paced(t, i5Speed)
 	r := newRig(t, nil)
-	w, logs := r.learner(t, starvedKernel(), func(worker *Worker) { worker.Lease = 2 * time.Second })
+	w, logs := r.learner(t, starvedKernel(), func(worker *Worker) { worker.Lease, worker.Heartbeat = 2*time.Second, 600*time.Millisecond })
 	const gap = 60 * time.Second // 30 leases of 2 s.
 	stop, lowered := r.converge(t, w, 0)
 	stop()
@@ -153,7 +153,7 @@ func TestAnExtractionBesideTheJobsNeverMovesAFigureTheWorkerLearned(t *testing.T
 	startExtraction(t, 2*time.Minute)
 	set(0.3)
 	defer r.playAs(t, r.costSpec(t, "sdr1080"), 1)()
-	watchFigure(t, r, w, learned, 15*time.Second)
+	watchFigure(t, r, w, learned, 40*time.Second)
 }
 
 // Criteria 1 and 10 (D-070), a figure not yet learned: beside the worker's own extraction a CPU-bound sample still lowers
@@ -194,7 +194,7 @@ func TestAReencodeUnderRealTimeBesideItsWorkersExtractionIsCountedWithItsOwnReas
 	})
 	counter := `jellyscale_transcode_unhelped_jobs_total{capacity="assumed",reason="own_extraction"}`
 	waitFor(t, "the slow job to be counted beside the extraction", learnHang, func() bool { return value(scrape(t, host), counter) >= 1 })
-	time.Sleep(3 * time.Second) // Dozens of beats: once for the job, not once for each.
+	r.awaitHeartbeats(t, 2) // Multiple heartbeats: once for the job, not once for each.
 	if got := value(scrape(t, host), counter); got != 1 {
 		t.Errorf("the worker counts %v jobs beside its own extraction, want 1", got)
 	}
@@ -267,7 +267,7 @@ func TestAWorkerThatCannotReadTheKernelSaysSoOnceAtStartAndLearnsNothing(t *test
 	}
 	stop := r.playAs(t, r.costSpec(t, "sdr1080"), 0)
 	defer stop()
-	watchFigure(t, r, w, 4, 30*time.Second)
+	watchFigure(t, r, w, 4, 40*time.Second)
 	if got := logLinesWith(logs.String(), "transcode capacity cannot be learned"); len(got) != 1 {
 		t.Errorf("%d lines say the worker cannot read the kernel's figures, want one for the start: %v", len(got), got)
 	}

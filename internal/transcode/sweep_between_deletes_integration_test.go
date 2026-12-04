@@ -47,12 +47,7 @@ func TestAViewerWhoAsksForASpecBetweenTwoDeletesOfItsSweepKeepsEverySegmentTheir
 					mu.Unlock()
 				}
 				r := newRig(t, writer)
-				// The rig's lease (3s, renewed every 200ms, each renewal bounded at 100ms) is given up by a
-				// database that stalls for under 3s, and the film's job then ends with two objects stored. This
-				// test is about the sweep, not about leases, so its worker keeps production's timings (10s lease,
-				// 3s heartbeat, a renewal bounded at 1.5s). What that hides here: a lease given up at 3s. The
-				// lease tests keep that, with the rig's own timings.
-				r.worker(t, func(w *Worker) { w.Lease, w.Heartbeat = 10*time.Second, 3*time.Second })
+				r.worker(t, nil)
 				ctx := context.Background()
 				first := r.jobs(t)
 				if _, err := r.fetch(t, first, psid(0), 0); err != nil {
