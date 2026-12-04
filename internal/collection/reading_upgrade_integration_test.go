@@ -252,6 +252,10 @@ func TestUpgradeConvertsStoredReadingNamesAndPreservesIdentities(t *testing.T) {
 		}
 		return tracks, chapters
 	}
+	// The languages are converted by the code a starting role runs.
+	if err := collection.FillTrackLanguages(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	migratedTracks, migratedChapters = snapshot()
 
 	sql0009, err := os.ReadFile(migration0009)

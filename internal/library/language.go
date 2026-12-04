@@ -1,6 +1,7 @@
 package library
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -62,11 +63,15 @@ func NormalizeLanguage(raw string) string {
 	return canonicalLanguage(tag)
 }
 
-// parseLanguage reads a language word from a file name beside a film: a two- or
-// three-letter code, a BCP 47 tag with script or region ("pt-BR", "zh-Hant"),
-// or an English name. ok is true when the word is a language (including "und",
-// which yields "" so the track has no language rather than keeping "und" as a
-// title).
+// fileNameTag is the only shape of tag read from a file name:
+// language[-Script][-REGION]. x/text also reads "en-sdh" as an extended
+// language (Southern Kurdish), where the words are a title.
+var fileNameTag = regexp.MustCompile(`^[a-z]{2,3}(-[a-z]{4})?(-([a-z]{2}|[0-9]{3}))?$`)
+
+// parseLanguage reads a lower-case word of a file name beside a film: a two- or
+// three-letter code, one with a script or region ("pt-br", "zh-hant"), or an
+// English name. ok is true when the word is a language (including "und", which
+// yields "" so the track has no language rather than keeping "und" as a title).
 func parseLanguage(word string) (code string, ok bool) {
 	if word == "und" {
 		return "", true
@@ -74,15 +79,14 @@ func parseLanguage(word string) (code string, ok bool) {
 	if slices.Contains(specialLanguages, word) {
 		return word, true
 	}
-	// Underscore-separated words like "en_US" stay title words in file names.
-	if strings.Contains(word, "_") {
-		return "", false
-	}
 	if full, found := languageNames()[word]; found {
 		word = full
 	}
+	if !fileNameTag.MatchString(word) {
+		return "", false
+	}
 	tag, err := language.Parse(replaceLegacyBase(word))
-	if err != nil || len(tag.Variants()) > 0 || len(tag.Extensions()) > 0 {
+	if err != nil {
 		return "", false
 	}
 	base, confidence := tag.Base()

@@ -74,6 +74,7 @@ func runAPI(args []string) {
 	dependencies.People = signIns
 
 	fillSortFacts(context.Background(), pool)
+	fillTrackLanguages(context.Background(), pool)
 	server.Ready()
 	go signIns.CheckSignIns(context.Background())
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())

@@ -71,21 +71,15 @@ func parseSubtitleName(video, subtitle string) (subtitleName, bool) {
 
 // parseBesideName reads the words of a file's name that follow the video's.
 func parseBesideName(video, beside string) (subtitleName, bool) {
-	stem := strings.TrimSuffix(path.Base(video), path.Ext(video))
-	rest := strings.TrimSuffix(path.Base(beside), path.Ext(beside))
-	if path.Dir(video) != path.Dir(beside) || len(rest) < len(stem) || !strings.EqualFold(rest[:len(stem)], stem) {
-		return subtitleName{}, false
-	}
-	rest = rest[len(stem):]
-	if rest != "" && rest[0] != '.' {
+	words, ok := besideWords(video, beside)
+	if !ok {
 		return subtitleName{}, false
 	}
 	var name subtitleName
 	var title []string
 	hasLanguage := false
-	for _, word := range strings.Split(rest, ".") {
+	for _, word := range words {
 		switch lower := strings.ToLower(word); {
-		case word == "":
 		case lower == "commentary":
 			// It also stays in the title, as the other words that are no code do.
 			name.Commentary = true
@@ -109,6 +103,21 @@ func parseBesideName(video, beside string) (subtitleName, bool) {
 	}
 	name.Title = strings.Join(title, " ")
 	return name, true
+}
+
+// besideWords are the dot-separated words of a file's name that follow the
+// video's.
+func besideWords(video, beside string) ([]string, bool) {
+	stem := strings.TrimSuffix(path.Base(video), path.Ext(video))
+	rest := strings.TrimSuffix(path.Base(beside), path.Ext(beside))
+	if path.Dir(video) != path.Dir(beside) || len(rest) < len(stem) || !strings.EqualFold(rest[:len(stem)], stem) {
+		return nil, false
+	}
+	rest = rest[len(stem):]
+	if rest != "" && rest[0] != '.' {
+		return nil, false
+	}
+	return strings.FieldsFunc(rest, func(letter rune) bool { return letter == '.' }), true
 }
 
 // sidecarSet is the subtitle files beside one video, in file name order, which

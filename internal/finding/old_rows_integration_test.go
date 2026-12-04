@@ -4,6 +4,7 @@ package finding_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -148,144 +149,134 @@ func TestEveryReplicaFillsSortFactsBeforeItIsReady(t *testing.T) {
 	}
 }
 
-// Films already read before track languages were normalized give every track's
-// language in the contract's canonical form immediately after the upgrade, with
-// no scan or worker re-read, and every track keeps its identity.
+// storedBeside is a track of a file beside a film as the earlier reader stored
+// it, and what it must be listed as.
+type storedBeside struct {
+	kind, codec, file, language, title string
+	wantLanguage, wantTitle            string
+}
+
+// Films already read give every track the language and name a read gives now,
+// as soon as the upgraded api is ready, with no scan or worker, and every track
+// keeps its identity. The stored values are those the earlier reader left.
 func TestAlreadyReadFilmsGiveCanonicalTrackLanguagesAfterTheUpgrade(t *testing.T) {
 	deploy := newDeployment(t)
-	matches, err := filepath.Glob(filepath.Join("..", "db", "migrations", "*_track_languages.sql"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("expected one *_track_languages.sql migration, found %v (%v)", matches, err)
-	}
-	migrationPath := matches[0]
-	applyMigrationsBefore(t, deploy.db, filepath.Base(migrationPath))
-
+	applyMigrationsBefore(t, deploy.db, trackLanguagesMigration(t))
 	const (
-		itemID          = "20000000-0000-4000-8000-000000000001"
-		sourceID        = "20000000-0000-4000-8000-000000000002"
-		videoReadingID  = "20000000-0000-4000-8000-000000000003"
-		videoTrackList  = "20000000-0000-4000-8000-000000000004"
-		idxReadingID    = "20000000-0000-4000-8000-000000000005"
-		idxTrackList    = "20000000-0000-4000-8000-000000000006"
-		srtReadingID    = "20000000-0000-4000-8000-000000000007"
-		srtTrackList    = "20000000-0000-4000-8000-000000000008"
-		audioReadingID  = "20000000-0000-4000-8000-000000000009"
-		audioTrackList  = "20000000-0000-4000-8000-000000000010"
-		undSrtReadingID = "20000000-0000-4000-8000-000000000011"
-		undSrtTrackList = "20000000-0000-4000-8000-000000000012"
+		itemID   = "20000000-0000-4000-8000-000000000001"
+		sourceID = "20000000-0000-4000-8000-000000000002"
+		videoID  = "20000000-0000-4000-8000-000000000003"
 	)
 
-	// Pre-upgrade readings containing two-letter codes, ISO 639-2/B codes,
-	// mixed case, BCP 47 region/script tags, undetermined and private-use tags.
-	videoTracks := `{"picture":{"index":0,"codec":"h264","width":320,"height":180},` +
-		`"tracks":[` +
-		`{"index":1,"kind":"audio","codec":"aac","language":"ENG","channels":2,"default":true},` +
-		`{"index":2,"kind":"audio","codec":"ac3","language":"fre","channels":6},` +
-		`{"index":3,"kind":"audio","codec":"aac","language":"ger","channels":2},` +
-		`{"index":4,"kind":"audio","codec":"aac","language":"dut","channels":2},` +
-		`{"index":5,"kind":"subtitle","codec":"subrip","language":"zh-hant","text":true},` +
-		`{"index":6,"kind":"subtitle","codec":"subrip","language":"UND","text":true},` +
-		`{"index":7,"kind":"subtitle","codec":"subrip","language":"qaa","text":true}` +
-		`],"attachments":[]}`
-	idxTracks := `{"tracks":[` +
-		`{"index":0,"kind":"subtitle","codec":"dvd_subtitle","language":"en","width":320,"height":180,"image":true,"beside":true,"key":"Harbour (2005).idx","partnerKey":"Harbour (2005).sub","fingerprint":"fp-idx"},` +
-		`{"index":1,"kind":"subtitle","codec":"dvd_subtitle","language":"de","width":320,"height":180,"image":true,"beside":true,"key":"Harbour (2005).idx","partnerKey":"Harbour (2005).sub","fingerprint":"fp-idx","pairPosition":1}` +
-		`],"attachments":[]}`
-	srtTracks := `{"tracks":[` +
-		`{"index":0,"kind":"subtitle","codec":"subrip","language":"pt-br","text":true,"beside":true,"key":"Harbour (2005).pt-BR.srt","fingerprint":"fp-srt"}` +
-		`],"attachments":[]}`
-	audioTracks := `{"tracks":[` +
-		`{"index":0,"kind":"audio","codec":"ac3","language":"ger","channels":2,"beside":true,"key":"Harbour (2005).mka","fingerprint":"fp-mka"}` +
-		`],"attachments":[]}`
-	undSrtTracks := `{"tracks":[` +
-		`{"index":0,"kind":"subtitle","codec":"subrip","language":"und","text":true,"beside":true,"key":"Harbour (2005).und.srt","fingerprint":"fp-und"}` +
-		`],"attachments":[]}`
+	// What the film's own tracks say: the earlier reader stored it as written.
+	inside := []struct{ stored, want string }{
+		{"ENG", "eng"}, {"fre", "fra"}, {"ger\t\n", "deu"}, {"English", "eng"}, {"French", "fra"},
+		{"en-UK", "eng-GB"}, {"en-GB-oxendict", "eng-GB"}, {"zht", "<null>"}, {"xxx", "<null>"},
+		{"qaa", "<null>"}, {"sh", "srp-Latn"}, {"tgl", "fil"},
+	}
+	// The files beside it, with the language and title the earlier reader stored.
+	beside := []storedBeside{
+		{"subtitle", "subrip", "zh-Hant.srt", "", "zh-Hant", "zho-Hant", ""},
+		{"subtitle", "subrip", "zh-Hans.srt", "", "zh-Hans", "zho-Hans", ""},
+		{"subtitle", "subrip", "es-419.srt", "", "es-419", "spa-419", ""},
+		{"subtitle", "subrip", "por-BR.srt", "", "por-BR", "por-BR", ""},
+		{"subtitle", "subrip", "pt-BR.srt", "pt-br", "", "por-BR", ""},
+		{"subtitle", "subrip", "scc.srt", "", "scc", "srp", ""},
+		{"subtitle", "subrip", "mo.srt", "ron", "", "ron-MD", ""},
+		{"subtitle", "subrip", "und.srt", "und", "", "<null>", ""},
+		{"subtitle", "subrip", "en-sdh.srt", "", "en-sdh", "<null>", "en-sdh"},
+		{"subtitle", "dvd_subtitle", "multi.idx", "de", "multi", "deu", "multi"},
+		{"audio", "ac3", "fr.mka", "qaa", "", "fra", ""},
+		{"audio", "ac3", "zh-Hant.ac3", "", "zh-Hant", "zho-Hant", ""},
+		{"audio", "ac3", "mo.ac3", "ron", "", "ron-MD", ""},
+		{"audio", "ac3", "en.Directors Cut.ac3", "ger", "Directors Cut", "deu", "Directors Cut"},
+		{"audio", "ac3", "scc.mka", "eng", "Its own title", "eng", "Its own title"},
+	}
 
+	var tracks, want []string
+	for index, track := range inside {
+		tracks = append(tracks, fmt.Sprintf(`{"index":%d,"kind":"audio","codec":"aac","language":%s}`, index+1, quoted(t, track.stored)))
+		want = append(want, fmt.Sprintf("%s.%d|%s|", videoID, index, track.want))
+	}
 	runSQL(deploy, fmt.Sprintf(`
 		INSERT INTO items (id, kind, name, year, name_key, sort_name, sort_group, created, added_order)
-		VALUES ('%s', 'film', 'Harbour', 2005, 'film|harbour|2005|', 'harbour', 'H', 1, 1);
-
+		VALUES ('%[1]s', 'film', 'Harbour', 2005, 'film|harbour|2005|', 'harbour', 'H', 1, 1);
 		INSERT INTO media_sources (id, item_id, location, store_key, size, object_etag, content_identity, read_key, state, seen_token, next_index, seen)
-		VALUES ('%s', '%s', 'films', 'Harbour (2005).mkv', 1000, 'etag-1', 'cid-1', 'film|harbour|2005|', 'present', 'etag-1', 1030, true);
+		VALUES ('%[2]s', '%[1]s', 'films', 'Harbour (2005).mkv', 1000, 'etag-1', 'cid-1', 'film|harbour|2005|', 'present', 'etag-1', 1100, true);
+		INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token, track_list_id, state, reader, claimed_reader, container, length_ms, start_ms, tracks, chapters)
+		VALUES ('%[3]s', 'video', 'cid-1', 'fp-1', '%[2]s', 'etag-1', '%[3]s', 'read', 1, 1, 'mkv', 2000, 0,
+			'{"picture":{"index":0,"codec":"h264","width":320,"height":180},"tracks":[%[4]s],"attachments":[]}', '[]');
+		UPDATE media_sources SET reading_id = '%[3]s', checked_token = 'etag-1' WHERE id = '%[2]s';`,
+		itemID, sourceID, videoID, strings.Join(tracks, ",")))
+	// Listed in file name order.
+	slices.SortFunc(beside, func(first, second storedBeside) int {
+		return strings.Compare(strings.ToLower(first.file), strings.ToLower(second.file))
+	})
+	for number, file := range beside {
+		readingID := fmt.Sprintf("20000000-0000-4000-8000-%012d", 100+number)
+		key := "Harbour (2005)." + file.file
+		runSQL(deploy, fmt.Sprintf(`
+			INSERT INTO readings (id, kind, media_source_id, token, track_list_id, state, reader, claimed_reader, tracks)
+			VALUES ('%[1]s', '%[2]s', '%[3]s', '%[4]d', '%[1]s', 'read', 1, 1,
+				jsonb_build_object('tracks', jsonb_build_array(jsonb_build_object('index', 0, 'kind', '%[2]s', 'codec', '%[5]s',
+					'language', %[6]s::text, 'title', %[7]s::text, 'beside', true, 'key', %[8]s::text)), 'attachments', '[]'::jsonb));
+			INSERT INTO side_files (media_source_id, key, reading_id, checked_token, seen_token, numbers)
+			VALUES ('%[3]s', %[8]s, '%[1]s', 'e', 'e', ARRAY[%[9]d]);`,
+			readingID, file.kind, sourceID, number, file.codec, literal(file.language), literal(file.title), literal(key), 1025+number))
+		want = append(want, fmt.Sprintf("%s.0|%s|%s", readingID, file.wantLanguage, file.wantTitle))
+	}
 
-		INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token, track_list_id, state, reader, claimed_reader, container, length_ms, start_ms, tracks, chapters) VALUES
-		('%s', 'video', 'cid-1', 'fp-1', '%s', 'etag-1', '%s', 'read', 1, 1, 'mkv', 2000, 0, '%s'::jsonb, '[]'::jsonb),
-		('%s', 'subtitle', '', '', '%s', 'fp-idx', '%s', 'read', 1, 1, NULL, NULL, NULL, '%s'::jsonb, NULL),
-		('%s', 'subtitle', '', '', '%s', 'fp-srt', '%s', 'read', 1, 1, NULL, NULL, NULL, '%s'::jsonb, NULL),
-		('%s', 'audio', '', '', '%s', 'fp-mka', '%s', 'read', 1, 1, NULL, NULL, NULL, '%s'::jsonb, NULL),
-		('%s', 'subtitle', '', '', '%s', 'fp-und', '%s', 'read', 1, 1, NULL, NULL, NULL, '%s'::jsonb, NULL);
-
-		UPDATE media_sources SET reading_id = '%s', checked_token = 'etag-1' WHERE id = '%s';
-
-		INSERT INTO side_files (media_source_id, key, partner_key, reading_id, checked_token, seen_token, numbers) VALUES
-		('%s', 'Harbour (2005).idx', 'Harbour (2005).sub', '%s', 'e1\ne2', 'e1\ne2', ARRAY[1025, 1026]),
-		('%s', 'Harbour (2005).mka', '', '%s', 'e3', 'e3', ARRAY[1027]),
-		('%s', 'Harbour (2005).pt-BR.srt', '', '%s', 'e4', 'e4', ARRAY[1028]),
-		('%s', 'Harbour (2005).und.srt', '', '%s', 'e5', 'e5', ARRAY[1029]);
-	`, itemID,
-		sourceID, itemID,
-		videoReadingID, sourceID, videoTrackList, videoTracks,
-		idxReadingID, sourceID, idxTrackList, idxTracks,
-		srtReadingID, sourceID, srtTrackList, srtTracks,
-		audioReadingID, sourceID, audioTrackList, audioTracks,
-		undSrtReadingID, sourceID, undSrtTrackList, undSrtTracks,
-		videoReadingID, sourceID,
-		sourceID, idxReadingID,
-		sourceID, audioReadingID,
-		sourceID, srtReadingID,
-		sourceID, undSrtReadingID))
-
-	// Start only the upgraded api role: no worker, no scan.
+	// Only the upgraded api: no worker, no scan.
 	deploy.serve()
 	deploy.signIn()
 
-	details := deploy.details(itemID)
-	versions := objects(t, details, "versions")
-	if len(versions) != 1 {
-		t.Fatalf("got %d versions, want 1", len(versions))
-	}
 	var got []string
-	for _, tr := range objects(t, versions[0], "tracks") {
-		lang := "<null>"
-		if s, ok := tr["language"].(string); ok {
-			lang = s
+	for _, track := range objects(t, objects(t, deploy.details(itemID), "versions")[0], "tracks") {
+		language, ok := track["language"].(string)
+		if !ok {
+			language = "<null>"
 		}
-		got = append(got, tr["id"].(string)+"|"+lang)
-	}
-	want := []string{
-		videoTrackList + ".0|eng",
-		videoTrackList + ".1|fra",
-		videoTrackList + ".2|deu",
-		videoTrackList + ".3|nld",
-		videoTrackList + ".4|zho-Hant",
-		videoTrackList + ".5|<null>",
-		videoTrackList + ".6|<null>",
-		idxTrackList + ".0|eng",
-		idxTrackList + ".1|deu",
-		audioTrackList + ".0|deu",
-		srtTrackList + ".0|por-BR",
-		undSrtTrackList + ".0|<null>",
+		title, _ := track["title"].(string)
+		got = append(got, fmt.Sprintf("%s|%s|%s", track["id"], language, title))
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("upgraded tracks:\n got %q\nwant %q", got, want)
 	}
+}
 
-	// Re-running the migration must be idempotent.
-	sqlBody, err := os.ReadFile(migrationPath)
+// A worker converts what is stored before it is ready, so that no reread of its
+// own is compared with the old form.
+func TestAWorkerConvertsStoredTrackLanguagesBeforeItIsReady(t *testing.T) {
+	deploy := newDeployment(t)
+	applyMigrationsBefore(t, deploy.db, trackLanguagesMigration(t))
+	runSQL(deploy, `INSERT INTO readings (id, kind, token, state, tracks) VALUES (gen_random_uuid(), 'video', 'e', 'read',
+		'{"tracks":[{"index":1,"kind":"audio","codec":"aac","language":"ger"}],"attachments":[]}')`)
+
+	worker := servertest.Start(t, deploy.env, "worker", "--config", servertest.ConfigFile(t, deploy.lines))
+	worker.Await(t, "the ready line", servertest.Text("Ready: jellyscale worker."))
+
+	if got := servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM readings WHERE tracks -> 'tracks' -> 0 ->> 'language' = 'deu'`); got != 1 {
+		t.Errorf("%d readings hold the converted language when the worker is ready, want 1", got)
+	}
+}
+
+func trackLanguagesMigration(t *testing.T) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join("..", "db", "migrations", "*_track_languages.sql"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected one *_track_languages.sql migration, found %v (%v)", matches, err)
+	}
+	return filepath.Base(matches[0])
+}
+
+// literal is a text as SQL writes it.
+func literal(text string) string { return "'" + strings.ReplaceAll(text, "'", "''") + "'" }
+
+func quoted(t *testing.T, text string) string {
+	t.Helper()
+	encoded, err := json.Marshal(text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runSQL(deploy, string(sqlBody))
-	afterDetails := deploy.details(itemID)
-	var after []string
-	for _, tr := range objects(t, objects(t, afterDetails, "versions")[0], "tracks") {
-		lang := "<null>"
-		if s, ok := tr["language"].(string); ok {
-			lang = s
-		}
-		after = append(after, tr["id"].(string)+"|"+lang)
-	}
-	if !slices.Equal(after, want) {
-		t.Errorf("tracks after second migration run:\n got %q\nwant %q", after, want)
-	}
+	return string(encoded)
 }

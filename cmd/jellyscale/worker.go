@@ -49,6 +49,7 @@ func runWorker(args []string) {
 	if err != nil {
 		refuse(err.Error())
 	}
+	fillTrackLanguages(ctx, pool)
 	node := transcode.WorkerNode{ID: uuid.NewString(), Made: cfg.MadeFingerprint(), Films: cfg.FilmsFingerprint()}
 	err = node.Register(ctx, pool)
 	if errors.Is(err, transcode.ErrOtherMadeLocation) {
