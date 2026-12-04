@@ -20,7 +20,7 @@ jellyscale is new software. It is not a stand-in for another server, and nothing
 
 ## The experience
 
-When a design or a task would trade any part of this away, that is a decision for the product owner, recorded, never a quiet exception.
+When a design or a task would trade any part of this away, that is a decision for the product manager, recorded, never a quiet exception.
 
 ### The viewer
 
@@ -91,7 +91,7 @@ When two goals pull against each other, the higher one wins.
 
 ## The road there
 
-Each stage is usable on its own. The product owner plans from this order.
+Each stage is usable on its own. The product manager plans from this order.
 
 1. **Sign in and watch.** Octave's apps sign in through the operator's identity provider, browse Films and Shows, and play any film, with subtitles and audio, one watch history and Continue watching. A TV is approved from a phone. A viewer can see their devices and sign one out. The operator sets the first everyday settings in the admin area. Android TV and phones first.
 2. **Never interrupted.** Any machine can fail mid-film without the viewer losing their place.

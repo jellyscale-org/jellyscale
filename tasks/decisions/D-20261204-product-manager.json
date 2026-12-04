@@ -1,0 +1,12 @@
+{
+  "id": "D-20261204-product-manager",
+  "date": "2026-12-04",
+  "by": "owner",
+  "task": "",
+  "brief": "What the agent that decides the product is called and what it is responsible for.",
+  "tradeoff": "Older records say product owner or product-owner and mean the same role.",
+  "serves": "PRODUCT.md, whose direction the role keeps.",
+  "decision": "change",
+  "entry": "The owner: \"Can you change the product owner to a product manager with owner responsibilities? And then update every sub agent's prompt and identity to say that product owner is responsible for product direction and prioritization. Also, add that to the agents.md and claw.md files.\" Asked which name the files should say, the owner chose \"Product manager\": the agent is the product manager and holds product direction and prioritisation; \"owner\" means the person.",
+  "replaces": []
+}
