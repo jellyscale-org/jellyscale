@@ -4,6 +4,20 @@ A self-hosted streaming server in Go for a private collection of films and shows
 
 This file is for every agent and holds only what the code can't tell you. `CLAUDE.md` imports it.
 
+## North Star
+
+**Deliver Jellyscale: a functioning, horizontally scalable application.** Weigh every piece of work against it (D-20261204-north-star).
+
+**The product manager sets the priority of all work.** Every agent, the lead included, asks it. No agent picks its own work or puts a problem ahead of the plan.
+
+**A problem goes to the product manager, not into rework.** When a review or check fails, a criterion isn't met, something new turns up, a run is flaky, or work runs far past what was expected:
+
+- Stop. Don't start hours of rework and test runs.
+- Report what is done, what is left, what it would cost, and what a viewer or operator would notice.
+- The product manager decides: fix it now, land what there is and file the rest, or park it and go on with features.
+
+If you were started for one job, finish building it. Report anything beyond it, or anything that would take another round, to whoever started you.
+
 ## Read first
 
 | For | Read |

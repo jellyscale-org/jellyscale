@@ -5,8 +5,7 @@
   "description": "Serves PRODUCT.md, The API: \"Every refusal and failure carries a reason a client can explain\" and \"a working server for every change to it\". Octave is told the server is ready to build against again.",
   "acceptanceCriteria": [
     "The developer can make that provider stop answering and shut a person out, and see what their app is then told.",
-    "Each contract change on main is served by the build that publishes it.",
-    "Octave gets an issue saying the server is ready to build against again, with what it serves so far."
+    "Each contract change on main is served by the build that publishes it."
   ],
   "domains": [
     "Contract",
@@ -20,5 +19,5 @@
   "dependsOn": [
     "JS-307"
   ],
-  "notes": "The Octave issue lists what the server serves so far, with no address in it (D-20261129-addresses-by-direct-message)."
+  "notes": "The Octave issue lists what the server serves so far, with no address in it (D-20261129-addresses-by-direct-message). Telling Octave the server is ready moved to JS-307 (D-20261204-client-slice-first)."
 }

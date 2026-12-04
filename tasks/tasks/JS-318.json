@@ -28,5 +28,5 @@
     "JS-312",
     "JS-334"
   ],
-  "notes": "Versions made ahead are a later choice of the operator's and go first under the budget when they come (Making rule 5)."
+  "notes": "Versions made ahead are a later choice of the operator's and go first under the budget when they come (Making rule 5). When split, the part that deletes gets this criterion: \"Nothing removed to keep within the budget is ever a piece a viewer is being sent or one still being made, even when the store is slow to delete.\" (D-20261204-lock-fix-scope)."
 }
