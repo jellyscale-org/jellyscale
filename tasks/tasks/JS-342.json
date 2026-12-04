@@ -18,7 +18,8 @@
   ],
   "core": true,
   "dependsOn": [
-    "JS-341"
+    "JS-308"
   ],
-  "notes": "Measure on disposable stores. This doesn't fix the seek test that failed in the merge queue."
+  "notes": "Measure on disposable stores. This doesn't fix the seek test that failed in the merge queue.",
+  "priority": "P1"
 }

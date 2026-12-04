@@ -19,8 +19,7 @@
   "strong": false,
   "small": false,
   "status": "todo",
-  "dependsOn": [
-    "JS-367"
-  ],
-  "notes": "First stop of the plan. The test films are made for the purpose, never taken from anyone's collection. An Android TV app can sign in only from JS-311, so at this stop it can't browse (D-20261128-idp-and-admin-plan). On the emulator a one-time login code from the test provider may stand in for a passkey (D-20261128-signin-answers). A browser already signed in to the provider asks only for Allow, as that person, so the instructions say how to change from one ready-made person to another. The address of any running jellyscale goes to the Octave web session directly, never on GitHub (D-20261129-addresses-by-direct-message). The issue asks Octave to: build against the new contract again; build the slice first (sign in, list Films, open a title, and once press Play lands, play one film as it is) on an Android phone or Octave Web; say which comes first and when a build can run against a jellyscale; and confirm what an app tells the server about what its device can play (Octave #224). No address goes in it (D-20261204-client-slice-first)."
+  "dependsOn": [],
+  "notes": "First stop of the plan. The test films are made for the purpose, never taken from anyone's collection. An Android TV app can sign in only from JS-311, so at this stop it can't browse (D-20261128-idp-and-admin-plan). On the emulator a one-time login code from the test provider may stand in for a passkey (D-20261128-signin-answers). A browser already signed in to the provider asks only for Allow, as that person, so the instructions say how to change from one ready-made person to another. The address of any running jellyscale goes to the Octave web session directly, never on GitHub (D-20261129-addresses-by-direct-message). The issue asks Octave to: build against the new contract again; build the slice first (sign in, list Films, open a title, and once press Play lands, play one film as it is) on an Android phone or Octave Web; say which comes first and when a build can run against a jellyscale; and confirm what an app tells the server about what its device can play (Octave #224). No address goes in it (D-20261204-client-slice-first).",
+  "priority": "P0"
 }

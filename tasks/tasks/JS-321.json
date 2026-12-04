@@ -20,5 +20,6 @@
   "dependsOn": [
     "JS-320"
   ],
-  "notes": "Coarse: sharpened when stage 2 is planned in detail."
+  "notes": "Coarse: sharpened when stage 2 is planned in detail.",
+  "priority": "P2"
 }

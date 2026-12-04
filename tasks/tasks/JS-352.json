@@ -22,5 +22,6 @@
     "JS-348",
     "JS-349"
   ],
-  "notes": "Held behind the checkpoint in D-20261201-test-failure-plan."
+  "notes": "Held behind the checkpoint in D-20261201-test-failure-plan.",
+  "priority": "P3"
 }

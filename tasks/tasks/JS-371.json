@@ -1,0 +1,29 @@
+{
+  "id": "JS-371",
+  "title": "A film that isn't ready, has changed, or is a kind that can't play yet is explained, and another version plays",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"What can't be done is said plainly\" and \"Play starts in seconds and keeps up.\" Part four of Play (JS-308).",
+  "acceptanceCriteria": [
+    "Play on a disc image or a disc folder is refused with a reason saying this kind can't be played yet, and never plays one file out of a disc as the film; where the title has another version, that one plays (D-20261129-titles-from-files).",
+    "Play on a version not yet read or still being checked is refused with a reason saying it is being got ready and to try again later; where another version of the title can play, that one plays.",
+    "What a viewer is waiting for never waits behind the reading or checking of other films; after Play is refused because a film is not yet read or still being checked, that film is read or checked ahead of those nobody is waiting for.",
+    "When only a file's version token changes during playback, the file is checked at once, and a confirmed match plays on with at most a moment of buffering; if the file has changed or can't be confirmed, playback ends with a true reason and the place is kept.",
+    "A playback keeps going when its file is touched or moved without its content changing. Where the content really changed, the playback ends with a plain reason and the viewer's place is kept."
+  ],
+  "domains": [
+    "Playback",
+    "Collection",
+    "Making",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-370"
+  ],
+  "notes": "From JS-308's split (D-20261204-thin-play-first). A job that ends `file changed` is started again repeatedly, which likely can't succeed until a scan records the new version of the file, so the Playback design must settle it. Measure, on real players, a check during playback with 80 scattered chapter names on delayed object storage, and of a film with 340 MiB of fonts (about 31 s computed at 100 Mbit/s with delay; not accepted as a pause). Measure the wait for a pressed film with very large fonts while a full recheck is queued, and check that a pressed film doesn't wait behind two long reads. If playback stops for more than a moment, or the film waits more than a few minutes, come back to the product owner. First reads and rereads give way to viewer work; checks, the playing-film check included, never pause; cancelled work is uncounted and due again and the report says why it waits; this must also cover other workers and long reads that start again from nothing each time. Check whether this task needs the Collection domain (D-20261130-viewer-order-and-read-time).",
+  "priority": "P1"
+}

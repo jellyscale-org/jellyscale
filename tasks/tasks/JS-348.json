@@ -22,5 +22,6 @@
   "dependsOn": [
     "JS-304"
   ],
-  "notes": "The lease keeper dropping its connection on one slow answer is a separate, unproven production matter (BL-20261201-keeper-reconnect)."
+  "notes": "The lease keeper dropping its connection on one slow answer is a separate, unproven production matter (BL-20261201-keeper-reconnect).",
+  "priority": "P3"
 }

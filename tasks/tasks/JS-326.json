@@ -28,7 +28,9 @@
   "status": "todo",
   "dependsOn": [
     "JS-319",
-    "JS-335"
+    "JS-335",
+    "JS-374"
   ],
-  "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned. jellyscale sends no invitation, and the provider decides only who signs in and who is an operator (D-20261128-idp-and-admin-answers). A viewer's own list of devices was brought to stage 1 (JS-339; D-20261128-signin-owner-allow-only). A profile can be marked a child's; the AI help (BL-20261201-ai-help-choosing) is never switched on for one. When split: a viewer sees, on every device, which profile is in use, by its name; the name is given only to that account's own apps, and never the email (Octave #504)."
+  "notes": "Coarse placeholder: never build as it stands. Split it when stage 4 is planned. jellyscale sends no invitation, and the provider decides only who signs in and who is an operator (D-20261128-idp-and-admin-answers). A viewer's own list of devices was brought to stage 1 (JS-339; D-20261128-signin-owner-allow-only). A profile can be marked a child's; the AI help (BL-20261201-ai-help-choosing) is never switched on for one. When split: a viewer sees, on every device, which profile is in use, by its name; the name is given only to that account's own apps, and never the email (Octave #504).",
+  "priority": "P2"
 }

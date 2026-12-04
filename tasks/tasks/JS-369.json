@@ -1,0 +1,26 @@
+{
+  "id": "JS-369",
+  "title": "An Octave Web developer signs in with their own build to a jellyscale on their own machine",
+  "phase": 1,
+  "description": "Serves PRODUCT.md, The API: \"Octave always has something to build against once the new contract is published: a working server for every change to it.\" Octave Web signs in only at the server's own address (docs/operating/sign-in.md), and a server that ships Octave Web is JS-317, much later. Octave builds the web first (octave#556).",
+  "acceptanceCriteria": [
+    "From JS-307's instructions, an Octave Web developer opens the build they are working on at the address of the jellyscale they started, signs in in Chromium as each ready-made person, and lists Films.",
+    "A change to their build shows when they reload the page, without restarting or rebuilding jellyscale.",
+    "The web sign-in's protections are the same as on an installed server, and nothing that makes this work is offered by a server an operator installs.",
+    "Proven with a current Octave Web build, or a stand-in page where Octave's build can't sign in yet."
+  ],
+  "domains": [
+    "People",
+    "Contract"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-307"
+  ],
+  "notes": "How is the tech lead's. Serving a released Octave Web inside the server stays JS-317. The instructions name no address of anyone's server.",
+  "priority": "P0"
+}
