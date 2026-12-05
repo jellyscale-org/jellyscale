@@ -1,7 +1,7 @@
 // A browser signed in on the web plays a WebM film through its link, told as
-// WebM though its file is named as Matroska, and is offered a QuickTime film as
-// MP4's kin. What the browser does with the QuickTime film is reported to the
-// Go test, which logs it.
+// WebM though its file is named as Matroska, and is offered a QuickTime film,
+// told as QuickTime. Whether the browser plays the QuickTime film is reported to
+// the Go test, which logs it.
 
 import { assert, assertEqual, completePocketIDSignIn, registerPasskey } from "../lib/web_sign_in.mjs";
 
@@ -24,8 +24,7 @@ export default async function playKinds({ config, page, passkeys, control, press
   assertEqual(webm.played, true, `the WebM film played (${webm.error})`);
   const quickTime = seen.find((film) => film.name === "Quick Tide");
   assert(quickTime !== undefined, "the QuickTime film was tried");
-  if (quickTime.refused === undefined) {
-    assertEqual(quickTime.mimeType, "video/quicktime", "the QuickTime film's type");
-    assert(quickTime.link.endsWith("/film.mov"), `the QuickTime film's link ${quickTime.link}`);
-  }
+  assertEqual(quickTime.refused, undefined, "the QuickTime film's refusal");
+  assertEqual(quickTime.mimeType, "video/quicktime", "the QuickTime film's type");
+  assert(quickTime.link.endsWith("/film.mov"), `the QuickTime film's link ${quickTime.link}`);
 }
