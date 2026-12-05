@@ -39,7 +39,7 @@ Three lanes build side by side (D-20261128-build-lanes-approved). These rules ke
 - One file for every role. Every role knows every key, so one file never fails on another role's key.
 - A new key or check reports in JS-301's form: `Not started: ...`, all file problems in one run, no secret printed. Secrets come only from `JELLYSCALE_*` environment variables.
 - Operator commands are `jellyscale <noun> <verb> --config <file>` (`account add`; a scan request likewise). They write Postgres, never call a running server, and take no secret as an argument.
-- Roles: JS-303 adds `worker`. JS-306 adds `stream`, and its design says how `api` and `stream` share one address; JS-308 builds on it.
+- Roles: JS-303 adds `worker`. JS-308 adds `stream`; JS-306's design says how `api` and `stream` share one address.
 
 ## Names
 

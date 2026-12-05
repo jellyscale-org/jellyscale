@@ -12,7 +12,7 @@ import (
 func TestWithTheDatabaseAwayTheDeviceListAnswersUnavailable(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	proxiedBase, proxy := deploy.serveThroughProxy(freeAddress(t))
+	proxiedBase, proxy := deploy.serveThroughProxy()
 	credential, _ := signIn(t, base, deploy.provider.Person(deploy.viewer("viewer-a")))
 
 	proxy.Away()
@@ -26,7 +26,7 @@ func TestWithTheDatabaseAwayTheDeviceListAnswersUnavailable(t *testing.T) {
 func TestWithTheDatabaseAwayASignOutAnswersUnavailableAndEndsNothing(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	proxiedBase, proxy := deploy.serveThroughProxy(freeAddress(t))
+	proxiedBase, proxy := deploy.serveThroughProxy()
 	person := deploy.provider.Person(deploy.viewer("viewer-a"))
 	first := signInAs(t, base, person, "android-mobile", nil)
 	second := signInAs(t, base, person, "apple-mobile", nil)

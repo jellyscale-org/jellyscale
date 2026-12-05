@@ -2,7 +2,7 @@
 
 Observations of real players, each with the version it was seen on. A design that depends on a player's behaviour cites a line here or adds one. Nothing here is a requirement, and a line about a player Octave doesn't use is kept only because the mechanism may recur.
 
-**Not observed at all:** Apple's AVPlayer. Android's Media3 beyond the one test below. Any player on a real TV or phone.
+**Not observed at all:** Apple's AVPlayer. Android's Media3 beyond the one test below. Any player on a real TV or phone. Any player on a film jellyscale's own server sent, other than the browsers below.
 
 ## Android: Media3 ExoPlayer 1.11.1
 
@@ -23,6 +23,8 @@ One run on an Android TV emulator (API 36) against a stand-in server (`spikes/pa
 - **A 10-bit HDR AV1 stream switched to a re-encode of the same kind and back** without error in Chromium.
 - **Chromium plays AV1 in software, and HEVC only with a hardware decoder.**
 - **A `<video>` element can't send headers**, and a browser playing a file directly plays only its default audio track.
+- **A `<video>` element played a whole MP4 (AV1 and Opus) as it is from a link that carries its own permission,** in Playwright's Chromium (Chrome Headless Shell) and Firefox, signed in on the web at a plain loopback address: it showed a picture, seeked to 4 s, and its next range request was answered 410 once the playback ended. The page's own cookie went with the media requests and changed nothing. Play to the first picture: Chromium 61 ms at desktop size and 51 ms at phone size, Firefox 43 and 42 ms, on one workstation with the server on the same machine (`internal/playback`, browser tier, 2026-12-04). Not tried: behind an HTTPS proxy, a hidden tab, a 30-minute pause.
+- **Leaving a page that sends the last report and the end together,** the end arrived first in 2 of 3 runs, so the last position was refused (Octave Web's release build, headless Chromium 158, 2026-12-04, octave#583).
 - **A browser's fetch has no timeout of its own:** Chromium held a subtitle request for 200 s and then took the answer.
 - **Joins between two encoder runs** played with a continuous buffer and no dropped frames in hls.js 1.7.4 and Shaka, five streams each (`spikes/seam`).
 

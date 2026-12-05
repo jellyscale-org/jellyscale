@@ -101,6 +101,10 @@ func (server *Server) refuseFinding(writer http.ResponseWriter, operation string
 		server.refuse(writer, "title-not-found", "")
 		return
 	}
+	if errors.Is(err, finding.ErrListChanged) {
+		server.refuse(writer, "list-changed", "")
+		return
+	}
 	if errors.Is(err, finding.ErrInvalid) {
 		server.refuse(writer, "invalid-request", "")
 		return

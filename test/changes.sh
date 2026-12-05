@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Says what a change needs from CI, in four lines:
+# Says what a change needs from CI, in five lines:
 #   1. "plan", "docs-only" or "code"
 #   2. "run: <why>" or "skip: <why>", for the video engine's shards
 #   3. "all", or "only:" and the packages (./dir) of the integration shard "rest" whose
 #      tests a pull request runs: nothing after "only:" runs no package of rest
 #   4. "run: <why>" or "skip: <why>", for the browser tier on a pull request
+#   5. "blocking: <why>" or "advisory: <why>", for a red engine shard: blocking when the
+#      change touches internal/transcode/ (any path under it, deleted ones too), or when
+#      that can't be told
 # Documents are .claude/, tasks/, docs/ and Markdown anywhere: the application and its
 # tests read none of them. A .go file, and anything under testdata/, is never one.
 # All *.md and docs/ count so by name alone: a future //go:embed of a Markdown file would
@@ -36,8 +39,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-# For when nothing can be told: test everything.
-unsure() { printf 'code\nrun: %s\nall\nrun: %s\n' "$1" "$1"; exit 0; }
+# For when nothing can be told: test everything. Whether the engine's shards block is told
+# from the diff alone, once it is read.
+unsure() { printf 'code\nrun: %s\nall\nrun: %s\n%s\n' "$1" "$1" "${engine_touched:-blocking: $1}"; exit 0; }
 
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
@@ -45,8 +49,10 @@ git diff --no-renames --name-status -z "$@" >"$list" || unsure "the diff $* can'
 [[ -s $list ]] || unsure "the diff $* is empty"
 
 kind=plan
+engine_touched=""
 changed=() # "<status> <path>" of each path that is not a document
 while IFS= read -r -d '' status && IFS= read -r -d '' file; do
+  [[ -n $engine_touched || $file != internal/transcode/* ]] || engine_touched="blocking: $file is the engine's"
   case $file in
   *.go | testdata/* | */testdata/*) ;;
   .claude/*) [[ $kind == code ]] || kind=docs-only; continue ;;
@@ -55,8 +61,9 @@ while IFS= read -r -d '' status && IFS= read -r -d '' file; do
   kind=code
   changed+=("$status $file")
 done <"$list"
+[[ -n $engine_touched ]] || engine_touched="advisory: the change touches nothing under internal/transcode/"
 if [[ $kind != code ]]; then
-  printf '%s\nskip: only documents changed\nonly:\nskip: only documents changed\n' "$kind"
+  printf '%s\nskip: only documents changed\nonly:\nskip: only documents changed\n%s\n' "$kind" "$engine_touched"
   exit 0
 fi
 
@@ -172,4 +179,4 @@ while read -ra dirs; do
   reached "${dirs[@]}" && { browser_line="run: the browser tests of ${dirs[0]} are built from what changed"; break; }
 done <<<"$graph"
 
-printf 'code\n%s\n%s\n%s\n' "$engine_line" "$rest_line" "$browser_line"
+printf 'code\n%s\n%s\n%s\n%s\n' "$engine_line" "$rest_line" "$browser_line" "$engine_touched"

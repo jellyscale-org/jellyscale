@@ -103,7 +103,7 @@ func TestCommandTakesTheEncoderFromItsDescription(t *testing.T) {
 	if want := []string{"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "51"}; !slices.Equal(x264.videoArgs, want) {
 		t.Errorf("x264's video arguments are %v, want %v", x264.videoArgs, want)
 	}
-	if want := "bframes=2:b-adapt=0:open-gop=0:scenecut=0"; x264.params != want {
+	if want := "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000"; x264.params != want {
 		t.Errorf("x264's parameters are %q, want %q", x264.params, want)
 	}
 	if x264.reorderFrames != 2 {
@@ -166,18 +166,19 @@ func containsRun(args, run []string) bool {
 
 // The version and the hashes of the specs change only with a deliberate bump
 // of OutputVersion (invariant 59): 5 is the fallback encode of a copy (Spec.Recode), 6 the AV1 one (a worker of 5
-// cannot make it, so it must not claim its job), 7 the 10-bit fallback of an HDR copy (a worker of 6 would store an 8-bit picture under its hash).
+// cannot make it, so it must not claim its job), 7 the 10-bit fallback of an HDR copy (a worker of 6 would store an 8-bit picture under its hash),
+// 8 a restart's later segments cut where a run from the film's start cuts them (a worker of 7 cut them a frame late).
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 7 {
-		t.Errorf("OutputVersion is %d, want 7", playback.OutputVersion)
+	if playback.OutputVersion != 8 {
+		t.Errorf("OutputVersion is %d, want 8", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "cd61336aef24b04093559bcbc3d39871"; got != want {
+	if got, want := plain.Hash(), "50b4593f4047dd9591154df6ba963e7f"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "ae8903fdbfaa8115ffd9ae695ca167a3"; got != want {
+	if got, want := rich.Hash(), "c745fbc3c9349d74c2988958610deca5"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

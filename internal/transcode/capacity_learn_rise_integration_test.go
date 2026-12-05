@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,9 +18,30 @@ import (
 // names the build adds are in capacity_learn_integration_test.go.
 
 // converge plays the 4K HDR spec as viewer n until the worker's figure has fallen, and returns the moment it was seen to.
+// The viewer asks for the film's segments one after another, as a player does, so a job given up (a lease of 2 s is
+// given up after 1.5 s without an answered renewal, which a loaded runner's Postgres reaches) is replaced by its next
+// request and the samples go on; a viewer that only kept watching would leave the figure where it was.
 func (r *rig) converge(t *testing.T, w *Worker, n int) (stop func(), at time.Time) {
 	t.Helper()
-	stop = r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), n)
+	spec := cheapOutput(t, r.costSpec(t, "hdr4k"))
+	leave := r.playAs(t, spec, n)
+	j := r.jobs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for segment := 1; ctx.Err() == nil; segment++ {
+			if err := j.Watch(ctx, r.viewerOf(n), spec.Hash(), segment); err != nil {
+				return
+			}
+			if _, err := bytesOf(j.Segment(ctx, spec, spec.Hash(), r.viewerOf(n), segment, 0)); err != nil {
+				return // The film's end, the viewer leaving, or a refusal once the figure has fallen.
+			}
+		}
+	}()
+	var once sync.Once
+	stop = func() { once.Do(func() { cancel(); <-done; leave() }) }
+	t.Cleanup(stop)
 	waitFor(t, "the worker's figure to fall", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.6 })
 	return stop, time.Now()
 }
@@ -93,14 +115,20 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 // names transcodeCores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
 // (the second gap is 60 s); a failed rise that is not logged, or that names transcodeCores from the first.
 //
-// What the shorter lease could hide: a lease of 2 s with a heartbeat of 200 ms leaves a cut margin of 100 ms (lease/20), so a
-// renewal slower than 1.9 s cuts the job, which a runner whose Postgres stalls for 4 s (docs/testing.md) meets and which would
-// fail this test and not the build (a lease of 1 s, with 50 ms, was tried and given up for that); and a gap tied to a
-// constant 5 minutes and not to the lease would make the test wait out its bound and fail, which is the point. The sampler's cadence at the production heartbeat is the burst check's and the real starved worker's, not this one.
+// What the shorter lease could hide: the cut margin is the cluster's 500 ms, so a job with a lease of 2 s is given up when
+// no renewal is answered for 1.5 s, which a runner whose Postgres stalls meets; the viewer's next segment request then
+// starts its replacement (converge), which must again run 15 s before its samples count, so a runner that stalls that often
+// for the whole of learnHang still fails this test and not the build; and a gap tied to a constant 5 minutes and not to the
+// lease would make the test wait out its bound and fail, which is the point. The sampler's cadence at the production heartbeat is the burst check's and the real starved worker's, not this one.
 func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecond(t *testing.T) {
 	_, runs := paced(t, i5Speed)
 	r := newRig(t, nil)
 	w, logs := r.learner(t, starvedKernel(), func(worker *Worker) { worker.Lease = 2 * time.Second })
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the worker's log:\n%s\njobs of the last spec played: %+v", logs.String(), r.jobsOf(t, r.hash))
+		}
+	})
 	const gap = 60 * time.Second // 30 leases of 2 s.
 	stop, lowered := r.converge(t, w, 0)
 	stop()

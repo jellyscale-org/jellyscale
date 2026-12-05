@@ -15,6 +15,8 @@ func main() {
 		runAPI(os.Args[2:])
 	case len(os.Args) >= 2 && os.Args[1] == "worker":
 		runWorker(os.Args[2:])
+	case len(os.Args) >= 2 && os.Args[1] == "stream":
+		runStream(os.Args[2:])
 	case len(os.Args) >= 3 && os.Args[1] == "scan" && os.Args[2] == "request":
 		runScanRequest(os.Args[3:])
 	case len(os.Args) >= 3 && os.Args[1] == "scan" && os.Args[2] == "report":
@@ -24,7 +26,7 @@ func main() {
 	case len(os.Args) >= 3 && os.Args[1] == "location" && os.Args[2] == "check":
 		runLocationCheck(os.Args[3:])
 	default:
-		fmt.Println("Not started: name the role as the first word: api or worker.")
+		fmt.Println("Not started: name the role as the first word: api, worker or stream.")
 		os.Exit(1)
 	}
 }

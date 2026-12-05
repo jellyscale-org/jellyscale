@@ -10,10 +10,13 @@ import (
 	"maps"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/people"
+	"jellyscale/internal/playback"
+	"jellyscale/internal/store"
 )
 
 const release = "1.0.0"
@@ -42,6 +45,14 @@ type Dependencies struct {
 	DB            *pgxpool.Pool
 	People        *people.Service
 	PublicAddress string // Where apps and browsers reach the server.
+	// Role is the role this server is: "stream" serves only the operations
+	// declared x-served-by stream, and "" (api) every other.
+	Role     string
+	Playback *playback.Service
+	// Stores are the locations films are kept in, by name, for stream.
+	Stores map[string]store.Store
+	// SendProgress is how long a send may go without the client taking a byte.
+	SendProgress time.Duration
 }
 
 // Server answers the contract's operations and refuses everything else.
@@ -53,6 +64,7 @@ type Server struct {
 	operations []string
 	ready      atomic.Bool
 	deps       *Dependencies
+	role       string // Dependencies.Role, fixed at New.
 	// returnAddresses is where a sign-in returns to, for each app value.
 	returnAddresses map[string]string
 }
@@ -94,6 +106,7 @@ func New(deps *Dependencies) (*Server, error) {
 		reasons:         joined.reasons,
 		operations:      joined.operations,
 		deps:            deps,
+		role:            deps.Role,
 		returnAddresses: returnAddresses,
 	}, nil
 }
