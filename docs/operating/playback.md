@@ -25,3 +25,7 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 - While the database can't be reached, a link is refused as `unavailable` and a film being sent stops.
 - A film is never cut off for taking long to send; a player that stops reading for 30 seconds is.
 - No log carries a link. A proxy that logs paths writes links that work only while their playback lives.
+
+## Where viewers were
+
+The position an app reports is kept in Postgres as the person's place, one for each person and title, so a database backup holds it. It is kept apart from the record of the playback that reported it.

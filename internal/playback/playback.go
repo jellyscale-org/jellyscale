@@ -26,8 +26,6 @@ const (
 	Ended            Refusal = "playback-ended"
 	FilmChanged      Refusal = "film-changed"
 	FilmGone         Refusal = "film-gone"
-	// InvalidStart is a start before the version's own clock begins.
-	InvalidStart Refusal = "invalid-request"
 )
 
 const (

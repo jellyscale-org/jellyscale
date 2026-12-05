@@ -9,14 +9,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/people"
+	"jellyscale/internal/place"
 )
 
 // A link secret is 32 bytes as unpadded base64url.
 var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-// Report keeps the device's playback live at the position. A playback that has
-// ended refuses with why. One that fell silent has ended: the same statement
-// records its end, so no later report revives it.
+// Report keeps the device's playback live at the position, on the version's own
+// clock, and keeps it as the viewer's place. A playback that has ended refuses
+// with why, and its position is still the place. One that fell silent has ended:
+// the same statement records its end, so no later report revives it.
 func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64) error {
 	if !idShape.MatchString(playbackID) {
 		return Ended
@@ -24,20 +26,27 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var live bool
-	var because string
+	var because, profileID, titleID string
+	var fileStart int64
 	err := service.Pool.QueryRow(ctx, `UPDATE playbacks SET
 			reported_at = CASE WHEN `+liveSQL(4)+` THEN now() ELSE reported_at END,
 			position_ms = CASE WHEN `+liveSQL(4)+` THEN $3 ELSE position_ms END,
 			ended_because = CASE WHEN `+liveSQL(4)+` THEN NULL WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
 			ended_at = CASE WHEN `+liveSQL(4)+` THEN NULL ELSE COALESCE(ended_at, `+silentEndSQL(4)+`) END
 		WHERE id = $1::uuid AND device_id = $2::uuid
-		RETURNING ended_at IS NULL, COALESCE(ended_because, '')`,
-		playbackID, deviceID, positionMs, service.silenceMs()).Scan(&live, &because)
+		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), profile_id::text, title_id::text, file_start_ms`,
+		playbackID, deviceID, positionMs, service.silenceMs()).Scan(&live, &because, &profileID, &titleID, &fileStart)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ended
 	}
-	if err != nil || live {
+	if err != nil {
 		return err
+	}
+	if err := place.Record(ctx, service.Pool, profileID, titleID, max(0, positionMs-fileStart)); err != nil {
+		return err
+	}
+	if live {
+		return nil
 	}
 	return endedBecause(because)
 }

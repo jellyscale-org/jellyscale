@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/place"
 )
 
 // Who starts a playback: People's device and profile.
@@ -105,13 +106,11 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 		return Started{}, err
 	}
 	fileStart := chosen.copy.StartMs
-	start := fileStart
-	if request.StartMs != nil {
-		if *request.StartMs < fileStart {
-			return Started{}, InvalidStart
-		}
-		start = min(*request.StartMs, fileStart+lengthOf(chosen.version))
+	from, err := service.startFrom(ctx, who, request, fileStart)
+	if err != nil {
+		return Started{}, err
 	}
+	start := min(max(from, fileStart), fileStart+lengthOf(chosen.version))
 	started := answer(request, chosen, asked, start)
 	secret, hash, err := newSecret()
 	if err != nil {
@@ -127,6 +126,16 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 		hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start).Scan(&started.ID)
 	started.Secret = secret
 	return started, err
+}
+
+// startFrom is where the app asks to start, else the viewer's place on the
+// clock of the version that plays.
+func (service *Service) startFrom(ctx context.Context, who Who, request Request, fileStart int64) (int64, error) {
+	if request.StartMs != nil {
+		return *request.StartMs, nil
+	}
+	reached, err := place.Read(ctx, service.Pool, who.ProfileID, request.TitleID)
+	return fileStart + reached, err
 }
 
 // candidates are the title's versions, as its details list them, then those
