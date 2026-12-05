@@ -74,26 +74,26 @@ func TestPlayWithNoStartStartsAtTheViewersPlaceOnWhicheverVersionPlays(t *testin
 	watching := deploy.played(mine, map[string]any{"titleId": titleID, "versionId": tall, "device": phone()})
 	deploy.reached(mine, watching.ID, late+3500)
 	if got := deploy.send(http.MethodPost, "/api/v1/playbacks/"+watching.ID+"/reports", mine,
-		map[string]any{"positionMs": late + 2500, "paused": true}); got.status != http.StatusNoContent {
+		map[string]any{"positionMs": late + 2000, "paused": true}); got.status != http.StatusNoContent {
 		t.Fatalf("a report after rewinding, paused: %d %s", got.status, got.body)
 	}
 
-	deploy.wantStart("the version watched", mine, titleID, tall, late+2500)
-	deploy.wantStart("the other version", mine, titleID, short, early+2500)
-	deploy.wantStart("no version named", mine, titleID, "", late+2500)
+	deploy.wantStart("the version watched", mine, titleID, tall, late+2000)
+	deploy.wantStart("the other version", mine, titleID, short, early+2000)
+	deploy.wantStart("no version named", mine, titleID, "", late+2000)
 
 	asked := deploy.played(mine, map[string]any{"titleId": titleID, "versionId": short, "startMs": early, "device": phone()})
 	if asked.StartMs != early {
 		t.Errorf("asked to start from the beginning: startMs %d, want %d", asked.StartMs, early)
 	}
-	deploy.wantStart("after a start nobody reported", mine, titleID, short, early+2500)
+	deploy.wantStart("after a start nobody reported", mine, titleID, short, early+2000)
 
-	deploy.wantStart("the same person's other device", deploy.signIn(), titleID, short, early+2500)
+	deploy.wantStart("the same person's other device", deploy.signIn(), titleID, short, early+2000)
 	deploy.wantStart("another title", mine, deploy.filmID("Other Tide"), "", startOf(t, films["Other Tide (2004).mkv"]))
 	deploy.wantStart("another person", deploy.signInSecondPerson(), titleID, short, early)
 
-	deploy.reached(mine, asked.ID, early+1000)
-	deploy.wantStart("watched on the other version", mine, titleID, tall, late+1000)
+	deploy.reached(mine, asked.ID, early+1500)
+	deploy.wantStart("watched on the other version", mine, titleID, tall, late+1500)
 
 	// A position past the shorter version's end is taken as its end.
 	length := int64(0)
@@ -131,27 +131,27 @@ func TestAReportJustAfterThePlaybackEndedStillMovesThePlaceUnlessSignedOut(t *te
 	}
 
 	silent := deploy.played(mine, play)
-	deploy.reached(mine, silent.ID, early+1000)
+	deploy.reached(mine, silent.ID, early+1500)
 	waitForRefusal(t, deploy.base, silent.Link)
-	deploy.wantStart("after a playback that stopped reporting", other, titleID, short, early+1000)
-	late("a report after the silence", silent.ID, early+1500)
-	deploy.wantStart("after a report that followed the silence", other, titleID, short, early+1500)
+	deploy.wantStart("after a playback that stopped reporting", other, titleID, short, early+1500)
+	late("a report after the silence", silent.ID, early+3000)
+	deploy.wantStart("after a report that followed the silence", other, titleID, short, early+3000)
 
 	stopped := deploy.played(mine, play)
 	if got := deploy.end(mine, stopped.ID); got.status != http.StatusNoContent {
 		t.Fatalf("endPlayback: %d %s", got.status, got.body)
 	}
-	late("a report after the app ended it", stopped.ID, early+2000)
-	deploy.wantStart("after a report that followed the end", other, titleID, short, early+2000)
+	late("a report after the app ended it", stopped.ID, early+1500)
+	deploy.wantStart("after a report that followed the end", other, titleID, short, early+1500)
 
 	wantRefused(t, "another device's report", deploy.report(other, stopped.ID, early+500),
 		http.StatusGone, "playback-ended", "play-again")
-	deploy.wantStart("after another device's report", other, titleID, short, early+2000)
+	deploy.wantStart("after another device's report", other, titleID, short, early+1500)
 
 	deploy.signOut(mine)
-	wantRefused(t, "a report from a signed-out device", deploy.report(mine, stopped.ID, early+3000),
+	wantRefused(t, "a report from a signed-out device", deploy.report(mine, stopped.ID, early+500),
 		http.StatusUnauthorized, "not-signed-in", "sign-in")
-	deploy.wantStart("after a signed-out device's report", other, titleID, short, early+2000)
+	deploy.wantStart("after a signed-out device's report", other, titleID, short, early+1500)
 }
 
 // A film whose length can't be read, as a Matroska written to a pipe, has no
@@ -175,8 +175,8 @@ func TestAFilmOfUnknownLengthKeepsTheStartAskedForAndThePlace(t *testing.T) {
 	if watching.StartMs != asked {
 		t.Errorf("asked to start at %d: startMs %d", asked, watching.StartMs)
 	}
-	deploy.reached(deploy.credential, watching.ID, asked+500)
-	deploy.wantStart("a place in a film of unknown length", deploy.credential, titleID, "", asked+500)
+	deploy.reached(deploy.credential, watching.ID, asked+1500)
+	deploy.wantStart("a place in a film of unknown length", deploy.credential, titleID, "", asked+1500)
 }
 
 // The viewer's place is kept when the record of the playback that reported it is

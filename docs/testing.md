@@ -95,6 +95,13 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-05: a slow runner took the `rest` shard past the test time limit
+
+The shard `rest` of a pull request run (47518993578) was cancelled: `internal/collection` hit `go test`'s 45-minute limit, after 3476 s for its process. No check had failed.
+
+- Cause: the runner was slow throughout. Building the 20,000-film fixture took 4m2s, against 2m12s and 2m18s in runs just before, one of them of the same change.
+- Changed: the product manager allowed one more run, and planned giving the shard margin without a longer limit.
+
 ### 2026-12-04: a server the rig started found its port taken
 
 `TestASignOutHeldBeforeItsLockAnswersNotSignedInWhenTheDeviceEndedFirst` (`internal/people`) failed in CI with `Not started: cannot listen on 127.0.0.1:38595: the address is in use.`

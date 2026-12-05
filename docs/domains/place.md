@@ -17,5 +17,6 @@ Know devices, playbacks or HTTP. Show one person another's history.
 
 1. One history per profile and title, whichever device or version was watched. Only Place writes it.
 2. An older or late report never undoes a newer one.
+   - 2a. A place's time is the database's, read after the write holds its playback's row (`clock_timestamp()`, never `now()` or an app's clock), so the report the database took last that moved the place wins. A report that doesn't move its playback's position doesn't write the place. A report after its playback ended carries the time that playback last moved the place.
 3. Taking a title off Continue watching keeps its place; it returns when watched again.
 4. Continue watching is the same on every device.

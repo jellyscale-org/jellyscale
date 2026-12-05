@@ -459,7 +459,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at; a report refused because the playback ended still sets the place, unless the device is signed out. A refusal says it has ended and why, and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A refusal says it has ended and why, and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1230,7 +1230,7 @@
           },
           "startMs": {
             "type": "integer",
-            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is taken as fileStartMs; past the version's end is taken as its end, when its length is known. Without it the viewer's place in the title, whichever version they watched, and the version's own start when they have none."
+            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is taken as fileStartMs; past the version's end is taken as its end, when its length is known. Without it the viewer's place in the title, the beginning when they watched it to its end, whichever version they watched, and the version's own start when they have none."
           },
           "device": {
             "$ref": "#/components/schemas/DeviceStatement"
@@ -1439,7 +1439,8 @@
             "description": "The link's Content-Type, from the file's own extension."
           },
           "lengthMs": {
-            "type": "integer"
+            "type": "integer",
+            "description": "How long the film is; 0 when it isn't known, and then no position marks it played or counts as its end."
           },
           "fileStartMs": {
             "type": "integer",
@@ -1616,8 +1617,7 @@
         "properties": {
           "positionMs": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Where the player is, on the version's own clock."
+            "description": "Where the player is, on the version's own clock; at most 48 hours past fileStartMs. Before fileStartMs is taken as fileStartMs."
           },
           "paused": {
             "type": "boolean"

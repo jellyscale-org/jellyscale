@@ -131,9 +131,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 		if err := service.makeRoom(ctx, tx, who.DeviceID); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
-			hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start).Scan(&started.ID)
+		return tx.QueryRow(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
+			hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start, chosen.version.LengthMs).Scan(&started.ID)
 	})
 	started.Secret = secret
 	return started, err

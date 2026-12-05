@@ -1,0 +1,26 @@
+{
+  "id": "JS-393",
+  "title": "Declining a TV's code ends it",
+  "phase": 1,
+  "description": "Serves PRODUCT.md: \"on one calm screen that asks them to go on only if that TV is in front of them\". Split from JS-373 (D-20261205-tv-approval-split).",
+  "acceptanceCriteria": [
+    "A signed-in person who declines on the approval screen ends that code. It can't be approved afterwards from any device, and approving it says the code was declined.",
+    "The waiting TV learns its code was declined, says so plainly and offers a fresh code. It doesn't sit waiting until the code runs out.",
+    "Only a signed-in person can decline, with no fresh proof. Guessing codes to decline them is bounded the same way as guessing to approve. Declining a code that already ran out, was approved or never existed says which, so the page can tell the person.",
+    "The operation is in the published contract before the server serves it, and Octave's issue names it. Until then, Octave's Decline button just leaves the page and approves nothing."
+  ],
+  "domains": [
+    "People",
+    "Contract"
+  ],
+  "ux": false,
+  "core": true,
+  "strong": true,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-311"
+  ],
+  "notes": "Design the API and have it reviewed before building. JS-311's design sketches cancelTvApproval. Octave's request is jellyscale#408.",
+  "priority": "P1"
+}

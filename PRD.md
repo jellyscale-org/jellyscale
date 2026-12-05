@@ -18,7 +18,8 @@ A milestone is done when its "done when" sentence has been shown. Octave builds 
 - Done: JS-307, JS-369, JS-308, JS-383; Octave's lists, title pages and web player (octave#546, #548, #583). Play's other parts moved on: JS-370 to M2, JS-380 to M3, JS-371 to M4.
 
 **M2. Octave works on a TV and remembers your place.** Done when a TV running Octave is approved from Octave Web on a phone, lists Films with posters and plays a film as it is. A film stopped on the TV then carries on in the browser at the same place, and shows in Continue watching.
-- Tasks: JS-382, JS-387, JS-311, JS-373, JS-370, JS-309, JS-365, JS-366, JS-367, JS-377, JS-394.
+- Tasks: JS-382, JS-387, JS-311, JS-373, JS-370, JS-309, JS-390, JS-365, JS-366, JS-367, JS-377, JS-394. After M2: JS-393.
+- The TV approval proof is the done-when demonstration with Octave's real TV and web builds (octave#398, #411), not a stand-in.
 - Octave: TV sign-in (octave#398), the TV player (octave#554) and the approval screen.
 
 **M3. First proof that it scales.** Done when, with two copies of every part running, stopping any one machine while films play as they are costs viewers at most a moment of buffering. Tasks: JS-375, and JS-380 (films already playing go on through a database outage).
