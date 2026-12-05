@@ -85,6 +85,7 @@ These classes of test caused most of the failures that reached the merge queue.
 
 - **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
 - **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
+- **A server a test starts listens on port 0**, and the rig reads the address it prints. Where something must name that address before the server runs (`publicAddress`, a provider's return address), the check holds an address of its own for its whole run and passes connections on (`servertest.HoldPublicAddress`). `servertest.ClosedPort` is only for a port nothing is to listen on.
 - **Never assert a count of bytes an asynchronous reader took.** Assert which ranges were opened.
 - **A failed test leaves what explains it:** the rows, locks, logs and each statement's exact error. A failed run of `test/integration.sh` keeps Postgres's own log (`postgres-<n>.log`), which has each failed or slow statement and each wait for a lock.
 - **The tests' Postgres does not wait for the disk.** It runs with `fsync=off`: it is disposable, and a commit that waits for a runner's disk holds its rows meanwhile, which a check then meets as an engine that lost a job.
@@ -93,6 +94,15 @@ These classes of test caused most of the failures that reached the merge queue.
 ## Recording a failure
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
+
+### 2026-12-04: a server the rig started found its port taken
+
+`TestASignOutHeldBeforeItsLockAnswersNotSignedInWhenTheDeviceEndedFirst` (`internal/people`) failed in CI with `Not started: cannot listen on 127.0.0.1:38595: the address is in use.`
+
+- Cause, the test tool: the rig picked a free port (`servertest.ClosedPort`), closed it, wrote it into the configuration and started the server later. Until the server bound it, the port was free for anything on the machine: any listener on port 0, among them the rig's own database proxy, which this check starts in between, or an outgoing connection's own end. Which took it is not known. Every check that started a server on a picked port had this exposure: the `internal/people` deployments and their replicas, the `internal/finding` rig and the browser tier's stack.
+- Forced: with `ClosedPort` listening again on the port it had just picked, the unchanged check failed with the same message.
+- Changed: every server the rig starts listens on port 0. A replica is reached at the address it prints. The address `publicAddress` and the provider name is held by the check itself, from before the server starts to the check's end, so a server killed and started again is reached there too and nothing else can take it. With no server running, a connection to it ends without an answer, where it was refused before. Connections can pass it in another order than they were opened: `TestCredentialsStillBeingLookedUpDontKeepNewcomersOut`, which is about the oldest connection, failed behind it and now opens its connections to a replica's own address. No application code changed.
+- Still picked and closed, rightly: the ports of the checks that need a database or a provider nothing answers at.
 
 ### 2026-12-04: a paused job was cut after its renewals went unanswered for 7.5 s, as when a commit waits for the disk
 

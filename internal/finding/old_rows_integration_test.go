@@ -112,7 +112,7 @@ func TestEveryReplicaFillsSortFactsBeforeItIsReady(t *testing.T) {
 	// A scan renames one title while the replicas fill.
 	holder, release := deploy.holdRow(`UPDATE items SET name = 'Zulu', sort_name = 'zulu', sort_group = 'Z' WHERE name = 'Mill 0007'`)
 
-	config := servertest.ConfigFile(t, servertest.WithSetting(t, deploy.lines, "listen", "127.0.0.1:0"))
+	config := servertest.ConfigFile(t, deploy.lines)
 	var replicas []*servertest.Process
 	var addresses []string
 	for range 2 {

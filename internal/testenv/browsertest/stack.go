@@ -1,7 +1,6 @@
 package browsertest
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -33,8 +32,7 @@ func StartStack(t *testing.T) *Stack {
 	front := NewFront(t)
 	stack := &Stack{t: t, DB: db, Provider: provider, Front: front, Viewers: provider.CreateGroup("viewers")}
 	clientID, secret := provider.CreateClient(front.HTTPS+"/api/v1/sign-in/return", stack.Viewers)
-	// A fixed port, so that a server started again is at the address the Front forwards to.
-	lines := servertest.Settings(t, db, fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t)))
+	lines := servertest.Settings(t, db, "127.0.0.1:0")
 	lines = servertest.WithSetting(t, lines, "publicAddress", front.HTTPS)
 	lines = servertest.WithSetting(t, lines, "identity.issuer", provider.Issuer)
 	lines = servertest.WithSetting(t, lines, "identity.clientId", clientID)

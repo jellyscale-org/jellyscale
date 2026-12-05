@@ -61,13 +61,15 @@ func TestAWebSignInBehindAProxyThatEndsHTTPSWorksAndTheProxyLogsNoCode(t *testin
 	issuer := newScriptedIssuer(t)
 	proxy := newEndingProxy(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
-	backend := freeAddress(t)
-	deploy.lines = servertest.WithLine(deploy.lines, 0, "listen = "+backend)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", proxy.server.URL)
 	deploy.config = servertest.ConfigFile(t, deploy.lines)
 	deploy.publicAddress = proxy.server.URL
-	_, process := deploy.serve()
-	proxy.target.Store(&url.URL{Scheme: "http", Host: backend})
+	process, backend := servertest.Serve(t, deploy.env, deploy.config)
+	target, err := url.Parse(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.target.Store(target)
 	web := &webServer{t: t, deploy: deploy, issuer: issuer, process: process, base: proxy.server.URL, sign: new(atomic.Int32)}
 	client := browser(t)
 	client.Transport = proxy.server.Client().Transport

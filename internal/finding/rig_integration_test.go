@@ -43,6 +43,7 @@ type deployment struct {
 	films      string // The folder the films are kept in.
 	provider   *pocketid.Provider
 	person     string
+	public     *servertest.Address
 	base       string
 	api        *servertest.Process
 	worker     *servertest.Process
@@ -57,14 +58,13 @@ func newDeployment(t *testing.T) *deployment {
 	person := provider.CreateUser("viewer", "viewer@example.test")
 	provider.SetGroupMembers(group, person)
 
-	listen := fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t))
-	publicAddress := "http://" + listen
-	client, secret := provider.CreateClient(publicAddress+"/api/v1/sign-in/return", group)
+	public := servertest.HoldPublicAddress(t)
+	client, secret := provider.CreateClient(public.URL+"/api/v1/sign-in/return", group)
 
-	deploy := &deployment{t: t, db: db, provider: provider, person: person, base: publicAddress, films: t.TempDir()}
+	deploy := &deployment{t: t, db: db, provider: provider, person: person, public: public, base: public.URL, films: t.TempDir()}
 	deploy.env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", secret)
-	deploy.lines = servertest.Settings(t, db, listen)
-	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", publicAddress)
+	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
+	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", public.URL)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", provider.Issuer)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.clientId", client)
 	deploy.lines = append(deploy.lines,
@@ -77,7 +77,7 @@ func newDeployment(t *testing.T) *deployment {
 // serve starts the api role at the deployment's address.
 func (deploy *deployment) serve() {
 	deploy.t.Helper()
-	deploy.api, deploy.base = servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, deploy.lines))
+	deploy.api, deploy.base = deploy.public.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, deploy.lines))
 }
 
 // signIn signs a phone in through the provider, as an app does, and keeps its credential.

@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -217,9 +216,9 @@ func idClaims(issuer, subject, nonce string, expires time.Time) map[string]any {
 func newFakeDeployment(t *testing.T, provider *fakeProvider) *deployment {
 	t.Helper()
 	db := servertest.NewDatabase(t)
-	listen := fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t))
-	deploy := &deployment{t: t, db: db, env: servertest.Env(db.Password), publicAddress: "http://" + listen, members: map[string][]string{}}
-	deploy.lines = servertest.Settings(t, db, listen)
+	public := servertest.HoldPublicAddress(t)
+	deploy := &deployment{t: t, db: db, env: servertest.Env(db.Password), public: public, publicAddress: public.URL, members: map[string][]string{}}
+	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", deploy.publicAddress)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", provider.URL)
 	deploy.config = servertest.ConfigFile(t, deploy.lines)
