@@ -1,0 +1,99 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// playedRows counts the places of the title marked played, for anyone.
+func (deploy *rig) playedRows(titleID string) int {
+	deploy.t.Helper()
+	return deploy.count("SELECT count(*) FROM places WHERE title_id = $1 AND played_at IS NOT NULL", titleID)
+}
+
+// A place in the last 5 % of the film marks it played, and Play then starts at
+// the beginning; one just before that line doesn't. A report the finished
+// playback sends after its end doesn't bring the place back to before the
+// finish. Watched again and stopped part-way, it starts there and stays played.
+func TestATitleWatchedToItsEndStartsFromTheBeginningAndStaysPlayed(t *testing.T) {
+	content := longFilm(t, "purple")
+	deploy := started(t, map[string][]byte{"Tide Race (2004).mkv": content})
+	titleID := deploy.filmID("Tide Race")
+	start := startOf(t, content)
+	length := deploy.onlyVersion(titleID).LengthMs
+	line := start + length - length/20
+	play := map[string]any{"titleId": titleID, "device": phone()}
+	other := deploy.signIn()
+
+	watching := deploy.played(deploy.credential, play)
+	deploy.reached(deploy.credential, watching.ID, line-100)
+	deploy.wantStart("just before the last 5 %", other, titleID, "", line-100)
+	if got := deploy.playedRows(titleID); got != 0 {
+		t.Errorf("just before the last 5 %%: %d places marked played, want 0", got)
+	}
+
+	deploy.reached(deploy.credential, watching.ID, start+2000)
+	deploy.reached(deploy.credential, watching.ID, line+100)
+	deploy.wantStart("in the last 5 %", other, titleID, "", start)
+	if got := deploy.end(deploy.credential, watching.ID); got.status != http.StatusNoContent {
+		t.Fatalf("endPlayback: %d %s", got.status, got.body)
+	}
+	wantRefused(t, "an earlier report after the finish", deploy.report(deploy.credential, watching.ID, start+5000),
+		http.StatusGone, "playback-ended", "play-again")
+	deploy.wantStart("after an earlier report that came late", other, titleID, "", start)
+
+	again := deploy.played(deploy.credential, play)
+	deploy.reached(deploy.credential, again.ID, start+6000)
+	deploy.end(deploy.credential, again.ID)
+	deploy.wantStart("watched again part-way", other, titleID, "", start+6000)
+	if got := deploy.playedRows(titleID); got != 1 {
+		t.Errorf("watched again part-way: %d places marked played, want 1", got)
+	}
+}
+
+// When two titles become one, each person starts the joined title at the newer
+// of their two places, on either id, and a title marked played stays played.
+func TestJoinedTitlesKeepEachPersonsNewerPlaceAndThePlayedMark(t *testing.T) {
+	older, newer := longFilm(t, "olive"), longFilm(t, "navy")
+	deploy := started(t, map[string][]byte{"Join Tide (2004).mkv": older})
+	deploy.put("Jointide (2004) {tmdb-55}.mkv", newer)
+	deploy.scan()
+	deploy.awaitReading()
+	olderID, newerID := deploy.filmID("Join Tide"), deploy.filmID("Jointide")
+	start := startOf(t, older)
+	length := deploy.onlyVersion(olderID).LengthMs
+	mine, theirs := deploy.credential, deploy.signInSecondPerson()
+	place := func(credential, titleID string, positionMs int64) {
+		t.Helper()
+		watching := deploy.played(credential, map[string]any{"titleId": titleID, "device": phone()})
+		deploy.reached(credential, watching.ID, positionMs)
+		deploy.end(credential, watching.ID)
+	}
+
+	place(mine, olderID, start+length-100)
+	place(mine, newerID, start+7000)
+	place(theirs, newerID, start+4000)
+	place(theirs, olderID, start+9000)
+
+	if err := os.Rename(filepath.Join(deploy.films, "Jointide (2004) {tmdb-55}.mkv"),
+		filepath.Join(deploy.films, "Join Tide (2004) {tmdb-55}.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+	deploy.awaitReading()
+	if got := deploy.count("SELECT count(*) FROM items WHERE id = $1 AND merged_into = $2", newerID, olderID); got != 1 {
+		t.Fatal("the fixture's two films were not joined")
+	}
+
+	for _, id := range []string{olderID, newerID} {
+		deploy.wantStart("the first person, on "+id, mine, id, "", start+7000)
+		deploy.wantStart("the second person, on "+id, theirs, id, "", start+9000)
+	}
+	if got := deploy.playedRows(olderID); got != 1 {
+		t.Errorf("after the join: %d places of the older title marked played, want 1", got)
+	}
+}
