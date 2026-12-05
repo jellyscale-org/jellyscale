@@ -76,7 +76,7 @@ func TestAnApproverSignedOutWhileTheirApprovalWaitsApprovesNothing(t *testing.T)
 }
 
 // A TV's sign-in is a device like any other: a second TV leaves the first
-// signed in; signed out from the person's list, by the account turned off, or
+// signed in; it stays however long it is unused; signed out from the person's list, by the account turned off, or
 // by the provider refusing the person, it ends; and a TV can't approve another.
 func TestATVSignInEndsAsAnyDeviceDoesAndCannotApproveAnother(t *testing.T) {
 	web := newWebServer(t)
@@ -90,6 +90,13 @@ func TestATVSignInEndsAsAnyDeviceDoesAndCannotApproveAnother(t *testing.T) {
 		if got := me(t, web.base, credential); got.status != http.StatusOK {
 			t.Fatalf("a TV after a second TV signed in: status %d, want 200: %s", got.status, got.body)
 		}
+	}
+
+	// A TV has no web sign-in's limits: unused for 40 days, 31 days after it signed in, it is still signed in.
+	servertest.RunSQL(t, web.deploy.db.Name, "UPDATE devices SET last_used_at = now() - interval '40 days', created_at = now() - interval '31 days' WHERE id = $1",
+		deviceIDOf(t, web.deploy, loungeTV))
+	if got := me(t, web.base, loungeTV); got.status != http.StatusOK {
+		t.Fatalf("a TV unused for 40 days, 31 days after it signed in: status %d, want 200: %s", got.status, got.body)
 	}
 
 	waiting := newTV(t, web.base)

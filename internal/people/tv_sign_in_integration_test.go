@@ -37,15 +37,16 @@ func TestATVApprovedFromAPhoneIsSignedInAsThatPerson(t *testing.T) {
 	if pollAfter, ok := given["pollAfter"].(float64); !ok || pollAfter <= 0 {
 		t.Fatalf("pollAfter is %v, want a number of seconds", given["pollAfter"])
 	}
-	expires, err := time.Parse(time.RFC3339, stringField(t, given, "expiresAt"))
+	expires, err := time.Parse(time.RFC3339Nano, stringField(t, given, "expiresAt"))
 	if err != nil || expires.Before(before.Add(10*time.Minute-time.Minute)) || expires.After(time.Now().Add(10*time.Minute+time.Minute)) {
 		t.Fatalf("the code ends at %v, want ten minutes after it was given", given["expiresAt"])
 	}
 
 	waiting := tv.finish()
-	if waiting.status != http.StatusAccepted || waiting.object(t)["expiresAt"] != given["expiresAt"] {
-		t.Fatalf("the TV's finish before approval: status %d, want 202 with the code's end: %s", waiting.status, waiting.body)
+	if waiting.status != http.StatusAccepted {
+		t.Fatalf("the TV's finish before approval: status %d, want 202: %s", waiting.status, waiting.body)
 	}
+	wantSameEnd(t, "the TV's finish before approval", waiting.object(t), expires)
 	wantUncached(t, "finishTvSignIn while waiting", waiting)
 
 	typed := strings.ToLower(strings.ReplaceAll(tv.code, "-", ""))
@@ -55,9 +56,10 @@ func TestATVApprovedFromAPhoneIsSignedInAsThatPerson(t *testing.T) {
 	}
 	wantUncached(t, "findTvApproval", found)
 	shown := found.object(t)
-	if shown["code"] != tv.code || shown["app"] != tvApp || shown["name"] != "Living Room TV" || shown["expiresAt"] != given["expiresAt"] {
-		t.Fatalf("the phone is shown %s, want the code %s, the app %s, the TV's name and the code's end", found.body, tv.code, tvApp)
+	if shown["code"] != tv.code || shown["app"] != tvApp || shown["name"] != "Living Room TV" {
+		t.Fatalf("the phone is shown %s, want the code %s, the app %s and the TV's name", found.body, tv.code, tvApp)
 	}
+	wantSameEnd(t, "the code the phone is shown", shown, expires)
 
 	approved := approveTV(t, web.base, phone, typed)
 	if approved.status != http.StatusNoContent {
@@ -76,7 +78,6 @@ func TestATVApprovedFromAPhoneIsSignedInAsThatPerson(t *testing.T) {
 	if device == nil || device["app"] != tvApp || device["name"] != "Living Room TV" {
 		t.Fatalf("the TV's finish gives the device %v, want the TV app and its name", done.object(t)["device"])
 	}
-	wantRefusal(t, "the same code finished again", tv.finish().reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
 
 	if got := me(t, web.base, credential); got.status != http.StatusOK {
 		t.Fatalf("the TV's credential: status %d, want 200: %s", got.status, got.body)
@@ -93,6 +94,57 @@ func TestATVApprovedFromAPhoneIsSignedInAsThatPerson(t *testing.T) {
 	wantEntry(t, "the TV in its approver's list", listed, tvApp, "Living Room TV", false)
 	wantRefusal(t, "a phone finding the code once used", findTV(t, web.base, phone, tv.code).reply, http.StatusNotFound, "code-ended", "reload")
 	wantPublished(t, web.base, "/api/{version}/tv-approvals/{code}", "get", "code-ended", http.StatusNotFound, "reload")
+}
+
+// wantSameEnd fails unless the answer's expiresAt is the code's end. The times
+// are compared to the second: one answer may carry the time as the server made
+// it and another as Postgres kept it, rounded to the microsecond.
+func wantSameEnd(t *testing.T, label string, answer map[string]any, end time.Time) {
+	t.Helper()
+	got, err := time.Parse(time.RFC3339Nano, stringField(t, answer, "expiresAt"))
+	if err != nil || got.Sub(end).Abs() >= time.Second {
+		t.Fatalf("%s: expiresAt %v, want the code's end %v", label, answer["expiresAt"], end)
+	}
+}
+
+// A TV whose sign-in answer never reached it (the server answered, and the TV
+// was gone, or the connection was cut) is told on its next poll that the
+// sign-in ended, and starts again. The device it never used is in its person's
+// list, unused since its sign-in, and they can sign it out. The answer is read
+// and dropped here: the server can't tell that from one lost on the way.
+func TestATVWhoseSignInAnswerWasLostStartsAgainAndLeavesAnUnusedDeviceInTheList(t *testing.T) {
+	web := newWebServer(t)
+	phone := web.phone("lost-answer-owner")
+	tv := newTV(t, web.base)
+	tv.start("Bedroom TV")
+	lostCode := tv.code
+	web.approvedByPhone(tv, phone)
+
+	wantRefusal(t, "the poll after the lost answer", tv.finish().reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
+	var unused []map[string]any
+	for _, entry := range deviceList(t, web.base, phone) {
+		if entry["app"] == tvApp {
+			unused = append(unused, entry)
+		}
+	}
+	if len(unused) != 1 {
+		t.Fatalf("the list holds %d TVs after a lost answer, want the one never used", len(unused))
+	}
+	wantEntry(t, "the TV whose answer was lost", unused[0], tvApp, "Bedroom TV", false)
+	if out := deleteDevice(t, web.base, phone, stringField(t, unused[0], "id")); out.status != http.StatusNoContent {
+		t.Fatalf("signing out the unused TV: status %d, want 204: %s", out.status, out.body)
+	}
+	if got := tvDevices(t, web.base, phone); got != 0 {
+		t.Fatalf("the list holds %d TVs after the unused one was signed out", got)
+	}
+
+	tv.start("Bedroom TV")
+	if tv.code == lostCode {
+		t.Fatalf("starting again gave the ended code %s again", lostCode)
+	}
+	if got := me(t, web.base, web.approvedByPhone(tv, phone)); got.status != http.StatusOK {
+		t.Fatalf("the TV signed in after starting again: status %d, want 200: %s", got.status, got.body)
+	}
 }
 
 // A code lives ten minutes: once that has passed, the TV is told its sign-in

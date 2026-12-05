@@ -15,7 +15,8 @@ import (
 // just then: one proof approves one code, once, from the browser that asked
 // for it, within its minute. A web approval with no proof, or with one used,
 // ended, for another code, for another page key or without the browser's
-// pending sign-in, approves nothing, and the TV goes on waiting.
+// pending sign-in, approves nothing, and the TV goes on waiting. A proof is
+// never a web sign-in's code.
 func TestABrowsersProofApprovesOnlyItsOwnCodeOnceWithinItsMinute(t *testing.T) {
 	const subject = "proving-viewer"
 	web := newWebServer(t)
@@ -70,6 +71,15 @@ func TestABrowsersProofApprovesOnlyItsOwnCodeOnceWithinItsMinute(t *testing.T) {
 	header.Set("Cookie", loopbackSessionCookie+"="+visitor.holds(loopbackSessionCookie))
 	wantRefusal(t, "a proof without the browser's pending sign-in", tab.approveTVWith(appClient, header, bare.code, bareProof).reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
 	bare.wantWaiting("after a proof without its pending sign-in")
+
+	redeemed := waitingTV()
+	asSignIn := web.prove(tab, redeemed.code, subject)
+	webSignIns := web.webDevices()
+	wantRefusal(t, "a proof redeemed as a web sign-in's code", tab.finish(asSignIn, "").reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
+	if got := web.webDevices(); got != webSignIns {
+		t.Fatalf("a proof redeemed as a web sign-in's code made a web sign-in: %d, was %d", got, webSignIns)
+	}
+	redeemed.wantWaiting("after its proof was tried as a web sign-in's code")
 
 	if got := tab.me(); got.status != http.StatusOK {
 		t.Fatalf("the browser's own sign-in after its proofs: status %d, want 200: %s", got.status, got.body)
