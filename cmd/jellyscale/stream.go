@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"syscall"
 	"time"
 
 	"jellyscale/internal/config"
@@ -17,12 +18,29 @@ import (
 // sendProgress is how long a send may go without the client taking a byte.
 const sendProgress = 30 * time.Second
 
+// streamOpenFiles is the fewest open files the stream role starts with: every
+// send holds a connection and a file or a store connection.
+const streamOpenFiles = 4096
+
+// checkOpenFiles refuses to start below streamOpenFiles. It reads the hard
+// limit: Go raises the soft limit to it at start.
+func checkOpenFiles() {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		refuse(fmt.Sprintf("Not started: the open-file limit could not be read: %s.", err))
+	}
+	if limit.Max < streamOpenFiles {
+		refuse(fmt.Sprintf("Not started: the open-file limit is %d; jellyscale stream needs 4,096.", limit.Max))
+	}
+}
+
 // runStream starts the stream role, which sends films' bytes. It starts like the
 // worker: its configuration refused in one run, its locations asked and
 // reported, Postgres opened, and only then ready.
 func runStream(args []string) {
 	defer reportCrash()
 	clearPostgresEnv()
+	checkOpenFiles()
 
 	path := configFlag(args)
 	cfg := readConfig(path)
@@ -37,7 +55,8 @@ func runStream(args []string) {
 		stores[name] = files
 	}
 	silence := seam("PLAYBACK_SILENCE", playback.Silence)
-	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout)}
+	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout),
+		MaxConns: countSeam("STREAM_MAX_CONNS", contract.DefaultMaxConns), Role: "stream"}
 
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
 		SendProgress: seam("SEND_PROGRESS", sendProgress)}

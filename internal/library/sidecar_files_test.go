@@ -49,10 +49,10 @@ func TestImageSubtitleFilesBesideAFilmAreListedByWhatTheySay(t *testing.T) {
 		listed = append(listed, fmt.Sprintf("%d %s %s %s %dx%d sub=%s image=%v", stream.Index, stream.Path, stream.Codec, stream.Language,
 			stream.Width, stream.Height, stream.SubPath, stream.IsImage()))
 	}
-	// The .idx's own language, "en", wins over the "fr" of the pair's name.
+	// The .idx's own language, "en" (normalized to "eng"), wins over the "fr" of the pair's name.
 	want := []string{
 		"1 film.de.sup PGSSUB deu 1920x1080 sub= image=true",
-		"2 film.fr.idx DVDSUB en 720x480 sub=film.fr.sub image=true",
+		"2 film.fr.idx DVDSUB eng 720x480 sub=film.fr.sub image=true",
 	}
 	if strings.Join(listed, "\n") != strings.Join(want, "\n") || next != 3 {
 		t.Errorf("listed, with the next index %d:\n%s\nwant, with 3:\n%s", next, strings.Join(listed, "\n"), strings.Join(want, "\n"))

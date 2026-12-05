@@ -35,7 +35,8 @@ func wantNewcomersServed(t *testing.T, base string) {
 func TestCredentialsStillBeingLookedUpDontKeepNewcomersOut(t *testing.T) {
 	t.Parallel()
 	deploy := newFakeDeployment(t, newFakeProvider(t))
-	base, _ := deploy.serve()
+	// The replica's own address: connections reach it in the order opened here.
+	base, _ := deploy.replica()
 	deploy.holdPeriodicChecks()
 	// Every look-up of a credential waits for the devices, which the check holds,
 	// for as long as the server waits for its database.

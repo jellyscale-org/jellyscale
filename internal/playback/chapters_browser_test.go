@@ -27,7 +27,7 @@ func TestSeekingToAChaptersStartLandsWhereTheChapterBegins(t *testing.T) {
 		"Slow Tide (2004).mp4": chaptered(t, ".mp4", 2, "-movie_timescale", "1000"),
 	}
 	browsertest.Each(t, func(t *testing.T, pass browsertest.Pass) {
-		stack := playStack(t, films)
+		stack := playStack(t, false, films)
 		origin := stack.Front.HTTP
 		person := stack.Viewer("viewer-chapters")
 		pass.Run(t, "seek_to_chapters", stack,

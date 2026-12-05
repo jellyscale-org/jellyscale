@@ -766,7 +766,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
         "x-served-by": "stream",
-        "description": "The playback's film. The file's own bytes, at the server's own address, never redirected, from local disk and object storage alike. Byte ranges as RFC 9110 says: one range answers 206, several multipart/byteranges, and If-Range is honoured; a Range naming more than 8 ranges is ignored and the whole file sent. A send is never cut for taking long, only when the client stops reading. The link is checked against the database with every request, and a running send at least every five seconds: it stops within seconds of the playback's end or its device's sign-out, on every replica, what is being sent included. A link that can't be checked is unavailable. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "description": "The playback's film. The file's own bytes, at the server's own address, never redirected, from local disk and object storage alike. Byte ranges as RFC 9110 says: one range answers 206, several multipart/byteranges, and If-Range is honoured; a Range naming more than 8 ranges is ignored and the whole file sent. A send is never cut for taking long, only when the client stops reading. The link is checked against the database with every request, and a running send at least every five seconds: it stops within seconds of the playback's end or its device's sign-out, on every replica, what is being sent included. A link that can't be checked is unavailable. One playback has at most four sends at once on a server: another ends its oldest. A link the server has not yet accepted may wait for a lookup while many are asked for at once, and is too-busy when none comes free. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
         "parameters": [
           {
             "name": "version",
@@ -803,6 +803,7 @@
           "invalid-range",
           "not-offered",
           "version-not-served",
+          "too-busy",
           "unavailable",
           "failed"
         ],
@@ -933,6 +934,21 @@
                       "action": "ask-operator"
                     }
                   }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
                 }
               }
             }
@@ -974,7 +990,7 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
         "x-served-by": "stream",
-        "description": "The playback's film's headers, without its bytes. The file's own bytes, at the server's own address, never redirected, from local disk and object storage alike. Byte ranges as RFC 9110 says: one range answers 206, several multipart/byteranges, and If-Range is honoured; a Range naming more than 8 ranges is ignored and the whole file sent. A send is never cut for taking long, only when the client stops reading. The link is checked against the database with every request, and a running send at least every five seconds: it stops within seconds of the playback's end or its device's sign-out, on every replica, what is being sent included. A link that can't be checked is unavailable. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "description": "The playback's film's headers, without its bytes. The file's own bytes, at the server's own address, never redirected, from local disk and object storage alike. Byte ranges as RFC 9110 says: one range answers 206, several multipart/byteranges, and If-Range is honoured; a Range naming more than 8 ranges is ignored and the whole file sent. A send is never cut for taking long, only when the client stops reading. The link is checked against the database with every request, and a running send at least every five seconds: it stops within seconds of the playback's end or its device's sign-out, on every replica, what is being sent included. A link that can't be checked is unavailable. One playback has at most four sends at once on a server: another ends its oldest. A link the server has not yet accepted may wait for a lookup while many are asked for at once, and is too-busy when none comes free. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
         "parameters": [
           {
             "name": "version",
@@ -1011,6 +1027,7 @@
           "invalid-range",
           "not-offered",
           "version-not-served",
+          "too-busy",
           "unavailable",
           "failed"
         ],
@@ -1141,6 +1158,21 @@
                       "action": "ask-operator"
                     }
                   }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
                 }
               }
             }

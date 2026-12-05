@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os/exec"
 	"testing"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // placedFilms are a 6 s film whose clock starts at 2 s, 360 tall, and a 4 s film whose clock
@@ -175,4 +177,26 @@ func TestAFilmOfUnknownLengthKeepsTheStartAskedForAndThePlace(t *testing.T) {
 	}
 	deploy.reached(deploy.credential, watching.ID, asked+500)
 	deploy.wantStart("a place in a film of unknown length", deploy.credential, titleID, "", asked+500)
+}
+
+// The viewer's place is kept when the record of the playback that reported it is
+// deleted.
+//
+// The check moves the playback's times back, so the seven days are the
+// production value. The seam makes the deletion run every second, in place of
+// hourly.
+func TestThePlaceOutlivesTheRecordOfItsPlayback(t *testing.T) {
+	films, _, early := placedFilms(t)
+	deploy := started(t, films, withSeams("JELLYSCALE_TEST_PLAYBACK_DELETE_EVERY=1s"))
+	titleID := deploy.filmID("Held Tide")
+	short := deploy.versionOfHeight(titleID, 180)
+	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "versionId": short, "device": phone()})
+	deploy.reached(deploy.credential, watching.ID, early+1500)
+
+	servertest.RunSQL(t, deploy.db.Name, `UPDATE playbacks SET started_at = now() - interval '8 days',
+		reported_at = now() - interval '8 days', ended_at = now() - interval '8 days', ended_because = 'ended' WHERE id = $1`, watching.ID)
+	servertest.WaitUntil(t, "deletion of the playback's record", func() bool {
+		return deploy.count("SELECT count(*) FROM playbacks WHERE id = $1", watching.ID) == 0
+	})
+	deploy.wantStart("after the playback's record was deleted", deploy.credential, titleID, short, early+1500)
 }

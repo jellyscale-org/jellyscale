@@ -35,6 +35,7 @@ type ServerLimits struct {
 	IdleTimeout       time.Duration
 	MaxHeaderBytes    int
 	MaxConns          int
+	Role              string // Named when the connection bound is reached.
 }
 
 func (limits ServerLimits) withDefaults() ServerLimits {
@@ -55,6 +56,9 @@ func (limits ServerLimits) withDefaults() ServerLimits {
 	}
 	if limits.MaxConns <= 0 {
 		limits.MaxConns = DefaultMaxConns
+	}
+	if limits.Role == "" {
+		limits.Role = "api"
 	}
 	return limits
 }
@@ -78,6 +82,7 @@ type connKey struct{}
 type ConnPool struct {
 	mu      sync.Mutex
 	limit   int
+	role    string
 	nextSeq uint64
 	conns   map[*trackedConn]struct{}
 }
@@ -88,6 +93,7 @@ func NewHTTPServer(handler http.Handler, limits ServerLimits) (*http.Server, *Co
 	cfg := limits.withDefaults()
 	pool := &ConnPool{
 		limit: cfg.MaxConns,
+		role:  cfg.Role,
 		conns: map[*trackedConn]struct{}{},
 	}
 	httpServer := &http.Server{
@@ -174,7 +180,7 @@ func (pool *ConnPool) admit(raw net.Conn) (*trackedConn, bool) {
 		if victim == nil {
 			pool.mu.Unlock()
 			_ = raw.Close()
-			LogFailure("api", "the connection bound was reached")
+			LogFailure(pool.role, "the connection bound was reached")
 			return nil, false
 		}
 		delete(pool.conns, victim)
@@ -184,7 +190,7 @@ func (pool *ConnPool) admit(raw net.Conn) (*trackedConn, bool) {
 		pool.conns[tracked] = struct{}{}
 		pool.mu.Unlock()
 		_ = victim.Close()
-		LogFailure("api", "the connection bound was reached")
+		LogFailure(pool.role, "the connection bound was reached")
 		return tracked, true
 	}
 	pool.nextSeq++

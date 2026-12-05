@@ -28,6 +28,7 @@ type Viewer struct {
 	AccountID  string
 	ProfileID  string
 	DeviceID   string
+	App        string
 	IsOperator bool
 	Web        bool
 }
@@ -51,11 +52,11 @@ func (service *Service) ViewerOf(ctx context.Context, credential string) (Viewer
 	var issuer, subject string
 	var groups []string
 	var recordUse bool
-	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, accounts.issuer, accounts.subject, accounts.groups,
+	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, devices.app, accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes'
 		FROM devices JOIN accounts ON `+signedInPredicate+`
 		WHERE devices.credential_hash = $1 AND devices.app <> 'web'`, hashOf(credential)).
-		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &issuer, &subject, &groups, &recordUse)
+		Scan(&viewer.DeviceID, &viewer.AccountID, &viewer.ProfileID, &viewer.App, &issuer, &subject, &groups, &recordUse)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Viewer{}, NotSignedIn
 	}
@@ -182,6 +183,9 @@ func endSignIns(ctx context.Context, tx pgx.Tx, accountID string) (int64, error)
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM provider_grants WHERE account_id = $1`, accountID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM tv_sign_ins WHERE approved_account = $1`, accountID); err != nil {
 		return 0, err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM sign_in_codes WHERE account_id = $1`, accountID)

@@ -76,7 +76,7 @@ CREATE TRIGGER refuse_last_use BEFORE UPDATE OF last_used_at ON devices FOR EACH
 func TestAStalledLastUseWriteNeverFailsTheRequest(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	stalledBase, replica := deploy.serveThroughProxy(freeAddress(t))
+	stalledBase, replica := deploy.serveThroughProxy()
 	credential, _ := signIn(t, base, deploy.provider.Person(deploy.viewer("viewer-a")))
 	id := deviceIDOf(t, deploy, credential)
 	setLastUsed(t, deploy, id, "6 minutes")

@@ -88,11 +88,19 @@ func (p *Process) Out() *Output { return p.out }
 // Start runs the server with args and env, and ends it when the check does.
 func Start(t *testing.T, env []string, args ...string) *Process {
 	t.Helper()
+	return StartUnder(t, env, nil, args...)
+}
+
+// StartUnder is Start with the server run by the command in wrapper, such as
+// prlimit with its options, which ends with the server's own arguments.
+func StartUnder(t *testing.T, env []string, wrapper []string, args ...string) *Process {
+	t.Helper()
 	bin, err := serverBinary()
 	if err != nil {
 		t.Fatalf("the server does not build (cmd/jellyscale): %v", err)
 	}
-	cmd := exec.Command(bin, args...)
+	command := append(append(slices.Clone(wrapper), bin), args...)
+	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Env = env
 	out := &Output{}
 	cmd.Stdout = out
@@ -321,7 +329,9 @@ func HoldAddress(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// ClosedPort is a port nothing listens on: one that was free a moment ago.
+// ClosedPort is a port nothing listens on: one that was free a moment ago. It is
+// never for a server to listen on, which may find it taken: a server listens on
+// port 0, behind an Address where something must name it beforehand.
 func ClosedPort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

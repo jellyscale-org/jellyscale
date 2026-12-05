@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"jellyscale/internal/collection"
 	"jellyscale/internal/place"
 )
@@ -125,9 +127,14 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 	if err != nil {
 		return Started{}, err
 	}
-	err = service.Pool.QueryRow(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
-		hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start).Scan(&started.ID)
+	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+		if err := service.makeRoom(ctx, tx, who.DeviceID); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
+			hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start).Scan(&started.ID)
+	})
 	started.Secret = secret
 	return started, err
 }
@@ -140,6 +147,21 @@ func (service *Service) startFrom(ctx context.Context, who Who, request Request,
 	}
 	reached, err := place.Read(ctx, service.Pool, who.ProfileID, request.TitleID)
 	return fileStart + reached, err
+}
+
+// makeRoom ends the device's live playbacks but its newest perDevice-1, so the
+// one about to start is at most its perDevice-th. The lock on the device keeps
+// two Plays from one device from both counting the same playbacks.
+func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('playbacks of device ' || $1::uuid::text, 0))`, deviceID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = 'replaced'
+		WHERE id IN (
+			SELECT id FROM playbacks WHERE device_id = $1::uuid AND `+liveSQL(3)+`
+			ORDER BY started_at DESC, id DESC OFFSET $2)`,
+		deviceID, perDevice-1, service.silenceMs())
+	return err
 }
 
 // candidates are the title's versions, as its details list them, then those

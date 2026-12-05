@@ -114,7 +114,7 @@ func readBesidePair(ctx context.Context, films store.Store, video string, beside
 			track.Image = true
 			track.PairPosition = len(found.Tracks)
 			track.Index = track.PairPosition
-			track.Language = strings.ToLower(language[1])
+			track.Language = NormalizeLanguage(language[1])
 			found.Tracks = append(found.Tracks, track)
 		}
 	}

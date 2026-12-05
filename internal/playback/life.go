@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -123,4 +124,19 @@ func endedBecause(because string) error {
 		return Refusal(because)
 	}
 	return Ended
+}
+
+// Keep is how long a playback's record stays after it ended or fell silent.
+const Keep = 7 * 24 * time.Hour
+
+// DeleteOld deletes the records of playbacks that ended, or fell silent, over
+// Keep ago. A live playback is never deleted, and a deleted one's link and
+// reports are refused as any ended one's are.
+func (service *Service) DeleteOld(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	_, err := service.Pool.Exec(ctx, `DELETE FROM playbacks
+		WHERE COALESCE(ended_at, `+silentEndSQL(1)+`) < now() - $2::bigint * interval '1 millisecond'`,
+		service.silenceMs(), Keep.Milliseconds())
+	return err
 }

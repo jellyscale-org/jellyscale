@@ -152,7 +152,7 @@ func TestAnIdentityFromAReplacedFileIsGoneAndNeverNamesAnotherTrack(t *testing.T
 	}
 	deploy.write("blue", "fre")
 	deploy.scan()
-	replaced := deploy.soundTrack("fre")
+	replaced := deploy.soundTrack("fra")
 	if replaced == old {
 		t.Fatal("the new file's track has the old file's identity")
 	}
@@ -200,12 +200,12 @@ func TestOnlyAFailureThatIsNotLateUnchecksACopy(t *testing.T) {
 	before := deploy.token()
 	deploy.write("blue", "fre")
 	deploy.scan()
-	current := deploy.soundTrack("fre")
+	current := deploy.soundTrack("fra")
 
 	if err := collection.Uncheck(context.Background(), deploy.pool, deploy.copyID, before); err != nil {
 		t.Fatal(err)
 	}
-	if track, err := deploy.lookUp(current); err != nil || track.Language != "fre" {
+	if track, err := deploy.lookUp(current); err != nil || track.Language != "fra" {
 		t.Fatalf("a late failure unchecked the copy: %+v, %v", track, err)
 	}
 
@@ -228,7 +228,7 @@ func TestOnlyAFailureThatIsNotLateUnchecksACopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		track, err := deploy.lookUp(current)
-		return err == nil && track.Language == "fre"
+		return err == nil && track.Language == "fra"
 	})
 }
 

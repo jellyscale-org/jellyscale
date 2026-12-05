@@ -51,6 +51,17 @@ func marshalPending(pending Pending) ([]byte, error) {
 // the provider for fresh proof so an open provider session alone never signs
 // anyone back in.
 func (service *Service) BeginWeb(ctx context.Context, challenge, appState, returnPath string) (authorize, sealed string, err error) {
+	return service.beginWeb(ctx, WebApp, "", challenge, appState, returnPath)
+}
+
+// BeginTVProof starts a browser's trip to the provider to prove who the person
+// is just then, for approving the TV code given. It is a separate trip from
+// the browser's sign-in, and its proof approves that code only.
+func (service *Service) BeginTVProof(ctx context.Context, code, challenge, appState, returnPath string) (authorize, sealed string, err error) {
+	return service.beginWeb(ctx, TVApprovalApp, code, challenge, appState, returnPath)
+}
+
+func (service *Service) beginWeb(ctx context.Context, app, approve, challenge, appState, returnPath string) (authorize, sealed string, err error) {
 	provider, err := service.discover(ctx)
 	if err != nil {
 		return "", "", err
@@ -58,7 +69,8 @@ func (service *Service) BeginWeb(ctx context.Context, challenge, appState, retur
 	now := time.Now()
 	pending := Pending{
 		Web:       true,
-		App:       WebApp,
+		App:       app,
+		Approve:   approve,
 		Challenge: challenge,
 		AppState:  appState,
 		Return:    returnPath,
@@ -199,6 +211,7 @@ func (service *Service) WebViewerOf(ctx context.Context, cookie, pageKey string)
 		return Viewer{}, NotSignedIn
 	}
 	viewer.Web = true
+	viewer.App = WebApp
 	viewer.IsOperator = isOperator(service.settings.Identity, issuer, subject, groups)
 	if recordUse {
 		service.recordLastUse(viewer.DeviceID)
