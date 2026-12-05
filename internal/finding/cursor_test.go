@@ -2,27 +2,33 @@ package finding
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
 	"jellyscale/internal/collection"
 )
 
-// The longest cursor the server can give is one it takes back, whatever a title
-// is called: a label of 40 characters JSON writes in 6 bytes each, the longest
-// sort name and the largest numbers.
+// The longest cursor the server can give in each sort is one it takes back,
+// whatever a title is called: a label of 40 characters JSON writes in 6 bytes
+// each, the longest sort name and the largest numbers.
 func TestNoCursorGivenIsLongerThanTheOneTaken(t *testing.T) {
-	longest := position{
-		Sort: "added", Order: "desc", Name: strings.Repeat("n", collection.SortNameBytes),
-		Year: math.MinInt32, Label: strings.Repeat("\x01", labelRunes), Added: math.MinInt64,
-		ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+	year := math.MinInt32
+	longest := row{
+		entry: Entry{ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f", Year: &year},
+		at:    position{Name: strings.Repeat("n", collection.SortNameBytes), Label: strings.Repeat("\x01", labelRunes), Added: math.MinInt64},
 	}
-	cursor, err := longest.encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := decode(cursor, "added", "desc"); err != nil || got != longest {
-		t.Errorf("a cursor of %d characters is not taken back: %v", len(cursor), err)
+	want := longest.at
+	want.ID, want.Year = longest.entry.ID, math.MinInt32
+	for _, sort := range sorts {
+		cursor, err := longest.cursor(sort, "desc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := decode(cursor, sort, "desc")
+		if err != nil || !slices.Equal(got.keys(sort, directions["desc"]), want.keys(sort, directions["desc"])) {
+			t.Errorf("by %s, a cursor of %d characters is not taken back: %v", sort, len(cursor), err)
+		}
 	}
 }
 

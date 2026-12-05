@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/collection"
 )
 
 // MaxLimit is the largest page of a list.
@@ -18,6 +20,9 @@ const MaxLimit = 200
 
 // ErrInvalid is a sort, order, limit or cursor this server won't accept.
 var ErrInvalid = errors.New("invalid list request")
+
+// ErrListChanged is a cursor that names a place in an order this server no longer lists in.
+var ErrListChanged = errors.New("the list's order changed")
 
 // Viewer is who titles are read for. Every account may see the whole collection,
 // so nothing is narrowed by it yet; no read is made without one.
@@ -137,8 +142,12 @@ func (found *row) targets() []any {
 
 // cursor names where the title is in a sort and order.
 func (found row) cursor(sort, order string) (string, error) {
-	at := found.at
-	at.Sort, at.Order, at.ID = sort, order, found.entry.ID
+	at := position{Sort: sort, Order: order, ID: found.entry.ID}
+	if sort == "added" {
+		at.Added = found.at.Added
+		return at.encode()
+	}
+	at.Rule, at.Name, at.Label = collection.SortRule, found.at.Name, found.at.Label
 	if found.entry.Year != nil {
 		at.Year = int32(*found.entry.Year)
 	}

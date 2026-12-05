@@ -17,3 +17,11 @@ func TestALongNameHasABoundedSortName(t *testing.T) {
 		t.Errorf("group %q, want other", group)
 	}
 }
+
+// Writing numbers by their value lengthens a sort name, which stays bounded.
+func TestANameOfManyNumbersHasABoundedSortName(t *testing.T) {
+	// 80 halves read as 160 numbers: within the bound only as they are first read.
+	if sortName, _ := sortFacts(strings.Repeat("½ ", 80)); len(sortName) > SortNameBytes {
+		t.Errorf("a sort name of %d bytes, want at most %d", len(sortName), SortNameBytes)
+	}
+}
