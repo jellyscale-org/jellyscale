@@ -16,6 +16,10 @@ type Device struct {
 	Video      []VideoCapability `json:"video"`
 	Audio      []AudioCapability `json:"audio"`
 	CannotPlay []CannotPlay      `json:"cannotPlay"`
+	// MisplacesMP4EmptyEdits is a player that reads an MP4's empty edit wrongly,
+	// so plays a file whose clock starts late out of step. The server sets it
+	// from what it knows of the player; no app states it.
+	MisplacesMP4EmptyEdits bool `json:"-"`
 }
 
 // FileCapability is how the player takes a whole file.
@@ -62,6 +66,9 @@ func (device Device) playsAsItIs(version collection.Version, found collection.Co
 		return "", false
 	}
 	if device.cannot(version.ID, "") || found.Reading.Picture == nil {
+		return "", false
+	}
+	if device.MisplacesMP4EmptyEdits && found.Container == "mp4" && found.StartMs > 0 {
 		return "", false
 	}
 	if sound, has := defaultAudio(version); has && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {

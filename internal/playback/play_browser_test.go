@@ -261,8 +261,9 @@ window.play = async function play() {
 };
 
 // seekChapter plays each film and seeks the player just before and just after
-// where its chapter "Two" begins, and returns the colour seen at each. A player
-// that counts from zero takes the version's own start off the chapter's.
+// where its chapter "Two" begins, and returns the colour seen at each, or why the
+// film was refused. A player that counts from zero takes the version's own start
+// off the chapter's.
 window.seekChapters = async function seekChapters(countsFromZero) {
   const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   const colourAt = async (seconds) => {
@@ -282,6 +283,10 @@ window.seekChapters = async function seekChapters(countsFromZero) {
     const chapter = details.versions[0].chapters.find((one) => one.name === "Two");
     const answer = await api("/api/v1/playbacks", "POST", { titleId: each.id, device });
     const playback = await answer.json();
+    if (answer.status === 422) {
+      seen.push({ name: each.name, refused: playback.reason });
+      continue;
+    }
     if (answer.status !== 201) {
       throw new Error("Play answered " + answer.status + " " + JSON.stringify(playback));
     }
