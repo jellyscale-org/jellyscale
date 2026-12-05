@@ -34,7 +34,7 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 
 - A film's or show's poster is the picture kept beside its files that the scan chose ([collection.md](collection.md)), sent as it is stored. A picture over 10 MiB is not chosen, and the scan report names it.
 - Posters are public: anyone with a poster's link gets it, without signing in (owner decision). A link names the title and a digest of its picture, nothing else, and changes when the picture does; browsers and proxies may keep a poster for a year under its link.
-- Each replica opens at most 32 posters from storage at once, and sends at most 256 at once. A request that finds none free waits up to 10 seconds, then is refused as `too-busy`, which apps show as a placeholder. A poster is never cut off for taking long to send; a client that stops reading for 30 seconds is.
+- Each replica looks up at most four posters in the database at once, so that anyone asking for posters leaves the database connections that films being played need. It opens at most 32 posters from storage at once, and sends at most 256 at once. A request that finds no turn free at any of these waits up to 10 seconds for it, then is refused as `too-busy`, which apps show as a placeholder. A poster is never cut off for taking long to send; a client that stops reading for 30 seconds is.
 - Nothing is for the operator to set. Someone who knows the server's address and a poster's link can make posters go blank for a while by holding sends open, and can use upload; films, sign-in and browsing keep working. A proxy in front may limit each client, if the operator wants that.
 
 ## Records

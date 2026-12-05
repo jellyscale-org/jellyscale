@@ -55,6 +55,10 @@ type Dependencies struct {
 	SendProgress time.Duration
 	// Posters bound the posters stream sends.
 	Posters *PosterLimits
+	// PosterLookupGate, when set, is called while a poster request holds a
+	// lookup slot, before its lookup: a check's way to hold lookups. Nil in
+	// production.
+	PosterLookupGate func()
 	// LinkLookupGate, when set, is called while a link the replica has not
 	// accepted holds a lookup slot, before its lookup: a check's way to hold
 	// lookups. Nil in production.

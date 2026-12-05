@@ -24,9 +24,14 @@ func init() {
 // The bounds on the posters one stream replica sends. A read slot is held only
 // until the store has answered; a send for as long as its client reads.
 const (
-	posterReads = 32
-	PosterSends = 256
-	PosterWait  = 10 * time.Second
+	// posterLookups is how many posters a replica looks up in the database at
+	// once, so that anyone asking for posters leaves the replica's other
+	// connections to the films being played: of its 16, link lookups take at
+	// most 8 and poster lookups 4.
+	posterLookups = 4
+	posterReads   = 32
+	PosterSends   = 256
+	PosterWait    = 10 * time.Second
 	// posterBuffer is what one send holds of a picture between store and client.
 	posterBuffer = 32 << 10
 )
@@ -37,17 +42,19 @@ var posterTypes = map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 
 // PosterLimits are the bounds one stream replica sends posters within.
 type PosterLimits struct {
-	wait  time.Duration
-	sends chan struct{}
-	reads chan struct{}
-	gate  *posterGate
+	wait    time.Duration
+	lookups chan struct{}
+	sends   chan struct{}
+	reads   chan struct{}
+	gate    *posterGate
 }
 
 // NewPosterLimits bounds the sends at once and how long a request waits for a
 // send or a read slot. A check may set gateAt above 0: every store read then
 // waits until that many poster requests have reached the read slots.
 func NewPosterLimits(sends int, wait time.Duration, gateAt int) *PosterLimits {
-	limits := &PosterLimits{wait: wait, sends: make(chan struct{}, sends), reads: make(chan struct{}, posterReads)}
+	limits := &PosterLimits{wait: wait, lookups: make(chan struct{}, posterLookups),
+		sends: make(chan struct{}, sends), reads: make(chan struct{}, posterReads)}
 	if gateAt > 0 {
 		limits.gate = &posterGate{want: gateAt, open: make(chan struct{})}
 	}
@@ -58,10 +65,17 @@ func NewPosterLimits(sends int, wait time.Duration, gateAt int) *PosterLimits {
 func (server *Server) getPoster(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	limits := server.deps.Posters
 	ctx := request.Context()
-	poster, err := finding.Poster(ctx, server.deps.DB, params["titleId"])
+	poster, err := server.lookUpPoster(ctx, params["titleId"])
+	if errors.Is(err, errPosterBusy) {
+		server.refuse(writer, "too-busy", "")
+		return
+	}
 	if errors.Is(err, finding.ErrNoPoster) {
 		server.refuse(writer, "picture-not-found", "")
 		return
+	}
+	if err != nil && ctx.Err() != nil {
+		return // The client left.
 	}
 	if err != nil {
 		LogFailure("getPoster", "a poster could not be looked up")
@@ -76,15 +90,13 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 
 	// A send is taken before a read slot, so that no picture is open while its
 	// request waits, and a read slot's holder never waits for a send.
-	waiting, stopWaiting := context.WithTimeout(ctx, limits.wait)
-	defer stopWaiting()
-	release, err := take(waiting, limits.sends)
+	release, err := limits.take(ctx, limits.sends)
 	if err != nil {
 		server.refuse(writer, "too-busy", "")
 		return
 	}
 	defer release()
-	picture, body, object, err := limits.open(ctx, waiting, files, poster)
+	picture, body, object, err := limits.open(ctx, files, poster)
 	switch {
 	case errors.Is(err, errPosterBusy):
 		server.refuse(writer, "too-busy", "")
@@ -114,10 +126,24 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 	}
 }
 
+// lookUpPoster looks the poster up in one of the replica's poster lookup slots.
+func (server *Server) lookUpPoster(ctx context.Context, titleID string) (collection.Poster, error) {
+	limits := server.deps.Posters
+	release, err := limits.take(ctx, limits.lookups)
+	if err != nil {
+		return collection.Poster{}, err
+	}
+	defer release()
+	if server.deps.PosterLookupGate != nil {
+		server.deps.PosterLookupGate()
+	}
+	return finding.Poster(ctx, server.deps.DB, titleID)
+}
+
 // open opens the poster in a read slot, and gives the slot back once the store
 // has answered with the first byte.
-func (limits *PosterLimits) open(ctx, waiting context.Context, files store.Store, poster collection.Poster) (*bufio.Reader, io.Closer, store.Object, error) {
-	release, err := limits.takeRead(waiting)
+func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster collection.Poster) (*bufio.Reader, io.Closer, store.Object, error) {
+	release, err := limits.takeRead(ctx)
 	if err != nil {
 		return nil, nil, store.Object{}, err
 	}
@@ -135,9 +161,9 @@ func (limits *PosterLimits) open(ctx, waiting context.Context, files store.Store
 	return picture, body, object, nil
 }
 
-// takeRead takes a read slot, waiting while waiting lasts. The gate counts a
-// request once it holds a slot or has found none free.
-func (limits *PosterLimits) takeRead(waiting context.Context) (func(), error) {
+// takeRead takes a read slot as take does. The gate counts a request once it
+// holds a slot or has found none free.
+func (limits *PosterLimits) takeRead(ctx context.Context) (func(), error) {
 	select {
 	case limits.reads <- struct{}{}:
 		limits.gate.arrive()
@@ -145,15 +171,27 @@ func (limits *PosterLimits) takeRead(waiting context.Context) (func(), error) {
 	default:
 	}
 	limits.gate.arrive()
-	return take(waiting, limits.reads)
+	return limits.take(ctx, limits.reads)
 }
 
-// take takes a slot, waiting while waiting lasts. It returns the slot's release.
-func take(waiting context.Context, slots chan struct{}) (func(), error) {
+// take takes a slot, waiting up to the limits' wait for one. A free slot is
+// always taken, however long the request waited before. It returns the slot's
+// release.
+func (limits *PosterLimits) take(ctx context.Context, slots chan struct{}) (func(), error) {
+	release := func() { <-slots }
 	select {
 	case slots <- struct{}{}:
-		return func() { <-slots }, nil
-	case <-waiting.Done():
+		return release, nil
+	default:
+	}
+	timer := time.NewTimer(limits.wait)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return release, nil
+	case <-timer.C:
+		return nil, errPosterBusy
+	case <-ctx.Done():
 		return nil, errPosterBusy
 	}
 }
