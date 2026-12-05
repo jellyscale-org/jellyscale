@@ -27,7 +27,7 @@ import (
 func TestABrowserPlaysAFilmAsItIsInItsOwnVideoElement(t *testing.T) {
 	film := browserFilm(t)
 	browsertest.Each(t, func(t *testing.T, pass browsertest.Pass) {
-		stack := playStack(t, film)
+		stack := playStack(t, map[string][]byte{"Bright Tide (2004).mp4": film})
 		origin := stack.Front.HTTP
 		person := stack.Viewer("viewer-play")
 		pass.Run(t, "play_as_it_is", stack, map[string]any{"provider": stack.Provider.Issuer, "origin": origin},
@@ -59,9 +59,9 @@ func browserFilm(t *testing.T) []byte {
 	return content
 }
 
-// playStack is one installation with the film, its api, worker and stream roles,
+// playStack is one installation with the films, its api, worker and stream roles,
 // and the test page at the front, signing in at the front's plain address.
-func playStack(t *testing.T, film []byte) *browsertest.Stack {
+func playStack(t *testing.T, content map[string][]byte) *browsertest.Stack {
 	t.Helper()
 	db := servertest.NewDatabase(t)
 	provider := pocketid.Start(t)
@@ -71,8 +71,10 @@ func playStack(t *testing.T, film []byte) *browsertest.Stack {
 	address := front.HTTP
 	clientID, secret := provider.CreateClient(address+"/api/v1/sign-in/return", stack.Viewers)
 	films := t.TempDir()
-	if err := os.WriteFile(filepath.Join(films, "Bright Tide (2004).mp4"), film, 0o600); err != nil {
-		t.Fatal(err)
+	for name, film := range content {
+		if err := os.WriteFile(filepath.Join(films, name), film, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	lines := servertest.Settings(t, db, "127.0.0.1:0")
 	lines = servertest.WithSetting(t, lines, "publicAddress", address)
@@ -95,8 +97,8 @@ func playStack(t *testing.T, film []byte) *browsertest.Stack {
 			t.Logf("api:\n%s\nworker:\n%s\nstream:\n%s", api.Out(), worker.Out(), stream.Out())
 		}
 	})
-	servertest.WaitUntil(t, "the film read", func() bool {
-		return servertest.CountRows(t, db.Name, "SELECT count(*) FROM readings WHERE state = 'read'") == 1
+	servertest.WaitUntil(t, "the films read", func() bool {
+		return servertest.CountRows(t, db.Name, "SELECT count(*) FROM readings WHERE state = 'read'") == len(content)
 	})
 
 	router := httptest.NewServer(routeByPrefix(t, apiAddress, streamAddress))
@@ -246,6 +248,44 @@ window.play = async function play() {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return { how: playback.how.as, delivery: playback.delivery, tookMs, afterSeek, ended: ended.status, refused };
+};
+
+// seekChapter plays each film and seeks the player just before and just after
+// where its chapter "Two" begins, and returns the colour seen at each. A player
+// that counts from zero takes the version's own start off the chapter's.
+window.seekChapters = async function seekChapters(countsFromZero) {
+  const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const colourAt = async (seconds) => {
+    const seeked = once("seeked");
+    film.currentTime = seconds;
+    await seeked;
+    canvas.drawImage(film, 0, 0, 4, 4);
+    const [red, , blue] = canvas.getImageData(1, 1, 1, 1).data;
+    return red > 150 ? "red" : blue > 150 ? "blue" : "neither";
+  };
+  const films = (await (await api("/api/v1/films?sort=name", "GET")).json()).films;
+  const device = statement();
+  device.file.containers = ["mp4", "mkv"];
+  const seen = [];
+  for (const each of films) {
+    const details = await (await api("/api/v1/titles/" + each.id, "GET")).json();
+    const chapter = details.versions[0].chapters.find((one) => one.name === "Two");
+    const answer = await api("/api/v1/playbacks", "POST", { titleId: each.id, device });
+    const playback = await answer.json();
+    if (answer.status !== 201) {
+      throw new Error("Play answered " + answer.status + " " + JSON.stringify(playback));
+    }
+    const loaded = once("loadeddata");
+    film.preload = "auto";
+    film.src = playback.link;
+    await loaded;
+    const openedAt = film.currentTime;
+    const target = (chapter.startMs - (countsFromZero ? playback.fileStartMs : 0)) / 1000;
+    seen.push({ name: each.name, fileStartMs: playback.fileStartMs, chapterMs: chapter.startMs, openedAt,
+      before: await colourAt(target - 0.25), after: await colourAt(target + 0.25) });
+    await api("/api/v1/playbacks/" + playback.id, "DELETE");
+  }
+  return seen;
 };
 
 document.getElementById("sign-in").addEventListener("click", signIn);

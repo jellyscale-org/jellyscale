@@ -56,6 +56,7 @@ type rig struct {
 	db       servertest.Database
 	provider *pocketid.Provider
 	person   string
+	group    string // The group whose members may use the server.
 	lines    []string
 	env      []string
 	films    string      // The films' folder, when they are kept on disk.
@@ -166,7 +167,7 @@ func newRig(t *testing.T, options ...rigOption) *rig {
 
 	entry := newFront(t)
 	client, secret := provider.CreateClient(entry.address+"/api/v1/sign-in/return", group)
-	deploy := &rig{t: t, db: db, provider: provider, person: person, front: entry, base: entry.address, films: t.TempDir()}
+	deploy := &rig{t: t, db: db, provider: provider, person: person, group: group, front: entry, base: entry.address, films: t.TempDir()}
 	deploy.env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", secret)
 	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", entry.address)
