@@ -128,7 +128,7 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		server.redirectWebStartRefusal(writer, request, "wrong-origin", action)
 		return
 	}
-	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return")
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return", "approve")
 	if err != nil {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
@@ -136,9 +136,20 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 	challenges := query["challenge"]
 	states := query["state"]
 	returns := query["return"]
-	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 {
+	approves := query["approve"]
+	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 || len(approves) > 1 {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
+	}
+	// Whether a TV waits with the code is not asked: a start reads and writes nothing.
+	approve := ""
+	if len(approves) == 1 {
+		code, ok := people.NormalizeTVCode(approves[0])
+		if !ok {
+			server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
+			return
+		}
+		approve = code
 	}
 	challenge, state := challenges[0], states[0]
 	returnPath := "/"
@@ -149,7 +160,12 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
 	}
-	authorize, sealed, err := server.deps.People.BeginWeb(request.Context(), challenge, state, returnPath)
+	var authorize, sealed string
+	if approve == "" {
+		authorize, sealed, err = server.deps.People.BeginWeb(request.Context(), challenge, state, returnPath)
+	} else {
+		authorize, sealed, err = server.deps.People.BeginTVProof(request.Context(), approve, challenge, state, returnPath)
+	}
 	if err != nil {
 		server.redirectWebFragmentRefusal(writer, request, returnPath, state, "webSignIn", err)
 		return

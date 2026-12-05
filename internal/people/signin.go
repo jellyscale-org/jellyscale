@@ -36,6 +36,7 @@ type Pending struct {
 	Challenge string // Of the verifier or page key only that app holds.
 	AppState  string // The app's own, returned to it unchanged; never sent to the provider.
 	Return    string `json:",omitempty"` // Cleaned web return path and query.
+	Approve   string `json:",omitempty"` // The TV code a web proof is for.
 	State     string
 	Nonce     string
 	Verifier  string    // The server's own PKCE verifier at the provider.
@@ -179,6 +180,10 @@ func (service *Service) Finish(ctx context.Context, pending Pending, answer url.
 	endOrder, err := service.nextGroupsOrder(ctx)
 	if err != nil {
 		return "", waited, err
+	}
+	if pending.App == TVApprovalApp {
+		proof, err := service.issueProof(ctx, pending, person, startOrder, endOrder)
+		return proof, waited, err
 	}
 	issued, err := service.issueCode(ctx, pending, person, startOrder, endOrder)
 	return issued, waited, err
@@ -326,11 +331,58 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 	if err != nil {
 		return "", err
 	}
-	if warnAccountID != "" {
-		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
-			"account", warnAccountID, "cause", "the provider gave no groups and has no userinfo endpoint")
-	}
+	warnGroupsUnconfirmed(warnAccountID)
 	return code, nil
+}
+
+func warnGroupsUnconfirmed(accountID string) {
+	if accountID != "" {
+		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+			"account", accountID, "cause", "the provider gave no groups and has no userinfo endpoint")
+	}
+}
+
+// issueProof stores a browser's proof that the person was just asked again,
+// for approving one TV code. It finds the person's account and never makes
+// one: a proof is for someone already signed in here.
+func (service *Service) issueProof(ctx context.Context, pending Pending, person signedIn, startOrder, endOrder int64) (string, error) {
+	proof := randomToken()
+	unknownGroups := service.settings.OperatorGroup != "" && !person.groupsKnown
+	var warnAccountID string
+	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var accountID, state string
+		var curGroups []string
+		var curStart, curEnd int64
+		err := tx.QueryRow(ctx, `SELECT id, state, groups, groups_start_order, groups_end_order
+			FROM accounts WHERE issuer = $1 AND subject = $2 FOR UPDATE`,
+			service.settings.Issuer, person.subject).Scan(&accountID, &state, &curGroups, &curStart, &curEnd)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ProofOtherPerson
+		}
+		if err != nil {
+			return err
+		}
+		if state == "off" {
+			return AccountOff
+		}
+		markedUnconfirmed, err := service.applySignInInterval(ctx, tx, accountID, person, unknownGroups, curGroups, curStart, curEnd, startOrder, endOrder)
+		if err != nil {
+			return err
+		}
+		if markedUnconfirmed {
+			warnAccountID = accountID
+		}
+		sealed := service.seal([]byte(person.refreshToken), service.grantPurpose(accountID)...)
+		_, err = tx.Exec(ctx, `INSERT INTO sign_in_codes (code_hash, account_id, app, challenge, pending_hash, refresh_sealed, tv_code, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, now() + $8::interval)`,
+			hashOf(proof), accountID, TVApprovalApp, webChallengePrefix+pending.Challenge, hashOf(pending.State), sealed, pending.Approve, codeLife)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	warnGroupsUnconfirmed(warnAccountID)
+	return proof, nil
 }
 
 func (service *Service) applySignInInterval(ctx context.Context, tx pgx.Tx, accountID string, person signedIn, unknownGroups bool, curGroups []string, curStart, curEnd, startOrder, endOrder int64) (bool, error) {
@@ -432,8 +484,8 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 			return err
 		}
 		var sealed []byte
-		err = tx.QueryRow(ctx, `DELETE FROM sign_in_codes WHERE code_hash = $1 AND app <> 'web' AND challenge = $2 AND expires_at > now() RETURNING app, refresh_sealed`,
-			hashOf(code), challenge).Scan(&device.App, &sealed)
+		err = tx.QueryRow(ctx, `DELETE FROM sign_in_codes WHERE code_hash = $1 AND app = ANY($3) AND challenge = $2 AND expires_at > now() RETURNING app, refresh_sealed`,
+			hashOf(code), challenge, phoneApps).Scan(&device.App, &sealed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
 		}

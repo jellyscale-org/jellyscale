@@ -104,6 +104,12 @@ func (service *Service) tidy(ctx context.Context) error {
 	if _, err := service.pool.Exec(ctx, `DELETE FROM used_sign_ins WHERE expires_at <= now()`); err != nil {
 		return err
 	}
+	if _, err := service.pool.Exec(ctx, `DELETE FROM tv_sign_ins WHERE expires_at <= now()`); err != nil {
+		return err
+	}
+	if _, err := service.pool.Exec(ctx, `DELETE FROM tv_code_misses WHERE at <= now() - $1::interval`, tvMissWindow); err != nil {
+		return err
+	}
 	if _, err := service.pool.Exec(ctx, `DELETE FROM devices WHERE app = 'web' AND NOT `+liveDeviceSQL); err != nil {
 		return err
 	}
