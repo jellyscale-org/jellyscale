@@ -815,9 +815,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
 				os.Remove(stale)
 			}
-			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, x264, func() {
-				log.Warn("the film's picture starts more than 2 s after its file does, so this run's joins with others may be out of step", "from", next)
-			})
+			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, x264)
 		}
 		if err != nil {
 			return err

@@ -18,12 +18,18 @@ import (
 // ffprobe installed: the unit tier needs neither.
 //
 // A stand-in answers like the real one for the one thing Command asks of it:
-// ffprobe for the timing (start_time and r_frame_rate), ffprobe for the packets
-// from a time on (the first frame), and ffmpeg for the audio grid (framecrc).
+// ffprobe for the timing (start_time and r_frame_rate), ffprobe for the film's
+// first keyframe (a Matroska film's, at its start), ffprobe for the packets from
+// a time on (the first frame), and ffmpeg for the audio grid (framecrc).
 const probeShim = `#!/bin/sh
 case "$0" in
 *ffprobe)
 	case " $* " in
+	*format=format_name*)
+		echo "ffprobe start" >> "$SHIM_LOG"
+		[ -n "$SHIM_FRAME_FAILS" ] && { echo "boom" >&2; exit 1; }
+		echo '{"packets":[{"pts_time":"'"$SHIM_START"'","flags":"K__"}],"format":{"format_name":"matroska,webm"}}'
+		;;
 	*format=start_time*)
 		echo "ffprobe timing" >> "$SHIM_LOG"
 		[ -n "$SHIM_TIMING_FAILS" ] && { echo "boom" >&2; exit 1; }

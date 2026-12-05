@@ -204,7 +204,7 @@ func TestCommandArgumentsAreUnchanged(t *testing.T) {
 
 // Each probe is started at most once per call for each time it asks about, and only when the call needs it.
 func TestCommandStartsTheProbesItNeeds(t *testing.T) {
-	timing, frame, grid := "ffprobe timing", "ffprobe frame ", "ffmpeg grid"
+	timing, start, frame, grid := "ffprobe timing", "ffprobe start", "ffprobe frame ", "ffmpeg grid"
 	for _, tc := range []struct {
 		name  string
 		p     probes
@@ -220,12 +220,12 @@ func TestCommandStartsTheProbesItNeeds(t *testing.T) {
 		{"segment 0 with an image track beside the film asks the timing", shifted, withSubtitle(base, 2), 0,
 			&playback.Stream{Index: 2, IsImageSubtitleStream: media.Ptr(true), File: "/scratch/cues.sup"}, "", []string{timing}},
 		{"segment 0 with an embedded image track needs none", shifted, withSubtitle(base, 2), 0, imageTrack(nil), "", nil},
-		{"a restart with re-encoded audio asks the timing, the film's first frame, the segment's first frame and the grid", atZero, base, 5, nil, "", []string{timing, frame + "0.000000%2.000000", frame + "19.999146%21.999146", grid}},
-		{"a restart with copied audio asks no grid", atZero, copied, 5, nil, "", []string{timing, frame + "0.000000%2.000000", frame + "19.999146%21.999146"}},
-		{"a restart without audio asks no grid", atZero, silent, 5, nil, "", []string{timing, frame + "0.000000%2.000000", frame + "19.999146%21.999146"}},
-		{"a restart asks the frames from a positive start", shifted, base, 5, nil, "", []string{timing, frame + "7.500000%9.500000", frame + "27.499146%29.499146", grid}},
-		{"a restart asks them from 0 when the start is negative", early, base, 5, nil, "", []string{timing, frame + "0.000000%2.000000", frame + "19.999146%21.999146", grid}},
-		{"a restart with a burned text track asks each once", shifted, withSubtitle(copied, 2), 5, nil, sampleASS, []string{timing, frame + "7.500000%9.500000", frame + "27.499146%29.499146"}},
+		{"a restart with re-encoded audio asks the timing, the film's first frame, the segment's first frame and the grid", atZero, base, 5, nil, "", []string{timing, start, frame + "19.999146%21.999146", grid}},
+		{"a restart with copied audio asks no grid", atZero, copied, 5, nil, "", []string{timing, start, frame + "19.999146%21.999146"}},
+		{"a restart without audio asks no grid", atZero, silent, 5, nil, "", []string{timing, start, frame + "19.999146%21.999146"}},
+		{"a restart asks the frames from a positive start", shifted, base, 5, nil, "", []string{timing, start, frame + "27.499146%29.499146", grid}},
+		{"a restart asks them from 0 when the film's first keyframe is before it", early, base, 5, nil, "", []string{timing, start, frame + "0.000000%2.000000", frame + "19.999146%21.999146", grid}},
+		{"a restart with a burned text track asks each once", shifted, withSubtitle(copied, 2), 5, nil, sampleASS, []string{timing, start, frame + "27.499146%29.499146"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := tc.p.shim(t)
