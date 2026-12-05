@@ -33,4 +33,4 @@ Serve requests; decide access; know a viewer.
 7. Collection records facts about a title. It records nothing about who may see it beyond the marks People reads.
 8. Nothing read earlier from a file is used for an unchecked copy: not its facts, its track identities or its seek data. Its title stays listed with its history, and a checked copy of it still plays.
 9. Old rows' sort facts are filled before the `api` role reports ready. A change of the sort rules ships a migration that empties `sort_name` and `sort_group`, raises `minimum_revision`, and raises the sort rule that cursors carry.
-10. A change of a reading's stored shape ships a migration that converts the stored rows in place. It re-queues them only when the new shape needs facts not yet stored, and either way every track keeps its identity.
+10. A change of a reading's stored shape ships a migration that converts the stored rows in place. Where only the code that reads files can convert them, the migration marks the rows and each role converts them before it reports ready. It re-queues them only when the new shape needs facts not yet stored, and either way every track keeps its identity.

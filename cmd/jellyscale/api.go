@@ -76,6 +76,7 @@ func runAPI(args []string) {
 	dependencies.Playback = &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence)}
 
 	fillSortFacts(context.Background(), pool)
+	fillTrackLanguages(context.Background(), pool)
 	server.Ready()
 	go signIns.CheckSignIns(context.Background())
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
