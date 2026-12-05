@@ -4,6 +4,7 @@ package playback_test
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -66,6 +67,56 @@ func TestOnePlaybackHoldsAtMostFourSendsOnAReplica(t *testing.T) {
 		if want := index >= 6; whole != want {
 			t.Errorf("send %d of 10 whole: %v, want %v (the four newest whole, the older cut)", index+1, whole, want)
 		}
+	}
+}
+
+// A request on a live link that declares a body it never sends is let go, so
+// such requests can't hold the replica's connections; and a viewer whose send
+// outlasts the time allowed to read a request still gets every byte.
+//
+// The seam makes the replica's connection limit 8. What that hides: nothing;
+// the production limit only takes more requests to fill. The slow viewer reads
+// 1 MiB every half second, so the large film takes longer than the 15 s
+// production read timeout.
+func TestARequestThatNeverSendsItsDeclaredBodyIsLetGo(t *testing.T) {
+	big := theBigFilm(t)
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withSeams("JELLYSCALE_TEST_STREAM_MAX_CONNS=8"))
+	replica := deploy.streams[0]
+	titleID := deploy.filmID("Long Tide")
+	held := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
+	slow := deploy.played(deploy.signIn(), map[string]any{"titleId": titleID, "device": phone()})
+
+	slowRead := openSlow(t, replica, slow.Link, nil).readAtPace(1<<20, 500*time.Millisecond)
+
+	host := replica[len("http://"):]
+	declared := []string{"Content-Length: 1000", "Transfer-Encoding: chunked"}
+	var stuck []net.Conn
+	for index := range 6 {
+		conn, err := net.Dial("tcp", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		request := "GET " + held.Link + " HTTP/1.1\r\nHost: x\r\n" + declared[index%2] + "\r\n\r\n"
+		if _, err := conn.Write([]byte(request)); err != nil {
+			t.Fatal(err)
+		}
+		stuck = append(stuck, conn)
+	}
+	giveUp := time.Now().Add(hangBound)
+	for index, conn := range stuck {
+		_ = conn.SetReadDeadline(giveUp)
+		if _, err := io.Copy(io.Discard, conn); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("a request with %q and no body was still held after %v", declared[index%2], hangBound)
+		}
+	}
+
+	later := deploy.played(deploy.signIn(), map[string]any{"titleId": titleID, "device": phone()})
+	if content, whole := openSlow(t, replica, later.Link, nil).readAll(); !whole || digest(content) != digest(big) {
+		t.Error("another viewer was not sent their film after the requests without their bodies")
+	}
+	if got := awaitEnd(t, "a slow read", slowRead); !got.whole || got.sum != digest(big) {
+		t.Error("a viewer reading 1 MiB every half second did not get the whole film")
 	}
 }
 
