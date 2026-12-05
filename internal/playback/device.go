@@ -62,13 +62,13 @@ const frameRateSlack = 0.01
 // shows the picture in. A version whose default sound it can't play doesn't
 // play as it is, so a film is never sent silent.
 func (device Device) playsAsItIs(version collection.Version, found collection.Copy) (string, bool) {
-	if !slices.Contains(device.Delivery, "file") || !slices.Contains(device.File.Containers, found.Container) {
+	if !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container) {
 		return "", false
 	}
 	if device.cannot(version.ID, "") || found.Reading.Picture == nil {
 		return "", false
 	}
-	if device.MisplacesMP4EmptyEdits && found.Container == "mp4" && found.StartMs > 0 {
+	if device.MisplacesMP4EmptyEdits && (found.Container == "mp4" || found.Container == "mov") && found.StartMs > 0 {
 		return "", false
 	}
 	if sound, has := defaultAudio(version); has && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
@@ -80,6 +80,20 @@ func (device Device) playsAsItIs(version collection.Version, found collection.Co
 		}
 	}
 	return "", false
+}
+
+// widerKinds are the containers that cover another: a player of Matroska plays
+// WebM, and a player of MP4 plays QuickTime.
+var widerKinds = map[string]string{"webm": "mkv", "mov": "mp4"}
+
+// playsContainer says whether the device lists the container, or the wider kind
+// that covers it.
+func (device Device) playsContainer(container string) bool {
+	if slices.Contains(device.File.Containers, container) {
+		return true
+	}
+	wider, covered := widerKinds[container]
+	return covered && slices.Contains(device.File.Containers, wider)
 }
 
 // cannot says whether the device named the version (trackID "") or one of its

@@ -321,23 +321,26 @@ func unavailableBecause(device Device, versionID string, track collection.Track,
 	return ""
 }
 
-// mimeTypes are the types a link is sent with, by the file's own extension:
-// the server stores no finer container.
+// containerTypes are the extension and type a link is sent with, by the stored
+// container, which says what the file is whatever its name.
+var containerTypes = map[string]struct{ extension, mimeType string }{
+	"mkv": {".mkv", "video/x-matroska"}, "webm": {".webm", "video/webm"},
+	"mp4": {".mp4", "video/mp4"}, "mov": {".mov", "video/quicktime"},
+	"ts": {".ts", "video/mp2t"},
+}
+
+// mimeTypes are the types of a file of any other container, by its own extension.
 var mimeTypes = map[string]string{
 	".mkv": "video/x-matroska", ".webm": "video/webm",
 	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
 	".ts": "video/mp2t", ".m2ts": "video/mp2t", ".avi": "video/x-msvideo",
 }
 
-// containerExtensions name a file with another extension by its stored container.
-var containerExtensions = map[string]string{"mkv": ".mkv", "mp4": ".mp4", "ts": ".ts"}
-
 func fileType(found collection.Copy) (extension, mimeType string) {
-	extension = strings.ToLower(path.Ext(found.Key))
-	if known, ok := mimeTypes[extension]; ok {
-		return extension, known
+	if known, ok := containerTypes[found.Container]; ok {
+		return known.extension, known.mimeType
 	}
-	extension = cmp.Or(containerExtensions[found.Container], extension)
+	extension = strings.ToLower(path.Ext(found.Key))
 	return extension, cmp.Or(mimeTypes[extension], "application/octet-stream")
 }
 

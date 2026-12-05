@@ -103,7 +103,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, is refused device-cannot-play for an MP4 whose clock starts late, which it plays with its picture behind its sound. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, is refused device-cannot-play for an MP4 or QuickTime file whose clock starts late, which it plays with its picture behind its sound. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1256,7 +1256,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "The containers the server stores: mkv (Matroska, WebM included), mp4 (MP4, MOV and their kin), ts, or ffprobe's demuxer name for any other. List mkv only for a player that plays Matroska, and mp4 for one that plays MP4. Open: webm and mov come later as values of their own."
+                "description": "The containers a player plays as a whole file: mkv (Matroska), webm (WebM), mp4 (MP4, QuickTime and their kin), mov (QuickTime only), ts (MPEG-TS), or ffprobe's demuxer name for any other. mkv covers webm, and mp4 covers mov, as before. A player that plays WebM or QuickTime and not the wider kind lists webm or mov alone."
               },
               "choosesAudio": {
                 "type": "boolean",
@@ -1436,7 +1436,7 @@
           },
           "mimeType": {
             "type": "string",
-            "description": "The link's Content-Type, from the file's own extension."
+            "description": "The link's Content-Type: what the file is (Matroska, WebM, MP4, QuickTime or MPEG-TS), whatever its name; for any other kind, from the file's own extension."
           },
           "lengthMs": {
             "type": "integer",

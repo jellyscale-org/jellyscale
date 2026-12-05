@@ -144,10 +144,11 @@ func (d sideData) isDolbyVision() bool {
 
 type ffprobeOutput struct {
 	Format struct {
-		FormatName string `json:"format_name"`
-		Duration   string `json:"duration"`
-		StartTime  string `json:"start_time"`
-		BitRate    string `json:"bit_rate"`
+		FormatName string            `json:"format_name"`
+		Duration   string            `json:"duration"`
+		StartTime  string            `json:"start_time"`
+		BitRate    string            `json:"bit_rate"`
+		Tags       map[string]string `json:"tags"`
 	} `json:"format"`
 	Streams []struct {
 		Index       int               `json:"index"`

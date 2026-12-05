@@ -68,31 +68,50 @@ const queuedBesideSQL = claimedBesideSQL + `r.kind <> 'video' AND (r.state = 'wa
 		AND (r.content_identity = '' OR r.fingerprint <> '') AND ` + readingWantedBesideSQL + besideOrderSQL
 
 // rereadBesideSQL picks the next file beside a copy that an older reader
-// concluded, or that hit a limit that was raised since.
+// concluded. It walks readings_beside_reread_queue_idx in the order it claims
+// by and stops at the first it can take.
+const rereadBesideSQL = claimedBesideSQL + `r.kind <> 'video' AND ` + olderReaderSQL + ` AND ` + readingWantedBesideSQL + rereadOrderSQL
+
+// readBesideAgainSQL picks the next file beside a copy that this reader read and
+// a store's fault interrupted, or that hit a limit raised since.
 //
-// shortcut: this gathers and sorts every reading a newer reader or a raised
-// limit made due, so it grows with them; give them a stored claim order, as the
-// waiting ones have, before a build first raises a reader version or a limit.
-const rereadBesideSQL = claimedBesideSQL + `r.id = ANY(` + dueRereadsSQL + `) AND ` + readingWantedBesideSQL + besideOrderSQL
+// shortcut: this gathers and sorts every reading a raised limit made due, so it
+// grows with them; give them a stored claim order, as rereads have, before a
+// build first raises a limit.
+const readBesideAgainSQL = claimedBesideSQL + `r.id = ANY(` + dueAgainSQL + `) AND ` + readingWantedBesideSQL + besideOrderSQL
+
+// pickBeside finds a reading of a file beside a copy: one not read yet, or with
+// reread one to be read again. It returns nil when there is none.
+func (reader *Reader) pickBeside(ctx context.Context, tx pgx.Tx, reread bool) (*besideReadingJob, int, error) {
+	arguments := reader.queueArguments()
+	queries := []claimQuery{{queuedBesideSQL, arguments[:3]}}
+	if reread {
+		queries = []claimQuery{{rereadBesideSQL, arguments[:3]}, {readBesideAgainSQL, arguments}}
+	}
+	for _, query := range queries {
+		var next besideReadingJob
+		var claimedBy int
+		err := tx.QueryRow(ctx, query.sql, query.arguments...).Scan(
+			&next.sourceID, &next.location, &next.key, &next.partner, &next.changes,
+			&next.readingID, &next.video, &next.checked, &next.attempts, &claimedBy)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		return &next, claimedBy, nil
+	}
+	return nil, 0, nil
+}
 
 // claimBeside takes a reading of a file beside a copy: one not read yet, or
 // with reread one to be read again. It returns nil when there is none.
 func (reader *Reader) claimBeside(ctx context.Context, reread bool) (*besideReadingJob, error) {
 	var job *besideReadingJob
 	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
-		var next besideReadingJob
-		var claimedBy int
-		query, arguments := queuedBesideSQL, reader.queueArguments()[:3]
-		if reread {
-			query, arguments = rereadBesideSQL, reader.queueArguments()
-		}
-		err := tx.QueryRow(ctx, query, arguments...).Scan(
-			&next.sourceID, &next.location, &next.key, &next.partner, &next.changes,
-			&next.readingID, &next.video, &next.checked, &next.attempts, &claimedBy)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		next, claimedBy, err := reader.pickBeside(ctx, tx, reread)
+		if err != nil || next == nil {
 			return err
 		}
 		disagree, err := reader.Disagree(ctx, tx)
@@ -103,7 +122,7 @@ func (reader *Reader) claimBeside(ctx context.Context, reread bool) (*besideRead
 			next.attempts = 0
 		}
 		next.attempts++
-		job = &next
+		job = next
 		_, err = tx.Exec(ctx, `UPDATE readings SET attempts = $2, claimed_reader = $3, worker = $4,
 			lease_expires_at = clock_timestamp() + make_interval(secs => $5),
 			retry_at = clock_timestamp() + make_interval(secs => $6)

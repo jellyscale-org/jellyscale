@@ -65,13 +65,25 @@ const claimOrderSQL = `
 const queuedSQL = claimedReadingSQL + `r.kind = 'video' AND (r.state = 'waiting' OR r.state = 'failed' AND r.retry_at IS NOT NULL)
 		AND (r.content_identity = '' OR r.fingerprint <> '') AND ` + readingWantedSQL + claimOrderSQL
 
-// rereadSQL picks the next film an older reader concluded, or that hit a limit
-// that was raised since. Films not read yet come first (claim).
+// rereadSQL picks the next film an older reader concluded. It walks
+// readings_reread_queue_idx in the order it claims by and stops at the first it
+// can take. Films not read yet come first (claim).
+const rereadSQL = claimedReadingSQL + `r.kind = 'video' AND ` + olderReaderSQL + ` AND ` + readingWantedSQL + rereadOrderSQL
+
+// readAgainSQL picks the next film this reader read that a store's fault
+// interrupted, or that hit a limit raised since. Those an older reader
+// concluded come first.
 //
-// shortcut: this gathers and sorts every reading a newer reader or a raised
-// limit made due, so it grows with them; give them a stored claim order, as the
-// waiting films have, before a build first raises a reader version or a limit.
-const rereadSQL = claimedReadingSQL + `r.id = ANY(` + dueRereadsSQL + `) AND ` + readingWantedSQL + claimOrderSQL
+// shortcut: this gathers and sorts every reading a raised limit made due, so it
+// grows with them; give them a stored claim order, as rereads have, before a
+// build first raises a limit.
+const readAgainSQL = claimedReadingSQL + `r.id = ANY(` + dueAgainSQL + `) AND ` + readingWantedSQL + claimOrderSQL
+
+// claimQuery is one of the statements a claim tries in turn, with its arguments.
+type claimQuery struct {
+	sql       string
+	arguments []any
+}
 
 // claimedReading is the reading a claim picked, with the attempts it has had.
 type claimedReading struct {
@@ -83,10 +95,7 @@ type claimedReading struct {
 // read again. It returns nil when there is none.
 func (reader *Reader) pick(ctx context.Context, tx pgx.Tx) (*claimedReading, error) {
 	arguments := reader.queueArguments()
-	queries := []struct {
-		sql       string
-		arguments []any
-	}{{queuedSQL, arguments[:3]}, {rereadSQL, arguments}}
+	queries := []claimQuery{{queuedSQL, arguments[:3]}, {rereadSQL, arguments[:3]}, {readAgainSQL, arguments}}
 	for _, query := range queries {
 		var next claimedReading
 		err := tx.QueryRow(ctx, query.sql, query.arguments...).Scan(&next.sourceID, &next.readingID,

@@ -297,3 +297,42 @@ func TestReadingsOfFilesBesideFilmsAreTakenFewestAttemptsThenNewest(t *testing.T
 		JOIN media_sources m ON m.id = s.media_source_id`, len(orderedFilms))
 	expectOrder(t, "files beside films waiting to be read", got, orderedAs(".mkv"))
 }
+
+// olderRead has the films' readings, or their files', read by the reader before
+// this one, tried as often as orderedFilms says.
+func (rig *orderRig) olderRead(beside bool) {
+	rig.t.Helper()
+	copyOf := "r.media_source_id = m.id AND r.kind = 'video'"
+	if beside {
+		copyOf = "r.id = s.reading_id"
+	}
+	for _, film := range orderedFilms {
+		run(rig.t, rig.pool, `UPDATE readings r SET state = 'read', reader = $3 - 1, claimed_reader = $3 - 1, attempts = $2, retry_at = NULL
+			FROM media_sources m LEFT JOIN side_files s ON s.media_source_id = m.id
+			WHERE `+copyOf+` AND m.store_key = $1`, orderedKey(film.name, ".mkv"), film.attempts, readerVersion)
+	}
+}
+
+func TestFilmsAnOlderReaderReadAreReadAgainFewestAttemptsThenNewest(t *testing.T) {
+	rig := newOrderRig(t)
+	reader := rig.checked("")
+	rig.olderRead(false)
+	general, _ := reader.takes()
+	got := rig.taken(reader, general, `SELECT m.store_key, r.claimed_reader || '/' || r.attempts
+		FROM readings r JOIN media_sources m ON m.reading_id = r.id`, len(orderedFilms))
+	expectOrder(t, "films read again", got, orderedAs(".mkv"))
+}
+
+func TestFilesBesideFilmsAnOlderReaderReadAreReadAgainFewestAttemptsThenNewest(t *testing.T) {
+	rig := newOrderRig(t)
+	reader := rig.checked(".en.sup")
+	run(t, rig.pool, "UPDATE readings SET state = 'read', reader = $1, claimed_reader = $1, attempts = 0, retry_at = NULL WHERE kind = 'video'", readerVersion)
+	general, _ := reader.takes()
+	// The files beside are read first, as they wait.
+	rig.taken(reader, general, `SELECT m.store_key, r.state || r.attempts FROM readings r JOIN side_files s ON s.reading_id = r.id
+		JOIN media_sources m ON m.id = s.media_source_id`, len(orderedFilms))
+	rig.olderRead(true)
+	got := rig.taken(reader, general, `SELECT m.store_key, r.claimed_reader || '/' || r.attempts FROM readings r JOIN side_files s ON s.reading_id = r.id
+		JOIN media_sources m ON m.id = s.media_source_id`, len(orderedFilms))
+	expectOrder(t, "files beside films read again", got, orderedAs(".mkv"))
+}

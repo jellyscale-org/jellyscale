@@ -31,7 +31,7 @@ Facts about `internal/store`, what reads cost, and how made things are cleaned u
 - **A connection reset while a job is paused** is resumed the same way.
 - **Presigned links reject HEAD** (both stores answered 403), so a server that hands out such links must answer HEAD itself.
 - **ffmpeg and mpv forward an `Authorization` header across redirects.**
-- **Serving a file needs its content type set**, or the server reads the object to guess one. Matroska and WebM share a container, so only that case also reads the file name.
+- **Serving a file needs its content type set**, or the server reads the object to guess one. Play's answer gives it from the stored container, which the reading decides from the file and never its name: WebM by its DocType and tracks, QuickTime by its ftyp brand.
 
 ## A film that changed
 

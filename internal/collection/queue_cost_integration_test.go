@@ -8,6 +8,7 @@ package collection
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -110,19 +111,19 @@ func readLibrary(t *testing.T, pool *pgxpool.Pool) {
 		SELECT md5('r' || n)::uuid, 'video', 'identity ' || n, 'f', md5('m' || n)::uuid, 't',
 			CASE WHEN n % 10 = 0 THEN 'failed' ELSE 'read' END,
 			CASE WHEN n % 100 = 0 THEN 'read-failed' WHEN n % 10 = 0 THEN 'not-a-video' END,
-			CASE WHEN n % 100 = 0 THEN 0 ELSE 1 END, 1,
-			CASE WHEN n % 100 = 0 THEN now() + interval '1 day' END`+numbered, costCopies)
+			CASE WHEN n % 100 = 0 THEN 0 ELSE $2 END, $2,
+			CASE WHEN n % 100 = 0 THEN now() + interval '1 day' END`+numbered, costCopies, readerVersion)
 	run(t, pool, `INSERT INTO media_sources (id, item_id, location, store_key, object_etag, size, content_identity, read_key, state,
 			reading_id, checked_token, seen_token)
 		SELECT md5('m' || n)::uuid, md5('i' || n)::uuid, 'films', 'film ' || n, 't', 1, 'identity ' || n, '',
 			CASE WHEN n % 100 = 1 THEN 'hidden' ELSE 'present' END, md5('r' || n)::uuid,
 			CASE WHEN n % 100 <> 1 THEN 't' END, 't'`+numbered, costCopies)
 	run(t, pool, `INSERT INTO readings (id, kind, media_source_id, token, state, reader)
-		SELECT md5('s' || n)::uuid, 'subtitle', md5('m' || n)::uuid, 't', 'read', 1`+numbered, costCopies)
+		SELECT md5('s' || n)::uuid, 'subtitle', md5('m' || n)::uuid, 't', 'read', $2`+numbered, costCopies, readerVersion)
 	run(t, pool, `INSERT INTO side_files (media_source_id, key, reading_id, checked_token, seen_token)
 		SELECT md5('m' || n)::uuid, 'beside ' || n, md5('s' || n)::uuid, 't', 't'`+numbered, costCopies)
-	run(t, pool, `UPDATE media_sources SET checked_token = NULL, claimed_reader = 1, attempts = 1, retry_at = now() + interval '1 day'
-		WHERE state = 'present' AND store_key LIKE '%2'`)
+	run(t, pool, `UPDATE media_sources SET checked_token = NULL, claimed_reader = $1, attempts = 1, retry_at = now() + interval '1 day'
+		WHERE state = 'present' AND store_key LIKE '%2'`, readerVersion)
 	run(t, pool, `UPDATE side_files SET checked_token = NULL, attempts = 1, retry_at = now() + interval '1 day'
 		WHERE key LIKE '%3'`)
 	run(t, pool, `INSERT INTO readings (id, kind, content_identity, media_source_id, token, retry_at)
@@ -191,7 +192,7 @@ func TestEachKindOfDueWorkIsTakenWithoutReadingTheLibrary(t *testing.T) {
 			taken: "reason = 'changed' FROM media_sources" + one},
 		{name: "a copy a raised limit checks again", raised: map[string]int64{"requests": 1},
 			due: `WITH own AS (INSERT INTO readings (id, kind, media_source_id, token, state, reader, unfingerprinted_limit)
-				VALUES (md5('own')::uuid, 'video', md5('m7')::uuid, 't', 'read', 1, 'requests') RETURNING id)
+				VALUES (md5('own')::uuid, 'video', md5('m7')::uuid, 't', 'read', ` + fmt.Sprint(readerVersion) + `, 'requests') RETURNING id)
 				UPDATE media_sources SET reading_id = own.id FROM own WHERE media_sources.id = md5('m7')::uuid`,
 			taken: "attempts > 0 FROM media_sources" + one},
 		{name: "a reading whose worker is gone", due: "UPDATE readings SET " + lapsed + itsReading,

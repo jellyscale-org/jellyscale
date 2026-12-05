@@ -101,6 +101,12 @@ func (film *Film) read(ctx context.Context, input string, reading *readingInput,
 			return Probe{}, err
 		}
 	}
+	// Decided last: what is read above is read alike for Matroska and WebM, and
+	// for MP4 and QuickTime.
+	probe.Container, err = film.container(ctx, probe.Container, parsed)
+	if err != nil {
+		return Probe{}, err
+	}
 	return probe, nil
 }
 
