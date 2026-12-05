@@ -27,7 +27,6 @@
   "small": false,
   "status": "todo",
   "dependsOn": [
-    "JS-319",
     "JS-335",
     "JS-374"
   ],

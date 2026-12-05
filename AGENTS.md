@@ -13,7 +13,7 @@ This file is for every agent and holds only what the code can't tell you. `CLAUD
 **A problem goes to the product manager, not into rework.** When a review or check fails, a criterion isn't met, something new turns up, a run is flaky, or work runs far past what was expected:
 
 - Stop. Don't start hours of rework and test runs.
-- Report what is done, what is left, what it would cost, and what a viewer or operator would notice.
+- Report what is done, what is left, what it would cost, and what a viewer, operator or deployer would notice.
 - The product manager decides: fix it now, land what there is and file the rest, or park it and go on with features.
 
 If you were started for one job, finish building it. Report anything beyond it, or anything that would take another round, to whoever started you.
@@ -59,10 +59,10 @@ Follow every rule. They are mandatory. A change that breaks one is not done.
 
 **The product**
 
-- Build from the viewer's or operator's outcome. Write criteria as outcomes, never mechanisms (D-20261127-outcomes-not-mechanisms).
+- Build from the viewer's, operator's or deployer's outcome. Write criteria as outcomes, never mechanisms (D-20261127-outcomes-not-mechanisms).
 - Build nothing because another server has it (D-20261128-no-jellyfin-features). Copy no other server's code.
 - Don't build on the earlier server's code, and don't treat it as a pattern. It is gone from the tree; the tag `pre-rebuild` keeps it.
-- When a build would give up something a viewer or operator has, stop and say so. The product manager decides, and decides the order of work; no one else does.
+- When a build would give up something a viewer, operator or deployer has, stop and say so. The product manager decides, and decides the order of work; no one else does.
 - Send questions about dependencies, software design and tooling to the tech lead, not the product manager (D-20261128-tech-lead).
 
 **Reasoning**

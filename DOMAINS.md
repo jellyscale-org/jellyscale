@@ -3,7 +3,7 @@
 The parts of jellyscale, what each one owns, and the rules a change must keep. Reviewers check changes against this file and the domain files under `docs/domains/`.
 
 - These are rules for the new server. They describe what must hold, not code that exists ([docs/status.md](docs/status.md) says what is built).
-- A rule is not a decision. Only the files in `tasks/decisions/` are decisions. A change that needs a rule to bend changes the rule in the same change and says why; when a viewer or operator gives something up, it cites a decision.
+- A rule is not a decision. Only the files in `tasks/decisions/` are decisions. A change that needs a rule to bend changes the rule in the same change and says why; when a viewer, operator or deployer gives something up, it cites a decision.
 - Facts about the carried-over video engine are in [docs/engine/](docs/engine/README.md). They are facts about code, not product rules.
 
 ## The domains
