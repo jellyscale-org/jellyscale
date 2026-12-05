@@ -1617,8 +1617,7 @@
         "properties": {
           "positionMs": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Where the player is, on the version's own clock; at most 48 hours past fileStartMs."
+            "description": "Where the player is, on the version's own clock; at most 48 hours past fileStartMs. Before fileStartMs is taken as fileStartMs."
           },
           "paused": {
             "type": "boolean"

@@ -158,7 +158,7 @@ func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.R
 	if !server.readBody(writer, request, "reportPlayback", bodyLimit, &body) {
 		return
 	}
-	if body.PositionMs == nil || *body.PositionMs < 0 {
+	if body.PositionMs == nil {
 		server.refuse(writer, "invalid-request", "")
 		return
 	}

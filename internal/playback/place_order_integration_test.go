@@ -249,3 +249,19 @@ func TestAnImpossiblePositionChangesNothingAndOnePastTheEndIsTheEnd(t *testing.T
 	deploy.reached(deploy.credential, watching.ID, start+length+500)
 	deploy.wantStart("after a position past the end", deploy.signIn(), titleID, "", start)
 }
+
+// A position before the film's first moment, as a player that counts from zero
+// sends for a film whose own clock starts before it, is taken as the film's
+// beginning: the report keeps the playback live and moves the place there.
+func TestAPositionBeforeTheFilmsFirstMomentIsItsBeginning(t *testing.T) {
+	content := longFilm(t, "maroon")
+	deploy := started(t, map[string][]byte{"Tide Race (2004).mkv": content})
+	titleID := deploy.filmID("Tide Race")
+	start := startOf(t, content)
+	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
+	deploy.reached(deploy.credential, watching.ID, start+6000)
+
+	deploy.reached(deploy.credential, watching.ID, start-1000)
+	deploy.pause(deploy.credential, watching.ID, start-1000)
+	deploy.wantStart("after a position before the film's first moment", deploy.signIn(), titleID, "", start)
+}

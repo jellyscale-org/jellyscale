@@ -64,10 +64,13 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	if positionMs > fileStart+furthest.Milliseconds() {
 		return Invalid, nil
 	}
+	// A player counting from zero reports a film whose clock starts before zero
+	// as before its first moment; that is its beginning.
+	positionMs = max(positionMs, fileStart)
 	if length != nil {
 		move.LengthMs = *length
 	}
-	move.PositionMs = max(0, positionMs-fileStart)
+	move.PositionMs = positionMs - fileStart
 	far := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
 	moved := far || finishesNow(move, lastPosition-fileStart, neverMoved)
 	var live bool
