@@ -252,6 +252,10 @@ func TestUpgradeConvertsStoredReadingNamesAndPreservesIdentities(t *testing.T) {
 		}
 		return tracks, chapters
 	}
+	// The languages are converted by the code a starting role runs.
+	if err := collection.FillTrackLanguages(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	migratedTracks, migratedChapters = snapshot()
 
 	sql0009, err := os.ReadFile(migration0009)
@@ -373,12 +377,12 @@ func TestUpgradeConvertsStoredReadingNamesAndPreservesIdentities(t *testing.T) {
 	}
 	wantTracks := []string{
 		"audio|aac|eng|img=false|beside=false",
-		"audio|ac3|fre|img=false|beside=false",
+		"audio|ac3|fra|img=false|beside=false",
 		"subtitle|hdmv_pgs_subtitle|spa|img=true|beside=false",
 		"subtitle|subrip|eng|img=false|beside=true",
 		"subtitle|subrip|fra|img=false|beside=true",
-		"subtitle|dvd_subtitle|en|img=true|beside=true",
-		"subtitle|dvd_subtitle|de|img=true|beside=true",
+		"subtitle|dvd_subtitle|eng|img=true|beside=true",
+		"subtitle|dvd_subtitle|deu|img=true|beside=true",
 	}
 	if !slices.Equal(trackSummary, wantTracks) {
 		t.Errorf("Vision tracks:\n got %q\nwant %q", trackSummary, wantTracks)

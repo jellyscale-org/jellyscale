@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,7 +21,7 @@ func TestAccountsAreRenewedWhileEverySignInPlaceIsTaken(t *testing.T) {
 	_, setup := deploy.serve()
 	viewer := issuer.signInAsSubject(t, deploy.publicAddress, "due-viewer", "first", nil)
 	setup.Kill()
-	base, checkNow := deploy.serveWithChecksHeld(strings.TrimPrefix(deploy.publicAddress, "http://"))
+	base, checkNow := deploy.serveWithChecksHeld(deploy.public.Serve)
 
 	var begun []attempt
 	for range exchangesAtOnce {

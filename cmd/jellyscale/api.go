@@ -81,6 +81,7 @@ func runAPI(args []string) {
 	dependencies.Playback = playbacks
 
 	fillSortFacts(context.Background(), pool)
+	fillTrackLanguages(context.Background(), pool)
 	server.Ready()
 	go signIns.CheckSignIns(context.Background())
 	go deleteOldPlaybacks(playbacks, seam("PLAYBACK_DELETE_EVERY", time.Hour))

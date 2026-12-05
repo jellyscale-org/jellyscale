@@ -34,8 +34,10 @@ case "$0" in
 		for a in "$@"; do case "$a" in *%*) echo "ffprobe frame $a" >> "$SHIM_LOG" ;; esac; done
 		[ -n "$SHIM_FRAME_FAILS" ] && { echo "boom" >&2; exit 1; }
 		[ -n "$SHIM_NO_FRAME" ] && exit 0
-		# One packet well before the cut, which is not a candidate, then the first frame and a later one.
+		# One packet well before the cut, which is not a candidate, the file's own first frame (at its start, what a
+		# probe of the film's start finds), then the first frame and a later one.
 		echo "0.000000,"
+		echo "$SHIM_START,"
 		echo "$SHIM_FIRST,"
 		echo "$SHIM_FIRST_LATER,"
 		;;

@@ -329,7 +329,9 @@ func HoldAddress(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// ClosedPort is a port nothing listens on: one that was free a moment ago.
+// ClosedPort is a port nothing listens on: one that was free a moment ago. It is
+// never for a server to listen on, which may find it taken: a server listens on
+// port 0, behind an Address where something must name it beforehand.
 func ClosedPort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
