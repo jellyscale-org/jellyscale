@@ -24,30 +24,35 @@ type Move struct {
 	At time.Time
 }
 
-// finished says that the move is in the last 5 % of the version: the title was
-// watched to its end. A version of unknown length is never finished by watching.
-func (move Move) finished() bool {
-	return move.LengthMs > 0 && move.PositionMs*20 >= move.LengthMs*19
+// Finishes says that a position, counted from the title's first moment, is in
+// the last 5 % of a version of the length: the title was watched to its end. A
+// version of unknown length (0) is never finished by watching.
+func Finishes(positionMs, lengthMs int64) bool {
+	return lengthMs > 0 && positionMs*20 >= lengthMs*19
 }
 
-// Record keeps the move as the person's place unless the place they have moved
-// later, or at the same moment by a finish. A finish marks the title played and
-// sets the place to the beginning; nothing here takes a played mark away.
+// newer says that the move being written is newer than the place held: later,
+// or at the same moment unless the place held is a finish. A finish sets
+// played_at to its own moved_at, which is how a write knows the place is one.
+const newer = `(EXCLUDED.moved_at > held.moved_at
+	OR (EXCLUDED.moved_at = held.moved_at AND held.played_at IS DISTINCT FROM held.moved_at))`
+
+// Record moves the person's place to the move unless the place is newer. A
+// finish sets the place to the beginning, and marks the title played even when
+// the place is newer; nothing here takes a played mark away.
 func Record(ctx context.Context, tx pgx.Tx, move Move) error {
-	position, finished := move.PositionMs, move.finished()
+	position, finished := move.PositionMs, Finishes(move.PositionMs, move.LengthMs)
 	if finished {
 		position = 0
 	}
-	// A finish sets played_at to its own moved_at, which is how a later write
-	// with the same time knows the place it would replace is a finish.
+	// played_at never falls below what is held, so a finish that lost to a
+	// newer place leaves that place's own finish mark as it was.
 	_, err := tx.Exec(ctx, `INSERT INTO places AS held (profile_id, title_id, position_ms, moved_at, played_at)
 		VALUES ($1::uuid, $2::uuid, $3, $4, CASE WHEN $5 THEN $4::timestamptz END)
 		ON CONFLICT (profile_id, title_id) DO UPDATE SET
-			position_ms = EXCLUDED.position_ms,
-			moved_at = EXCLUDED.moved_at,
-			played_at = COALESCE(EXCLUDED.played_at, held.played_at)
-		WHERE EXCLUDED.moved_at > held.moved_at
-			OR (EXCLUDED.moved_at = held.moved_at AND held.played_at IS DISTINCT FROM held.moved_at)`,
+			position_ms = CASE WHEN `+newer+` THEN EXCLUDED.position_ms ELSE held.position_ms END,
+			moved_at = CASE WHEN `+newer+` THEN EXCLUDED.moved_at ELSE held.moved_at END,
+			played_at = GREATEST(held.played_at, EXCLUDED.played_at)`,
 		move.ProfileID, move.TitleID, position, move.At, finished)
 	return err
 }

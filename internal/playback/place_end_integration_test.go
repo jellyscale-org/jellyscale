@@ -97,3 +97,76 @@ func TestJoinedTitlesKeepEachPersonsNewerPlaceAndThePlayedMark(t *testing.T) {
 		t.Errorf("after the join: %d places of the older title marked played, want 1", got)
 	}
 }
+
+// A finish that loses the order to another device's move still marks the
+// title played, and the place stays the newer move: a finishing report that
+// arrives after its playback ended, and one whose write was held before it
+// reached Postgres until the other device's move was taken.
+func TestAFinishThatLosesTheOrderStillMarksThePlayed(t *testing.T) {
+	late, held := longFilm(t, "olive"), longFilm(t, "navy")
+	deploy := started(t, map[string][]byte{"Late Race (2004).mkv": late, "Held Race (2004).mkv": held})
+	play := func(titleID string) map[string]any { return map[string]any{"titleId": titleID, "device": phone()} }
+	tv, other := deploy.credential, deploy.signIn()
+
+	lateID := deploy.filmID("Late Race")
+	start, length := startOf(t, late), deploy.onlyVersion(lateID).LengthMs
+	tvPlayback := deploy.played(tv, play(lateID))
+	deploy.reached(tv, tvPlayback.ID, start+12000)
+	deploy.end(tv, tvPlayback.ID)
+	otherPlayback := deploy.played(other, play(lateID))
+	deploy.reached(other, otherPlayback.ID, start+3000)
+	wantRefused(t, "the TV's late finishing report", deploy.report(tv, tvPlayback.ID, start+length),
+		http.StatusGone, "playback-ended", "play-again")
+	deploy.wantStart("after a late finish", other, lateID, "", start+3000)
+	if got := deploy.playedRows(lateID); got != 1 {
+		t.Errorf("after a late finish: %d places marked played, want 1", got)
+	}
+
+	heldID := deploy.filmID("Held Race")
+	start, length = startOf(t, held), deploy.onlyVersion(heldID).LengthMs
+	tvPlayback = deploy.played(tv, play(heldID))
+	otherPlayback = deploy.played(other, play(heldID))
+	deploy.reportsInFlight(
+		func() answer { return deploy.report(tv, tvPlayback.ID, start+length-100) },
+		func() answer { return deploy.report(other, otherPlayback.ID, start+5000) }, nil)
+	deploy.wantStart("after a finish held behind another device's move", other, heldID, "", start+5000)
+	if got := deploy.playedRows(heldID); got != 1 {
+		t.Errorf("after a finish held behind another device's move: %d places marked played, want 1", got)
+	}
+}
+
+// Reaching the last 5 % finishes the title however short the move: a report
+// that crosses the line by less than a second, and a report where Play
+// resumed, at a place another version left inside this version's last 5 %.
+func TestReachingTheLast5PercentFinishesTheTitleHoweverShortTheMove(t *testing.T) {
+	films, late, early := placedFilms(t)
+	deploy := started(t, films)
+	titleID := deploy.filmID("Held Tide")
+	tall, short := deploy.versionOfHeight(titleID, 360), deploy.versionOfHeight(titleID, 180)
+	lengths := map[string]int64{}
+	for _, version := range deploy.versions(titleID) {
+		lengths[version.ID] = version.LengthMs
+	}
+	other := deploy.signIn()
+
+	inShortsEnd := lengths[short] - 100
+	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "versionId": tall, "device": phone()})
+	deploy.reached(deploy.credential, watching.ID, late+inShortsEnd)
+	deploy.end(deploy.credential, watching.ID)
+	resumed := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "versionId": short, "device": phone()})
+	if resumed.StartMs != early+inShortsEnd {
+		t.Fatalf("the shorter version resumes at %d, want %d", resumed.StartMs, early+inShortsEnd)
+	}
+	deploy.pause(deploy.credential, resumed.ID, early+inShortsEnd)
+	deploy.wantStart("after a report where Play resumed in the last 5 %", other, titleID, short, early)
+	if got := deploy.playedRows(titleID); got != 1 {
+		t.Errorf("after a report where Play resumed in the last 5 %%: %d places marked played, want 1", got)
+	}
+	deploy.end(deploy.credential, resumed.ID)
+
+	line := lengths[tall] - lengths[tall]/20
+	crossing := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "versionId": tall, "device": phone()})
+	deploy.reached(deploy.credential, crossing.ID, late+line-500)
+	deploy.reached(deploy.credential, crossing.ID, late+line+400)
+	deploy.wantStart("after crossing into the last 5 % by less than a second", other, titleID, tall, late)
+}

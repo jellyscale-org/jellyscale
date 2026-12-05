@@ -50,9 +50,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var move place.Move
 	var fileStart, lastPosition int64
 	var length *int64
-	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, file_start_ms, COALESCE(position_ms, file_start_ms), length_ms
+	var neverMoved bool
+	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
+			length_ms, moved_at = started_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID).Scan(&move.ProfileID, &move.TitleID, &fileStart, &lastPosition, &length)
+		playbackID, deviceID).Scan(&move.ProfileID, &move.TitleID, &fileStart, &lastPosition, &length, &neverMoved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ended, nil
 	}
@@ -62,7 +64,12 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	if positionMs > fileStart+furthest.Milliseconds() {
 		return Invalid, nil
 	}
-	moved := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
+	if length != nil {
+		move.LengthMs = *length
+	}
+	move.PositionMs = max(0, positionMs-fileStart)
+	far := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
+	moved := far || finishesNow(move, lastPosition-fileStart, neverMoved)
 	var live bool
 	var because string
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
@@ -78,10 +85,6 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		return "", err
 	}
 	if moved {
-		move.PositionMs = max(0, positionMs-fileStart)
-		if length != nil {
-			move.LengthMs = *length
-		}
 		if err := place.Record(ctx, tx, move); err != nil {
 			return "", err
 		}
@@ -90,6 +93,17 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		return "", nil
 	}
 	return endedBecause(because), nil
+}
+
+// finishesNow says that a report in the last 5 % finishes the title though it
+// moved less than moveMs: it crossed into the last 5 %, or its playback started
+// there and has not moved the place yet. Once it has, a player paused in the
+// credits doesn't move the place again.
+func finishesNow(move place.Move, lastPositionMs int64, neverMoved bool) bool {
+	if !place.Finishes(move.PositionMs, move.LengthMs) {
+		return false
+	}
+	return neverMoved || !place.Finishes(max(0, lastPositionMs), move.LengthMs)
 }
 
 // End ends the device's playback. Ending one that has already ended, or one the

@@ -149,7 +149,7 @@ func TestAReportJustAfterThePlaybackEndedStillMovesThePlaceUnlessSignedOut(t *te
 	deploy.wantStart("after another device's report", other, titleID, short, early+1500)
 
 	deploy.signOut(mine)
-	wantRefused(t, "a report from a signed-out device", deploy.report(mine, stopped.ID, early+3000),
+	wantRefused(t, "a report from a signed-out device", deploy.report(mine, stopped.ID, early+500),
 		http.StatusUnauthorized, "not-signed-in", "sign-in")
 	deploy.wantStart("after a signed-out device's report", other, titleID, short, early+1500)
 }

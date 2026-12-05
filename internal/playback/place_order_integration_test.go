@@ -48,10 +48,58 @@ func (deploy *rig) apiThrough(proxy *testenv.DBProxy) {
 	deploy.front.route(deploy.t, address, deploy.streams[0])
 }
 
+// reportsInFlight sends the first report through an api of its own whose first
+// write of a place is held before it reaches Postgres, then the second, and waits
+// until the second has either answered or waits behind the first for its
+// playback's row. Then meanwhile runs, if given, and the first goes on. Both
+// reports must be taken.
+func (deploy *rig) reportsInFlight(first, second func() answer, meanwhile func()) {
+	deploy.t.Helper()
+	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
+	deploy.apiThrough(proxy)
+	arrived, until := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(until) })
+	deploy.t.Cleanup(release)
+	proxy.OnStatement(func(sent []byte) bool { return bytes.Contains(sent, []byte("INSERT INTO places")) },
+		func() {
+			close(arrived)
+			<-until
+		}, nil)
+
+	answers := make(chan answer, 1)
+	go func() { answers <- first() }()
+	<-arrived
+	seconds := make(chan answer, 1)
+	go func() { seconds <- second() }()
+	var secondAnswer *answer
+	servertest.WaitUntil(deploy.t, "the second report to answer or wait behind the first", func() bool {
+		select {
+		case got := <-seconds:
+			secondAnswer = &got
+			return true
+		default:
+		}
+		return deploy.count(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = $1 AND wait_event_type = 'Lock' AND query LIKE '%playbacks%'`, deploy.db.Name) > 0
+	})
+	if meanwhile != nil {
+		meanwhile()
+	}
+	release()
+	firstAnswer := <-answers
+	if secondAnswer == nil {
+		got := <-seconds
+		secondAnswer = &got
+	}
+	for what, got := range map[string]answer{"the first report": firstAnswer, "the second report": *secondAnswer} {
+		if got.status != http.StatusNoContent {
+			deploy.t.Errorf("%s: %d %s, want 204", what, got.status, got.body)
+		}
+	}
+}
+
 // Two reports from one playback in flight at once land in the order the
-// database took them. The first report's write of the place is held before it
-// reaches Postgres while the second is sent; the second either finishes or
-// waits behind the first, and then the first goes on. The place is the second's.
+// database took them: the place is the second's.
 func TestTwoReportsInFlightAtOnceLeaveThePlaceTheDatabaseTookLast(t *testing.T) {
 	content := longFilm(t, "olive")
 	deploy := started(t, map[string][]byte{"Tide Race (2004).mkv": content})
@@ -59,46 +107,45 @@ func TestTwoReportsInFlightAtOnceLeaveThePlaceTheDatabaseTookLast(t *testing.T) 
 	start := startOf(t, content)
 	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
 
-	proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
-	deploy.apiThrough(proxy)
-	arrived, until := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(until) })
-	t.Cleanup(release)
-	proxy.OnStatement(func(sent []byte) bool { return bytes.Contains(sent, []byte("INSERT INTO places")) },
-		func() {
-			close(arrived)
-			<-until
-		}, nil)
-
-	answers := make(chan answer, 2)
-	go func() { answers <- deploy.report(deploy.credential, watching.ID, start+4000) }()
-	<-arrived
-	second := make(chan answer, 1)
-	go func() { second <- deploy.report(deploy.credential, watching.ID, start+8000) }()
-
-	var secondDone *answer
-	servertest.WaitUntil(t, "the second report to finish or wait behind the first", func() bool {
-		select {
-		case got := <-second:
-			secondDone = &got
-			return true
-		default:
-		}
-		return deploy.count(`SELECT count(*) FROM pg_stat_activity
-			WHERE datname = $1 AND wait_event_type = 'Lock' AND query LIKE '%playbacks%'`, deploy.db.Name) > 0
-	})
-	release()
-	first := <-answers
-	if secondDone == nil {
-		got := <-second
-		secondDone = &got
-	}
-	for what, got := range map[string]answer{"the first report": first, "the second report": *secondDone} {
-		if got.status != http.StatusNoContent {
-			t.Errorf("%s: %d %s, want 204", what, got.status, got.body)
-		}
-	}
+	deploy.reportsInFlight(
+		func() answer { return deploy.report(deploy.credential, watching.ID, start+4000) },
+		func() answer { return deploy.report(deploy.credential, watching.ID, start+8000) }, nil)
 	deploy.wantStart("after two reports at once", deploy.signIn(), titleID, "", start+8000)
+}
+
+// A rewind to where the playback started, sent while the move it rewinds is
+// still in flight, is the place: it moves from where the database took the
+// move to, not from where the playback was before.
+func TestARewindInFlightBehindTheMoveItRewindsIsThePlace(t *testing.T) {
+	content := longFilm(t, "olive")
+	deploy := started(t, map[string][]byte{"Tide Race (2004).mkv": content})
+	titleID := deploy.filmID("Tide Race")
+	start := startOf(t, content)
+	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
+
+	deploy.reportsInFlight(
+		func() answer { return deploy.report(deploy.credential, watching.ID, start+8000) },
+		func() answer { return deploy.report(deploy.credential, watching.ID, start) }, nil)
+	deploy.wantStart("after a rewind the database took last", deploy.signIn(), titleID, "", start)
+}
+
+// A report's time is read once it holds its playback's row: a report that
+// waited for the row is newer than another device's move made while it waited.
+func TestAReportThatWaitedForItsPlaybackIsNewerThanAMoveMadeMeanwhile(t *testing.T) {
+	content := longFilm(t, "navy")
+	deploy := started(t, map[string][]byte{"Tide Race (2004).mkv": content})
+	titleID := deploy.filmID("Tide Race")
+	start := startOf(t, content)
+	play := map[string]any{"titleId": titleID, "device": phone()}
+	tv, other := deploy.credential, deploy.signIn()
+	tvPlayback := deploy.played(tv, play)
+	otherPlayback := deploy.played(other, play)
+
+	deploy.reportsInFlight(
+		func() answer { return deploy.report(tv, tvPlayback.ID, start+4000) },
+		func() answer { return deploy.report(tv, tvPlayback.ID, start+8000) },
+		func() { deploy.reached(other, otherPlayback.ID, start+12000) })
+	deploy.wantStart("after the report that waited for its playback", deploy.signIn(), titleID, "", start+8000)
 }
 
 // The newest move wins, whichever device made it. A place reached on the TV is
