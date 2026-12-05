@@ -162,7 +162,7 @@ With `-web`, forward your web app's port too (`adb reverse tcp:5173 tcp:5173`) a
 
 To change person, sign out first with `adb shell am start -a android.intent.action.VIEW -d http://localhost:1411/logout`.
 
-An Android TV app can't sign in yet.
+An Android TV app signs in by a code a signed-in phone or browser approves ([operating/sign-in.md](operating/sign-in.md#approving-a-tv)).
 
 ## Make sign-in fail
 
