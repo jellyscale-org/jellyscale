@@ -11,6 +11,8 @@ Three lanes build side by side (D-20261128-build-lanes-approved). These rules ke
 | Playback | JS-308, 312 to 316, 318 | `internal/playback` (new), `spec`, `transcode`, `subtitles` |
 | After | JS-309, 319 | `internal/place` |
 
+Playback creates `internal/place` with only recording and reading a place and its places migration. The After lane owns it from then on and may reshape both. Playback calls only those two.
+
 - Change your own packages. In another lane's, add a new file; ask the lead before changing what is there.
 - Until JS-304 lands, Collection may change engine code that reads its stores or tables.
 - `config`, `db`, `contract`, `testenv`, `cmd`: shared. Add files named for your domain; keep edits to shared files to the line that registers them.

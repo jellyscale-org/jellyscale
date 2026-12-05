@@ -40,3 +40,7 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 ## Records
 
 A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone.
+
+## Where viewers were
+
+The position an app reports is kept in Postgres as the person's place, one for each person and title, so a database backup holds it. It is kept apart from the record of the playback that reported it.

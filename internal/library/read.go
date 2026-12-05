@@ -94,6 +94,9 @@ func (film *Film) read(ctx context.Context, input string, reading *readingInput,
 		}
 	}
 	if probe.Container == "mkv" {
+		if err := film.matroskaLength(ctx, &probe); err != nil {
+			return Probe{}, err
+		}
 		if err := fillImageCues(ctx, film.indexFile(ctx), &probe, log); err != nil {
 			return Probe{}, err
 		}

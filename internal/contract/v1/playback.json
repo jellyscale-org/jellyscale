@@ -459,7 +459,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. A refusal says it has ended and why, and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at; a report refused because the playback ended still sets the place, unless the device is signed out. A refusal says it has ended and why, and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -1230,7 +1230,7 @@
           },
           "startMs": {
             "type": "integer",
-            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is invalid-request; past the version's end is taken as its end. Without it the version's own start."
+            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is taken as fileStartMs; past the version's end is taken as its end, when its length is known. Without it the viewer's place in the title, whichever version they watched, and the version's own start when they have none."
           },
           "device": {
             "$ref": "#/components/schemas/DeviceStatement"
@@ -1472,7 +1472,7 @@
           },
           "endsAfterSilenceMs": {
             "type": "integer",
-            "description": "Silent this long, the playback has ended for good; Play again starts where the app asks."
+            "description": "Silent this long, the playback has ended for good; Play again starts where the app asks, else at the viewer's place."
           }
         }
       },
