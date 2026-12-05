@@ -250,12 +250,13 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 		t.Error("ac3 and eac3 share a hash")
 	}
 	// A spec with no copied audio hashes only its own fields and OutputVersion,
-	// pinned so that a change to the hash is never an accident. OutputVersion 8
-	// (a restart's later segments cut where a run from the start cuts them) changed it again, 7
+	// pinned so that a change to the hash is never an accident. OutputVersion 9
+	// (a restart of a TS, or of a film whose picture starts late, cut where a run from the start cuts) changed it
+	// again, 8 (a restart's later segments cut where a run from the start cuts them) before it, 7
 	// (the 10-bit fallback of an HDR copy) before it, 5
 	// changed it for copy fallback re-encodes (DOMAINS 45), 4 for one encoder
 	// thread and chunks (DOMAINS 58), and 3 for the restart cut (DOMAINS 24).
-	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "00f4ccc0af4a479096317683684445f9"; got != want {
+	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "5e7781988a349dab1cdf8e9101f482e1"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

@@ -57,10 +57,7 @@ const (
 // which is after the packet of a cue that began earlier and is still showing; so
 // the run opens early enough to read that packet (cueStart), and drops the
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
-//
-// outOfStep is called, if given, for a restart that cannot be put in step with a run from zero (below), so that the
-// caller, which knows the film, can say so.
-func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, outOfStep ...func()) (*exec.Cmd, error) {
+func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder) (*exec.Cmd, error) {
 	seek := float64(start * playback.SegmentSeconds)
 	hasAudio := spec.AudioIndex >= 0
 	copied := spec.AudioCopy != ""
@@ -83,39 +80,36 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	var framesBefore int64 // The video frames of a run from the film's start before the restart's first one
 	var grid int64
 	trim := ""
-	early := math.Inf(1) // The start of the earliest cue still showing at the cut, when there is one
+	early := math.Inf(1)      // The start of the earliest cue still showing at the cut, when there is one
+	decodeFrom := math.Inf(1) // Where a TS must be opened to decode the restart's first frame
 	if start > 0 {
-		first, err := firstFrameAt(ctx, input, max(base, 0))
-		switch {
-		case errors.Is(err, errNoFrame):
-			// shortcut: a film whose picture starts more than 2 s after its file does is restarted at the first frame
-			// after the segment's time counted from the file's start, as before, which is out of step with a run from
-			// the film's start (that counts from its picture's first frame); upgrade when such a film is to be aligned.
-			first = max(base, 0)
-			if keyframe, err = firstFrameAt(ctx, input, seek+first); err != nil {
-				return nil, err
-			}
-			for _, tell := range outOfStep {
-				tell()
-			}
-		case err != nil:
+		first, anyPacket, err := filmStart(ctx, input)
+		if err != nil {
 			return nil, err
-		default:
-			// The run from the start counts its frames from its first one, and keyframesAt puts its segment's first
-			// frame by that count. The frame is found half a frame before the time that count gives it: a probe's
-			// times are rounded to the container's clock (a millisecond in Matroska), which puts a frame a tenth of
-			// a millisecond before a segment's time at or after it.
-			if keyframe, err = firstFrameAt(ctx, input, first+(float64(boundaryFrame(seek, frameDuration))-0.5)*frameDuration); err != nil {
-				return nil, err
-			}
+		}
+		// The run from the start counts its frames from its first one, and keyframesAt puts its segment's first
+		// frame by that count. The frame is found half a frame before the time that count gives it: a probe's
+		// times are rounded to the container's clock (a millisecond in Matroska), which puts a frame a tenth of
+		// a millisecond before a segment's time at or after it.
+		at := first + (float64(boundaryFrame(seek, frameDuration))-0.5)*frameDuration
+		if anyPacket {
+			keyframe, decodeFrom, err = tsFrameAt(ctx, input, at)
+		} else {
+			keyframe, err = firstFrameAt(ctx, input, at)
+		}
+		if err != nil {
+			return nil, err
 		}
 		// Counted from the frame found, not from the count: a film with frames missing has a gap where the run from
 		// the start repeats a frame, and the restart begins at the next frame there is.
 		framesBefore = int64(math.Round((keyframe - first) / frameDuration))
-		if image != nil && !external && !stored {
+		drawn := image != nil && !external && !stored // An image track of the film, read with it
+		if drawn || anyPacket {
 			// The frames before the cut are decoded and dropped by trim, not -ss,
 			// so the first one kept is the same on every ffmpeg.
 			trim = fmt.Sprintf("trim=start=%s,", seconds(keyframe-frameDuration/4))
+		}
+		if drawn {
 			if early, err = cueStart(image, keyframe); err != nil {
 				return nil, err
 			}
@@ -136,6 +130,10 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	if early < keyframe {
 		// A second before the packet, so that the demuxer's seek lands before it.
 		videoSeek = max(min(videoSeek, early-max(base, 0)-1), 0)
+	}
+	if decodeFrom < keyframe {
+		// Before the keyframe's decode time, where the TS demuxer's seek, which lands on any packet, finds it.
+		videoSeek = max(min(videoSeek, decodeFrom-max(base, 0)-frameDuration/4), 0)
 	}
 
 	args := []string{"-nostdin", "-v", "warning", "-progress", "pipe:1", "-nostats", "-y", "-copyts", "-ss", seconds(videoSeek)}
@@ -204,7 +202,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		picture += "," + playback.ToneMapFilter(spec.ToneMap)
 	}
 	if image == nil {
-		args = append(args, "-vf", picture+subtitles+",format=yuv420p")
+		args = append(args, "-vf", trim+picture+subtitles+",format=yuv420p")
 	} else {
 		// eof_action=pass lets the video go on when the track's packets end,
 		// as they do before the film does.
@@ -688,6 +686,47 @@ func sourceTiming(ctx context.Context, input string) (base, frameDuration float6
 	return base, d / n, nil
 }
 
+// filmStart is the time of the first frame a run from the film's start encodes, however long after the file's start
+// its picture begins: the video's first keyframe, since a TS recording can begin partway through a group of pictures,
+// whose frames before its first keyframe can't be decoded; or the first frame at or after 0 when that keyframe is before
+// it. anyPacket says whether the container's seek lands on any packet rather than a keyframe, as MPEG-TS's does.
+func filmStart(ctx context.Context, input string) (first float64, anyPacket bool, err error) {
+	// Most films begin on a keyframe, so one packet is read first, and a group of pictures only when it is not one.
+	for _, packets := range []int{1, 1024} {
+		out, err := ffprobe(ctx, "-select_streams", "v:0", "-read_intervals", fmt.Sprintf("%%+#%d", packets),
+			"-show_entries", "format=format_name:packet=pts_time,flags", "-of", "json", input)
+		if err != nil {
+			return 0, false, err
+		}
+		var parsed struct {
+			Format struct {
+				FormatName string `json:"format_name"`
+			} `json:"format"`
+			Packets []struct {
+				PTS   string `json:"pts_time"`
+				Flags string `json:"flags"`
+			} `json:"packets"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			return 0, false, fmt.Errorf("reading where the film's picture starts: %w", err)
+		}
+		anyPacket = parsed.Format.FormatName == "mpegts"
+		for _, packet := range parsed.Packets {
+			pts, err := strconv.ParseFloat(packet.PTS, 64)
+			if err != nil || !strings.HasPrefix(packet.Flags, "K") {
+				continue
+			}
+			if pts < 0 {
+				// Frames before 0 (an MP4's edit list) are dropped, and a run from the start begins at the first after.
+				first, err = firstFrameAt(ctx, input, 0)
+				return first, anyPacket, err
+			}
+			return pts, anyPacket, nil
+		}
+	}
+	return 0, false, errors.New("no keyframe in the first 1024 frames of the film's picture")
+}
+
 // firstFrameAt returns the time of the first source video frame at or after t.
 // ffprobe starts reading at the keyframe before t, and counts the interval's
 // end as an absolute time, so the end is given as t plus two seconds.
@@ -704,13 +743,58 @@ func firstFrameAt(ctx context.Context, input string, t float64) (float64, error)
 		}
 	}
 	if math.IsInf(first, 1) {
-		return 0, fmt.Errorf("%w at %.3fs", errNoFrame, t)
+		return 0, fmt.Errorf("no video frame at %.3fs", t)
 	}
 	return first, nil
 }
 
-// errNoFrame is firstFrameAt's answer when no video frame is within 2 s after its time.
-var errNoFrame = errors.New("no video frame")
+// tsFrameAt is firstFrameAt for MPEG-TS, whose seek lands on the last packet decoded at or before its time, keyframe
+// or not: from t, ffprobe would miss a frame shown after t but decoded before it, and ffmpeg could not decode the frame
+// at all. So it reads from earlier, and also returns decodeFrom, the decode time of the keyframe the frame is decoded
+// from, where a run must open the film. It looks further back until it finds that keyframe.
+func tsFrameAt(ctx context.Context, input string, t float64) (frame, decodeFrom float64, err error) {
+	for lookback := 2.0; lookback <= 64; lookback *= 2 {
+		out, err := ffprobe(ctx, "-select_streams", "v:0", "-read_intervals", seconds(t-lookback)+"%"+seconds(t+2),
+			"-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", input)
+		if err != nil {
+			return 0, 0, err
+		}
+		type packet struct {
+			pts, dts float64
+			key      bool
+		}
+		var packets []packet // In the order they are decoded
+		frame = math.Inf(1)
+		for _, line := range strings.Fields(string(out)) {
+			fields := strings.Split(line, ",")
+			if len(fields) < 3 {
+				continue
+			}
+			pts, ptsErr := strconv.ParseFloat(fields[0], 64)
+			dts, dtsErr := strconv.ParseFloat(fields[1], 64)
+			if ptsErr != nil || dtsErr != nil {
+				continue
+			}
+			packets = append(packets, packet{pts, dts, strings.HasPrefix(fields[2], "K")})
+			if pts >= t-1e-6 {
+				frame = min(frame, pts)
+			}
+		}
+		if math.IsInf(frame, 1) {
+			return 0, 0, fmt.Errorf("no video frame at %.3fs", t)
+		}
+		decodeFrom = math.NaN()
+		for _, candidate := range packets {
+			if candidate.key && candidate.pts <= frame {
+				decodeFrom = candidate.dts
+			}
+		}
+		if !math.IsNaN(decodeFrom) {
+			return frame, decodeFrom, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("no keyframe within 64 s before the video frame at %.3fs", t)
+}
 
 // cueLookback is how far before its cut a run begins that draws an image track
 // whose cue times are not known: MPEG-TS, a Matroska file without cue points for
