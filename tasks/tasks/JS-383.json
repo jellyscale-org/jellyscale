@@ -16,7 +16,7 @@
   "core": false,
   "strong": false,
   "small": true,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [
     "JS-308"
   ],

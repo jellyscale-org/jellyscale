@@ -16,7 +16,7 @@
   "core": true,
   "strong": false,
   "small": false,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [],
   "notes": "Cause: forced keyframes are counted from the first frame a run's encoder receives (-force_key_frames expr:gte(t,n_forced*4)), not the film's clock, so a restarted run cuts many later segments a frame late (docs/testing.md). Copies are unaffected. Found by a check; not seen on a real player. Cost limit: one day (product manager, 2026-12-04)."
 }

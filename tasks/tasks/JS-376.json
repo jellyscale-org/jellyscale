@@ -24,5 +24,5 @@
     "JS-375"
   ],
   "notes": "Proven by counts, never by a measured speed (AGENTS.md). Fair sharing of the upload is JS-324 (D-20261204-thin-play-first).",
-  "priority": "P2"
+  "priority": "P1"
 }

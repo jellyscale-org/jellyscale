@@ -2,7 +2,7 @@
   "id": "JS-381",
   "title": "A WebM or QuickTime film is offered to the devices that play that kind",
   "phase": 1,
-  "priority": "P1",
+  "priority": "P0",
   "description": "Serves PRODUCT.md: \"Any film plays, and plays well … an AV1 web release.\" The server stores WebM as Matroska and QuickTime as MP4, so a device is told the wrong kind.",
   "acceptanceCriteria": [
     "A film's container is told to apps as what the file is, WebM and QuickTime included, also for films read before this change.",
