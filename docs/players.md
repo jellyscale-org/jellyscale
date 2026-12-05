@@ -2,7 +2,43 @@
 
 Observations of real players, each with the version it was seen on. A design that depends on a player's behaviour cites a line here or adds one. Nothing here is a requirement, and a line about a player Octave doesn't use is kept only because the mechanism may recur.
 
-**Not observed at all:** Apple's AVPlayer. Android's Media3 beyond the one test below. Any player on a real TV or phone. Any player on a film jellyscale's own server sent, other than the browsers below.
+**Not observed at all:** Apple's AVPlayer. Any player on a real TV or phone: the Android lines below are from emulators. Safari. Any player on a converted film from jellyscale's own server.
+
+## A film jellyscale sends as it is
+
+Seen on 2026-12-04, all on one workstation with the server on the same machine, with generated films (`tools/devserver` and the browser tier). Media3 ExoPlayer 1.11.1, progressive source, on Android TV and Android phone emulators (API 36, software rendering), in the test app of `spikes/pathsecret`, at `http://10.0.2.2:<port>` with a native sign-in's link and nothing else. Chrome Headless Shell 159 and Firefox 159 (Playwright), each its own `<video>` element with a web sign-in. The Android films were H.264 and AAC, the browser films AV1 and Opus, all in MP4 unless said.
+
+**Play, seek and a 30-minute pause**
+
+- **All four play and seek.** A seek past what is buffered is one new range request.
+- **All four came through a real 30-minute pause,** reporting every 10 s, then played on and seeked. None made a new media request during the pause. Firefox ran at the plain address, Chromium behind a proxy that ends HTTPS and rewrites `Host`.
+- **Media3's open response was cut during a pause and it carried on.** On the phone it ended short 8 s after resuming (`unexpected end of stream`, a load error); Media3 asked again from where it was, with no player error. The TV emulator showed no load error. Likely the 30 s stalled-send cut, not checked in a server log.
+
+**A playback that ends, or a device that is signed out, while playing**
+
+The reason reaches the app only through its report: `410 playback-ended` (`play-again`), or `401 not-signed-in` (`sign-in`), at the next report. The player only ever learns that its link failed, later, and the same way for both.
+
+- **Media3 plays on from its buffer, then gives a player error.** It saw the open response end short, then asked again about every 5 s and was answered 410. When the buffer ran out, 65 to 67 s after the end, it raised `ERROR_CODE_IO_BAD_HTTP_STATUS` (2004) and went idle. A later seek did nothing. A refused link opened in a new player raised the same error after 4 requests, about 3 s. This differs from the HLS run below, where no player error came.
+- **Chromium raises `MEDIA_ERR_NETWORK` (2) and pauses,** 26 to 29 s after the end, with some of its buffer unplayed (3 s in one run, 18 s in the other). The message is `PIPELINE_ERROR_READ`.
+- **Firefox raises `MEDIA_ERR_NETWORK` (2) but keeps playing what it holds,** then stops with `paused` still false. The error came 26 to 50 s after the end, and 32 to 55 s of picture followed it.
+- **After the error, neither browser asks again.** A seek moves `currentTime` and nothing else happens.
+
+**How each counts a film's clock** (films made to start at 2 s)
+
+- **Media3 counts on the film's own clock,** MKV and MP4: position 30 s shows the frame 28 s into the picture, and playback starts at position 2 s. `startMs`, chapters and reports need no change. Its duration was the clock's end: 62.0 s for both.
+- **Chromium counts on the film's own clock too,** MP4 and WebM. Its duration was 60.02 s for the MP4 and 62.0 s for the WebM.
+- **Firefox counts a WebM from zero,** so an app adds `fileStartMs`.
+- **Firefox is wrong on an MP4 that starts late** (an empty edit; AV1, H.264 and VP9): position 30 s showed the frame 24.17 s into the picture, and `buffered` began at 5.8 s. An MP4 starting at zero (H.264, VP9) was right. The one AV1 file tried at zero, a remux of a late one, was 0.8 s off; cause not known.
+
+**Time to the first picture** (logged, never judged)
+
+| Player | Measured | Times |
+|---|---|---|
+| Media3, Android TV emulator | link handed to the player until the first frame; Play itself took 10 to 18 ms | 0.76 to 0.94 s (40-minute film), 0.37 to 0.38 s (1-minute films) |
+| Media3, Android phone emulator | the same | 0.75 to 1.03 s (40-minute film), 1.3 to 1.5 s (1-minute films, first run after boot) |
+| Firefox | Play pressed until the first frame, 6 s film | 34 and 39 ms plain; 38 and 32 ms behind HTTPS (desktop and phone size) |
+| Chromium | the same | 44 and 45 ms plain; 41 and 39 ms behind HTTPS |
+| Firefox, Chromium | 20-minute film, desktop size | 52 to 57 ms (Firefox, plain); 78 to 105 ms (Chromium, HTTPS) |
 
 ## Android: Media3 ExoPlayer 1.11.1
 
@@ -23,7 +59,7 @@ One run on an Android TV emulator (API 36) against a stand-in server (`spikes/pa
 - **A 10-bit HDR AV1 stream switched to a re-encode of the same kind and back** without error in Chromium.
 - **Chromium plays AV1 in software, and HEVC only with a hardware decoder.**
 - **A `<video>` element can't send headers**, and a browser playing a file directly plays only its default audio track.
-- **A `<video>` element played a whole MP4 (AV1 and Opus) as it is from a link that carries its own permission,** in Playwright's Chromium (Chrome Headless Shell) and Firefox, signed in on the web at a plain loopback address: it showed a picture, seeked to 4 s, and its next range request was answered 410 once the playback ended. The page's own cookie went with the media requests and changed nothing. Play to the first picture: Chromium 61 ms at desktop size and 51 ms at phone size, Firefox 43 and 42 ms, on one workstation with the server on the same machine (`internal/playback`, browser tier, 2026-12-04). Not tried: behind an HTTPS proxy, a hidden tab, a 30-minute pause.
+- **A `<video>` element played a whole MP4 (AV1 and Opus) as it is from a link that carries its own permission,** in Playwright's Chromium (Chrome Headless Shell) and Firefox, signed in on the web at a plain loopback address and behind an HTTPS proxy: it showed a picture, seeked to 4 s, and its next range request was answered 410 once the playback ended (`internal/playback`, browser tier). The page's own cookie went with the media requests and changed nothing. More above. Not tried: a hidden tab.
 - **Leaving a page that sends the last report and the end together,** the end arrived first in 2 of 3 runs, so the last position was refused (Octave Web's release build, headless Chromium 158, 2026-12-04, octave#583).
 - **A browser's fetch has no timeout of its own:** Chromium held a subtitle request for 200 s and then took the answer.
 - **Joins between two encoder runs** played with a continuous buffer and no dropped frames in hls.js 1.7.4 and Shaka, five streams each (`spikes/seam`).

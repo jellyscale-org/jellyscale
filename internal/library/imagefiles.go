@@ -16,7 +16,7 @@ import (
 // imageFile is what a PGS (.sup) file or a VobSub .idx says about its track.
 type imageFile struct {
 	Width, Height int    // The canvas; 0 when the file says none.
-	Language      string // Of a VobSub pair, as its .idx writes it ("en"); empty for a .sup.
+	Language      string // Of a VobSub pair, normalized to ISO 639-3 ("eng"); empty for a .sup or none.
 }
 
 // maxIndexFile bounds how much of an .idx is read; real ones are far smaller.
@@ -72,7 +72,7 @@ func readSup(ctx context.Context, media store.Store, key string) (image imageFil
 
 var (
 	indexSize     = regexp.MustCompile(`^size:\s*(\d+)x(\d+)`)
-	indexLanguage = regexp.MustCompile(`^id:\s*([A-Za-z]{2,3})\b`)
+	indexLanguage = regexp.MustCompile(`^id:\s*([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4}){0,2}|--)(?:$|\s|,)`)
 )
 
 // readVobsubIndex reads the canvas ("size: 720x480") and the language of the first
@@ -92,7 +92,7 @@ func readVobsubIndex(ctx context.Context, media store.Store, key string) (image 
 			image.Height, _ = strconv.Atoi(m[2])
 		}
 		if m := indexLanguage.FindStringSubmatch(line); m != nil {
-			image.Language = strings.ToLower(m[1])
+			image.Language = NormalizeLanguage(m[1])
 			return image, true, nil
 		}
 	}

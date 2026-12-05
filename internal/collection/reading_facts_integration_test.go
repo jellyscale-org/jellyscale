@@ -68,8 +68,8 @@ func markedFilm(t *testing.T, extension string) []byte {
 // mp4Tracks are markedFilm's tracks in MP4, which also flags the first track of
 // each kind as the default one.
 func mp4Tracks() []string {
-	return []string{"audio|eng|default", "audio|fre|commentary", "audio|", "audio|eng|audioDescription",
-		"subtitle|eng|default|forced", "subtitle|ger|hearingImpaired"}
+	return []string{"audio|eng|default", "audio|fra|commentary", "audio|", "audio|eng|audioDescription",
+		"subtitle|eng|default|forced", "subtitle|deu|hearingImpaired"}
 }
 
 // described is one track as an operator would describe it: what it is, its
@@ -97,8 +97,8 @@ func describedAll(tracks []trackFact) []string {
 }
 
 func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
-	inMKV := []string{"audio|eng|default", "audio|fre|commentary", "audio|", "audio|eng|audioDescription",
-		"subtitle|eng|forced", "subtitle|ger|hearingImpaired"}
+	inMKV := []string{"audio|eng|default", "audio|fra|commentary", "audio|", "audio|eng|audioDescription",
+		"subtitle|eng|forced", "subtitle|deu|hearingImpaired"}
 	for _, each := range []struct {
 		extension, container string
 		want                 []string
@@ -333,8 +333,8 @@ func TestEverySubtitleAndSoundFileBesideAFilmIsListed(t *testing.T) {
 		}
 	}
 	slices.Sort(listed)
-	// A name's language becomes its three-letter code; a .idx keeps its own.
-	want := []string{"audio|ita|commentary", "subtitle|de", "subtitle|en", "subtitle|fra|forced",
+	// Every track gives its language in the canonical three-letter form.
+	want := []string{"audio|ita|commentary", "subtitle|deu", "subtitle|eng", "subtitle|fra|forced",
 		"subtitle|nld|commentary", "subtitle|spa|hearingImpaired"}
 	if !slices.Equal(listed, want) {
 		t.Errorf("the tracks beside the film:\n got %q\nwant %q", listed, want)

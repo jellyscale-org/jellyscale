@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // v1/contract.json holds info, the actions and the shared reasons. Every other
@@ -20,6 +21,9 @@ import (
 var fragments embed.FS
 
 const version = "v1"
+
+// streamPrefix is where every operation the stream role serves is, and no other.
+const streamPrefix = "/api/stream/"
 
 type reason struct {
 	Status  int    `json:"status"`
@@ -281,6 +285,12 @@ func collectRoutes(result *joined, paths map[string]map[string]json.RawMessage, 
 			operations[operation.OperationID] = true
 			if !knownWhoMayCall[operation.WhoMayCall] {
 				return fmt.Errorf("operation %s names an unknown x-who-may-call", operation.OperationID)
+			}
+			// The operator routes the stream prefix to stream and the rest to
+			// api, so an operation on the other side would never be reached.
+			underStream := strings.HasPrefix(path, streamPrefix)
+			if underStream != (operation.ServedBy == "stream") {
+				return fmt.Errorf("operation %s: an operation is under %s exactly when stream serves it", operation.OperationID, streamPrefix)
 			}
 			result.routes = append(result.routes, route{path: path, method: method, operation: operation})
 		}

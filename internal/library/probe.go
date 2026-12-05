@@ -347,9 +347,7 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				AudioDescription: stream.Disposition.VisualImpaired == 1,
 				Commentary:       stream.Disposition.Comment == 1,
 			}
-			if language != "" && language != "und" {
-				track.Language = language
-			}
+			track.Language = NormalizeLanguage(language)
 			switch stream.CodecType {
 			case "audio":
 				track.Channels = stream.Channels
