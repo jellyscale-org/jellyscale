@@ -64,7 +64,7 @@ func uncachedOperation(op operation) bool {
 		return true
 	}
 	switch op.OperationID {
-	case "webSignIn", "signInReturn", "finishWebSignIn":
+	case "webSignIn", "signInReturn", "finishWebSignIn", "startTvSignIn", "finishTvSignIn":
 		return true
 	}
 	return false

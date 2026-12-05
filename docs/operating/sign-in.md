@@ -2,7 +2,7 @@
 
 People sign in to Octave's apps on your identity provider's own page. jellyscale has no passwords, sign-up or invitations, and keeps no list of who may sign in: the provider decides. An account is made at a person's first sign-in, and stays theirs when their name or email changes there.
 
-Phone and web sign-in are offered today. Approving a TV comes later.
+Phone and web sign-in are offered today. A TV signs in by a code a signed-in person approves ([Approving a TV](#approving-a-tv)).
 
 ## What your provider must offer
 
@@ -15,7 +15,7 @@ Any standard provider that has all of these will do. jellyscale makes no call th
 | Issue refresh tokens (`offline_access`) that keep a sign-in alive for as long as it is used | A device stays signed in only while the provider keeps renewing. |
 | Let you limit who may use the client | This is the only list of who may sign in. Check it by signing in as a person you didn't let in. |
 | Show its consent step on every request with `prompt=consent`, also with a live session there and for a trusted client | It is what stops a silent sign-in on a live session. Check: sign in on a phone, then sign in again in the same browser. The provider must ask you to allow it again. |
-| Honour `prompt=login` and `max_age=0`, and give an `auth_time` claim | Web sign-in asks the provider for fresh proof on every sign-in and refuses the return as `provider-did-not-ask` if `auth_time` is missing or not fresh. TV approval from the web will also use it. |
+| Honour `prompt=login` and `max_age=0`, and give an `auth_time` claim | Web sign-in asks the provider for fresh proof on every sign-in and refuses the return as `provider-did-not-ask` if `auth_time` is missing or not fresh. Approving a TV from a browser uses it too. |
 | Never give one person's `sub` to another | An account is the issuer and `sub`. |
 | Release a groups claim under a scope | Only if you choose operators by group. |
 
@@ -91,7 +91,7 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 
 - **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. A viewer whose sign-in has ended is told they are signed out and offered sign-in; neither the server nor Octave Web says why.
 - Web sign-ins are listed among devices (`app` `web`) and signed out from the device list or with `account sign-out` like any other device.
-- Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). With PocketID, a passkey sign-in under a minute old passes without a tap. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
+- Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). PocketID 2.19.3 asked for the passkey every time in Chromium and Firefox, also a few seconds after the last passkey sign-in. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
 - **Phones** do not ask for proof again: a browser still signed in to the provider asks only for Allow. To sign in as someone else on a phone, or after being refused, sign out at the provider first.
 - A phone stays signed in, without visiting the provider, until it signs out, you end it, or the person is shut out at the provider.
 - Someone you remove or disable at the provider loses access on every device (web sign-ins included) within an hour while the provider answers, with nothing to do in jellyscale. A provider that is down or failing is never taken as a removal.
@@ -109,11 +109,50 @@ The provider is told only of sign-ins and their renewals: nothing about films or
 
 ## When sign-ins fail
 
-The server's log counts refused sign-ins by reason. For `provider-unavailable`, `provider-refused` and `too-busy` it also says why, in counted per-minute lines such as `Failed the provider did not answer in signIn`, `Failed the ID token names another issuer in signInReturn`, `Failed the provider's discovery document names a non-HTTPS address in signIn`, `Failed the provider redirected to a non-HTTPS address in signInReturn`, or when a sign-in or connection bound is reached (`Failed the connection bound was reached in api`, `Failed a request header timed out in api`, `Failed a response write timed out in api`, `Failed a request timed out in createDevice`, `Failed the provider discovery bound was reached in signIn`, `Failed the provider sign-in bound was reached in signInReturn`, `Failed the sign-in request bound was reached in createDevice`). A periodic check that fails says `Could not check a sign-in at the provider` with its cause; one that renews the sign-in but cannot confirm groups says `Could not confirm operator status at the provider; keeping the last known answer`; a check pass that runs longer than its 1-minute interval says `Account checks are delayed`.
+The server's log counts refused sign-ins by reason. For `provider-unavailable`, `provider-refused` and `too-busy` it also says why, in counted per-minute lines such as `Failed the provider did not answer in signIn`, `Failed the ID token names another issuer in signInReturn`, `Failed the provider's discovery document names a non-HTTPS address in signIn`, `Failed the provider redirected to a non-HTTPS address in signInReturn`, or when a sign-in or connection bound is reached (`Failed the connection bound was reached in api`, `Failed a request header timed out in api`, `Failed a response write timed out in api`, `Failed a request timed out in createDevice`, `Failed the provider discovery bound was reached in signIn`, `Failed the provider sign-in bound was reached in signInReturn`, `Failed the sign-in request bound was reached in createDevice`, `Failed the TV sign-in request bound was reached in finishTvSignIn`, `Failed the TV code bound was reached in startTvSignIn`, `Failed another TV start was counting the waiting codes in startTvSignIn`). A periodic check that fails says `Could not check a sign-in at the provider` with its cause; one that renews the sign-in but cannot confirm groups says `Could not confirm operator status at the provider; keeping the last known answer`; a check pass that runs longer than its 1-minute interval says `Account checks are delayed`.
 
 One replica at a time checks sign-ins. A replica frozen while it checks (a suspended or stalled machine) whose connection to Postgres still stands keeps that turn, and no sign-in is checked until it resumes or its connection ends; `jellyscale account list` then says `delayed since`. Restart that replica. Signing in, and everything else, goes on through the others.
 
-The server talks to the identity provider only over HTTPS, except plain HTTP on `localhost`, `127.0.0.1` or `::1` when `identity.issuer` itself uses plain HTTP on loopback, and refuses back-channel redirects. Per `api` replica, the server enforces a 10 s header read timeout, 15 s request read timeout, 20 s `signInReturn` backend deadline, 30 s write timeout, 32 KiB header ceiling, 1,024 concurrent TCP connections (evicting the oldest idle keep-alive connection first, then the oldest active non-verified connection — pre-header or unverified — before refusing new ones, never evicting verified signed-in requests in flight or the incoming connection), 4 concurrent `createDevice` and `finishWebSignIn` database transactions (500 ms wait), 1 in-flight discovery fetch with a 5 s failure cooldown, cluster-wide single-use pending sign-ins, and 8 concurrent sign-in provider exchanges (ordered wait up to 2 s, queue cap 16).
+The server talks to the identity provider only over HTTPS, except plain HTTP on `localhost`, `127.0.0.1` or `::1` when `identity.issuer` itself uses plain HTTP on loopback, and refuses back-channel redirects. Per `api` replica, the server enforces a 10 s header read timeout, 15 s request read timeout, 20 s `signInReturn` backend deadline, 30 s write timeout, 32 KiB header ceiling, 1,024 concurrent TCP connections (evicting the oldest idle keep-alive connection first, then the oldest active non-verified connection — pre-header or unverified — before refusing new ones, never evicting verified signed-in requests in flight or the incoming connection), 4 concurrent `createDevice` and `finishWebSignIn` database transactions (500 ms wait), 4 concurrent `startTvSignIn` and `finishTvSignIn` requests (500 ms wait), 1 in-flight discovery fetch with a 5 s failure cooldown, cluster-wide single-use pending sign-ins, and 8 concurrent sign-in provider exchanges (ordered wait up to 2 s, queue cap 16).
+
+## Approving a TV
+
+A TV shows a short code and where to approve it: `{publicAddress}/tv`, Octave Web's approval page. The person opens that page in a browser where they can use a passkey, or approves the code from Octave's phone app. Nothing is typed on the TV. Once approved, the TV is signed in as that person.
+
+### The browser check
+
+Approving from a browser asks the provider for proof just then (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`, as web sign-in does), on a trip of its own; the proof approves that one code, once, from that browser, within a minute. It is a check, not a guarantee. On PocketID:
+
+- In Chromium and Firefox against PocketID 2.19.3, PocketID asked for the passkey on every approval, also a few seconds after the browser signed in with one.
+- Someone at a browser still signed in to PocketID can add a passkey of their own there and pass.
+- A shorter PocketID session narrows the second: PocketID's Session Duration setting (60 minutes by default) is how long a browser left signed in there stays signed in unattended. It does nothing about the first.
+- PocketID 2.19.3 records each added passkey in its audit log as **Passkey Added**, with the passkey's name, the address and the browser it came from. The person sees their own under Settings, Audit Log; an admin sees everyone's on its Global tab. The entry was seen through PocketID 2.19.3's admin API.
+
+A proof that fails, or that the person leaves unfinished at the provider, approves nothing; it ends by itself, and so does the TV's code.
+
+A browser that isn't signed in at jellyscale yet is asked twice when it approves a TV: once to sign in, once to prove it again for the TV. PocketID 2.19.3 asked for the passkey both times.
+
+### Phones approve without proof
+
+Octave's phone apps approve a code with no proof. That widens the remaining limit under [Staying signed in](#staying-signed-in-and-losing-access): someone at a browser still signed in to the provider can make a phone sign-in with Allow alone, and that phone can approve TVs. Each shows in the device list.
+
+### The device list
+
+- A TV approved this way is listed in `account devices` as `android-tv`, and signed out like any device. It stays signed in until it is signed out, the account is turned off, or the person is shut out at the provider; it has no web sign-in's limits. Its name and app are what the TV said of itself.
+- If the TV never got the answer that signed it in (it was switched off, or the connection dropped), it starts again with a new code, and an unused device is left in the list, whose last use equals its sign-in. Sign it out.
+- A TV can't approve another device.
+
+### Bounds
+
+- A code lives 10 minutes.
+- At most 1,000 codes wait at once, across all replicas. When that is reached, the log says `Failed the TV code bound was reached in startTvSignIn`, TVs show that they can't sign in now and try again by themselves, and strangers can keep it full for as long as they keep trying, plus up to 10 minutes.
+- You may add a per-address request limit on `POST /api/v1/tv-sign-ins` at your proxy. It is optional, never required.
+- Each replica handles 4 TV starts and polls at once (500 ms wait), apart from everything else it serves: a flood of them blocks only TV sign-ins, and the TVs turned away are told to try again in a second.
+- An account that tries 10 different codes in 10 minutes that match no TV must wait until its oldest is 10 minutes old before trying another. Each code counts once. A code a TV really held in the last 10 minutes is no miss: one the person already approved, a second tap, or one that ended while they typed it. The count is that account's own: nobody else's tries stop a person approving their own TV.
+
+### Access logs
+
+Access logs hold TV codes: in the paths of `/api/v1/tv-approvals/{code}`, and in the `approve` and `return` queries of a browser's proof. A code alone signs no one in: approving needs a signed-in person, and collecting needs the TV's own secret.
 
 ## Accounts
 

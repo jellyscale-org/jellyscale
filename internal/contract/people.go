@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +120,10 @@ func (server *Server) refuseError(writer http.ResponseWriter, operation string, 
 		return
 	}
 	logPeopleFailure(operation, err)
+	var failure people.Failure
+	if errors.As(err, &failure) && failure.RetryAfter > 0 {
+		writer.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(failure.RetryAfter.Seconds())))))
+	}
 	server.refuse(writer, name, "")
 }
 
@@ -302,8 +308,13 @@ func (server *Server) finishWebReturn(writer http.ResponseWriter, request *http.
 		server.redirectWebFragmentRefusal(writer, request, pending.Return, pending.AppState, "signInReturn", err)
 		return
 	}
-	// Keep the web pending cookie intact so finishWebSignIn can bind the code to it.
-	server.redirectWebFragment(writer, request, pending.Return, pending.AppState, url.Values{"code": {code}})
+	// Keep the web pending cookie intact so finishWebSignIn, or approveTvSignIn
+	// for a proof, can bind the code to it.
+	field := "code"
+	if pending.App == people.TVApprovalApp {
+		field = "proof"
+	}
+	server.redirectWebFragment(writer, request, pending.Return, pending.AppState, url.Values{field: {code}})
 }
 
 func (server *Server) finishPhoneReturn(writer http.ResponseWriter, request *http.Request, pending people.Pending, returnAddress string, query url.Values) {

@@ -24,7 +24,8 @@ Query titles. Put a credential in a link, or where page scripts can read it. Let
 4. A credential belongs to one device. Ending it (sign-out, an account turned off or removed, a changed password) ends what that device is streaming within seconds, on every replica, while the database answers; while it does not, a film already playing may go on for up to ten minutes, nothing new starts and a known sign-out stays refused (D-20261129-sign-out-during-database-outage).
 5. A failed sign-in reveals nothing about which accounts exist, and guessing is bounded without locking the real person out.
 6. A native app sends its credential in a header. Octave Web's sign-in is a cookie page scripts cannot read. Neither is accepted in a link.
-7. A second device, such as a TV, is approved from a device already signed in, by a code both show. A code is short-lived, bounded in number, and approves only for the person who is signed in.
+7. A second device, such as a TV, is approved from a device already signed in, by a code both show. A code is short-lived, bounded in number, and approves only for the person who is signed in. A phone app approves as it is; a browser only with a fresh proof from the provider. A TV never approves another device.
 8. Strong sign-in (passkeys, second factors) is the identity provider's. jellyscale adds none of its own.
 9. Hiding tracks is per profile and removes nothing: a hidden track still plays when named, and a film is never left without sound.
 10. One person's limits and history never show in a group.
+11. A web sign-in and a fresh proof are separate trips to the provider. One proof is never used for two actions.

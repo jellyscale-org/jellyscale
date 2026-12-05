@@ -34,9 +34,10 @@ func (refusal Refusal) Error() string { return string(refusal) }
 // reached bound, with what the log may say of why: fixed words, never a
 // request's, the provider's or a library's text.
 type Failure struct {
-	Refusal Refusal
-	Cause   string
-	Bound   string // Optional counted bound cause logged alongside Cause.
+	Refusal    Refusal
+	Cause      string
+	Bound      string        // Optional counted bound cause logged alongside Cause.
+	RetryAfter time.Duration // When a bound lets the caller try again, if it says.
 }
 
 func (failure Failure) Error() string { return string(failure.Refusal) + ": " + failure.Cause }
@@ -93,6 +94,7 @@ type Service struct {
 	discoveryErr     error
 	exchangeGate     *fifoGate
 	createDeviceGate *fifoGate
+	tvGate           *fifoGate
 }
 
 // New makes the service. The provider is not asked for anything until it is
@@ -121,6 +123,7 @@ func New(pool *pgxpool.Pool, settings Settings) (*Service, error) {
 		client:           client,
 		exchangeGate:     newFIFOGate(exchangeConcurrency, exchangeQueueLimit),
 		createDeviceGate: newFIFOGate(createDeviceMaxConns, 0),
+		tvGate:           newFIFOGate(tvGateMaxConns, 0),
 	}, nil
 }
 

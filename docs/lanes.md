@@ -25,6 +25,7 @@ Three lanes build side by side (D-20261128-build-lanes-approved). These rules ke
 ## Contract
 
 - `internal/contract/v1/<domain>.json` holds that domain's paths, schemas and reasons. `v1/contract.json` holds only `info`, the actions and the shared reasons.
+- The server serves only `/api`. A page of Octave Web is named only as `publicAddress` plus a path agreed with Octave, such as `/tv`, and an address the server gives out is built from `publicAddress`, never from the request's host.
 - The server joins them at start. It refuses to start on a name defined twice (operation, path and method, schema, reason), an operation with no handler or a handler with no operation, or an unknown `x-who-may-call`.
 
 ## Database
@@ -52,6 +53,7 @@ Three lanes build side by side (D-20261128-build-lanes-approved). These rules ke
 | Configuration keys | dotted, `camelCase` parts |
 | Identifiers in the contract | opaque strings: `id`, `titleId` |
 | Times | RFC 3339 UTC, `addedAt`; SQL `timestamptz`, `added_at` |
+| App values | `<platform>-<form>`: `android-mobile`, `android-tv`, `apple-mobile`, `web` |
 | Lengths and positions | whole milliseconds, `positionMs`; SQL `position_ms` |
 
 A folder or bucket films are kept in is a **location** in code, configuration and the contract. **Place** means only where a person stopped.
