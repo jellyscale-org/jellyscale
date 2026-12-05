@@ -16,40 +16,80 @@ import (
 // A link secret is 32 bytes as unpadded base64url.
 var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-// Report keeps the device's playback live at the position, on the version's own
-// clock, and keeps it as the viewer's place. A playback that has ended refuses
-// with why, and its position is still the place. One that fell silent has ended:
-// the same statement records its end, so no later report revives it.
+// Report keeps the device's playback live and, when the position, on the
+// version's own clock, has moved, moves the playback and the viewer's place there. A
+// playback that has ended refuses with why, and its position still moves the
+// place unless another playback has moved it since. One that fell silent has
+// ended: the same statement records its end, so no later report revives it. A
+// position no film reaches is refused and changes nothing.
 func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64) error {
 	if !idShape.MatchString(playbackID) {
 		return Ended
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	var live bool
-	var because, profileID, titleID string
-	var fileStart int64
-	err := service.Pool.QueryRow(ctx, `UPDATE playbacks SET
-			reported_at = CASE WHEN `+liveSQL(4)+` THEN now() ELSE reported_at END,
-			position_ms = CASE WHEN `+liveSQL(4)+` THEN $3 ELSE position_ms END,
-			ended_because = CASE WHEN `+liveSQL(4)+` THEN NULL WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
-			ended_at = CASE WHEN `+liveSQL(4)+` THEN NULL ELSE COALESCE(ended_at, `+silentEndSQL(4)+`) END
-		WHERE id = $1::uuid AND device_id = $2::uuid
-		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), profile_id::text, title_id::text, file_start_ms`,
-		playbackID, deviceID, positionMs, service.silenceMs()).Scan(&live, &because, &profileID, &titleID, &fileStart)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Ended
-	}
+	var refusal Refusal
+	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+		var err error
+		refusal, err = service.report(ctx, tx, deviceID, playbackID, positionMs)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if err := place.Record(ctx, service.Pool, profileID, titleID, max(0, positionMs-fileStart)); err != nil {
-		return err
+	if refusal != "" {
+		return refusal
+	}
+	return nil
+}
+
+// report is Report's one transaction. The playback's row is held from the
+// first statement, so two reports of one playback land in the order the
+// database took them, and the place's time is read only once it is held.
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64) (Refusal, error) {
+	var move place.Move
+	var fileStart, lastPosition int64
+	var length *int64
+	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, file_start_ms, COALESCE(position_ms, file_start_ms), length_ms
+		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
+		playbackID, deviceID).Scan(&move.ProfileID, &move.TitleID, &fileStart, &lastPosition, &length)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Ended, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if positionMs > fileStart+furthest.Milliseconds() {
+		return Invalid, nil
+	}
+	moved := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
+	var live bool
+	var because string
+	err = tx.QueryRow(ctx, `UPDATE playbacks SET
+			reported_at = CASE WHEN `+liveSQL(4)+` THEN now() ELSE reported_at END,
+			position_ms = CASE WHEN `+liveSQL(4)+` AND $3 THEN $2 ELSE position_ms END,
+			moved_at = CASE WHEN `+liveSQL(4)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
+			ended_because = CASE WHEN `+liveSQL(4)+` THEN NULL WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
+			ended_at = CASE WHEN `+liveSQL(4)+` THEN NULL ELSE COALESCE(ended_at, `+silentEndSQL(4)+`) END
+		WHERE id = $1::uuid
+		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
+		playbackID, positionMs, moved, service.silenceMs()).Scan(&live, &because, &move.At)
+	if err != nil {
+		return "", err
+	}
+	if moved {
+		move.PositionMs = max(0, positionMs-fileStart)
+		if length != nil {
+			move.LengthMs = *length
+		}
+		if err := place.Record(ctx, tx, move); err != nil {
+			return "", err
+		}
 	}
 	if live {
-		return nil
+		return "", nil
 	}
-	return endedBecause(because)
+	return endedBecause(because), nil
 }
 
 // End ends the device's playback. Ending one that has already ended, or one the
@@ -118,7 +158,7 @@ func (service *Service) EndBecause(ctx context.Context, playbackID string, reaso
 }
 
 // endedBecause is the refusal a report gets for how its playback ended.
-func endedBecause(because string) error {
+func endedBecause(because string) Refusal {
 	switch Refusal(because) {
 	case FilmChanged, FilmGone:
 		return Refusal(because)

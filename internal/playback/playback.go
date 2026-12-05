@@ -26,6 +26,7 @@ const (
 	Ended            Refusal = "playback-ended"
 	FilmChanged      Refusal = "film-changed"
 	FilmGone         Refusal = "film-gone"
+	Invalid          Refusal = "invalid-request"
 )
 
 const (
@@ -38,6 +39,12 @@ const (
 	// perDevice is how many live playbacks a device holds; another Play ends its oldest.
 	perDevice    = 8
 	databaseWait = 5 * time.Second
+	// furthest is past the film's first moment by more than any film lasts: a
+	// report of a position beyond it is refused.
+	furthest = 48 * time.Hour
+	// moveMs is how far a report must be from the playback's last move to move
+	// the place, so a paused or idle player's reports never do.
+	moveMs = 1000
 )
 
 var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
