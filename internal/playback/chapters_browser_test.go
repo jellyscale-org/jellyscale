@@ -13,7 +13,7 @@ import (
 	"jellyscale/internal/testenv/browsertest"
 )
 
-// JS-370 criterion 3. In the browser's own video element, a seek to a chapter's
+// In the browser's own video element, a seek to a chapter's
 // start, as the title's details give it, lands where that chapter begins: the
 // picture just before is the chapter before, and just after is the chapter. For
 // films whose own clock starts at zero and at 2 s, MP4 and WebM. Chromium counts

@@ -4,6 +4,7 @@ package playback_test
 
 import (
 	"net/http"
+	"os/exec"
 	"testing"
 )
 
@@ -56,7 +57,7 @@ func (deploy *rig) signInSecondPerson() string {
 	return deploy.signIn()
 }
 
-// JS-370 criteria 1 and 2. One place per person and title: what a report says,
+// One place per person and title: what a report says,
 // counted from where that version's clock starts, is where Play with no start
 // begins on any version of the title and on any of the person's devices. The
 // latest report counts, a rewind included. A start asked for wins and is not a
@@ -108,7 +109,7 @@ func TestPlayWithNoStartStartsAtTheViewersPlaceOnWhicheverVersionPlays(t *testin
 	deploy.wantStart("a position before the clock starts", mine, titleID, short, early)
 }
 
-// JS-370 criteria 1 and 2. A playback that stopped reporting leaves its last
+// A playback that stopped reporting leaves its last
 // position as the place. A report that arrives after a playback ended, by
 // silence or by the app, is still refused and still moves the place, unless the
 // device is signed out. A report on another device's playback moves nothing.
@@ -149,4 +150,29 @@ func TestAReportJustAfterThePlaybackEndedStillMovesThePlaceUnlessSignedOut(t *te
 	wantRefused(t, "a report from a signed-out device", deploy.report(mine, stopped.ID, early+3000),
 		http.StatusUnauthorized, "not-signed-in", "sign-in")
 	deploy.wantStart("after a signed-out device's report", other, titleID, short, early+2000)
+}
+
+// A film whose length can't be read, as a Matroska written to a pipe, has no
+// known end to hold a start to: the start asked for and the viewer's place are
+// kept as they are.
+func TestAFilmOfUnknownLengthKeepsTheStartAskedForAndThePlace(t *testing.T) {
+	piped, err := exec.Command("ffmpeg", "-nostdin", "-v", "error",
+		"-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=4", "-f", "lavfi", "-i", "sine=duration=4",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-f", "matroska", "-").Output()
+	if err != nil {
+		t.Fatalf("ffmpeg: %v", err)
+	}
+	deploy := started(t, map[string][]byte{"Open Tide (2004).mkv": piped})
+	titleID := deploy.filmID("Open Tide")
+	if length := deploy.onlyVersion(titleID).LengthMs; length != 0 {
+		t.Fatalf("the film reads a length of %d ms, and this check needs one with none", length)
+	}
+	asked := startOf(t, piped) + 2000
+
+	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "startMs": asked, "device": phone()})
+	if watching.StartMs != asked {
+		t.Errorf("asked to start at %d: startMs %d", asked, watching.StartMs)
+	}
+	deploy.reached(deploy.credential, watching.ID, asked+500)
+	deploy.wantStart("a place in a film of unknown length", deploy.credential, titleID, "", asked+500)
 }

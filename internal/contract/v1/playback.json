@@ -1198,7 +1198,7 @@
           },
           "startMs": {
             "type": "integer",
-            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is taken as fileStartMs; past the version's end is taken as its end. Without it the viewer's place in the title, whichever version they watched, and the version's own start when they have none."
+            "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is taken as fileStartMs; past the version's end is taken as its end, when its length is known. Without it the viewer's place in the title, whichever version they watched, and the version's own start when they have none."
           },
           "device": {
             "$ref": "#/components/schemas/DeviceStatement"

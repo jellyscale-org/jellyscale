@@ -110,7 +110,11 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 	if err != nil {
 		return Started{}, err
 	}
-	start := min(max(from, fileStart), fileStart+lengthOf(chosen.version))
+	start := max(from, fileStart)
+	// A version of unknown length has no end to hold the start to.
+	if length := chosen.version.LengthMs; length != nil {
+		start = min(start, fileStart+*length)
+	}
 	started := answer(request, chosen, asked, start)
 	secret, hash, err := newSecret()
 	if err != nil {
