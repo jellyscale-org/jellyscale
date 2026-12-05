@@ -58,7 +58,8 @@ func posterLink(entry finding.Entry) *string {
 }
 
 func findingViewer(request *http.Request) finding.Viewer {
-	return finding.Viewer{AccountID: viewerOf(request).AccountID}
+	viewer := viewerOf(request)
+	return finding.Viewer{AccountID: viewer.AccountID, ProfileID: viewer.ProfileID}
 }
 
 func listing(operation string, kind finding.Kind, field string, shape func(finding.Entry) any) handler {
@@ -145,25 +146,32 @@ func listQuery(rawQuery string) (finding.Query, bool) {
 	if !ok {
 		return finding.Query{}, false
 	}
-	query := finding.Query{Sort: "name", Order: "asc", Limit: defaultLimit}
+	query := finding.Query{Sort: "name", Order: "asc"}
 	if given, sent := values["sort"]; sent {
 		query.Sort = given[0]
 	}
 	if given, sent := values["order"]; sent {
 		query.Order = given[0]
 	}
+	query.From, query.Limit, ok = pageOf(values)
+	return query, ok
+}
+
+// pageOf reads where a page starts and how many entries it may hold.
+func pageOf(values url.Values) (from string, limit int, ok bool) {
+	limit = defaultLimit
 	if given, sent := values["from"]; sent {
-		query.From = given[0]
-		if query.From == "" {
-			return finding.Query{}, false
+		from = given[0]
+		if from == "" {
+			return "", 0, false
 		}
 	}
 	if given, sent := values["limit"]; sent {
-		limit, err := strconv.Atoi(given[0])
-		if err != nil || strconv.Itoa(limit) != given[0] {
-			return finding.Query{}, false
+		number, err := strconv.Atoi(given[0])
+		if err != nil || strconv.Itoa(number) != given[0] {
+			return "", 0, false
 		}
-		query.Limit = limit
+		limit = number
 	}
-	return query, true
+	return from, limit, true
 }

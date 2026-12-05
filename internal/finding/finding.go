@@ -24,9 +24,10 @@ var ErrInvalid = errors.New("invalid list request")
 // ErrListChanged is a cursor that names a place in an order this server no longer lists in.
 var ErrListChanged = errors.New("the list's order changed")
 
-// Viewer is who titles are read for. Every account may see the whole collection,
-// so nothing is narrowed by it yet; no read is made without one.
-type Viewer struct{ AccountID string }
+// Viewer is who titles are read for: an account, and the profile whose history
+// is theirs. Every account may see the whole collection, so nothing is narrowed
+// by it yet; no read is made without one.
+type Viewer struct{ AccountID, ProfileID string }
 
 // Kind is what a list holds.
 type Kind string

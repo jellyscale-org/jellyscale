@@ -6,8 +6,8 @@ One history per person and title, and what "played", "continue" and "next episod
 
 - **Place:** where a person stopped in a title.
 - **Played:** the person has watched it.
-- **Continue watching:** titles in progress and each show's next unplayed episode.
-- **Next episode:** what follows the last one a person played in a show.
+- **Continue watching:** titles stopped part-way and each show's next episode, specials aside.
+- **Next episode:** the regular episode after the one a person last watched to its end, in the show's order.
 
 ## Must not
 
@@ -20,3 +20,4 @@ Know devices, playbacks or HTTP. Show one person another's history.
    - 2a. A place's time is the database's, read after the write holds its playback's row (`clock_timestamp()`, never `now()` or an app's clock), so the report the database took last that moved the place wins. A report that doesn't move its playback's position doesn't write the place. A report after its playback ended carries the time that playback last moved the place.
 3. Taking a title off Continue watching keeps its place; it returns when watched again.
 4. Continue watching is the same on every device.
+5. A special is never a show's next episode and never moves it; one stopped part-way is listed on its own.
