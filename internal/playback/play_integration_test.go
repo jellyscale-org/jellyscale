@@ -233,8 +233,8 @@ func TestPlayChoosesAVersionThatPlaysAsItIsThenTheLargerPicture(t *testing.T) {
 }
 
 // Criterion 1. Play starts where the app asks, on the version's own clock: a
-// start before the film's clock begins is refused, and one past its end is
-// taken as the end.
+// start before the film's clock begins is taken as its beginning, never refused,
+// and one past its end is taken as the end.
 func TestPlayStartsWhereTheAppAsks(t *testing.T) {
 	// The film's own clock starts at 2 s, less the sound's priming on some ffmpeg.
 	late := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=olive:size=320x180:rate=24:duration=2",
@@ -260,9 +260,12 @@ func TestPlayStartsWhereTheAppAsks(t *testing.T) {
 	if got.StartMs != start+film.LengthMs {
 		t.Errorf("asked to start past the end: startMs %d, want its end, %d", got.StartMs, start+film.LengthMs)
 	}
-	wantRefused(t, "a start before the film's clock begins",
-		deploy.play(deploy.credential, map[string]any{"titleId": titleID, "startMs": 1000, "device": phone()}),
-		http.StatusBadRequest, "invalid-request", "update-app")
+	for _, before := range []int64{1000, 0} {
+		deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "startMs": before, "device": phone()}), http.StatusCreated, &got)
+		if got.StartMs != start {
+			t.Errorf("asked to start at %d, before the film's clock begins: startMs %d, want its start, %d", before, got.StartMs, start)
+		}
+	}
 }
 
 // Criterion 2. A disc image or a disc folder is refused as a kind that can't be
