@@ -5,7 +5,6 @@ package people_test
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -313,10 +312,4 @@ func awaitStep(t *testing.T, what string, held <-chan struct{}, answers <-chan i
 	case <-time.After(reachBound):
 		t.Fatalf("%s: the statement the check holds was not reached within %v", what, reachBound)
 	}
-}
-
-// freeAddress is a loopback address nothing listens on, for a replica a check starts behind a proxy.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	return fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t))
 }

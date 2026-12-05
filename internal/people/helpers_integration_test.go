@@ -38,9 +38,10 @@ type deployment struct {
 	provider      *pocketid.Provider
 	client        string // the server's client id at the provider
 	publicAddress string // where the browser reaches the server
+	public        *servertest.Address
 	secret        string // the server's client secret at the provider
 	env           []string
-	lines         []string // the configuration, line by line; line 1 is listen
+	lines         []string // the configuration, line by line; line 1 is listen, on a port of the server's choosing
 	config        string   // the configuration file
 	viewers       string   // group id: who may sign in at the provider
 	operators     string   // group id: who is an operator
@@ -54,13 +55,12 @@ func newDeployment(t *testing.T) *deployment {
 	deploy := &deployment{t: t, db: db, provider: provider, members: map[string][]string{}}
 	deploy.viewers = provider.CreateGroup("viewers")
 	deploy.operators = provider.CreateGroup("operators")
-	listen := fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t))
-	publicAddress := "http://" + listen
-	deploy.publicAddress = publicAddress
-	deploy.client, deploy.secret = provider.CreateClient(publicAddress+"/api/v1/sign-in/return", deploy.viewers)
+	deploy.public = servertest.HoldPublicAddress(t)
+	deploy.publicAddress = deploy.public.URL
+	deploy.client, deploy.secret = provider.CreateClient(deploy.publicAddress+"/api/v1/sign-in/return", deploy.viewers)
 	deploy.env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", deploy.secret)
-	deploy.lines = servertest.Settings(t, db, listen)
-	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", publicAddress)
+	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
+	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", deploy.publicAddress)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", provider.Issuer)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.clientId", deploy.client)
 	deploy.config = servertest.ConfigFile(t, deploy.lines)
@@ -104,16 +104,16 @@ func (deploy *deployment) outsider(name string) string {
 	return deploy.provider.CreateUser(name, name+"@example.test")
 }
 
-// serve starts a replica of the server on the deployment's database, and returns its address.
+// serve starts a replica of the server on the deployment's database, at the
+// address the provider returns to, and returns that address.
 func (deploy *deployment) serve() (string, *servertest.Process) {
-	process, base := servertest.Serve(deploy.t, deploy.env, deploy.config)
+	process, base := deploy.public.Serve(deploy.t, deploy.env, deploy.config)
 	return base, process
 }
 
 // replica starts one more replica of the server on the same database, on its own port.
 func (deploy *deployment) replica() (string, *servertest.Process) {
-	listen := fmt.Sprintf("listen = 127.0.0.1:%d", servertest.ClosedPort(deploy.t))
-	process, base := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, servertest.WithLine(deploy.lines, 0, listen)))
+	process, base := servertest.Serve(deploy.t, deploy.env, deploy.config)
 	return base, process
 }
 
