@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -90,7 +89,7 @@ func TestASignInGoesThroughWhileAReplicaIsFrozenHoldingTheAccount(t *testing.T) 
 func TestAReplicaResumedAfterAnotherRenewedKeepsTheNewerToken(t *testing.T) {
 	provider := newFakeProvider(t)
 	deploy := newFakeDeployment(t, provider)
-	base, proxy, frozen := deploy.startThroughProxy(strings.TrimPrefix(deploy.publicAddress, "http://"))
+	base, proxy, frozen := deploy.startThroughProxy(deploy.public.Serve)
 	const subject = "frozen-token"
 	provider.signIn(t, base, subject, "android-mobile")
 	claims := idClaims(provider.URL, subject, "", time.Now().Add(5*time.Minute))

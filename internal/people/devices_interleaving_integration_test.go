@@ -14,7 +14,7 @@ import (
 func TestASignOutHeldBeforeItsLockAnswersNotSignedInWhenTheDeviceEndedFirst(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	heldBase, replica := deploy.serveThroughProxy(freeAddress(t))
+	heldBase, replica := deploy.serveThroughProxy()
 	credential, _ := signIn(t, base, deploy.provider.Person(deploy.viewer("viewer-a")))
 	held, release := holdStatement(t, replica, "accounts WHERE id = $1 FOR UPDATE")
 
@@ -43,7 +43,7 @@ func TestASignOutHeldBeforeItsLockAnswersNotSignedInWhenTheDeviceEndedFirst(t *t
 func TestTwoDevicesSigningEachOtherOutEndOnlyTheFirstAndTheHeldOneIsRefused(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
-	heldBase, replica := deploy.serveThroughProxy(freeAddress(t))
+	heldBase, replica := deploy.serveThroughProxy()
 	person := deploy.provider.Person(deploy.viewer("viewer-a"))
 	first, _ := signIn(t, base, person)
 	second := signInAs(t, base, person, "apple-mobile", nil)

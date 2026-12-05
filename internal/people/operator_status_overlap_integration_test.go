@@ -4,6 +4,8 @@ package people_test
 
 import (
 	"testing"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // A sign-in that learned its answer wholly before a newer sign-in did, and
@@ -55,7 +57,7 @@ func TestASignInLearnedEarlierNeverReplacesANewerRenewal(t *testing.T) {
 	// A replica ready to renew the moment it is let: what holds the sign-in's
 	// apply has only seconds. It keeps the right to check, so the replica that
 	// takes the sign-in runs no check whose statements could be held instead.
-	_, renewNow := deploy.serveWithChecksHeld(freeAddress(t))
+	_, renewNow := deploy.serveWithChecksHeld(servertest.Serve)
 	base, proxy := deploy.servePublicThroughProxy()
 
 	older := beginAt(t, base)
