@@ -7,7 +7,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,7 +26,7 @@ func TestReadingAFilmReadsTheKeyframeIndexACopyIsCutOn(t *testing.T) {
 		t.Helper()
 		file := filepath.Join(dir, name)
 		args := append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=2"}, encoder...)
-		if out, err := exec.Command("ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
+		if out, err := testenv.Command(t, "ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
 			t.Fatalf("this test needs ffmpeg with the encoders it names: %v: %s", err, out)
 		}
 		info, err := os.Stat(file)

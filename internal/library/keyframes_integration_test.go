@@ -12,7 +12,6 @@ import (
 	"math"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,7 +44,7 @@ func makeFilm(t *testing.T, name string, extra ...string) string {
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=90",
 		"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0", "-force_key_frames", capturedKeyframes,
 		"-c:a", "ac3"}, extra...)
-	if out, err := exec.Command("ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
+	if out, err := testenv.Command(t, "ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 	return file
@@ -54,7 +53,7 @@ func makeFilm(t *testing.T, name string, extra ...string) string {
 // packetKeyframes lists the keyframes the slow way, by reading every packet.
 func packetKeyframes(t *testing.T, file string) []int64 {
 	t.Helper()
-	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", file).Output()
+	out, err := testenv.Command(t, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", file).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +426,7 @@ func TestKeyframesRefuseASumThatOverflowsTicks(t *testing.T) {
 	testenv.FFmpeg(t)
 	file := filepath.Join(t.TempDir(), "sum.mp4")
 	// The late start of the video makes an empty edit; the keyframe at sample 215.
-	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-itsoffset", "1", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=10",
+	if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-itsoffset", "1", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=10",
 		"-c:v", "libx264", "-x264-params", "bframes=0:scenecut=0", "-force_key_frames", "8.9166", file).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
@@ -463,7 +462,7 @@ func TestVideoEndIsWhereTheLastFrameEnds(t *testing.T) {
 				args := append([]string{"-nostdin", "-v", "error", "-y"}, input...)
 				args = append(args, "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
 					"-force_key_frames", capturedKeyframes, "-c:a", "ac3", file)
-				if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+				if out, err := testenv.Command(t, "ffmpeg", args...).CombinedOutput(); err != nil {
 					t.Fatalf("ffmpeg: %v: %s", err, out)
 				}
 				keyframes := packetKeyframes(t, file)
@@ -472,7 +471,7 @@ func TestVideoEndIsWhereTheLastFrameEnds(t *testing.T) {
 					t.Fatal(err)
 				}
 				// Every packet, the slow way: the last frame shown plus one frame.
-				out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file).Output()
+				out, err := testenv.Command(t, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file).Output()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -543,7 +542,7 @@ func TestReadingSkipsTheVideoEndOfAFilmItCannotCut(t *testing.T) {
 		t.Run(container, func(t *testing.T) {
 			dir := t.TempDir()
 			file := filepath.Join(dir, "long."+container)
-			if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y",
+			if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
 				"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=60",
 				"-c:v", "libx264", "-preset", "ultrafast", "-g", "100000", "-keyint_min", "100000", "-sc_threshold", "0", file).CombinedOutput(); err != nil {
 				t.Fatalf("ffmpeg: %v: %s", err, out)

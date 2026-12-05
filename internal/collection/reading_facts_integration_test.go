@@ -4,7 +4,6 @@ package collection_test
 
 import (
 	"fmt"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -230,7 +229,7 @@ func TestEachKindOfHDRIsKnown(t *testing.T) {
 func packetsOf(t *testing.T, body []byte, extension string) (keyframes []int64, end int64) {
 	t.Helper()
 	path := madeText(t, "film"+extension, string(body))
-	output, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
+	output, err := testenv.Command(t, "ffprobe", "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "packet=pts_time,duration_time,flags", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		t.Fatalf("ffprobe: %v", err)

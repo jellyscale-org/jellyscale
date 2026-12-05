@@ -24,6 +24,8 @@ import (
 
 	"jellyscale/internal/media"
 	"jellyscale/internal/testenv/servertest"
+
+	"jellyscale/internal/testenv"
 )
 
 // readBound only ends a wait that never comes. A right build reads these films in
@@ -35,7 +37,7 @@ func madeFilm(t *testing.T, extension string, args ...string) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "made"+extension)
 	full := append([]string{"-nostdin", "-v", "error", "-y"}, args...)
-	if output, err := exec.Command("ffmpeg", append(full, out)...).CombinedOutput(); err != nil {
+	if output, err := testenv.Command(t, "ffmpeg", append(full, out)...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg %v: %v: %s", args, err, output)
 	}
 	return fileBytes(t, out)

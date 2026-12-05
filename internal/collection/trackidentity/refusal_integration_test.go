@@ -33,6 +33,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/library"
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -85,7 +86,7 @@ func start(t *testing.T, settings ...string) *deployment {
 
 func (deploy *deployment) write(color, language string) {
 	deploy.t.Helper()
-	output, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c="+color+":size=320x180:rate=24:duration=2",
+	output, err := testenv.Command(deploy.t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c="+color+":size=320x180:rate=24:duration=2",
 		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
 		"-metadata:s:a:0", "language="+language, "-f", "matroska", deploy.film).CombinedOutput()
 	if err != nil {

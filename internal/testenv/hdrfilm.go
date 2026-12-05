@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 )
@@ -67,8 +66,8 @@ func MakeHDRFilm(out string, f HDRFilm) error {
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
-	if output, err := exec.Command("ffmpeg", append(args, target)...).CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg: %w: %s", err, output)
+	if err := runFixture("ffmpeg", append(args, target)...); err != nil {
+		return err
 	}
 	if f.HDR10Plus {
 		if err := addHDR10Plus(target); err != nil {
@@ -100,9 +99,9 @@ var hdr10PlusSEI, _ = hex.DecodeString("4e010438b5003c0001040140000c8007d003e801
 func addHDR10Plus(path string) error {
 	raw := path + ".hevc"
 	defer os.Remove(raw)
-	if output, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path,
-		"-map", "0:v", "-c", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", raw).CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg: %w: %s", err, output)
+	if err := runFixture("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path,
+		"-map", "0:v", "-c", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", raw); err != nil {
+		return err
 	}
 	data, err := os.ReadFile(raw)
 	if err != nil {
@@ -128,9 +127,9 @@ func addHDR10Plus(path string) error {
 	// would read 23.9998: set them, in the timescale the first encode had.
 	muxed := path + ".plus.mp4"
 	defer os.Remove(muxed)
-	if output, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-framerate", "24", "-i", raw, "-i", path,
-		"-map", "0:v", "-map", "1:a", "-c", "copy", "-bsf:v", "setts=ts=N/(24*TB)", "-tag:v", "hvc1", "-video_track_timescale", "12288", "-metadata:s:a:0", "language=eng", muxed).CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg: %w: %s", err, output)
+	if err := runFixture("ffmpeg", "-nostdin", "-v", "error", "-y", "-framerate", "24", "-i", raw, "-i", path,
+		"-map", "0:v", "-map", "1:a", "-c", "copy", "-bsf:v", "setts=ts=N/(24*TB)", "-tag:v", "hvc1", "-video_track_timescale", "12288", "-metadata:s:a:0", "language=eng", muxed); err != nil {
+		return err
 	}
 	return os.Rename(muxed, path)
 }

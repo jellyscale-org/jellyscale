@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -60,7 +59,7 @@ func encodedClip(t *testing.T, file string, encoder []string, starts ...int) {
 	args := append([]string{"-nostdin", "-v", "error", "-y", "-itsoffset", "2", "-f", "lavfi",
 		"-i", "color=c=black:size=320x180:rate=10:duration=60,geq=lum='if(lt(T,19),50,200)':cb=128:cr=128", "-i", metaFile,
 		"-map", "0:v", "-map_metadata", "1", "-map_chapters", "1", "-c:v", "libx264", "-preset", "ultrafast", "-g", "10"}, encoder...)
-	out, err := exec.Command("ffmpeg", append(args, file)...).CombinedOutput()
+	out, err := testenv.Command(t, "ffmpeg", append(args, file)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
@@ -862,7 +861,7 @@ func TestChapterImagesAreNotQueuedForAFileWithoutVideo(t *testing.T) {
 	if err := os.WriteFile(meta, []byte(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=5\ntitle=A\n[CHAPTER]\nTIMEBASE=1/1\nSTART=5\nEND=10\ntitle=B\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=10", "-i", meta,
+	out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=10", "-i", meta,
 		"-map", "0:a", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)

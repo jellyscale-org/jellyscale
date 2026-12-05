@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -75,7 +74,7 @@ func TestAnMP4WithABrokenChapterTableIsReadAsFFprobeReadsIt(t *testing.T) {
 				t.Errorf("fingerprinting it failed: %v; want a fingerprint, or none", err)
 			}
 			probe, err := quietRead(films, object)
-			if exec.Command("ffprobe", "-v", "error", "-show_streams", "-show_chapters", file).Run() != nil {
+			if testenv.Command(t, "ffprobe", "-v", "error", "-show_streams", "-show_chapters", file).Run() != nil {
 				if !errors.Is(err, ErrInvalidData) {
 					t.Fatalf("ffprobe can't read it, and reading it ended with %v; want invalid data", err)
 				}
@@ -150,14 +149,14 @@ func TestAPQStreamThatBeginsBetweenKeyframesIsRead(t *testing.T) {
 			whole := filepath.Join(t.TempDir(), "whole.mkv")
 			cut := filepath.Join(t.TempDir(), "cut.mkv")
 			for _, made := range [][]string{append(args, whole), {"-i", whole, "-c", "copy", "-bsf:v", `noise=drop=lt(n\,10)`, cut}} {
-				if out, err := exec.Command("ffmpeg", append([]string{"-nostdin", "-v", "error"}, made...)...).CombinedOutput(); err != nil {
+				if out, err := testenv.Command(t, "ffmpeg", append([]string{"-nostdin", "-v", "error"}, made...)...).CombinedOutput(); err != nil {
 					t.Fatalf("ffmpeg: %v: %s", err, out)
 				}
 			}
 			films, object := written(t, "cut.mkv", fileBytesForParity(t, cut))
 			// Whether that packet decodes by itself differs between decoders and
 			// versions of ffmpeg; that it is no keyframe doesn't.
-			first, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+			first, err := testenv.Command(t, "ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
 				"-show_entries", "packet=flags", "-of", "csv=p=0", cut).Output()
 			if err != nil || len(first) == 0 || bytes.HasPrefix(first, []byte("K")) {
 				t.Fatalf("the fixture begins with a packet flagged %q (%v); want one that is no keyframe", first, err)

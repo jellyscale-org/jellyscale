@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -22,7 +21,7 @@ func TestProbeReportsVideoDuration(t *testing.T) {
 	testenv.FFmpeg(t)
 	for _, name := range []string{"long-audio.mp4", "long-audio.mkv"} {
 		file := filepath.Join(t.TempDir(), name)
-		out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y",
+		out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
 			"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=2",
 			"-f", "lavfi", "-i", "sine=frequency=440:duration=5",
 			"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", file).CombinedOutput()
@@ -72,7 +71,7 @@ func TestProbeRecordsLevelFieldOrderAndRange(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "v.mkv")
 		args := append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x92:rate=10:duration=1",
 			"-c:v", "libx264", "-preset", "ultrafast"}, c.args...)
-		if out, err := exec.Command("ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
+		if out, err := testenv.Command(t, "ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: ffmpeg: %v: %s", c.name, err, out)
 		}
 		probe, err := ProbeInput(context.Background(), file)
@@ -105,7 +104,7 @@ func TestProbeRecordsBitDepth(t *testing.T) {
 		depth  int
 	}{{"yuv420p", 8}, {"yuv420p10le", 10}} {
 		file := filepath.Join(t.TempDir(), "v.mkv")
-		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x92:rate=10:duration=1",
+		if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x92:rate=10:duration=1",
 			"-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", c.pixFmt, file).CombinedOutput(); err != nil {
 			t.Fatalf("%s: ffmpeg: %v: %s", c.pixFmt, err, out)
 		}
@@ -132,7 +131,7 @@ func TestProbeRecordsImageSubtitles(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "film.mkv")
-	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=1",
+	if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=1",
 		"-fix_sub_duration", "-i", sup, "-map", "0:v", "-map", "1", "-map", "1", "-map", "1", "-c:v", "libx264", "-preset", "ultrafast",
 		"-c:s:0", "copy", "-c:s:1", "dvdsub", "-c:s:2", "dvbsub", "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default+forced", file).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
@@ -211,7 +210,7 @@ func TestProbeRecordsAudioBitrate(t *testing.T) {
 		args := append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=2",
 			"-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:v", "libx264", "-preset", "ultrafast"}, c.args...)
 		args[len(args)-1] = filepath.Join(dir, args[len(args)-1])
-		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+		if out, err := testenv.Command(t, "ffmpeg", args...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: ffmpeg: %v: %s", c.name, err, out)
 		}
 		probe, err := ProbeInput(context.Background(), args[len(args)-1])
@@ -258,7 +257,7 @@ func chapteredFilm(t *testing.T, file string, extra ...string) {
 	args := append([]string{"-nostdin", "-v", "error", "-y"}, extra...)
 	args = append(args, "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=60", "-i", meta,
 		"-map", "0:v", "-map_metadata", "1", "-map_chapters", "1", "-c:v", "libx264", "-preset", "ultrafast", file)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+	if out, err := testenv.Command(t, "ffmpeg", args...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 }
@@ -296,7 +295,7 @@ func TestProbeReadsChapters(t *testing.T) {
 
 	// A file with none has an empty list, not nil: that is how a scan knows it looked.
 	file := filepath.Join(t.TempDir(), "plain.mkv")
-	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=1",
+	if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=1",
 		"-c:v", "libx264", "-preset", "ultrafast", file).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
@@ -320,7 +319,7 @@ func TestProbeReadsQuickTimeChapterTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := filepath.Join(dir, "plain.mp4")
-	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=60",
+	if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=60",
 		"-i", srt, "-map", "0:v", "-map", "1:s", "-c:v", "libx264", "-preset", "ultrafast", "-c:s", "mov_text", plain).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
