@@ -39,7 +39,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -57,7 +57,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -118,11 +118,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -138,7 +138,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -158,7 +158,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/beside-image/segment0
 arg ffmpeg
@@ -203,7 +204,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -221,7 +222,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -284,11 +285,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -304,7 +305,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -324,7 +325,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/burned-text/segment0
 arg ffmpeg
@@ -365,7 +367,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -383,7 +385,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -447,11 +449,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -467,7 +469,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -492,7 +494,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,First
 Dialogue: 0,0:00:21.00,0:00:23.00,Default,,0,0,0,,Later
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/copied/segment0
 arg ffmpeg
@@ -533,7 +536,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -545,7 +548,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -603,11 +606,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg copy
 arg -bsf:a
@@ -617,7 +620,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -637,7 +640,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 === at0/embedded-image-cue-began-before-the-cut/segment0
 arg ffmpeg
 arg -nostdin
@@ -679,7 +683,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -697,7 +701,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -757,11 +761,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -777,7 +781,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -797,7 +801,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/embedded-image-cue-began-in-the-first-second/segment1
 arg ffmpeg
@@ -840,11 +845,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+96)*0.04170833333333333,(n_forced+1)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -860,7 +865,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -880,7 +885,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 4.000000%6.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 3.983146%5.983146
 probe ffmpeg grid
 === at0/embedded-image-cue-lookup-says-unknown/segment0
 arg ffmpeg
@@ -923,7 +929,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -941,7 +947,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1001,11 +1007,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -1021,7 +1027,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1041,7 +1047,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/embedded-image-cue-times-unknown/segment0
 arg ffmpeg
@@ -1084,7 +1091,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -1102,7 +1109,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1162,11 +1169,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -1182,7 +1189,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1202,7 +1209,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/embedded-image-no-cue-showing/segment0
 arg ffmpeg
@@ -1245,7 +1253,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -1263,7 +1271,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1323,11 +1331,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -1343,7 +1351,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1363,7 +1371,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/noaudio/segment0
 arg ffmpeg
@@ -1398,7 +1407,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -1408,7 +1417,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1460,17 +1469,17 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -output_ts_offset
 arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1490,7 +1499,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 === at0/reencoded/segment0
 arg ffmpeg
 arg -nostdin
@@ -1530,7 +1540,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -1548,7 +1558,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1606,11 +1616,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -1626,7 +1636,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1646,7 +1656,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at0/tonemapped/segment0
 arg ffmpeg
@@ -1687,7 +1698,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -1713,7 +1724,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1771,11 +1782,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -colorspace
 arg bt709
 arg -color_primaries
@@ -1799,7 +1810,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1819,7 +1830,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === at7.5/beside-image-no-canvas/segment0
 arg ffmpeg
@@ -1864,7 +1876,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -1882,7 +1894,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1945,11 +1957,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -1965,7 +1977,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -1985,7 +1997,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/beside-image/segment0
 arg ffmpeg
@@ -2032,7 +2045,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -2050,7 +2063,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2115,11 +2128,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -2135,7 +2148,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2155,7 +2168,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/burned-text/segment0
 arg ffmpeg
@@ -2196,7 +2210,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -2214,7 +2228,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2278,11 +2292,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -2298,7 +2312,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2323,7 +2337,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:08.50,0:00:10.50,Default,,0,0,0,,First
 Dialogue: 0,0:00:28.50,0:00:30.50,Default,,0,0,0,,Later
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/copied/segment0
 arg ffmpeg
@@ -2364,7 +2379,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -2376,7 +2391,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2434,11 +2449,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg copy
 arg -bsf:a
@@ -2448,7 +2463,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2468,7 +2483,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 === at7.5/embedded-image-cue-began-before-the-cut/segment0
 arg ffmpeg
 arg -nostdin
@@ -2510,7 +2526,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -2528,7 +2544,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2588,11 +2604,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -2608,7 +2624,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2628,7 +2644,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/embedded-image-cue-began-in-the-first-second/segment1
 arg ffmpeg
@@ -2671,11 +2688,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+96)*0.04170833333333333,(n_forced+1)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -2691,7 +2708,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2711,7 +2728,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 11.500000%13.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 11.483146%13.483146
 probe ffmpeg grid
 === at7.5/embedded-image-cue-lookup-says-unknown/segment0
 arg ffmpeg
@@ -2754,7 +2772,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -2772,7 +2790,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2832,11 +2850,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -2852,7 +2870,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2872,7 +2890,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/embedded-image-cue-times-unknown/segment0
 arg ffmpeg
@@ -2915,7 +2934,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -2933,7 +2952,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -2993,11 +3012,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -3013,7 +3032,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3033,7 +3052,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/embedded-image-no-cue-showing/segment0
 arg ffmpeg
@@ -3076,7 +3096,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -3094,7 +3114,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3154,11 +3174,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -3174,7 +3194,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3194,7 +3214,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/noaudio/segment0
 arg ffmpeg
@@ -3229,7 +3250,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -3239,7 +3260,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3291,17 +3312,17 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -output_ts_offset
 arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3321,7 +3342,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 === at7.5/reencoded/segment0
 arg ffmpeg
 arg -nostdin
@@ -3361,7 +3383,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -3379,7 +3401,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3437,11 +3459,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -3457,7 +3479,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3477,7 +3499,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === at7.5/tonemapped/segment0
 arg ffmpeg
@@ -3518,7 +3541,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -3544,7 +3567,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3602,11 +3625,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -colorspace
 arg bt709
 arg -color_primaries
@@ -3630,7 +3653,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3650,7 +3673,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 27.500000%29.500000
+probe ffprobe frame 7.500000%9.500000
+probe ffprobe frame 27.499146%29.499146
 probe ffmpeg grid
 === atminus0.5/beside-image-no-canvas/segment0
 arg ffmpeg
@@ -3695,7 +3719,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -3713,7 +3737,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3776,11 +3800,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -3796,7 +3820,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3816,7 +3840,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/beside-image/segment0
 arg ffmpeg
@@ -3863,7 +3888,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -3881,7 +3906,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3946,11 +3971,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -3966,7 +3991,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -3986,7 +4011,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/burned-text/segment0
 arg ffmpeg
@@ -4027,7 +4053,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -4045,7 +4071,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4109,11 +4135,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -4129,7 +4155,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4154,7 +4180,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.50,0:00:02.50,Default,,0,0,0,,First
 Dialogue: 0,0:00:20.50,0:00:22.50,Default,,0,0,0,,Later
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/copied/segment0
 arg ffmpeg
@@ -4195,7 +4222,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -4207,7 +4234,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4265,11 +4292,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg copy
 arg -bsf:a
@@ -4279,7 +4306,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4299,7 +4326,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 === atminus0.5/embedded-image-cue-began-before-the-cut/segment0
 arg ffmpeg
 arg -nostdin
@@ -4341,7 +4369,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -4359,7 +4387,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4419,11 +4447,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -4439,7 +4467,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4459,7 +4487,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/embedded-image-cue-began-in-the-first-second/segment1
 arg ffmpeg
@@ -4502,11 +4531,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+96)*0.04170833333333333,(n_forced+1)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -4522,7 +4551,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4542,7 +4571,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 4.000000%6.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 3.983146%5.983146
 probe ffmpeg grid
 === atminus0.5/embedded-image-cue-lookup-says-unknown/segment0
 arg ffmpeg
@@ -4585,7 +4615,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -4603,7 +4633,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4663,11 +4693,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -4683,7 +4713,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4703,7 +4733,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/embedded-image-cue-times-unknown/segment0
 arg ffmpeg
@@ -4746,7 +4777,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -4764,7 +4795,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4824,11 +4855,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -4844,7 +4875,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4864,7 +4895,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/embedded-image-no-cue-showing/segment0
 arg ffmpeg
@@ -4907,7 +4939,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -4925,7 +4957,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -4985,11 +5017,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -5005,7 +5037,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5025,7 +5057,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/noaudio/segment0
 arg ffmpeg
@@ -5060,7 +5093,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -5070,7 +5103,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5122,17 +5155,17 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -output_ts_offset
 arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5152,7 +5185,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 === atminus0.5/reencoded/segment0
 arg ffmpeg
 arg -nostdin
@@ -5192,7 +5226,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -5210,7 +5244,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5268,11 +5302,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -c:a
 arg aac
 arg -b:a
@@ -5288,7 +5322,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5308,7 +5342,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === atminus0.5/tonemapped/segment0
 arg ffmpeg
@@ -5349,7 +5384,7 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
@@ -5375,7 +5410,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5433,11 +5468,11 @@ arg 1500000
 arg -bufsize
 arg 3000000
 arg -x264-params
-arg bframes=2:b-adapt=0:open-gop=0:scenecut=0
+arg bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000
 arg -forced-idr
 arg 1
 arg -force_key_frames
-arg expr:gte(t,n_forced*4)
+arg expr:eq(n,0)+gte((round(t/0.04170833333333333)+480)*0.04170833333333333,(n_forced+5)*4)
 arg -colorspace
 arg bt709
 arg -color_primaries
@@ -5461,7 +5496,7 @@ arg 100
 arg -f
 arg hls
 arg -hls_time
-arg 4
+arg 0.001
 arg -hls_playlist_type
 arg vod
 arg -hls_list_size
@@ -5481,7 +5516,8 @@ arg <dir>/%d.m4s
 arg <dir>/index.m3u8
 dir 
 probe ffprobe timing
-probe ffprobe frame 20.000000%22.000000
+probe ffprobe frame 0.000000%2.000000
+probe ffprobe frame 19.999146%21.999146
 probe ffmpeg grid
 === copycommand/at0/both/restart
 arg ffmpeg

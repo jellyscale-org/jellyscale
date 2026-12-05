@@ -104,6 +104,45 @@ console.log(await get("/api/v1/shows"));
 
 `await get("/api/v1/titles/<id>")` opens a title.
 
+## Press Play
+
+A film's link is a path at the server's own address, under `/api/stream/`, so it needs nothing set up: the `-web` forwarding of `/api` and the emulator's `adb reverse` already cover it. Your app presses Play with `POST /api/v1/playbacks`, saying what its player takes; the contract has the fields.
+
+To try it without an app, stay in the console after finishing the sign-in above and paste this. It puts a video on the page and describes a player that takes H.264 up to 1080p in SDR, with AAC sound, in an MP4:
+
+<!-- play -->
+```js
+const video = document.createElement("video");
+video.controls = true;
+document.body.replaceChildren(video);
+const device = {
+  delivery: ["file"],
+  file: { containers: ["mp4"], choosesAudio: false, subtitles: [] },
+  video: [{ codec: "h264", profiles: ["constrained-baseline", "main", "high"], maxLevel: 52, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60, interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] }],
+  audio: [{ codec: "aac", maxChannels: 2 }],
+};
+const play = async (name) => {
+  const { films } = await get("/api/v1/films");
+  const response = await fetch("/api/v1/playbacks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Jellyscale-Page-Key": pageKey },
+    body: JSON.stringify({ titleId: films.find((film) => film.name === name).id, device }),
+  });
+  const answer = await response.json();
+  console.log(response.status, answer);
+  if (!response.ok) return;
+  video.src = answer.link;
+  await video.play();
+};
+await play("Mubbrelin");
+```
+
+**What to expect:**
+
+- A film this player takes is sent as it is: the answer is `201` with `how.as` of `as-it-is` and a `link`, and the picture starts at once. `Mubbrelin` and `Vessimarq` do. If the browser holds it back, press the video's play button. Use a browser that plays H.264 and AAC, such as Chrome: the snippet says yours does and doesn't check.
+- Any other film is refused with a `reason` and what to do about it (`action`), because nothing is converted yet: `await play("The Polyquorum")` answers `device-cannot-play` (it is not an MP4), `await play("Discavorn")` answers `cannot-play-yet` (a disc image) and `await play("Tornavequ")` answers `film-unreadable`.
+- The snippet sends no reports, so the playback ends, and its link stops working, after two minutes. An app reports every `reportEveryMs`. Press Play again for a new link.
+
 ## Sign in from an Android phone emulator
 
 The server accepts plain HTTP only on `localhost`, so forward the emulator's own `localhost` ports to your machine. Do this again after the emulator restarts:
@@ -141,11 +180,11 @@ All invented, with made-up words for titles, each 30 seconds of test picture and
 | A version that can't be used, and why | Discavorn (a disc image), Tornavequ (not a video) |
 | Shows: seasons, specials, a file of two episodes, an episode with no name | Kestravolt, Nuvellisk |
 
-Dolby Vision here is only labelled as such, with no Dolby Vision data in the picture, so don't judge how a player shows it. Playback is not built yet.
+Dolby Vision here is only labelled as such, with no Dolby Vision data in the picture, so don't judge how a player shows it.
 
 ## If it was killed
 
-A run ended with `kill -9`, or with the machine, can leave the server still running and holding its port, its containers and a folder. While no other copy is running:
+A run ended with `kill -9`, or with the machine, can leave the server's processes still running, its containers and a folder. While no other copy is running:
 
 ```sh
 pkill -f 'jellyscale-dev-[0-9]+/jellyscale '

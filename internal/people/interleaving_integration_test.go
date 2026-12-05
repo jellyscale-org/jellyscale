@@ -5,7 +5,6 @@ package people_test
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -20,16 +19,20 @@ import (
 // Each check here holds one server's statement on its way to Postgres and does
 // the other thing meanwhile, so that the two always meet.
 
-// serveThroughProxy starts a replica at listen whose database connections go
-// through a proxy of its own, and returns its address and the proxy.
-func (deploy *deployment) serveThroughProxy(listen string) (string, *testenv.DBProxy) {
+// starting is how a replica is started: servertest.Serve, on an address of its
+// own, or deploy.public.Serve, at the address the provider returns to.
+type starting func(t *testing.T, env []string, cfg string) (*servertest.Process, string)
+
+// serveThroughProxy starts a replica whose database connections go through a
+// proxy of its own, and returns its address and the proxy.
+func (deploy *deployment) serveThroughProxy() (string, *testenv.DBProxy) {
 	deploy.t.Helper()
-	base, proxy, _ := deploy.startThroughProxy(listen)
+	base, proxy, _ := deploy.startThroughProxy(servertest.Serve)
 	return base, proxy
 }
 
 // startThroughProxy is serveThroughProxy that also returns the replica's process.
-func (deploy *deployment) startThroughProxy(listen string) (string, *testenv.DBProxy, *servertest.Process) {
+func (deploy *deployment) startThroughProxy(serve starting) (string, *testenv.DBProxy, *servertest.Process) {
 	deploy.t.Helper()
 	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
 	host, port, err := net.SplitHostPort(proxy.Addr())
@@ -38,14 +41,15 @@ func (deploy *deployment) startThroughProxy(listen string) (string, *testenv.DBP
 	}
 	lines := servertest.WithSetting(deploy.t, deploy.lines, "database.host", host)
 	lines = servertest.WithSetting(deploy.t, lines, "database.port", port)
-	lines = servertest.WithSetting(deploy.t, lines, "listen", listen)
-	process, base := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
+	process, base := serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
 	return base, proxy, process
 }
 
 // servePublicThroughProxy is serveThroughProxy at the address the provider returns to.
 func (deploy *deployment) servePublicThroughProxy() (string, *testenv.DBProxy) {
-	return deploy.serveThroughProxy(strings.TrimPrefix(deploy.publicAddress, "http://"))
+	deploy.t.Helper()
+	base, proxy, _ := deploy.startThroughProxy(deploy.public.Serve)
+	return base, proxy
 }
 
 // holdStatement keeps the first statement holding text from reaching Postgres
@@ -112,7 +116,7 @@ func TestOnlyOneReplicaChecksSignInsAtATime(t *testing.T) {
 	deploy.makeChecksDue()
 	waitFor(t, "the first replica to be held at the end of its renewal", closed(held))
 
-	_, second := deploy.serveThroughProxy(fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t)))
+	_, second := deploy.serveThroughProxy()
 	// Its second try shows that its first pass is over.
 	waitFor(t, "the second replica's first pass", func() bool {
 		return proxy.RefreshCount() > 1 || leaseTries(second) >= 2
