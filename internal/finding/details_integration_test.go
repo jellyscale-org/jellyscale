@@ -79,7 +79,7 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	deploy.putContent("Twin Tides (2004).mkv", markedClip(t))
-	// A picture the scan keeps as the film's, for which no link is given yet.
+	// A picture the scan keeps as the film's: its details give the same poster link as its list.
 	deploy.put("Twin Tides (2004).jpg")
 	deploy.putContent("Twin Tides (2004).fr.forced.srt", []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"))
 	deploy.putContent("Twin Tides (2004) - 2160p.mp4", readFile(t, hdr))
@@ -94,10 +94,14 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	if got := deploy.count("SELECT count(*) FROM items WHERE id = $1 AND picture_key IS NOT NULL", id); got != 1 {
 		t.Fatal("the fixture's film was given no picture")
 	}
+	poster := deploy.posterOf("films", id)
+	if poster == "" {
+		t.Fatal("the films list gives the film with a picture no poster")
+	}
 	film := deploy.details(id)
 	versions := objects(t, film, "versions")
 	delete(film, "versions")
-	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":null,"ready":true}`)
+	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":"`+poster+`","ready":true}`)
 	if len(versions) != 2 {
 		t.Fatalf("%d versions, want the two whose files are there: %s", len(versions), asJSON(t, versions))
 	}

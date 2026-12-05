@@ -81,6 +81,7 @@ const titleSQL = `WITH RECURSIVE joined AS (
 		SELECT i.id, i.merged_into FROM items i JOIN joined j ON i.id = j.merged_into
 	)
 	SELECT t.id::text, t.kind, t.name, NULLIF(t.label, ''), t.year, COALESCE(t.season, 0), t.episode, t.episode_last,
+		COALESCE(t.picture_location, ''), COALESCE(t.picture_key, ''), COALESCE(t.picture_version, ''),
 		COALESCE(p.id::text, ''), COALESCE(p.name, ''), COALESCE(p.season, 0),
 		COALESCE(g.id::text, ''), COALESCE(g.name, '')
 	FROM joined j JOIN items t ON t.id = j.id
@@ -96,6 +97,7 @@ type title struct {
 	year                           *int
 	season                         int
 	number, last                   *int
+	poster                         collection.Poster
 	parentID, parentName           string
 	parentSeason                   int
 	grandparentID, grandparentName string
@@ -108,7 +110,8 @@ func Title(ctx context.Context, pool *pgxpool.Pool, _ Viewer, id string) (Detail
 	}
 	var found title
 	err := pool.QueryRow(ctx, titleSQL, id).Scan(&found.id, &found.kind, &found.name, &found.label, &found.year,
-		&found.season, &found.number, &found.last, &found.parentID, &found.parentName, &found.parentSeason,
+		&found.season, &found.number, &found.last,
+		&found.poster.Location, &found.poster.Key, &found.poster.Version, &found.parentID, &found.parentName, &found.parentSeason,
 		&found.grandparentID, &found.grandparentName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Details{}, ErrNotFound
@@ -128,7 +131,7 @@ func Title(ctx context.Context, pool *pgxpool.Pool, _ Viewer, id string) (Detail
 }
 
 func (found title) entry() Entry {
-	return Entry{ID: found.id, Name: found.name, Label: found.label, Year: found.year}
+	return Entry{ID: found.id, Name: found.name, Label: found.label, Year: found.year, Poster: found.poster.Digest()}
 }
 
 func filmDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details, error) {

@@ -46,10 +46,11 @@ type Query struct {
 
 // Entry is a title as a list holds it.
 type Entry struct {
-	ID    string
-	Name  string
-	Label *string // The cut or part; nil for none.
-	Year  *int    // nil for none.
+	ID     string
+	Name   string
+	Label  *string // The cut or part; nil for none.
+	Year   *int    // nil for none.
+	Poster string  // The digest of the title's poster, "" for none.
 }
 
 // Page is a part of a list.
@@ -127,17 +128,21 @@ func listed(kind Kind) string {
 
 // The id is renamed, so that ORDER BY id means the column and its index.
 const columns = `id::text AS shown_id, name, NULLIF(label, '') AS shown_label, year,
-	COALESCE(sort_name, '') AS read_name, ` + labelKey + ` AS label_key, added_order`
+	COALESCE(sort_name, '') AS read_name, ` + labelKey + ` AS label_key, added_order,
+	COALESCE(picture_location, '') AS poster_location, COALESCE(picture_key, '') AS poster_key,
+	COALESCE(picture_version, '') AS poster_version`
 
 // row is a listed title with the position a cursor names it by.
 type row struct {
-	entry Entry
-	at    position
+	entry  Entry
+	at     position
+	poster collection.Poster
 }
 
 func (found *row) targets() []any {
 	return []any{&found.entry.ID, &found.entry.Name, &found.entry.Label, &found.entry.Year,
-		&found.at.Name, &found.at.Label, &found.at.Added}
+		&found.at.Name, &found.at.Label, &found.at.Added,
+		&found.poster.Location, &found.poster.Key, &found.poster.Version}
 }
 
 // cursor names where the title is in a sort and order.
@@ -186,6 +191,7 @@ func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Qu
 	var found []row
 	var next row
 	_, err = pgx.ForEachRow(rows, next.targets(), func() error {
+		next.entry.Poster = next.poster.Digest()
 		found = append(found, next)
 		next = row{}
 		return nil

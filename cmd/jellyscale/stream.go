@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"net"
+	"os"
 	"syscall"
 	"time"
 
@@ -58,8 +60,10 @@ func runStream(args []string) {
 	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout),
 		MaxConns: countSeam("STREAM_MAX_CONNS", contract.DefaultMaxConns), Role: "stream"}
 
+	posters := contract.NewPosterLimits(posterSends(),
+		seam("POSTER_WAIT", contract.PosterWait), posterGate())
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
-		SendProgress: seam("SEND_PROGRESS", sendProgress)}
+		SendProgress: seam("SEND_PROGRESS", sendProgress), Posters: posters}
 	server, err := contract.New(dependencies)
 	if err != nil {
 		refuse(fmt.Sprintf("Not started: %s.", err))
@@ -85,4 +89,21 @@ func runStream(args []string) {
 	if err := <-serveErrors; err != nil {
 		refuse(fmt.Sprintf("Not started: an unexpected error at %s while listening on %s. Report it with its location.", contract.Location(), cfg.Listen))
 	}
+}
+
+// posterGate is a check's seam: unset, no poster read waits for others to arrive.
+func posterGate() int {
+	if _, set := os.LookupEnv("JELLYSCALE_TEST_POSTER_GATE"); !set {
+		return 0
+	}
+	return countSeam("POSTER_GATE", math.MaxInt)
+}
+
+// posterSends is a check's seam: it may lower the sends at once, never raise them.
+func posterSends() int {
+	sends := countSeam("POSTER_SENDS", contract.PosterSends)
+	if sends > contract.PosterSends {
+		refuse(fmt.Sprintf("Not started: JELLYSCALE_TEST_POSTER_SENDS is above %d.", contract.PosterSends))
+	}
+	return sends
 }

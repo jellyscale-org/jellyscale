@@ -12,6 +12,10 @@ import (
 // A title's picture is an image kept beside the film or in the show's folder.
 // Its place and version are recorded; no bytes are copied and none is made.
 
+// maxPictureBytes is the largest picture chosen: posters are sent as stored, to
+// every device that shows a grid of them.
+const maxPictureBytes = 10 << 20
+
 const (
 	namedAsFile   = iota // <file name>.<image>
 	namedAsPoster        // <file name>-poster.<image>
@@ -135,21 +139,33 @@ func (known *catalogue) choosePictures() []string {
 }
 
 func (known *catalogue) choosePicture(owner *title, candidates []picture) []string {
-	if len(candidates) == 0 {
-		if owner.PictureKey != "" && known.pictureGone(owner) {
-			owner.PictureLocation, owner.PictureKey, owner.PictureVersion = "", "", ""
-		}
-		return nil
-	}
 	slices.SortFunc(candidates, byChoice)
 	candidates = slices.Compact(candidates)
-	chosen := candidates[0]
-	owner.PictureLocation, owner.PictureKey, owner.PictureVersion = chosen.location, chosen.object.Key, chosen.object.ETag
-	var notes []string
-	for _, passed := range candidates[1:] {
-		notes = append(notes, "Picture "+passed.object.Key+" is not used: "+chosen.object.Key+" comes first.")
+	var tooLarge, usable []picture
+	for _, candidate := range candidates {
+		if candidate.object.Size > maxPictureBytes {
+			tooLarge = append(tooLarge, candidate)
+			continue
+		}
+		usable = append(usable, candidate)
 	}
-	return notes
+	var lines []string
+	for _, large := range tooLarge {
+		lines = append(lines, "Picture "+large.object.Key+" is not used: it is larger than 10 MiB.")
+	}
+	if len(usable) == 0 {
+		// The picture kept may be in a location that is only away.
+		if owner.PictureKey != "" && (known.pictureGone(owner) || known.pictureTooLarge(owner)) {
+			owner.PictureLocation, owner.PictureKey, owner.PictureVersion = "", "", ""
+		}
+		return lines
+	}
+	chosen := usable[0]
+	owner.PictureLocation, owner.PictureKey, owner.PictureVersion = chosen.location, chosen.object.Key, chosen.object.ETag
+	for _, passed := range usable[1:] {
+		lines = append(lines, "Picture "+passed.object.Key+" is not used: "+chosen.object.Key+" comes first.")
+	}
+	return lines
 }
 
 // pictureGone says whether a picture's file is gone from a location that
@@ -160,4 +176,11 @@ func (known *catalogue) pictureGone(owner *title) bool {
 	}
 	_, there := known.found.images[owner.PictureLocation][owner.PictureKey]
 	return !there
+}
+
+// pictureTooLarge says whether a picture's file was found grown past the largest
+// picture chosen.
+func (known *catalogue) pictureTooLarge(owner *title) bool {
+	object, there := known.found.images[owner.PictureLocation][owner.PictureKey]
+	return there && object.Size > maxPictureBytes
 }

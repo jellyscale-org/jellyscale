@@ -251,6 +251,12 @@ type answer struct {
 // getAt asks base for a path with the credential given; an empty one sends none.
 func getAt(t *testing.T, base, credential, path string) answer {
 	t.Helper()
+	return getWith(t, appClient, base, credential, path)
+}
+
+// getWith is getAt through the client given.
+func getWith(t *testing.T, client *http.Client, base, credential, path string) answer {
+	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, base+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +264,7 @@ func getAt(t *testing.T, base, credential, path string) answer {
 	if credential != "" {
 		request.Header.Set("Authorization", "Bearer "+credential)
 	}
-	response, err := appClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}

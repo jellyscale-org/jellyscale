@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 )
@@ -29,7 +30,7 @@ func writeJSON(writer http.ResponseWriter, status int, value any) {
 func (server *Server) refuse(writer http.ResponseWriter, name, action string) {
 	item, ok := server.reasons[name]
 	if !ok {
-		LogFailure("api", "an unexpected error at "+Location())
+		LogFailure(cmp.Or(server.role, "api"), "an unexpected error at "+Location())
 		writeRefusal(writer, http.StatusInternalServerError, "failed", "retry")
 		return
 	}

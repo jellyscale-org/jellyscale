@@ -35,7 +35,7 @@ type ServerLimits struct {
 	IdleTimeout       time.Duration
 	MaxHeaderBytes    int
 	MaxConns          int
-	Role              string // Named when the connection bound is reached.
+	Role              string // Named in the server's log lines; empty is api.
 }
 
 func (limits ServerLimits) withDefaults() ServerLimits {
@@ -276,7 +276,7 @@ func (conn *trackedConn) Read(buffer []byte) (int, error) {
 	if err != nil && connPhase(conn.phase.Load()) == phasePreHeader && conn.sawHeaderBytes.Load() && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			if conn.headerTimeoutLogged.CompareAndSwap(false, true) {
-				LogFailure("api", "a request header timed out")
+				LogFailure(conn.pool.role, "a request header timed out")
 			}
 		}
 	}
@@ -287,7 +287,7 @@ func (conn *trackedConn) Write(buffer []byte) (int, error) {
 	written, err := conn.Conn.Write(buffer)
 	if err != nil && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			LogFailure("api", "a response write timed out")
+			LogFailure(conn.pool.role, "a response write timed out")
 		}
 	}
 	return written, err

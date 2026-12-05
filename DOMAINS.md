@@ -13,7 +13,7 @@ Seven domains and one edge. A domain owns its data: only its package writes it. 
 | Domain | Responsible for | Words | Must not |
 |---|---|---|---|
 | [Collection](docs/domains/collection.md) | What exists: finding files, naming, reading what a file holds, keeping identity | title, version, track, cut, place films are kept | Serve requests; decide access; know a viewer |
-| [Finding](docs/domains/finding.md) | Every read of titles for a viewer: Films, Shows, details, search, filters, lists | home, my list, collection, filter | Read a title without a viewer; write a title; rank by other people's viewing |
+| [Finding](docs/domains/finding.md) | Every read of titles for a viewer: Films, Shows, details, search, filters, lists; and a title's public artwork, such as its poster, for anyone with its link | home, my list, collection, filter, poster | Read a title without a viewer, except its public artwork; write a title; rank by other people's viewing |
 | [Playback](docs/domains/playback.md) | One viewing from Play to stop: the decision, the plan, the link, steps, track switches, refusals, limits, moves | playback, plan, step, media link, reason | Run media tools; write history rules |
 | [Making](docs/domains/making.md) | Everything made from a film: segments, extracted tracks, fonts, pictures; jobs, workers, capacity, the storage budget | made version, job, spec, segment, budget, machine | Know HTTP, accounts or access; refuse a viewer (it reports capacity, Playback refuses) |
 | [Place](docs/domains/place.md) | One history per person and title; what "played", "continue" and "next episode" mean | place, played, continue watching, next episode | Know devices, playbacks or HTTP; show one person another's history |
