@@ -261,6 +261,11 @@ func filmsRead(where string) string {
 	return fmt.Sprintf(readFilms, readerVersion, readerVersion, where)
 }
 
+// olderRead is what the reader before this one read.
+func olderRead(where string) string {
+	return fmt.Sprintf(readFilms, readerVersion-1, readerVersion-1, where)
+}
+
 // A claim finds its due item among rows that are backed off for long. These
 // are the groups of films of the last backlog, by the number of the film.
 func group(number string) string { return numberOf + " % 3 = " + number }
@@ -296,6 +301,16 @@ var backlogs = []backlog{
 		taken: []string{"EXISTS (SELECT 1 FROM side_files WHERE attempts > 0)"},
 	},
 	{
+		name:  "every film read by an older reader",
+		make:  []string{olderRead("kind = 'video'"), filmsRead("kind <> 'video'"), linkFilms},
+		taken: []string{"EXISTS (SELECT 1 FROM media_sources WHERE attempts > 0)"},
+	},
+	{
+		name:  "every file beside a film read by an older reader",
+		make:  []string{filmsRead("kind = 'video'"), olderRead("kind <> 'video'"), linkFilms},
+		taken: []string{"EXISTS (SELECT 1 FROM side_files WHERE attempts > 0)"},
+	},
+	{
 		// A third of the films each: those to check, with three new ones; those
 		// waiting, with three new ones; and those with files beside them to check,
 		// with three new ones. The rest of each is backed off for a day, tried three
@@ -313,9 +328,12 @@ var backlogs = []backlog{
 			"DELETE FROM readings r USING media_sources m WHERE r.kind <> 'video' AND r.media_source_id = m.id AND NOT (" + group("0") + ")",
 			"DELETE FROM readings r USING media_sources m WHERE r.media_source_id = m.id AND " + group("1"),
 			linkFilms,
-			"UPDATE readings r SET state = 'read', reader = 1, claimed_reader = 1 FROM media_sources m WHERE r.media_source_id = m.id AND " + group("0"),
-			"UPDATE media_sources m SET attempts = 3, claimed_reader = 1, retry_at = " + later + " WHERE " + group("1") + " AND " + numberOf + " NOT IN (1, 4, 7)",
-			"UPDATE readings r SET attempts = 3, claimed_reader = 1, retry_at = " + later + " FROM media_sources m WHERE r.kind = 'video' AND r.media_source_id = m.id AND " +
+			fmt.Sprintf("UPDATE readings r SET state = 'read', reader = %d, claimed_reader = %d FROM media_sources m WHERE r.media_source_id = m.id AND ",
+				readerVersion, readerVersion) + group("0"),
+			fmt.Sprintf("UPDATE media_sources m SET attempts = 3, claimed_reader = %d, retry_at = ", readerVersion) + later + " WHERE " + group("1") +
+				" AND " + numberOf + " NOT IN (1, 4, 7)",
+			fmt.Sprintf("UPDATE readings r SET attempts = 3, claimed_reader = %d, retry_at = ", readerVersion) + later +
+				" FROM media_sources m WHERE r.kind = 'video' AND r.media_source_id = m.id AND " +
 				group("2") + " AND " + numberOf + " NOT IN (2, 5, 8)",
 			"UPDATE side_files s SET checked_token = NULL, attempts = CASE WHEN " + numberOf + " IN (3, 6, 9) THEN 0 ELSE 3 END, retry_at = CASE WHEN " + numberOf +
 				" IN (3, 6, 9) THEN NULL ELSE " + later + " END FROM media_sources m WHERE s.media_source_id = m.id",

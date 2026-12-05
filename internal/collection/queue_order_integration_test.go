@@ -6,6 +6,7 @@ package collection_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -56,6 +57,55 @@ func TestANewFilmIsReadBeforeAnyIsReadAgain(t *testing.T) {
 	if deploy.number("SELECT count(*) FROM readings WHERE id::text = $1 AND worker IS NULL AND attempts = 0", reading.ID) != 1 {
 		t.Error("a film was read again while a new one waited")
 	}
+}
+
+// While every film, and a subtitle beside one, is due to be read again and the
+// rereads hold every reader, a film added to storage is read by the first reader
+// that comes free, and no other reread starts before it, of a film or of a file
+// beside one.
+func TestWhileFilmsAreReadAgainANewFilmIsReadBeforeAnyFurtherReread(t *testing.T) {
+	setting, log := ffprobeStandIn(t, `case "$*" in *-show_format*) if [ -e "$log.hold" ]; then echo $$ >>"$log"
+		while [ ! -e "$log.go" ] && [ ! -e "$log.go.$$" ]; do sleep 0.05; done; fi;; esac; exec "$real" "$@"`)
+	held := heldRuns(t, log)
+	deploy := newRig(t)
+	deploy.disk("films")
+	worker := deploy.startOn(setting)
+	colors := []string{"red", "blue", "green", "yellow", "purple", "orange"}
+	for number, color := range colors {
+		deploy.put("films", fmt.Sprintf("Known %d (2001).mkv", number), smallFilm(t, ".mkv", color))
+	}
+	deploy.put("films", "Known 0 (2001).en.srt", []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"))
+	deploy.scan(worker)
+	for number := range colors {
+		deploy.awaitRead("films", fmt.Sprintf("Known %d (2001).mkv", number))
+	}
+	const besideRead = "SELECT count(*) FROM readings WHERE kind <> 'video' AND state = 'read' AND attempts = 0 AND worker IS NULL AND reader = $1"
+	current := deploy.number("SELECT max(reader) FROM readings")
+	deploy.awaitNumber("the subtitle beside a film read", 1,
+		"SELECT count(*) FROM readings WHERE kind <> 'video' AND state = 'read' AND worker IS NULL AND reader = $1", current)
+
+	held.start()
+	deploy.exec("UPDATE readings SET reader = reader - 1, attempts = 0, retry_at = NULL")
+	held.await(2)
+	const newest = "Newest (2001).mkv"
+	deploy.put("films", newest, smallFilm(t, ".mkv", "white"))
+	deploy.scan(worker)
+
+	held.letOne(held.held()[0])
+	held.await(3)
+	if leased := deploy.number(`SELECT count(*) FROM readings r JOIN media_sources m ON m.id = r.media_source_id
+		WHERE m.store_key = $1 AND r.worker IS NOT NULL`, newest); leased != 1 {
+		t.Error("the reader that came free did not take the new film")
+	}
+	if begun := deploy.number(`SELECT count(*) FROM readings r JOIN media_sources m ON m.reading_id = r.id
+		WHERE m.store_key LIKE 'Known %' AND r.attempts > 0`); begun != 2 {
+		t.Errorf("%d films were read again or are being read again before the new film; want the 2 that held the readers", begun)
+	}
+	if deploy.number(besideRead, current-1) != 1 {
+		t.Error("the subtitle beside a film was read again before the new film")
+	}
+	held.letOne(held.held()[2])
+	deploy.awaitRead("films", newest)
 }
 
 // claimTurn is the advisory lock every claim of a check takes, so that claims

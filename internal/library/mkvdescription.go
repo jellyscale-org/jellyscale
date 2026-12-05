@@ -110,22 +110,32 @@ func (film *Film) hashMatroska(ctx context.Context, into hash.Hash) error {
 	return nil
 }
 
-func (film *Film) openSegment(ctx context.Context, into hash.Hash) (segment, error) {
+// docType reads the EBML header: what it says the file is, and where it ends.
+func (film *Film) docType(ctx context.Context) (docType string, end int64, err error) {
 	id, element, body, err := film.whole(ctx, 0, film.object.Size)
 	if err != nil {
-		return segment{}, err
+		return "", 0, err
 	}
-	docType := ""
+	if id != ebmlHeader {
+		return "", 0, errUndescribed
+	}
 	ebmlChildren(body, func(child uint32, value []byte) {
 		if child == mkvDocType {
 			docType = string(value)
 		}
 	})
-	if id != ebmlHeader || docType != "matroska" && docType != "webm" {
+	return docType, int64(len(element)), nil
+}
+
+func (film *Film) openSegment(ctx context.Context, into hash.Hash) (segment, error) {
+	docType, start, err := film.docType(ctx)
+	if err != nil {
+		return segment{}, err
+	}
+	if docType != "matroska" && docType != "webm" {
 		return segment{}, errUndescribed
 	}
 	hashPart(into, []byte(docType))
-	start := int64(len(element))
 	id, header, size, err := film.header(ctx, start, film.object.Size)
 	if err != nil {
 		return segment{}, err

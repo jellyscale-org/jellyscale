@@ -457,6 +457,10 @@ func TestUpgradeConvertsStoredReadingNamesAndPreservesIdentities(t *testing.T) {
 		}
 	}
 
+	// The captured rows are as the current reader concluded them, but three.
+	if _, err := pool.Exec(ctx, `UPDATE readings SET reader = $1, claimed_reader = $1`, collection.ReaderVersion); err != nil {
+		t.Fatal(err)
+	}
 	rereadIDs := []string{visionReadingID, forcedSrtReadingID, idxReadingID}
 	if _, err := pool.Exec(ctx, `UPDATE readings SET reader = 0, claimed_reader = 0 WHERE id = ANY($1::uuid[])`, rereadIDs); err != nil {
 		t.Fatal(err)

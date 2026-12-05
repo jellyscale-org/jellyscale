@@ -198,15 +198,16 @@ async function finishSignIn() {
 
 // statement says what this browser's own video element plays, from what it says it plays.
 function statement() {
-  const mp4 = film.canPlayType("video/mp4") !== "";
-  const av1 = film.canPlayType('video/mp4; codecs="av01.0.05M.08"') === "probably";
-  const opus = film.canPlayType('video/mp4; codecs="opus"') === "probably";
+  const containers = [["mp4", "video/mp4"], ["webm", "video/webm"], ["mov", "video/quicktime"]]
+    .filter(([, type]) => film.canPlayType(type) !== "").map(([name]) => name);
+  const plays = (codecs) => film.canPlayType('video/mp4; codecs="' + codecs + '"') === "probably";
+  const picture = (codec, profiles, maxLevel) => ({ codec, profiles, maxLevel, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60,
+    interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] });
   return {
     delivery: ["file"],
-    file: { containers: mp4 ? ["mp4"] : [], choosesAudio: false, subtitles: [] },
-    video: av1 ? [{ codec: "av1", profiles: ["main"], maxLevel: 31, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60,
-      interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] }] : [],
-    audio: opus ? [{ codec: "opus", maxChannels: 2 }] : [],
+    file: { containers, choosesAudio: false, subtitles: [] },
+    video: [plays("av01.0.05M.08") && picture("av1", ["main"], 31), plays("avc1.640028") && picture("h264", ["constrained-baseline", "baseline", "main", "high"], 52)].filter(Boolean),
+    audio: [plays("opus") && { codec: "opus", maxChannels: 2 }, plays("mp4a.40.2") && { codec: "aac", maxChannels: 2 }].filter(Boolean),
   };
 }
 
@@ -258,6 +259,35 @@ window.play = async function play() {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return { how: playback.how.as, delivery: playback.delivery, tookMs, afterSeek, ended: ended.status, refused };
+};
+
+// playKinds asks to play each film and plays it to its first picture, and
+// returns how each was sent, and whether it played or why not.
+window.playKinds = async function playKinds() {
+  const films = (await (await api("/api/v1/films?sort=name", "GET")).json()).films;
+  const seen = [];
+  for (const each of films) {
+    const answer = await api("/api/v1/playbacks", "POST", { titleId: each.id, device: statement() });
+    const playback = await answer.json();
+    if (answer.status !== 201) {
+      seen.push({ name: each.name, statement: statement(), refused: playback.reason });
+      continue;
+    }
+    const tried = { name: each.name, link: playback.link, mimeType: playback.mimeType, played: false };
+    try {
+      film.src = playback.link;
+      const shown = firstPicture();
+      await film.play();
+      await shown;
+      film.pause();
+      tried.played = true;
+    } catch (error) {
+      tried.error = String(error);
+    }
+    await api("/api/v1/playbacks/" + playback.id, "DELETE");
+    seen.push(tried);
+  }
+  return seen;
 };
 
 // seekChapter plays each film and seeks the player just before and just after
