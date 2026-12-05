@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"net"
+	"os"
+	"syscall"
 	"time"
 
 	"jellyscale/internal/config"
@@ -24,6 +27,7 @@ func runStream(args []string) {
 	defer reportCrash()
 	clearPostgresEnv()
 
+	checkOpenFiles()
 	path := configFlag(args)
 	cfg := readConfig(path)
 	password := databasePassword()
@@ -39,8 +43,10 @@ func runStream(args []string) {
 	silence := seam("PLAYBACK_SILENCE", playback.Silence)
 	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout)}
 
+	posters := contract.NewPosterLimits(countSeam("POSTER_SENDS", contract.PosterSends),
+		seam("POSTER_WAIT", contract.PosterWait), posterGate())
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
-		SendProgress: seam("SEND_PROGRESS", sendProgress)}
+		SendProgress: seam("SEND_PROGRESS", sendProgress), Posters: posters}
 	server, err := contract.New(dependencies)
 	if err != nil {
 		refuse(fmt.Sprintf("Not started: %s.", err))
@@ -65,5 +71,28 @@ func runStream(args []string) {
 	fmt.Println("Ready: jellyscale stream.")
 	if err := <-serveErrors; err != nil {
 		refuse(fmt.Sprintf("Not started: an unexpected error at %s while listening on %s. Report it with its location.", contract.Location(), cfg.Listen))
+	}
+}
+
+// posterGate is a check's seam: unset, no poster read waits for others to arrive.
+func posterGate() int {
+	if _, set := os.LookupEnv("JELLYSCALE_TEST_POSTER_GATE"); !set {
+		return 0
+	}
+	return countSeam("POSTER_GATE", math.MaxInt)
+}
+
+// minOpenFiles is what stream needs open at once: a file or connection for each
+// send, besides its clients' connections. Go raises the soft limit to the hard
+// one at start, so the hard limit is what counts.
+const minOpenFiles = 4096
+
+func checkOpenFiles() {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		refuse(fmt.Sprintf("Not started: the open-file limit could not be read: %s.", err))
+	}
+	if limit.Max < minOpenFiles {
+		refuse(fmt.Sprintf("Not started: the open-file limit is %d; jellyscale stream needs 4,096.", limit.Max))
 	}
 }

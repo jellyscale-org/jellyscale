@@ -9,8 +9,7 @@ import (
 	"jellyscale/internal/finding"
 )
 
-// The details of each kind of title. No release serves posters yet, so poster is
-// always null.
+// The details of each kind of title.
 type filmDetails struct {
 	Kind string `json:"kind"`
 	film
@@ -116,7 +115,7 @@ func detailsAnswer(details finding.Details) any {
 		for index, season := range found.Seasons {
 			seasons[index] = seasonOf(season)
 		}
-		return showDetails{Kind: "show", show: show{ID: found.ID, Name: found.Name, Year: found.Year}, Seasons: seasons}
+		return showDetails{Kind: "show", show: showOf(found.Entry), Seasons: seasons}
 	case details.Season != nil:
 		found := details.Season
 		return seasonDetails{Kind: "season", seasonAnswer: seasonOf(found.Season), ShowID: found.ShowID, ShowName: found.ShowName}
@@ -126,7 +125,7 @@ func detailsAnswer(details finding.Details) any {
 			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions)}
 	}
 	found := details.Film
-	return filmDetails{Kind: "film", film: film{ID: found.ID, Name: found.Name, Label: found.Label, Year: found.Year},
+	return filmDetails{Kind: "film", film: filmOf(found.Entry),
 		Ready: found.Ready, Versions: versionsOf(found.Versions)}
 }
 

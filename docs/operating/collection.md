@@ -111,7 +111,7 @@ Words set apart after an episode code are the episode's title, whatever they say
 
 ## Posters
 
-A film's poster is `<file name>.jpg`, `<file name>-poster.jpg`, or `poster.jpg` in a folder that holds only that film. A show's is `poster.jpg` in its folder. `jpeg`, `png` and `webp` work too. No picture is made from a film.
+A film's poster is `<file name>.jpg`, `<file name>-poster.jpg`, or `poster.jpg` in a folder that holds only that film. A show's is `poster.jpg` in its folder. `jpeg`, `png` and `webp` work too. A picture over 10 MiB is not chosen, and the scan report says so (`Picture … is not used: it is larger than 10 MiB.`); the next in that order is. No picture is made from a film.
 
 ## Moving, renaming and replacing files
 

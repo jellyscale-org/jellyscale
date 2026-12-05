@@ -19,8 +19,7 @@ func init() {
 	registerIn("finding.json", "getTitle", (*Server).getTitle)
 }
 
-// film and show are list entries. No release serves posters yet, so poster is
-// always null.
+// film and show are list entries.
 type film struct {
 	ID     string  `json:"id"`
 	Name   string  `json:"name"`
@@ -36,12 +35,26 @@ type show struct {
 	Poster *string `json:"poster"`
 }
 
-func filmAnswer(entry finding.Entry) any {
-	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year}
+func filmAnswer(entry finding.Entry) any { return filmOf(entry) }
+
+func showAnswer(entry finding.Entry) any { return showOf(entry) }
+
+func filmOf(entry finding.Entry) film {
+	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry)}
 }
 
-func showAnswer(entry finding.Entry) any {
-	return show{ID: entry.ID, Name: entry.Name, Year: entry.Year}
+func showOf(entry finding.Entry) show {
+	return show{ID: entry.ID, Name: entry.Name, Year: entry.Year, Poster: posterLink(entry)}
+}
+
+// posterLink is a path, never an address: the app resolves it against the
+// address it reached the server at, which is where it is answered.
+func posterLink(entry finding.Entry) *string {
+	if entry.Poster == "" {
+		return nil
+	}
+	link := "/api/stream/" + version + "/pictures/" + entry.ID + "/" + entry.Poster
+	return &link
 }
 
 func findingViewer(request *http.Request) finding.Viewer {

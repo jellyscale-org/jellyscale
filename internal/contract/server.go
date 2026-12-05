@@ -53,6 +53,8 @@ type Dependencies struct {
 	Stores map[string]store.Store
 	// SendProgress is how long a send may go without the client taking a byte.
 	SendProgress time.Duration
+	// Posters bound the posters stream sends.
+	Posters *PosterLimits
 }
 
 // Server answers the contract's operations and refuses everything else.

@@ -2,6 +2,7 @@ package browsertest
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ type ObservedResponse struct {
 	Path             string `json:"path"`
 	Origin           string `json:"origin"`
 	SecFetchSite     string `json:"secFetchSite"`
+	Protocol         string `json:"protocol"` // The browser's: HTTP/1.1 or HTTP/2.0.
 	Status           int    `json:"status"`
 	Body             string `json:"body"`
 	HasAccessControl bool   `json:"hasAccessControl"`
@@ -40,7 +42,7 @@ type Front struct {
 
 	mu       sync.Mutex
 	pages    map[string]string
-	upstream *httputil.ReverseProxy
+	upstream http.Handler
 	observed []ObservedResponse
 }
 
@@ -52,7 +54,9 @@ func NewFront(t *testing.T) *Front {
 	plain := listenOnLocalhost(t)
 	front.HTTPS = "https://localhost:" + portOf(secure)
 	front.HTTP = "http://localhost:" + portOf(plain)
-	tlsConfig := &tls.Config{Certificates: []tls.Certificate{LocalhostCertificate(t)}, MinVersion: tls.VersionTLS12}
+	// HTTP/2 lets a browser send a grid's requests at once, as it does to a real proxy.
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{LocalhostCertificate(t)}, MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"h2", "http/1.1"}}
 	serve(t, &http.Server{Handler: front, ReadHeaderTimeout: 10 * time.Second}, tls.NewListener(secure, tlsConfig))
 	serve(t, &http.Server{Handler: front, ReadHeaderTimeout: 10 * time.Second}, plain)
 	return front
@@ -67,6 +71,33 @@ func (front *Front) Page(path, html string) {
 
 // Forward sends everything that is not a page to the server at address.
 func (front *Front) Forward(t *testing.T, address string) {
+	t.Helper()
+	reverse := front.reverseTo(t, address)
+	front.mu.Lock()
+	defer front.mu.Unlock()
+	front.upstream = reverse
+}
+
+// ForwardByPrefix sends /api/stream/ to the stream role at streamAddress and
+// everything else that is not a page to the api role at apiAddress, as the
+// operator's proxy does.
+func (front *Front) ForwardByPrefix(t *testing.T, apiAddress, streamAddress string) {
+	t.Helper()
+	api, stream := front.reverseTo(t, apiAddress), front.reverseTo(t, streamAddress)
+	front.mu.Lock()
+	defer front.mu.Unlock()
+	front.upstream = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.HasPrefix(request.URL.Path, "/api/stream/") {
+			stream.ServeHTTP(writer, request)
+			return
+		}
+		api.ServeHTTP(writer, request)
+	})
+}
+
+type protocolKey struct{}
+
+func (front *Front) reverseTo(t *testing.T, address string) *httputil.ReverseProxy {
 	t.Helper()
 	target, err := url.Parse(address)
 	if err != nil {
@@ -97,12 +128,14 @@ func (front *Front) Forward(t *testing.T, address string) {
 				break
 			}
 		}
+		protocol, _ := response.Request.Context().Value(protocolKey{}).(string)
 		front.mu.Lock()
 		front.observed = append(front.observed, ObservedResponse{
 			Method:           response.Request.Method,
 			Path:             response.Request.URL.Path,
 			Origin:           response.Request.Header.Get("Origin"),
 			SecFetchSite:     response.Request.Header.Get("Sec-Fetch-Site"),
+			Protocol:         protocol,
 			Status:           response.StatusCode,
 			Body:             string(body),
 			HasAccessControl: hasCORS,
@@ -110,9 +143,7 @@ func (front *Front) Forward(t *testing.T, address string) {
 		front.mu.Unlock()
 		return nil
 	}
-	front.mu.Lock()
-	defer front.mu.Unlock()
-	front.upstream = reverse
+	return reverse
 }
 
 // Observed returns the server responses that have passed through Front so far.
@@ -139,7 +170,7 @@ func (front *Front) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		http.Error(writer, "no server behind the proxy", http.StatusBadGateway)
 		return
 	}
-	upstream.ServeHTTP(writer, request)
+	upstream.ServeHTTP(writer, request.WithContext(context.WithValue(request.Context(), protocolKey{}, request.Proto)))
 }
 
 func listenOnLocalhost(t *testing.T) net.Listener {

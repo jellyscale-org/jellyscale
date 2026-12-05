@@ -88,11 +88,19 @@ func (p *Process) Out() *Output { return p.out }
 // Start runs the server with args and env, and ends it when the check does.
 func Start(t *testing.T, env []string, args ...string) *Process {
 	t.Helper()
+	return StartUnder(t, env, nil, args...)
+}
+
+// StartUnder is Start, with the server run by the command wrapper names, such as
+// prlimit with its options.
+func StartUnder(t *testing.T, env []string, wrapper []string, args ...string) *Process {
+	t.Helper()
 	bin, err := serverBinary()
 	if err != nil {
 		t.Fatalf("the server does not build (cmd/jellyscale): %v", err)
 	}
-	cmd := exec.Command(bin, args...)
+	command := append(append(append([]string{}, wrapper...), bin), args...)
+	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Env = env
 	out := &Output{}
 	cmd.Stdout = out

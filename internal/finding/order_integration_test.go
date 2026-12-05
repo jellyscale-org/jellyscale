@@ -147,7 +147,7 @@ func withoutLabel(entries []string) []string {
 }
 
 // A list entry holds what the contract names, with null for what the files don't
-// give and no poster link yet. Only a signed-in device reads lists and letters,
+// give: a poster link for the film kept with its picture, none for the show. Only a signed-in device reads lists and letters,
 // and no cache may keep them.
 func TestListsAreOnlyForASignedInDeviceAndHoldOnlyTheirEntries(t *testing.T) {
 	deploy := started(t)
@@ -160,8 +160,11 @@ func TestListsAreOnlyForASignedInDeviceAndHoldOnlyTheirEntries(t *testing.T) {
 			t.Fatalf("%s: %v, want the one title", kind, entries)
 		}
 		entry := entries[0]
-		if entry["poster"] != nil {
-			t.Errorf("%s: a poster link %v is given before any poster is served", kind, entry["poster"])
+		if link, _ := entry["poster"].(string); kind == "films" && !posterLink.MatchString(link) {
+			t.Errorf("%s: the poster link %v is not a path naming the title and a digest", kind, entry["poster"])
+		}
+		if kind == "shows" && entry["poster"] != nil {
+			t.Errorf("%s: a show with no picture has the poster link %v", kind, entry["poster"])
 		}
 		delete(entry, "poster")
 		var got []string

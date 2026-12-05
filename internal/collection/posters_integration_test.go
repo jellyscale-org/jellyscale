@@ -123,3 +123,29 @@ func TestAShowsPosterIsItsPictureAndAPictureGoneIsDropped(t *testing.T) {
 		expectPicture("hidden", "films", "Hp Film (2001).jpg"),
 	)
 }
+
+// TestAPictureLargerThanTenMiBIsNotChosenAndTheReportSaysSo checks that a picture
+// over 10 MiB is passed over for the next in the order, or for none, and named;
+// one of exactly 10 MiB is chosen.
+func TestAPictureLargerThanTenMiBIsNotChosenAndTheReportSaysSo(t *testing.T) {
+	onDiskFilms(t,
+		put("films", "Lg Film (2001).mkv", content("lg", 4096)),
+		put("films", "Lg Film (2001).jpg", content("lg-large", 10<<20+1)),
+		put("films", "Lg Film (2001)-poster.jpg", content("lg-poster", 2048)),
+		put("films", "Lo Film (2001).mkv", content("lo", 4096)),
+		put("films", "Lo Film (2001).jpg", content("lo-large", 11<<20)),
+		put("films", "Ex Film (2001).mkv", content("ex", 4096)),
+		put("films", "Ex Film (2001).jpg", content("ex-exact", 10<<20)),
+		startWorker(),
+		remember("passed", "films", "Lg Film (2001).mkv"),
+		expectPicture("passed", "films", "Lg Film (2001)-poster.jpg"),
+		remember("none", "films", "Lo Film (2001).mkv"),
+		expectNoPicture("none"),
+		remember("exact", "films", "Ex Film (2001).mkv"),
+		expectPicture("exact", "films", "Ex Film (2001).jpg"),
+		expectLines(
+			"Picture Lg Film (2001).jpg is not used: it is larger than 10 MiB.",
+			"Picture Lo Film (2001).jpg is not used: it is larger than 10 MiB.",
+		),
+	)
+}

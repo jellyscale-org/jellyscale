@@ -94,10 +94,14 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	if got := deploy.count("SELECT count(*) FROM items WHERE id = $1 AND picture_key IS NOT NULL", id); got != 1 {
 		t.Fatal("the fixture's film was given no picture")
 	}
+	poster := deploy.posterOf("films", id)
+	if poster == "" {
+		t.Fatal("the films list gives the film with a picture no poster")
+	}
 	film := deploy.details(id)
 	versions := objects(t, film, "versions")
 	delete(film, "versions")
-	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":null,"ready":true}`)
+	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":"`+poster+`","ready":true}`)
 	if len(versions) != 2 {
 		t.Fatalf("%d versions, want the two whose files are there: %s", len(versions), asJSON(t, versions))
 	}

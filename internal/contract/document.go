@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // v1/contract.json holds info, the actions and the shared reasons. Every other
@@ -282,8 +283,31 @@ func collectRoutes(result *joined, paths map[string]map[string]json.RawMessage, 
 			if !knownWhoMayCall[operation.WhoMayCall] {
 				return fmt.Errorf("operation %s names an unknown x-who-may-call", operation.OperationID)
 			}
+			if err := checkServedBy(path, operation); err != nil {
+				return err
+			}
 			result.routes = append(result.routes, route{path: path, method: method, operation: operation})
 		}
+	}
+	return nil
+}
+
+// streamPrefix is where every stream operation's path starts, and no other's,
+// so that whatever sits in front of the roles routes by path alone.
+const streamPrefix = "/api/stream/{version}/"
+
+func checkServedBy(path string, operation operation) error {
+	switch operation.ServedBy {
+	case "":
+		if strings.HasPrefix(path, "/api/stream/") {
+			return fmt.Errorf("operation %s is under /api/stream/ and not served by stream", operation.OperationID)
+		}
+	case "stream":
+		if !strings.HasPrefix(path, streamPrefix) {
+			return fmt.Errorf("operation %s is served by stream outside %s", operation.OperationID, streamPrefix)
+		}
+	default:
+		return fmt.Errorf("operation %s names an unknown x-served-by", operation.OperationID)
 	}
 	return nil
 }
