@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 )
 
 // madeObject makes a film with ffmpeg, in a store of its own.
@@ -22,7 +22,7 @@ func madeObject(t *testing.T, name string, args ...string) (store.Store, store.O
 	t.Helper()
 	folder := t.TempDir()
 	full := append([]string{"-nostdin", "-v", "error", "-y"}, args...)
-	if out, err := exec.Command("ffmpeg", append(full, filepath.Join(folder, name))...).CombinedOutput(); err != nil {
+	if out, err := testenv.Command(t, "ffmpeg", append(full, filepath.Join(folder, name))...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 	films := store.NewPosix(folder)

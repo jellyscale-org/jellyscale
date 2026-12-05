@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -25,7 +24,7 @@ func describedFilm(t *testing.T, extension string, args ...string) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "described"+extension)
 	full := append(append([]string{"-nostdin", "-v", "error", "-y"}, args...), out)
-	if output, err := exec.Command("ffmpeg", full...).CombinedOutput(); err != nil {
+	if output, err := testenv.Command(t, "ffmpeg", full...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, output)
 	}
 	body, err := os.ReadFile(out)

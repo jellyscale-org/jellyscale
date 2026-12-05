@@ -5,7 +5,6 @@ package collection
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -14,13 +13,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 )
 
 // shortFilm is a second of H.264 that ffmpeg makes.
 func shortFilm(t *testing.T) []byte {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "film.mkv")
-	out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=10:duration=1",
+	out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=10:duration=1",
 		"-c:v", "libx264", "-preset", "ultrafast", file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)

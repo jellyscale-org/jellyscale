@@ -5,7 +5,6 @@ package library
 import (
 	"bytes"
 	"errors"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -28,12 +27,12 @@ func pqRecordingCutMidGroup(t *testing.T, codec string) string {
 	whole, cut := filepath.Join(folder, "whole.mkv"), filepath.Join(folder, "cut.mkv")
 	args := append([]string{"-f", "lavfi", "-i", "testsrc2=size=128x72:rate=24:duration=75"}, encoders[codec]...)
 	for _, made := range [][]string{append(append(args, hdr...), whole), {"-i", whole, "-c", "copy", "-bsf:v", `noise=drop=lt(n\,10)`, cut}} {
-		if out, err := exec.Command("ffmpeg", append([]string{"-nostdin", "-v", "error"}, made...)...).CombinedOutput(); err != nil {
+		if out, err := testenv.Command(t, "ffmpeg", append([]string{"-nostdin", "-v", "error"}, made...)...).CombinedOutput(); err != nil {
 			t.Fatalf("ffmpeg: %v: %s", err, out)
 		}
 	}
 	// The fixture has to be what the check says it is, or it proves nothing.
-	flags, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=flags", "-of", "csv=p=0", cut).Output()
+	flags, err := testenv.Command(t, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=flags", "-of", "csv=p=0", cut).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +55,7 @@ func pqRecordingCutMidGroup(t *testing.T, codec string) string {
 // farther than any look the reader could take.
 func decodesBeforeItsKeyframe(t *testing.T, file string) bool {
 	t.Helper()
-	frames, err := exec.Command("ffprobe", "-v", "quiet", "-select_streams", "v:0", "-read_intervals", "%+#1000",
+	frames, err := testenv.Command(t, "ffprobe", "-v", "quiet", "-select_streams", "v:0", "-read_intervals", "%+#1000",
 		"-show_frames", "-show_entries", "frame=key_frame", "-of", "csv=p=0", file).Output()
 	if err != nil {
 		t.Fatal(err)

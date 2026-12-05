@@ -82,6 +82,7 @@ These classes of test caused most of the failures that reached the merge queue.
 - **A test that shares a stack with earlier ones** can't assume a first play: stored output is reused. Run it in its whole package, not alone.
 - **Concurrency needs real processes or real contention.**
 - **A CI failure is never fixed with a skip, a retry or a longer timeout.** A test that fails beside others and passes alone is fixed at its cause.
+- **A fixture command runs through `testenv.Command`,** never bare `exec.Command`: a hang then fails its test within two minutes naming the command, instead of holding the shard to `go test`'s limit.
 
 - **A rig runs at production timing.** Only a test about how soon something ends shortens a timing, and says so.
 - **A test owns its state:** its own database, logger and counters. Nothing a test reads or changes lives for the whole process.
@@ -95,12 +96,15 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
-### 2026-12-05: a slow runner took the `rest` shard past the test time limit
+### 2026-12-05: an x265 fixture build hung for 45 minutes
 
-The shard `rest` of a pull request run (47518993578) was cancelled: `internal/collection` hit `go test`'s 45-minute limit, after 3476 s for its process. No check had failed.
+The shard `rest` of a pull request run (47518993578, job 145670981870) was cancelled: a process of `internal/collection` hit `go test`'s 45-minute limit. No check had failed.
 
-- Cause: the runner was slow throughout. Building the 20,000-film fixture took 4m2s, against 2m12s and 2m18s in runs just before, one of them of the same change.
-- Changed: the product manager allowed one more run, and planned giving the shard margin without a longer limit.
+- What hung: the `hevc` case of `TestAPQFilmWhoseFirstPictureLiesBeyondTheLookIsReportedAsOurLimitAndNotReadAgainWithoutEnd` ran 44m59s, all of it waiting for one ffmpeg command of its fixture (`pqFilmCutMidGroup`, `frame_look_integration_test.go:36`): either the 75-second 128x72 10-bit x265 encode (`-preset ultrafast`, `keyint=1500`) or the copy that cuts its first packets. The stack does not say which. ffmpeg 6.1.1 with x265 3.5 (Ubuntu 24.04), on a 4-CPU runner.
+- Not a slow runner, as first recorded here: the other test processes went on passing tests until the cancel, and `internal/library`'s copy of the same fixture had passed in 2.99 s. Building the 20,000-film fixture took 4m2s, against 2m12s and 2m18s in runs before; that runner was slower, but the hang alone took the shard past its limit.
+- One rerun was made, and it passed.
+- Cause not found, in about 2 hours. Not reproduced in 2,200 runs of the encode under ffmpeg 6.1 and x265 3.5 (`test/ffmpeg61.sh`'s image), with no run near the bound: 1,000 on 4 pinned CPUs, four at once, on a loaded machine; 600 followed by the cut, two at once on 2 CPUs; and 600 followed by the cut, four at once on 4 CPUs limited to one CPU of time. x265's own fixes since 3.5 list no hang that matches these settings. Whether it is this fixture or x265 in general is not known; the engine also encodes with x265 (other settings), and no engine run has been seen to hang.
+- Changed: every fixture command of `internal/collection` and `internal/library` runs through `testenv.Command`, and `testenv.MakeHDRFilm`'s commands have the same bound: one still running after two minutes is killed and fails its test, naming the command and its arguments. It is never run again, and the test never passes. A repeat now costs two minutes and says which command it was.
 
 ### 2026-12-04: a server the rig started found its port taken
 
