@@ -23,7 +23,11 @@ const (
 	sendsPerPlayback = 4
 )
 
-var errTooBusy = errors.New("no lookup slot came free")
+var (
+	errTooBusy = errors.New("no lookup slot came free")
+	// errGaveUp is a client that left, or was evicted, while its link waited.
+	errGaveUp = errors.New("the request ended while it waited for a lookup slot")
+)
 
 // playbackLinks is what one stream replica keeps about links: which it has
 // accepted, so that lookups of unknown links never hold them up; the slots
@@ -102,7 +106,7 @@ func (links *playbackLinks) slot(ctx context.Context) (release func(), err error
 	case <-timer.C:
 		return nil, errTooBusy
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, errGaveUp
 	}
 	release = func() { <-links.lookups }
 	if links.gate != nil {

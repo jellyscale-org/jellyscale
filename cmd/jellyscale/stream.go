@@ -56,7 +56,7 @@ func runStream(args []string) {
 	}
 	silence := seam("PLAYBACK_SILENCE", playback.Silence)
 	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout),
-		MaxConns: countSeam("STREAM_MAX_CONNS", contract.DefaultMaxConns)}
+		MaxConns: countSeam("STREAM_MAX_CONNS", contract.DefaultMaxConns), Role: "stream"}
 
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
 		SendProgress: seam("SEND_PROGRESS", sendProgress)}

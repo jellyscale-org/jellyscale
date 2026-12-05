@@ -32,6 +32,11 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 		server.refuse(writer, string(playback.Ended), "")
 		return
 	}
+	if errors.Is(err, errGaveUp) {
+		// Nobody is left to answer.
+		LogFailure("getPlaybackFile", "a request ended while it waited for a link lookup")
+		return
+	}
 	if errors.Is(err, errTooBusy) {
 		LogFailure("getPlaybackFile", "the bound on link lookups was reached")
 		server.refuse(writer, "too-busy", "")

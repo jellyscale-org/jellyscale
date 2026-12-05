@@ -97,7 +97,8 @@ func runAPI(args []string) {
 func deleteOldPlaybacks(playbacks *playback.Service, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	for range ticker.C {
+	// The first run is at once, so a replica that restarts often still deletes.
+	for ; ; <-ticker.C {
 		err := playbacks.DeleteOld(context.Background())
 		if err != nil {
 			slog.Warn("Old playback records could not be deleted; they are tried again at the next interval", "reason", databaseFailure(err))
