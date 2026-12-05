@@ -45,12 +45,12 @@ func (server *Server) listContinueWatching(writer http.ResponseWriter, request *
 func continuingOf(entry finding.Continuing) continuingAnswer {
 	answer := continuingAnswer{PositionMs: entry.PositionMs, LengthMs: entry.LengthMs}
 	if entry.Film != nil {
-		found := entry.Film
-		answer.Film = &film{ID: found.ID, Name: found.Name, Label: found.Label, Year: found.Year}
+		found := filmOf(*entry.Film)
+		answer.Film = &found
 		return answer
 	}
-	episode := episodeOf(*entry.Episode)
-	answer.Show = &show{ID: entry.Show.ID, Name: entry.Show.Name, Year: entry.Show.Year}
+	series, episode := showOf(*entry.Show), episodeOf(*entry.Episode)
+	answer.Show = &series
 	answer.Episode = &episode
 	return answer
 }
