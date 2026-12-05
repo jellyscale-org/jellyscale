@@ -7,8 +7,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.SurfaceView;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 import androidx.media3.common.MediaItem;
@@ -19,7 +21,7 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
-import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
 
@@ -37,13 +39,15 @@ public final class PlayerActivity extends Activity {
 
     private ExoPlayer player;
     private String link;
+    private long linkGivenAt;
     private final Handler ticker = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             if (player != null) {
                 note("TICK state=" + player.getPlaybackState() + " pos=" + player.getCurrentPosition()
-                        + " playing=" + player.isPlaying());
+                        + " playing=" + player.isPlaying() + " buffered=" + player.getBufferedPosition()
+                        + " duration=" + player.getDuration());
             }
             ticker.postDelayed(this, 5000);
         }
@@ -58,6 +62,7 @@ public final class PlayerActivity extends Activity {
         root.addView(surface, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         player = new ExoPlayer.Builder(this).build();
         player.setVideoSurfaceView(surface);
@@ -77,6 +82,12 @@ public final class PlayerActivity extends Activity {
             @Override
             public void onVideoSizeChanged(VideoSize size) {
                 note("VIDEO " + size.width + "x" + size.height);
+            }
+
+            @Override
+            public void onRenderedFirstFrame() {
+                note("FIRST_FRAME afterLinkMs=" + (SystemClock.elapsedRealtime() - linkGivenAt)
+                        + " pos=" + player.getCurrentPosition() + " duration=" + player.getDuration());
             }
 
             @Override
@@ -107,7 +118,7 @@ public final class PlayerActivity extends Activity {
         PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (power != null) {
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pathsecret:spike");
-            wakeLock.acquire(45 * 60 * 1000L);
+            wakeLock.acquire(60 * 60 * 1000L);
         }
         current = this;
         ticker.post(tick);
@@ -130,8 +141,9 @@ public final class PlayerActivity extends Activity {
         link = url;
         DataSource.Factory sources = new DefaultDataSource.Factory(this);
         MediaItem item = MediaItem.fromUri(url);
-        HlsMediaSource source = new HlsMediaSource.Factory(sources).createMediaSource(item);
-        player.setMediaSource(source);
+        // Progressive for a whole file, HLS for a playlist: by the link's extension.
+        player.setMediaSource(new DefaultMediaSourceFactory(sources).createMediaSource(item));
+        linkGivenAt = SystemClock.elapsedRealtime();
         player.setPlayWhenReady(true);
         player.prepare();
     }
