@@ -23,8 +23,6 @@ var ErrNotThisList = errors.New("not a cursor of Continue watching")
 type Continuing struct {
 	// TitleID is what plays: the film, or the show's episode or special.
 	TitleID string
-	// ShowID is an episode's show, "" for a film.
-	ShowID string
 	// PositionMs is the person's place in TitleID, 0 for none.
 	PositionMs int64
 	// At orders the list, newest first.
@@ -128,8 +126,7 @@ func alone(places []held, titles map[string]collection.Placed) []Continuing {
 		if !place.partWay() {
 			continue
 		}
-		entries = append(entries, Continuing{TitleID: kept, ShowID: titles[place.titleID].ShowID,
-			PositionMs: place.positionMs, At: place.movedAt, key: kept})
+		entries = append(entries, Continuing{TitleID: kept, PositionMs: place.positionMs, At: place.movedAt, key: kept})
 	}
 	return entries
 }
@@ -142,6 +139,11 @@ func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[st
 	byTitle := map[string]held{}
 	for _, place := range places {
 		byTitle[place.titleID] = place
+		// A watched title taken back to its start still counts as finished, as
+		// of when it was finished.
+		if place.positionMs == 0 && place.playedAt != nil {
+			place.movedAt = *place.playedAt
+		}
 		title, known := titles[place.titleID]
 		if !known || title.Kind != "episode" || title.Season == 0 || !title.ShowListed || !place.partWay() && !place.finish() {
 			continue
@@ -156,8 +158,7 @@ func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[st
 	var after []string
 	for showID, place := range last {
 		if place.partWay() && titles[place.titleID].Listed {
-			entries = append(entries, Continuing{TitleID: place.titleID, ShowID: showID, PositionMs: place.positionMs,
-				At: place.movedAt, key: showID})
+			entries = append(entries, Continuing{TitleID: place.titleID, PositionMs: place.positionMs, At: place.movedAt, key: showID})
 			continue
 		}
 		after = append(after, place.titleID)
@@ -176,8 +177,7 @@ func shows(ctx context.Context, pool *pgxpool.Pool, places []held, titles map[st
 		if next.FirstListed.After(at) {
 			at = next.FirstListed
 		}
-		entries = append(entries, Continuing{TitleID: next.ID, ShowID: showID, PositionMs: byTitle[next.ID].positionMs,
-			At: at, key: showID})
+		entries = append(entries, Continuing{TitleID: next.ID, PositionMs: byTitle[next.ID].positionMs, At: at, key: showID})
 	}
 	return entries, nil
 }

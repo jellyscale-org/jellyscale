@@ -285,10 +285,15 @@ func TestATitleStoppedPartWayAfterItsEndIsListedAtThatStop(t *testing.T) {
 
 // An entry's position and length are where Play with no start begins and how
 // long what it starts is, on the title's own clock, whichever version was
-// watched; a version of unknown length has none.
+// watched: a place past the end of the version Play starts is that version's
+// end. A version of unknown length has none.
 func TestAnEntryStartsWhereAndLastsAsLongAsWhatPlayStarts(t *testing.T) {
 	films, _, _ := placedFilms(t)
 	films["Open Tide (2004).mkv"] = pipedFilm(t)
+	// Of these two versions, Play starts the larger picture, which is shorter.
+	films["Cap Tide (2004) - 360p.mkv"] = made(t, ".mkv", "-f", "lavfi", "-i", "color=c=coral:size=640x360:rate=24:duration=4",
+		"-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
+	films["Cap Tide (2004) - 180p.mkv"] = sixSeconds(t, "Cap Tide (2004) - 180p.mkv")
 	// The version Play chooses is listed after the one watched.
 	const larger = "Held Tide (2004) - 360p.mkv"
 	later := films[larger]
@@ -309,13 +314,28 @@ func TestAnEntryStartsWhereAndLastsAsLongAsWhatPlayStarts(t *testing.T) {
 	deploy.reached(mine, watching.ID, watching.FileStartMs+3000)
 	deploy.end(mine, watching.ID)
 	deploy.stopAt(mine, open, 2500)
+	capped := deploy.filmID("Cap Tide")
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": capped, "versionId": deploy.versionOfHeight(capped, 180),
+		"startMs": 0, "device": phone()}), http.StatusCreated, &watching)
+	deploy.reached(mine, watching.ID, watching.FileStartMs+5000)
+	deploy.end(mine, watching.ID)
+	var shorter int64
+	for _, each := range deploy.versions(capped) {
+		if each.Picture != nil && each.Picture.Height == 360 {
+			shorter = each.LengthMs
+		}
+	}
+	if shorter == 0 || shorter >= 5000 {
+		t.Fatalf("the version Play starts of Cap Tide is %d ms long; this check needs one shorter than the 5000 ms watched", shorter)
+	}
 
-	entries := deploy.wantContinuing("after a watch of each", mine, "Open Tide@2500", "Held Tide@3000")
-	if len(entries) != 2 {
+	entries := deploy.wantContinuing("after a watch of each", mine,
+		fmt.Sprintf("Cap Tide@%d", shorter), "Open Tide@2500", "Held Tide@3000")
+	if len(entries) != 3 {
 		t.FailNow()
 	}
-	if entries[0].LengthMs != nil {
-		t.Errorf("a version of unknown length: lengthMs %d, want null", *entries[0].LengthMs)
+	if entries[1].LengthMs != nil {
+		t.Errorf("a version of unknown length: lengthMs %d, want null", *entries[1].LengthMs)
 	}
 	for _, entry := range entries {
 		var plays startedAt
@@ -462,4 +482,61 @@ func TestAFilmIsListedWhileItIsListedAndTwoJoinedOnce(t *testing.T) {
 	deploy.put("Gull Rock (2008).mkv", films["Gull Rock (2008).mkv"])
 	deploy.rescan()
 	deploy.wantContinuing("a film whose file came back", mine, "Join Tide@4000", "Gull Rock@3000")
+}
+
+// restartedAtStart plays the title from its beginning, watches a while, goes
+// back to the very start and stops there.
+func (deploy *rig) restartedAtStart(credential, titleID string) {
+	deploy.t.Helper()
+	var watching startedAt
+	deploy.decode(deploy.play(credential, map[string]any{"titleId": titleID, "startMs": 0, "device": phone()}),
+		http.StatusCreated, &watching)
+	deploy.reached(credential, watching.ID, watching.FileStartMs+3000)
+	deploy.reached(credential, watching.ID, watching.FileStartMs)
+	deploy.end(credential, watching.ID)
+}
+
+// An episode watched to its end and then taken back to its start still counts
+// as finished, as of when it was finished: its show stays at the episode after
+// it, and a show caught up on comes back when a new episode arrives.
+func TestAWatchedEpisodeTakenBackToItsStartStillCountsAsFinished(t *testing.T) {
+	const rowan, sorrel = "Rowan Close (2013)/Season 01/Rowan Close ", "Sorrel Lane (2014)/Season 01/Sorrel Lane "
+	deploy := started(t, filmsNamed(t, rowan+"S01E01 - Alpha.mkv", rowan+"S01E02 - Beta.mkv",
+		rowan+"S01E03 - Gamma.mkv", rowan+"S01E04 - Delta.mkv", sorrel+"S01E01 - One.mkv"))
+	mine := deploy.credential
+	episodes := deploy.episodeIDs("Rowan Close")
+
+	deploy.stopAt(mine, episodes["Alpha"], -1)
+	deploy.restartedAtStart(mine, episodes["Alpha"])
+	deploy.wantContinuing("the first episode finished, then taken back to its start", mine, "Rowan Close: Beta@0")
+
+	deploy.stopAt(mine, episodes["Beta"], -1)
+	deploy.stopAt(mine, episodes["Gamma"], -1)
+	deploy.restartedAtStart(mine, episodes["Gamma"])
+	deploy.wantContinuing("the third finished, then taken back to its start", mine, "Rowan Close: Delta@0")
+
+	deploy.stopAt(mine, deploy.episodeIDs("Sorrel Lane")["One"], -1)
+	deploy.restartedAtStart(mine, deploy.episodeIDs("Sorrel Lane")["One"])
+	deploy.wantContinuing("a show caught up on, its last episode taken back to its start", mine, "Rowan Close: Delta@0")
+	const two = sorrel + "S01E02 - Two.mkv"
+	deploy.put(two, sixSeconds(t, two))
+	deploy.rescan()
+	deploy.wantContinuing("a new episode of that show", mine, "Sorrel Lane: Two@0", "Rowan Close: Delta@0")
+}
+
+// An episode whose file is gone is never offered: not as the next episode, and
+// not where it was stopped part-way. The show is listed at the one after it.
+func TestAnEpisodeWhoseFileIsGoneIsNeverOffered(t *testing.T) {
+	const tansy, umber = "Tansy Row (2015)/Season 01/Tansy Row ", "Umber Way (2016)/Season 01/Umber Way "
+	deploy := started(t, filmsNamed(t, tansy+"S01E01 - Ash.mkv", tansy+"S01E02 - Birch.mkv", tansy+"S01E03 - Cedar.mkv",
+		umber+"S01E01 - Dove.mkv", umber+"S01E02 - Egret.mkv", umber+"S01E03 - Finch.mkv"))
+	mine := deploy.credential
+
+	deploy.stopAt(mine, deploy.episodeIDs("Tansy Row")["Ash"], -1)
+	deploy.stopAt(mine, deploy.episodeIDs("Umber Way")["Egret"], 2000)
+	deploy.wantContinuing("before any file goes", mine, "Umber Way: Egret@2000", "Tansy Row: Birch@0")
+	deploy.remove(tansy + "S01E02 - Birch.mkv")
+	deploy.remove(umber + "S01E02 - Egret.mkv")
+	deploy.rescan()
+	deploy.wantContinuing("the next episode and the one stopped part-way gone", mine, "Umber Way: Finch@0", "Tansy Row: Cedar@0")
 }
