@@ -425,7 +425,7 @@
         "operationId": "startTvSignIn",
         "x-who-may-call": "anyone-with-address",
         "x-why-open": "A TV has no credential yet. What it is given signs no one in until a signed-in person approves the code, and only the TV's own verifier collects it.",
-        "description": "A TV asks for a code to show. The code is eight letters from BCDFGHJKLMNPQRSTVWXZ shown as XXXX-XXXX, and lives 10 minutes, until expiresAt. The TV shows the code and approveAt, the server's public address and /tv, where a person approves it; then it calls finishTvSignIn every pollAfter seconds. app and name are what the TV says of itself: the server checks only that app is a TV app, and cleans and cuts name as createDevice does. At most 1,000 codes wait at once across the installation; past that, or while another start holds the place to count them, the answer is too-busy with Retry-After, and the TV says it can't sign in now and tries again by itself after it. Starting never touches a sign-in the TV already holds. Every answer carries Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "A TV asks for a code to show. The code is eight letters from BCDFGHJKLMNPQRSTVWXZ shown as XXXX-XXXX, and lives 10 minutes, until expiresAt. The TV shows the code and approveAt, the server's public address and /tv, where a person approves it; then it calls finishTvSignIn every pollAfter seconds. app and name are what the TV says of itself: the server checks only that app is a TV app, and cleans and cuts name as createDevice does. At most 1,000 codes wait at once across the installation; past that, while another start holds the place to count them, or while the replica's places for TV requests are full, the answer is too-busy with Retry-After, and the TV says it can't sign in now and tries again by itself after it. Starting never touches a sign-in the TV already holds. Every answer carries Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
         "requestBody": {
           "required": true,
@@ -455,7 +455,7 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
           },
           "429": {
-            "description": "too-busy, with Retry-After in seconds: 60 when 1,000 codes wait.",
+            "description": "too-busy, with Retry-After in seconds: 60 when 1,000 codes wait, otherwise 1.",
             "headers": { "Retry-After": { "schema": { "type": "integer" }, "example": 60 } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } }
           },
@@ -517,7 +517,8 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
           },
           "429": {
-            "description": "too-busy",
+            "description": "too-busy, with Retry-After in seconds.",
+            "headers": { "Retry-After": { "schema": { "type": "integer" }, "example": 1 } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } }
           },
           "503": {
@@ -536,7 +537,7 @@
         "operationId": "findTvApproval",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "What is asking to be signed in with a code, before anything is approved. app and name are what the TV said of itself, not something the server proved. A web sign-in or a phone app may call it; any other app is cannot-approve. The code is taken in any letter case, with hyphens and spaces ignored; anything that isn't eight of its letters is code-ended. A well-formed code that no TV waits with is a miss, counted once for each code: an account with 10 misses in 10 minutes, here and in approveTvSignIn together, is too-many-codes for any code it hasn't already missed, until its oldest miss is 10 minutes old. Misses are the trying account's own and never stop anyone else. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "What is asking to be signed in with a code, before anything is approved. app and name are what the TV said of itself, not something the server proved. A web sign-in or a phone app may call it; any other app is cannot-approve. The code is taken in any letter case, with hyphens and spaces ignored; anything that isn't eight of its letters is code-ended. A well-formed code that no TV waits with is a miss, counted once for each code; a code a TV really held within the last 10 minutes (one already approved, or one that has ended) is told code-ended but is no miss: an account with 10 misses in 10 minutes, here and in approveTvSignIn together, is too-many-codes for any code it hasn't already missed, until its oldest miss is 10 minutes old. Misses are the trying account's own and never stop anyone else. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "code", "in": "path", "required": true, "schema": { "type": "string" }, "example": "BDFG-HJKL" }
@@ -578,7 +579,7 @@
         "operationId": "approveTvSignIn",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Signs the TV waiting with this code in as the person approving it, once the TV collects it with finishTvSignIn, until the code's own end. A phone app (android-mobile, apple-mobile) approves with no proof and any proof it sends is ignored. A web sign-in must send a proof from webSignIn's approve trip for this code, made by the same person, from the same browser with its web pending cookie and page key, within 60 seconds; it is used up by this request whatever the answer, and a missing, used, ended or mismatched one is sign-in-ended. Any other app is cannot-approve. The code and the misses are as findTvApproval's. Approving the same code twice is code-ended. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Signs the TV waiting with this code in as the person approving it, once the TV collects it with finishTvSignIn, until the code's own end. A phone app (android-mobile, apple-mobile) approves with no proof and any proof it sends is ignored. A web sign-in must send a proof from webSignIn's approve trip, which is good only for its own code, from the same browser with its web pending cookie and page key, for 60 seconds. A proof that matches is used up by the request, whatever it then answers: approved, proof-other-person or code-ended. It is not used up when the request is refused before the proof is looked at: a code that isn't eight of its letters (code-ended), too-many-codes or not-signed-in. A missing, used, ended or mismatched proof is sign-in-ended. Any other app is cannot-approve. The code and the misses are as findTvApproval's. Approving the same code twice is code-ended. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "code", "in": "path", "required": true, "schema": { "type": "string" }, "example": "BDFG-HJKL" }

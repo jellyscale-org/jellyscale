@@ -110,13 +110,14 @@ func (service *Service) enterTVGate(ctx context.Context) (func(), bool, error) {
 		return release, waited, nil
 	}
 	if ctx.Err() == nil {
-		return nil, false, Failure{Refusal: TooBusy, Cause: "the TV sign-in request bound was reached"}
+		return nil, false, Failure{Refusal: TooBusy, Cause: "the TV sign-in request bound was reached", RetryAfter: time.Second}
 	}
 	if waited {
 		return nil, false, Failure{
-			Refusal: TooBusy,
-			Cause:   "the TV sign-in stopped while waiting at the TV sign-in request bound",
-			Bound:   "the TV sign-in request bound was reached",
+			Refusal:    TooBusy,
+			Cause:      "the TV sign-in stopped while waiting at the TV sign-in request bound",
+			Bound:      "the TV sign-in request bound was reached",
+			RetryAfter: time.Second,
 		}
 	}
 	return nil, false, ctx.Err()
@@ -155,13 +156,13 @@ func (service *Service) StartTVSignIn(ctx context.Context, app, challenge, name 
 		}
 		for range tvCodeTries {
 			code := newTVCode()
-			// An ended code not yet tidied away is taken over.
+			// A code ended long enough ago that it is no longer remembered is taken over.
 			err := tx.QueryRow(ctx, `INSERT INTO tv_sign_ins (code, challenge, app, name, expires_at)
 				VALUES ($1, $2, $3, $4, now() + $5::interval)
 				ON CONFLICT (code) DO UPDATE SET challenge = excluded.challenge, app = excluded.app, name = excluded.name,
 					expires_at = excluded.expires_at, approved_account = NULL, approved_profile = NULL
-				WHERE tv_sign_ins.expires_at <= now()
-				RETURNING expires_at`, code, challengeHash, app, cleanDeviceName(name), tvCodeLife).Scan(&started.ExpiresAt)
+				WHERE tv_sign_ins.expires_at <= now() - $6::interval
+				RETURNING expires_at`, code, challengeHash, app, cleanDeviceName(name), tvCodeLife, tvMissWindow).Scan(&started.ExpiresAt)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
@@ -216,8 +217,10 @@ func (service *Service) FinishTVSignIn(ctx context.Context, typed, verifier stri
 		if err := tx.QueryRow(ctx, `SELECT state FROM accounts WHERE id = $1 FOR UPDATE`, *approvedAccount).Scan(&state); err != nil {
 			return err
 		}
+		// The code ends now, and is remembered a while so that trying it isn't a miss.
 		var profileID string
-		err := tx.QueryRow(ctx, `DELETE FROM tv_sign_ins WHERE code = $1 AND challenge = $2 AND approved_account = $3 AND expires_at > now()
+		err := tx.QueryRow(ctx, `UPDATE tv_sign_ins SET expires_at = now()
+			WHERE code = $1 AND challenge = $2 AND approved_account = $3 AND expires_at > now()
 			RETURNING app, name, approved_profile`, code, challenge, *approvedAccount).Scan(&finished.Device.App, &finished.Device.Name, &profileID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SignInEnded
@@ -374,10 +377,13 @@ func lockApprover(ctx context.Context, tx pgx.Tx, viewer Viewer, code string) (b
 }
 
 // recordMiss counts a code that matched no TV against the account that tried
-// it, once: trying the same code again tells a guesser nothing more.
+// it, once: trying the same code again tells a guesser nothing more. A code a
+// TV really held within the window is no miss: it was approved already, by a
+// double tap or by someone else, or ended while the person was typing it.
 func recordMiss(ctx context.Context, tx pgx.Tx, accountID, code string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO tv_code_misses (account_id, code, at) SELECT $1, $2, now()
-		WHERE NOT EXISTS (SELECT 1 FROM tv_code_misses WHERE account_id = $1 AND code = $2 AND at > now() - $3::interval)`, accountID, code, tvMissWindow)
+		WHERE NOT EXISTS (SELECT 1 FROM tv_code_misses WHERE account_id = $1 AND code = $2 AND at > now() - $3::interval)
+		AND NOT EXISTS (SELECT 1 FROM tv_sign_ins WHERE code = $2 AND expires_at > now() - $3::interval)`, accountID, code, tvMissWindow)
 	return err
 }
 

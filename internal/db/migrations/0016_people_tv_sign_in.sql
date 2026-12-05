@@ -1,6 +1,7 @@
 -- A TV signs in by showing a short code that a signed-in person approves. The
 -- code alone signs no one in: the TV collects its sign-in with a verifier only
--- it holds, kept here as its SHA-256. A browser approving one proves who the
+-- it holds, kept here as its SHA-256. An ended code is kept 10 minutes, so that
+-- trying it again is no miss. A browser approving one proves who the
 -- person is just then with a proof row in sign_in_codes, bound to the code.
 
 CREATE TABLE tv_sign_ins (

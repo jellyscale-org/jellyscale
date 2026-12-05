@@ -91,7 +91,7 @@ Members of `identity.operatorGroup`, and subjects in `identity.operators`, are o
 
 - **Web sign-ins** end after **14 days unused** and **30 days at most** after signing in, however much they are used. Both limits are fixed, not settings. A viewer whose sign-in has ended is told they are signed out and offered sign-in; neither the server nor Octave Web says why.
 - Web sign-ins are listed among devices (`app` `web`) and signed out from the device list or with `account sign-out` like any other device.
-- Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). With PocketID, a passkey sign-in under a minute old passes without a tap. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
+- Signing in again in a browser asks for a passkey or the provider's other proof (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`; otherwise the server refuses `provider-did-not-ask`). PocketID 2.19.3 asked for the passkey every time in Chromium and Firefox, also a few seconds after the last passkey sign-in. The remaining limit: someone with developer tools at a browser still signed in to the provider can still run the phone sign-in flow and make a lasting phone sign-in (`android-mobile` or `apple-mobile`) with Allow alone; it shows in the device list as a phone device.
 - **Phones** do not ask for proof again: a browser still signed in to the provider asks only for Allow. To sign in as someone else on a phone, or after being refused, sign out at the provider first.
 - A phone stays signed in, without visiting the provider, until it signs out, you end it, or the person is shut out at the provider.
 - Someone you remove or disable at the provider loses access on every device (web sign-ins included) within an hour while the provider answers, with nothing to do in jellyscale. A provider that is down or failing is never taken as a removal.
@@ -123,14 +123,14 @@ A TV shows a short code and where to approve it: `{publicAddress}/tv`, Octave We
 
 Approving from a browser asks the provider for proof just then (`prompt=login` and `max_age=0`, requiring a fresh `auth_time`, as web sign-in does), on a trip of its own; the proof approves that one code, once, from that browser, within a minute. It is a check, not a guarantee. On PocketID:
 
-- A passkey sign-in under a minute old passes without asking again.
+- In Chromium and Firefox against PocketID 2.19.3, PocketID asked for the passkey on every approval, also a few seconds after the browser signed in with one.
 - Someone at a browser still signed in to PocketID can add a passkey of their own there and pass.
 - A shorter PocketID session narrows the second: PocketID's Session Duration setting (60 minutes by default) is how long a browser left signed in there stays signed in unattended. It does nothing about the first.
-- PocketID 2.19.3 records each added passkey in its audit log as **Passkey Added**, with the passkey's name, the address and the browser it came from. The person sees their own under Settings, Audit Log; an admin sees everyone's on its Global tab. This was read in PocketID 2.19.3's source, not yet seen on a running PocketID.
+- PocketID 2.19.3 records each added passkey in its audit log as **Passkey Added**, with the passkey's name, the address and the browser it came from. The person sees their own under Settings, Audit Log; an admin sees everyone's on its Global tab. The entry was seen through PocketID 2.19.3's admin API.
 
 A proof that fails, or that the person leaves unfinished at the provider, approves nothing; it ends by itself, and so does the TV's code.
 
-Another provider asks a browser that isn't signed in at jellyscale yet twice when it approves a TV: once to sign in, once to prove it again for the TV. On PocketID the second ask passes by itself, because the passkey sign-in is under a minute old.
+A browser that isn't signed in at jellyscale yet is asked twice when it approves a TV: once to sign in, once to prove it again for the TV. PocketID 2.19.3 asked for the passkey both times.
 
 ### Phones approve without proof
 
@@ -147,8 +147,8 @@ Octave's phone apps approve a code with no proof. That widens the remaining limi
 - A code lives 10 minutes.
 - At most 1,000 codes wait at once, across all replicas. When that is reached, the log says `Failed the TV code bound was reached in startTvSignIn`, TVs show that they can't sign in now and try again by themselves, and strangers can keep it full for as long as they keep trying, plus up to 10 minutes.
 - You may add a per-address request limit on `POST /api/v1/tv-sign-ins` at your proxy. It is optional, never required.
-- Each replica handles 4 TV starts and polls at once (500 ms wait), apart from everything else it serves: a flood of them blocks only TV sign-ins.
-- An account that tries 10 codes in 10 minutes that match no TV must wait until its oldest is 10 minutes old before trying another. Each code counts once, and the count is that account's own: nobody else's tries stop a person approving their own TV.
+- Each replica handles 4 TV starts and polls at once (500 ms wait), apart from everything else it serves: a flood of them blocks only TV sign-ins, and the TVs turned away are told to try again in a second.
+- An account that tries 10 different codes in 10 minutes that match no TV must wait until its oldest is 10 minutes old before trying another. Each code counts once. A code a TV really held in the last 10 minutes is no miss: one the person already approved, a second tap, or one that ended while they typed it. The count is that account's own: nobody else's tries stop a person approving their own TV.
 
 ### Access logs
 

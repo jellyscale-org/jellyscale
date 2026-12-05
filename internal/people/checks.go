@@ -104,7 +104,8 @@ func (service *Service) tidy(ctx context.Context) error {
 	if _, err := service.pool.Exec(ctx, `DELETE FROM used_sign_ins WHERE expires_at <= now()`); err != nil {
 		return err
 	}
-	if _, err := service.pool.Exec(ctx, `DELETE FROM tv_sign_ins WHERE expires_at <= now()`); err != nil {
+	// An ended code is kept as long as a miss is, so that trying it isn't one.
+	if _, err := service.pool.Exec(ctx, `DELETE FROM tv_sign_ins WHERE expires_at <= now() - $1::interval`, tvMissWindow); err != nil {
 		return err
 	}
 	if _, err := service.pool.Exec(ctx, `DELETE FROM tv_code_misses WHERE at <= now() - $1::interval`, tvMissWindow); err != nil {
