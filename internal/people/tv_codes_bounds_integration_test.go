@@ -110,7 +110,7 @@ func TestAtMostAThousandTVCodesWaitAndAStartAtTheBoundTurnsOthersAwayAtOnce(t *t
 	}
 	// The sign-in checks, and the minute's clean-up of ended codes under their turn, send nothing meanwhile.
 	web.deploy.holdPeriodicChecks()
-	proxied, proxy := web.deploy.serveThroughProxy(fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t)))
+	proxied, proxy := web.deploy.serveThroughProxy()
 	arrived, releaseHeld := holdAfterTheBoundsLock(t, proxy)
 
 	heldTV := newTV(t, proxied)

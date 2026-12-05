@@ -3,7 +3,6 @@
 package people_test
 
 import (
-	"fmt"
 	"net/http"
 	"testing"
 
@@ -62,7 +61,7 @@ func TestAnApproverSignedOutWhileTheirApprovalWaitsApprovesNothing(t *testing.T)
 	tv := newTV(t, web.base)
 	tv.start("")
 	web.deploy.holdPeriodicChecks()
-	proxied, proxy := web.deploy.serveThroughProxy(fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t)))
+	proxied, proxy := web.deploy.serveThroughProxy()
 	arrived, release := holdAccountApply(t, proxy)
 	answers := approving(proxied, phone, tv.code)
 	awaitHeld(t, "the approval to take its account", arrived)
