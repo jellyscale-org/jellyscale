@@ -103,7 +103,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file, nor is a version whose file is missing. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, is refused device-cannot-play for an MP4 whose clock starts late, which it plays with its picture behind its sound. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",

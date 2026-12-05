@@ -490,6 +490,20 @@ func (deploy *rig) play(credential string, request map[string]any) answer {
 	return deploy.send(http.MethodPost, "/api/v1/playbacks", credential, request)
 }
 
+// playAs asks to play as a player that names itself userAgent.
+func (deploy *rig) playAs(userAgent string, request map[string]any) answer {
+	deploy.t.Helper()
+	body := strings.NewReader(asJSON(deploy.t, request))
+	asked, err := http.NewRequest(http.MethodPost, deploy.base+"/api/v1/playbacks", body)
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	asked.Header.Set("Content-Type", "application/json")
+	asked.Header.Set("Authorization", "Bearer "+deploy.credential)
+	asked.Header.Set("User-Agent", userAgent)
+	return do(deploy.t, asked)
+}
+
 // playback is what an app keeps of a Play answer.
 type playback struct {
 	ID        string `json:"id"`

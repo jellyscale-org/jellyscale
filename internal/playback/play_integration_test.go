@@ -165,6 +165,37 @@ func TestPlayNeverSendsAsItIsWhatTheDeviceCannotPlay(t *testing.T) {
 	deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
 }
 
+// Firefox, known by its User-Agent, is refused an MP4 whose clock starts late,
+// which it would play with its picture behind its sound. It plays an MP4 whose
+// clock starts at zero and a late MKV, and other players play the late MP4.
+func TestFirefoxIsRefusedOnlyAnMP4WhoseClockStartsLate(t *testing.T) {
+	late := func(extension string) []byte {
+		return made(t, extension, "-f", "lavfi", "-i", "color=c=olive:size=320x180:rate=24:duration=2",
+			"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-output_ts_offset", "2")
+	}
+	deploy := started(t, map[string][]byte{
+		"Late Tide (2004).mp4":  late(".mp4"),
+		"Even Tide (2004).mp4":  clip(t, ".mp4", "navy", 180),
+		"Other Tide (2004).mkv": late(".mkv"),
+	})
+	const (
+		firefox  = "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
+		chromium = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+		media3   = "Octave/1.0 (Linux;Android 16) AndroidXMedia3/1.11.1"
+	)
+	play := func(userAgent, name string) answer {
+		return deploy.playAs(userAgent, map[string]any{"titleId": deploy.filmID(name), "device": phone()})
+	}
+	wantRefused(t, "Firefox, a late MP4", play(firefox, "Late Tide"), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	for _, each := range []struct{ userAgent, name string }{
+		{chromium, "Late Tide"}, {media3, "Late Tide"}, {firefox, "Even Tide"}, {firefox, "Other Tide"},
+	} {
+		if got := play(each.userAgent, each.name); got.status != http.StatusCreated {
+			t.Errorf("%s, asked by %s: %d %s, want it to play", each.name, each.userAgent, got.status, got.body)
+		}
+	}
+}
+
 // Criterion 1. With no version named, one the device plays as it is is chosen,
 // the larger picture first; a version asked for that the device can't play
 // gives way to one it can, and the answer says which was asked and why. HDR10+

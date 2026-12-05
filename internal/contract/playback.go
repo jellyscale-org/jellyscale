@@ -98,6 +98,9 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
+	// Firefox reads an MP4's empty edit in the track's timescale, not the
+	// movie's (Mozilla bug 2071559).
+	body.Device.MisplacesMP4EmptyEdits = strings.Contains(request.UserAgent(), "Firefox/")
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
