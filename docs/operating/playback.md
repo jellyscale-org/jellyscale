@@ -15,7 +15,7 @@ jellyscale stream --config FILE
 
 ## Routing
 
-Apps reach `api` and `stream` at one address. Send every path under `/api/stream/` to `stream`, and every other path to `api`, behind every address apps are given. `api` answers `not-offered` for a film's or a poster's link, and `stream` for anything else.
+Apps reach `api` and `stream` at one address. Send every path under `/api/stream/` to `stream`, and every other path under `/api` to `api`, behind every address apps are given; paths outside `/api` go to Octave Web if your proxy serves it (see [sign-in.md](sign-in.md)). `api` answers `not-offered` for a film's or a poster's link, and `stream` for anything else.
 
 `stream` must be reached at the server's own address: it never redirects, and a player is never sent to object storage. Every link the server gives is a path, which apps use at the address they reached the server at, so a proxy that ends HTTPS or rewrites the host needs nothing more.
 
