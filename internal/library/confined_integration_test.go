@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -37,7 +36,7 @@ func ffmpegFile(t *testing.T, path string, args ...string) {
 	full := append([]string{"-nostdin", "-v", "error", "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=2",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2"}, args...)
-	if out, err := exec.Command("ffmpeg", append(full, path)...).CombinedOutput(); err != nil {
+	if out, err := testenv.Command(t, "ffmpeg", append(full, path)...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 }
@@ -154,7 +153,7 @@ func TestAnExternalDataReferenceOpensNoOtherFile(t *testing.T) {
 		opened := watchOpens(t, canary)
 		// The control: a probe asked to follow such references does open it, so the
 		// film's reference is one ffmpeg understands.
-		_ = exec.Command("ffprobe", "-v", "error", "-enable_drefs", "1", "-use_absolute_path", "1",
+		_ = testenv.Command(t, "ffprobe", "-v", "error", "-enable_drefs", "1", "-use_absolute_path", "1",
 			"-show_streams", filepath.Join(folder, name)).Run()
 		if !opened() {
 			t.Fatalf("%s: ffprobe does not follow this reference, so the check proves nothing", name)

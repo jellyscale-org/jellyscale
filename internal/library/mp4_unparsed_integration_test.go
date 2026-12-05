@@ -15,7 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -52,7 +51,7 @@ func namedFilm(t *testing.T, chapters int, inputs []string, outputs ...string) [
 	args = append(args, inputs...)
 	args = append(args, "-i", meta)
 	args = append(args, outputs...)
-	if out, err := exec.Command("ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
+	if out, err := testenv.Command(t, "ffmpeg", append(args, file)...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 	return fileBytesForParity(t, file)
@@ -186,7 +185,7 @@ func TestAnMP4WhoseTablesFFprobeReadsButWeCannotMakeOutHasNoFingerprint(t *testi
 			if err := os.WriteFile(file, body, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if exec.Command("ffprobe", "-v", "error", "-show_streams", "-show_chapters", file).Run() != nil {
+			if testenv.Command(t, "ffprobe", "-v", "error", "-show_streams", "-show_chapters", file).Run() != nil {
 				// Nothing says what a reading of a file it can't read would hold.
 				return
 			}
@@ -212,7 +211,7 @@ func TestAnMP4WithScatteredNamesAndABrokenTableEndsAsOurLimitOnRequests(t *testi
 	if err := os.WriteFile(file, film, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("ffprobe", "-v", "error", "-show_chapters", "-of", "csv=p=0", file).Output()
+	out, err := testenv.Command(t, "ffprobe", "-v", "error", "-show_chapters", "-of", "csv=p=0", file).Output()
 	if err != nil || bytes.Count(out, []byte("\n")) != chapters {
 		t.Fatalf("ffprobe reads %d chapters of the fixture (%v); want %d", bytes.Count(out, []byte("\n")), err, chapters)
 	}

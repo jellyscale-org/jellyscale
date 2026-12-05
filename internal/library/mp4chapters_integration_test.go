@@ -51,7 +51,7 @@ func parityChapterFilm(t *testing.T, extra ...string) []byte {
 	args = append(args, extra...)
 	args = append(args, "-f", "lavfi", "-i", "color=c=blue:size=160x90:rate=10:duration=2", "-i", meta,
 		"-map", "0:v", "-map_chapters", "1", "-c:v", "libx264", "-preset", "ultrafast", file)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+	if out, err := testenv.Command(t, "ffmpeg", args...).CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg: %v: %s", err, out)
 	}
 	return fileBytesForParity(t, file)
@@ -239,7 +239,7 @@ func readParityFilm(t *testing.T, file string) (Probe, error) {
 
 func defaultParityChapters(t *testing.T, file string) []namedChapter {
 	t.Helper()
-	output, err := exec.Command("ffprobe", "-v", "error", "-show_chapters", "-of", "json", file).Output()
+	output, err := testenv.Command(t, "ffprobe", "-v", "error", "-show_chapters", "-of", "json", file).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

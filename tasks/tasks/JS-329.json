@@ -17,9 +17,7 @@
   "strong": true,
   "small": false,
   "status": "todo",
-  "dependsOn": [
-    "JS-319"
-  ],
+  "dependsOn": [],
   "notes": "Coarse placeholder: never build as it stands. Split it when stage 7 is planned.",
   "priority": "P2"
 }
