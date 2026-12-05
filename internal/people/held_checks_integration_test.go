@@ -64,10 +64,10 @@ func (deploy *deployment) endPassAndHoldChecks(release func()) (resume func()) {
 	}
 }
 
-// serveWithChecksHeld starts a replica at listen whose first periodic check, at
+// serveWithChecksHeld starts a replica, as serve says, whose first periodic check, at
 // its start, has the right to check and stops before it looks for what is due,
 // until release. The check can then be run at the moment a check chooses.
-func (deploy *deployment) serveWithChecksHeld(listen string) (base string, release func()) {
+func (deploy *deployment) serveWithChecksHeld(serve starting) (base string, release func()) {
 	deploy.t.Helper()
 	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
 	arrived, until := make(chan struct{}), make(chan struct{})
@@ -86,8 +86,7 @@ func (deploy *deployment) serveWithChecksHeld(listen string) (base string, relea
 	}
 	lines := servertest.WithSetting(deploy.t, deploy.lines, "database.host", host)
 	lines = servertest.WithSetting(deploy.t, lines, "database.port", port)
-	lines = servertest.WithSetting(deploy.t, lines, "listen", listen)
-	_, base = servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
+	_, base = serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, lines))
 	awaitHeld(deploy.t, "the replica's first periodic check", arrived)
 	return base, release
 }

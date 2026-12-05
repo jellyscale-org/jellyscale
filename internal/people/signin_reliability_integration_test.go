@@ -114,9 +114,9 @@ func (p *scriptedProvider) setUserInfoHandler(fn func(http.ResponseWriter, *http
 func newScriptedDeployment(t *testing.T, issuerURL string) *deployment {
 	t.Helper()
 	db := servertest.NewDatabase(t)
-	listen := fmt.Sprintf("127.0.0.1:%d", servertest.ClosedPort(t))
-	deploy := &deployment{t: t, db: db, env: servertest.Env(db.Password), publicAddress: "http://" + listen, members: map[string][]string{}}
-	deploy.lines = servertest.Settings(t, db, listen)
+	public := servertest.HoldPublicAddress(t)
+	deploy := &deployment{t: t, db: db, env: servertest.Env(db.Password), public: public, publicAddress: public.URL, members: map[string][]string{}}
+	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", deploy.publicAddress)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", issuerURL)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.operatorGroup", "operators")
