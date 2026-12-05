@@ -54,8 +54,16 @@ func main() {
 		err = serve(ctx, set)
 	case "code":
 		err = printLoginCode(ctx, set, flag.Arg(1))
+	case "stop-provider":
+		err = stopProvider(ctx, set)
+	case "start-provider":
+		err = restartProvider(ctx, set)
+	case "shut-out":
+		err = shutOut(ctx, set, flag.Arg(1))
+	case "let-in":
+		err = letIn(ctx, set, flag.Arg(1))
 	default:
-		err = fmt.Errorf("unknown command %q: give none to start the server, or code <person>", flag.Arg(0))
+		err = fmt.Errorf("unknown command %q: give none to start the server, or code <person>, shut-out <person>, let-in <person>, stop-provider or start-provider", flag.Arg(0))
 	}
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -248,8 +256,11 @@ func startRole(ctx context.Context, binary, role, config string, env []string, e
 
 func printReady(set options, films string) {
 	flags := ""
+	if set.port != 8420 {
+		flags = fmt.Sprintf(" -port %d", set.port)
+	}
 	if set.providerPort != 1411 {
-		flags = fmt.Sprintf(" -provider-port %d", set.providerPort)
+		flags += fmt.Sprintf(" -provider-port %d", set.providerPort)
 	}
 	fmt.Printf(`
 jellyscale is ready.
@@ -258,6 +269,7 @@ jellyscale is ready.
   Identity provider:  http://localhost:%d
   People:             operator, viewer, outsider (not let in)
   Login code:         go run ./tools/devserver%s code viewer
+  Sign-in failures:   shut-out viewer, let-in viewer, stop-provider, start-provider
   Films and shows:    %s
 Press Ctrl-C to stop and remove everything.
 

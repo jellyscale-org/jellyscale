@@ -162,7 +162,39 @@ With `-web`, forward your web app's port too (`adb reverse tcp:5173 tcp:5173`) a
 
 To change person, sign out first with `adb shell am start -a android.intent.action.VIEW -d http://localhost:1411/logout`.
 
-An Android TV app can't sign in yet.
+An Android TV app signs in by a code a signed-in phone or browser approves ([operating/sign-in.md](operating/sign-in.md#approving-a-tv)).
+
+## Make sign-in fail
+
+See what your app is told when the provider stops answering, or no longer lets a person in. In a second terminal, in the checkout, with the server running:
+
+```sh
+go run ./tools/devserver stop-provider      # The identity provider stops answering.
+go run ./tools/devserver start-provider     # It answers again, with the same people.
+go run ./tools/devserver shut-out viewer    # The provider disables this person.
+go run ./tools/devserver let-in viewer      # And enables them again.
+```
+
+If you changed `-port` or `-provider-port`, give them again, before the command.
+
+**With the provider stopped:**
+
+| Your app | Is told |
+|---|---|
+| Already signed in | Nothing: it goes on working. |
+| Starts a sign-in, and the server has not reached the provider since it started | `reason=provider-unavailable` and `action=retry` at its return address (a web app: in the fragment). |
+| Starts a sign-in after the server has reached the provider once | Nothing. The server sends the browser on to the provider, which doesn't answer: the browser shows its own error, and your app has to cope with the person coming back with no answer. |
+
+To see `provider-unavailable`, start the developer server afresh and stop the provider before anyone signs in. After `start-provider`, give the server five seconds before you try again.
+
+**With a person shut out:**
+
+| Your app | Is told |
+|---|---|
+| Signed in as them | Within about a minute, `401` with `reason` `not-signed-in` and `action` `sign-in`. A real server notices within an hour; this command makes it check at once. |
+| Starts a sign-in as them | Nothing. PocketID keeps the browser on its own page ("User account is disabled"). |
+
+`let-in` brings back no ended sign-in: the person signs in again.
 
 ## The films and shows
 
