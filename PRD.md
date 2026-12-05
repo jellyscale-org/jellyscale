@@ -14,12 +14,11 @@ Operators who run it for a household, friends and family, or a community. Viewer
 
 A milestone is done when its "done when" sentence has been shown. Octave builds its side at the same time, and each milestone names the Octave work it waits on.
 
-**M1. A real app plays a film.** Done when an Octave developer starts jellyscale from main on their own machine with the test films, opens their own build of Octave Web at that server's address in Chromium, signs in and presses Play on a film. A film the browser can play is sent as it is, and the time to the first picture is stated.
-- Tasks: JS-308 (the first of Play's four parts; then JS-370, JS-380, JS-371), JS-383. Done: JS-307 and, with it, JS-369: Octave can run a server and sign in from its own web build.
-- Octave: lists and title pages on the contract (octave#546, #548), and its web player on Play.
+**M1. A real app plays a film.** Done (2026-12-04). Octave Web's own release build signed in and played films and an episode as they are from the developer server in Chromium, with pause, seek and reports (octave#583). Time to the first picture: 36–181 ms in jellyscale's own Chromium proofs; not measured in Octave's build.
+- Done: JS-307, JS-369, JS-308, JS-383; Octave's lists, title pages and web player (octave#546, #548, #583). Play's other parts moved on: JS-370 to M2, JS-380 to M3, JS-371 to M4.
 
 **M2. Octave works on a TV and remembers your place.** Done when a TV running Octave is approved from Octave Web on a phone, lists Films with posters and plays a film as it is. A film stopped on the TV then carries on in the browser at the same place, and shows in Continue watching.
-- Tasks: JS-382, JS-311, JS-373, JS-370, JS-309, JS-365, JS-366, JS-367, JS-377.
+- Tasks: JS-382, JS-387, JS-311, JS-373, JS-370, JS-309, JS-365, JS-366, JS-367, JS-377.
 - Octave: TV sign-in (octave#398), the TV player (octave#554) and the approval screen.
 
 **M3. First proof that it scales.** Done when, with two copies of every part running, stopping any one machine while films play as they are costs viewers at most a moment of buffering. Tasks: JS-375, and JS-380 (films already playing go on through a database outage).
@@ -47,7 +46,7 @@ There are no due dates. A milestone is done when its "done when" has been shown;
 
 ## Priority
 
-- **P0:** M1 and M2, the working Octave app.
+- **P0:** M2, the working Octave app.
 - **P1:** M3 and M4.
 - **P2:** M5, M6 and the rest of the road, in order.
 - **P3:** parked. Helps no milestone yet.
@@ -68,8 +67,8 @@ A problem found during a task goes to the product manager, not into hours of rew
 
 ## Risks
 
-- **Nothing has met a real player yet.** M1 may force changes to the contract Octave builds against.
-- **Play isn't wired to the video engine,** which still has the earlier server's shapes (docs/engine/gaps.md). How long JS-308 takes is unmeasured.
+- **Only Chromium has met a real player.** Android, Firefox and an HTTPS front are unproven (JS-387), and Octave's TV player may still force changes to the contract.
+- **Converting isn't wired to the video engine** (docs/engine/gaps.md). Only films a device plays as they are can be watched, and how long the first conversion task takes is unmeasured.
 - **The process is heavy for the size of the tasks:** design, review, CI in six slices, and merge-queue failures from flaky engine checks (two in the last ten merges). Its cost per task isn't measured.
 - **Reviews still miss defects.** An outside review found defects in JS-304 and JS-305 after their reviews had passed. Landing what mostly works is faster, but follow-ups need priorities, not a pile.
 - **Octave has its own plan.** Every milestone also waits on Octave.
