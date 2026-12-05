@@ -25,7 +25,7 @@ import (
 // D-064, D-066, D-070: a worker learns what it holds from the jobs it runs. These checks run the real worker, its
 // real ffmpeg and a real Postgres in this process, and read what an operator and a replica read: the worker's row, its
 // /metrics, its log and PlaybackInfo's answer. The estimator's arithmetic is capacity_learn_test.go's (its header lists
-// the estimator's names); what is not proven with real processes and real contention is in docs/engine/gaps.md.
+// the estimator's names); what is not proven with real processes and real contention is listed with the engine's gaps.
 //
 // What the build adds besides the estimator (the names these checks imply):
 //

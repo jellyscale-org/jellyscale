@@ -28,7 +28,7 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 - **The detector is wrong for some files**, accepted and not worked around: Central European text is read as Western, and Thai as a CJK set. The remedy is converting the file to UTF-8.
 - **A file that can never be read is remembered** against its version, so it costs one job, and is no longer offered. A failure that is not the file's (the store, a timeout, a signal, a full disk) marks nothing.
 - **Track numbers are never reused.** The film's own tracks keep theirs; a file takes the next number from a counter that only grows, and keeps it while it exists. A viewer who holds a number never finds another file's text under it.
-- **A new or changed subtitle file need cost nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; the scan does not use it yet ([gaps.md](gaps.md)).
+- **A new or changed subtitle file need cost nothing from the film:** the files can be listed again without probing the film. The list's fingerprint shows that they changed; the scan does not use it yet.
 
 ## Fonts
 

@@ -1,6 +1,6 @@
 # Together
 
-Groups watching in step, and moving a film between devices. Last on the road (PRODUCT.md).
+Groups watching in step, and moving a film between devices. Last on the road.
 
 ## Words
 

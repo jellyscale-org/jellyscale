@@ -25,7 +25,7 @@ Hold domain logic. Leak a backend's types or credentials.
 9. Store credentials come from the environment. A stored or logged location never holds a secret, and one that does is refused at startup.
 10. A path built from a key can't leave its store's root.
 11. Nothing fails silently: every failure is reported with its reason.
-12. A design states what it costs in network, storage and database as well as CPU, at the scale PRODUCT.md names.
+12. A design states what it costs in network, storage and database as well as CPU, at the scale the product names.
 13. Work a role must finish before it serves is done before it reports ready.
 14. Every connection ends a transaction left idle for more than 5 s (`idle_in_transaction_session_timeout`, set by a statement when it connects), so that a frozen, suspended or cut-off machine keeps no idle transaction's locks. A claim whose transaction was ended has failed: the worker logs it and tries again. A save a person depends on, such as what a sign-in check learned, is run again when its transaction was ended, and so must be safe to run twice. A write that replaces what a process read earlier, such as a renewed token, replaces only what it read, so a process that resumes late writes nothing over newer work.
 15. A role serving stored bytes streams them from the store to the response and never holds a whole file in memory. A slot that limits store reads is released once the store has answered, never held while a client reads. A send is limited by the number open at once and by a deadline on progress, never by a total time, so a slow viewer gets the whole file and a client that stops reading is cut.

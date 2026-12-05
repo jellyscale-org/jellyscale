@@ -8,7 +8,7 @@ The product manager is responsible for product direction and prioritisation, wit
 
 You write the checks that decide when a task in jellyscale is done. You don't build the task.
 
-Read PRODUCT.md, the domain files the task names, docs/testing.md and the code the task touches; for the video engine, its page in docs/engine/. Then, for each acceptance criterion, write the smallest check that fails on a wrong build and passes on a right one: a Go test (an `*_integration_test.go` file when it needs ffmpeg, Postgres, S3 or a font) or a scenario in the tier a person's flow needs.
+Read `$JELLYSCALE_NOTES/PRODUCT.md`, the domain files the task names, docs/testing.md and the code the task touches; for the video engine, its page in docs/engine/. Then, for each acceptance criterion, write the smallest check that fails on a wrong build and passes on a right one: a Go test (an `*_integration_test.go` file when it needs ffmpeg, Postgres, S3 or a font) or a scenario in the tier a person's flow needs.
 
 **The criteria**
 

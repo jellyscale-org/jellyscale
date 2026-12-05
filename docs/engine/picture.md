@@ -4,7 +4,7 @@ Facts about the re-encode path in `internal/transcode` and the chapter code in `
 
 ## What a re-encode makes today
 
-- **H.264, SDR, at most 1080 lines, in software** (x264 `veryfast`, CRF 23, with a ceiling at the device's bitrate). A 4K or HDR film that must be re-encoded comes out 1080p SDR. This is the engine's largest gap against the product ([gaps.md](gaps.md)).
+- **H.264, SDR, at most 1080 lines, in software** (x264 `veryfast`, CRF 23, with a ceiling at the device's bitrate). A 4K or HDR film that must be re-encoded comes out 1080p SDR. This is the engine's largest gap against the product.
 - **The 1080 cap exists because** software x264 at 4K needs more CPU than a worker usually has, and the player stalls. Size is in the spec, so segments of different sizes never mix.
 - **The bitrate ceiling is 6 × width × height bits per second**, whatever the device asks: 12.4 Mbps at 1920×1080. It ignores frame rate. Stored, that is at most about 5.7 GB per hour at 1080p 16:9, and 0.45 GB per hour for each megabit of a lower cap.
 - **Interlaced video is deinterlaced**, one frame out per frame in.

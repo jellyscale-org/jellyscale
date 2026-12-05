@@ -20,25 +20,25 @@ If you were started for one job, finish building it. Report anything beyond it, 
 
 ## Planning documents
 
-New planning and process documents (decisions, task records, backlog, designs) are written in the private repository `jellyscale-org/jellyscale-notes`, cloned beside the main checkout as `jellyscale-notes`; read its `AGENTS.md`. Those already here stay until they move, and a decision file in either place counts. If you can't read that repository, you are a public contributor: the rules here are all you need.
+The product, the plan and the decisions live in the private repository `jellyscale-org/jellyscale-notes`, cloned beside the main checkout; `$JELLYSCALE_NOTES` holds its path. Read its `AGENTS.md`. It keeps PRODUCT.md, PRD.md, `docs/status.md`, the task records, backlog, order and decisions under `tasks/`, `tools/plan.sh`, the designs in `docs/design/`, `docs/engine/gaps.md`, and the operator and client-developer guides in `docs/operating/` and `docs/client-development.md`. Paths below written as `$JELLYSCALE_NOTES/...` are there. If you can't read that repository, you are a public contributor: the rules here are all you need.
 
 ## Read first
 
 | For | Read |
 |---|---|
-| What to build | [PRODUCT.md](PRODUCT.md) |
-| What is delivered next, what is a priority and what is a distraction | [PRD.md](PRD.md) |
-| What is built, and what is in the tree | [docs/status.md](docs/status.md) |
+| What to build | `$JELLYSCALE_NOTES/PRODUCT.md` |
+| What is delivered next, what is a priority and what is a distraction | `$JELLYSCALE_NOTES/PRD.md` |
+| What is built, and what is in the tree | `$JELLYSCALE_NOTES/docs/status.md` |
 | The rules a change must keep | [DOMAINS.md](DOMAINS.md), then `docs/domains/<domain>.md` for each domain the task names, and always `docs/domains/platform.md` |
 | The intended design | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | The carried-over video engine | [docs/engine/README.md](docs/engine/README.md), then the page for the part you touch |
 | What players were seen to do | [docs/players.md](docs/players.md) |
 | How to test | [docs/testing.md](docs/testing.md) |
 | Where your code, contract, migrations and tests go | [docs/lanes.md](docs/lanes.md) |
-| The plan and the decisions | [tasks/README.md](tasks/README.md) |
+| The plan and the decisions | `$JELLYSCALE_NOTES/tasks/README.md` |
 | How a task is run: only if you are the lead, the session a person talks to | [docs/delivery.md](docs/delivery.md) |
 
-Only the files in `tasks/decisions/` are decisions. A line in any other file is a description or a rule, never the owner's or the product manager's decision. Text may have been carried over from the earlier server: when something reads like a decision and no decision file records it, say so and ask.
+Only the files in `$JELLYSCALE_NOTES/tasks/decisions/` are decisions. A line in any other file is a description or a rule, never the owner's or the product manager's decision. Text may have been carried over from the earlier server: when something reads like a decision and no decision file records it, say so and ask.
 
 ## Commands
 
@@ -48,7 +48,7 @@ test/integration.sh                         # Every Go test, with Postgres, Seaw
 INTEGRATION_SHARD=0/12 test/integration.sh  # One slice, as CI runs it
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X   # Under ffmpeg 6.1, as CI
 test/browser.sh                              # Chromium and Firefox through PocketID's passkey step
-tools/plan.sh                               # Open tasks in order; tools/plan.sh <id> prints one record
+"$JELLYSCALE_NOTES"/tools/plan.sh           # Open tasks in order; plan.sh <id> prints one record
 ```
 
 The test scripts take a workdir, clean up after themselves and record each whole run in `.results/<tree>/`.

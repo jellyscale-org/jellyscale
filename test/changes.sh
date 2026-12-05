@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Says what a change needs from CI, in five lines:
-#   1. "plan", "docs-only" or "code"
+#   1. "untested", "docs-only" or "code"
 #   2. "run: <why>" or "skip: <why>", for the video engine's shards
 #   3. "all", or "only:" and the packages (./dir) of the integration shard "rest" whose
 #      tests a pull request runs: nothing after "only:" runs no package of rest
@@ -8,12 +8,12 @@
 #   5. "blocking: <why>" or "advisory: <why>", for a red engine shard: blocking when the
 #      change touches internal/transcode/ (any path under it, deleted ones too), or when
 #      that can't be told
-# Documents are .claude/, tasks/, docs/ and Markdown anywhere: the application and its
+# Documents are .claude/, docs/ and Markdown anywhere: the application and its
 # tests read none of them. A .go file, and anything under testdata/, is never one.
 # All *.md and docs/ count so by name alone: a future //go:embed of a Markdown file would
 # make a change to it skip every tier.
-# A change of documents only is "docs-only", or "plan" when it leaves .claude/ alone: CI
-# does not test a plan change at all (owner, 2026-11-22). Anything else is "code".
+# A change of documents only is "docs-only", or "untested" when it leaves .claude/ alone: CI
+# does not test that at all (owner, 2026-11-22). Anything else is "code".
 #
 # The engine's shards are skipped only when every other path is known to be outside what
 # their tests are built from: a file of a Go package of this module that neither the dealt
@@ -48,7 +48,7 @@ trap 'rm -f "$list"' EXIT
 git diff --no-renames --name-status -z "$@" >"$list" || unsure "the diff $* can't be read"
 [[ -s $list ]] || unsure "the diff $* is empty"
 
-kind=plan
+kind=untested
 engine_touched=""
 changed=() # "<status> <path>" of each path that is not a document
 while IFS= read -r -d '' status && IFS= read -r -d '' file; do
@@ -56,7 +56,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' file; do
   case $file in
   *.go | testdata/* | */testdata/*) ;;
   .claude/*) [[ $kind == code ]] || kind=docs-only; continue ;;
-  tasks/* | docs/* | *.md) continue ;;
+  docs/* | *.md) continue ;;
   esac
   kind=code
   changed+=("$status $file")
