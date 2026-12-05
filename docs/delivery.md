@@ -4,6 +4,8 @@ How a task gets from the plan to `main`. The lead is the session a person talks 
 
 ## A task
 
+The plan, the decisions, PRODUCT.md, PRD.md, `docs/status.md` and the designs are in the private notes checkout at `$JELLYSCALE_NOTES`, at the paths named here; changes to them are committed and pushed there, not here.
+
 Tasks are `tasks/tasks/<id>.json`, built in `tasks/order.txt` order, each in its own worktree. A task is one capability with its checks and its documents. Independent tasks are built side by side.
 
 Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`: a red result is fixed on `main` first.
@@ -46,7 +48,7 @@ A finding needs evidence that runs: a failing test, or a command with its output
 **After each task**
 
 - Set the task's `status` to `done` (or `dropped`) in its file.
-- The run writes the task's line to `.results/tasks.jsonl` itself. Append one line by hand for each defect that got past the reviews, and for a small task, which has no run ([tasks/README.md](../tasks/README.md) has the shapes).
+- The run writes the task's line to `.results/tasks.jsonl` itself. Append one line by hand for each defect that got past the reviews, and for a small task, which has no run (`$JELLYSCALE_NOTES/tasks/README.md` has the shapes).
 - Bring the product manager, in one brief, the evidenced blockers and majors left unfixed and any untriaged issue from Octave.
 
 ## The board

@@ -1,6 +1,6 @@
 // Command devserver runs a disposable jellyscale for people building a client:
 // the server built from this checkout, Postgres, PocketID with ready-made
-// people, and invented films and shows. docs/client-development.md says how.
+// people, and invented films and shows.
 // It is a program of its own: nothing in it is part of the server.
 package main
 

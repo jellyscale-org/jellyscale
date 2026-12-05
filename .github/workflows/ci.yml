@@ -47,10 +47,10 @@ concurrency:
 # it changes, so a failure shows there before the change is queued. The merge queue then
 # runs the shards again, with every package of rest and the browser jobs, on the exact
 # commit that lands. The label ci:full runs that whole set on the pull request. A change
-# of only documents (.claude/, tasks/, docs/ and Markdown) skips them. One that changes
+# of only documents (.claude/, docs/ and Markdown) skips them. One that changes
 # nothing the video engine depends on runs the shard "rest" and not the twelve that hold
 # the engine's tests. test/changes.sh decides all of it. A change with only documents and
-# nothing under .claude/ (a plan change) skips lint-and-unit too: the plan is not
+# nothing under .claude/ skips lint-and-unit too: it is not
 # tested in CI (owner, 2026-11-22). That is safe because neither the application nor
 # its tests read documents. The daily run on main runs everything. A push to main was
 # tested in its merge group (and the daily run covers what that left out): it runs
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
-      plan: ${{ steps.diff.outputs.plan }}
+      untested: ${{ steps.diff.outputs.untested }}
       why: ${{ steps.diff.outputs.why }}
       engine: ${{ steps.diff.outputs.engine }}
       engine-why: ${{ steps.diff.outputs.engine-why }}
@@ -98,7 +98,7 @@ jobs:
           { read -r kind || true; read -r engine_why || true; read -r scope || true; read -r browser_said || true; read -r engine_said || true; } <<<"$said"
           case $GITHUB_EVENT_NAME in
           pull_request | merge_group)
-            if [[ $kind == plan || $kind == docs-only ]]; then
+            if [[ $kind == untested || $kind == docs-only ]]; then
               code=false why="only documents changed"
             fi ;;
           push) code=false why="a push to main, tested in its merge group" ;;
@@ -140,12 +140,12 @@ jobs:
           if [ "$code" = true ] && [ -z "$shards" ]; then
             code=false why="the change reaches no package with integration tests"
           fi
-          # A plan change (documents, nothing under .claude/) is not tested at all (owner, 2026-11-22).
-          plan=false
-          [ "$kind" = plan ] && plan=true why="only documents outside .claude/ changed: a plan change, which CI does not test"
+          # A change of documents, nothing under .claude/, is not tested at all (owner, 2026-11-22).
+          untested=false
+          [ "$kind" = untested ] && untested=true why="only documents outside .claude/ changed, which CI does not test"
           {
             echo "code=$code"
-            echo "plan=$plan"
+            echo "untested=$untested"
             echo "why=$why"
             echo "engine=$engine"
             echo "engine-why=$engine_why"
@@ -157,16 +157,16 @@ jobs:
             echo "browser=$browser"
             echo "browser-why=$browser_why"
           } >> "$GITHUB_OUTPUT"
-          echo "integration shards: $code${why:+ ($why)}, plan change: $plan"
+          echo "integration shards: $code${why:+ ($why)}, documents outside .claude/ only: $untested"
           echo "engine shards: $engine${engine_why:+ ($engine_why)}; $engine_blocks_why"
           echo "packages of rest: ${rest:-none}"
           echo "browser jobs: $browser${browser_why:+ ($browser_why)}"
 
   lint-and-unit:
-    # Skipped for a plan change, which reports as passed; run whenever the changes
+    # Skipped for a change of documents outside .claude/, which reports as passed; run whenever the changes
     # job failed or said nothing, so a broken classifier never skips the tests.
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.plan != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.untested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

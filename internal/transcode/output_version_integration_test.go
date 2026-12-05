@@ -18,7 +18,7 @@ import (
 // is version 4, the last output version before rows recorded one). A worker
 // here is of playback.OutputVersion, the only version one process can be; the
 // worker of another version is a row of version OutputVersion+1. Cross-version
-// behaviour with two builds is not proven (docs/engine/gaps.md).
+// behaviour with two builds is not proven.
 
 // anotherVersion is a version the in-process worker does not make.
 const anotherVersion = playback.OutputVersion + 1

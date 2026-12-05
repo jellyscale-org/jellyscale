@@ -1,6 +1,6 @@
 # The video engine: what is known about the carried-over code
 
-The rebuild brings over one thing from the earlier server: the video engine, with its tests. These pages hold what was learned and measured while building it. They are **facts about code**, not product rules: a rule lives in `DOMAINS.md` and `docs/domains/`, and what the product should do lives in `PRODUCT.md`.
+The rebuild brings over one thing from the earlier server: the video engine, with its tests. These pages hold what was learned and measured while building it. They are **facts about code**, not product rules: a rule lives in `DOMAINS.md` and `docs/domains/`, and what the product should do lives in the product description, kept with the plan.
 
 Use them like this:
 
@@ -21,7 +21,7 @@ Use them like this:
 
 Beside them: `internal/media` (the description of a film's file and its tracks), `internal/db` (the pool, waiting out an outage, and the migration that makes the engine's tables), `internal/metrics`, and `internal/testenv` with `internal/library/librarytest` for the tests.
 
-The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. The `worker` role now scans and reads each listed video's own picture and tracks in the background. Playback is not served yet. The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in [gaps](gaps.md).
+The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. The `worker` role now scans and reads each listed video's own picture and tracks in the background. Playback is not served yet. The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in the engine's gaps, `$JELLYSCALE_NOTES/docs/engine/gaps.md`.
 
 ## Pages
 
@@ -32,7 +32,7 @@ The earlier server's routes, sign-in, stored item answers, scanner (naming and i
 - [subtitles.md](subtitles.md): text tracks, files and fonts beside a film, image tracks, drawing into the picture.
 - [stores.md](stores.md): what local disk and S3 do differently, what reads cost, cleaning up.
 - [scale.md](scale.md): what one Postgres carries.
-- [gaps.md](gaps.md): what the engine does not do yet, or does only for some films.
+- `$JELLYSCALE_NOTES/docs/engine/gaps.md`, in the private notes repository: what the engine does not do yet, or does only for some films.
 - [test-history.md](test-history.md): the test tooling of the code in the tree, and every past test failure that taught something.
 - [../players.md](../players.md): what players were seen to do.
 

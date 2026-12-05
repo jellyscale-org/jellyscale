@@ -1,7 +1,7 @@
 export const meta = {
   name: 'build',
   description: 'Write the checks first, review them, build until they pass, verify with one blind review, and log the task',
-  whenToUse: 'Every task that is not small (docs/delivery.md). Args: {task, acceptance: string[], tests: string[], id?: string, root?: string, domains?: string[], ux?: boolean, core?: boolean, strong?: boolean, resolved?: {files: string[], note: string, settled?: string[], unlock?: string[]}}',
+  whenToUse: 'Every task that is not small (docs/delivery.md). Args: {task, acceptance: string[], tests: string[], id?: string, root?: string, notes?: string, domains?: string[], ux?: boolean, core?: boolean, strong?: boolean, resolved?: {files: string[], note: string, settled?: string[], unlock?: string[]}}',
   phases: [
     { title: 'Spec', detail: 'acceptance criteria become executable checks that fail today' },
     { title: 'Check', detail: 'one blind review of the design and the checks, before anything is built' },
@@ -114,7 +114,11 @@ const domainList = [args.domains ?? []].flat().map((d) => String(d).trim().toLow
 const domains = domainList.length
   ? `This task names its domains: ${domainList.join(', ')}. Read these rule files and no other domain's:\n${[...domainList, 'platform'].map((d) => `- docs/domains/${d}.md`).join('\n')}\n\n`
   : 'Read docs/domains/platform.md, and the file of each domain the task touches.\n\n'
-const read = (name) => `${where}${domains}First read .claude/agents/${name}.md. It defines your role and its limits, and you must follow it exactly.\n\n`
+// The product, the plan and the designs are in the private notes checkout, not in this one.
+// args.notes is its absolute path; agents otherwise find it in $JELLYSCALE_NOTES.
+const notesAt = args.notes ?? '$JELLYSCALE_NOTES'
+const notesPlace = `PRODUCT.md, PRD.md, docs/status.md, docs/engine/gaps.md, tasks/ and docs/design/ are in the notes checkout at ${notesAt}, not in this one. Read them there and change nothing there.\n\n`
+const read = (name) => `${where}${domains}${notesPlace}First read .claude/agents/${name}.md. It defines your role and its limits, and you must follow it exactly.\n\n`
 
 const brief = `## Task${id ? ` ${id}` : ''}\n${task}\n\n## Acceptance criteria\n${acceptance.map((line, i) => `${i + 1}. ${line}`).join('\n')}\n\n## Test commands\n${tests.map((line) => `- ${line}`).join('\n')}`
 // Told to every later agent, so a check the lead corrected is not reported or restored as tampering.

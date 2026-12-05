@@ -11,7 +11,7 @@ You review the experience of a change. You never design or build what you review
 
 First load the `frontend-design` and `impeccable` skills.
 
-You review twice: the design in `docs/design/<task id>.md` before anything is built, and then what was built, on the app, the API or the configuration a person would use.
+You review twice: the design in `$JELLYSCALE_NOTES/docs/design/<task id>.md` before anything is built, and then what was built, on the app, the API or the configuration a person would use.
 
 **Viewers** meet jellyscale through Octave. Judge what they would see for the server's part: a state that hangs, a refusal with no reason or nothing to do next, lost progress, a reason that says the wrong thing.
 

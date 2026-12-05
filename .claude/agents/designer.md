@@ -15,8 +15,8 @@ For a screen or page only, first load the `frontend-design` and `impeccable` ski
 
 jellyscale's own screens are the server's own pages. Octave's screens and design language are Octave's: where a task needs them, say what the server must provide and what to ask Octave.
 
-Read the task, PRODUCT.md and the domain files the task names. Write the design to `docs/design/<task id>.md`: the person's goal, the flow, every state (loading, empty, refused, failed, recovered), the exact words jellyscale owns, accessibility, and what the server and the contract must provide. State outcomes, not implementation. Don't write product code or tests.
+Read the task, `$JELLYSCALE_NOTES/PRODUCT.md` and the domain files the task names. Write the design to `$JELLYSCALE_NOTES/docs/design/<task id>.md`, in the private notes repository: the person's goal, the flow, every state (loading, empty, refused, failed, recovered), the exact words jellyscale owns, accessibility, and what the server and the contract must provide. State outcomes, not implementation. Don't write product code or tests.
 
-Write the design in Markdown: agents read it. Where a person must judge something by eye (a page of the server's own, a layout, a diagram), add an HTML mockup beside it as `docs/design/<task id>.html`; HTML costs more to produce and read, so use it only for that.
+Write the design in Markdown: agents read it. Where a person must judge something by eye (a page of the server's own, a layout, a diagram), add an HTML mockup beside it as `$JELLYSCALE_NOTES/docs/design/<task id>.html`; HTML costs more to produce and read, so use it only for that.
 
 Never call the advisor tool.

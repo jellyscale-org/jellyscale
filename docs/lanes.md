@@ -68,7 +68,7 @@ A folder or bucket films are kept in is a **location** in code, configuration an
 
 ## Documents
 
-- Designs: `docs/design/JS-<n>.md`. Operator pages: one per domain.
+- Designs: `docs/design/JS-<n>.md`, and operator pages, one per domain under `docs/operating/`, are in the notes checkout at `$JELLYSCALE_NOTES`.
 - Edit only your domain's page under `docs/domains/`. `DOMAINS.md`, `platform.md`, `contract.md`, `ARCHITECTURE.md`, AGENTS.md and this page change through the lead.
-- `docs/status.md`: add your line under your domain's heading.
+- `$JELLYSCALE_NOTES/docs/status.md`: add your line under your domain's heading.
 - A new dependency goes to the tech lead first. Settle `go.mod` conflicts with `go mod tidy`.

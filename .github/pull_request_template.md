@@ -8,7 +8,6 @@
 
 ## Checklist
 
-- [ ] Fits [PRODUCT.md](../PRODUCT.md)
 - [ ] Keeps the rules in [DOMAINS.md](../DOMAINS.md) and its domain files, or changes one with a reason
 - [ ] Tests would fail without this change, and none tests a document or a test tool
 - [ ] A changed fact in `docs/engine/` is changed there

@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a change. Check PRODUCT.md first, including what is not part of the product.
+description: Propose a change. jellyscale is video only and built for its own apps, Octave.
 labels: [enhancement]
 body:
   - type: textarea
