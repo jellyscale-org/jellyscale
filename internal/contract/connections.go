@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"cmp"
 	"context"
 	"net"
 	"net/http"
@@ -35,6 +36,8 @@ type ServerLimits struct {
 	IdleTimeout       time.Duration
 	MaxHeaderBytes    int
 	MaxConns          int
+	// Role names the role in the server's log lines; empty is api.
+	Role string
 }
 
 func (limits ServerLimits) withDefaults() ServerLimits {
@@ -76,6 +79,7 @@ type connKey struct{}
 // current request began) when full. Verified signed-in requests in flight and
 // newcomers are never evicted.
 type ConnPool struct {
+	role    string // Named in its log lines.
 	mu      sync.Mutex
 	limit   int
 	nextSeq uint64
@@ -87,6 +91,7 @@ type ConnPool struct {
 func NewHTTPServer(handler http.Handler, limits ServerLimits) (*http.Server, *ConnPool) {
 	cfg := limits.withDefaults()
 	pool := &ConnPool{
+		role:  cmp.Or(limits.Role, "api"),
 		limit: cfg.MaxConns,
 		conns: map[*trackedConn]struct{}{},
 	}
@@ -174,7 +179,7 @@ func (pool *ConnPool) admit(raw net.Conn) (*trackedConn, bool) {
 		if victim == nil {
 			pool.mu.Unlock()
 			_ = raw.Close()
-			LogFailure("api", "the connection bound was reached")
+			LogFailure(pool.role, "the connection bound was reached")
 			return nil, false
 		}
 		delete(pool.conns, victim)
@@ -184,7 +189,7 @@ func (pool *ConnPool) admit(raw net.Conn) (*trackedConn, bool) {
 		pool.conns[tracked] = struct{}{}
 		pool.mu.Unlock()
 		_ = victim.Close()
-		LogFailure("api", "the connection bound was reached")
+		LogFailure(pool.role, "the connection bound was reached")
 		return tracked, true
 	}
 	pool.nextSeq++
@@ -270,7 +275,7 @@ func (conn *trackedConn) Read(buffer []byte) (int, error) {
 	if err != nil && connPhase(conn.phase.Load()) == phasePreHeader && conn.sawHeaderBytes.Load() && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			if conn.headerTimeoutLogged.CompareAndSwap(false, true) {
-				LogFailure("api", "a request header timed out")
+				LogFailure(conn.pool.role, "a request header timed out")
 			}
 		}
 	}
@@ -281,7 +286,7 @@ func (conn *trackedConn) Write(buffer []byte) (int, error) {
 	written, err := conn.Conn.Write(buffer)
 	if err != nil && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			LogFailure("api", "a response write timed out")
+			LogFailure(conn.pool.role, "a response write timed out")
 		}
 	}
 	return written, err

@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -111,9 +113,10 @@ func TestAPosterSendIsCutWhenItsClientStopsReadingAndSendsAreBounded(t *testing.
 }
 
 // A slow client gets its whole poster: a send has a deadline on progress, never
-// on its total time. The server's total write timeout is 1 s here and the
-// progress deadline 2 s; the client takes longer than the first in all, never
-// longer than the second between two reads.
+// on its total time, and the server's read timeout (15 s) ends only the reading
+// of a request. The server's total write timeout is 1 s here and the progress
+// deadline 2 s; the client takes longer than the read timeout in all, never
+// longer than the progress deadline between two reads.
 func TestASlowClientGetsItsWholePoster(t *testing.T) {
 	rig := newPostersRig(t)
 	stream := rig.startStream("JELLYSCALE_TEST_STREAM_WRITE_TIMEOUT=1s", "JELLYSCALE_TEST_SEND_PROGRESS=2s")
@@ -121,10 +124,34 @@ func TestASlowClientGetsItsWholePoster(t *testing.T) {
 	if slow.status != http.StatusOK {
 		t.Fatalf("status %d, want 200", slow.status)
 	}
-	read, sum := slow.readAtPace(t, 2<<20, 500*time.Millisecond)
+	read, sum := slow.readAtPace(t, 1<<20, 1600*time.Millisecond)
 	if read != int64(len(rig.big)) || sum != digest(rig.big) {
 		t.Errorf("the slow client got %d of %d bytes, or other bytes; want the whole poster", read, len(rig.big))
 	}
+}
+
+// A request that declares a body and never sends it holds its send only until
+// the server's read timeout ends the wait for that body: then it is answered or
+// its connection closed, and the one send is free again. At production timings
+// but for the number of sends.
+func TestARequestThatNeverSendsItsDeclaredBodyGivesBackItsSend(t *testing.T) {
+	rig := newPostersRig(t)
+	stream := rig.startStream("JELLYSCALE_TEST_POSTER_SENDS=1")
+	conn, err := net.Dial("tcp", strings.TrimPrefix(stream, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: poster\r\nContent-Length: 1000\r\n\r\n", rig.smallLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(postersBound)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the request that never sent its body was neither answered nor closed within %v; it holds the one send", postersBound)
+	}
+	wantPoster(t, "a poster after the stuck request", getAt(t, stream, "", rig.smallLink), rig.small, "image/png")
 }
 
 // At most 32 store reads run at once. A request that finds none free waits, up

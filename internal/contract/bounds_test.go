@@ -425,10 +425,16 @@ func TestConnectionPoolSingleAgeEvictionProtectsNewcomersOverOlderUnverified(t *
 }
 
 // A response write that stalls past WriteTimeout is logged via the counted
-// logger.
+// logger, naming the role that stalled.
 func TestWriteTimeoutLogsCountedLine(t *testing.T) {
+	for role, named := range map[string]string{"": "api", "stream": "stream"} {
+		t.Run(named, func(t *testing.T) { writeTimeoutLogsCountedLine(t, role, named) })
+	}
+}
+
+func writeTimeoutLogsCountedLine(t *testing.T, role, named string) {
 	captureLog(t, io.Discard)
-	line := countedLine{before: "Failed a response write timed out in api: ", after: " in the last minute."}
+	line := countedLine{before: "Failed a response write timed out in " + named + ": ", after: " in the last minute."}
 	logMu.Lock()
 	before := counts[line]
 	logMu.Unlock()
@@ -454,6 +460,7 @@ func TestWriteTimeoutLogsCountedLine(t *testing.T) {
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       2 * time.Second,
 		WriteTimeout:      150 * time.Millisecond,
+		Role:              role,
 	})
 	go func() { _ = httpServer.Serve(pool.Wrap(listener)) }()
 	t.Cleanup(func() { _ = httpServer.Close() })

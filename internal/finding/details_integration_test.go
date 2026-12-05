@@ -79,7 +79,7 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	deploy.putContent("Twin Tides (2004).mkv", markedClip(t))
-	// A picture the scan keeps as the film's, for which no link is given yet.
+	// A picture the scan keeps as the film's: its details give the same poster link as its list.
 	deploy.put("Twin Tides (2004).jpg")
 	deploy.putContent("Twin Tides (2004).fr.forced.srt", []byte("1\n00:00:00,100 --> 00:00:01,500\nbeside\n"))
 	deploy.putContent("Twin Tides (2004) - 2160p.mp4", readFile(t, hdr))

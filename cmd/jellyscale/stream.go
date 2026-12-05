@@ -41,7 +41,7 @@ func runStream(args []string) {
 		stores[name] = files
 	}
 	silence := seam("PLAYBACK_SILENCE", playback.Silence)
-	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout)}
+	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout), Role: "stream"}
 
 	posters := contract.NewPosterLimits(countSeam("POSTER_SENDS", contract.PosterSends),
 		seam("POSTER_WAIT", contract.PosterWait), posterGate())

@@ -139,12 +139,6 @@ func (known *catalogue) choosePictures() []string {
 }
 
 func (known *catalogue) choosePicture(owner *title, candidates []picture) []string {
-	if len(candidates) == 0 {
-		if owner.PictureKey != "" && known.pictureGone(owner) {
-			owner.PictureLocation, owner.PictureKey, owner.PictureVersion = "", "", ""
-		}
-		return nil
-	}
 	slices.SortFunc(candidates, byChoice)
 	candidates = slices.Compact(candidates)
 	var tooLarge, usable []picture
@@ -160,7 +154,10 @@ func (known *catalogue) choosePicture(owner *title, candidates []picture) []stri
 		lines = append(lines, "Picture "+large.object.Key+" is not used: it is larger than 10 MiB.")
 	}
 	if len(usable) == 0 {
-		owner.PictureLocation, owner.PictureKey, owner.PictureVersion = "", "", ""
+		// The picture kept may be in a location that is only away.
+		if owner.PictureKey != "" && (known.pictureGone(owner) || known.pictureTooLarge(owner)) {
+			owner.PictureLocation, owner.PictureKey, owner.PictureVersion = "", "", ""
+		}
 		return lines
 	}
 	chosen := usable[0]
@@ -179,4 +176,11 @@ func (known *catalogue) pictureGone(owner *title) bool {
 	}
 	_, there := known.found.images[owner.PictureLocation][owner.PictureKey]
 	return !there
+}
+
+// pictureTooLarge says whether a picture's file was found grown past the largest
+// picture chosen.
+func (known *catalogue) pictureTooLarge(owner *title) bool {
+	object, there := known.found.images[owner.PictureLocation][owner.PictureKey]
+	return there && object.Size > maxPictureBytes
 }

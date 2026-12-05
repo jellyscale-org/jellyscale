@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/finding"
 	"jellyscale/internal/store"
 )
 
@@ -57,8 +58,8 @@ func NewPosterLimits(sends int, wait time.Duration, gateAt int) *PosterLimits {
 func (server *Server) getPoster(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	limits := server.deps.Posters
 	ctx := request.Context()
-	poster, err := collection.ListedPoster(ctx, server.deps.DB, params["titleId"])
-	if errors.Is(err, collection.ErrNoPoster) {
+	poster, err := finding.Poster(ctx, server.deps.DB, params["titleId"])
+	if errors.Is(err, finding.ErrNoPoster) {
 		server.refuse(writer, "picture-not-found", "")
 		return
 	}
@@ -105,8 +106,6 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 	header.Set("Content-Length", strconv.FormatInt(object.Size, 10))
 	header.Set("Cache-Control", "public, max-age=31536000, immutable")
 	header.Set("X-Content-Type-Options", "nosniff")
-	// The request has been read: no read deadline may end the send.
-	_ = http.NewResponseController(writer).SetReadDeadline(time.Time{})
 	send := &mediaWriter{ResponseWriter: writer, server: server, progress: server.deps.SendProgress, cancel: func() {}}
 	read := &watchedReader{reader: picture}
 	_, _ = io.Copy(send, read)

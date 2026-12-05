@@ -149,3 +149,30 @@ func TestAPictureLargerThanTenMiBIsNotChosenAndTheReportSaysSo(t *testing.T) {
 		),
 	)
 }
+
+// TestAPictureInALocationThatIsAwayIsKeptWhenTheOtherCopysIsTooLarge checks that
+// a scan keeps a film's picture while the location holding it does not answer,
+// even though the copy that does answer has only a picture over 10 MiB; and that
+// a picture kept that grows past 10 MiB is dropped.
+func TestAPictureInALocationThatIsAwayIsKeptWhenTheOtherCopysIsTooLarge(t *testing.T) {
+	onFilmsAndShelf(t,
+		put("films", "Ts Film (2001).mkv", content("ts", 4096)),
+		put("films", "Ts Film (2001).jpg", content("ts-small", 2048)),
+		put("shelf", "Ts Film (2001).mkv", content("ts", 4096)),
+		put("shelf", "Ts Film (2001).jpg", content("ts-large", 11<<20)),
+		put("films", "Ot Film (2001).mkv", content("ot", 4096)),
+		put("shelf", "Gr Film (2001).mkv", content("gr", 4096)),
+		put("shelf", "Gr Film (2001).jpg", content("gr-small", 2048)),
+		startWorker(),
+		remember("film", "films", "Ts Film (2001).mkv"),
+		expectPicture("film", "films", "Ts Film (2001).jpg"),
+		remember("grown", "shelf", "Gr Film (2001).mkv"),
+		expectPicture("grown", "shelf", "Gr Film (2001).jpg"),
+		unmount("films"),
+		put("shelf", "Gr Film (2001).jpg", content("gr-large", 11<<20)),
+		scanNow(),
+		expectTitleState("film", false),
+		expectPicture("film", "films", "Ts Film (2001).jpg"),
+		expectNoPicture("grown"),
+	)
+}

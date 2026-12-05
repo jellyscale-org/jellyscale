@@ -129,6 +129,45 @@ func TestAPosterLinkIsAnsweredAtTheAddressTheAppReachedWhereverThePictureIsKept(
 	}
 }
 
+// A poster's link names nothing of where its picture is kept: a picture given
+// another name, unchanged, keeps its link, so the link can't confirm a guess of
+// the file's name. On disk and in object storage alike.
+func TestAPostersLinkStaysWhenItsPictureIsRenamedUnchanged(t *testing.T) {
+	deploy := newDeployment(t)
+	remote := deploy.withObjectStorage("remote")
+	coast, shore := picture(t, 40), picture(t, 220)
+	deploy.put("Quiet Coast (1961).mkv")
+	deploy.putContent("Quiet Coast (1961).jpg", coast)
+	for key, content := range map[string][]byte{"Far Shore (1999).mkv": noise(t, 4096), "Far Shore (1999).jpg": shore} {
+		if err := remote.Put(context.Background(), key, bytes.NewReader(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy.serve()
+	deploy.signIn()
+	deploy.scan()
+	stream := deploy.startStream()
+	coastID, shoreID := deploy.titleID("films", "Quiet Coast", ""), deploy.titleID("films", "Far Shore", "")
+	before := map[string]string{coastID: deploy.posterOf("films", coastID), shoreID: deploy.posterOf("films", shoreID)}
+
+	deploy.rename("Quiet Coast (1961).jpg", "Quiet Coast (1961)-poster.jpg")
+	if err := remote.Put(context.Background(), "Far Shore (1999)-poster.jpg", bytes.NewReader(shore)); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Delete(context.Background(), "Far Shore (1999).jpg"); err != nil {
+		t.Fatal(err)
+	}
+	deploy.scan()
+	content := map[string][]byte{coastID: coast, shoreID: shore}
+	for id, link := range before {
+		after := deploy.posterOf("films", id)
+		if link == "" || after != link {
+			t.Errorf("a poster renamed unchanged has the link %q, and had %q", after, link)
+		}
+		wantPoster(t, "a poster renamed unchanged", getAt(t, stream, "", after), content[id], "image/jpeg")
+	}
+}
+
 // withObjectStorage declares a second place films are kept, in the object store
 // the integration tier started first, and returns it to put files in.
 func (deploy *deployment) withObjectStorage(name string) store.Store {
