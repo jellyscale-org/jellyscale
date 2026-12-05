@@ -99,6 +99,29 @@
         }
       }
     },
+    "/api/{version}/continue-watching": {
+      "get": {
+        "operationId": "listContinueWatching",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "What this person can carry on with, newest first, the same on every device: each film and special they stopped part-way since they last watched it to its end (watching again included), and each show at the episode they stopped part-way or the one after the last they watched to its end. A show they caught up on is listed again, at the new episode and by when it arrived, once an episode after it is listed. Specials are never a show's next episode. positionMs is where Play with no startMs starts; lengthMs is the length of what it would start, on the same clock, or null when unknown, and then no progress bar is drawn. positionMs and lengthMs describe the version Play would start on a device that plays every version. Watching between two pages can move a title, so a later page may repeat or miss one; reload from the start for the whole list. One entry per film, one per show for its regular episodes, and one per part-way special. Never another person's viewing. A page holds at most limit entries (1 to 200, 60 when not given), and next is the cursor of the first entry after it, or null at the end of the list. An empty list is an answer, never a refusal. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "from", "in": "query", "required": false, "description": "An opaque cursor: next of a page of this list. The page starts at it, inclusive. One from another list, or longer than 1,024 characters, is invalid-request. No cursor the server gives is longer. Once only.", "schema": {"type": "string", "maxLength": 1024}},
+          {"name": "limit", "in": "query", "required": false, "description": "The most entries in the page. Once only; a whole number written without signs or leading zeros.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60}, "example": 60}
+        ],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "What this person can carry on with, newest first.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ContinueWatching"}, "example": {"entries": [{"film": {"id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "name": "The Quiet Coast", "label": null, "year": 1961, "poster": null}, "positionMs": 3120000, "lengthMs": 6840000}, {"show": {"id": "0d8c3a52-7b1e-4a4c-9c2f-6f1b2a9d4e11", "name": "The Harbour", "year": 2012, "poster": null}, "episode": {"id": "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12", "number": 4, "lastNumber": null, "name": null, "seasonNumber": 2, "seasonSpecials": false, "seasonName": null, "showName": "The Harbour", "ready": true}, "positionMs": 0, "lengthMs": null}], "next": null}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
     "/api/{version}/titles/{titleId}": {
       "get": {
         "operationId": "getTitle",
@@ -180,6 +203,27 @@
         "properties": {
           "shows": {"type": "array", "items": {"$ref": "#/components/schemas/Show"}},
           "next": {"type": ["string", "null"], "description": "The cursor of the first entry after the page, null at the end of the list."}
+        }
+      },
+      "ContinueWatching": {
+        "type": "object",
+        "required": ["entries", "next"],
+        "properties": {
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/ContinueWatchingEntry"}, "description": "Newest first: a film's or a special's by when its place last moved; a show's by the later of when its episode's place moved and, for a next episode, when that episode was first listed."},
+          "next": {"type": ["string", "null"], "description": "The cursor of the first entry after the page, null at the end of the list."}
+        }
+      },
+      "ContinueWatchingEntry": {
+        "type": "object",
+        "required": ["positionMs", "lengthMs"],
+        "description": "A film, or a show and the episode to play: the one stopped part-way, the next one, or a special stopped part-way, whose seasonSpecials is true. Play the film's id, or the episode's.",
+        "oneOf": [{"required": ["film"]}, {"required": ["show", "episode"]}],
+        "properties": {
+          "film": {"$ref": "#/components/schemas/Film"},
+          "show": {"$ref": "#/components/schemas/Show"},
+          "episode": {"$ref": "#/components/schemas/Episode"},
+          "positionMs": {"type": "integer", "minimum": 0, "description": "Where Play with no startMs starts, counted from the title's first moment (startMs less fileStartMs); 0 for a next episode not started."},
+          "lengthMs": {"type": ["integer", "null"], "description": "The length of the version Play with no startMs would start, on the same clock; null when unknown, and then no progress is drawn."}
         }
       },
       "LetterList": {

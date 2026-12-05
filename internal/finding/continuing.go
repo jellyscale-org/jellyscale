@@ -1,0 +1,118 @@
+package finding
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/place"
+)
+
+// Continuing is an entry of Continue watching: a film, or a show and the
+// episode to play.
+type Continuing struct {
+	Film, Show *Entry
+	Episode    *Episode
+	// PositionMs is where Play with no start begins, from the title's first
+	// moment; LengthMs is the length of what it starts, nil when unknown.
+	PositionMs int64
+	LengthMs   *int64
+}
+
+// ContinuingPage is a part of Continue watching.
+type ContinuingPage struct {
+	Entries []Continuing
+	Next    string // The cursor of the first entry after the page, "" at the end.
+}
+
+// ContinueWatching is one page of what the viewer can carry on with, newest
+// first.
+func ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, from string, limit int) (ContinuingPage, error) {
+	if limit < 1 || limit > MaxLimit {
+		return ContinuingPage{}, ErrInvalid
+	}
+	found, err := place.ContinueWatching(ctx, pool, viewer.ProfileID, from, limit)
+	if errors.Is(err, place.ErrNotThisList) {
+		return ContinuingPage{}, ErrInvalid
+	}
+	if err != nil {
+		return ContinuingPage{}, err
+	}
+	var ids []string
+	for _, entry := range found.Entries {
+		ids = append(ids, entry.TitleID)
+	}
+	titles, err := continuingTitles(ctx, pool, ids)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
+	ready, err := collection.ReadyTitles(ctx, pool, ids)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
+	lengths, err := collection.StartLengths(ctx, pool, ids)
+	if err != nil {
+		return ContinuingPage{}, err
+	}
+	page := ContinuingPage{Entries: []Continuing{}, Next: found.Next}
+	for _, entry := range found.Entries {
+		shaped := titles[entry.TitleID].shaped(ready[entry.TitleID])
+		shaped.PositionMs = entry.PositionMs
+		if length, known := lengths[entry.TitleID]; known {
+			// Play holds a place past this version's end to its end.
+			shaped.PositionMs, shaped.LengthMs = min(entry.PositionMs, length), &length
+		}
+		page.Entries = append(page.Entries, shaped)
+	}
+	return page, nil
+}
+
+// continuingTitle is a film, or an episode with its season and show.
+type continuingTitle struct {
+	entry            Entry
+	number, last     *int
+	season           int
+	seasonName       string
+	showID, showName string
+	showYear         *int
+	episode          bool
+}
+
+func (title continuingTitle) shaped(ready bool) Continuing {
+	if !title.episode {
+		film := title.entry
+		return Continuing{Film: &film}
+	}
+	return Continuing{
+		Show: &Entry{ID: title.showID, Name: title.showName, Year: title.showYear},
+		Episode: &Episode{ID: title.entry.ID, Number: title.number, LastNumber: lastNumber(title.number, title.last),
+			Name: nameOf(title.entry.Name), SeasonNumber: title.season, SeasonName: nameOf(title.seasonName),
+			ShowName: title.showName, Ready: ready},
+	}
+}
+
+// continuingTitles reads the titles at once.
+func continuingTitles(ctx context.Context, pool *pgxpool.Pool, ids []string) (map[string]continuingTitle, error) {
+	rows, err := pool.Query(ctx, `SELECT t.id::text, t.kind = 'episode', t.name, NULLIF(t.label, ''), t.year,
+			t.episode, t.episode_last, COALESCE(s.season, 0), COALESCE(s.name, ''),
+			COALESCE(g.id::text, ''), COALESCE(g.name, ''), g.year
+		FROM items t
+		LEFT JOIN items s ON t.kind = 'episode' AND s.id = t.parent_id
+		LEFT JOIN items g ON g.id = s.parent_id
+		WHERE t.id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	titles := map[string]continuingTitle{}
+	var each continuingTitle
+	_, err = pgx.ForEachRow(rows, []any{&each.entry.ID, &each.episode, &each.entry.Name, &each.entry.Label, &each.entry.Year,
+		&each.number, &each.last, &each.season, &each.seasonName, &each.showID, &each.showName, &each.showYear}, func() error {
+		titles[each.entry.ID] = each
+		each = continuingTitle{}
+		return nil
+	})
+	return titles, err
+}
