@@ -73,8 +73,8 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 		return
 	}
 
-	// The request has been read: no read deadline may end the send.
-	_ = http.NewResponseController(writer).SetReadDeadline(time.Time{})
+	// The read deadline stays: net/http lifts it once a request without a body
+	// is read, and a request that declares a body must send it in time.
 	sending, cancel := context.WithCancel(request.Context())
 	defer cancel()
 	send := &mediaWriter{ResponseWriter: writer, server: server, progress: server.deps.SendProgress, cancel: cancel}
