@@ -1,7 +1,6 @@
 package contract
 
 import (
-	"cmp"
 	"context"
 	"net"
 	"net/http"
@@ -36,8 +35,7 @@ type ServerLimits struct {
 	IdleTimeout       time.Duration
 	MaxHeaderBytes    int
 	MaxConns          int
-	// Role names the role in the server's log lines; empty is api.
-	Role string
+	Role              string // Named in the server's log lines; empty is api.
 }
 
 func (limits ServerLimits) withDefaults() ServerLimits {
@@ -59,6 +57,9 @@ func (limits ServerLimits) withDefaults() ServerLimits {
 	if limits.MaxConns <= 0 {
 		limits.MaxConns = DefaultMaxConns
 	}
+	if limits.Role == "" {
+		limits.Role = "api"
+	}
 	return limits
 }
 
@@ -79,9 +80,9 @@ type connKey struct{}
 // current request began) when full. Verified signed-in requests in flight and
 // newcomers are never evicted.
 type ConnPool struct {
-	role    string // Named in its log lines.
 	mu      sync.Mutex
 	limit   int
+	role    string
 	nextSeq uint64
 	conns   map[*trackedConn]struct{}
 }
@@ -91,8 +92,8 @@ type ConnPool struct {
 func NewHTTPServer(handler http.Handler, limits ServerLimits) (*http.Server, *ConnPool) {
 	cfg := limits.withDefaults()
 	pool := &ConnPool{
-		role:  cmp.Or(limits.Role, "api"),
 		limit: cfg.MaxConns,
+		role:  cfg.Role,
 		conns: map[*trackedConn]struct{}{},
 	}
 	httpServer := &http.Server{

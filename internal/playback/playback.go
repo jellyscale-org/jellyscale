@@ -36,7 +36,9 @@ const (
 	// Silence is how long a playback lasts without a report.
 	Silence = 2 * time.Minute
 	// Recheck is how often a running send asks again whether its playback lives.
-	Recheck      = 5 * time.Second
+	Recheck = 5 * time.Second
+	// perDevice is how many live playbacks a device holds; another Play ends its oldest.
+	perDevice    = 8
 	databaseWait = 5 * time.Second
 )
 

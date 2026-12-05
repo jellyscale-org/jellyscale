@@ -91,15 +91,15 @@ func Start(t *testing.T, env []string, args ...string) *Process {
 	return StartUnder(t, env, nil, args...)
 }
 
-// StartUnder is Start, with the server run by the command wrapper names, such as
-// prlimit with its options.
+// StartUnder is Start with the server run by the command in wrapper, such as
+// prlimit with its options, which ends with the server's own arguments.
 func StartUnder(t *testing.T, env []string, wrapper []string, args ...string) *Process {
 	t.Helper()
 	bin, err := serverBinary()
 	if err != nil {
 		t.Fatalf("the server does not build (cmd/jellyscale): %v", err)
 	}
-	command := append(append(append([]string{}, wrapper...), bin), args...)
+	command := append(append(slices.Clone(wrapper), bin), args...)
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Env = env
 	out := &Output{}

@@ -20,14 +20,30 @@ import (
 // sendProgress is how long a send may go without the client taking a byte.
 const sendProgress = 30 * time.Second
 
+// streamOpenFiles is the fewest open files the stream role starts with: every
+// send holds a connection and a file or a store connection.
+const streamOpenFiles = 4096
+
+// checkOpenFiles refuses to start below streamOpenFiles. It reads the hard
+// limit: Go raises the soft limit to it at start.
+func checkOpenFiles() {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		refuse(fmt.Sprintf("Not started: the open-file limit could not be read: %s.", err))
+	}
+	if limit.Max < streamOpenFiles {
+		refuse(fmt.Sprintf("Not started: the open-file limit is %d; jellyscale stream needs 4,096.", limit.Max))
+	}
+}
+
 // runStream starts the stream role, which sends films' bytes. It starts like the
 // worker: its configuration refused in one run, its locations asked and
 // reported, Postgres opened, and only then ready.
 func runStream(args []string) {
 	defer reportCrash()
 	clearPostgresEnv()
-
 	checkOpenFiles()
+
 	path := configFlag(args)
 	cfg := readConfig(path)
 	password := databasePassword()
@@ -41,9 +57,10 @@ func runStream(args []string) {
 		stores[name] = files
 	}
 	silence := seam("PLAYBACK_SILENCE", playback.Silence)
-	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout), Role: "stream"}
+	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout),
+		MaxConns: countSeam("STREAM_MAX_CONNS", contract.DefaultMaxConns), Role: "stream"}
 
-	posters := contract.NewPosterLimits(countSeam("POSTER_SENDS", contract.PosterSends),
+	posters := contract.NewPosterLimits(posterSends(),
 		seam("POSTER_WAIT", contract.PosterWait), posterGate())
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
 		SendProgress: seam("SEND_PROGRESS", sendProgress), Posters: posters}
@@ -82,17 +99,11 @@ func posterGate() int {
 	return countSeam("POSTER_GATE", math.MaxInt)
 }
 
-// minOpenFiles is what stream needs open at once: a file or connection for each
-// send, besides its clients' connections. Go raises the soft limit to the hard
-// one at start, so the hard limit is what counts.
-const minOpenFiles = 4096
-
-func checkOpenFiles() {
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
-		refuse(fmt.Sprintf("Not started: the open-file limit could not be read: %s.", err))
+// posterSends is a check's seam: it may lower the sends at once, never raise them.
+func posterSends() int {
+	sends := countSeam("POSTER_SENDS", contract.PosterSends)
+	if sends > contract.PosterSends {
+		refuse(fmt.Sprintf("Not started: JELLYSCALE_TEST_POSTER_SENDS is above %d.", contract.PosterSends))
 	}
-	if limit.Max < minOpenFiles {
-		refuse(fmt.Sprintf("Not started: the open-file limit is %d; jellyscale stream needs 4,096.", limit.Max))
-	}
+	return sends
 }

@@ -27,9 +27,19 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 		server.refuse(writer, "not-offered", "")
 		return
 	}
-	link, err := server.deps.Playback.OpenLink(request.Context(), params["link"])
+	link, err := server.links.open(request.Context(), server.deps.Playback, params["link"])
 	if errors.Is(err, playback.Ended) {
 		server.refuse(writer, string(playback.Ended), "")
+		return
+	}
+	if errors.Is(err, errGaveUp) {
+		// Nobody is left to answer.
+		LogFailure("getPlaybackFile", "a request ended while it waited for a link lookup")
+		return
+	}
+	if errors.Is(err, errTooBusy) {
+		LogFailure("getPlaybackFile", "the bound on link lookups was reached")
+		server.refuse(writer, "too-busy", "")
 		return
 	}
 	if err != nil {
@@ -69,6 +79,8 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 	defer cancel()
 	send := &mediaWriter{ResponseWriter: writer, server: server, progress: server.deps.SendProgress, cancel: cancel}
 	defer send.finish()
+	server.links.startSend(link.PlaybackID, send)
+	defer server.links.endSend(link.PlaybackID, send)
 	go server.keepChecking(sending, params["link"], send)
 
 	header := writer.Header()
@@ -106,7 +118,7 @@ func (server *Server) keepChecking(ctx context.Context, secret string, send *med
 			return
 		case <-ticker.C:
 		}
-		_, err := server.deps.Playback.OpenLink(ctx, secret)
+		_, err := server.links.recheck(ctx, server.deps.Playback, secret)
 		if err == nil {
 			continue
 		}

@@ -22,6 +22,9 @@ var fragments embed.FS
 
 const version = "v1"
 
+// streamPrefix is where every operation the stream role serves is, and no other.
+const streamPrefix = "/api/stream/"
+
 type reason struct {
 	Status  int    `json:"status"`
 	Action  string `json:"action"`
@@ -283,31 +286,14 @@ func collectRoutes(result *joined, paths map[string]map[string]json.RawMessage, 
 			if !knownWhoMayCall[operation.WhoMayCall] {
 				return fmt.Errorf("operation %s names an unknown x-who-may-call", operation.OperationID)
 			}
-			if err := checkServedBy(path, operation); err != nil {
-				return err
+			// The operator routes the stream prefix to stream and the rest to
+			// api, so an operation on the other side would never be reached.
+			underStream := strings.HasPrefix(path, streamPrefix)
+			if underStream != (operation.ServedBy == "stream") {
+				return fmt.Errorf("operation %s: an operation is under %s exactly when stream serves it", operation.OperationID, streamPrefix)
 			}
 			result.routes = append(result.routes, route{path: path, method: method, operation: operation})
 		}
-	}
-	return nil
-}
-
-// streamPrefix is where every stream operation's path starts, and no other's,
-// so that whatever sits in front of the roles routes by path alone.
-const streamPrefix = "/api/stream/{version}/"
-
-func checkServedBy(path string, operation operation) error {
-	switch operation.ServedBy {
-	case "":
-		if strings.HasPrefix(path, "/api/stream/") {
-			return fmt.Errorf("operation %s is under /api/stream/ and not served by stream", operation.OperationID)
-		}
-	case "stream":
-		if !strings.HasPrefix(path, streamPrefix) {
-			return fmt.Errorf("operation %s is served by stream outside %s", operation.OperationID, streamPrefix)
-		}
-	default:
-		return fmt.Errorf("operation %s names an unknown x-served-by", operation.OperationID)
 	}
 	return nil
 }

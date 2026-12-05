@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
@@ -73,17 +77,47 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.People = signIns
-	dependencies.Playback = &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence)}
+	playbacks := &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence)}
+	dependencies.Playback = playbacks
 
 	fillSortFacts(context.Background(), pool)
 	fillTrackLanguages(context.Background(), pool)
 	server.Ready()
 	go signIns.CheckSignIns(context.Background())
+	go deleteOldPlaybacks(playbacks, seam("PLAYBACK_DELETE_EVERY", time.Hour))
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
 		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)
 		os.Exit(1)
 	}
+}
+
+// deleteOldPlaybacks deletes, every interval, the records of playbacks that
+// ended over playback.Keep ago. Every api replica runs it: one DELETE, so two at
+// once only find less to delete.
+func deleteOldPlaybacks(playbacks *playback.Service, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	// The first run is at once, so a replica that restarts often still deletes.
+	for ; ; <-ticker.C {
+		err := playbacks.DeleteOld(context.Background())
+		if err != nil {
+			slog.Warn("Old playback records could not be deleted; they are tried again at the next interval", "reason", databaseFailure(err))
+		}
+	}
+}
+
+// databaseFailure says in fixed words why a statement failed: library text is
+// never logged.
+func databaseFailure(err error) string {
+	var refused *pgconn.PgError
+	switch {
+	case errors.As(err, &refused):
+		return "Postgres refused it with SQLSTATE " + refused.Code
+	case errors.Is(err, context.DeadlineExceeded):
+		return "Postgres did not answer in time"
+	}
+	return "Postgres could not be reached"
 }
 
 func configFlag(args []string) string {
