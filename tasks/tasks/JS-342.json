@@ -21,5 +21,5 @@
     "JS-308"
   ],
   "notes": "Measure on disposable stores. This doesn't fix the seek test that failed in the merge queue. Each restart of a conversion reads about 20 MB twice over to find the film's first frame, which never changes (JS-384's review).",
-  "priority": "P1"
+  "priority": "P0"
 }

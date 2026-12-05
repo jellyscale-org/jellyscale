@@ -1,0 +1,26 @@
+{
+  "id": "JS-399",
+  "title": "A deployer and an operator find on jellyscale's documentation site everything they need to install and run it.",
+  "phase": 1,
+  "description": "Serves D-20261205-owner-docs-site-480p and D-20261205-owner-three-users.",
+  "acceptanceCriteria": [
+    "Someone who has never seen jellyscale installs it from the site alone, from the manifests or the chart, with their own Postgres, identity provider and storage, and reaches Octave Web signed in.",
+    "Upgrading, backing up and restoring, and what to do when a machine, the database or the identity provider fails, each work when followed as written.",
+    "When a viewer reports a message they were shown, the operator finds on the site what it means and what to do.",
+    "A deployer reads the pages for the release they run, and no page describes something that release doesn't do.",
+    "It reads well on a phone, with only a keyboard and with a screen reader. It contains no personal name, address, credential, or title from anyone's collection."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": true,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-398"
+  ],
+  "notes": "The pages in docs/operating move into it. Hosting is the tech lead's call.",
+  "priority": "P2"
+}

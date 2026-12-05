@@ -30,5 +30,5 @@
     "JS-314"
   ],
   "notes": "From the owner: Jellyfin clients can't say which of two English audio tracks is which, or which subtitle is for the deaf or hard of hearing. The operator can't rename a track yet (BL-20261201-rename-tracks). No installation holds readings made by the new server yet, so a later extra reading of track names costs no re-read of anyone's films today. Octave's words for what a track is should be plain, not technical: full subtitles show every line spoken; forced ones show only what the viewer would otherwise miss, such as foreign speech or signs; ones for the deaf or hard of hearing also describe sounds (as closed captions do); audio description narrates what is on screen; a commentary is a talk over the film. The server gives the facts; Octave chooses the words and explains each in the app.",
-  "priority": "P1"
+  "priority": "P0"
 }

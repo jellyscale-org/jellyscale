@@ -2,7 +2,7 @@
   "id": "JS-379",
   "title": "The collection an Octave developer runs holds every kind of film the server already handles",
   "phase": 1,
-  "priority": "P1",
+  "priority": "P0",
   "description": "Serves PRODUCT.md, The API: \"Octave always has something to build against\". Finishes the fourth criterion of JS-307.",
   "acceptanceCriteria": [
     "It holds a film with several audio tracks that have titles and more than two channels.",

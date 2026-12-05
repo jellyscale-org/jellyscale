@@ -1,0 +1,25 @@
+{
+  "id": "JS-398",
+  "title": "A deployer installs jellyscale on Kubernetes from plain manifests or a Helm chart.",
+  "phase": 1,
+  "description": "Serves D-20261205-owner-docs-site-480p and D-20261205-owner-three-users.",
+  "acceptanceCriteria": [
+    "With their own Postgres, their identity provider and the storage they name (local disks or object storage), either the manifests or the chart gives a working server, every part included, that Octave Web signs in to and plays from.",
+    "Everything the deployer must set is listed in one place. A wrong or missing setting stops the start and names that setting.",
+    "Upgrading to the next release is one step and keeps every account, place and setting.",
+    "The owner's installation moves onto it, replacing the hand-written manifests."
+  ],
+  "domains": [
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [
+    "JS-386"
+  ],
+  "notes": "Starts from JS-386's written steps. Whether the manifests and the chart come from one source is the tech lead's call. Upgrades nobody notices, growing and shrinking by itself, graphics hardware and backups stay in JS-328.",
+  "priority": "P1"
+}

@@ -1,0 +1,25 @@
+{
+  "id": "JS-400",
+  "title": "A deployer knows which identity providers work with jellyscale, and how to set up each one that is tested",
+  "phase": 1,
+  "description": "Serves D-20261205-owner-docs-site-480p and D-20261205-owner-three-users.",
+  "acceptanceCriteria": [
+    "The site lists what a provider must do for jellyscale to work, so a deployer can judge any provider against it.",
+    "Every provider on this task's list shows on the site as tested, should work, not working or not known, with the requirements it meets or misses and the date it was checked.",
+    "Every self-hosted provider on the list that passes the check on paper is tested on a disposable instance. One that fails is listed as not working, with what the deployer sees.",
+    "Hosted providers on the list are checked. At most two are tested: the ones the research shows most used that offer a free account. The rest that pass are \"should work\".",
+    "For each tested provider, PocketID first, the site gives its configuration and the common mistakes, each with what the deployer sees and how to fix it."
+  ],
+  "domains": [
+    "People",
+    "Platform"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": false,
+  "status": "todo",
+  "dependsOn": [],
+  "notes": "Checked: judged against the published requirements from the provider's current documentation, recorded with date and result per requirement. Tested: a real sign-in on the release the site describes gives sign-in, TV approval, an operator reaching the admin area, and a person shut out losing access; a release that changes sign-in re-runs these or the provider drops to should work. Not working: a requirement shown missing in documentation or a real try; one nobody could judge is not known. The list: self-hosted providers from the research with a release in the last year and a measured user base, and hosted ones that give anyone an OIDC client ID and secret; the lead fixes it here when the research lands; later additions go to the backlog. jellyscale changes nothing for one provider: a provider needing a change goes to the product manager. If the tests would cost more than the rest of M7, go back to the product manager. Paper checks and PocketID may start after M2; the admin-area part waits on JS-334; mistakes use JS-336's behaviour. The owner creates hosted accounts; no secret goes into any file. JS-336's passkey-removal and browser-session checks are recorded per provider.",
+  "priority": "P2"
+}

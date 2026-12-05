@@ -2,8 +2,8 @@
   "id": "JS-371",
   "title": "A film keeps playing when its file is touched or moved, and a film a viewer waits for is got ready first",
   "phase": 1,
-  "priority": "P1",
-  "description": "Serves PRODUCT.md: \"Failures are invisible\", \"New films just appear … one removed or renamed keeps everyone's history\" and \"Play starts in seconds and keeps up.\" Part four of Play (JS-308). Until it lands, a file touched mid-film ends its playback with the place kept, and a pressed film can wait behind other reads. It lands before M5.",
+  "priority": "P0",
+  "description": "Serves PRODUCT.md: \"Failures are invisible\", \"New films just appear … one removed or renamed keeps everyone's history\" and \"Play starts in seconds and keeps up.\" Part four of Play (JS-308). Until it lands, a file touched mid-film ends its playback with the place kept, and a pressed film can wait behind other reads. It lands in M3.",
   "acceptanceCriteria": [
     "When only a file's version token changes during playback, the file is checked at once, and a confirmed match plays on with at most a moment of buffering on every player JS-308 proved; if it has changed or can't be confirmed, playback ends with a true reason and the place is kept.",
     "A playback keeps going when its file is touched or moved, or another copy of it serves, without its content changing; where the content really changed, it ends with a plain reason, the place is kept, and Play works again once the new file is read.",
