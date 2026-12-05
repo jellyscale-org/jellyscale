@@ -17,21 +17,27 @@ import (
 // start, as the title's details give it, lands where that chapter begins: the
 // picture just before is the chapter before, and just after is the chapter. For
 // films whose own clock starts at zero and at 2 s, MP4 and WebM. Chromium counts
-// the file's own clock and Firefox counts from zero (docs/players.md).
+// the file's own clock and Firefox counts from zero (docs/players.md). Firefox is
+// refused the MP4 whose clock starts late, which Chromium plays.
 func TestSeekingToAChaptersStartLandsWhereTheChapterBegins(t *testing.T) {
 	films := map[string][]byte{
 		"Even Tide (2004).webm": chaptered(t, ".webm", 0),
 		"Late Tide (2004).webm": chaptered(t, ".webm", 2),
-		// Firefox reads the empty edit an offset MP4 starts with wrongly unless
-		// the movie's timescale is 1000.
+		// With the movie's timescale at 1000 Firefox is least out of step, and is
+		// still refused.
 		"Slow Tide (2004).mp4": chaptered(t, ".mp4", 2, "-movie_timescale", "1000"),
 	}
 	browsertest.Each(t, func(t *testing.T, pass browsertest.Pass) {
 		stack := playStack(t, false, films)
 		origin := stack.Front.HTTP
 		person := stack.Viewer("viewer-chapters")
+		refused := []string{}
+		if pass.Browser == "firefox" {
+			refused = []string{"Slow Tide"}
+		}
 		pass.Run(t, "seek_to_chapters", stack,
-			map[string]any{"provider": stack.Provider.Issuer, "origin": origin, "countsFromZero": pass.Browser == "firefox"},
+			map[string]any{"provider": stack.Provider.Issuer, "origin": origin,
+				"countsFromZero": pass.Browser == "firefox", "refused": refused},
 			map[string]browsertest.Step{
 				"login-code": func(*testing.T, json.RawMessage) any { return stack.Provider.LoginCode(person) },
 				"seen": func(t *testing.T, args json.RawMessage) any {

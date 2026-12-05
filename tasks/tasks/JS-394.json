@@ -1,0 +1,23 @@
+{
+  "id": "JS-394",
+  "title": "Firefox never plays a film with its picture behind its sound",
+  "phase": 1,
+  "description": "Serves \"Playback never surprises a viewer\" and \"What can't be done is said plainly\".",
+  "acceptanceCriteria": [
+    "In Firefox, an MP4 whose clock starts late is refused at Play with the reason a device can't play it as it is, and plays as before in Chromium and on Media3.",
+    "Every other film, including an MP4 whose clock starts at zero and any WebM or MKV, plays in Firefox as before.",
+    "Proven in Playwright's Firefox and Chromium."
+  ],
+  "domains": [
+    "Playback",
+    "Contract"
+  ],
+  "ux": false,
+  "core": false,
+  "strong": false,
+  "small": true,
+  "status": "todo",
+  "dependsOn": [],
+  "notes": "Firefox reads an MP4's empty edit in the track's timescale (Mozilla bug 2071559), so the error depends on the movie timescale, which the scan doesn't record: about 5.8 s at 48000, about 0.12 s at 1000. Every late-starting MP4 is refused in Firefox, not only those out of step (D-20261205-firefox-offset-sync). Removed by JS-312. Check one MP4 not made by ffmpeg.",
+  "priority": "P1"
+}
