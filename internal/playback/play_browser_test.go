@@ -20,24 +20,30 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// Criterion 5, the browsers' part. In the browser's own video element, signed in
-// on the web at the server's plain address, a film the browser plays is sent as
-// it is and shows a picture, seeks, and its link is refused once the playback
-// ends. The time from Play to the first picture is logged, never judged.
+// In the browser's own video element, signed in on the web, a film the browser
+// plays is sent as it is and shows a picture, seeks, and its link is refused once
+// the playback ends; at the plain address and behind the proxy that ends HTTPS
+// and rewrites the host. The time from Play to the first picture is logged for
+// each, never judged.
 func TestABrowserPlaysAFilmAsItIsInItsOwnVideoElement(t *testing.T) {
 	film := browserFilm(t)
 	browsertest.Each(t, func(t *testing.T, pass browsertest.Pass) {
-		stack := playStack(t, film)
-		origin := stack.Front.HTTP
-		person := stack.Viewer("viewer-play")
-		pass.Run(t, "play_as_it_is", stack, map[string]any{"provider": stack.Provider.Issuer, "origin": origin},
-			map[string]browsertest.Step{
-				"login-code": func(*testing.T, json.RawMessage) any { return stack.Provider.LoginCode(person) },
-				"first-picture": func(t *testing.T, args json.RawMessage) any {
-					t.Logf("%s, %s, %s: Play to the first picture took %s ms", pass.Browser, pass.Form, origin, args)
-					return nil
-				},
-			})
+		for _, secure := range []bool{false, true} {
+			stack := playStack(t, secure, film)
+			origin := stack.Front.HTTP
+			if secure {
+				origin = stack.Front.HTTPS
+			}
+			person := stack.Viewer("viewer-play")
+			pass.Run(t, "play_as_it_is", stack, map[string]any{"provider": stack.Provider.Issuer, "origin": origin},
+				map[string]browsertest.Step{
+					"login-code": func(*testing.T, json.RawMessage) any { return stack.Provider.LoginCode(person) },
+					"first-picture": func(t *testing.T, args json.RawMessage) any {
+						t.Logf("%s, %s, %s: Play to the first picture took %s ms", pass.Browser, pass.Form, origin, args)
+						return nil
+					},
+				})
+		}
 	})
 }
 
@@ -60,8 +66,9 @@ func browserFilm(t *testing.T) []byte {
 }
 
 // playStack is one installation with the film, its api, worker and stream roles,
-// and the test page at the front, signing in at the front's plain address.
-func playStack(t *testing.T, film []byte) *browsertest.Stack {
+// and the test page at the front, signing in at the front's plain address or,
+// when secure, its HTTPS one.
+func playStack(t *testing.T, secure bool, film []byte) *browsertest.Stack {
 	t.Helper()
 	db := servertest.NewDatabase(t)
 	provider := pocketid.Start(t)
@@ -69,6 +76,9 @@ func playStack(t *testing.T, film []byte) *browsertest.Stack {
 	front.Page("/", playPageHTML)
 	stack := &browsertest.Stack{DB: db, Provider: provider, Front: front, Viewers: provider.CreateGroup("viewers")}
 	address := front.HTTP
+	if secure {
+		address = front.HTTPS
+	}
 	clientID, secret := provider.CreateClient(address+"/api/v1/sign-in/return", stack.Viewers)
 	films := t.TempDir()
 	if err := os.WriteFile(filepath.Join(films, "Bright Tide (2004).mp4"), film, 0o600); err != nil {
