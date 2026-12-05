@@ -6,7 +6,7 @@
 -- and an older worker would store a reading back as reader 1. Upgrade stops
 -- every replica before starting the new version, and minimum_revision is raised
 -- so no older binary starts against the database.
-UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 22);
+UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 20);
 
 -- The order readers claim a reread in, one index for films and one for what is
 -- beside them: readings an older reader concluded, the oldest reader first, so
