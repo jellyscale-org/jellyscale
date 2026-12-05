@@ -99,12 +99,12 @@ When two goals pull against each other, the higher one wins.
 
 Each stage is usable on its own. The product manager plans from this order.
 
-1. **Sign in and watch.** Octave's apps sign in through the operator's identity provider, browse Films and Shows, and play any film, with subtitles and audio, one watch history and Continue watching. A TV is approved from a phone. A viewer can see their devices and sign one out. The operator sets the first everyday settings in the admin area. Android TV and phones first.
-2. **Never interrupted.** Any machine can fail mid-film without the viewer losing their place.
-3. **Watching from anywhere.** The picture following the connection, quick language switches, the shared upload, and playback ready before Play.
+1. **Sign in and watch.** Octave's apps sign in through the operator's identity provider, browse Films and Shows, and play any film, with subtitles and audio, one watch history and Continue watching. A TV is approved from a phone. A viewer can see their devices and sign one out. The operator sets the first everyday settings in the admin area. A deployer installs it from plain manifests or a Helm chart. Android TV and phones first.
+2. **Watching from anywhere.** The picture following the connection, quick language switches, the shared upload, and playback ready before Play.
+3. **Never interrupted.** Any machine can fail mid-film without the viewer losing their place.
 4. **People.** New friends joining, profiles, per-viewer access, viewing hours and stream limits, devices and activity, all from the admin area.
 5. **A living collection.** Notifications, disc images, filters, search, lists and collections, more like this, artwork and metadata, chapters, previews, intro skipping, teasers, new films appearing on their own.
-6. **Running on Kubernetes.** Manifests and a Helm chart, growing and shrinking with demand, upgrades without downtime, backup.
+6. **Running on Kubernetes.** Growing and shrinking with demand, upgrades without downtime, backup.
 7. **Together.** Watching in step, and moving a film between devices.
 
 Later, and second to streaming: films kept on a phone to watch offline. Apple TV is decided later. Also later, after the first launch, and optional: help choosing what to watch from an AI the operator connects, which each viewer turns on for their own profile.

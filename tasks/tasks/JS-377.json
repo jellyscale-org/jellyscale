@@ -15,7 +15,7 @@
   "core": false,
   "strong": false,
   "small": true,
-  "status": "todo",
+  "status": "done",
   "dependsOn": [],
   "notes": "Confirm first with a real file of that kind; if every track already agrees with the contract, close it as not reproduced. Octave names tracks from these (octave#548). ger/deu, fre/fra, dut/nld and the two-letter codes (en, de, …) are one language each, wherever the code came from (inside the file, a file name or an .idx).",
   "priority": "P0"

@@ -191,6 +191,38 @@ func (m *maker) episode(name string) {
 	m.ffmpeg(append(args, m.path(name))...)
 }
 
+// surround is a film whose sound tracks have names and more than two channels.
+func (m *maker) surround(name string) {
+	args := append(m.inputs("1280x720"),
+		"-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "1:a",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "eac3", "-ac:a:1", "6", "-c:a:2", "flac", "-ac:a:2", "8",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=Surround 5.1",
+		"-metadata:s:a:1", "language=fre", "-metadata:s:a:1", "title=Version française 5.1",
+		"-metadata:s:a:2", "language=eng", "-metadata:s:a:2", "title=Lossless 7.1",
+	)
+	m.ffmpeg(append(args, m.path(name))...)
+}
+
+// ultraHD is a 2160p film, compressed hard so that it stays small and quick to make.
+func (m *maker) ultraHD(name string) {
+	args := append(m.inputs("3840x2160"), "-c:v", "libx264", "-preset", "superfast", "-crf", "38", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-metadata:s:a:0", "language=eng")
+	m.ffmpeg(append(args, m.path(name))...)
+}
+
+// soundOnly writes a file named as a film that holds no picture.
+func (m *maker) soundOnly(name string) {
+	m.ffmpeg("-f", "lavfi", "-i", "sine=frequency=400:duration="+seconds, "-c:a", "aac", m.path(name))
+}
+
+// poster writes a picture of a poster's shape.
+func (m *maker) poster(name string) {
+	m.made++
+	m.ffmpeg("-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=600x900,hue=h=%d", m.made*23),
+		"-frames:v", "1", "-update", "1", m.path(name))
+}
+
 // unreadable writes a file the server lists and says why it can't use.
 func (m *maker) unreadable(name string) {
 	data := make([]byte, 2<<20)
@@ -215,6 +247,9 @@ func makeCollection(ctx context.Context, root string) error {
 	m.mp4Tracks("Mubbrelin (2008).mp4")
 	m.besideFiles("Sidrelloq (2015)/Sidrelloq (2015)")
 	m.dvd("Dovandrelle (1998).mkv")
+	m.surround("Ombrasquet (2021).mkv")
+	m.ultraHD("Quorvandine (2022).mkv")
+	m.film("Зелмирка (2017).mkv", "640x360")
 
 	// HDR, Dolby Vision and AV1. The first is also there in SDR.
 	m.hdr("Hadrimelk (2020)/Hadrimelk (2020).mp4", testenv.HDRFilm{Base: "pq"})
@@ -237,6 +272,8 @@ func makeCollection(ctx context.Context, root string) error {
 	// Films that can't be used, each for its own reason.
 	m.unreadable("Discavorn (2003).iso")
 	m.unreadable("Tornavequ (2007).mkv")
+	m.soundOnly("Murmellisk (2014).mkv")
+	m.unreadable("Drovaquine (2006)/BDMV/STREAM/00000.m2ts") // A disc folder.
 
 	for _, name := range strings.Fields("S01E01_-_First_Sample S01E02_-_Second_Sample S01E03 S02E01-E02_-_Double_Sample") {
 		season := "Season " + name[1:3]
@@ -245,5 +282,12 @@ func makeCollection(ctx context.Context, root string) error {
 	m.episode("Kestravolt (2016)/Specials/Kestravolt - S00E01 - Special Sample.mkv")
 	m.episode("Nuvellisk (2020)/Season 1/Nuvellisk - 1x01 - First Sample.mkv")
 	m.episode("Nuvellisk (2020)/Season 1/Nuvellisk - 1x02 - Second Sample.mkv")
+
+	// Posters, in each place one is found. The other titles have none.
+	m.poster("Vessimarq (2019)/Vessimarq (2019).jpg")
+	m.poster("Hadrimelk (2020)/poster.jpg")
+	m.poster("The Polyquorum (2021)-poster.jpg")
+	m.poster("Зелмирка (2017).jpg")
+	m.poster("Kestravolt (2016)/poster.jpg")
 	return m.err
 }
