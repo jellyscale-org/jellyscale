@@ -6,16 +6,16 @@ How a task gets from the plan to `main`. The lead is the session a person talks 
 
 The plan, the decisions, PRODUCT.md, PRD.md, `docs/status.md` and the designs are in the private notes checkout at `$JELLYSCALE_NOTES`, at the paths named here; changes to them are committed and pushed there, not here.
 
-Tasks are `tasks/tasks/<id>.json`, built in `tasks/order.txt` order, each in its own worktree. A task is one capability with its checks and its documents. Independent tasks are built side by side.
+The plan lives in the private notes repository and the GitHub project, not in this repository. Tasks are built in the order the plan gives, each in its own worktree. A task is one capability with its checks and its documents. Independent tasks are built side by side, but only one or two heavy jobs (a build, a whole-package test run, a measurement) run at a time on the shared machine; the rest wait.
 
 Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`: a red result is fixed on `main` first.
 
 **A small task** adds no behaviour a viewer, an operator or Octave can see: a fix with a failing test, a removal, a mechanical change, documents. One builder writes the failing test (if any) and the change; the whole affected packages are run; the lead reads the diff. Nothing touching sign-in, playback, players, access or stored data is small. When unsure, it isn't.
 
-**Every other task** runs the `build` workflow (`.claude/workflows/build.js`):
+**Every other task** goes through these steps, by the `build` workflow (`.claude/workflows/build.js`) or by hand:
 
 1. **Spec.** A spec writer turns the criteria into checks and shows each fails today. It may sharpen a criterion, never weaken one. The checks are then locked.
-2. **Check.** One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? Check refuses, as a blocker, a spec in which a criterion has neither a check nor an entry saying why it can't be checked, and a new integration test that proves what an existing one proves. A blocker or major sends the checks back once. A blocker left after that stops the run.
+2. **Check.** Any design that touches sign-in, credentials, tokens, access links or who may see what is also vetted for security before it is built (D-20261206-security-vetting). One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? Check refuses, as a blocker, a spec in which a criterion has neither a check nor an entry saying why it can't be checked, and a new integration test that proves what an existing one proves. A blocker or major sends the checks back once. A blocker left after that stops the run.
 3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Disputing a locked check stops the run; the lead settles it from evidence. An implementer who finds a bug in a locked check fixes it with a blind reviewer's sign-off and reports it, and the run goes on.
 4. **Verify,** side by side:
    - **Run,** for a `strong` task: each criterion tried by hand. The checks and the whole affected packages run on the pull request.
@@ -34,6 +34,7 @@ A finding needs evidence that runs: a failing test, or a command with its output
 
 - `ux`: it builds a screen or page a person looks at. Backend work (the API, its refusals, configuration, logs, documents) gets no design and no UX review (D-20261128-no-backend-ux). Before Spec, the `designer` designs it and the `ux-reviewer` reviews the design; blockers and majors go back (D-20261127-design-before-build).
 - **API design.** A task that adds or changes the contract gets its API design before Spec: the `designer` writes it and a blind reviewer, on the model that runs the task's Check, reviews it; blockers and majors go back (D-20261128-api-design).
+- **Second review before a `core` or `strong` build.** A design revised after its review gets a second, short review before anything is built, and the builder is given the design's proofs as fixed checks. Builds from a revised design that nobody looked at again have failed their first blind review.
 - `core`: it touches stored data or its migration, access, or the engine's jobs, leases or stores. Stronger models review it (below).
 - `strong`: it touches sign-in, playback or a video player, test players included. The strongest models check, build and review it (D-20261127-strong-models).
 
@@ -43,12 +44,11 @@ A finding needs evidence that runs: a failing test, or a command with its output
 - A queue failure goes to the product manager before anyone works on it. What is fixed is fixed at its cause on a new commit, never retried, and queued again.
 - Before landing, finish every item on the run's `unfinished` list, and delete any test whose subject is not what the server does.
 - A task that gives a viewer or operator something is listed as built in `docs/status.md` only with a line saying which app, on which kind of device, exercised it on the test installation. The next task does not wait for that; the next stage of the road does.
-- The test installation may be redeployed after a task. Any other change to the owner's servers needs the owner's approval (D-20261128-standing-instructions).
+- Deploy the test installation after every merge. Any other change to the owner's servers needs the owner's approval (D-20261128-standing-instructions).
 
 **After each task**
 
-- Set the task's `status` to `done` (or `dropped`) in its file.
-- The run writes the task's line to `.results/tasks.jsonl` itself. Append one line by hand for each defect that got past the reviews, and for a small task, which has no run (`$JELLYSCALE_NOTES/tasks/README.md` has the shapes).
+- Mark the task done (or dropped) in the plan, in the notes repository and the GitHub project.
 - Bring the product manager, in one brief, the evidenced blockers and majors left unfixed and any untriaged issue from Octave.
 
 ## The board
@@ -72,10 +72,10 @@ Every model that edits a checkout's tracked files is Claude Sonnet or Claude Opu
 
 - A free model never edits a checkout and never runs the checks that decide a task. Check any "missing" or "not found" claim it makes, and any research claim, against the source.
 - Never give a free model a credential or private data, or work on the owner's servers: a free tier may keep what it is sent.
-- Opus also takes what Sonnet fails twice.
-- `.claude/workflows/build.js` names these models itself, and runs QA as a review. Its snapshots, file lists and task line are fixed scripts, run on Haiku (D-20261203-haiku-runs-scripts).
-- Use Fable 5.2 only when the owner asks for it. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
-- A defect a review should have caught is recorded in `.results/tasks.jsonl` and brought to the product manager.
+- Opus also takes what Sonnet fails twice. When a fix still fails after that, the lead may escalate it to Fable (D-20261205-fable-escalation).
+- `.claude/workflows/build.js` names these models itself, and runs QA as a review. Its snapshots and file lists are fixed scripts, run on Haiku (D-20261203-haiku-runs-scripts).
+- Use Fable 5.2 only when the owner asks for it or for that escalation. Don't use `anthropic/` models (they bill the API). A paid `opencode-go/` model only within the plan's limit; never turn on extra usage. Command Code is not available. Gemini is a reserve, not used unless the owner asks.
+- A defect a review should have caught is brought to the product manager.
 
 ## Running it
 
