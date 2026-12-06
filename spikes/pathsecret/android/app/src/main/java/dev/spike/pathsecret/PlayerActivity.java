@@ -13,9 +13,11 @@ import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
@@ -106,6 +108,39 @@ public final class PlayerActivity extends Activity {
             }
         });
         player.addAnalyticsListener(new AnalyticsListener() {
+            @Override
+            public void onVideoDecoderInitialized(AnalyticsListener.EventTime time, String decoder,
+                                                  long initializedAtMs, long tookMs) {
+                note("VIDEO_DECODER " + decoder);
+            }
+
+            @Override
+            public void onAudioDecoderInitialized(AnalyticsListener.EventTime time, String decoder,
+                                                  long initializedAtMs, long tookMs) {
+                note("AUDIO_DECODER " + decoder);
+            }
+
+            @Override
+            public void onTracksChanged(AnalyticsListener.EventTime time, Tracks tracks) {
+                for (Tracks.Group group : tracks.getGroups()) {
+                    Format format = group.getTrackFormat(0);
+                    note("TRACK mime=" + format.sampleMimeType + " container=" + format.containerMimeType
+                            + " codecs=" + format.codecs + " supported=" + group.isSupported()
+                            + " selected=" + group.isSelected());
+                }
+            }
+
+            @Override
+            public void onAudioPositionAdvancing(AnalyticsListener.EventTime time, long startedAtMs) {
+                note("AUDIO_ADVANCING pos=" + player.getCurrentPosition());
+            }
+
+            @Override
+            public void onLoadStarted(AnalyticsListener.EventTime time, LoadEventInfo info,
+                                      MediaLoadData data, int retryCount) {
+                note("LOAD_STARTED byte=" + info.dataSpec.position);
+            }
+
             @Override
             public void onLoadError(AnalyticsListener.EventTime time,
                                     LoadEventInfo info,
