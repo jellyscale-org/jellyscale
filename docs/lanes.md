@@ -4,17 +4,16 @@ Three lanes build side by side (D-20261128-build-lanes-approved). These rules ke
 
 ## Lanes and owners
 
-| Lane | Tasks | Owns |
-|---|---|---|
-| Collection | JS-302, 303, 304, 306, 307 | `internal/store`, `library`, `media`, `collection`, `finding` |
-| People | JS-305, 310, 311, 317 | `internal/people` |
-| Playback | JS-308, 312 to 316, 318 | `internal/playback` (new), `spec`, `transcode`, `subtitles` |
-| After | JS-309, 319 | `internal/place` |
+| Lane | Owns |
+|---|---|
+| Collection | `internal/store`, `library`, `media`, `collection`, `finding` |
+| People | `internal/people` |
+| Playback | `internal/playback` (new), `spec`, `transcode`, `subtitles` |
+| After | `internal/place` |
 
 Playback creates `internal/place` with only recording and reading a place and its places migration. The After lane owns it from then on and may reshape both. Playback calls only those two.
 
 - Change your own packages. In another lane's, add a new file; ask the lead before changing what is there.
-- Until JS-304 lands, Collection may change engine code that reads its stores or tables.
 - `config`, `db`, `contract`, `testenv`, `cmd`: shared. Add files named for your domain; keep edits to shared files to the line that registers them.
 
 ## Code
@@ -40,9 +39,9 @@ Playback creates `internal/place` with only recording and reading a place and it
 ## Configuration and commands
 
 - One file for every role. Every role knows every key, so one file never fails on another role's key.
-- A new key or check reports in JS-301's form: `Not started: ...`, all file problems in one run, no secret printed. Secrets come only from `JELLYSCALE_*` environment variables.
+- A new key or check reports in the form `Not started: ...`, every problem in the file in one run, no secret printed. Secrets come only from `JELLYSCALE_*` environment variables.
 - Operator commands are `jellyscale <noun> <verb> --config <file>` (`account add`; a scan request likewise). They write Postgres, never call a running server, and take no secret as an argument.
-- Roles: JS-303 adds `worker`. JS-308 adds `stream`; JS-306's design says how `api` and `stream` share one address.
+- Roles: `api`, `worker` and `stream`.
 
 ## Names
 
