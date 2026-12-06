@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
 	"jellyscale/internal/store"
@@ -19,9 +21,14 @@ import (
 
 func init() {
 	registerIn("finding.json", "getPoster", (*Server).getPoster)
+	registerIn("finding.json", "getPicture", (*Server).getPicture)
 }
 
-// The bounds on the posters one stream replica sends. A read slot is held only
+// wideKind is the one kind of picture getPicture sends.
+const wideKind = "wide"
+
+// The bounds on the posters and wide pictures one stream replica sends, counted
+// together. A read slot is held only
 // until the store has answered; a send for as long as its client reads.
 const (
 	// posterLookups is how many posters a replica looks up in the database at
@@ -63,14 +70,32 @@ func NewPosterLimits(sends int, wait time.Duration, gateAt int) *PosterLimits {
 
 // getPoster sends a title's poster as stored. It reads no sign-in.
 func (server *Server) getPoster(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	server.sendPicture(writer, request, "getPoster", params, finding.Poster)
+}
+
+// getPicture sends a title's picture of the kind named, as getPoster sends its
+// poster.
+func (server *Server) getPicture(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	// Refused before a lookup slot is taken, so it costs the database nothing.
+	if params["kind"] != wideKind {
+		server.refuse(writer, "picture-not-found", "")
+		return
+	}
+	server.sendPicture(writer, request, "getPicture", params, finding.Wide)
+}
+
+type pictureLookup func(context.Context, *pgxpool.Pool, string) (collection.PictureFile, error)
+
+func (server *Server) sendPicture(writer http.ResponseWriter, request *http.Request, operation string,
+	params map[string]string, lookup pictureLookup) {
 	limits := server.deps.Posters
 	ctx := request.Context()
-	poster, err := server.lookUpPoster(ctx, params["titleId"])
+	poster, err := server.lookUpPicture(ctx, params["titleId"], lookup)
 	if errors.Is(err, errPosterBusy) {
 		server.refuse(writer, "too-busy", "")
 		return
 	}
-	if errors.Is(err, finding.ErrNoPoster) {
+	if errors.Is(err, finding.ErrNoPicture) {
 		server.refuse(writer, "picture-not-found", "")
 		return
 	}
@@ -78,7 +103,7 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 		return // The client left.
 	}
 	if err != nil {
-		LogFailure("getPoster", "a poster could not be looked up")
+		LogFailure(operation, "a picture could not be looked up")
 		server.refuse(writer, "unavailable", "")
 		return
 	}
@@ -107,7 +132,7 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 	case err != nil && ctx.Err() != nil:
 		return // The client left.
 	case err != nil:
-		LogFailure("getPoster", "a poster's location did not answer")
+		LogFailure(operation, "a picture's location did not answer")
 		server.refuse(writer, "unavailable", "")
 		return
 	}
@@ -122,27 +147,27 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 	read := &watchedReader{reader: picture}
 	_, _ = io.Copy(send, read)
 	if read.err != nil && ctx.Err() == nil {
-		LogFailure("getPoster", "a poster's location failed during a send")
+		LogFailure(operation, "a picture's location failed during a send")
 	}
 }
 
-// lookUpPoster looks the poster up in one of the replica's poster lookup slots.
-func (server *Server) lookUpPoster(ctx context.Context, titleID string) (collection.Poster, error) {
+// lookUpPicture looks a picture up in one of the replica's poster lookup slots.
+func (server *Server) lookUpPicture(ctx context.Context, titleID string, lookup pictureLookup) (collection.PictureFile, error) {
 	limits := server.deps.Posters
 	release, err := limits.take(ctx, limits.lookups)
 	if err != nil {
-		return collection.Poster{}, err
+		return collection.PictureFile{}, err
 	}
 	defer release()
 	if server.deps.PosterLookupGate != nil {
 		server.deps.PosterLookupGate()
 	}
-	return finding.Poster(ctx, server.deps.DB, titleID)
+	return lookup(ctx, server.deps.DB, titleID)
 }
 
 // open opens the poster in a read slot, and gives the slot back once the store
 // has answered with the first byte.
-func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster collection.Poster) (*bufio.Reader, io.Closer, store.Object, error) {
+func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster collection.PictureFile) (*bufio.Reader, io.Closer, store.Object, error) {
 	release, err := limits.takeRead(ctx)
 	if err != nil {
 		return nil, nil, store.Object{}, err

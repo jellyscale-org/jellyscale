@@ -91,7 +91,7 @@ func TestAShowsDetailsGiveItsSeasonsAndEpisodesInOrder(t *testing.T) {
 	show := deploy.details(id)
 	seasons := objects(t, show, "seasons")
 	delete(show, "seasons")
-	same(t, "the show", show, `{"kind":"show","id":"`+id+`","name":"Cobble Court","year":2014,"poster":null}`)
+	same(t, "the show", show, `{"kind":"show","id":"`+id+`","name":"Cobble Court","year":2014,"poster":null,"widePicture":null}`)
 
 	var order []string
 	byNumber := map[string]map[string]any{}

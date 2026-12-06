@@ -370,7 +370,7 @@ func TestAShowIsListedAtTheEpisodeAfterTheLastWatchedToItsEnd(t *testing.T) {
 	deploy.decode(deploy.send(http.MethodGet, "/api/v1/continue-watching", other, nil), http.StatusOK, &whole)
 	if len(whole.Entries) == 1 {
 		same(t, "a show's entry", whole.Entries[0], fmt.Sprintf(`{
-			"show": {"id": %q, "name": "Harbour Lights", "year": 2010, "poster": null},
+			"show": {"id": %q, "name": "Harbour Lights", "year": 2010, "poster": null, "widePicture": null},
 			"episode": {"id": %q, "number": 4, "lastNumber": null, "name": "Deck", "seasonNumber": 1,
 				"seasonSpecials": false, "seasonName": null, "showName": "Harbour Lights", "ready": true},
 			"positionMs": 0, "lengthMs": %d}`,

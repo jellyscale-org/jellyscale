@@ -166,14 +166,18 @@ func TestListsAreOnlyForASignedInDeviceAndHoldOnlyTheirEntries(t *testing.T) {
 		if kind == "shows" && entry["poster"] != nil {
 			t.Errorf("%s: a show with no picture has the poster link %v", kind, entry["poster"])
 		}
+		if wide, given := entry["widePicture"]; !given || wide != nil {
+			t.Errorf("%s: a title with no wide picture is given %v, want null", kind, wide)
+		}
 		delete(entry, "poster")
+		delete(entry, "widePicture")
 		var got []string
 		for key := range entry {
 			got = append(got, key)
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, keys) {
-			t.Errorf("%s: an entry holds %v, want %v (and poster)", kind, got, keys)
+			t.Errorf("%s: an entry holds %v, want %v (and poster and widePicture)", kind, got, keys)
 		}
 		if entry["year"] != nil || entry["label"] != nil {
 			t.Errorf("%s: year %v and label %v of a title whose files give neither, want null", kind, entry["year"], entry["label"])

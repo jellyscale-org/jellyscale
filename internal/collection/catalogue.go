@@ -30,6 +30,7 @@ type titleData struct {
 	PictureLocation string
 	PictureKey      string
 	PictureVersion  string
+	Wide            WidePicture
 }
 
 type title struct {
