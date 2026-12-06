@@ -111,40 +111,47 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, error) {
 	// The segment asked for is what bounds how far ahead its job runs.
 	if !fellBack {
-		if err := service.Making.Watch(ctx, viewer, stream.Hash, n); err != nil {
+		_, generation, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
+		if err != nil {
 			return nil, err
 		}
-		return service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, stream.OutputVersion, viewer, n, start)
+		return service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
 	}
 	fallback := stream.Fallback
-	first, err := service.Making.WatchFirst(ctx, viewer, fallback.Hash, n)
+	first, generation, err := service.Making.WatchFirst(ctx, viewer, fallback.Hash, n)
 	if err != nil {
 		return nil, err
 	}
 	if first {
+		transcode.CountFallback()
 		slog.Warn("a stream sent with its picture as it is goes on as an encode of the same codec: its film's keyframe index proved wrong",
 			"version", stream.ReadingID, "codec", fallback.Spec.Recode, "playback", viewer.PlaySessionID)
 	}
-	stored, err := service.Making.Stored(ctx, stream.Hash, n)
+	// The copy's pieces are watched too, as they are sent: no removal takes them meanwhile.
+	_, copied, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := service.Making.Stored(ctx, stream.Hash, copied, n)
 	if err == nil {
-		return service.withInit(ctx, stored, stream.Hash, n)
+		return service.withInit(ctx, stored, stream.Hash, copied, n)
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	encoded, err := service.Making.PlanSegment(ctx, fallback.Spec, fallback.Hash, stream.OutputVersion, viewer, n, start)
+	encoded, err := service.Making.PlanSegment(ctx, fallback.Spec, fallback.Hash, generation, stream.OutputVersion, viewer, n, start)
 	if err != nil {
 		return nil, err
 	}
-	return service.withInit(ctx, encoded, fallback.Hash, n)
+	return service.withInit(ctx, encoded, fallback.Hash, generation, n)
 }
 
-// withInit puts the init of the segments named hash in front of media segment n.
-func (service *Service) withInit(ctx context.Context, segment *transcode.StoredSegment, hash string, n int) (*transcode.StoredSegment, error) {
+// withInit puts the init of the segments named hash, at a generation, in front of media segment n.
+func (service *Service) withInit(ctx context.Context, segment *transcode.StoredSegment, hash string, generation, n int) (*transcode.StoredSegment, error) {
 	if n < 0 {
 		return segment, nil
 	}
-	init, err := service.Making.Init(ctx, hash)
+	init, err := service.Making.Init(ctx, hash, generation)
 	if err != nil {
 		segment.Close()
 		return nil, err

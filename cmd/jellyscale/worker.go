@@ -105,9 +105,9 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: made},
 		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Cores: cores, Locations: node.Films,
-		// shortcut: nothing made is removed, since a sweep's delete can outlive its lock and take a segment
-		// a viewer is being sent; turn the sweep on once that is fixed.
-		NoSweep: true,
+		// shortcut: no asset is removed, since nothing yet keeps a job's assets from a delete; turn it on with
+		// the first task that makes assets and fences them.
+		NoAssetSweep: true,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {

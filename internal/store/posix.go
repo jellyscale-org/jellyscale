@@ -420,8 +420,8 @@ func createInDir(ctx context.Context, root *os.Root, dir string) (openFile, erro
 	return openFile{}, err
 }
 
-// Delete removes the file, and its folder if that leaves it empty, so swept
-// transcode specs don't leave a folder each.
+// Delete removes the file, and each folder above it that leaves empty, so swept
+// transcode specs and their generations don't leave a folder each.
 func (location *Posix) Delete(ctx context.Context, key string) error {
 	if !validKey(key) {
 		return location.fail(location.badKey())
@@ -440,9 +440,12 @@ func (location *Posix) Delete(ctx context.Context, key string) error {
 		if err := root.Remove(key); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return struct{}{}, err
 		}
-		// Never the root itself, which is empty whenever its last file goes.
-		if dir := path.Dir(key); dir != "." {
-			root.Remove(dir) //nolint:errcheck // Fails, correctly, when the folder isn't empty.
+		// Each folder the delete leaves empty, up to but never the root itself, which is empty whenever its last
+		// file goes. Remove fails, correctly, at the first folder that isn't empty.
+		for dir := path.Dir(key); dir != "."; dir = path.Dir(dir) {
+			if root.Remove(dir) != nil {
+				break
+			}
 		}
 		return struct{}{}, nil
 	}, nil)

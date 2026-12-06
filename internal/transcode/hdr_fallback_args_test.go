@@ -24,7 +24,7 @@ func hdrFallbackSpec(copy playback.Spec, codec, transfer string) playback.Spec {
 func fallbackArgs(t *testing.T, spec playback.Spec, codec string) []string {
 	t.Helper()
 	spec.AudioIndex = -1
-	cmd, err := RecodeCommand(context.Background(), "film.mkv", spec, codec, -1, -1, []float64{0, 5, 11}, false, "/out")
+	cmd, err := RecodeCommand(context.Background(), "film.mkv", spec, codec, -1, -1, []float64{0, 5, 11}, -1, "/out")
 	if err != nil {
 		t.Fatal(err)
 	}

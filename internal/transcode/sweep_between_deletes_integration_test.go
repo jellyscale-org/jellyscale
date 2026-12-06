@@ -3,6 +3,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"path"
@@ -20,18 +21,19 @@ import (
 // The sweep is held between its second and third delete of one spec, in the
 // store's Delete (the spy's afterDelete), and then a viewer on another replica
 // (its own pool) asks for the spec, and its job stores segments. Then the sweep
-// is released. A build that holds no lock across its deletes lets the viewer
-// through whole, and the check waits for the viewer's job to end (bounded at a
-// minute, a hang's bound) before it releases the sweep. A build whose delete
-// runs under the spec's lock (as it does now) makes the viewer wait on it: the
-// sweep is released as soon as the viewer waits, as in the single-delete check,
-// and the viewer's job stores its segments after the sweep went on, where the
-// sweep's next check must see the viewer. The check asserts nothing about how
-// long anything took.
+// is released. A build that holds no lock across its deletes (as it does now:
+// the spec has moved to its next generation, and the deletes are of the one
+// before) lets the viewer through whole, and the check waits for the viewer's
+// job to end (bounded at a minute, a hang's bound) before it releases the sweep.
+// A build whose delete runs under the spec's lock makes the viewer wait on it:
+// the sweep is released as soon as the viewer waits, and the viewer's job
+// stores its segments after the sweep went on. Either way no segment the
+// viewer's job stored may go, and the segment asked for must be, asked again,
+// the bytes the viewer was sent. The check asserts nothing about how long
+// anything took.
 //
-// A mutant it must fail every run: deleting the rest of the spec without asking
-// again for a viewer or a job (evict's loop calling Segments.Delete outside
-// locked()).
+// A mutant it must fail every run: deleting the rest of the spec into which the
+// viewer's job stores (the generation's increment taken out of evict).
 func TestAViewerWhoAsksForASpecBetweenTwoDeletesOfItsSweepKeepsEverySegmentTheirJobStores(t *testing.T) {
 	for _, tg := range targets(t) {
 		for _, ask := range []string{"a segment already deleted", "the segment due next", "a segment still to be deleted"} {
@@ -183,8 +185,9 @@ func TestAViewerWhoAsksForASpecBetweenTwoDeletesOfItsSweepKeepsEverySegmentTheir
 				if len(lost) > 0 {
 					t.Errorf("the sweep removed %d of the %d objects the viewer's job stored after the request (it checked for a viewer only before its first delete): %v", len(lost), len(written), lost)
 				}
-				if _, err := st.Stat(ctx, asked); err != nil {
-					t.Errorf("%s, which the viewer asked for while the sweep was held, is gone: %v", asked, err)
+				if again, err := r.fetchAt(t, viewer, psid(1), asks[len(asks)-1], 0); err != nil || !bytes.Equal(again, got.data) {
+					t.Errorf("segment %d, which the viewer was sent while the sweep was held, asked for again: %d bytes (sent %d), %v",
+						asks[len(asks)-1], len(again), len(got.data), err)
 				}
 				for _, ask := range []int{n, n + 1} {
 					if data, err := r.fetchAt(t, viewer, psid(1), ask, 0); err != nil || len(data) == 0 {

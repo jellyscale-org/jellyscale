@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -77,7 +78,7 @@ const queueTimeout = 6 * time.Second
 // viewer who gave up on one must not keep PlaybackInfo offering a transcode
 // nobody runs, nor get a stale job started when a worker returns.
 func expireQueued(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) error {
-	_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'no worker took the job'
+	_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'no worker took the job', ended_at = now()
 		WHERE state = 'queued' AND created_at < now() - make_interval(secs => $1)`, timeout.Seconds())
 	return err
 }
@@ -164,13 +165,25 @@ func Register(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, id, rol
 	}
 }
 
-// SegmentKey names a segment in the transcode store. n is -1 for the init
-// segment.
-func SegmentKey(hash string, n int) string {
-	if n < 0 {
-		return "segments/" + hash + "/init.mp4"
+// SegmentKey names segment n of a spec at generation 0 in the transcode store, n -1 being the init segment.
+func SegmentKey(hash string, n int) string { return pieceKey(hash, 0, n) }
+
+// pieceKey names segment n of a spec at a generation (spec_generations). Generation 0 has the keys pieces had
+// before generations, so what was stored before them is its own.
+func pieceKey(hash string, generation, n int) string {
+	folder := "segments/" + hash + "/"
+	if generation > 0 {
+		folder += strconv.Itoa(generation) + "/"
 	}
-	return fmt.Sprintf("segments/%s/%d.mp4", hash, n)
+	if n < 0 {
+		return folder + "init.mp4"
+	}
+	return folder + strconv.Itoa(n) + ".mp4"
+}
+
+// currentGeneration is the SQL of a spec's generation, the spec's hash being the parameter named.
+func currentGeneration(hash string) string {
+	return "COALESCE((SELECT generation FROM spec_generations WHERE spec_hash = " + hash + "), 0)"
 }
 
 // Watch records that the viewer asked for something on the spec. It returns
@@ -180,32 +193,40 @@ func SegmentKey(hash string, n int) string {
 // wait that goes on); the worker bounds a job by the segment each viewer asked
 // for last, so it rides on the write that was made anyway.
 func (j *Jobs) Watch(ctx context.Context, v Viewer, hash string, segment int) error {
-	_, err := j.WatchFirst(ctx, v, hash, segment)
+	_, _, err := j.WatchFirst(ctx, v, hash, segment)
 	return err
 }
 
 // WatchFirst is Watch, and says whether the viewer's first request for the spec is this one, so that
-// something is counted once for a stream and not once for each of its requests.
-func (j *Jobs) WatchFirst(ctx context.Context, v Viewer, hash string, segment int) (first bool, err error) {
+// something is counted once for a stream and not once for each of its requests. It gives the spec's
+// generation, the one whose pieces the request reads, under the spec's lock: shared with other viewers and
+// taken whole by a removal, so a removal that moves the spec on either sees this request and leaves the spec,
+// or has moved it and this request reads the new generation.
+func (j *Jobs) WatchFirst(ctx context.Context, v Viewer, hash string, segment int) (first bool, generation int, err error) {
 	stopped := false
 	err = db.Retry(ctx, j.Pool, func() error {
-		// xmax is 0 in the row an insert wrote, and a conflict's update sets it.
-		err := j.Pool.QueryRow(ctx, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, item_id, segment)
-			VALUES ($1, $2, $3::uuid, $4, $5, $6)
-			ON CONFLICT (play_session_id, spec_hash) DO UPDATE SET last_seen_at = now(),
-				segment = CASE WHEN EXCLUDED.segment >= 0 THEN EXCLUDED.segment ELSE transcode_viewers.segment END
-				WHERE NOT transcode_viewers.stopped AND transcode_viewers.user_id = EXCLUDED.user_id
-			RETURNING xmax = 0`, v.PlaySessionID, hash, v.UserID, v.DeviceID, v.Item, segment).Scan(&first)
-		stopped = errors.Is(err, pgx.ErrNoRows)
-		if stopped {
-			return nil
-		}
-		return err
+		return pgx.BeginFunc(ctx, j.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
+				return err
+			}
+			// xmax is 0 in the row an insert wrote, and a conflict's update sets it.
+			err := tx.QueryRow(ctx, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, item_id, segment)
+				VALUES ($1, $2, $3::uuid, $4, $5, $6)
+				ON CONFLICT (play_session_id, spec_hash) DO UPDATE SET last_seen_at = now(),
+					segment = CASE WHEN EXCLUDED.segment >= 0 THEN EXCLUDED.segment ELSE transcode_viewers.segment END
+					WHERE NOT transcode_viewers.stopped AND transcode_viewers.user_id = EXCLUDED.user_id
+				RETURNING xmax = 0, `+currentGeneration("$2"), v.PlaySessionID, hash, v.UserID, v.DeviceID, v.Item, segment).Scan(&first, &generation)
+			stopped = errors.Is(err, pgx.ErrNoRows)
+			if stopped {
+				return nil
+			}
+			return err
+		})
 	})
 	if err == nil && stopped {
-		return false, refusedAsStopped()
+		return false, 0, refusedAsStopped()
 	}
-	return first, err
+	return first, generation, err
 }
 
 // defaultIdle is how long a spec may go without a request before its jobs stop.
@@ -365,7 +386,7 @@ func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item s
 		return err
 	}
 	// Only the stopped viewers' specs: another spec's viewer may be between two jobs.
-	_, err = j.Pool.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled' WHERE state IN ('queued', 'running')
+	_, err = j.Pool.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running')
 		AND spec_hash = ANY($1)
 		AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
 			AND (j.helper OR v.job_id IN (j.id, 0)))`, specs)
@@ -373,17 +394,17 @@ func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item s
 }
 
 // open is openSegment on the transcode store, a failure of which names the store.
-func (j *Jobs) open(ctx context.Context, hash string, n int) (*StoredSegment, error) {
-	seg, err := openSegment(ctx, j.Segments, SegmentKey(hash, n))
+func (j *Jobs) open(ctx context.Context, hash string, generation, n int) (*StoredSegment, error) {
+	seg, err := openSegment(ctx, j.Segments, pieceKey(hash, generation, n))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		err = fromStore(j.SegmentsURI, err)
 	}
 	return seg, err
 }
 
-// Init returns the init segment of a spec, or store.ErrNotFound.
-func (j *Jobs) Init(ctx context.Context, hash string) ([]byte, error) {
-	body, _, err := j.Segments.Open(ctx, SegmentKey(hash, -1), 0, "")
+// Init returns the init segment of a spec at the generation WatchFirst gave, or store.ErrNotFound.
+func (j *Jobs) Init(ctx context.Context, hash string, generation int) ([]byte, error) {
+	body, _, err := j.Segments.Open(ctx, pieceKey(hash, generation, -1), 0, "")
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -402,10 +423,10 @@ func (j *Jobs) Init(ctx context.Context, hash string) ([]byte, error) {
 }
 
 // Stored returns segment n of a spec (-1 is the init segment) if the store
-// holds it, for the caller to send and close, and store.ErrNotFound if not. It starts and joins no job and asks
-// Postgres nothing.
-func (j *Jobs) Stored(ctx context.Context, hash string, n int) (*StoredSegment, error) {
-	return j.open(ctx, hash, n)
+// holds it at the generation WatchFirst gave, for the caller to send and close, and store.ErrNotFound if not.
+// It starts and joins no job and asks Postgres nothing.
+func (j *Jobs) Stored(ctx context.Context, hash string, generation, n int) (*StoredSegment, error) {
+	return j.open(ctx, hash, generation, n)
 }
 
 // Segment returns segment n of a spec (-1 is the init segment): from the
@@ -415,24 +436,30 @@ func (j *Jobs) Stored(ctx context.Context, hash string, n int) (*StoredSegment, 
 // the init joins a live job, or starts one at startAt, where the viewer
 // starts.
 // The caller sends the segment and closes it; the wait is over when it is found.
+// It records no segment asked for, as a replica that records none: a caller that bounds the job calls Watch first.
 func (j *Jobs) Segment(ctx context.Context, spec playback.Spec, hash string, viewer Viewer, n, startAt int) (*StoredSegment, error) {
-	return j.PlanSegment(ctx, spec, hash, playback.OutputVersion, viewer, n, startAt)
+	_, generation, err := j.WatchFirst(ctx, viewer, hash, -1)
+	if err != nil {
+		return nil, err
+	}
+	return j.PlanSegment(ctx, spec, hash, generation, playback.OutputVersion, viewer, n, startAt)
 }
 
 // PlanSegment is Segment for a spec whose hash and output version were decided
-// when its playback began: a job it starts is of that output version, which
-// only a worker making that output takes, whatever this build makes.
-func (j *Jobs) PlanSegment(ctx context.Context, spec playback.Spec, hash string, version int, viewer Viewer, n, startAt int) (*StoredSegment, error) {
+// when its playback began, read at the generation the viewer's WatchFirst gave:
+// a job it starts is of that output version, which only a worker making that
+// output takes, whatever this build makes.
+func (j *Jobs) PlanSegment(ctx context.Context, spec playback.Spec, hash string, generation, version int, viewer Viewer, n, startAt int) (*StoredSegment, error) {
 	began := time.Now()
 	var source string
-	seg, err := j.segment(ctx, spec, hash, version, viewer, n, startAt, &source)
+	seg, err := j.segment(ctx, spec, hash, generation, version, viewer, n, startAt, &source)
 	observeSegment(began, spec.Copy, source, err)
 	return seg, err
 }
 
 // segment is PlanSegment. source says where the segment came from: the store, a job
 // that was running, or a job this request started; the first of them to apply.
-func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, version int, viewer Viewer, n, startAt int, source *string) (*StoredSegment, error) {
+func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, generation, version int, viewer Viewer, n, startAt int, source *string) (*StoredSegment, error) {
 	wake, unsubscribe := j.Hub.Subscribe(segmentHint(hash))
 	defer unsubscribe()
 	ticker := time.NewTicker(pollInterval)
@@ -453,7 +480,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, ver
 	look := true
 	for {
 		if look {
-			seg, err := j.open(ctx, hash, n)
+			seg, err := j.open(ctx, hash, generation, n)
 			if err == nil {
 				if *source == "" {
 					*source = "store"
@@ -466,7 +493,8 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, ver
 			look = false
 		}
 		if job == 0 {
-			if err := j.Watch(ctx, viewer, hash, -1); err != nil {
+			var err error
+			if _, generation, err = j.WatchFirst(ctx, viewer, hash, -1); err != nil {
 				return nil, err
 			}
 			if starts++; starts > maxRestarts+1 {
@@ -477,7 +505,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, ver
 				start = startAt
 			}
 			var created bool
-			err := db.Retry(ctx, j.Pool, func() (err error) {
+			err = db.Retry(ctx, j.Pool, func() (err error) {
 				job, created, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start)
 				return
 			})
@@ -520,7 +548,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, ver
 			case state.State == "done" && state.covers(n):
 				// The worker says it stored this segment and we can't find it.
 				// Look once more, in case it landed since we last looked.
-				if seg, err := j.open(ctx, hash, n); err == nil {
+				if seg, err := j.open(ctx, hash, generation, n); err == nil {
 					return seg, nil
 				}
 				if unreadable++; unreadable >= 2 {
@@ -538,7 +566,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, ver
 				// Some job of the spec, this one or another viewer's or a
 				// helper's, has recorded the segment. If it cannot be read yet,
 				// the next poll looks again.
-				if seg, err := j.open(ctx, hash, n); err == nil {
+				if seg, err := j.open(ctx, hash, generation, n); err == nil {
 					return seg, nil
 				} else if !errors.Is(err, store.ErrNotFound) {
 					return nil, err
@@ -548,7 +576,8 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, ver
 		// A viewer waiting on a slow start is still watching, and the job
 		// must not be stopped for want of requests.
 		if time.Since(watched) > time.Second {
-			if err := j.Watch(ctx, viewer, hash, -1); err != nil {
+			var err error
+			if _, generation, err = j.WatchFirst(ctx, viewer, hash, -1); err != nil {
 				return nil, err
 			}
 			watched = time.Now()
@@ -578,7 +607,7 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state 
 		return nil
 	}
 	// Cancelled, so a worker that turns up later starts nothing for a viewer who has been refused.
-	if _, err := j.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'no worker took the job'
+	if _, err := j.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'no worker took the job', ended_at = now()
 		WHERE id = $1 AND state = 'queued'`, job); err != nil {
 		return err
 	}
@@ -733,7 +762,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled' WHERE spec_hash = $1 AND id <> $3
+		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND id <> $3
 			AND state IN ('queued', 'running') AND ((owner = $2 AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
 				WHERE v.job_id = j.id AND v.play_session_id <> $2 AND NOT v.stopped AND v.last_seen_at > now() - make_interval(secs => $4)))
 				OR (state = 'running' AND lease_expires_at <= now()))`,
@@ -758,8 +787,9 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost)
-			VALUES ($1, $2, $3, $4, $4, $5, $6) RETURNING id`, hash, raw, owner, start, version, spec.Cost()).Scan(&id)
+		// The spec's generation, which a removal moves on only under the lock this holds.
+		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, generation)
+			VALUES ($1, $2, $3, $4, $4, $5, $6, `+currentGeneration("$1")+`) RETURNING id`, hash, raw, owner, start, version, spec.Cost()).Scan(&id)
 		if err != nil {
 			return err
 		}
