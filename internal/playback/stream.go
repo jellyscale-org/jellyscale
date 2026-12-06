@@ -11,6 +11,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
 )
 
@@ -38,11 +39,11 @@ func (service *Service) StreamPlaylist(ctx context.Context, link Link, name stri
 	if !ok {
 		return "", NotOffered
 	}
-	layout, _, err := service.layout(ctx, link, stream)
+	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
 		return "", err
 	}
-	return spec.Playlist(layout), nil
+	return spec.Playlist(cut.layout), nil
 }
 
 // Segment is a segment found, to be sent while it is read and then closed.
@@ -65,26 +66,28 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	if !ok {
 		return nil, NotOffered
 	}
-	layout, firstKeyframe, err := service.layout(ctx, link, stream)
+	cut, err := service.cut(ctx, link, stream)
 	if err != nil {
 		return nil, err
 	}
-	n, ok := segmentNumber(segment, layout.Count())
+	n, ok := segmentNumber(segment, cut.layout.Count())
 	if !ok {
 		return nil, NotOffered
 	}
-	start := layout.At(link.PositionMs*ticksPerMs - firstKeyframe)
+	start := cut.layout.At(link.PositionMs*ticksPerMs - cut.firstKeyframe)
 	// The viewer is the playback: only its own jobs count as its own, never another playback's of its device.
 	viewer := transcode.Viewer{PlaySessionID: link.PlaybackID, UserID: link.ProfileID, DeviceID: link.PlaybackID, Item: compact(stream.ReadingID)}
 	// The hold ends the wait, never the read of a segment found before it: the
 	// read lives with the request.
 	reading, cancel := context.WithCancel(ctx)
 	held := time.AfterFunc(service.hold(), cancel)
-	// The segment asked for is what bounds how far ahead its job runs.
-	err = service.Making.Watch(reading, viewer, stream.Hash, n)
-	var found *transcode.StoredSegment
-	if err == nil {
-		found, err = service.Making.PlanSegment(reading, stream.Spec, stream.Hash, stream.OutputVersion, viewer, n, start)
+	found, err := service.made(reading, stream, cut.fellBack, viewer, n, start)
+	var failed transcode.FailedError
+	if errors.As(err, &failed) && !cut.fellBack {
+		// The job that failed may have found the index wrong under this very request.
+		if now, known, cutErr := service.index(reading, stream); cutErr == nil && known && now.fellBack {
+			found, err = service.made(reading, stream, true, viewer, n, start)
+		}
 	}
 	if err == nil && held.Stop() {
 		service.storeAnswers(ctx, link)
@@ -99,6 +102,55 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 		return nil, ctx.Err()
 	}
 	return nil, service.segmentFailed(ctx, link, reading.Err() != nil, err)
+}
+
+// made is segment n of the stream (-1 its init). Once its index proved wrong,
+// the copy's own segment is sent where it is stored, and the fallback's where
+// not; each media segment leads with its own init, which a player takes as a
+// new one, so either follows the other.
+func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, error) {
+	// The segment asked for is what bounds how far ahead its job runs.
+	if !fellBack {
+		if err := service.Making.Watch(ctx, viewer, stream.Hash, n); err != nil {
+			return nil, err
+		}
+		return service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, stream.OutputVersion, viewer, n, start)
+	}
+	fallback := stream.Fallback
+	first, err := service.Making.WatchFirst(ctx, viewer, fallback.Hash, n)
+	if err != nil {
+		return nil, err
+	}
+	if first {
+		slog.Warn("a stream sent with its picture as it is goes on as an encode of the same codec: its film's keyframe index proved wrong",
+			"version", stream.ReadingID, "codec", fallback.Spec.Recode, "playback", viewer.PlaySessionID)
+	}
+	stored, err := service.Making.Stored(ctx, stream.Hash, n)
+	if err == nil {
+		return service.withInit(ctx, stored, stream.Hash, n)
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	encoded, err := service.Making.PlanSegment(ctx, fallback.Spec, fallback.Hash, stream.OutputVersion, viewer, n, start)
+	if err != nil {
+		return nil, err
+	}
+	return service.withInit(ctx, encoded, fallback.Hash, n)
+}
+
+// withInit puts the init of the segments named hash in front of media segment n.
+func (service *Service) withInit(ctx context.Context, segment *transcode.StoredSegment, hash string, n int) (*transcode.StoredSegment, error) {
+	if n < 0 {
+		return segment, nil
+	}
+	init, err := service.Making.Init(ctx, hash)
+	if err != nil {
+		segment.Close()
+		return nil, err
+	}
+	segment.StartWith(init)
+	return segment, nil
 }
 
 // segmentFailed is what a segment that could not be had means for its playback.
@@ -170,23 +222,52 @@ func (service *Service) end(ctx context.Context, link Link, why Refusal) error {
 	return Ended
 }
 
-// layout is the stream's layout, cut from its version's index as it is now,
-// and the index's first keyframe. An index other than the one the playback was
-// planned on ends the playback.
-func (service *Service) layout(ctx context.Context, link Link, stream PlanStream) (spec.Layout, int64, error) {
+// streamCut is how a stream is cut into segments, from the index its playback was planned on.
+type streamCut struct {
+	layout        spec.Layout
+	firstKeyframe int64
+	// fellBack says a job found that index wrong since: the stream goes on as its fallback, cut the same way.
+	fellBack bool
+}
+
+// cut is the stream's cut, from its version's index as it is now. An index
+// other than the one the playback was planned on ends the playback.
+func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (streamCut, error) {
+	cut, known, err := service.index(ctx, stream)
+	if err != nil {
+		return streamCut{}, WaitAgain
+	}
+	if !known {
+		slog.Warn("a conversion stopped: its film's keyframe index changed")
+		return streamCut{}, service.end(ctx, link, ConversionStopped)
+	}
+	return cut, nil
+}
+
+// index cuts the stream from the index it was planned on: the version's, or,
+// once a job found it wrong, the same index set aside, when the stream has a
+// fallback to go on with. known is false when neither is that index.
+func (service *Service) index(ctx context.Context, stream PlanStream) (cut streamCut, known bool, err error) {
 	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, stream.ReadingID)
 	if err != nil {
-		return spec.Layout{}, 0, WaitAgain
+		return streamCut{}, false, err
+	}
+	if len(keyframes) == 0 && stream.Fallback != nil {
+		cut.fellBack = true
+		keyframes, end, err = collection.DroppedKeyframeIndex(ctx, service.Pool, stream.ReadingID)
+		if err != nil {
+			return streamCut{}, false, err
+		}
 	}
 	if len(keyframes) == 0 || indexDigest(keyframes, end) != stream.IndexDigest {
-		slog.Warn("a conversion stopped: its film's keyframe index changed")
-		return spec.Layout{}, 0, service.end(ctx, link, ConversionStopped)
+		return streamCut{}, false, nil
 	}
 	layout, ok := spec.CopyLayout(keyframes, end-keyframes[0])
 	if !ok {
-		return spec.Layout{}, 0, service.end(ctx, link, ConversionStopped)
+		return streamCut{}, false, nil
 	}
-	return layout, keyframes[0], nil
+	cut.layout, cut.firstKeyframe = layout, keyframes[0]
+	return cut, true, nil
 }
 
 // segmentNumber reads "init" as -1, or a segment's number below count.

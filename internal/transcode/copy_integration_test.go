@@ -173,58 +173,87 @@ func TestCopiedRestartSplicesWithEarlierSegments(t *testing.T) {
 			if got := source.VideoCodec(); got != c.codec {
 				t.Fatalf("the fixture is %s, want %s", got, c.codec)
 			}
-			whole, layout := copySegments(t, input, source, 0)
-			count := layout.Count()
-			if c.codec == "h264" && count != 14 {
+			if count := source.Layout(true).Count(); c.codec == "h264" && count != 14 {
 				t.Fatalf("%d segments for the captured keyframes, want 14 (7 6 5 8 5 8 5 8 5 8 5 8 5 7)", count)
 			}
-			if count < 10 {
-				t.Fatalf("%d segments, want enough to restart at 1, 4, 8 and the last", count)
-			}
-			// The sample entry is pinned: hev1 and hvc1 differ in the init
-			// segment, and the one ffmpeg writes depends on its version and the
-			// input's tag, so workers would not splice.
-			if init := readFile(t, filepath.Join(whole, "init.mp4")); c.codec == "hevc" && (!bytes.Contains(init, []byte("hvc1")) || bytes.Contains(init, []byte("hev1"))) {
-				t.Errorf("the init segment of an HEVC copy is not hvc1")
-			}
-			full := join(t, filepath.Join(whole, "init.mp4"), segmentFiles(whole, 0, count)...)
-			last, _ := layout.Segment(count - 1)
-			// Matroska keeps milliseconds, so a 23.976 fps film has decode times that
-			// repeat; that is the source's, and a splice must add no warning to it.
-			warnings := func(file string) string {
-				out := run(t, "ffmpeg", "-nostdin", "-v", "warning", "-i", file, "-f", "null", "-")
-				return regexp.MustCompile(` @ 0x[0-9a-f]+`).ReplaceAllString(out, "")
-			}
-			baseline := warnings(full)
-			endOfAudio := tsOffset + float64(last)/ticksPerSecond - 1 // The last segment's padded AAC frame is no seam.
-			// Restarts at three places, one at the last segment, and a far seek.
-			for _, start := range []int{1, 4, 8, count - 1} {
-				resumed, _ := copySegments(t, input, source, start)
-				if a, b := readFile(t, filepath.Join(whole, "init.mp4")), readFile(t, filepath.Join(resumed, "init.mp4")); !bytes.Equal(a, b) {
-					t.Errorf("restart %d: init segments differ", start)
-				}
-				spliced := join(t, filepath.Join(whole, "init.mp4"),
-					append(segmentFiles(whole, 0, start), segmentFiles(resumed, start, count)...)...)
-				if a, b := videoMD5(t, full), videoMD5(t, spliced); a != b {
-					t.Errorf("restart %d: the video differs from a run from the start: %s against %s", start, a, b)
-				}
-				compare(t, fmt.Sprintf("restart %d video times", start),
-					times(t, full, "v:0", "packet=pts_time"), times(t, spliced, "v:0", "packet=pts_time"), 0)
-				compare(t, fmt.Sprintf("restart %d audio", start),
-					before(times(t, full, "a:0", "packet=pts_time"), endOfAudio), before(times(t, spliced, "a:0", "packet=pts_time"), endOfAudio), 0.0005)
-				// The encoder starts warm at a restart, so the audio's bytes differ.
-				// Decoded, the difference is bounded: 0.31% to 0.36% of full
-				// scale (-49 dB) on the fixture's tone across ffmpeg 6.1, 8.1 and 9.0.
-				worst, at := audioDifference(t, full, spliced, endOfAudio)
-				t.Logf("restart %d: the decoded audio differs by at most %.4f of full scale, at %.2f s", start, worst, at)
-				if worst > 0.01 {
-					t.Errorf("restart %d: the decoded audio differs by %.4f of full scale at %.2f s", start, worst, at)
-				}
-				if got := warnings(spliced); got != baseline {
-					t.Errorf("restart %d: decoder warnings differ from a run from the start:\n%s\nagainst\n%s", start, got, baseline)
-				}
-			}
+			restartsSplice(t, input, source, c.codec)
 		})
+	}
+	// Films whose streams do not start together restart in step too: a picture
+	// that starts after its sound, as the MP4s Firefox misreads and is sent
+	// converted, and a clock that starts late. -fps_mode vfr keeps the
+	// picture's own start on ffmpeg 6.1, which otherwise repeats its first frame.
+	for name, c := range map[string]struct {
+		file string
+		d    delays
+	}{
+		"picture after sound, mp4": {"film.mp4", delays{videoStart: 0.5, video: 90, audio: 90}},
+		"picture after sound, mkv": {"film.mkv", delays{videoStart: 0.5, video: 90, audio: 90}},
+		"late clock, mp4":          {"film.mp4", delays{videoStart: 2, audioStart: 2, video: 90, audio: 90}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			input, source := codecSource(t, c.file, h264Fixture, c.d, "-fps_mode", "vfr")
+			if first := float64(source.Keyframes[0]) / ticksPerSecond; math.Abs(first-c.d.videoStart) > 0.05 {
+				t.Fatalf("the fixture's picture starts at %.3f s, want %.3f s", first, c.d.videoStart)
+			}
+			restartsSplice(t, input, source, "h264")
+		})
+	}
+}
+
+// restartsSplice checks that runs of a copy restarted at segments 1, 4, 8 and
+// the last splice with a run from the start.
+func restartsSplice(t *testing.T, input string, source playback.Source, codec string) {
+	t.Helper()
+	whole, layout := copySegments(t, input, source, 0)
+	count := layout.Count()
+	if count < 10 {
+		t.Fatalf("%d segments, want enough to restart at 1, 4, 8 and the last", count)
+	}
+	// The sample entry is pinned: hev1 and hvc1 differ in the init
+	// segment, and the one ffmpeg writes depends on its version and the
+	// input's tag, so workers would not splice.
+	if init := readFile(t, filepath.Join(whole, "init.mp4")); codec == "hevc" && (!bytes.Contains(init, []byte("hvc1")) || bytes.Contains(init, []byte("hev1"))) {
+		t.Errorf("the init segment of an HEVC copy is not hvc1")
+	}
+	full := join(t, filepath.Join(whole, "init.mp4"), segmentFiles(whole, 0, count)...)
+	// Matroska keeps milliseconds, so a 23.976 fps film has decode times that
+	// repeat; that is the source's, and a splice must add no warning to it.
+	warnings := func(file string) string {
+		out := run(t, "ffmpeg", "-nostdin", "-v", "warning", "-i", file, "-f", "null", "-")
+		return regexp.MustCompile(` @ 0x[0-9a-f]+`).ReplaceAllString(out, "")
+	}
+	baseline := warnings(full)
+	// Every sound packet up to the last, whose padding the encoder fills as it ends, which is no seam; so the
+	// whole sound of the last segment, as a seek to it gets.
+	sound := times(t, full, "a:0", "packet=pts_time")
+	endOfAudio := sound[len(sound)-1]
+	// Restarts at three places, one at the last segment, and a far seek.
+	for _, start := range []int{1, 4, 8, count - 1} {
+		resumed, _ := copySegments(t, input, source, start)
+		if a, b := readFile(t, filepath.Join(whole, "init.mp4")), readFile(t, filepath.Join(resumed, "init.mp4")); !bytes.Equal(a, b) {
+			t.Errorf("restart %d: init segments differ", start)
+		}
+		spliced := join(t, filepath.Join(whole, "init.mp4"),
+			append(segmentFiles(whole, 0, start), segmentFiles(resumed, start, count)...)...)
+		if a, b := videoMD5(t, full), videoMD5(t, spliced); a != b {
+			t.Errorf("restart %d: the video differs from a run from the start: %s against %s", start, a, b)
+		}
+		compare(t, fmt.Sprintf("restart %d video times", start),
+			times(t, full, "v:0", "packet=pts_time"), times(t, spliced, "v:0", "packet=pts_time"), 0)
+		compare(t, fmt.Sprintf("restart %d audio", start),
+			before(sound, endOfAudio), before(times(t, spliced, "a:0", "packet=pts_time"), endOfAudio), 0.0005)
+		// The encoder starts warm at a restart, so the audio's bytes differ.
+		// Decoded, the difference is bounded: 0.31% to 0.36% of full
+		// scale (-49 dB) on the fixture's tone across ffmpeg 6.1, 8.1 and 9.0.
+		worst, at := audioDifference(t, full, spliced, endOfAudio)
+		t.Logf("restart %d: the decoded audio differs by at most %.4f of full scale, at %.2f s", start, worst, at)
+		if worst > 0.01 {
+			t.Errorf("restart %d: the decoded audio differs by %.4f of full scale at %.2f s", start, worst, at)
+		}
+		if got := warnings(spliced); got != baseline {
+			t.Errorf("restart %d: decoder warnings differ from a run from the start:\n%s\nagainst\n%s", start, got, baseline)
+		}
 	}
 }
 

@@ -548,7 +548,7 @@ func (p *proxy) cut() {
 func (p *proxy) addr() string { return p.ln.Addr().String() }
 
 // A worker that lost its lock and cannot take it again goes on with its job but
-// claims nothing; it takes the next when the lock is back.
+// claims nothing of any kind; it takes the next when the lock is back.
 func TestAWorkerWithoutItsLockGoesOnButClaimsNothing(t *testing.T) {
 	slowAt(t, "2")
 	r := newRig(t, nil)
@@ -567,8 +567,11 @@ func TestAWorkerWithoutItsLockGoesOnButClaimsNothing(t *testing.T) {
 	before := r.ffmpegs()
 	p.refuse.Store(true)
 	r.terminate(t, id)
-	// A new job, which the only worker must not take while its lock is gone.
+	// A new job, which the only worker must not take while its lock is gone, and one of each other kind.
 	go r.fetchAt(t, j, psid(1), 12, 12) //nolint:errcheck
+	for _, kind := range []string{"track", "chapters", "images"} {
+		r.exec(t, `INSERT INTO subtitle_jobs (key, item_id, source_id, idx, kind) VALUES ($1, 'an-item', 'a-source', 2, $1)`, kind)
+	}
 	for end := time.Now().Add(2500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if r.count(t, "SELECT count(*) FROM transcode_nodes WHERE id = $1", id) != 1 {
 			t.Fatal("the row of a worker that is the only one is gone")
@@ -580,9 +583,15 @@ func TestAWorkerWithoutItsLockGoesOnButClaimsNothing(t *testing.T) {
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'queued'"); n != 1 {
 		t.Fatalf("%d jobs queued, want the one nobody may take", n)
 	}
+	if n := r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE state = 'queued'"); n != 3 {
+		t.Fatalf("%d of the subtitle, chapter-picture and image-track jobs are queued, want all 3", n)
+	}
 	p.refuse.Store(false)
 	waitFor(t, "the worker to lock again and take the job", 10*time.Second, func() bool {
 		return r.locked(id) && len(r.ffmpegs()) == 2
+	})
+	waitFor(t, "the worker to take the other kinds of job", 10*time.Second, func() bool {
+		return r.count(t, "SELECT count(*) FROM subtitle_jobs WHERE state = 'queued'") == 0
 	})
 }
 

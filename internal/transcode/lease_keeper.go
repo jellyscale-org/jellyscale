@@ -166,7 +166,7 @@ func (k *leaseKeeper) keep(ctx context.Context, job *leasedJob, wake <-chan stru
 		job.turnedAt = time.Now()
 	}
 	job.cutAt = time.Now().Add(k.cutAfter())
-	job.stale = time.AfterFunc(time.Until(job.cutAt), func() { k.giveUp(job, errUnrenewed) })
+	job.stale = time.AfterFunc(time.Until(job.cutAt), func() { k.cut(job) })
 	k.jobs[job.id] = job
 	k.due[job.id.table()] = true
 	if !k.running {
@@ -212,6 +212,20 @@ func (j *leasedJob) turn() {
 	j.keeper.mu.Lock()
 	j.turnedAt = time.Now()
 	j.keeper.mu.Unlock()
+}
+
+// cut gives the job up for want of a renewal, unless one was answered since its
+// cut came due: a timer that fired as a renewal moved the cut on, which Reset
+// cannot recall, finds the cut later than now and leaves the job.
+func (k *leaseKeeper) cut(j *leasedJob) {
+	k.mu.Lock()
+	if j.over || time.Now().Before(j.cutAt) {
+		k.mu.Unlock()
+		return
+	}
+	j.over = true
+	k.mu.Unlock()
+	j.cancel(fmt.Errorf("%w: %w", errInterrupted, errUnrenewed))
 }
 
 // giveUp ends the job's work and stops renewing its lease.
@@ -298,7 +312,7 @@ func (k *leaseKeeper) run() {
 		due := k.due
 		k.mu.Unlock()
 		for _, j := range cut {
-			k.giveUp(j, errUnrenewed)
+			k.cut(j)
 		}
 		for _, j := range stalled {
 			// The keeper's connection answers though the job's work does not: the row
@@ -636,14 +650,15 @@ func (k *leaseKeeper) renewTranscodes(ctx context.Context, q queryer, jobs []*le
 	return found, rows.Err()
 }
 
-// renewSubtitles extends subtitle jobs' leases; nobody has to want them.
+// renewSubtitles extends subtitle jobs' leases; nobody has to want them. As for
+// a transcode job, a lease that has lapsed is not taken back: the job is lost.
 func (k *leaseKeeper) renewSubtitles(ctx context.Context, q queryer, jobs []*leasedJob, skipLocked bool) (map[leaseID]bool, error) {
 	keys := make([]string, len(jobs))
 	for i, job := range jobs {
 		keys[i] = job.id.key
 	}
 	rows, err := q.Query(ctx, `UPDATE subtitle_jobs s SET lease_expires_at = now() + make_interval(secs => $3)
-		FROM (SELECT key FROM subtitle_jobs WHERE key = ANY($1::text[]) AND worker = $2 AND state = 'running' AND `+registeredAs("$2")+`
+		FROM (SELECT key FROM subtitle_jobs WHERE key = ANY($1::text[]) AND worker = $2 AND state = 'running' AND lease_expires_at > now() AND `+registeredAs("$2")+`
 			`+lockClause(skipLocked)+`) mine WHERE s.key = mine.key RETURNING s.key`,
 		pgx.QueryExecModeExec, keys, k.w.ID, k.w.lease().Seconds())
 	if err != nil {

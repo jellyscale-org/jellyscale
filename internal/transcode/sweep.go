@@ -79,7 +79,7 @@ func (w *Worker) sweep(ctx context.Context, segments, assets bool) error {
 	for _, statement := range []string{
 		`DELETE FROM transcode_nodes WHERE seen_at < now() - interval '1 hour'`,
 		`UPDATE transcode_jobs SET state = 'cancelled', error = 'the worker stopped renewing its lease', ended_at = now()
-			WHERE state = 'running' AND lease_expires_at < now()`,
+			WHERE state = 'running' AND lease_expires_at <= now()`,
 		`DELETE FROM transcode_jobs WHERE state IN ('done', 'failed', 'cancelled') AND created_at < now() - interval '1 day'`,
 		// A finished images job that left a track out keeps its row, which is the record that
 		// the film can't give it (decision D-003): the film is not read whole again for it. The row

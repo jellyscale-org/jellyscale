@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -96,11 +97,11 @@ func runWorker(args []string) {
 // runMaking makes what playbacks convert until ctx ends: it keeps the worker's
 // place among the workers, and claims and runs jobs while it holds it.
 func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transcode.WorkerNode, opened map[string]answering, cores float64) {
-	scratch, err := os.MkdirTemp("", "jellyscale-worker-")
-	if err != nil {
+	// Shared by the workers of a host, so that one reclaims the folder of another that was killed.
+	scratch := filepath.Join(os.TempDir(), "jellyscale-scratch")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		refuse(fmt.Sprintf("Not started: a working folder could not be made: %s.", err))
 	}
-	defer os.RemoveAll(scratch)
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: made},
 		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Cores: cores, Locations: node.Films,

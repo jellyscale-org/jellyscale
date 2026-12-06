@@ -35,6 +35,8 @@ type conversion struct {
 	firstKeyframe int64
 	why           []string
 	sound         SoundSent
+	// fallback is the encode that goes on where the index proves wrong; nil for a codec with none.
+	fallback *spec.Spec
 }
 
 // converts says whether the version plays on the device with its picture as it
@@ -52,7 +54,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
 		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams(), Keyframes: keyframes, VideoEnd: end}
 	layout, cut := spec.CopyLayout(keyframes, end-keyframes[0])
-	if !cut || !source.CanCopy() || lastFrameAlone(keyframes, end, picture.FrameRate) {
+	if !cut || !source.CanCopy() {
 		return nil, nil
 	}
 	failure, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token)
@@ -77,6 +79,10 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		digest: indexDigest(keyframes, end), streamStartMs: keyframes[0] / ticksPerMs, why: []string{},
 		layout: layout, firstKeyframe: keyframes[0]}
+	if codec := source.VideoCodec(); spec.CanRecode(codec) {
+		fallback := made.Recoded(codec, source.ToneMap())
+		converted.fallback = &fallback
+	}
 	switch {
 	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
 		converted.why = append(converted.why, "container-not-played")
@@ -96,16 +102,6 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 		converted.why = append(converted.why, "fewer-channels")
 	}
 	return converted, nil
-}
-
-// lastFrameAlone says whether the picture's last keyframe is its last frame,
-// which a copy can't end on yet.
-func lastFrameAlone(keyframes []int64, end int64, frameRate float64) bool {
-	if frameRate <= 0 {
-		return true
-	}
-	frameTicks := int64(1e7 / frameRate)
-	return end-keyframes[len(keyframes)-1] <= frameTicks*3/2
 }
 
 // indexDigest names one keyframe index and its end, so a request can tell the

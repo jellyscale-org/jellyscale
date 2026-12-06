@@ -90,6 +90,18 @@ func KeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID string) (k
 	return keyframes, *videoEnd, err
 }
 
+// DroppedKeyframeIndex is the keyframe index a job found wrong and set aside,
+// with where the version's picture ends: none when no index was found wrong.
+func DroppedKeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID string) (keyframes []int64, end int64, err error) {
+	var videoEnd *int64
+	err = pool.QueryRow(ctx, `SELECT COALESCE(dropped_keyframes, '{}'), video_end FROM readings
+		WHERE id = $1::uuid AND keyframe_state = 'none'`, versionID).Scan(&keyframes, &videoEnd)
+	if errors.Is(err, pgx.ErrNoRows) || videoEnd == nil {
+		return nil, 0, nil
+	}
+	return keyframes, *videoEnd, err
+}
+
 // CopyGone and CopyChanged are what became of a copy a playback plays.
 const (
 	CopyHere    = "here"

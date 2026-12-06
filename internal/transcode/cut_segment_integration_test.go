@@ -623,7 +623,7 @@ func (cr *cutRun) counted(t *testing.T, failedBefore, doneBefore, interruptedBef
 // scratchJob is the one job directory of the rig's scratch.
 func (r *rig) scratchJob(t *testing.T) string {
 	t.Helper()
-	dirs, _ := filepath.Glob(filepath.Join(r.scratch, "job-*"))
+	dirs, _ := filepath.Glob(filepath.Join(r.scratch, "worker-*", "job-*"))
 	if len(dirs) != 1 {
 		t.Fatalf("%d job directories in the scratch directory, want 1", len(dirs))
 	}
@@ -857,7 +857,7 @@ func TestAWholeSegmentIsStoredAndServedWhileFFmpegIsHeldRightAfterIt(t *testing.
 }
 
 func (r *rig) scratchJobOr() string {
-	dirs, _ := filepath.Glob(filepath.Join(r.scratch, "job-*"))
+	dirs, _ := filepath.Glob(filepath.Join(r.scratch, "worker-*", "job-*"))
 	if len(dirs) == 0 {
 		return filepath.Join(r.scratch, "no-job")
 	}

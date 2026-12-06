@@ -8,8 +8,8 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// Only an HDR copy's fallback has the audio arguments of the restart work (a grid -ss, a -bsf:a drop); the SDR and
-// H.264 fallbacks with audio keep the arguments they had.
+// From the start, only an HDR copy's fallback opens its audio as a restart's grid needs (a -ss); the SDR and H.264
+// fallbacks with audio keep the arguments they had. No run from the start drops audio.
 func TestOnlyAnHDRFallbackHasTheAudioArgumentsOfRestartWork(t *testing.T) {
 	for name, c := range map[string]struct {
 		codec, transfer string
@@ -27,7 +27,7 @@ func TestOnlyAnHDRFallbackHasTheAudioArgumentsOfRestartWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := hdrFallbackSpec(smallCopy, c.codec, c.transfer)
 			spec.AudioCopy = c.audioCopy
-			cmd, err := RecodeCommand(context.Background(), "film.mkv", spec, c.codec, -1, -1, []float64{0, 5, 11}, "/out")
+			cmd, err := RecodeCommand(context.Background(), "film.mkv", spec, c.codec, -1, -1, []float64{0, 5, 11}, false, "/out")
 			if err != nil {
 				t.Fatal(err)
 			}
