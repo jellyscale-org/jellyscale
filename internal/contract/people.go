@@ -299,7 +299,7 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 func (server *Server) finishWebReturn(writer http.ResponseWriter, request *http.Request, pending people.Pending, query url.Values) {
 	workCtx, cancel := context.WithTimeout(request.Context(), signInReturnWorkLimit)
 	defer cancel()
-	code, waited, err := server.deps.People.Finish(workCtx, pending, query)
+	issued, waited, err := server.deps.People.Finish(workCtx, pending, query)
 	if waited {
 		LogFailure("signInReturn", "the provider sign-in bound was reached")
 	}
@@ -308,13 +308,19 @@ func (server *Server) finishWebReturn(writer http.ResponseWriter, request *http.
 		server.redirectWebFragmentRefusal(writer, request, pending.Return, pending.AppState, "signInReturn", err)
 		return
 	}
-	// Keep the web pending cookie intact so finishWebSignIn, or approveTvSignIn
-	// for a proof, can bind the code to it.
-	field := "code"
-	if pending.App == people.TVApprovalApp {
-		field = "proof"
+	// Keep the web pending cookie so finishWebSignIn, and approveTvSignIn for
+	// a proof, can bind what was issued to it. With a proof it is set again to
+	// last as long as the proof, however long the person took at the provider.
+	values := url.Values{}
+	if issued.Code != "" {
+		values.Set("code", issued.Code)
 	}
-	server.redirectWebFragment(writer, request, pending.Return, pending.AppState, url.Values{field: {code}})
+	if issued.Proof != "" {
+		values.Set("proof", issued.Proof)
+		// webPendingOf found exactly one such cookie before the return was matched to it.
+		server.setWebPendingCookie(writer, namedCookies(request, server.webPendingCookieName())[0].Value, people.ProofLife)
+	}
+	server.redirectWebFragment(writer, request, pending.Return, pending.AppState, values)
 }
 
 func (server *Server) finishPhoneReturn(writer http.ResponseWriter, request *http.Request, pending people.Pending, returnAddress string, query url.Values) {
@@ -328,7 +334,7 @@ func (server *Server) finishPhoneReturn(writer http.ResponseWriter, request *htt
 	})
 	workCtx, cancel := context.WithTimeout(request.Context(), signInReturnWorkLimit)
 	defer cancel()
-	code, waited, err := server.deps.People.Finish(workCtx, pending, query)
+	issued, waited, err := server.deps.People.Finish(workCtx, pending, query)
 	if waited {
 		LogFailure("signInReturn", "the provider sign-in bound was reached")
 	}
@@ -336,7 +342,7 @@ func (server *Server) finishPhoneReturn(writer http.ResponseWriter, request *htt
 		server.redirectRefusal(writer, request, returnAddress, pending.AppState, "signInReturn", err)
 		return
 	}
-	returnTo(writer, request, returnAddress, pending.AppState, url.Values{"code": {code}})
+	returnTo(writer, request, returnAddress, pending.AppState, url.Values{"code": {issued.Code}})
 }
 
 func isReadTimeout(err error) bool {

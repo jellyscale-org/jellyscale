@@ -12,7 +12,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Identity" },
-                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"], "optionalFields": { "createDevice": ["name"] } }] }
+                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"], "optionalFields": { "createDevice": ["name"], "webSignIn": ["proveFor"] } }] }
               }
             }
           },
@@ -101,7 +101,7 @@
               "properties": {
                 "version": { "type": "string", "example": "v1" },
                 "operations": { "type": "array", "items": { "type": "string" }, "example": ["identity", "contract"] },
-                "optionalFields": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "example": { "createDevice": ["name"] } }
+                "optionalFields": { "type": "object", "description": "For each operation that has them, the optional request body fields and query parameters this server takes. An app sends one only when it is listed here.", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "example": { "createDevice": ["name"], "webSignIn": ["proveFor"] } }
               }
             }
           }

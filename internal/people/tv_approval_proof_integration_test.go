@@ -4,7 +4,6 @@ package people_test
 
 import (
 	"net/http"
-	"strconv"
 	"testing"
 	"time"
 
@@ -13,11 +12,11 @@ import (
 
 // A browser approves a TV only with a proof that the provider asked the person
 // just then: one proof approves one code, once, from the browser that asked
-// for it, within its minute. A web approval with no proof, or with one used,
+// for it, within five minutes of the provider's return. A web approval with no proof, or with one used,
 // ended, for another code, for another page key or without the browser's
 // pending sign-in, approves nothing, and the TV goes on waiting. A proof is
 // never a web sign-in's code.
-func TestABrowsersProofApprovesOnlyItsOwnCodeOnceWithinItsMinute(t *testing.T) {
+func TestABrowsersProofApprovesOnlyItsOwnCodeOnceWithinFiveMinutes(t *testing.T) {
 	const subject = "proving-viewer"
 	web := newWebServer(t)
 	visitor := web.browser()
@@ -44,16 +43,20 @@ func TestABrowsersProofApprovesOnlyItsOwnCodeOnceWithinItsMinute(t *testing.T) {
 	first.signedIn("a TV a browser approved")
 	wantRefusal(t, "a proof used a second time", tab.approveTV(first.code, proof).reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
 
+	inTime := waitingTV()
+	inTimeProof := web.prove(tab, inTime.code, subject)
+	// Moved, never waited for.
+	servertest.RunSQL(t, web.deploy.db.Name, "UPDATE sign_in_codes SET expires_at = expires_at - interval '61 seconds' WHERE app = 'tv-approval'")
+	if approved := tab.approveTV(inTime.code, inTimeProof); approved.status != http.StatusNoContent {
+		t.Fatalf("a proof 61 seconds after the return: status %d, want 204: %s", approved.status, approved.body)
+	}
+	inTime.signedIn("a TV approved 61 seconds after the proof's return")
+
 	late := waitingTV()
 	lateProof := web.prove(tab, late.code, subject)
-	life, err := strconv.ParseFloat(web.deploy.row("select extract(epoch from expires_at - now())::text from sign_in_codes where app = 'tv-approval'"), 64)
-	if err != nil || life <= 0 || life > 61 {
-		t.Fatalf("a proof lasts %v seconds (%v), want at most a minute", life, err)
-	}
-	// Moved, never waited for.
-	servertest.RunSQL(t, web.deploy.db.Name, "UPDATE sign_in_codes SET expires_at = now() - interval '1 second' WHERE app = 'tv-approval'")
-	wantRefusal(t, "a proof after its minute", tab.approveTV(late.code, lateProof).reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
-	late.wantWaiting("after a proof past its minute")
+	servertest.RunSQL(t, web.deploy.db.Name, "UPDATE sign_in_codes SET expires_at = expires_at - interval '5 minutes 1 second' WHERE app = 'tv-approval'")
+	wantRefusal(t, "a proof after its five minutes", tab.approveTV(late.code, lateProof).reply, http.StatusUnauthorized, "sign-in-ended", "sign-in")
+	late.wantWaiting("after a proof past its five minutes")
 
 	asked, other := waitingTV(), waitingTV()
 	forAsked := web.prove(tab, asked.code, subject)

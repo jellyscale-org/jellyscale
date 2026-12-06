@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"jellyscale/internal/people"
 )
@@ -46,12 +47,12 @@ func (server *Server) webPendingCookieName() string {
 	return loopbackWebPendingCookie
 }
 
-func (server *Server) setWebPendingCookie(writer http.ResponseWriter, value string) {
+func (server *Server) setWebPendingCookie(writer http.ResponseWriter, value string, life time.Duration) {
 	http.SetCookie(writer, &http.Cookie{
 		Name:     server.webPendingCookieName(),
 		Value:    value,
 		Path:     "/",
-		MaxAge:   int(people.PendingLife.Seconds()),
+		MaxAge:   int(life.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   server.isHTTPS(),
@@ -128,7 +129,7 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		server.redirectWebStartRefusal(writer, request, "wrong-origin", action)
 		return
 	}
-	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return", "approve")
+	query, err := parseDeclaredQuery(request.URL.RawQuery, "challenge", "state", "return", "approve", "proveFor")
 	if err != nil {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
@@ -137,19 +138,21 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 	states := query["state"]
 	returns := query["return"]
 	approves := query["approve"]
-	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 || len(approves) > 1 {
+	proveFors := query["proveFor"]
+	if len(challenges) != 1 || len(states) != 1 || len(returns) > 1 || len(approves)+len(proveFors) > 1 {
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
 	}
 	// Whether a TV waits with the code is not asked: a start reads and writes nothing.
-	approve := ""
-	if len(approves) == 1 {
-		code, ok := people.NormalizeTVCode(approves[0])
-		if !ok {
-			server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
-			return
-		}
-		approve = code
+	approve, ok := tvCodeOf(approves)
+	if !ok {
+		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
+		return
+	}
+	proveFor, ok := tvCodeOf(proveFors)
+	if !ok {
+		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
+		return
 	}
 	challenge, state := challenges[0], states[0]
 	returnPath := "/"
@@ -161,10 +164,13 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	var authorize, sealed string
-	if approve == "" {
-		authorize, sealed, err = server.deps.People.BeginWeb(request.Context(), challenge, state, returnPath)
-	} else {
+	switch {
+	case approve != "":
 		authorize, sealed, err = server.deps.People.BeginTVProof(request.Context(), approve, challenge, state, returnPath)
+	case proveFor != "":
+		authorize, sealed, err = server.deps.People.BeginWebProving(request.Context(), proveFor, challenge, state, returnPath)
+	default:
+		authorize, sealed, err = server.deps.People.BeginWeb(request.Context(), challenge, state, returnPath)
 	}
 	if err != nil {
 		server.redirectWebFragmentRefusal(writer, request, returnPath, state, "webSignIn", err)
@@ -175,8 +181,17 @@ func (server *Server) webSignIn(writer http.ResponseWriter, request *http.Reques
 		server.redirectWebStartRefusal(writer, request, "invalid-request", "update-app")
 		return
 	}
-	server.setWebPendingCookie(writer, sealed)
+	server.setWebPendingCookie(writer, sealed, people.PendingLife)
 	http.Redirect(writer, request, authorize, http.StatusFound)
+}
+
+// tvCodeOf reads a TV's code given at most once, as a start takes it: none
+// is "", and one of the wrong shape is not ok.
+func tvCodeOf(values []string) (string, bool) {
+	if len(values) == 0 {
+		return "", true
+	}
+	return people.NormalizeTVCode(values[0])
 }
 
 func (server *Server) webPendingOf(request *http.Request) (people.Pending, bool) {
@@ -237,7 +252,11 @@ func (server *Server) finishWebSignIn(writer http.ResponseWriter, request *http.
 		return
 	}
 	server.setWebSessionCookie(writer, sessionCookie)
-	server.expireWebPendingCookie(writer)
+	// A sign-in started from a TV's code keeps its pending sign-in, which its
+	// proof is bound to, until the cookie's own end.
+	if pending.Approve == "" {
+		server.expireWebPendingCookie(writer)
+	}
 	writeJSON(writer, http.StatusCreated, map[string]any{"device": deviceAnswer(device)})
 }
 
