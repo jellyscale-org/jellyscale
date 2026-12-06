@@ -2,7 +2,7 @@
 
 A self-hosted streaming server in Go for a private collection of films and shows, with its own API for its own apps, Octave. It is being rebuilt: new plan, new server code, and only the video engine brought over (D-20261128-start-net-new).
 
-**Octave is a separate project, and we don't build or maintain it.** It is developed in its own repository by its own sessions. This repository delivers the server and its API; a screen or an app change is Octave's work. Never change Octave's repository, and never plan or report its work as ours. What Jellyscale needs from Octave is an issue there, raised by the lead.
+**This repository is the backend: the server, what it can do, and an API any client can build on.** Octave is the primary, first-class client, not the only one, and it is a separate project we don't build or maintain: it is developed in its own repository by its own sessions. What a viewer or operator sees and touches is a client's work. Never change Octave's repository, and never plan or report its work as ours. What Jellyscale needs from Octave is an issue there, raised by the lead.
 
 This file is for every agent and holds only what the code can't tell you. `CLAUDE.md` imports it.
 
