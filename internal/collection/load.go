@@ -29,7 +29,9 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 	rows, err := pool.Query(ctx, `SELECT id::text, created, kind, COALESCE(parent_id::text, ''), name, COALESCE(year, 0), name_key, label,
 			COALESCE(tmdb_id, ''), COALESCE(imdb_id, ''), COALESCE(season, -1), COALESCE(episode, -1), COALESCE(episode_last, -1),
 			COALESCE(linked_to::text, ''), COALESCE(merged_into::text, ''), hidden_since IS NOT NULL,
-			COALESCE(picture_location, ''), COALESCE(picture_key, ''), COALESCE(picture_version, '')
+			COALESCE(picture_location, ''), COALESCE(picture_key, ''), COALESCE(picture_version, ''),
+			COALESCE(wide_location, ''), COALESCE(wide_key, ''), COALESCE(wide_version, ''), COALESCE(wide_width, 0), COALESCE(wide_height, 0),
+			COALESCE(wide_lettering, false)
 		FROM items ORDER BY created`)
 	if err != nil {
 		return err
@@ -37,7 +39,8 @@ func (known *catalogue) loadTitles(ctx context.Context, pool *pgxpool.Pool) erro
 	var loaded title
 	_, err = pgx.ForEachRow(rows, []any{&loaded.ID, &loaded.created, &loaded.Kind, &loaded.Parent, &loaded.Name, &loaded.Year,
 		&loaded.NameKey, &loaded.Label, &loaded.TMDB, &loaded.IMDb, &loaded.Season, &loaded.First, &loaded.Last,
-		&loaded.LinkedTo, &loaded.MergedInto, &loaded.Hidden, &loaded.PictureLocation, &loaded.PictureKey, &loaded.PictureVersion},
+		&loaded.LinkedTo, &loaded.MergedInto, &loaded.Hidden, &loaded.PictureLocation, &loaded.PictureKey, &loaded.PictureVersion,
+		&loaded.Wide.Location, &loaded.Wide.Key, &loaded.Wide.Version, &loaded.Wide.Width, &loaded.Wide.Height, &loaded.Wide.Lettering},
 		func() error {
 			kept := loaded
 			stored := loaded.titleData

@@ -92,16 +92,22 @@ func (arranged shelf) besideFilm(file *row, film string) []picture {
 	return out
 }
 
-// inShowFolder are the pictures of the folder of a show that holds a file: the
-// folder above its season folder, else its own if that bears the show's name.
-func (arranged shelf) inShowFolder(file *row, show *title) []picture {
+// showFolder is the folder of a show that holds a file: the folder above its
+// season folder, else its own if that bears the show's name.
+func showFolder(file *row, show *title) (string, bool) {
 	folder := folderOf(file.Key)
 	if _, inSeason := seasonOfFolder(baseOf(folder)); inSeason {
 		folder = folderOf(folder)
 	} else if fold(parseName(baseOf(folder)).Name) != fold(show.Name) {
-		return nil
+		return "", false
 	}
-	if folder == "" {
+	return folder, folder != ""
+}
+
+// inShowFolder are the posters in a show's folder.
+func (arranged shelf) inShowFolder(file *row, show *title) []picture {
+	folder, found := showFolder(file, show)
+	if !found {
 		return nil
 	}
 	return arranged.named(file.Location, path.Join(folder, "poster"), folderPoster)
@@ -116,46 +122,54 @@ func (known *catalogue) choosePictures() []string {
 		if owner.Hidden {
 			continue
 		}
-		var candidates []picture
-		files := known.rowsOf[owner.ID]
-		if owner.Kind == kindShow {
-			files = nil
-			for _, episode := range known.episodesOf(owner) {
-				files = append(files, known.rowsOf[episode.ID]...)
-			}
-		}
-		for _, file := range files {
-			switch {
-			case !known.isListed(file):
-			case owner.Kind == kindShow:
-				candidates = append(candidates, arranged.inShowFolder(file, owner)...)
-			default:
-				candidates = append(candidates, arranged.besideFilm(file, owner.ID)...)
-			}
-		}
+		candidates := known.candidates(owner, arranged.besideFilm, arranged.inShowFolder)
 		notes = append(notes, known.choosePicture(owner, candidates)...)
 	}
 	return notes
 }
 
-func (known *catalogue) choosePicture(owner *title, candidates []picture) []string {
+// candidates are the pictures kept with a title's listed files.
+func (known *catalogue) candidates(owner *title, besideFilm func(*row, string) []picture,
+	inShowFolder func(*row, *title) []picture) []picture {
+	files := known.rowsOf[owner.ID]
+	if owner.Kind == kindShow {
+		files = nil
+		for _, episode := range known.episodesOf(owner) {
+			files = append(files, known.rowsOf[episode.ID]...)
+		}
+	}
+	var found []picture
+	for _, file := range files {
+		switch {
+		case !known.isListed(file):
+		case owner.Kind == kindShow:
+			found = append(found, inShowFolder(file, owner)...)
+		default:
+			found = append(found, besideFilm(file, owner.ID)...)
+		}
+	}
+	return found
+}
+
+// bySize puts the candidates in their order and leaves out the ones too large,
+// with a line for each.
+func bySize(candidates []picture) (usable []picture, lines []string) {
 	slices.SortFunc(candidates, byChoice)
-	candidates = slices.Compact(candidates)
-	var tooLarge, usable []picture
-	for _, candidate := range candidates {
+	for _, candidate := range slices.Compact(candidates) {
 		if candidate.object.Size > maxPictureBytes {
-			tooLarge = append(tooLarge, candidate)
+			lines = append(lines, "Picture "+candidate.object.Key+" is not used: it is larger than 10 MiB.")
 			continue
 		}
 		usable = append(usable, candidate)
 	}
-	var lines []string
-	for _, large := range tooLarge {
-		lines = append(lines, "Picture "+large.object.Key+" is not used: it is larger than 10 MiB.")
-	}
+	return usable, lines
+}
+
+func (known *catalogue) choosePicture(owner *title, candidates []picture) []string {
+	usable, lines := bySize(candidates)
 	if len(usable) == 0 {
 		// The picture kept may be in a location that is only away.
-		if owner.PictureKey != "" && (known.pictureGone(owner) || known.pictureTooLarge(owner)) {
+		if owner.PictureKey != "" && known.pictureLost(owner.PictureLocation, owner.PictureKey) {
 			owner.PictureLocation, owner.PictureKey, owner.PictureVersion = "", "", ""
 		}
 		return lines
@@ -168,19 +182,12 @@ func (known *catalogue) choosePicture(owner *title, candidates []picture) []stri
 	return lines
 }
 
-// pictureGone says whether a picture's file is gone from a location that
-// answered, or the location is no longer declared.
-func (known *catalogue) pictureGone(owner *title) bool {
-	if !known.found.inScope(owner.PictureLocation, owner.PictureKey) {
-		return false
+// pictureLost says whether a recorded picture's file is gone from a location
+// that answered or is no longer declared, or has grown past the largest chosen.
+func (known *catalogue) pictureLost(location, key string) bool {
+	object, there := known.found.images[location][key]
+	if there {
+		return object.Size > maxPictureBytes
 	}
-	_, there := known.found.images[owner.PictureLocation][owner.PictureKey]
-	return !there
-}
-
-// pictureTooLarge says whether a picture's file was found grown past the largest
-// picture chosen.
-func (known *catalogue) pictureTooLarge(owner *title) bool {
-	object, there := known.found.images[owner.PictureLocation][owner.PictureKey]
-	return there && object.Size > maxPictureBytes
+	return known.found.inScope(location, key)
 }

@@ -79,17 +79,18 @@ type continuingTitle struct {
 	showID, showName string
 	showYear         *int
 	episode          bool
-	poster           collection.Poster // The film's, or the show's for an episode.
+	poster           collection.PictureFile // The film's, or the show's for an episode.
+	wide             collection.WidePicture // As poster is.
 }
 
 func (title continuingTitle) shaped(ready bool) Continuing {
 	if !title.episode {
 		film := title.entry
-		film.Poster = title.poster.Digest()
+		film.Poster, film.Wide = title.poster.Digest(), title.wide
 		return Continuing{Film: &film}
 	}
 	return Continuing{
-		Show: &Entry{ID: title.showID, Name: title.showName, Year: title.showYear, Poster: title.poster.Digest()},
+		Show: &Entry{ID: title.showID, Name: title.showName, Year: title.showYear, Poster: title.poster.Digest(), Wide: title.wide},
 		Episode: &Episode{ID: title.entry.ID, Number: title.number, LastNumber: lastNumber(title.number, title.last),
 			Name: nameOf(title.entry.Name), SeasonNumber: title.season, SeasonName: nameOf(title.seasonName),
 			ShowName: title.showName, Ready: ready},
@@ -101,7 +102,9 @@ func continuingTitles(ctx context.Context, pool *pgxpool.Pool, ids []string) (ma
 	rows, err := pool.Query(ctx, `SELECT t.id::text, t.kind = 'episode', t.name, NULLIF(t.label, ''), t.year,
 			t.episode, t.episode_last, COALESCE(s.season, 0), COALESCE(s.name, ''),
 			COALESCE(g.id::text, ''), COALESCE(g.name, ''), g.year,
-			COALESCE(a.picture_location, ''), COALESCE(a.picture_key, ''), COALESCE(a.picture_version, '')
+			COALESCE(a.picture_location, ''), COALESCE(a.picture_key, ''), COALESCE(a.picture_version, ''),
+			COALESCE(a.wide_location, ''), COALESCE(a.wide_key, ''), COALESCE(a.wide_version, ''),
+			COALESCE(a.wide_width, 0), COALESCE(a.wide_height, 0), COALESCE(a.wide_lettering, false)
 		FROM items t
 		LEFT JOIN items s ON t.kind = 'episode' AND s.id = t.parent_id
 		LEFT JOIN items g ON g.id = s.parent_id
@@ -112,9 +115,10 @@ func continuingTitles(ctx context.Context, pool *pgxpool.Pool, ids []string) (ma
 	}
 	titles := map[string]continuingTitle{}
 	var each continuingTitle
-	_, err = pgx.ForEachRow(rows, []any{&each.entry.ID, &each.episode, &each.entry.Name, &each.entry.Label, &each.entry.Year,
+	targets := []any{&each.entry.ID, &each.episode, &each.entry.Name, &each.entry.Label, &each.entry.Year,
 		&each.number, &each.last, &each.season, &each.seasonName, &each.showID, &each.showName, &each.showYear,
-		&each.poster.Location, &each.poster.Key, &each.poster.Version}, func() error {
+		&each.poster.Location, &each.poster.Key, &each.poster.Version}
+	_, err = pgx.ForEachRow(rows, append(targets, wideTargets(&each.wide)...), func() error {
 		titles[each.entry.ID] = each
 		each = continuingTitle{}
 		return nil

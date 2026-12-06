@@ -106,6 +106,9 @@ func (known *catalogue) join(keeper, joined *title) {
 	if keeper.PictureKey == "" {
 		keeper.PictureLocation, keeper.PictureKey, keeper.PictureVersion = joined.PictureLocation, joined.PictureKey, joined.PictureVersion
 	}
+	if keeper.Wide.Key == "" {
+		keeper.Wide = joined.Wide
+	}
 	known.index.add(keeper)
 	if keeper.Kind == kindShow {
 		known.joinSeasons(keeper, joined)

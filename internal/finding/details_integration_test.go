@@ -101,7 +101,7 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 	film := deploy.details(id)
 	versions := objects(t, film, "versions")
 	delete(film, "versions")
-	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":"`+poster+`","ready":true}`)
+	same(t, "the film", film, `{"kind":"film","id":"`+id+`","name":"Twin Tides","label":null,"year":2004,"poster":"`+poster+`","widePicture":null,"ready":true}`)
 	if len(versions) != 2 {
 		t.Fatalf("%d versions, want the two whose files are there: %s", len(versions), asJSON(t, versions))
 	}

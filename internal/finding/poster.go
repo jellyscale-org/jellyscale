@@ -10,28 +10,42 @@ import (
 	"jellyscale/internal/collection"
 )
 
-// ErrNoPoster is a title that is not listed, or has no picture.
-var ErrNoPoster = errors.New("no poster")
+// ErrNoPicture is a title that is not listed, or has no such picture.
+var ErrNoPicture = errors.New("no picture")
 
 // Poster is the poster of a listed film or show, for anyone with its link: it is
 // public artwork, read without a viewer. The id of a title joined into another
 // reads as that one.
-func Poster(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.Poster, error) {
+func Poster(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.PictureFile, error) {
+	return artwork(ctx, pool, titleID, "t.picture_location, t.picture_key, t.picture_version")
+}
+
+// Wide is the wide picture of a listed film or show, read as its poster is.
+func Wide(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.PictureFile, error) {
+	return artwork(ctx, pool, titleID, "t.wide_location, t.wide_key, t.wide_version")
+}
+
+// artwork reads one picture's place, key and version; columns is never a
+// client's.
+func artwork(ctx context.Context, pool *pgxpool.Pool, titleID, columns string) (collection.PictureFile, error) {
 	if !idShape.MatchString(titleID) {
-		return collection.Poster{}, ErrNoPoster
+		return collection.PictureFile{}, ErrNoPicture
 	}
-	var poster collection.Poster
+	var location, key, version *string
 	err := pool.QueryRow(ctx, `WITH RECURSIVE joined AS (
 			SELECT id, merged_into FROM items WHERE id = $1::uuid
 			UNION
 			SELECT i.id, i.merged_into FROM items i JOIN joined j ON i.id = j.merged_into
 		)
-		SELECT COALESCE(t.picture_location, ''), t.picture_key, COALESCE(t.picture_version, '')
+		SELECT `+columns+`
 		FROM joined j JOIN items t ON t.id = j.id
-		WHERE j.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')
-			AND t.picture_key IS NOT NULL`, titleID).Scan(&poster.Location, &poster.Key, &poster.Version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return collection.Poster{}, ErrNoPoster
+		WHERE j.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`,
+		titleID).Scan(&location, &key, &version)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (location == nil || key == nil || version == nil) {
+		return collection.PictureFile{}, ErrNoPicture
 	}
-	return poster, err
+	if err != nil {
+		return collection.PictureFile{}, err
+	}
+	return collection.PictureFile{Location: *location, Key: *key, Version: *version}, nil
 }

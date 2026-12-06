@@ -26,6 +26,7 @@ type film struct {
 	Label  *string `json:"label"`
 	Year   *int    `json:"year"`
 	Poster *string `json:"poster"`
+	Wide   *wide   `json:"widePicture"`
 }
 
 type show struct {
@@ -33,6 +34,7 @@ type show struct {
 	Name   string  `json:"name"`
 	Year   *int    `json:"year"`
 	Poster *string `json:"poster"`
+	Wide   *wide   `json:"widePicture"`
 }
 
 func filmAnswer(entry finding.Entry) any { return filmOf(entry) }
@@ -40,11 +42,11 @@ func filmAnswer(entry finding.Entry) any { return filmOf(entry) }
 func showAnswer(entry finding.Entry) any { return showOf(entry) }
 
 func filmOf(entry finding.Entry) film {
-	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry)}
+	return film{ID: entry.ID, Name: entry.Name, Label: entry.Label, Year: entry.Year, Poster: posterLink(entry), Wide: wideOf(entry)}
 }
 
 func showOf(entry finding.Entry) show {
-	return show{ID: entry.ID, Name: entry.Name, Year: entry.Year, Poster: posterLink(entry)}
+	return show{ID: entry.ID, Name: entry.Name, Year: entry.Year, Poster: posterLink(entry), Wide: wideOf(entry)}
 }
 
 // posterLink is a path, never an address: the app resolves it against the
@@ -53,8 +55,27 @@ func posterLink(entry finding.Entry) *string {
 	if entry.Poster == "" {
 		return nil
 	}
-	link := "/api/stream/" + version + "/pictures/" + entry.ID + "/" + entry.Poster
+	link := picturePath(entry.ID, entry.Poster)
 	return &link
+}
+
+type wide struct {
+	Link      string `json:"link"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Lettering bool   `json:"lettering"`
+}
+
+func wideOf(entry finding.Entry) *wide {
+	if entry.Wide.Key == "" {
+		return nil
+	}
+	return &wide{Link: picturePath(entry.ID, wideKind+"/"+entry.Wide.Digest()), Width: entry.Wide.Width,
+		Height: entry.Wide.Height, Lettering: entry.Wide.Lettering}
+}
+
+func picturePath(titleID, rest string) string {
+	return "/api/stream/" + version + "/pictures/" + titleID + "/" + rest
 }
 
 func findingViewer(request *http.Request) finding.Viewer {

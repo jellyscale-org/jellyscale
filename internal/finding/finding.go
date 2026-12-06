@@ -52,6 +52,7 @@ type Entry struct {
 	Label  *string // The cut or part; nil for none.
 	Year   *int    // nil for none.
 	Poster string  // The digest of the title's poster, "" for none.
+	Wide   collection.WidePicture
 }
 
 // Page is a part of a list.
@@ -131,19 +132,28 @@ func listed(kind Kind) string {
 const columns = `id::text AS shown_id, name, NULLIF(label, '') AS shown_label, year,
 	COALESCE(sort_name, '') AS read_name, ` + labelKey + ` AS label_key, added_order,
 	COALESCE(picture_location, '') AS poster_location, COALESCE(picture_key, '') AS poster_key,
-	COALESCE(picture_version, '') AS poster_version`
+	COALESCE(picture_version, '') AS poster_version, ` + wideColumns
+
+// wideColumns reads a title's wide picture, zero for none, as wideTargets takes
+// it. Its names have no alias: only a statement over items alone may use it.
+const wideColumns = `COALESCE(wide_location, ''), COALESCE(wide_key, ''), COALESCE(wide_version, ''),
+	COALESCE(wide_width, 0), COALESCE(wide_height, 0), COALESCE(wide_lettering, false)`
+
+func wideTargets(wide *collection.WidePicture) []any {
+	return []any{&wide.Location, &wide.Key, &wide.Version, &wide.Width, &wide.Height, &wide.Lettering}
+}
 
 // row is a listed title with the position a cursor names it by.
 type row struct {
 	entry  Entry
 	at     position
-	poster collection.Poster
+	poster collection.PictureFile
 }
 
 func (found *row) targets() []any {
-	return []any{&found.entry.ID, &found.entry.Name, &found.entry.Label, &found.entry.Year,
+	return append([]any{&found.entry.ID, &found.entry.Name, &found.entry.Label, &found.entry.Year,
 		&found.at.Name, &found.at.Label, &found.at.Added,
-		&found.poster.Location, &found.poster.Key, &found.poster.Version}
+		&found.poster.Location, &found.poster.Key, &found.poster.Version}, wideTargets(&found.entry.Wide)...)
 }
 
 // cursor names where the title is in a sort and order.

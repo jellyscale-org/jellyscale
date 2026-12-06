@@ -149,5 +149,10 @@ func (scanner *Scanner) scan(ctx context.Context, held lease, confirmed []string
 		return counts{}, nil, err
 	}
 	totals, lines := known.settle(decided)
-	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, lines)
+	// After settle, which decides the titles and files a picture can be chosen for.
+	wide, err := known.chooseWidePictures(ctx, scanner.Locations)
+	if err != nil {
+		return counts{}, nil, err
+	}
+	return totals, found.unanswered, scanner.finish(ctx, held, known, totals, append(lines, wide...))
 }
