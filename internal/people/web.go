@@ -54,9 +54,15 @@ func (service *Service) BeginWeb(ctx context.Context, challenge, appState, retur
 	return service.beginWeb(ctx, WebApp, "", challenge, appState, returnPath)
 }
 
+// BeginWebProving starts a browser sign-in from a TV's code, which also
+// carries a proof for approving that code. It reads nothing about the code.
+func (service *Service) BeginWebProving(ctx context.Context, code, challenge, appState, returnPath string) (authorize, sealed string, err error) {
+	return service.beginWeb(ctx, WebApp, code, challenge, appState, returnPath)
+}
+
 // BeginTVProof starts a browser's trip to the provider to prove who the person
-// is just then, for approving the TV code given. It is a separate trip from
-// the browser's sign-in, and its proof approves that code only.
+// is just then, for approving the TV code given, from a browser already
+// signed in. Its proof approves that code only.
 func (service *Service) BeginTVProof(ctx context.Context, code, challenge, appState, returnPath string) (authorize, sealed string, err error) {
 	return service.beginWeb(ctx, TVApprovalApp, code, challenge, appState, returnPath)
 }

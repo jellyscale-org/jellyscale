@@ -18,8 +18,11 @@ import (
 )
 
 // tvApprovalPageHTML stands in for Octave Web's page at /tv until Octave builds
-// it: it signs the person in if it must, shows what the server says is asking,
-// and approves with a proof from the provider, as the design's steps 2 to 6 say.
+// it. A browser not signed in shows nothing about the TV, signs in with a proof
+// for its code in one trip when identity says the server takes one, then shows
+// what is asking, and Approve sends that proof. A browser already signed in
+// shows what is asking first, and Approve goes to the provider for a proof and
+// approves on the way back.
 const tvApprovalPageHTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -81,14 +84,38 @@ async function startTrip(kind, pageKey, extra) {
   location.assign("/api/v1/sign-in/web?" + query.toString());
 }
 
+// proof is the proof a sign-in from the TV's code carried, kept in page memory only.
+let proof = "";
+
+async function serverProvesOnSignIn() {
+  const response = await fetch("/api");
+  const identity = await response.json().catch(() => ({}));
+  const version = (identity.versions || []).find((entry) => entry.version === "v1") || {};
+  return ((version.optionalFields || {}).webSignIn || []).includes("proveFor");
+}
+
 async function startSignIn() {
   const pageKey = randomBase64url(32);
   sessionStorage.setItem("pendingPageKey", pageKey);
+  if (await serverProvesOnSignIn()) {
+    await startTrip("proving", pageKey, { proveFor: code });
+    return;
+  }
   await startTrip("sign-in", pageKey, {});
 }
 
 async function startProof() {
   await startTrip("proof", localStorage.getItem("pageKey"), { approve: code });
+}
+
+async function pressApprove() {
+  if (!proof) {
+    await startProof();
+    return;
+  }
+  const carried = proof;
+  proof = "";
+  await approve(carried);
 }
 
 async function showApproval() {
@@ -167,15 +194,18 @@ async function init() {
       await approve(fragment.get("proof"));
       return;
     }
-    if (kind === "sign-in" && !(await finishSignIn(fragment.get("code"), pendingKey))) {
+    if ((kind === "sign-in" || kind === "proving") && !(await finishSignIn(fragment.get("code"), pendingKey))) {
       return;
+    }
+    if (kind === "proving") {
+      proof = fragment.get("proof") || "";
     }
   }
   await showApproval();
 }
 
 signInButton.addEventListener("click", () => startSignIn());
-approveButton.addEventListener("click", () => startProof());
+approveButton.addEventListener("click", () => pressApprove());
 init();
 </script>
 </body>
@@ -212,9 +242,11 @@ func tvCall(t *testing.T, target string, body map[string]any) (int, map[string]a
 }
 
 // A person approves a TV from a browser: once in a browser not yet signed in,
-// which signs in through PocketID on the way, and once in a browser already
-// signed in. Each approval asks for the passkey again, the page shows what the
-// TV said it is, and the TV is then signed in as the person, in their devices.
+// which signs in through PocketID on the way and is asked for the passkey once
+// in all, and once in the same browser, now signed in, which is asked again for
+// that approval. The page shows what the TV said it is, and the TV is then
+// signed in as the person, in their devices. At one size of each browser,
+// Approve is pressed more than a minute after the sign-in, and still approves.
 func TestATVIsApprovedFromABrowserThroughThePasskeyStep(t *testing.T) {
 	browsertest.Each(t, func(t *testing.T, pass browsertest.Pass) {
 		stack := browsertest.StartStack(t)

@@ -187,6 +187,14 @@ func (tab *webTab) startProof(code, key string) (string, webReply) {
 // server, with the provider saying subject proved who they are at authTime.
 func (web *webServer) proofReturn(tab *webTab, code, key, subject string, authTime time.Time) (string, webReply) {
 	web.t.Helper()
+	state, back, _ := web.proofTrip(tab, code, key, subject, authTime)
+	return state, back
+}
+
+// proofTrip is proofReturn that also gives the pending sign-in the start left
+// in the browser.
+func (web *webServer) proofTrip(tab *webTab, code, key, subject string, authTime time.Time) (string, webReply, string) {
+	web.t.Helper()
 	state, start := tab.startProof(code, key)
 	if start.status != http.StatusFound {
 		web.t.Fatalf("starting a proof: status %d to %q, want a redirect to the provider: %s", start.status, start.location, start.body)
@@ -197,7 +205,8 @@ func (web *webServer) proofReturn(tab *webTab, code, key, subject string, authTi
 	}
 	tag := web.newTag()
 	web.promise(asked, subject, tag, authTime)
-	return state, tab.providerReturn(asked, tag)
+	pending := tab.browser.holds(loopbackPendingCookie)
+	return state, tab.providerReturn(asked, tag), pending
 }
 
 // prove runs a proof for code bound to the tab's own key, which must come back
@@ -209,8 +218,9 @@ func (web *webServer) prove(tab *webTab, code, subject string) string {
 
 func (web *webServer) proveWithKey(tab *webTab, code, key, subject string) string {
 	web.t.Helper()
-	state, back := web.proofReturn(tab, code, key, subject, time.Now())
+	state, back, pending := web.proofTrip(tab, code, key, subject, time.Now())
 	wantRedirectTo(web.t, "a proof's return", back, web.base+tvReturn(code)+"#")
+	wantProofPendingCookie(web.t, "a proof's return", back, pending)
 	values := fragmentOf(web.t, back.location)
 	if len(values) != 2 || values.Get("state") != state || !tokenText.MatchString(values.Get("proof")) {
 		web.t.Fatalf("a proof's return %s, want only the page's state and a proof in the fragment", back.location)

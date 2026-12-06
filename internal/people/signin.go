@@ -36,7 +36,7 @@ type Pending struct {
 	Challenge string // Of the verifier or page key only that app holds.
 	AppState  string // The app's own, returned to it unchanged; never sent to the provider.
 	Return    string `json:",omitempty"` // Cleaned web return path and query.
-	Approve   string `json:",omitempty"` // The TV code a web proof is for.
+	Approve   string `json:",omitempty"` // The TV code a web proof is for, from an approve trip or carried by a web sign-in.
 	State     string
 	Nonce     string
 	Verifier  string    // The server's own PKCE verifier at the provider.
@@ -131,59 +131,66 @@ func MatchPendingReturn(pending Pending, answer url.Values) (cause string, match
 	return "", true
 }
 
-// Finish takes the provider's return for a pending sign-in, and returns the
-// one-time code the app exchanges for its credential, plus whether the caller
-// had to wait at the provider sign-in bound.
-func (service *Service) Finish(ctx context.Context, pending Pending, answer url.Values) (string, bool, error) {
+// Issued is what a provider's return gives the browser: the one-time code
+// the app exchanges for its credential, a proof for approving a TV, or both
+// for a web sign-in started from a TV's code.
+type Issued struct {
+	Code  string
+	Proof string
+}
+
+// Finish takes the provider's return for a pending sign-in, and returns what
+// it issued, plus whether the caller had to wait at the provider sign-in bound.
+func (service *Service) Finish(ctx context.Context, pending Pending, answer url.Values) (Issued, bool, error) {
 	if _, matched := MatchPendingReturn(pending, answer); !matched {
-		return "", false, SignInEnded
+		return Issued{}, false, SignInEnded
 	}
 	if time.Now().After(pending.Expires) {
-		return "", false, SignInEnded
+		return Issued{}, false, SignInEnded
 	}
 	failed, _ := singleQueryParam(answer, "error")
 	code, _ := singleQueryParam(answer, "code")
 	if failed != "" {
-		return "", false, Failure{Refusal: refusalFor(failed), Cause: "the provider sent the browser back with " + codeWords(failed)}
+		return Issued{}, false, Failure{Refusal: refusalFor(failed), Cause: "the provider sent the browser back with " + codeWords(failed)}
 	}
 	if code == "" {
-		return "", false, unavailable("the provider sent the browser back with no code")
+		return Issued{}, false, unavailable("the provider sent the browser back with no code")
 	}
 	if len(code) > maxProviderCodeBytes {
-		return "", false, SignInEnded
+		return Issued{}, false, SignInEnded
 	}
 
 	release, acquired, waited := service.exchangeGate.acquire(ctx, exchangeQueueWait)
 	if !acquired {
 		if ctx.Err() != nil {
 			if waited {
-				return "", false, Failure{
+				return Issued{}, false, Failure{
 					Refusal: TooBusy,
 					Cause:   "the sign-in stopped while waiting at the provider sign-in bound",
 					Bound:   "the provider sign-in bound was reached",
 				}
 			}
-			return "", false, ctx.Err()
+			return Issued{}, false, ctx.Err()
 		}
-		return "", false, Failure{Refusal: TooBusy, Cause: "the provider sign-in bound was reached"}
+		return Issued{}, false, Failure{Refusal: TooBusy, Cause: "the provider sign-in bound was reached"}
 	}
 	defer release()
 
 	startOrder, err := service.claimPending(ctx, pending.State)
 	if err != nil {
-		return "", waited, err
+		return Issued{}, waited, err
 	}
 	person, err := service.exchange(ctx, pending, code)
 	if err != nil {
-		return "", waited, err
+		return Issued{}, waited, err
 	}
 	endOrder, err := service.nextGroupsOrder(ctx)
 	if err != nil {
-		return "", waited, err
+		return Issued{}, waited, err
 	}
 	if pending.App == TVApprovalApp {
 		proof, err := service.issueProof(ctx, pending, person, startOrder, endOrder)
-		return proof, waited, err
+		return Issued{Proof: proof}, waited, err
 	}
 	issued, err := service.issueCode(ctx, pending, person, startOrder, endOrder)
 	return issued, waited, err
@@ -271,8 +278,12 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 
 // issueCode finds or makes the person's account and profile, applies the
 // learned interval under the account lock, and stores the one-time code.
-func (service *Service) issueCode(ctx context.Context, pending Pending, person signedIn, startOrder, endOrder int64) (string, error) {
-	code := randomToken()
+func (service *Service) issueCode(ctx context.Context, pending Pending, person signedIn, startOrder, endOrder int64) (Issued, error) {
+	issued := Issued{Code: randomToken()}
+	// A web sign-in started from a TV's code carries that code's proof.
+	if pending.Web && pending.Approve != "" {
+		issued.Proof = randomToken()
+	}
 	unknownGroups := service.settings.OperatorGroup != "" && !person.groupsKnown
 	var warnAccountID string
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -325,14 +336,22 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 			pendingHash = hashOf(pending.State)
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO sign_in_codes (code_hash, account_id, app, challenge, pending_hash, refresh_sealed, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, now() + $7::interval)`, hashOf(code), accountID, pending.App, challenge, pendingHash, sealed, codeLife)
+			VALUES ($1, $2, $3, $4, $5, $6, now() + $7::interval)`, hashOf(issued.Code), accountID, pending.App, challenge, pendingHash, sealed, codeLife)
+		if err != nil || issued.Proof == "" {
+			return err
+		}
+		// The sign-in's grant is stored once, by its code: the proof's seal is
+		// empty, never nil, which refresh_sealed refuses.
+		_, err = tx.Exec(ctx, `INSERT INTO sign_in_codes (code_hash, account_id, app, challenge, pending_hash, refresh_sealed, tv_code, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, now() + $8::interval)`,
+			hashOf(issued.Proof), accountID, TVApprovalApp, challenge, pendingHash, []byte{}, pending.Approve, ProofLife)
 		return err
 	})
 	if err != nil {
-		return "", err
+		return Issued{}, err
 	}
 	warnGroupsUnconfirmed(warnAccountID)
-	return code, nil
+	return issued, nil
 }
 
 func warnGroupsUnconfirmed(accountID string) {
@@ -375,7 +394,7 @@ func (service *Service) issueProof(ctx context.Context, pending Pending, person 
 		sealed := service.seal([]byte(person.refreshToken), service.grantPurpose(accountID)...)
 		_, err = tx.Exec(ctx, `INSERT INTO sign_in_codes (code_hash, account_id, app, challenge, pending_hash, refresh_sealed, tv_code, expires_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, now() + $8::interval)`,
-			hashOf(proof), accountID, TVApprovalApp, webChallengePrefix+pending.Challenge, hashOf(pending.State), sealed, pending.Approve, codeLife)
+			hashOf(proof), accountID, TVApprovalApp, webChallengePrefix+pending.Challenge, hashOf(pending.State), sealed, pending.Approve, ProofLife)
 		return err
 	})
 	if err != nil {

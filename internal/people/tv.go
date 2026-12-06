@@ -27,6 +27,9 @@ const (
 	TVApprovalApp = "tv-approval"
 	// TVPollAfter is how often a TV asks whether its code is approved.
 	TVPollAfter = 5 * time.Second
+	// ProofLife is how long a browser's proof for approving a TV lasts from
+	// the provider's return, apart from a sign-in code's minute.
+	ProofLife = 5 * time.Minute
 
 	tvCodeLetters  = "BCDFGHJKLMNPQRSTVWXZ"
 	tvCodeLength   = 8
@@ -329,7 +332,9 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 			refusal = CodeEnded
 			return recordMiss(ctx, tx, viewer.AccountID, code)
 		}
-		if !viewer.Web {
+		// A proof carried by a web sign-in has an empty seal: its grant was kept
+		// once, with the sign-in.
+		if !viewer.Web || len(sealed) == 0 {
 			return nil
 		}
 		return service.storeGrant(ctx, tx, viewer.AccountID, sealed, groupsRecheck)

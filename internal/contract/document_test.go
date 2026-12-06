@@ -57,6 +57,50 @@ func TestJoinRefusesUnknownSectionsAndRepeatedKeys(t *testing.T) {
 	})
 }
 
+// identity lists an optional field only when the operation takes it, in its
+// body or its query; a field it takes nowhere else, or only in its path,
+// stops the start.
+func TestAnOptionalFieldMustBeTakenInTheBodyOrTheQuery(t *testing.T) {
+	withOptional := func(t *testing.T, field string, parameters []any) (*joined, error) {
+		t.Helper()
+		source := cloneFragments(t, fragmentsForTest(t))
+		name := "v1/operations.json"
+		data, err := fs.ReadFile(source, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document map[string]any
+		if err := json.Unmarshal(data, &document); err != nil {
+			t.Fatal(err)
+		}
+		contract := document["paths"].(map[string]any)["/api/{version}/contract"].(map[string]any)["get"].(map[string]any)
+		contract["x-optional-fields"] = []any{field}
+		contract["parameters"] = parameters
+		data, err = json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source[name] = &fstest.MapFile{Data: data}
+		return join(source)
+	}
+	version := map[string]any{"name": "version", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}
+	detail := map[string]any{"name": "detail", "in": "query", "required": false, "schema": map[string]any{"type": "string"}}
+
+	joined, err := withOptional(t, "detail", []any{version, detail})
+	if err != nil {
+		t.Fatalf("an optional query parameter the operation declares: %v", err)
+	}
+	if got := joined.optionalFields["contract"]; len(got) != 1 || got[0] != "detail" {
+		t.Fatalf("identity's optional fields for the operation are %v, want [detail]", got)
+	}
+	if _, err := withOptional(t, "detail", []any{version}); err == nil {
+		t.Fatal("an optional field the operation takes neither in its body nor its query joined")
+	}
+	if _, err := withOptional(t, "version", []any{version, detail}); err == nil {
+		t.Fatal("an optional field that is the operation's path parameter joined")
+	}
+}
+
 func fragmentsForTest(t *testing.T) fstest.MapFS {
 	t.Helper()
 	source := fstest.MapFS{}
