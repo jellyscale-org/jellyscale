@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/finding"
@@ -14,6 +16,9 @@ import (
 
 // playRequestLimit leaves room for a long cannotPlay list.
 const playRequestLimit = 64 << 10
+
+// machinesBusyRetry is when asking again for a conversion is worth it.
+const machinesBusyRetry = 30 * time.Second
 
 func init() {
 	registerIn("playback.json", "startPlayback", (*Server).startPlayback)
@@ -33,6 +38,7 @@ type playAnswer struct {
 	MimeType           string       `json:"mimeType"`
 	LengthMs           int64        `json:"lengthMs"`
 	FileStartMs        int64        `json:"fileStartMs"`
+	StreamStartMs      *int64       `json:"streamStartMs,omitempty"`
 	StartMs            int64        `json:"startMs"`
 	How                how          `json:"how"`
 	Audio              []trackAsked `json:"audio"`
@@ -49,7 +55,7 @@ type chosenOne struct {
 type how struct {
 	As        string      `json:"as"`
 	Picture   pictureSent `json:"picture"`
-	Sound     partSent    `json:"sound"`
+	Sound     soundSent   `json:"sound"`
 	Container partSent    `json:"container"`
 	Why       []string    `json:"why"`
 }
@@ -65,6 +71,15 @@ type pictureSent struct {
 
 type partSent struct {
 	Sent string `json:"sent"`
+}
+
+// soundSent is how the sound is sent; with hls, also what it is and was.
+type soundSent struct {
+	Sent         string `json:"sent"`
+	Codec        string `json:"codec,omitempty"`
+	Channels     int    `json:"channels,omitempty"`
+	FilmCodec    string `json:"filmCodec,omitempty"`
+	FilmChannels int    `json:"filmChannels,omitempty"`
 }
 
 type trackAsked struct {
@@ -99,7 +114,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	// Firefox reads an MP4's empty edit in the track's timescale, not the
-	// movie's (Mozilla bug 2071559).
+	// movie's (Mozilla bug 2071559), and plays such a file out of step.
 	body.Device.MisplacesMP4EmptyEdits = strings.Contains(request.UserAgent(), "Firefox/")
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
@@ -126,13 +141,20 @@ func playableTitle(details finding.Details) (string, []collection.Version, bool)
 
 // playAnswerOf is the answer to Play. Its link is on the version the app asked in.
 func playAnswerOf(started playback.Started, version string, service *playback.Service) playAnswer {
+	folder := "/api/stream/" + version + "/playbacks/" + started.Secret
+	link, as, container := folder+"/film"+started.Extension, "as-it-is", "as-it-is"
+	if started.Delivery == "hls" {
+		link, as, container = folder+"/main.m3u8", "converted", "converted"
+	}
+	sound := started.Sound
 	answer := playAnswer{
 		ID: started.ID, TitleID: started.TitleID, VersionID: started.VersionID,
-		Delivery: "file", Link: "/api/stream/" + version + "/playbacks/" + started.Secret + "/film" + started.Extension,
-		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StartMs: started.StartMs,
-		How: how{As: "as-it-is", Picture: pictureSent{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
+		Delivery: started.Delivery, Link: link,
+		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StreamStartMs: started.StreamStartMs, StartMs: started.StartMs,
+		How: how{As: as, Picture: pictureSent{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
 			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown},
-			Sound: partSent{Sent: "as-it-is"}, Container: partSent{Sent: "as-it-is"}, Why: []string{}},
+			Sound:     soundSent{Sent: sound.Sent, Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.FilmCodec, FilmChannels: sound.FilmChannels},
+			Container: partSent{Sent: container}, Why: started.Why},
 		Audio: tracksAsked(started.Audio), Subtitles: tracksAsked(started.Subtitles),
 		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
 	}
@@ -201,6 +223,9 @@ func (server *Server) readBody(writer http.ResponseWriter, request *http.Request
 func (server *Server) refusePlayback(writer http.ResponseWriter, operation string, err error) {
 	var refused playback.Refusal
 	if errors.As(err, &refused) {
+		if refused == playback.MachinesBusy {
+			writer.Header().Set("Retry-After", strconv.Itoa(int(machinesBusyRetry.Seconds())))
+		}
 		server.refuse(writer, string(refused), "")
 		return
 	}

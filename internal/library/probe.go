@@ -298,6 +298,9 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				BitRate:    streamBitRate,
 				Transfer:   stream.Transfer,
 			}
+			if start, err := strconv.ParseFloat(stream.StartTime, 64); err == nil && !math.IsNaN(start) && !math.IsInf(start, 0) {
+				picture.StartMs = media.Ptr(int64(math.Round(start * 1000)))
+			}
 			// HDR10+ is in the frames, not the stream, so one is read for the
 			// real picture when it can have it.
 			side := stream.SideData

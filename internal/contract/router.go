@@ -119,8 +119,14 @@ func matchPath(pattern, pathValue string) (map[string]string, bool) {
 	}
 	params := map[string]string{}
 	for index, word := range want {
-		if strings.HasPrefix(word, "{") && strings.HasSuffix(word, "}") {
-			params[word[1:len(word)-1]] = got[index]
+		// A parameter may be followed by a fixed ending, as {segment}.mp4 is.
+		name, ending, isParam := strings.Cut(strings.TrimPrefix(word, "{"), "}")
+		if strings.HasPrefix(word, "{") && isParam {
+			value, ends := cutSuffixFold(got[index], ending)
+			if !ends || value == "" {
+				return nil, false
+			}
+			params[name] = value
 			continue
 		}
 		if !strings.EqualFold(word, got[index]) {
@@ -128,6 +134,14 @@ func matchPath(pattern, pathValue string) (map[string]string, bool) {
 		}
 	}
 	return params, true
+}
+
+// cutSuffixFold is strings.CutSuffix without regard to capitals.
+func cutSuffixFold(value, suffix string) (string, bool) {
+	if len(value) < len(suffix) || !strings.EqualFold(value[len(value)-len(suffix):], suffix) {
+		return value, false
+	}
+	return value[:len(value)-len(suffix)], true
 }
 
 // parseVersion reads the version named in a path. A number too large for this

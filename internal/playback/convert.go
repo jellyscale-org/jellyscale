@@ -1,0 +1,164 @@
+package playback
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
+)
+
+// convertedAudioBitrate is what converted sound is encoded at: stereo AAC.
+const (
+	convertedAudioBitrate  = 192_000
+	convertedAudioChannels = 2
+	// ticksPerMs is the keyframe index's clock against the version's.
+	ticksPerMs = 10_000
+)
+
+// conversion is how a version plays with its picture as it is and the rest
+// converted: what Making makes, and what the viewer is told.
+type conversion struct {
+	made          spec.Spec
+	variant       string
+	readingID     string
+	digest        string
+	streamStartMs int64
+	// layout and firstKeyframe cut the stream, for the segment a start is in.
+	layout        spec.Layout
+	firstKeyframe int64
+	why           []string
+	sound         SoundSent
+}
+
+// converts says whether the version plays on the device with its picture as it
+// is and the rest converted, and how. A version the player failed on, a copy
+// whose own file failed, and a picture the engine can't copy never do.
+func (service *Service) converts(ctx context.Context, device Device, version collection.Version, found collection.Copy) (*conversion, error) {
+	picture := found.Reading.Picture
+	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil || shownOverHLS(device, *picture) == "" {
+		return nil, nil
+	}
+	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, version.ID)
+	if err != nil || len(keyframes) == 0 {
+		return nil, err
+	}
+	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams(), Keyframes: keyframes, VideoEnd: end}
+	layout, cut := spec.CopyLayout(keyframes, end-keyframes[0])
+	if !cut || !source.CanCopy() || lastFrameAlone(keyframes, end, picture.FrameRate) {
+		return nil, nil
+	}
+	failure, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token)
+	if err != nil {
+		return nil, err
+	}
+	if failure != "" {
+		slog.Warn("a film is not converted: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
+			"version", version.ID, "why", failure)
+		return nil, nil
+	}
+	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: true,
+		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
+	sound, hasSound := defaultAudio(version)
+	if hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound) {
+		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
+	}
+	made, err := spec.NewSpec(compact(version.ID), params, source)
+	if err != nil {
+		return nil, err
+	}
+	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
+		digest: indexDigest(keyframes, end), streamStartMs: keyframes[0] / ticksPerMs, why: []string{},
+		layout: layout, firstKeyframe: keyframes[0]}
+	switch {
+	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
+		converted.why = append(converted.why, "container-not-played")
+	case device.misreads(found):
+		converted.why = append(converted.why, "player-misreads-file")
+	}
+	if !hasSound {
+		converted.sound = SoundSent{Sent: "as-it-is"}
+		return converted, nil
+	}
+	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
+	if made.AudioCopy == "" {
+		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
+		converted.why = append(converted.why, "sound-not-played")
+	}
+	if converted.sound.Channels < sound.Channels {
+		converted.why = append(converted.why, "fewer-channels")
+	}
+	return converted, nil
+}
+
+// lastFrameAlone says whether the picture's last keyframe is its last frame,
+// which a copy can't end on yet.
+func lastFrameAlone(keyframes []int64, end int64, frameRate float64) bool {
+	if frameRate <= 0 {
+		return true
+	}
+	frameTicks := int64(1e7 / frameRate)
+	return end-keyframes[len(keyframes)-1] <= frameTicks*3/2
+}
+
+// indexDigest names one keyframe index and its end, so a request can tell the
+// index it reads from the one its playback was planned on.
+func indexDigest(keyframes []int64, end int64) string {
+	sum := sha256.New()
+	for _, each := range append(slices.Clone(keyframes), end) {
+		_ = binary.Write(sum, binary.BigEndian, each)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func compact(id string) string {
+	return strings.ReplaceAll(strings.ToLower(id), "-", "")
+}
+
+// playsOverHLS says whether the player plays the track's sound, with all its
+// channels, over HLS.
+func (device Device) playsOverHLS(track collection.Track) bool {
+	audio := device.Audio
+	if device.HLS != nil && device.HLS.Audio != nil {
+		audio = device.HLS.Audio
+	}
+	return slices.ContainsFunc(audio, func(each AudioCapability) bool {
+		return each.Codec == track.Codec && track.Channels <= each.MaxChannels
+	})
+}
+
+// admit asks Making whether the conversion can start now, and says why not as
+// the viewer is told it. The operator's log says what Making found.
+// fromMs, on the version's clock, is where the playback would start: a job
+// already running there is joined, and any other needs room.
+func (service *Service) admit(ctx context.Context, who Who, converted *conversion, fromMs int64) (Refusal, error) {
+	if service.Making == nil {
+		slog.Error("a conversion was asked of a role that can't start one")
+		return CannotConvertNow, nil
+	}
+	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
+	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
+	admission, err := service.Making.AdmitAt(ctx, converted.made, start, who.ProfileID, "")
+	if err != nil || admission.Reason == "" {
+		return "", err
+	}
+	switch admission.Reason {
+	case spec.NoWorkerWithFreeCores, spec.CoresHeldByWatchedFilm, spec.WorkersAtCopyBound:
+		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost)
+		return MachinesBusy, nil
+	case spec.RememberedFailure:
+		// Neither the film's own failure nor a worker's fault: Making remembers neither here.
+		slog.Warn("a conversion was refused for a while: its last attempt failed, and neither the film nor a worker was found at fault",
+			"reason", admission.Reason, "why", admission.Text)
+		return CannotConvertNow, nil
+	}
+	slog.Warn("a conversion was refused: no worker can make it", "reason", admission.Reason, "why", admission.Text)
+	return CannotConvertNow, nil
+}

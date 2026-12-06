@@ -134,6 +134,9 @@ func (p *Process) Kill() {
 	<-p.done
 }
 
+// PID is the server's process id, for a check that looks at what it runs.
+func (p *Process) PID() int { return p.cmd.Process.Pid }
+
 // Terminate asks the server to stop, as an operator's rollout does.
 func (p *Process) Terminate() {
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)

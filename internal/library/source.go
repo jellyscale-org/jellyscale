@@ -22,8 +22,8 @@ type Sources struct {
 }
 
 // Source finds an item's checked media source, a specific one if mediaSourceID
-// is set. With none named it picks a present copy, one that has been read
-// before any other.
+// is set, whatever itemID names then. With none named it picks a present copy
+// of the item, one that has been read before any other.
 func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string) (media.Source, bool, error) {
 	var source media.Source
 	var readingID, container, streams sql.NullString
@@ -34,7 +34,7 @@ func (sources *Sources) Source(ctx context.Context, itemID, mediaSourceID string
 			c.container, c.tracks, c.length_ms, `+BesideColumn("m")+`
 		FROM media_sources m JOIN items i ON i.id = m.item_id
 		LEFT JOIN checked_sources c ON c.id = m.id
-		WHERE m.item_id = $1::uuid AND m.state IN ('present', 'held')
+		WHERE ($2 <> '' OR m.item_id = $1::uuid) AND m.state IN ('present', 'held')
 			AND ($2 <> '' OR m.state = 'present')
 			AND ($2 = '' OR m.id = NULLIF($2, '')::uuid)
 		ORDER BY COALESCE(c.reading_state = 'read', false) DESC, m.added_at, m.id

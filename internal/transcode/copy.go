@@ -82,7 +82,7 @@ func (g *gatherer) segment(ctx context.Context, n int, final bool) (bool, error)
 		return false, nil // The last fragment is written as the file ends.
 	case !last && reached < end-g.slack:
 		if final {
-			return false, fmt.Errorf("the input ended early: ffmpeg stopped after segment %d of %d", n-1, g.layout.Count())
+			return false, fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n-1, g.layout.Count())
 		}
 		return false, nil
 	case last && len(mine) == 0 && reached <= start+g.slack:
@@ -91,7 +91,7 @@ func (g *gatherer) segment(ctx context.Context, n int, final bool) (bool, error)
 		// good index none runs past the last segment's start: output that
 		// stopped there says the input ended early, and the index stays. Output
 		// that ran past it means the last entry is false (the case below).
-		return false, fmt.Errorf("the input ended early: ffmpeg stopped at %.2fs, the last segment starts at %.2fs",
+		return false, fmt.Errorf("%w: ffmpeg stopped at %.2fs, the last segment starts at %.2fs", errEndedEarly,
 			float64(reached)/ticksPerSecond, float64(start)/ticksPerSecond)
 	case len(mine) == 0 || math.Abs(float64(mine[0].start-start)) > float64(g.slack):
 		return false, fmt.Errorf("segment %d does not start on a keyframe of the file: %w", n, errWrongIndex)
@@ -99,7 +99,7 @@ func (g *gatherer) segment(ctx context.Context, n int, final bool) (bool, error)
 		return false, fmt.Errorf("segment %d does not end on a keyframe of the file: %w", n, errWrongIndex)
 	case last && math.Abs(float64(reached-end)) > endSlack:
 		// As checkLast does: ffmpeg exits cleanly when its input is cut short.
-		return false, fmt.Errorf("the input ended early: the last segment is %.2fs, not %.2fs",
+		return false, fmt.Errorf("%w: the last segment is %.2fs, not %.2fs", errEndedEarly,
 			float64(reached-start)/ticksPerSecond, float64(length)/ticksPerSecond)
 	}
 	if err := g.join(n, mine); err != nil {
@@ -163,6 +163,10 @@ func (g *gatherer) firstKeyframe(ctx context.Context, file string) (int64, error
 	if err != nil {
 		return 0, err
 	}
+	// Read only when both are whole: a probe of a file cut short would say the film's data is invalid.
+	if err := errors.Join(kept("init.mp4", init, "ftyp", "moov"), kept(file, body, "moof", "mdat")); err != nil {
+		return 0, err
+	}
 	out, err := ffprobeFrom(ctx, bytes.NewReader(append(init, body...)), "-select_streams", "v:0",
 		"-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", "-")
 	if err != nil {
@@ -194,6 +198,10 @@ func (g *gatherer) join(n int, pieces []piece) error {
 	for i, p := range pieces {
 		data, err := os.ReadFile(p.file)
 		if err != nil {
+			return err
+		}
+		// ffmpeg listed the fragment as written, and exits no differently when its write failed.
+		if err := kept(p.file, data, "moof", "mdat"); err != nil {
 			return err
 		}
 		for len(data) >= 8 {

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/transcode"
 )
 
 // Refusal is why a playback can't start or has ended, as the contract names
@@ -27,6 +29,15 @@ const (
 	FilmChanged      Refusal = "film-changed"
 	FilmGone         Refusal = "film-gone"
 	Invalid          Refusal = "invalid-request"
+	// MachinesBusy and CannotConvertNow refuse a Play whose conversion can't
+	// start now; ConversionStopped ends a playback whose conversion stopped.
+	MachinesBusy      Refusal = "machines-busy"
+	CannotConvertNow  Refusal = "cannot-convert-now"
+	ConversionStopped Refusal = "conversion-stopped"
+	// NotOffered is a name the playback's plan doesn't hold, and WaitAgain a
+	// wait that will pass: the player asks again.
+	NotOffered Refusal = "not-offered"
+	WaitAgain  Refusal = "unavailable"
 )
 
 const (
@@ -45,6 +56,12 @@ const (
 	// moveMs is how far a report must be from the playback's last move to move
 	// the place, so a paused or idle player's reports never do.
 	moveMs = 1000
+	// Hold is how long a segment request waits before it is answered to ask
+	// again: under Media3's 8 s read timeout and hls.js's 10 s to a first byte.
+	Hold = 7 * time.Second
+	// StoreFailing is how long every request of a playback may find the place
+	// made films are kept failing before the playback ends.
+	StoreFailing = 20 * time.Second
 )
 
 var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -55,6 +72,11 @@ type Service struct {
 	// Silence is how long a playback lasts without a report: Silence, unless a
 	// check shortens it.
 	Silence time.Duration
+	// Making is asked whether a conversion can start, for its segments, and to
+	// stop a playback's work. A role that converts nothing has none.
+	Making *transcode.Jobs
+	// Hold and StoreFailing are Hold and StoreFailing, unless a check shortens them.
+	Hold, StoreFailing time.Duration
 }
 
 // liveSQL is the one condition that says a playback is live: it has no end and

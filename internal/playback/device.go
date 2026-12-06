@@ -16,10 +16,19 @@ type Device struct {
 	Video      []VideoCapability `json:"video"`
 	Audio      []AudioCapability `json:"audio"`
 	CannotPlay []CannotPlay      `json:"cannotPlay"`
+	// HLS, when given, is what the player takes over HLS in place of Video and Audio.
+	HLS *HLSCapability `json:"hls"`
 	// MisplacesMP4EmptyEdits is a player that reads an MP4's empty edit wrongly,
-	// so plays a file whose clock starts late out of step. The server sets it
-	// from what it knows of the player; no app states it.
+	// so plays a file whose clock starts late, or whose picture starts after its
+	// sound, out of step. The server sets it from what it knows of the player; no
+	// app states it.
 	MisplacesMP4EmptyEdits bool `json:"-"`
+}
+
+// HLSCapability is what a player takes over HLS where it takes less than from a file.
+type HLSCapability struct {
+	Video []VideoCapability `json:"video"`
+	Audio []AudioCapability `json:"audio"`
 }
 
 // FileCapability is how the player takes a whole file.
@@ -68,7 +77,7 @@ func (device Device) playsAsItIs(version collection.Version, found collection.Co
 	if device.cannot(version.ID, "") || found.Reading.Picture == nil {
 		return "", false
 	}
-	if device.MisplacesMP4EmptyEdits && (found.Container == "mp4" || found.Container == "mov") && found.StartMs > 0 {
+	if device.misreads(found) {
 		return "", false
 	}
 	if sound, has := defaultAudio(version); has && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
@@ -94,6 +103,13 @@ func (device Device) playsContainer(container string) bool {
 	}
 	wider, covered := widerKinds[container]
 	return covered && slices.Contains(device.File.Containers, wider)
+}
+
+// misreads says whether the player plays the file out of step: an MP4 or
+// QuickTime file whose clock starts late, or whose picture starts after its
+// sound.
+func (device Device) misreads(found collection.Copy) bool {
+	return device.MisplacesMP4EmptyEdits && (found.Container == "mp4" || found.Container == "mov") && (found.StartMs > 0 || found.PictureLate)
 }
 
 // cannot says whether the device named the version (trackID "") or one of its

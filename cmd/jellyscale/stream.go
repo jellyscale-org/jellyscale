@@ -4,17 +4,21 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"math"
 	"net"
 	"os"
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
 	"jellyscale/internal/playback"
 	"jellyscale/internal/store"
+	"jellyscale/internal/transcode"
 )
 
 // sendProgress is how long a send may go without the client taking a byte.
@@ -83,7 +87,14 @@ func runStream(args []string) {
 		refuse(err.Error())
 	}
 	dependencies.DB = pool
-	dependencies.Playback = &playback.Service{Pool: pool, Silence: silence}
+	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
+	go hub.Run(context.Background())
+	// Seen among the roles that send segments, so that a made location that
+	// differs from the workers' refuses conversions plainly.
+	go transcode.Register(context.Background(), pool, slog.Default(), "stream-"+uuid.NewString(), "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
+	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default()}
+	dependencies.Playback = &playback.Service{Pool: pool, Silence: silence, Making: jobs,
+		Hold: seam("SEGMENT_HOLD", playback.Hold), StoreFailing: seam("STORE_FAILING", playback.StoreFailing)}
 	server.Ready()
 	fmt.Println("Ready: jellyscale stream.")
 	if err := <-serveErrors; err != nil {

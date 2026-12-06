@@ -184,7 +184,8 @@ func TestChangingStreamIsNotRefusedByTheViewersOwnJob(t *testing.T) {
 }
 
 // ffmpeg that hangs holds its lease for as long as the worker lives, so the
-// worker has to fail the job itself, and the viewer gets an answer.
+// worker has to fail the job itself, and the viewer gets an answer. A tool
+// that stands still is its worker's fault: the spec is offered as before.
 func TestHungFFmpegFailsTheJob(t *testing.T) {
 	testenv.FFmpeg(t)
 	film(t)
@@ -205,8 +206,11 @@ func TestHungFFmpegFailsTheJob(t *testing.T) {
 	if time.Since(began) > 15*time.Second {
 		t.Fatalf("took %v", time.Since(began))
 	}
-	if reason, _ := j.Unavailable(context.Background(), r.spec, "", ""); !strings.Contains(reason, "failed") {
-		t.Fatalf("PlaybackInfo keeps offering the hung stream: %q", reason)
+	if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || reason != "" {
+		t.Errorf("the spec is refused for its worker's hung tool: %q, %v", reason, err)
+	}
+	if faults := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault = 'worker' AND NOT again"); faults != 1 {
+		t.Errorf("%d jobs failed as their worker's fault with no fresh job, want the hung one", faults)
 	}
 }
 

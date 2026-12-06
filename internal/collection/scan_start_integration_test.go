@@ -96,6 +96,35 @@ func TestWorkersThatDeclareDifferentLocationsStartAndWaitWithoutHiding(t *testin
 	}
 }
 
+// Workers whose places among the workers were taken from them, as a worker
+// that lost its connection finds, take them again still declaring their films
+// locations: workers that declare different ones still make the scan wait.
+func TestWorkersThatRetakeTheirPlacesStillDeclareTheirLocations(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", "Rollout One (2001).mkv", content("one", 2048))
+	first := deploy.worker()
+	deploy.awaitFinished(first, 1)
+	deploy.disk("extra")
+	second := deploy.worker()
+	servertest.WaitUntil(t, "both workers to take their places", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked") == 2
+	})
+
+	// Only what they say from here counts: the second worker's own start may already have waited.
+	firstSaid, secondSaid := len(first.Out().String()), len(second.Out().String())
+	servertest.RunSQL(t, deploy.db.Name, "DELETE FROM transcode_nodes WHERE roles = 'worker'")
+	servertest.WaitUntil(t, "both workers to take their places again", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked") == 2
+	})
+	if code, out := deploy.request(); code != 0 {
+		t.Fatalf("scan request exited %d:\n%s", code, out)
+	}
+	servertest.WaitUntil(t, "the waiting line of a scan the workers disagree on", func() bool {
+		return disagreeLine.MatchString(first.Out().String()[firstSaid:]) || disagreeLine.MatchString(second.Out().String()[secondSaid:])
+	})
+}
+
 // filesIn returns the stored file rows in state.
 func filesIn(deploy *rig, state string) []fileRow {
 	var out []fileRow

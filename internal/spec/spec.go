@@ -432,6 +432,12 @@ func MasterURL(itemDashed string, p Params, apiKey, tag string, d Decision, fram
 
 // Master is the one-variant master playlist.
 func Master(spec Spec, source Source, query string) string {
+	return fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:%s\nmain.m3u8?%s\n", StreamInf(spec, source), query)
+}
+
+// StreamInf is what a multivariant playlist says of the spec's stream: its
+// bandwidth, range, codecs, size and frame rate.
+func StreamInf(spec Spec, source Source) string {
 	rate := ""
 	if framerate := source.FrameRate(); framerate > 0 {
 		rate = ",FRAME-RATE=" + strconv.FormatFloat(framerate, 'f', 3, 64)
@@ -454,8 +460,8 @@ func Master(spec Spec, source Source, query string) string {
 		audioBitrate = unknownAudioBitrate
 	}
 	bandwidth := spec.VideoBitrate + audioBitrate
-	return fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,VIDEO-RANGE=%s,CODECS=\"%s,%s\"%s,RESOLUTION=%dx%d%s\nmain.m3u8?%s\n",
-		bandwidth, bandwidth, videoRange, codecs, audio, supplemental, spec.Width, spec.Height, rate, query)
+	return fmt.Sprintf("BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,VIDEO-RANGE=%s,CODECS=\"%s,%s\"%s,RESOLUTION=%dx%d%s",
+		bandwidth, bandwidth, videoRange, codecs, audio, supplemental, spec.Width, spec.Height, rate)
 }
 
 // Main is the complete VOD playlist, known before any segment exists.
@@ -468,6 +474,21 @@ func Main(layout Layout, query string) string {
 		start, length := layout.Segment(n)
 		fmt.Fprintf(&out, "#EXTINF:%.6f, nodesc\nhls1/main/%d.mp4?%s&runtimeTicks=%d&actualSegmentLengthTicks=%d\n",
 			float64(length)/ticksPerSecond, n, query, start, length)
+	}
+	out.WriteString("#EXT-X-ENDLIST\n")
+	return out.String()
+}
+
+// Playlist is a stream's complete VOD playlist, known before any segment
+// exists, naming its init segment and its segments relative to itself.
+func Playlist(layout Layout) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-INDEPENDENT-SEGMENTS\n",
+		int(math.Ceil(max(float64(layout.longest())/ticksPerSecond, SegmentSeconds))))
+	out.WriteString("#EXT-X-MAP:URI=\"init.mp4\"\n")
+	for n := range layout.Count() {
+		_, length := layout.Segment(n)
+		fmt.Fprintf(&out, "#EXTINF:%.6f,\n%d.mp4\n", float64(length)/ticksPerSecond, n)
 	}
 	out.WriteString("#EXT-X-ENDLIST\n")
 	return out.String()

@@ -1,0 +1,195 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// failureMemory is past the engine's own memory of a failed job, 30 s: a
+// failure of the file must outlive it.
+const failureMemory = 31 * time.Second
+
+// A copy whose job fails for the film's own reason ends its playback, which its
+// report says, and the next Play tries once more. When that fails too, Play
+// refuses the film as one the device can't play, until an hour has passed since
+// or the file changes.
+func TestACopyThatFailsTwiceForItsFilmIsRefusedUntilAnHourPassesOrTheFileChanges(t *testing.T) {
+	loud := surround(t, ".mkv", "maroon", 6)
+	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": loud})
+	request := map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()}
+	// The reading says the picture runs 5 s past where the file's does, so the
+	// copy's last segment ends early: a failure of the film.
+	deploy.sql(`UPDATE readings SET video_end = video_end + 50000000`)
+	failsForItsFilm := func(attempt string) {
+		t.Helper()
+		playing := deploy.playedConverted(request)
+		names := deploy.segmentNames(playing)
+		last := deploy.segment(playing, names[len(names)-1])
+		wantRefused(t, attempt+": the segment that can't be made", last, http.StatusGone, "playback-ended", "play-again")
+		wantRefused(t, attempt+": the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	}
+	failsForItsFilm("the first attempt")
+	failsForItsFilm("the second attempt")
+	wantRefused(t, "Play after two attempts", deploy.play(deploy.credential, request), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	if logs := deploy.logs(); !strings.Contains(logs, `"fault":"the film`) || strings.Contains(logs, "this worker, not the film") {
+		t.Errorf("the worker's log does not say the film, and not the worker, was at fault")
+	}
+
+	// An hour on, the film is tried again as if it had never failed.
+	deploy.sql(`UPDATE copy_failures SET failed_at = failed_at - interval '1 hour'`)
+	failsForItsFilm("the first attempt an hour on")
+	failsForItsFilm("the second attempt an hour on")
+	wantRefused(t, "Play after two more attempts", deploy.play(deploy.credential, request), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+
+	deploy.put("Loud Tide (2004).mkv", surround(t, ".mkv", "maroon", 7))
+	deploy.rescan()
+	deploy.playedConverted(request)
+}
+
+// What is made for a playback is what its stored playback says: a name or a
+// number the plan doesn't hold is not offered, an ended playback's link sends
+// nothing, a plan of an older output asks for that output and ends when no
+// machine makes it, and an index rewritten under a playback ends it.
+func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)})
+	titleID := deploy.filmID("Loud Tide")
+	request := map[string]any{"titleId": titleID, "device": mp4Browser()}
+	playing := deploy.playedConverted(request)
+	names := deploy.segmentNames(playing)
+	for _, name := range []string{"q/index.m3u8", "q/0.mp4", "p/99.mp4", "p/-1.mp4", "p/one.mp4", "p/0.ts"} {
+		wantRefused(t, name, fetch(t, deploy.base, playing.in(name), nil), http.StatusNotFound, "not-offered", "ask-operator")
+	}
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+		t.Fatalf("the first segment: %d %s", got.status, got.body)
+	}
+	if got := deploy.end(deploy.credential, playing.ID); got.status != http.StatusNoContent {
+		t.Fatalf("the end: %d %s", got.status, got.body)
+	}
+	wantRefused(t, "an ended playback's segment", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
+
+	older := deploy.playedConverted(request)
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p,outputVersion}', '1') WHERE id = $1::uuid`, older.ID)
+	wantRefused(t, "a segment of an output no machine makes", deploy.segment(older, names[2]), http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "its report", deploy.report(deploy.credential, older.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 1`); jobs == 0 {
+		t.Error("no job asked for the plan's own output")
+	}
+
+	moved := deploy.playedConverted(request)
+	deploy.sql(`UPDATE readings SET keyframes = array_append(keyframes, keyframes[cardinality(keyframes)] + 1)`)
+	wantRefused(t, "a segment after the index changed", deploy.segment(moved, names[2]), http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "its report", deploy.report(deploy.credential, moved.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	deploy.playedConverted(request)
+}
+
+// A conversion is offered only when a machine can start it, and says why not:
+// busy machines with a version that plays as it is given instead, no machine of
+// this release's output, and none at all. A job goes to the machine with room.
+func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
+		"Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
+	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=0.01"))
+	titleID := deploy.filmID("Twin Tide")
+	cut := deploy.versionOfHeight(titleID, 180)
+	plain := deploy.versionOfHeight(titleID, 480)
+	request := map[string]any{"titleId": titleID, "versionId": cut, "device": mp4Browser()}
+
+	var gaveWay struct {
+		VersionID string `json:"versionId"`
+		Chosen    any    `json:"chosen"`
+	}
+	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &gaveWay)
+	if gaveWay.VersionID != plain {
+		t.Errorf("every machine busy: played %s, want %s", gaveWay.VersionID, plain)
+	}
+	same(t, "every machine busy: chosen", gaveWay.Chosen, `{"asked":"`+cut+`","because":"machines-busy"}`)
+	alone := map[string]any{"titleId": titleID, "versionId": cut,
+		"device": with(mp4Browser(), "cannotPlay", []map[string]any{{"versionId": plain, "trackId": nil}})}
+	busy := deploy.play(deploy.credential, alone)
+	wantRefused(t, "every machine busy, nothing else plays", busy, http.StatusServiceUnavailable, "machines-busy", "retry")
+	if retryAfter(busy) < 1 {
+		t.Errorf("machines-busy came with Retry-After %q", busy.header.Get("Retry-After"))
+	}
+
+	roomy := deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2")
+	playing := deploy.playedConverted(alone)
+	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {
+		t.Fatalf("a segment: %d %s", got.status, got.body)
+	}
+	if on := deploy.count(`SELECT count(*) FROM transcode_jobs j JOIN transcode_nodes n ON n.id = j.worker WHERE n.cores >= 1`); on == 0 {
+		t.Error("the job did not run on the machine with room")
+	}
+
+	deploy.sql(`UPDATE transcode_nodes SET output_version = 1`)
+	wantRefused(t, "only machines of another output", deploy.play(deploy.credential, alone), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	deploy.worker.Terminate()
+	roomy.Terminate()
+	deploy.waitForNoWorker()
+	wantRefused(t, "no machine", deploy.play(deploy.credential, alone), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+}
+
+// The only machine stopped mid-film: the stream's requests are answered, the
+// playback ends and its report says so, and Play says no machine can convert.
+func TestAFilmWhoseOnlyMachineStopsEndsItsPlaybackAndPlaySaysWhy(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": surround(t, ".mkv", "maroon", 150)})
+	request := map[string]any{"titleId": deploy.filmID("Long Tide"), "device": mp4Browser()}
+	playing := deploy.playedConverted(request)
+	names := deploy.segmentNames(playing)
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
+		t.Fatalf("the first segment: %d %s", got.status, got.body)
+	}
+	deploy.worker.Kill()
+	wantRefused(t, "a segment no machine makes", deploy.segment(playing, names[len(names)-1]), http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	wantRefused(t, "Play again", deploy.play(deploy.credential, request), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+}
+
+// A wait that will pass is answered unavailable, and the player's next request
+// gets the segment. Seam: the hold is 300 ms, and a copy reads its film at five
+// times its speed, so the first 4 s segment of a new stream takes 800 ms at
+// least; it hides nothing of what a wait within the hold gets.
+func TestASegmentStillBeingMadeIsAnsweredUnavailableAndAskedForAgain(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)},
+		withSeams("JELLYSCALE_TEST_SEGMENT_HOLD=300ms"))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()})
+	name := deploy.segmentNames(playing)[1]
+	first := fetch(t, deploy.base, playing.in(name), nil)
+	wantRefused(t, "the first request", first, http.StatusServiceUnavailable, "unavailable", "retry")
+	if first.header.Get("Retry-After") != "1" {
+		t.Errorf("Retry-After %q, want 1", first.header.Get("Retry-After"))
+	}
+	if got := deploy.segment(playing, name); got.status != http.StatusOK {
+		t.Errorf("asked again: %d %s", got.status, got.body)
+	}
+}
+
+// A place made films are kept that refuses every read is waited out for a
+// while, then ends the playback, which its report says. Seam: the while is 2 s,
+// not 20 s; it hides nothing but the length of the wait.
+func TestAMadeLocationThatKeepsFailingEndsThePlayback(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)},
+		withSeams("JELLYSCALE_TEST_STORE_FAILING=2s"))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()})
+	name := deploy.segmentNames(playing)[1]
+	if got := deploy.segment(playing, name); got.status != http.StatusOK {
+		t.Fatalf("the first segment: %d %s", got.status, got.body)
+	}
+	segments := filepath.Join(deploy.madePath(), "segments")
+	if err := os.Chmod(segments, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(segments, 0o755) })
+	if got := fetch(t, deploy.base, playing.in(name), nil); got.status != http.StatusServiceUnavailable {
+		t.Errorf("a read the store refused: %d %s, want 503", got.status, got.body)
+	}
+	wantRefused(t, "reads refused past the while", deploy.segment(playing, name), http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+}

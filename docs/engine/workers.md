@@ -63,6 +63,8 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 - **A job fits a worker** when the costs of the jobs it holds, paused ones included, and this one add up to no more than its capacity.
 - **A play that no worker can hold is refused at once**, with the job's cost and the most any worker has free. Before this rule a job was admitted on a worker too slow for it and stalled at about 0.85 times real time.
+- **A play is refused at once when no worker of this build's output version runs** (`NoWorkerOfThisOutputVersion`), where it was offered and its job left to wait 6 s for one and fail.
+- **A job carries the output version its playback was planned on** (`Jobs.PlanSegment`), not the asking replica's, so only a worker making that output takes it; with none, its request ends as "no worker of the job's output version".
 - **Two workers may hold together a re-encode neither holds alone** when each has 0.65 of its cost free. Capacity is what a worker keeps at 1.2 times real time, so 0.65 of the cost is 0.78 of real time, which is what each worker of the slowest measured pair made alone while the pair held 1.0 together.
 - **A queued, unclaimed job counts** against the worker with most room, so two replicas don't both promise the last room.
 
@@ -85,5 +87,6 @@ A worker's capacity is the cost it keeps at 1.2 times real time: **E = sum(cost 
 ## What an operator has to do
 
 - Run at least two workers, with the cost of the dearest film to spare between them.
+- Look for `fault="this worker, not the film` in a worker's log, or `fault = 'worker'` on its rows of `transcode_jobs` (with `worker` and `error`): the worker's own machine failed those jobs, and the line says how (its working folder full, a media tool stopped, missing or broken, a limit on threads, files or memory). No film is refused for them. Films found at fault are apart, in `copy_failures` ([segments.md](segments.md)).
 - Give a worker a CPU request equal to its limit, in whole cores. A limit above the request lets the kernel throttle the worker when neighbours are busy, which it meets as a slow CPU it cannot plan for.
 - A worker that is to hold a 4K HDR re-encode alone needs about 4 to 5 current cores to itself. A worker limited to 2 CPUs counts 2.0, under the 2.08 a share of that job needs: give a worker that is to share one a limit of 3 or more.

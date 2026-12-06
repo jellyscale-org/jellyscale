@@ -130,7 +130,8 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 }
 
 // Criterion 1. A film is never sent as it is to a device that said it can't play
-// it, can't play its default sound, or doesn't play its picture or container:
+// it, can't play its default sound, or doesn't play its picture or container, and
+// takes no stream:
 // each is refused as one the device can't play, and the same device's plain
 // statement plays it.
 func TestPlayNeverSendsAsItIsWhatTheDeviceCannotPlay(t *testing.T) {
@@ -147,12 +148,12 @@ func TestPlayNeverSendsAsItIsWhatTheDeviceCannotPlay(t *testing.T) {
 		t.Fatal("the fixture's film has no default sound track")
 	}
 	cases := map[string]map[string]any{
-		"the version failed on it":  with(phone(), "cannotPlay", []map[string]any{{"versionId": film.ID, "trackId": nil}}),
-		"its default sound failed":  with(phone(), "cannotPlay", []map[string]any{{"versionId": film.ID, "trackId": defaultAudio}}),
-		"it plays no AAC":           with(phone(), "audio", []map[string]any{{"codec": "opus", "maxChannels": 2}}),
-		"it plays no H.264":         with(phone(), "video", phone()["video"].([]map[string]any)[1:]),
-		"it plays no MKV":           with(phone(), "file", map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitles": []string{}}),
-		"it takes no file as it is": with(phone(), "delivery", []string{"hls"}),
+		"the version failed on it":   with(phone(), "cannotPlay", []map[string]any{{"versionId": film.ID, "trackId": nil}}),
+		"its default sound failed":   with(phone(), "cannotPlay", []map[string]any{{"versionId": film.ID, "trackId": defaultAudio}}),
+		"it plays no AAC":            with(phone(), "audio", []map[string]any{{"codec": "opus", "maxChannels": 2}}),
+		"it plays no H.264":          with(phone(), "video", phone()["video"].([]map[string]any)[1:]),
+		"it plays no MKV":            with(phone(), "file", map[string]any{"containers": []string{"mp4"}, "choosesAudio": true, "subtitles": []string{}}),
+		"it takes no file or stream": with(phone(), "delivery", []string{}),
 	}
 	for name, statement := range cases {
 		for _, asked := range []map[string]any{

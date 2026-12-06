@@ -31,11 +31,11 @@ concurrency:
 # integration is the last job of a fan-out: its shards (the "integration shard"
 # jobs) run the integration tier side by side, and the job named integration
 # fails if any shard failed or was cancelled, or if a shard that had to run did not,
-# or the shards did not add up to every test they had (test/check-shards.sh). Until it
-# ends (docs/testing.md), a red engine shard is advisory on a pull request or in the
-# merge queue whose change touches nothing under internal/transcode/ (test/changes.sh):
-# integration passes, checking rest alone, and the job ci-red opens or comments on an
-# issue. rest always blocks, and so does every shard of the daily run.
+# or the shards did not add up to every test they had (test/check-shards.sh). A red engine
+# shard blocks every change: the advisory rule ended once the server sent what the engine
+# makes to viewers (docs/testing.md). The steps below that read an "advisory:" line from
+# test/changes.sh are kept for a rule like it; none is given now. The job ci-red still
+# opens or comments on an issue for a red daily run.
 #
 # browser is the last job of a smaller fan-out: its two jobs (the "browser run" jobs, one for
 # each of Chromium and Firefox) run Go tests that drive the browser (test/browser.sh), and the

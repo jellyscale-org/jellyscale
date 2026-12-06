@@ -26,7 +26,7 @@
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
-      "meaning": "This device can't play this film as it is, or can't play its sound, and the server can't convert it yet.",
+      "meaning": "This device can't play this film as it is, nor with its picture as it is and the rest converted, and the server can't re-encode it yet. A film whose conversion failed for its own file is refused this way until the file changes.",
       "example": {
         "service": "jellyscale",
         "reason": "device-cannot-play",
@@ -87,6 +87,39 @@
         "reason": "film-gone",
         "action": "reload"
       }
+    },
+    "machines-busy": {
+      "status": 503,
+      "action": "retry",
+      "owner": "Playback",
+      "meaning": "Every machine that converts films is busy. Try again in a few minutes, or play a version that needs no converting.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "machines-busy",
+        "action": "retry"
+      }
+    },
+    "cannot-convert-now": {
+      "status": 503,
+      "action": "ask-operator",
+      "owner": "Playback",
+      "meaning": "This server can't convert films now: no machine that converts films is running, they are being upgraded, they are set up differently, or the place made films are kept keeps failing. The operator's log says which.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "cannot-convert-now",
+        "action": "ask-operator"
+      }
+    },
+    "conversion-stopped": {
+      "status": 410,
+      "action": "play-again",
+      "owner": "Playback",
+      "meaning": "Converting this film stopped. Playing again starts where the viewer was, or says why it can't. The place is kept.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "conversion-stopped",
+        "action": "play-again"
+      }
     }
   },
   "paths": {
@@ -103,7 +136,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, is refused device-cannot-play for an MP4 or QuickTime file whose clock starts late, which it plays with its picture behind its sound. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -187,6 +220,8 @@
           "not-ready",
           "cannot-play-yet",
           "device-cannot-play",
+          "machines-busy",
+          "cannot-convert-now",
           "film-gone",
           "film-unreadable",
           "version-not-found",
@@ -206,68 +241,137 @@
                 "schema": {
                   "$ref": "#/components/schemas/Playback"
                 },
-                "example": {
-                  "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
-                  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
-                  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
-                  "chosen": {
-                    "asked": "c41e8a2b-7f3d-4c6e-9a5b-1d2e3f4a5b6c",
-                    "because": "not-ready"
-                  },
-                  "delivery": "file",
-                  "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/film.mkv",
-                  "mimeType": "video/x-matroska",
-                  "lengthMs": 5712000,
-                  "fileStartMs": 0,
-                  "startMs": 2712000,
-                  "how": {
-                    "as": "as-it-is",
-                    "picture": {
-                      "sent": "as-it-is",
-                      "codec": "hevc",
-                      "width": 3840,
-                      "height": 2160,
-                      "hdr": "hdr10-plus",
-                      "shown": "hdr10"
-                    },
-                    "sound": {
-                      "sent": "as-it-is"
-                    },
-                    "container": {
-                      "sent": "as-it-is"
-                    },
-                    "why": []
-                  },
-                  "audio": [
-                    {
-                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
-                      "delivery": "in-file",
-                      "fileOrder": 0,
-                      "reason": null
-                    },
-                    {
-                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
-                      "delivery": "unavailable",
-                      "fileOrder": 1,
-                      "reason": "cannot-play"
+                "examples": {
+                  "file": {
+                    "value": {
+                      "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "chosen": {
+                        "asked": "c41e8a2b-7f3d-4c6e-9a5b-1d2e3f4a5b6c",
+                        "because": "not-ready"
+                      },
+                      "delivery": "file",
+                      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/film.mkv",
+                      "mimeType": "video/x-matroska",
+                      "lengthMs": 5712000,
+                      "fileStartMs": 0,
+                      "startMs": 2712000,
+                      "how": {
+                        "as": "as-it-is",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10-plus",
+                          "shown": "hdr10"
+                        },
+                        "sound": {
+                          "sent": "as-it-is"
+                        },
+                        "container": {
+                          "sent": "as-it-is"
+                        },
+                        "why": []
+                      },
+                      "audio": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                          "delivery": "in-file",
+                          "fileOrder": 0,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+                          "delivery": "unavailable",
+                          "fileOrder": 1,
+                          "reason": "cannot-play"
+                        }
+                      ],
+                      "subtitles": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                          "delivery": "in-file",
+                          "fileOrder": 0,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        }
+                      ],
+                      "reportEveryMs": 10000,
+                      "endsAfterSilenceMs": 120000
                     }
-                  ],
-                  "subtitles": [
-                    {
-                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                      "delivery": "in-file",
-                      "fileOrder": 0,
-                      "reason": null
-                    },
-                    {
-                      "trackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
-                      "delivery": "unavailable",
-                      "fileOrder": null,
-                      "reason": "not-yet"
+                  },
+                  "hls": {
+                    "value": {
+                      "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "chosen": null,
+                      "delivery": "hls",
+                      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+                      "mimeType": "application/vnd.apple.mpegurl",
+                      "lengthMs": 5712000,
+                      "fileStartMs": 0,
+                      "streamStartMs": 42,
+                      "startMs": 2712000,
+                      "how": {
+                        "as": "converted",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10"
+                        },
+                        "sound": {
+                          "sent": "converted",
+                          "codec": "aac",
+                          "channels": 2,
+                          "filmCodec": "dts",
+                          "filmChannels": 6
+                        },
+                        "container": {
+                          "sent": "converted"
+                        },
+                        "why": [
+                          "container-not-played",
+                          "sound-not-played",
+                          "fewer-channels"
+                        ]
+                      },
+                      "audio": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                          "delivery": "in-stream",
+                          "fileOrder": null,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        }
+                      ],
+                      "subtitles": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        }
+                      ],
+                      "reportEveryMs": 10000,
+                      "endsAfterSilenceMs": 120000
                     }
-                  ],
-                  "reportEveryMs": 10000,
-                  "endsAfterSilenceMs": 120000
+                  }
                 }
               }
             }
@@ -414,17 +518,43 @@
             }
           },
           "503": {
-            "description": "unavailable",
+            "description": "unavailable, machines-busy, cannot-convert-now",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Refusal"
                 },
-                "example": {
-                  "service": "jellyscale",
-                  "reason": "unavailable",
-                  "action": "retry"
+                "examples": {
+                  "unavailable": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "unavailable",
+                      "action": "retry"
+                    }
+                  },
+                  "machines-busy": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "machines-busy",
+                      "action": "retry"
+                    }
+                  },
+                  "cannot-convert-now": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "cannot-convert-now",
+                      "action": "ask-operator"
+                    }
+                  }
                 }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "With machines-busy: seconds before asking again is worth it."
               }
             }
           },
@@ -443,7 +573,10 @@
               }
             }
           }
-        }
+        },
+        "x-optional-fields": [
+          "device.hls"
+        ]
       }
     },
     "/api/{version}/playbacks/{playbackId}/reports": {
@@ -459,7 +592,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A refusal says it has ended and why, and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -499,6 +632,7 @@
           "playback-ended",
           "film-changed",
           "film-gone",
+          "conversion-stopped",
           "invalid-request",
           "not-signed-in",
           "wrong-origin",
@@ -511,7 +645,7 @@
             "description": "The playback lives."
           },
           "410": {
-            "description": "playback-ended, film-changed, film-gone",
+            "description": "playback-ended, film-changed, film-gone, conversion-stopped",
             "content": {
               "application/json": {
                 "schema": {
@@ -537,6 +671,13 @@
                       "service": "jellyscale",
                       "reason": "film-gone",
                       "action": "reload"
+                    }
+                  },
+                  "conversion-stopped": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "conversion-stopped",
+                      "action": "play-again"
                     }
                   }
                 }
@@ -1209,6 +1350,513 @@
           }
         }
       }
+    },
+    "/api/stream/{version}/playbacks/{link}/main.m3u8": {
+      "get": {
+        "operationId": "getPlaybackPlaylist",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
+        "x-served-by": "stream",
+        "description": "The playback's multivariant HLS playlist (RFC 8216), of a playback whose delivery is hls: each stream, its codecs, resolution, frame rate, range and bandwidth. When the playback starts after streamStartMs it carries EXT-X-START at the start, counted from the stream's start; otherwise it starts at the stream's start. Gzipped when asked. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "description": "The playback's link secret: 43 characters of unpadded base64url, exact.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "not-offered",
+          "version-not-served",
+          "too-busy",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "200": {
+            "description": "The playlist.",
+            "headers": {
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "application/vnd.apple.mpegurl"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/vnd.apple.mpegurl": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered, version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Sent when the wait will pass: ask again then."
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stream/{version}/playbacks/{link}/{stream}/index.m3u8": {
+      "get": {
+        "operationId": "getPlaybackStreamPlaylist",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
+        "x-served-by": "stream",
+        "description": "One stream's media playlist: a complete VOD list of fragmented-MP4 segments with their init segment, known before any is made. Gzipped when asked. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "description": "The playback's link secret: 43 characters of unpadded base64url, exact.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          },
+          {
+            "name": "stream",
+            "in": "path",
+            "required": true,
+            "description": "A stream's name from the playlist above it: p, the picture and its sound. Any other name is not-offered.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "p"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "not-offered",
+          "version-not-served",
+          "too-busy",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "200": {
+            "description": "The playlist.",
+            "headers": {
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "application/vnd.apple.mpegurl"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/vnd.apple.mpegurl": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered, version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Sent when the wait will pass: ask again then."
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stream/{version}/playbacks/{link}/{stream}/{segment}.mp4": {
+      "get": {
+        "operationId": "getPlaybackSegment",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is the permission: a secret only the playback's own app was given, which opens that one playback while it lives and its device is signed in. It reads no sign-in credential, cookie or page key, and one sent with it changes nothing.",
+        "x-served-by": "stream",
+        "description": "One segment of a stream, or its init segment, made from the film as the stored playback says, never as the request says. A segment still being made is waited for; a wait that will pass is answered unavailable with Retry-After, and the player asks again. When the segment can't be made, the playback ends and this is playback-ended; its report then says conversion-stopped, film-changed or film-gone. Answered at the server's own address, never redirected, from local disk and object storage alike. The link is checked against the database with every request, and a running send at least every five seconds; a link that can't be checked is unavailable. Every name in a playlist is relative, inside the playback's folder. Sent with Cache-Control: private, no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and never a cookie.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1"
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "description": "The playback's link secret: 43 characters of unpadded base64url, exact.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4"
+          },
+          {
+            "name": "stream",
+            "in": "path",
+            "required": true,
+            "description": "A stream's name from the playlist above it: p, the picture and its sound. Any other name is not-offered.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "p"
+          },
+          {
+            "name": "segment",
+            "in": "path",
+            "required": true,
+            "description": "init, or a segment's number from its playlist. A number the playlist doesn't list is not-offered.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "12"
+          }
+        ],
+        "x-refusals": [
+          "playback-ended",
+          "not-offered",
+          "version-not-served",
+          "too-busy",
+          "unavailable",
+          "failed"
+        ],
+        "responses": {
+          "200": {
+            "description": "The segment's bytes, with its Content-Length, sent while they are read.",
+            "headers": {
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "video/mp4"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "playback-ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "playback-ended",
+                  "action": "play-again"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not-offered, version-not-served",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "examples": {
+                  "not-offered": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "not-offered",
+                      "action": "ask-operator"
+                    }
+                  },
+                  "version-not-served": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "version-not-served",
+                      "action": "ask-operator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too-busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "too-busy",
+                  "action": "retry"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "unavailable",
+                  "action": "retry"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Sent when the wait will pass: ask again then."
+              }
+            }
+          },
+          "500": {
+            "description": "failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                },
+                "example": {
+                  "service": "jellyscale",
+                  "reason": "failed",
+                  "action": "retry"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1246,7 +1894,7 @@
             "items": {
               "type": "string"
             },
-            "description": "How the player takes a film: file, a whole file with byte ranges. Open: later versions add hls."
+            "description": "How the player takes a film: file, a whole file with byte ranges; hls, HLS with fragmented-MP4 segments (Media3's HLS module, hls.js with Media Source Extensions, AVPlayer). Open."
           },
           "file": {
             "type": "object",
@@ -1275,20 +1923,40 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/VideoCapability"
-            }
+            },
+            "description": "What the player shows, by either delivery."
           },
           "audio": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AudioCapability"
-            }
+            },
+            "description": "What the player plays, by either delivery."
           },
           "cannotPlay": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CannotPlay"
             },
-            "description": "Versions, or a version's audio track, this player failed on though the statement said it plays them. Such a version, or one with such a track as its default, is never sent as it is to this player. The app keeps the list; the server stores none of it."
+            "description": "Versions, or a version's audio track, this player failed on though the statement said it plays them. Such a version is never sent as it is, nor its picture copied, to this player; such a track is never sent as it is or copied. The app keeps the list; the server stores none of it."
+          },
+          "hls": {
+            "type": "object",
+            "description": "Only for a player that takes less over HLS than from a file: what it plays over HLS, each list in place of video or audio above. Optional: send it only when identity names device.hls among startPlayback's optional fields.",
+            "properties": {
+              "video": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VideoCapability"
+                }
+              },
+              "audio": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AudioCapability"
+                }
+              }
+            }
           }
         }
       },
@@ -1428,15 +2096,15 @@
           },
           "delivery": {
             "type": "string",
-            "description": "file: link is the whole file, with byte ranges. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "file: link is the whole file, with byte ranges. hls: link is an HLS multivariant playlist; load it in the HLS player. Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "link": {
             "type": "string",
-            "description": "A path reference on the address the app reached, under /api/stream/{version}/playbacks/{link}/. It opens this playback only, carries its own permission and works with only what it carries: send no credential, cookie or page key with it. It stops working when the playback ends or its device is signed out."
+            "description": "A path reference on the address the app reached, under /api/stream/{version}/playbacks/{link}/. It opens this playback only, carries its own permission and works with only what it carries: send no credential, cookie or page key with it. It stops working when the playback ends or its device is signed out. With hls, every playlist and segment it names is in the same folder."
           },
           "mimeType": {
             "type": "string",
-            "description": "The link's Content-Type: what the file is (Matroska, WebM, MP4, QuickTime or MPEG-TS), whatever its name; for any other kind, from the file's own extension."
+            "description": "The link's Content-Type: what the file is (Matroska, WebM, MP4, QuickTime or MPEG-TS), whatever its name; for any other kind, from the file's own extension; or application/vnd.apple.mpegurl with hls."
           },
           "lengthMs": {
             "type": "integer",
@@ -1448,7 +2116,7 @@
           },
           "startMs": {
             "type": "integer",
-            "description": "Where to start, on the version's own clock."
+            "description": "Where to start, on the version's own clock. With hls the playlist already starts there; a seek to it is at startMs − streamStartMs."
           },
           "how": {
             "$ref": "#/components/schemas/How"
@@ -1474,6 +2142,10 @@
           "endsAfterSilenceMs": {
             "type": "integer",
             "description": "Silent this long, the playback has ended for good; Play again starts where the app asks, else at the viewer's place."
+          },
+          "streamStartMs": {
+            "type": "integer",
+            "description": "With hls only: the time on the version's own clock of the player's position 0. Version clock = player position + streamStartMs, for reports, chapters and startMs; a time before it is position 0."
           }
         }
       },
@@ -1507,7 +2179,7 @@
         "properties": {
           "as": {
             "type": "string",
-            "description": "as-it-is: the file is sent as it is. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "as-it-is: the file is sent as it is; converted: some part is converted, as picture, sound and container say. Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "picture": {
             "type": "object",
@@ -1551,7 +2223,23 @@
             "properties": {
               "sent": {
                 "type": "string",
-                "description": "as-it-is. Open: an app shows a value it doesn't know as converted, or by its action."
+                "description": "as-it-is or converted. Open: an app shows a value it doesn't know as converted, or by its action."
+              },
+              "codec": {
+                "type": "string",
+                "description": "With hls: the codec the player gets."
+              },
+              "channels": {
+                "type": "integer",
+                "description": "With hls: the channels the player gets."
+              },
+              "filmCodec": {
+                "type": "string",
+                "description": "With hls: the film's own codec."
+              },
+              "filmChannels": {
+                "type": "integer",
+                "description": "With hls: the film's own channels."
               }
             }
           },
@@ -1563,7 +2251,7 @@
             "properties": {
               "sent": {
                 "type": "string",
-                "description": "as-it-is. Open: an app shows a value it doesn't know as converted, or by its action."
+                "description": "as-it-is or converted. Open: an app shows a value it doesn't know as converted, or by its action."
               }
             }
           },
@@ -1572,7 +2260,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "Why anything is converted; empty when nothing is. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays, its picture its own. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays, its picture its own. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
           }
         }
       },
@@ -1591,21 +2279,21 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the stream's sound; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "fileOrder": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "Its place, from 0, among the file's tracks of its kind; null for a file beside the film."
+            "description": "Its place, from 0, among the file's tracks of its kind, with file delivery; null for a file beside the film and with hls."
           },
           "reason": {
             "type": [
               "string",
               "null"
             ],
-            "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a file beside the film, which this release can't send. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a file beside the film, or with hls any track but the stream's sound, which this release can't send. Open: an app shows a value it doesn't know as converted, or by its action."
           }
         }
       },

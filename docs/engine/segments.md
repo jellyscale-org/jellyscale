@@ -42,17 +42,33 @@ From `spikes/seam/README.md`, and enforced by a test that fails if a restart dri
 - **Any stream replica serves segment N:** from the store, else by waiting on a running job that will reach it (within three segments of its progress), else by starting a job at N. The check-and-start runs under one lock per spec, so concurrent requests start one job.
 - **A request for segment N starts its job at N**, even below the position the viewer resumed at.
 - **Viewers of one spec share its segments and its jobs.** A viewer's new request replaces that viewer's previous job unless another viewer is waiting on it.
+- **A request of a playback waits at most its hold (7 s)** before it is answered to ask again; the job runs on (`internal/playback`).
 - **A job lives while someone asks.** With no request for the spec in the idle time (60 s), it ends. Stopping a viewer marks them stopped, so a request still in flight can't bring the job back, and ends at once every job nobody else watches.
-- **A job that makes no segment for 30 s is failed.** The lease is renewed whatever ffmpeg does, so without this viewers wait on a hung encode for good.
+- **A job that makes no segment for 30 s is failed**, as its worker's fault (below), and no fresh job is made for the request that waited that long. The lease is renewed whatever ffmpeg does, so without this viewers wait on a hung encode for good.
 - **Cancelled is not failed.** A job cut short by a shutdown, a lost worker, a seek or a database outage is cancelled: viewers restart it and nothing is remembered against the spec. Only a job that ran and broke is failed.
-- **A failure that is not the file's is retried** (a store refusing a write or cutting a read, ffmpeg killed by a signal): the same job is made again for the waiting request, at most three times. A failure that is the file's ends in the failure, and the spec is refused for 30 s so the same job is not started again at once.
-- **A queued job nobody claims is refused after 6 s**, with whether no worker runs or none has room. That wait is also what lets a worker that stops gracefully be replaced without the viewer noticing.
+- **A failure that is not the file's is retried** (a store refusing a write or cutting a read, a fault of the worker's own machine): the same job is made again for the waiting request, at most three times. Any other failure ends in the failure, and the spec is refused for 30 s so the same job is not started again at once; a worker's fault and a copy's failure for its film's own reason are not remembered that way (below).
+- **A queued job nobody claims is refused after 6 s**, with whether no worker runs, none of the job's own output version runs, or none has room. That wait is also what lets a worker that stops gracefully be replaced without the viewer noticing.
 - **A request for a segment never fails because Postgres is briefly away.** It waits, up to 90 s. A stored segment can be read without Postgres (`Jobs.Stored`); who may be sent one while it is away is the caller's to decide, and nothing in the tree decides it yet.
 - **A segment is sent while it is read**, under a `Content-Length` that is its size, and its last byte is held until the object is seen to end there. One that cannot be made whole ends the response short, never cleanly. A viewer who is mid-segment costs one 32 KiB buffer, whatever the segment's size. A request that waits asks the store nothing until Postgres says the segment is stored or its job has ended.
 
 ## The end of the input
 
 A segment the encoder flushes when its input ends is cut wherever the input stopped, and ffmpeg exits 0 either way. So a newest segment is stored only if it holds its whole place, or, once ffmpeg has exited, if it is the playlist's last and within 1.5 s of its listed length. Otherwise the job fails with "the input ended early". Limit: a film whose audio alone ends early is not caught.
+
+## Whose fault a failed job is
+
+A failed job's row says whose fault it was (`transcode_jobs.fault`), judged from evidence (`fault.go`). What has no evidence either way is nobody's, and is remembered against the spec for 30 s as above.
+
+- **The worker's** (`worker`): its ffmpeg was ended by a signal (exit 255 when ffmpeg caught it), could not be started or loaded (126, 127), or exited with the operating system's error for a full or read-only disk, a quota, a limit on open files, threads or memory, or an input/output error (ffmpeg exits with 256 less the errno); a tool's words are about the machine or name the working folder; a file in the working folder could not be made, read or written; the working folder did not keep what ffmpeg wrote; or ffmpeg stood still for 30 s. Evidence of the machine outranks evidence of the film.
+- **The film's** (`film`), for a copy's own job only: the keyframe index proved wrong, the input ended early, or ffmpeg found the film's data invalid (exit 183) or of a kind no film is read as (`Format not on whitelist`); and only when every read of the film succeeded and nothing above holds. A re-encode's such failure stays the spec's.
+- **A worker's fault never refuses a film.** It is not remembered against the spec, so Play is offered as before and the next playback starts a fresh job. A fresh job is made for the request that waited, and a playback ends once four of its jobs have failed so within 5 minutes, so a fault that stays ends it and never holds it waiting. The worker claims nothing for 2 s after a fault of its own, so that another worker takes the fresh job if there is one.
+- **A film's own failure is counted against the film's file as it is now** (`copy_failures.attempts`). The playback it ended starts no other job. Play refuses the copy once two jobs have failed that way, each within an hour of the one before (`FilmAttempts`, `FilmRefusal`), until an hour after the last or until the file changes.
+- **The worker's log says whose fault it was**: `transcode failed` carries `fault="this worker, not the film: ..."` with the worker's id, or `fault="the film: ..."`, and neither when nobody's.
+- Limit: two jobs that fail the same way on one worker within seconds, for a machine's fault that leaves no evidence listed above, are counted against the film for an hour.
+
+## A piece cut short in the working folder
+
+ffmpeg 6.1 ignores a write its muxer could not make: with its working folder full it leaves fragments, segments and the playlist cut short or empty, lists them as written, says nothing and exits 0. So nothing is stored from the working folder unless it is whole (`kept`): a fragment or a segment is boxes that fill the file exactly with a `moof` and an `mdat` among them, the init segment the same with `ftyp` and `moov`, and the playlist of an ffmpeg that exited by itself ends with `#EXT-X-ENDLIST`. One that is not fails the job as its worker's fault, before it is stored; the fresh job makes it again. Limit: bytes changed inside a file of the right shape are not found.
 
 ## Read-ahead
 

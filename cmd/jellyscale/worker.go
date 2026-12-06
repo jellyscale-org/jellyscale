@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,16 +18,15 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/db"
+	"jellyscale/internal/library"
+	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
 )
 
-const (
-	// reportEvery is how often a worker says it is still running.
-	reportEvery = 5 * time.Second
-	removeBound = 5 * time.Second
-)
+const removeBound = 5 * time.Second
 
-// runWorker starts the worker role, which scans the films locations.
+// runWorker starts the worker role, which scans the films locations and makes
+// what playbacks convert.
 func runWorker(args []string) {
 	defer reportCrash()
 	clearPostgresEnv()
@@ -38,6 +39,7 @@ func runWorker(args []string) {
 		refuse(problems...)
 	}
 	opened, _ := askLocations(cfg, credentials)
+	cores := coresSeam()
 	var films []collection.Location
 	for _, location := range cfg.Films() {
 		films = append(films, collection.Location{Name: location.Name, Files: opened[location.Name]})
@@ -58,11 +60,6 @@ func runWorker(args []string) {
 	if err != nil {
 		refuse("Not started: the worker could not be recorded in the database. Check Postgres, then start again.")
 	}
-	reporting := make(chan struct{})
-	go func() {
-		defer close(reporting)
-		keepReporting(ctx, pool, node)
-	}()
 	queued, err := collection.RequestAtStart(ctx, pool)
 	if err != nil {
 		refuse("Not started: the scan at start could not be queued. Check Postgres, then start again.")
@@ -80,10 +77,15 @@ func runWorker(args []string) {
 		defer close(reading)
 		readers.Run(ctx)
 	}()
+	making := make(chan struct{})
+	go func() {
+		defer close(making)
+		runMaking(ctx, pool, cfg.Made, node, opened, cores)
+	}()
 	scanner.Run(ctx)
 	<-reading
+	<-making
 
-	<-reporting
 	leaving, cancel := context.WithTimeout(context.Background(), removeBound)
 	defer cancel()
 	if err := node.Remove(leaving, pool); err != nil {
@@ -91,18 +93,51 @@ func runWorker(args []string) {
 	}
 }
 
-// keepReporting says the worker is running until ctx ends.
-func keepReporting(ctx context.Context, pool *pgxpool.Pool, node transcode.WorkerNode) {
-	ticker := time.NewTicker(reportEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		if err := node.Renew(ctx, pool); err != nil && ctx.Err() == nil {
-			slog.Warn("the worker could not say it is running")
-		}
+// runMaking makes what playbacks convert until ctx ends: it keeps the worker's
+// place among the workers, and claims and runs jobs while it holds it.
+func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transcode.WorkerNode, opened map[string]answering, cores float64) {
+	scratch, err := os.MkdirTemp("", "jellyscale-worker-")
+	if err != nil {
+		refuse(fmt.Sprintf("Not started: a working folder could not be made: %s.", err))
 	}
+	defer os.RemoveAll(scratch)
+	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
+	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: made},
+		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Cores: cores, Locations: node.Films,
+		// shortcut: nothing made is removed, since a sweep's delete can outlive its lock and take a segment
+		// a viewer is being sent; turn the sweep on once that is fixed.
+		NoSweep: true,
+		Media: func(name string) (store.Store, error) {
+			files, ok := opened[name]
+			if !ok {
+				return nil, fmt.Errorf("no location is called %s", name)
+			}
+			return files, nil
+		}}
+	var running sync.WaitGroup
+	running.Add(2)
+	go func() {
+		defer running.Done()
+		hub.Run(ctx)
+	}()
+	go func() {
+		defer running.Done()
+		worker.Present(ctx, "worker", node.Made, transcode.LivenessHeartbeat())
+	}()
+	worker.Run(ctx)
+	running.Wait()
+}
+
+// coresSeam is a check's seam: the most cores the worker counts, below the
+// CPUs it may use. Unset, it counts those CPUs.
+func coresSeam() float64 {
+	value, set := os.LookupEnv("JELLYSCALE_TEST_WORKER_CORES")
+	if !set {
+		return 0
+	}
+	cores, err := strconv.ParseFloat(value, 64)
+	if err != nil || cores <= 0 {
+		refuse("Not started: JELLYSCALE_TEST_WORKER_CORES is not a positive number.")
+	}
+	return cores
 }

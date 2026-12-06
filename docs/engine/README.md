@@ -21,7 +21,9 @@ Use them like this:
 
 Beside them: `internal/media` (the description of a film's file and its tracks), `internal/db` (the pool, waiting out an outage, and the migration that makes the engine's tables), `internal/metrics`, and `internal/testenv` with `internal/library/librarytest` for the tests.
 
-The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. The `worker` role now scans and reads each listed video's own picture and tracks in the background. Playback is not served yet. The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in the engine's gaps, `$JELLYSCALE_NOTES/docs/engine/gaps.md`.
+The earlier server's routes, sign-in, stored item answers, scanner (naming and identity) and command are gone from the tree. The `worker` role now scans and reads each listed video's own picture and tracks in the background. The `stream` role serves converted playbacks from copy jobs the worker runs. The engine still carries some of the earlier server's shapes, and some of what it does was proven only through the earlier server: both are listed in the engine's gaps, `$JELLYSCALE_NOTES/docs/engine/gaps.md`.
+
+Code in `internal/spec` and `internal/transcode` that nothing in the server calls is removed, with its tests, in the task that follows the one that stopped calling it; until then the engine's gaps name it.
 
 ## Pages
 
