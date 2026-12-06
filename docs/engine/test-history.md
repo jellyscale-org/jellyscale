@@ -1,10 +1,6 @@
-# Test tooling and failure history of the engine
+# The engine's test tooling
 
-Kept from the earlier server, because the engine's tests came over with it and each entry below was paid for with a failed run. Read it with `grep`, not whole.
-
-- The first part describes the test scripts, shards and CI in the tree today.
-- The earlier server's failure history is in `$JELLYSCALE_NOTES/docs/engine/earlier-test-failures.md`.
-- New failures are recorded in [../testing.md](../testing.md), not here.
+The test scripts, shards and CI in the tree today, which came over with the engine. New failures are recorded in [../testing.md](../testing.md), and the earlier server's are in `$JELLYSCALE_NOTES/docs/engine/earlier-test-failures.md`.
 
 ```sh
 go test ./...                               # Tests that need nothing outside Go
@@ -14,7 +10,7 @@ INTEGRATION_SHARD=rest INTEGRATION_PROCS=4 INTEGRATION_PROC=1 test/integration.s
 test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X  # Under Ubuntu 24.04's ffmpeg 6.1, as CI
 ```
 
-Test the application's behaviour only: the tests show what the server does for a viewer or an operator. Do not test documentation, Markdown, static content, CI or workflow YAML, source shape, fixture inventories, or the test tools themselves; a test tool proves itself by running. Record a failure that taught something in [Historical test failures](../testing.md).
+Test the application's behaviour only: the tests show what the server does for a viewer or an operator. Do not test documentation, Markdown, static content, CI or workflow YAML, source shape, fixture inventories, or the test tools themselves; a test tool proves itself by running. Record a failure that taught something in [testing.md](../testing.md).
 
 There are two tiers of Go tests. `go test ./...` runs the tests that need nothing outside Go and passes on a machine with no ffmpeg, Postgres, S3 or fonts. Tests that need any of them live in files named `*_integration_test.go` with the build tag `//go:build integration`, and `test/integration.sh` runs them (`go test -tags integration`) with everything else. It needs Docker, curl, ffmpeg and ffprobe built with libx264, libx265, libsvtav1 and libass, and fontconfig with a font (`fonts-dejavu-core`, or `font-dejavu` on Alpine), and says which is missing when it stops. No test skips for a missing dependency: it fails, naming what it needs. A test file's name and build tag must agree, since a mistyped tag hides a test without a skip. `cmd/testreport` fails a run with a skipped test, or with a different number of tests from what `go test -list` finds for the tier, which catches a run that stopped partway. Go tests run through [gotestsum](https://github.com/gotestyourself/gotestsum) (pinned in `go.mod`, run as `go tool gotestsum`), and in CI each job's summary lists passed, failed and skipped counts and each failure's reason, the last line a test located, with an annotation at that file and line. A panic or skip is named but has no line. A failed job uploads its logs as an artifact: `unit.json` or `tests.json` (every test's output, which holds the workers' log lines and the ffmpeg stderr in their errors) and `failures.log` (the full output of each failure); run locally, `JELLYSCALE_LOG_DIR` keeps them.
 
