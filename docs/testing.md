@@ -96,6 +96,16 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-06: four fixtures did not hold what their checks were about, and failed only in CI
+
+A pull request's run failed two Firefox checks in `internal/playback` and two queue checks in `internal/transcode`; all four had failed before under ffmpeg 6.1 and were taken for failures that were there already.
+
+- Cause, the late-picture fixtures: `-itsoffset 0.5` on an encoded picture gives an MP4 whose picture starts half a second after its sound on ffmpeg 9.1. On ffmpeg 6.1 the MP4 holds twelve repeats of the first frame instead, and its picture starts with its sound (84 frames from 0, where 9.1 writes 72 from 0.5). The server was right to send that file as it is.
+- Cause, the queue fixtures: each registered its worker without an output version, so the row took the column's default, an older version. A conversion is now refused when no worker of the replica's own output version runs, which the fixture's worker was not.
+- Application: not at fault in either.
+- Changed: the late-picture fixtures are made with `-fps_mode vfr`, which keeps the picture's own start on both versions; the queue fixtures register their worker with the replica's output version, as the package's other checks do.
+- Learned: a failure seen before a change is not shown to be older than the branch until it is seen on `main`. These four were seen on the branch's earlier commit, never on `main`.
+
 ### 2026-12-05: a worker's own fault was blamed on the film, and a piece cut short by a full working folder was stored
 
 A review forced four faults of a worker's machine on a copy: each refused its film for good after one failed job, and a working folder full for a moment left half and empty segments stored, one of them sent to a later viewer.

@@ -102,12 +102,14 @@ func TestTheVersionAskedForPlaysConvertedBesideOneThatPlaysAsItIs(t *testing.T) 
 // Firefox, known by its User-Agent, plays an MP4 whose clock starts late, or
 // whose picture starts after its sound, out of step. Given hls, it gets each as
 // a stream of its own picture, told why; without, it is refused.
+// The late picture is made with -fps_mode vfr: without it ffmpeg 6.1 fills the
+// wait with repeats of the first frame, and the picture starts with the sound.
 func TestFirefoxGetsTheMP4sItMisreadsAsAStreamOfTheirOwnPicture(t *testing.T) {
 	lateClock := made(t, ".mp4", "-f", "lavfi", "-i", "color=c=olive:size=320x180:rate=24:duration=4",
 		"-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac", "-output_ts_offset", "2")
 	latePicture := made(t, ".mp4", "-f", "lavfi", "-i", "sine=duration=4",
 		"-itsoffset", "0.5", "-f", "lavfi", "-i", "color=c=purple:size=320x180:rate=24:duration=3",
-		"-map", "1:v", "-map", "0:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac")
+		"-map", "1:v", "-map", "0:a", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac")
 	deploy := started(t, map[string][]byte{"Late Tide (2004).mp4": lateClock, "Slow Tide (2004).mp4": latePicture})
 	const firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
 	for _, name := range []string{"Late Tide", "Slow Tide"} {

@@ -82,11 +82,12 @@ func TestAPlayIsOfferedAConversionOnlyWithRoomForItsOwnStart(t *testing.T) {
 // Firefox plays out of step an MP4 whose picture starts after its sound, also
 // one in a codec that has no keyframe index (VP9): it is never sent as it is.
 // And a stream that converts nothing a device can name says so with an empty
-// list of reasons, never null.
+// list of reasons, never null. The late picture needs -fps_mode vfr on ffmpeg
+// 6.1, which otherwise starts it with the sound.
 func TestFirefoxIsNeverSentALatePictureAsItIsAndAConversionWithNoReasonSaysNone(t *testing.T) {
 	latePicture := made(t, ".mp4", "-f", "lavfi", "-i", "sine=duration=4",
 		"-itsoffset", "0.5", "-f", "lavfi", "-i", "color=c=purple:size=320x180:rate=24:duration=3",
-		"-map", "1:v", "-map", "0:a", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "aac")
+		"-map", "1:v", "-map", "0:a", "-fps_mode", "vfr", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "aac")
 	deploy := started(t, map[string][]byte{
 		"Slow Tide (2004).mp4": latePicture,
 		"Loud Tide (2004).mkv": stereo(t, ".mkv", "maroon", 6),
