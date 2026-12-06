@@ -126,9 +126,19 @@ func StoreMismatch(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 func LiveJob(ctx context.Context, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, hash string) (live bool, err error) {
+	return liveJobAt(ctx, pool, hash, -1)
+}
+
+// liveJobAt is LiveJob for a job that serves segment start, as a request for
+// it would join; a negative start is any job.
+func liveJobAt(ctx context.Context, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash string, start int) (live bool, err error) {
 	err = pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1
 		AND ((state = 'queued' AND created_at > now() - make_interval(secs => $2))
-			OR (state = 'running' AND lease_expires_at > now())))`, hash, queueTimeout.Seconds()).Scan(&live)
+			OR (state = 'running' AND lease_expires_at > now()))
+		AND ($3 < 0 OR (start_segment <= $3 AND $3 < next_segment + $4)))`,
+		hash, queueTimeout.Seconds(), start, catchUpSegments).Scan(&live)
 	return live, err
 }
 
@@ -205,6 +215,12 @@ const defaultIdle = 60 * time.Second
 // offering the same one again.
 const failureMemory = 30 * time.Second
 
+// workerFaultMemory is how long a job failed by its worker's own fault counts
+// against the playback it was made for, and no one else: a playback ends once
+// maxRestarts+1 of its jobs have failed so within it. A job that runs for a
+// quarter of it before it fails has moved its viewer on by as much.
+const workerFaultMemory = 5 * time.Minute
+
 // Unavailable says why a transcode of the spec can't be started right now, or
 // returns "" if it can: no worker of the viewer's output version has the spec's
 // cost in cores free. PlaybackInfo asks before offering a transcode: a client
@@ -233,6 +249,13 @@ func (j *Jobs) Refusal(ctx context.Context, spec playback.Spec, userID, deviceID
 // that were counted, or the most any worker had (Admission). A job that is joined, or that a failure or the stores refuse,
 // carries the cost and nothing more.
 func (j *Jobs) Admit(ctx context.Context, spec playback.Spec, userID, deviceID string) (admission Admission, err error) {
+	return j.AdmitAt(ctx, spec, -1, userID, deviceID)
+}
+
+// AdmitAt is Admit for a play that starts at segment start: a live job is
+// joined only if it serves that segment, as the play's first request would join
+// it; otherwise the play needs room of its own.
+func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
 	// Only workers forget dead workers (lookForTheDead): a replica holds no
 	// liveness lock, so it may have missed an outage altogether, and would
 	// forget live workers still taking their lock again. It counts a worker
@@ -254,22 +277,24 @@ func (j *Jobs) Admit(ctx context.Context, spec playback.Spec, userID, deviceID s
 		if err != nil {
 			return admission, err
 		}
-		if live, err := LiveJob(ctx, tx, hash); err != nil || live {
+		if live, err := liveJobAt(ctx, tx, hash, start); err != nil || live {
 			tx.Rollback(ctx)      //nolint:errcheck
 			return admission, err // A live job is joined, whatever failed before.
 		}
 		// Only the cores of this replica's output version count: a worker of
 		// another version may not take the job. With no worker of the version
-		// at all the job is offered, and waits queueTimeout for one to start.
+		// at all the job is refused: it would wait queueTimeout and fail.
 		err = tx.QueryRow(ctx, `WITH counted AS (
 				SELECT id, output_version FROM transcode_nodes WHERE seen_at > now() - make_interval(secs => $2)
 					AND (slots > 0 OR cores > 0) AND (NOT locked OR `+lockHeld("id")+`))
 			SELECT
 				(SELECT count(*) FROM counted),
 				(SELECT count(*) FROM counted WHERE output_version = $4),
-				(SELECT error FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed' AND NOT helper
+				-- Only a failure that is nobody's is remembered here: a worker's own fault never refuses a play, and a
+				-- film's is counted against the film (copy_failures).
+				(SELECT error FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed' AND NOT helper AND fault IS NULL
 					AND (NOT again OR (SELECT count(*) FROM transcode_jobs fresh WHERE fresh.spec_hash = transcode_jobs.spec_hash
-						AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again
+						AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again AND fresh.fault IS NULL
 						AND fresh.ended_at > now() - make_interval(secs => $3)) >= $5)
 					AND ended_at > now() - make_interval(secs => $3) ORDER BY id DESC LIMIT 1),
 				(SELECT count(*) FROM transcode_nodes WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $2)
@@ -312,6 +337,9 @@ func (j *Jobs) Admit(ctx context.Context, spec playback.Spec, userID, deviceID s
 		case versionWorkers > 0:
 			return judged, nil
 		}
+		// A job would wait for a worker of this output version and fail.
+		admission.Reason = playback.NoWorkerOfThisOutputVersion
+		admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
 		return admission, nil
 	}
 }
@@ -388,16 +416,23 @@ func (j *Jobs) Stored(ctx context.Context, hash string, n int) (*StoredSegment, 
 // starts.
 // The caller sends the segment and closes it; the wait is over when it is found.
 func (j *Jobs) Segment(ctx context.Context, spec playback.Spec, hash string, viewer Viewer, n, startAt int) (*StoredSegment, error) {
+	return j.PlanSegment(ctx, spec, hash, playback.OutputVersion, viewer, n, startAt)
+}
+
+// PlanSegment is Segment for a spec whose hash and output version were decided
+// when its playback began: a job it starts is of that output version, which
+// only a worker making that output takes, whatever this build makes.
+func (j *Jobs) PlanSegment(ctx context.Context, spec playback.Spec, hash string, version int, viewer Viewer, n, startAt int) (*StoredSegment, error) {
 	began := time.Now()
 	var source string
-	seg, err := j.segment(ctx, spec, hash, viewer, n, startAt, &source)
+	seg, err := j.segment(ctx, spec, hash, version, viewer, n, startAt, &source)
 	observeSegment(began, spec.Copy, source, err)
 	return seg, err
 }
 
-// segment is Segment. source says where the segment came from: the store, a job
+// segment is PlanSegment. source says where the segment came from: the store, a job
 // that was running, or a job this request started; the first of them to apply.
-func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, viewer Viewer, n, startAt int, source *string) (*StoredSegment, error) {
+func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, version int, viewer Viewer, n, startAt int, source *string) (*StoredSegment, error) {
 	wake, unsubscribe := j.Hub.Subscribe(segmentHint(hash))
 	defer unsubscribe()
 	ticker := time.NewTicker(pollInterval)
@@ -443,7 +478,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, vie
 			}
 			var created bool
 			err := db.Retry(ctx, j.Pool, func() (err error) {
-				job, created, err = j.ensure(ctx, spec, hash, viewer.PlaySessionID, n, start)
+				job, created, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start)
 				return
 			})
 			if err != nil {
@@ -464,7 +499,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, vie
 			}
 			// A job waited for a worker only while Postgres was there to take it.
 			state.Age -= db.Of(j.Pool).Total() - awayAtJob
-			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, state) }); err != nil {
+			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, version, state) }); err != nil {
 				return nil, err
 			}
 			if state.State == "queued" && state.Age > orDefault(j.QueueTimeout, queueTimeout)/2 {
@@ -538,7 +573,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, vie
 // than the queue timeout; the player gives up on a request after 10 seconds, so
 // it must hear before then. Until then the job waits, worker or not, so a
 // replacement for a restarting worker can take it. It returns nil if it can wait.
-func (j *Jobs) queuedTooLong(ctx context.Context, job int64, state jobState) error {
+func (j *Jobs) queuedTooLong(ctx context.Context, job int64, version int, state jobState) error {
 	if state.State != "queued" || state.Age <= orDefault(j.QueueTimeout, queueTimeout) {
 		return nil
 	}
@@ -550,7 +585,7 @@ func (j *Jobs) queuedTooLong(ctx context.Context, job int64, state jobState) err
 	var workers, versionWorkers int
 	err := j.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE output_version = $2) FROM transcode_nodes
 		WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $1)`,
-		liveTiming("counted").Seconds(), playback.OutputVersion).Scan(&workers, &versionWorkers)
+		liveTiming("counted").Seconds(), version).Scan(&workers, &versionWorkers)
 	if err != nil {
 		return err
 	}
@@ -623,6 +658,11 @@ func orDefault(d, fallback time.Duration) time.Duration {
 // viewer's job or starts its own; that one stops at its next heartbeat. Other
 // viewers' jobs, and any a viewer has lately used, are left running.
 func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner string, n, start int) (int64, bool, error) {
+	return j.ensureVersion(ctx, spec, hash, playback.OutputVersion, owner, n, start)
+}
+
+// ensureVersion is ensure for a job of the output version.
+func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int) (int64, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return 0, false, err
@@ -670,12 +710,22 @@ func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner strin
 			// maxRestarts fresh jobs have all failed within failureMemory, across
 			// requests as well as within one. A helper's failure is not remembered:
 			// the viewer's own job is tried, and fails too if the film is broken.
+			// A worker's own fault is no memory of the spec's: only the viewer whose
+			// jobs it ended that often within workerFaultMemory stops asking, so that
+			// a fault that stays ends the playback and never holds it waiting, and
+			// another play tries again. A copy's failure for its film's own reason is
+			// counted against the film (copy_failures): the viewer it ended starts no
+			// other job, and another play is another attempt.
 			err := tx.QueryRow(ctx, `SELECT error FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed' AND NOT helper
-				AND (NOT again OR (SELECT count(*) FROM transcode_jobs fresh WHERE fresh.spec_hash = transcode_jobs.spec_hash
-					AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again
-					AND fresh.ended_at > now() - make_interval(secs => $2)) >= $3)
-				AND ended_at > now() - make_interval(secs => $2) ORDER BY id DESC LIMIT 1`,
-				hash, failureMemory.Seconds(), maxRestarts+1).Scan(&failure)
+				AND ((fault IS NULL AND ended_at > now() - make_interval(secs => $2) AND (NOT again OR (SELECT count(*) FROM transcode_jobs fresh WHERE fresh.spec_hash = transcode_jobs.spec_hash
+						AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again AND fresh.fault IS NULL
+						AND fresh.ended_at > now() - make_interval(secs => $2)) >= $3))
+					OR (fault = 'film' AND owner = $4 AND ended_at > now() - make_interval(secs => $2))
+					OR (fault = 'worker' AND owner = $4 AND (SELECT count(*) FROM transcode_jobs fresh WHERE fresh.spec_hash = transcode_jobs.spec_hash
+						AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.fault = 'worker' AND fresh.owner = $4
+						AND fresh.ended_at > now() - make_interval(secs => $5)) >= $3))
+				ORDER BY id DESC LIMIT 1`,
+				hash, failureMemory.Seconds(), maxRestarts+1, owner, workerFaultMemory.Seconds()).Scan(&failure)
 			if err == nil {
 				return FailedError{"the last attempt failed: " + failure}
 			}
@@ -709,7 +759,7 @@ func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner strin
 			return err
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost)
-			VALUES ($1, $2, $3, $4, $4, $5, $6) RETURNING id`, hash, raw, owner, start, playback.OutputVersion, spec.Cost()).Scan(&id)
+			VALUES ($1, $2, $3, $4, $4, $5, $6) RETURNING id`, hash, raw, owner, start, version, spec.Cost()).Scan(&id)
 		if err != nil {
 			return err
 		}

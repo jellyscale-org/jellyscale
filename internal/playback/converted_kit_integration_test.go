@@ -1,0 +1,234 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"jellyscale/internal/testenv/servertest"
+)
+
+var (
+	// hlsLink is the link of a playback sent as an HLS stream.
+	hlsLink = regexp.MustCompile(`^/api/stream/v1/playbacks/[A-Za-z0-9_-]{43}/main\.m3u8$`)
+	mp4Link = regexp.MustCompile(`^/api/stream/v1/playbacks/[A-Za-z0-9_-]{43}/film\.mp4$`)
+)
+
+// mp4Browser is a browser's statement: it plays H.264 and stereo AAC, from an
+// MP4 file or over HLS, and only a file's default sound.
+func mp4Browser() map[string]any {
+	return map[string]any{
+		"delivery": []string{"file", "hls"},
+		"file":     map[string]any{"containers": []string{"mp4"}, "choosesAudio": false, "subtitles": []string{}},
+		"video":    phone()["video"],
+		"audio":    []map[string]any{{"codec": "aac", "maxChannels": 2}},
+	}
+}
+
+// surround is an H.264 film of seconds, a keyframe every 2 s, with one 5.1 AC-3
+// sound track, in a container of the extension.
+func surround(t *testing.T, extension, color string, seconds int) []byte {
+	t.Helper()
+	return made(t, extension, "-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=320x180:rate=24:duration=%d", color, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds), "-ac", "6", "-c:a", "ac3",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0")
+}
+
+// stereo is surround with one stereo AAC track.
+func stereo(t *testing.T, extension, color string, seconds int) []byte {
+	t.Helper()
+	return made(t, extension, "-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=320x180:rate=24:duration=%d", color, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds), "-ac", "2", "-c:a", "aac",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0")
+}
+
+// converted is what an app keeps of a Play answer sent as an HLS stream.
+type converted struct {
+	ID            string `json:"id"`
+	VersionID     string `json:"versionId"`
+	Delivery      string `json:"delivery"`
+	Link          string `json:"link"`
+	StartMs       int64  `json:"startMs"`
+	StreamStartMs *int64 `json:"streamStartMs"`
+}
+
+// playedConverted asks to play and fails the check unless it plays as an HLS stream.
+func (deploy *rig) playedConverted(request map[string]any) converted {
+	deploy.t.Helper()
+	var got converted
+	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
+	if got.Delivery != "hls" || !hlsLink.MatchString(got.Link) || got.StreamStartMs == nil {
+		deploy.t.Fatalf("played %+v, want an HLS stream with its start", got)
+	}
+	return got
+}
+
+// in is a name in the playback's folder.
+func (playing converted) in(name string) string {
+	return path.Dir(playing.Link) + "/" + name
+}
+
+// segmentNames are the names a stream's playlist lists, its init segment first.
+func (deploy *rig) segmentNames(playing converted) []string {
+	deploy.t.Helper()
+	master := fetch(deploy.t, deploy.base, playing.Link, nil)
+	if master.status != http.StatusOK || master.header.Get("Content-Type") != "application/vnd.apple.mpegurl" {
+		deploy.t.Fatalf("the playlist: %d %s %s", master.status, master.header.Get("Content-Type"), master.body)
+	}
+	variant := ""
+	for _, line := range strings.Split(string(master.body), "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			variant = line
+		}
+	}
+	media := fetch(deploy.t, deploy.base, playing.in(variant), nil)
+	if media.status != http.StatusOK {
+		deploy.t.Fatalf("the stream's playlist %s: %d %s", variant, media.status, media.body)
+	}
+	folder := path.Dir(variant)
+	var names []string
+	for _, line := range strings.Split(string(media.body), "\n") {
+		if uri, ok := strings.CutPrefix(line, `#EXT-X-MAP:URI="`); ok {
+			names = append(names, folder+"/"+strings.TrimSuffix(uri, `"`))
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, "#") {
+			names = append(names, folder+"/"+line)
+		}
+	}
+	return names
+}
+
+// segment asks for one name of the playback's folder until it is answered with
+// something other than unavailable, as a player retries a passing wait.
+func (deploy *rig) segment(playing converted, name string) answer {
+	deploy.t.Helper()
+	deadline := time.Now().Add(hangBound)
+	for {
+		got := fetch(deploy.t, deploy.base, playing.in(name), nil)
+		if got.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(time.Duration(max(1, retryAfter(got))) * time.Second)
+	}
+}
+
+func retryAfter(got answer) int {
+	seconds, _ := strconv.Atoi(got.header.Get("Retry-After"))
+	return seconds
+}
+
+// whole is the stream as a player gets it: its init segment and every segment.
+func (deploy *rig) whole(playing converted) []byte {
+	deploy.t.Helper()
+	var joined []byte
+	for _, name := range deploy.segmentNames(playing) {
+		got := deploy.segment(playing, name)
+		if got.status != http.StatusOK || got.header.Get("Content-Type") != "video/mp4" {
+			deploy.t.Fatalf("%s: %d %s", name, got.status, got.body)
+		}
+		joined = append(joined, got.body...)
+	}
+	return joined
+}
+
+// probed is ffprobe's answer for one stream of a file: entries are
+// show_entries' list, and the answer one line per packet or stream.
+func probed(t *testing.T, content []byte, selected, entries string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "probed")
+	if err := os.WriteFile(file, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", selected, "-show_entries", entries, "-of", "csv=p=0", file).Output()
+	if err != nil {
+		t.Fatalf("ffprobe %s %s: %v", selected, entries, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// sql runs a statement on the installation's database, as an operator could.
+func (deploy *rig) sql(statement string, args ...any) {
+	deploy.t.Helper()
+	servertest.RunSQL(deploy.t, deploy.db.Name, statement, args...)
+}
+
+// madePath is where the installation keeps what it makes, on disk.
+func (deploy *rig) madePath() string {
+	deploy.t.Helper()
+	for _, line := range deploy.lines {
+		if made, ok := strings.CutPrefix(line, "location.made.path = "); ok {
+			return made
+		}
+	}
+	deploy.t.Fatal("the installation keeps what it makes nowhere on disk")
+	return ""
+}
+
+// anotherWorker starts one more worker, with the extra environment on top of the
+// installation's.
+func (deploy *rig) anotherWorker(extra ...string) *servertest.Process {
+	deploy.t.Helper()
+	var env []string
+	for _, variable := range deploy.env {
+		name, _, _ := strings.Cut(variable, "=")
+		if !slices.ContainsFunc(extra, func(each string) bool { return strings.HasPrefix(each, name+"=") }) {
+			env = append(env, variable)
+		}
+	}
+	env = append(env, extra...)
+	worker := servertest.Start(deploy.t, env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
+	deploy.outputs = append(deploy.outputs, worker.Out())
+	worker.Await(deploy.t, "the worker's ready line", servertest.Text("Ready: jellyscale worker."))
+	servertest.WaitUntil(deploy.t, "the worker to take jobs", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked`) > 1
+	})
+	return worker
+}
+
+// waitForNoWorker waits until no worker is recorded as running.
+func (deploy *rig) waitForNoWorker() {
+	deploy.t.Helper()
+	servertest.WaitUntil(deploy.t, "no worker to be running", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'worker'`) == 0
+	})
+}
+
+// ffmpegStates are the states (R, S, T and so on) of the ffmpeg processes the
+// worker runs, from the kernel's own record.
+func ffmpegStates(t *testing.T, worker *servertest.Process) []string {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states []string
+	for _, entry := range entries {
+		stat, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid ...
+		open, closing := strings.IndexByte(string(stat), '('), strings.LastIndexByte(string(stat), ')')
+		if open < 0 || closing < open {
+			continue
+		}
+		fields := strings.Fields(string(stat)[closing+1:])
+		if string(stat)[open+1:closing] != "ffmpeg" || len(fields) < 2 || fields[1] != strconv.Itoa(worker.PID()) {
+			continue
+		}
+		states = append(states, fields[0])
+	}
+	return states
+}

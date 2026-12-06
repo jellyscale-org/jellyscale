@@ -18,6 +18,7 @@ import (
 	"jellyscale/internal/db"
 	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
+	"jellyscale/internal/transcode"
 )
 
 func runAPI(args []string) {
@@ -77,7 +78,7 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.People = signIns
-	playbacks := &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence)}
+	playbacks := &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence), Making: &transcode.Jobs{Pool: pool}}
 	dependencies.Playback = playbacks
 
 	fillSortFacts(context.Background(), pool)

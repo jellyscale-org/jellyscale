@@ -48,6 +48,10 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 		return
 	}
 	plan := link.Plan
+	if plan.Delivery == "hls" {
+		server.refuse(writer, "not-offered", "")
+		return
+	}
 	if params["file"] != "film"+plan.Extension {
 		server.refuse(writer, string(playback.Ended), "")
 		return

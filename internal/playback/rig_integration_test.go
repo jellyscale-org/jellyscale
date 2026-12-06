@@ -180,6 +180,12 @@ func newRig(t *testing.T, options ...rigOption) *rig {
 	for _, option := range options {
 		option(deploy)
 	}
+	// What the roles said explains a failure.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(deploy.logs())
+		}
+	})
 	return deploy
 }
 

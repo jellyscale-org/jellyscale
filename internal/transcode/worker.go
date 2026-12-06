@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -76,6 +77,11 @@ type Worker struct {
 	// NoHelpers stops this worker's jobs from asking for helpers. It does not
 	// stop it from running helpers other workers asked for.
 	NoHelpers bool
+	// Locations is the fingerprint of the films locations the worker declares,
+	// kept on its row so that workers that declare different ones are seen.
+	Locations string
+	// NoSweep keeps everything made: the sweep removes nothing.
+	NoSweep bool
 	// Retention is how long a spec's segments stay after its last request.
 	Retention time.Duration
 	// Budget is the most bytes the transcode store may hold, and 0 is no budget
@@ -113,6 +119,8 @@ type Worker struct {
 	capacity capacityLearning
 	// freed wakes Run when a job ends, which frees cores for the next claim.
 	freed chan struct{}
+	// faultedAt is when a job of the worker last failed for the worker's own fault, in Unix nanoseconds.
+	faultedAt atomic.Int64
 
 	idOnce sync.Once
 	// held ends when the worker's row is found gone, and is nil before the first
@@ -145,7 +153,9 @@ func (w *Worker) Run(ctx context.Context) {
 	w.freed = make(chan struct{}, 1)
 	var running sync.WaitGroup
 	defer running.Wait()
-	go w.sweepLoop(ctx)
+	if !w.NoSweep {
+		go w.sweepLoop(ctx)
+	}
 	running.Add(1)
 	go func() {
 		defer running.Done()
@@ -158,7 +168,9 @@ func (w *Worker) Run(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		jobCtx, held := w.jobContext()
-		if held {
+		// A worker whose own fault has just failed a job leaves the next to another worker, which takes it at
+		// once; with no other, it takes it itself after the rest, when a fault that passes may have passed.
+		if held && time.Since(time.Unix(0, w.faultedAt.Load())) >= faultRest {
 			job, ok, err := w.claimIn(ctx, sessionOf(jobCtx))
 			if err != nil && ctx.Err() == nil {
 				w.Log.Error("claiming a transcode job failed", "error", err)
@@ -184,6 +196,10 @@ func (w *Worker) Run(ctx context.Context) {
 		}
 	}
 }
+
+// faultRest is how long a worker claims nothing after a job of its own failed for the worker's own fault. It is
+// well under the queue's wait, so the fresh job of a lone worker is still taken.
+const faultRest = 2 * time.Second
 
 // freeCores tells Run that a job has ended.
 func (w *Worker) freeCores() {
@@ -456,7 +472,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 			log.Error("the film's keyframe index is wrong; it is re-encoded from now on", "source", job.Spec.Source, "error", err)
 		}
 	}
-	state, reason, again := "done", "", false
+	state, reason, fault, again := "done", "", "", false
 	switch {
 	case left:
 		// Its row was written cancelled before its ffmpeg was ended, and what it stored stays.
@@ -473,8 +489,15 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 			log.Info("transcode interrupted", "reason", reason)
 		} else {
 			jobsEnded.WithLabelValues("failed").Inc()
-			again = notTheFiles(err)
-			log.Error("transcode failed", "error", err, "again", again)
+			fault, again = whose(err, w.Scratch)
+			// Only a copy's failures are counted against its film; any other job's stay the spec's.
+			if fault == faultFilm && (!job.Spec.Copy || job.Helper) {
+				fault = ""
+			}
+			if fault == faultWorker {
+				w.faultedAt.Store(time.Now().UnixNano())
+			}
+			w.logFailure(log, err, fault, again)
 		}
 	}
 	// A fresh context: ctx may be why we stopped.
@@ -483,9 +506,16 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
 	if _, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
-		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5
-		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again); err != nil {
+		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, '')
+		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault); err != nil {
 		log.Error("recording the end of a transcode job failed", "error", err)
+	}
+	// A copy that fails for the film's own reason is counted against this version of the film, and
+	// refused at Play from FilmAttempts. Any other failure is never the film's.
+	if fault == faultFilm {
+		if err := rememberCopyFailure(finish, w.Pool, job, reason); err != nil {
+			log.Error("remembering a copy's failure failed", "error", err)
+		}
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
 }
@@ -620,7 +650,10 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	read := &readWatch{}
 	// However the job ends: ffmpeg may take a refused read for the film's end.
-	defer func() { w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure())) }()
+	defer func() {
+		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
+		ended = filesOwn(ended, read.failure(), w.Scratch)
+	}()
 	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, source.ETag, read.fail)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
@@ -902,6 +935,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						return false, nil // The exit path judges it, if it is the one cut short.
 					}
 				}
+				if gather == nil {
+					// A joined segment is made of fragments each found whole; this one is as ffmpeg left it.
+					if err := keptFile(name, "moof", "mdat"); err != nil {
+						return false, err
+					}
+				}
 				if err := w.upload(ctx, job, next, name); err != nil {
 					return false, err
 				}
@@ -1013,6 +1052,12 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				if feed != nil && feed.cause() != nil {
 					return fromStore(source.AssetStoreURI, feed.cause())
 				}
+				if err == nil {
+					// ffmpeg exits like this with its working folder full too: nothing more of the run is stored.
+					if lost := playlistKept(dir); lost != nil {
+						return lost
+					}
+				}
 				caughtUp, uploadErr := upload(true)
 				// What ffmpeg made waits for Postgres, until the keeper gives the job up.
 				for errors.Is(uploadErr, errWaiting) && ctx.Err() == nil {
@@ -1024,7 +1069,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					uploadErr = fmt.Errorf("%w: %v", errInterrupted, uploadErr)
 				}
 				if err != nil {
-					return fmt.Errorf("ffmpeg: %w: %s", err, stderr.String())
+					return ffmpegExit{err, stderr.String()}
 				}
 				if uploadErr != nil {
 					return fmt.Errorf("%w: %s", uploadErr, stderr.String())
@@ -1041,7 +1086,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				// A cut input can end exactly between two segments, leaving no
 				// partial one to notice.
 				if next < layout.Count() && !caughtUp {
-					return fmt.Errorf("the input ended early: ffmpeg stopped after segment %d of %d: %s", next-1, layout.Count(), stderr.String())
+					return fmt.Errorf("%w: ffmpeg stopped after segment %d of %d: %s", errEndedEarly, next-1, layout.Count(), stderr.String())
 				}
 				return nil
 			case <-poll.C:
@@ -1124,7 +1169,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					progressed, progressAt = next, time.Now()
 				} else if since := time.Since(progressAt); since > orDefault(w.Stall, 30*time.Second) {
 					stop("ffmpeg has stalled")
-					return fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String())
+					// A tool that stands still says nothing of the film. The viewer has waited long enough to be told.
+					return &workerFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String()), once: true}
 				}
 			case <-ctx.Done():
 				if cause := context.Cause(ctx); errors.Is(cause, errInterrupted) {
@@ -1244,7 +1290,7 @@ func wholeSegment(dir, name string, n int, layout playback.Layout) bool {
 // ended early, which it does without an error when the read fails midway.
 func checkLast(dir string, n int, layout playback.Layout) error {
 	if n < layout.Count()-1 {
-		return fmt.Errorf("the input ended early: ffmpeg stopped after segment %d of %d", n, layout.Count())
+		return fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n, layout.Count())
 	}
 	if n > layout.Count()-1 {
 		return nil
@@ -1260,9 +1306,39 @@ func checkLast(dir string, n int, layout playback.Layout) error {
 		}
 	}
 	if _, ticks := layout.Segment(n); math.Abs(length-float64(ticks)/ticksPerSecond) > 1.5 {
-		return fmt.Errorf("the input ended early: the last segment is %.2fs, not %.2fs", length, float64(ticks)/ticksPerSecond)
+		return fmt.Errorf("%w: the last segment is %.2fs, not %.2fs", errEndedEarly, length, float64(ticks)/ticksPerSecond)
 	}
 	return nil
+}
+
+// playlistKept says whether the playlist of an ffmpeg that exited by itself is the whole one it wrote: its
+// last line ends the list. A working folder that filled leaves it cut short or empty, and ffmpeg exits as
+// if nothing happened.
+func playlistKept(dir string) error {
+	text, err := os.ReadFile(filepath.Join(dir, "index.m3u8"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // ffmpeg wrote none: a run that made nothing, which is judged as one.
+	}
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(strings.TrimSpace(string(text)), "#EXT-X-ENDLIST") {
+		return notKept("index.m3u8", fmt.Sprintf("its %d bytes do not end the list", len(text)))
+	}
+	return nil
+}
+
+// logFailure says a job failed and, when it is known, whose fault it was, so that an operator tells a worker
+// at fault from a film at fault.
+func (w *Worker) logFailure(log *slog.Logger, err error, fault string, again bool) {
+	switch fault {
+	case faultWorker:
+		log.Error("transcode failed", "fault", "this worker, not the film: no film is refused for it", "worker", w.ID, "error", err, "again", again)
+	case faultFilm:
+		log.Error("transcode failed", "fault", "the film: Play refuses it once this has happened "+strconv.Itoa(FilmAttempts)+" times", "error", err, "again", again)
+	default:
+		log.Error("transcode failed", "error", err, "again", again)
+	}
 }
 
 // measuredSpeed is the job's speed, unless it is paused at its lead limit,
@@ -1307,7 +1383,7 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 	// A put can take longer than a lease while its bytes move, and the lease is
 	// kept meanwhile, so each put is fenced on its own: one check at the start of
 	// the upload would be a lease old by the time of the next put.
-	put := func(key, file string) error {
+	put := func(key, file string, kinds ...string) error {
 		turnFrom(ctx)
 		ownedUntil, err := w.keeper().fence(ctx, leaseID{id: job.ID})
 		if err != nil {
@@ -1316,10 +1392,16 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 		if !time.Now().Before(ownedUntil) {
 			return fmt.Errorf("%w: the lease ran out before the segment could be stored", errInterrupted)
 		}
+		// Only what this worker may still store is looked at: a job lost is interrupted, whatever its files.
+		if len(kinds) > 0 {
+			if err := keptFile(file, kinds...); err != nil {
+				return err
+			}
+		}
 		return w.put(ctx, key, file)
 	}
 	if n == job.Start {
-		if err := put(SegmentKey(job.Hash, -1), filepath.Join(filepath.Dir(name), "init.mp4")); err != nil {
+		if err := put(SegmentKey(job.Hash, -1), filepath.Join(filepath.Dir(name), "init.mp4"), "ftyp", "moov"); err != nil {
 			return err
 		}
 	}

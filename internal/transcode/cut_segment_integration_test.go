@@ -661,8 +661,12 @@ func TestAnInputThatEndsEarlyNeverLeavesACutShortSegmentStored(t *testing.T) {
 						t.Errorf("%d jobs %v, want exactly one: a file that ends early is not made again within failureMemory", len(cr.states), cr.states)
 					}
 					reason, err := cr.other.Unavailable(context.Background(), cr.r.spec, cr.r.user, "device")
-					if err != nil || !strings.Contains(reason, "the last attempt failed") || !strings.Contains(reason, "the input ended early") {
-						t.Errorf("PlaybackInfo refuses the spec with %q, %v, want the memory of the failure", reason, err)
+					remembered := strings.Contains(reason, "the last attempt failed") && strings.Contains(reason, "the input ended early")
+					// A copy's is counted against its film instead, and the spec is not refused for it.
+					counted := cr.r.count(t, "SELECT count(*) FROM copy_failures WHERE failure LIKE '%the input ended early%'")
+					if err != nil || remembered == c.copied || (counted == 1) != c.copied {
+						t.Errorf("PlaybackInfo refuses the spec with %q, %v, and %d films are counted as having failed; want the memory of the failure, or for a copy the count",
+							reason, err, counted)
 					}
 				}
 				for _, state := range cr.states {

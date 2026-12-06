@@ -55,11 +55,6 @@ func (node WorkerNode) Register(ctx context.Context, pool *pgxpool.Pool) error {
 	})
 }
 
-// Renew says the worker is still running.
-func (node WorkerNode) Renew(ctx context.Context, pool *pgxpool.Pool) error {
-	return node.report(ctx, pool)
-}
-
 func (node WorkerNode) report(ctx context.Context, conn execer) error {
 	_, err := conn.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, locations, output_version) VALUES ($1, 'worker', $2, $3, $4)
 		ON CONFLICT (id) DO UPDATE SET seen_at = now()`, node.ID, node.Made, node.Films, playback.OutputVersion)

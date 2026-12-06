@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"regexp"
 	"time"
 
@@ -117,18 +118,43 @@ func (service *Service) End(ctx context.Context, deviceID, playbackID string) er
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	_, err := service.Pool.Exec(ctx, `UPDATE playbacks SET
+	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET
 			ended_because = CASE WHEN `+liveSQL(3)+` THEN 'ended' ELSE 'silent' END,
 			ended_at = CASE WHEN `+liveSQL(3)+` THEN now() ELSE `+silentEndSQL(3)+` END
-		WHERE id = $1::uuid AND device_id = $2::uuid AND ended_at IS NULL`,
+		WHERE id = $1::uuid AND device_id = $2::uuid AND ended_at IS NULL
+		RETURNING profile_id::text`,
 		playbackID, deviceID, service.silenceMs())
+	if err != nil {
+		return err
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, profileID := range ended {
+		service.stopWork(ctx, playbackID, profileID, deviceID)
+	}
 	return err
+}
+
+// stopWork ends at once what Making does for the playback and nobody else
+// watches. A failure leaves the work to end when nobody asks for it.
+func (service *Service) stopWork(ctx context.Context, playbackID, profileID, deviceID string) {
+	if service.Making == nil {
+		return
+	}
+	if err := service.Making.Stop(ctx, profileID, playbackID, deviceID, ""); err != nil {
+		slog.Warn("stopping an ended playback's conversion failed; it ends when nobody asks for it", "error", err)
+	}
 }
 
 // Link is the live playback a link opens, and what it may send.
 type Link struct {
 	PlaybackID string
+	ProfileID  string
+	DeviceID   string
 	Plan       Plan
+	// PositionMs is where the playback last moved, on the version's clock.
+	PositionMs int64
+	// StoreFailing is whether its requests have found the made location failing.
+	StoreFailing bool
 }
 
 // OpenLink is the playback the link secret opens: Ended unless it is live and
@@ -141,11 +167,12 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var link Link
-	var deviceID string
 	var plan []byte
 	var live bool
-	err := service.Pool.QueryRow(ctx, `SELECT id::text, device_id::text, plan, `+liveSQL(2)+`
-		FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).Scan(&link.PlaybackID, &deviceID, &plan, &live)
+	err := service.Pool.QueryRow(ctx, `SELECT id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
+			COALESCE(position_ms, file_start_ms), store_failing_since IS NOT NULL
+		FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
+		Scan(&link.PlaybackID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Link{}, Ended
 	}
@@ -155,29 +182,45 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	if !live {
 		return Link{}, Ended
 	}
-	signedIn, err := people.DeviceSignedIn(ctx, service.Pool, deviceID)
+	signedIn, err := people.DeviceSignedIn(ctx, service.Pool, link.DeviceID)
 	if err != nil {
 		return Link{}, err
 	}
 	if !signedIn {
 		return Link{}, Ended
 	}
-	return link, json.Unmarshal(plan, &link.Plan)
+	if err := json.Unmarshal(plan, &link.Plan); err != nil {
+		return Link{}, err
+	}
+	// A newer replica's plan: a retry reaches one that reads it.
+	if link.Plan.Revision > planRevision {
+		return Link{}, WaitAgain
+	}
+	return link, nil
 }
 
-// EndBecause ends a live playback for what its link found: FilmChanged or FilmGone.
+// EndBecause ends a live playback for what its link found: FilmChanged,
+// FilmGone or ConversionStopped.
 func (service *Service) EndBecause(ctx context.Context, playbackID string, reason Refusal) error {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	_, err := service.Pool.Exec(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
-		WHERE id = $1::uuid AND `+liveSQL(3), playbackID, string(reason), service.silenceMs())
+	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
+		WHERE id = $1::uuid AND `+liveSQL(3)+` RETURNING profile_id::text, device_id::text`, playbackID, string(reason), service.silenceMs())
+	if err != nil {
+		return err
+	}
+	type ended struct{ ProfileID, DeviceID string }
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ended])
+	for _, each := range found {
+		service.stopWork(ctx, playbackID, each.ProfileID, each.DeviceID)
+	}
 	return err
 }
 
 // endedBecause is the refusal a report gets for how its playback ended.
 func endedBecause(because string) Refusal {
 	switch Refusal(because) {
-	case FilmChanged, FilmGone:
+	case FilmChanged, FilmGone, ConversionStopped:
 		return Refusal(because)
 	}
 	return Ended

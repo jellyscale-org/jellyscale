@@ -5,9 +5,9 @@
 #   3. "all", or "only:" and the packages (./dir) of the integration shard "rest" whose
 #      tests a pull request runs: nothing after "only:" runs no package of rest
 #   4. "run: <why>" or "skip: <why>", for the browser tier on a pull request
-#   5. "blocking: <why>" or "advisory: <why>", for a red engine shard: blocking when the
-#      change touches internal/transcode/ (any path under it, deleted ones too), or when
-#      that can't be told
+#   5. "blocking: <why>", for a red engine shard: always, since the server sends what the
+#      engine makes to viewers (D-20261204-engine-checks-advisory has ended). CI still reads
+#      an "advisory: <why>" line, which no change gives now.
 # Documents are .claude/, docs/ and Markdown anywhere: the application and its
 # tests read none of them. A .go file, and anything under testdata/, is never one.
 # All *.md and docs/ count so by name alone: a future //go:embed of a Markdown file would
@@ -61,7 +61,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' file; do
   kind=code
   changed+=("$status $file")
 done <"$list"
-[[ -n $engine_touched ]] || engine_touched="advisory: the change touches nothing under internal/transcode/"
+[[ -n $engine_touched ]] || engine_touched="blocking: the server sends what the engine makes to viewers"
 if [[ $kind != code ]]; then
   printf '%s\nskip: only documents changed\nonly:\nskip: only documents changed\n%s\n' "$kind" "$engine_touched"
   exit 0

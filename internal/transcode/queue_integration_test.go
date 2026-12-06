@@ -104,8 +104,8 @@ func TestStoreMismatchIsFoundInTheNodes(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	j := r.jobs(t)
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots) VALUES
-		('w', 'worker', 'file:///var/segments', 2), ('a', 'api', 's3://bucket/segments', 0)`); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, output_version) VALUES
+		('w', 'worker', 'file:///var/segments', 2, $1), ('a', 'api', 's3://bucket/segments', 0, $1)`, playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
 	reason, err := j.Unavailable(ctx, r.spec, "", "")
@@ -184,7 +184,8 @@ func TestChangingStreamIsNotRefusedByTheViewersOwnJob(t *testing.T) {
 }
 
 // ffmpeg that hangs holds its lease for as long as the worker lives, so the
-// worker has to fail the job itself, and the viewer gets an answer.
+// worker has to fail the job itself, and the viewer gets an answer. A tool
+// that stands still is its worker's fault: the spec is offered as before.
 func TestHungFFmpegFailsTheJob(t *testing.T) {
 	testenv.FFmpeg(t)
 	film(t)
@@ -205,8 +206,11 @@ func TestHungFFmpegFailsTheJob(t *testing.T) {
 	if time.Since(began) > 15*time.Second {
 		t.Fatalf("took %v", time.Since(began))
 	}
-	if reason, _ := j.Unavailable(context.Background(), r.spec, "", ""); !strings.Contains(reason, "failed") {
-		t.Fatalf("PlaybackInfo keeps offering the hung stream: %q", reason)
+	if reason, err := j.Unavailable(context.Background(), r.spec, "", ""); err != nil || reason != "" {
+		t.Errorf("the spec is refused for its worker's hung tool: %q, %v", reason, err)
+	}
+	if faults := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault = 'worker' AND NOT again"); faults != 1 {
+		t.Errorf("%d jobs failed as their worker's fault with no fresh job, want the hung one", faults)
 	}
 }
 
@@ -421,7 +425,7 @@ func TestSweepingADeadWorkersJobDoesNotRefuseTheSpec(t *testing.T) {
 	r := newRig(t, nil)
 	j := r.jobs(t)
 	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots) VALUES ('w', 2)"); err != nil {
+	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots, output_version) VALUES ('w', 2, $1)", playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version)

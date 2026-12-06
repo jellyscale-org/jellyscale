@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
 	"jellyscale/internal/place"
+	"jellyscale/internal/spec"
 )
 
 // Who starts a playback: People's device and profile.
@@ -39,6 +41,9 @@ type Started struct {
 	TitleID   string
 	VersionID string
 	Chosen    *Chosen
+	// Delivery is file, the file as it is, or hls, its picture as it is and
+	// the rest converted.
+	Delivery string
 	// Secret opens the playback's link. It is stored only as its hash.
 	Secret      string
 	Extension   string
@@ -46,9 +51,23 @@ type Started struct {
 	LengthMs    int64
 	FileStartMs int64
 	StartMs     int64
-	Picture     PictureSent
-	Audio       []TrackSent
-	Subtitles   []TrackSent
+	// StreamStartMs is, with hls, the version's time at the player's position 0.
+	StreamStartMs *int64
+	Picture       PictureSent
+	Sound         SoundSent
+	Why           []string
+	Audio         []TrackSent
+	Subtitles     []TrackSent
+}
+
+// SoundSent is how the default sound reaches the player: as it is or
+// converted, and with hls the codec and channels it has and the film's own.
+type SoundSent struct {
+	Sent         string
+	Codec        string
+	Channels     int
+	FilmCodec    string
+	FilmChannels int
 }
 
 // Chosen is the version that was asked for and didn't play, and why.
@@ -67,32 +86,63 @@ type PictureSent struct {
 // TrackSent is how one track of the version reaches the player.
 type TrackSent struct {
 	TrackID   string
-	Delivery  string // in-file or unavailable.
+	Delivery  string // in-file, in-stream or unavailable.
 	FileOrder *int   // Its place among the file's tracks of its kind; nil for one beside the film.
 	Reason    string // Why it is unavailable.
 }
 
+// planRevision is the shape of the plans this build writes and reads. A plan
+// of a later shape is never read as this one.
+const planRevision = 1
+
 // Plan is what a playback's link may send: one copy, at the version of its file
-// that was checked.
+// that was checked, as it is, or with hls the streams made from it.
 type Plan struct {
+	Revision  int    `json:"revision,omitempty"`
+	Delivery  string `json:"delivery,omitempty"` // "" or file, else hls.
 	Location  string `json:"location"`
 	Key       string `json:"key"`
 	Token     string `json:"token"`
 	Size      int64  `json:"size"`
 	Extension string `json:"extension"`
 	MimeType  string `json:"mimeType"`
+	// CopyID and StartMs, with hls: the copy the streams are made from, and
+	// where the playback started on the version's clock.
+	CopyID  string                `json:"copyId,omitempty"`
+	StartMs int64                 `json:"startMs,omitempty"`
+	Streams map[string]PlanStream `json:"streams,omitempty"`
 }
 
-// candidate is one version and whether it plays now on this device.
+// PlanStream is one stream of a converted playback, as decided at Play and
+// never decided again: what Making makes, under which name and output, from
+// which index.
+type PlanStream struct {
+	Spec          spec.Spec `json:"spec"`
+	Hash          string    `json:"hash"`
+	OutputVersion int       `json:"outputVersion"`
+	ReadingID     string    `json:"readingId"`
+	IndexDigest   string    `json:"indexDigest"`
+	StreamStartMs int64     `json:"streamStartMs"`
+	// Variant is what the playlist above it says of the stream.
+	Variant string `json:"variant"`
+}
+
+// pictureStream is the name of the one stream a converted playback has now:
+// its picture with its sound.
+const pictureStream = "p"
+
+// candidate is one version and whether it plays now on this device: as it is,
+// or, with a conversion, its picture as it is and the rest converted.
 type candidate struct {
-	version collection.Version
-	copy    collection.Copy
-	refusal Refusal // "" when it plays as it is.
-	shown   string
+	version    collection.Version
+	copy       collection.Copy
+	refusal    Refusal // "" when it plays.
+	shown      string
+	conversion *conversion
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind.
@@ -103,7 +153,11 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 	if err != nil {
 		return Started{}, err
 	}
-	chosen, asked, err := choose(candidates(request, copies, checking), request.VersionID)
+	all, err := service.candidates(ctx, request, copies, checking)
+	if err != nil {
+		return Started{}, err
+	}
+	chosen, asked, err := service.choose(ctx, who, request, all)
 	if err != nil {
 		return Started{}, err
 	}
@@ -122,8 +176,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 	if err != nil {
 		return Started{}, err
 	}
-	plan, err := json.Marshal(Plan{Location: chosen.copy.Location, Key: chosen.copy.Key, Token: chosen.copy.Token,
-		Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType})
+	plan, err := json.Marshal(planOf(chosen, started))
 	if err != nil {
 		return Started{}, err
 	}
@@ -165,11 +218,22 @@ func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string
 }
 
 // candidates are the title's versions, as its details list them, then those
-// whose only copies are being checked.
-func candidates(request Request, copies []collection.Copy, checking []string) []candidate {
+// whose only copies are being checked. A version the device can't play as it is
+// is weighed for playing with its picture as it is and the rest converted.
+func (service *Service) candidates(ctx context.Context, request Request, copies []collection.Copy, checking []string) ([]candidate, error) {
 	var all []candidate
 	for _, version := range request.Versions {
-		all = append(all, assess(request.Device, version, copies))
+		each := assess(request.Device, version, copies)
+		if each.refusal == DeviceCannotPlay {
+			converted, err := service.converts(ctx, request.Device, version, each.copy)
+			if err != nil {
+				return nil, err
+			}
+			if converted != nil {
+				each.refusal, each.conversion = "", converted
+			}
+		}
+		all = append(all, each)
 	}
 	for _, id := range checking {
 		listed := slices.ContainsFunc(all, func(each candidate) bool { return each.version.ID == id })
@@ -177,7 +241,7 @@ func candidates(request Request, copies []collection.Copy, checking []string) []
 			all = append(all, candidate{version: collection.Version{ID: id}, refusal: NotReady})
 		}
 	}
-	return all
+	return all, nil
 }
 
 func assess(device Device, version collection.Version, copies []collection.Copy) candidate {
@@ -213,26 +277,29 @@ func assess(device Device, version collection.Version, copies []collection.Copy)
 	return each
 }
 
-// choose is the asked version when it plays; otherwise the version that plays
-// with the largest picture, the earliest listed first, and what the asked one
-// was refused for; otherwise the refusal.
-func choose(all []candidate, askedID string) (candidate, *Chosen, error) {
+// choose is the asked version when it can start now, as it is or converted;
+// otherwise the version that plays as it is with the largest picture, then the
+// one that starts converted with the largest, the earliest listed first, and
+// what the asked one was refused for; otherwise the refusal. A conversion that
+// can't start now is refused why.
+func (service *Service) choose(ctx context.Context, who Who, request Request, all []candidate) (candidate, *Chosen, error) {
 	var asked *candidate
-	if askedID != "" {
+	if askedID := request.VersionID; askedID != "" {
 		at := slices.IndexFunc(all, func(each candidate) bool { return each.version.ID != "" && strings.EqualFold(each.version.ID, askedID) })
 		if at < 0 {
 			return candidate{}, nil, VersionNotFound
 		}
 		asked = &all[at]
+		if err := service.startable(ctx, who, request, asked); err != nil {
+			return candidate{}, nil, err
+		}
 		if asked.refusal == "" {
 			return *asked, nil, nil
 		}
 	}
-	var best *candidate
-	for index, each := range all {
-		if each.refusal == "" && (best == nil || pixels(each) > pixels(*best)) {
-			best = &all[index]
-		}
+	best, err := service.best(ctx, who, request, all)
+	if err != nil {
+		return candidate{}, nil, err
 	}
 	switch {
 	case best != nil && asked != nil:
@@ -250,6 +317,51 @@ func choose(all []candidate, askedID string) (candidate, *Chosen, error) {
 	return candidate{}, nil, NotReady
 }
 
+// best is the version that plays as it is with the largest picture, else the
+// one with the largest picture whose conversion starts now. Each conversion
+// asked about and refused keeps why.
+func (service *Service) best(ctx context.Context, who Who, request Request, all []candidate) (*candidate, error) {
+	var best *candidate
+	for index, each := range all {
+		if each.refusal == "" && each.conversion == nil && (best == nil || pixels(each) > pixels(*best)) {
+			best = &all[index]
+		}
+	}
+	if best != nil {
+		return best, nil
+	}
+	order := make([]int, 0, len(all))
+	for index, each := range all {
+		if each.refusal == "" {
+			order = append(order, index)
+		}
+	}
+	slices.SortStableFunc(order, func(left, right int) int { return pixels(all[right]) - pixels(all[left]) })
+	for _, index := range order {
+		if err := service.startable(ctx, who, request, &all[index]); err != nil {
+			return nil, err
+		}
+		if all[index].refusal == "" {
+			return &all[index], nil
+		}
+	}
+	return nil, nil
+}
+
+// startable refuses a conversion that can't start now, with why.
+func (service *Service) startable(ctx context.Context, who Who, request Request, each *candidate) error {
+	if each.refusal != "" || each.conversion == nil {
+		return nil
+	}
+	from, err := service.startFrom(ctx, who, request, each.copy.StartMs)
+	if err != nil {
+		return err
+	}
+	refusal, err := service.admit(ctx, who, each.conversion, from)
+	each.refusal = refusal
+	return err
+}
+
 func pixels(each candidate) int {
 	picture := each.copy.Reading.Picture
 	return picture.Width * picture.Height
@@ -262,18 +374,75 @@ func lengthOf(version collection.Version) int64 {
 	return *version.LengthMs
 }
 
-// answer is how the chosen version plays: every part sent as it is.
+// answer is how the chosen version plays: every part sent as it is, or its
+// picture as it is and the rest converted.
 func answer(request Request, chosen candidate, asked *Chosen, start int64) Started {
 	picture := chosen.copy.Reading.Picture
-	extension, mimeType := fileType(chosen.copy)
-	audio, subtitles := tracksSent(request.Device, chosen.version)
-	return Started{
-		TitleID: request.TitleID, VersionID: chosen.version.ID, Chosen: asked,
-		Extension: extension, MimeType: mimeType,
+	started := Started{
+		TitleID: request.TitleID, VersionID: chosen.version.ID, Chosen: asked, Delivery: "file",
 		LengthMs: lengthOf(chosen.version), FileStartMs: chosen.copy.StartMs, StartMs: start,
 		Picture: PictureSent{Codec: picture.Codec, Width: picture.Width, Height: picture.Height, HDR: picture.HDR(), Shown: chosen.shown},
-		Audio:   audio, Subtitles: subtitles,
+		Sound:   SoundSent{Sent: "as-it-is"}, Why: []string{},
 	}
+	if chosen.conversion == nil {
+		started.Extension, started.MimeType = fileType(chosen.copy)
+		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version)
+		return started
+	}
+	converted := chosen.conversion
+	started.Delivery, started.MimeType = "hls", "application/vnd.apple.mpegurl"
+	started.StreamStartMs = &converted.streamStartMs
+	started.Picture.Shown = shownOverHLS(request.Device, *picture)
+	started.Sound, started.Why = converted.sound, converted.why
+	started.Audio, started.Subtitles = tracksInStream(chosen.version)
+	return started
+}
+
+// shownOverHLS is the range the player shows the picture in over HLS.
+func shownOverHLS(device Device, picture media.Picture) string {
+	video := device.Video
+	if device.HLS != nil && device.HLS.Video != nil {
+		video = device.HLS.Video
+	}
+	for _, each := range video {
+		if shown, ok := each.shows(picture); ok {
+			return shown
+		}
+	}
+	return ""
+}
+
+// tracksInStream lists every track of a converted version: its default sound
+// is the stream's, and every other track can't be sent with it yet.
+func tracksInStream(version collection.Version) (audio, subtitles []TrackSent) {
+	audio, subtitles = []TrackSent{}, []TrackSent{}
+	played, _ := defaultAudio(version)
+	for _, track := range version.Tracks {
+		sent := TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
+		if track.Kind == "audio" && track.ID == played.ID {
+			sent.Delivery, sent.Reason = "in-stream", ""
+		}
+		if track.Kind == "audio" {
+			audio = append(audio, sent)
+			continue
+		}
+		subtitles = append(subtitles, sent)
+	}
+	return audio, subtitles
+}
+
+// planOf is what the playback's link may send.
+func planOf(chosen candidate, started Started) Plan {
+	plan := Plan{Revision: planRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
+		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
+	converted := chosen.conversion
+	if converted == nil {
+		return plan
+	}
+	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
+	plan.Streams = map[string]PlanStream{pictureStream: {Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
+		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant}}
+	return plan
 }
 
 // tracksSent lists every track of the version, each as itself: in the file for

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -298,9 +299,10 @@ func boundaryFrame(seconds, frameDuration float64) int64 {
 // packet is the grid's. The prefix is read the way the run from the start opens it:
 // a seek to 0 trims what comes before 0, which moves the grid of a track that
 // starts a little early.
-func audioGrid(ctx context.Context, input string, spec playback.Spec) (int64, error) {
-	res, err := mediatool.Run(ctx, "ffmpeg", []string{"-nostdin", "-v", "error", "-copyts", "-ss", seconds(0), "-i", input, "-map", "0:" + strconv.Itoa(spec.AudioIndex),
-		"-frames:a", "2", "-c:a", "aac", "-b:a", strconv.FormatInt(spec.AudioBitrate, 10), "-ac", "2", "-ar", strconv.Itoa(audioRate), "-f", "framecrc", "-"}, mediatool.Options{OfTranscode: true})
+func audioGrid(ctx context.Context, input string, spec playback.Spec, before ...string) (int64, error) {
+	args := slices.Concat([]string{"-nostdin", "-v", "error", "-copyts", "-ss", seconds(0)}, before, []string{"-i", input})
+	res, err := mediatool.Run(ctx, "ffmpeg", append(args, "-map", "0:"+strconv.Itoa(spec.AudioIndex),
+		"-frames:a", "2", "-c:a", "aac", "-b:a", strconv.FormatInt(spec.AudioBitrate, 10), "-ac", "2", "-ar", strconv.Itoa(audioRate), "-f", "framecrc", "-"), mediatool.Options{OfTranscode: true})
 	if err != nil {
 		var failed *mediatool.Error
 		if errors.As(err, &failed) && failed.Output != "" {
@@ -434,10 +436,12 @@ func RecodeCommand(ctx context.Context, input string, spec playback.Spec, codec 
 func fragmentCommand(ctx context.Context, input string, spec playback.Spec, codec string, video, audio float64, dir string, cuts []float64) (*exec.Cmd, error) {
 	hasAudio := spec.AudioIndex >= 0
 	recode := spec.Recode != ""
+	// Every tool of the run reads only the film it was given, as a reading does.
+	confined := mediatool.Confined(input, mediatool.FilmFormats)
 	var base, frame float64
 	if video >= 0 {
 		var err error
-		if base, frame, err = sourceTiming(ctx, input); err != nil {
+		if base, frame, err = sourceTiming(ctx, input, confined...); err != nil {
 			return nil, err
 		}
 	}
@@ -458,6 +462,7 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 		rate = nil // The encoder holds the run back.
 	}
 	args = append(args, rate...)
+	args = append(args, confined...)
 	args = append(args, "-i", input)
 	both := spec.AudioCopy != ""
 	// A copied audio is the source's own packets and needs no grid of its own, so
@@ -478,7 +483,7 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	if hasAudio && !both {
 		switch {
 		case hdr && video >= 0:
-			grid, err := audioGrid(ctx, input, spec)
+			grid, err := audioGrid(ctx, input, spec, confined...)
 			if err != nil {
 				return nil, err
 			}
@@ -493,6 +498,7 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 			args = append(args, "-ss", seconds(math.Floor(max(audio-base, 0)/aacFrame)*aacFrame))
 		}
 		args = append(args, rate...)
+		args = append(args, confined...)
 		args = append(args, "-i", input)
 	}
 	args = append(args, "-map", "0:v:0")
@@ -660,8 +666,8 @@ func seconds(v float64) string { return strconv.FormatFloat(v, 'f', 6, 64) }
 
 // sourceTiming returns the source's start time and the duration of one video
 // frame.
-func sourceTiming(ctx context.Context, input string) (base, frameDuration float64, err error) {
-	out, err := ffprobe(ctx, "-select_streams", "v:0", "-show_entries", "format=start_time:stream=r_frame_rate", "-of", "json", input)
+func sourceTiming(ctx context.Context, input string, before ...string) (base, frameDuration float64, err error) {
+	out, err := ffprobe(ctx, append(before, "-select_streams", "v:0", "-show_entries", "format=start_time:stream=r_frame_rate", "-of", "json", input)...)
 	if err != nil {
 		return 0, 0, err
 	}

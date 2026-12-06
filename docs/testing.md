@@ -31,16 +31,16 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 | When | What runs |
 |---|---|
 | A pull request, a change of documents only | Nothing more. With nothing under `.claude/`, not even `lint-and-unit` |
-| A pull request, any other change | `lint-and-unit`; the whole integration tier of each package it changes and of each package whose tests are built from one (the shard `rest`, with only those packages); the engine's twelve shards when it touches what the engine depends on; the browser jobs when it touches what their tests are built from. With the label `ci:full`, what the merge queue runs, with all thirteen shards whatever changed. A red engine shard blocks only when the change touches `internal/transcode/` (below) |
+| A pull request, any other change | `lint-and-unit`; the whole integration tier of each package it changes and of each package whose tests are built from one (the shard `rest`, with only those packages); the engine's twelve shards when it touches what the engine depends on; the browser jobs when it touches what their tests are built from. With the label `ci:full`, what the merge queue runs, with all thirteen shards whatever changed. A red engine shard blocks (below) |
 | The merge queue, a change of documents only | Nothing more. With nothing under `.claude/`, not even `lint-and-unit` |
 | The merge queue, a change that touches nothing the engine depends on | `lint-and-unit`, the integration shard `rest` (every package but `internal/transcode`) and the browser jobs |
-| The merge queue, any other change | `lint-and-unit`, all thirteen integration shards and the browser jobs. A red engine shard blocks only when the change touches `internal/transcode/` (below) |
+| The merge queue, any other change | `lint-and-unit`, all thirteen integration shards and the browser jobs. A red engine shard blocks (below) |
 | A push to `main` | `lint-and-unit` and the CI caches: the change was tested in its merge group |
 | Daily on `main` (02:23 UTC) | Everything, whatever changed. Every red shard fails the run, and a red run is reported in an issue (below) |
 
 - **A pull request sees a failure first; the merge queue still decides.** Its checks run the same jobs and leave the same records as the queue's (the shard records, `integration-logs-<shard>`, `browser-logs-<browser>`), and must pass before it can be queued. The queue then runs every package of `rest` and the browser jobs again, on the exact commit that lands.
 - **A red daily run is a fix to `main` before a new task is built.** It is how a fault the merge queue skipped past is found.
-- **For now, a red engine shard is advisory when the change touches nothing under `internal/transcode/`** (D-20261204-engine-checks-advisory). On a pull request or in the merge queue, the required check `integration` then passes with only engine shards red, once it has checked that `rest` ran every test it had. A red engine shard still blocks a change that touches `internal/transcode/`, or whose diff can't be read (`test/changes.sh`, its fifth line); `rest` always blocks; and the daily run on `main` runs every shard and fails on any. So that nothing fails silently, the job `ci-red` opens the issue `CI: a red engine shard or daily run`, or comments on it while it is open, naming the run, the red shards and their failed tests, for each run with an advisory red shard and each red daily run; never from a fork's pull request. This rule ends before the first change that serves engine output to a viewer, or on 2026-12-18, whichever is first.
+- **A red engine shard blocks every change.** From 2026-12-04 it was advisory for a change that touched nothing under `internal/transcode/` (owner, D-20261204-engine-checks-advisory); that rule ended when the server began sending what the engine makes to viewers. `test/changes.sh`'s fifth line now always says `blocking`. The job `ci-red` still opens the issue `CI: a red engine shard or daily run`, or comments on it while it is open, for each red daily run; never from a fork's pull request.
 - **Documents** are `.claude/`, `docs/` and Markdown anywhere. A `.go` file and anything under `testdata/` never counts as one.
 - **What the engine depends on** is what the compiler says (`go list -deps -test`) that `internal/transcode` and the report program of the test scripts are built from. There is no list to keep: a package the engine starts to import is in it. A package the engine imports counts for every file but its own `_test.go` files; `internal/transcode` and the report program count with their tests. A migration counts, whichever domain it is for. So do `internal/collection` and `internal/db`, which the engine imports.
 - **The engine's shards also run** for a file no Go package owns (`go.mod`, `test/`, `tools/`, `.github/`, `compat/`), for anything under `internal/testenv/`, for a deleted or renamed file, and when the diff or `go list` fails.
@@ -48,7 +48,7 @@ The scripts, shards and CI are described in [engine/test-history.md](engine/test
 - **What a pull request reaches** is worked out the same way, for every package with tests: the compiler's list of what its tests are built from (`go list -deps -test`). A changed `_test.go` file reaches only its own package. A program the code builds with the go command (the server, which `internal/testenv/servertest` builds for the tests that start it) counts as imported by the package that builds it, when the command and its package are written on one line, as `"go", "build"` is; such a line that names no package runs everything, and a command written any other way is not seen. A path no package owns, a deleted or renamed file, and a diff or `go list` that fails run everything, as for the engine. A file one package's tests read from a package they don't import is not seen on the pull request; the merge queue, which runs every package, finds it.
 - **An engine shard runs one test process:** two on a 4-CPU runner starved Postgres and ffmpeg of CPU. `rest` runs four.
 - **A shard with fewer tests than processes** (a pull request's `rest` can be small) runs as one process for each test it shares (`test/integration.sh`).
-- `test/changes.sh <base> <head>` prints the decisions and why, with the checkout at `<head>`. The `changes` job prints them, and the `integration` check says why the twelve shards did not run, which packages `rest` ran and whether a red engine shard blocks, and fails if a shard that had to run left no record or the shards ran fewer tests than the compiler lists for those packages. With engine shards red and advisory, it checks `rest` alone and names the red shards.
+- `test/changes.sh <base> <head>` prints the decisions and why, with the checkout at `<head>`. The `changes` job prints them, and the `integration` check says why the twelve shards did not run, which packages `rest` ran and whether a red engine shard blocks, and fails if a shard that had to run left no record or the shards ran fewer tests than the compiler lists for those packages.
 - This holds while the merge queue requires every queued entry's checks to pass (grouping `ALLGREEN`). If only a group's last entry had to pass, a later change could carry an earlier one's untested engine change into `main`.
 
 ## The browser tier
@@ -95,6 +95,26 @@ These classes of test caused most of the failures that reached the merge queue.
 ## Recording a failure
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
+
+### 2026-12-06: four fixtures did not hold what their checks were about, and failed only in CI
+
+A pull request's run failed two Firefox checks in `internal/playback` and two queue checks in `internal/transcode`; all four had failed before under ffmpeg 6.1 and were taken for failures that were there already.
+
+- Cause, the late-picture fixtures: `-itsoffset 0.5` on an encoded picture gives an MP4 whose picture starts half a second after its sound on ffmpeg 9.1. On ffmpeg 6.1 the MP4 holds twelve repeats of the first frame instead, and its picture starts with its sound (84 frames from 0, where 9.1 writes 72 from 0.5). The server was right to send that file as it is.
+- Cause, the queue fixtures: each registered its worker without an output version, so the row took the column's default, an older version. A conversion is now refused when no worker of the replica's own output version runs, which the fixture's worker was not.
+- Application: not at fault in either.
+- Changed: the late-picture fixtures are made with `-fps_mode vfr`, which keeps the picture's own start on both versions; the queue fixtures register their worker with the replica's output version, as the package's other checks do.
+- Learned: a failure seen before a change is not shown to be older than the branch until it is seen on `main`. These four were seen on the branch's earlier commit, never on `main`.
+
+### 2026-12-05: a worker's own fault was blamed on the film, and a piece cut short by a full working folder was stored
+
+A review forced four faults of a worker's machine on a copy: each refused its film for good after one failed job, and a working folder full for a moment left half and empty segments stored, one of them sent to a later viewer.
+
+- Cause, the application: a failure was the film's unless it was known to be a store's or a signal's, and what ffmpeg left in the working folder was stored as listed.
+- What ffmpeg 6.1 does, measured with the engine's copy command (`test/ffmpeg61.sh`): with its working folder full it exits 0 and says nothing, its fragments empty or cut at a multiple of a page and its playlist empty; ended by SIGTERM or SIGINT it exits 255; refused a thread (`ulimit -u 1`) it exits 245 (`pthread_create() failed: Resource temporarily unavailable`), refused a file 232, and with a library missing 127. A film that is noise exits 183, a manifest under a film's name 234 with `Format not on whitelist`, and a film cut short exits 0 with a playlist that ends.
+- Changed: a failure is the film's or the worker's only on evidence, the worker's first, and a film is refused after two failures of its own for an hour ([engine/segments.md](engine/segments.md)); nothing is stored from the working folder unless it is whole.
+- Forced, in `internal/playback` on ffmpeg 6.1: an ffmpeg on the worker's `PATH` that runs the real one with its writes failing as a full disk fails them (`testdata/fullspace.c`, for good or for eight writes), that exits 127 as a missing library does, or that runs under `ulimit -u 1`; and SIGTERM sent to the job's ffmpeg alone. The thread limit needs bash, counts every process of the user the tests run as, and does not bind root.
+- Kept in mind: a check that a film is not blamed must also see the job fail (`fault = 'worker'` on its row), or it passes when the fault was never forced.
 
 ### 2026-12-05: a restart of an MPEG-TS film, or of one whose picture starts late, was out of step with a run from the start
 
