@@ -85,6 +85,9 @@ func TestCopyOfBothSplicesTheSameSegments(t *testing.T) {
 		{"ac3, hevc, mkv", "film.mkv", "ac3", hevcFixture, nil, delays{video: 90, audio: 90}, matroska},
 		{"aac, hevc, mp4 tagged hev1", "film.mp4", "aac", hevcFixture, []string{"-c:a", "aac", "-tag:v", "hev1"}, delays{video: 90, audio: 90}, 0},
 		{"opus, av1, mkv", "film.mkv", "opus", av1Fixture, []string{"-c:a", "libopus"}, delays{video: 90, audio: 90}, matroska},
+		{"aac, av1, mp4", "film.mp4", "aac", av1Fixture, []string{"-c:a", "aac"}, delays{video: 90, audio: 90}, 0},
+		// As the MP4s Firefox misreads and is sent converted; -fps_mode vfr keeps the late picture on ffmpeg 6.1.
+		{"aac, h264, mp4, picture starting after the sound", "film.mp4", "aac", h264Fixture, []string{"-c:a", "aac", "-fps_mode", "vfr"}, delays{videoStart: 0.5, video: 90, audio: 90}, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			input, source := codecSource(t, c.file, c.video, c.d, c.extra...)

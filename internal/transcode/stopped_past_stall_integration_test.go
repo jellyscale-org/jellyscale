@@ -138,10 +138,10 @@ func (r *rig) dropWaitingSegments(t *testing.T, job int64, ffmpegRan bool) {
 	next := r.count(t, "SELECT next_segment FROM transcode_jobs WHERE id = $1", job)
 	if ffmpegRan {
 		waitFor(t, "ffmpeg to finish the next segment", 30*time.Second, func() bool {
-			return len(globOr(filepath.Join(r.scratch, "job-*", strconv.Itoa(next)+".m4s"))) > 0
+			return len(globOr(filepath.Join(r.scratch, "worker-*", "job-*", strconv.Itoa(next)+".m4s"))) > 0
 		})
 	}
-	for _, file := range globOr(filepath.Join(r.scratch, "job-*", "*.m4s")) {
+	for _, file := range globOr(filepath.Join(r.scratch, "worker-*", "job-*", "*.m4s")) {
 		if number, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(file), ".m4s")); err == nil && number >= next {
 			if err := os.Remove(file); err != nil {
 				t.Fatal(err)

@@ -123,6 +123,10 @@ type Worker struct {
 	faultedAt atomic.Int64
 
 	idOnce sync.Once
+	// folder is the worker's own in Scratch, and folderLock its lock, held while the process lives (scratch.go).
+	folderMu   sync.Mutex
+	folder     string
+	folderLock *os.File
 	// held ends when the worker's row is found gone, and is nil before the first
 	// lock; lock is the liveness lock while it is held, and nil while it is
 	// being taken again, when the jobs go on but none is claimed.
@@ -153,6 +157,7 @@ func (w *Worker) Run(ctx context.Context) {
 	w.freed = make(chan struct{}, 1)
 	var running sync.WaitGroup
 	defer running.Wait()
+	w.clearScratch()
 	if !w.NoSweep {
 		go w.sweepLoop(ctx)
 	}
@@ -660,11 +665,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	defer closeInput()
 	// Absolute, because ffmpeg runs in the directory when it burns subtitles.
-	scratch, err := filepath.Abs(w.Scratch)
+	scratch, err := w.workFolder()
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		return err
 	}
 	// An image track is read by the transcode itself, in the same pass as the
@@ -685,8 +687,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			return fmt.Errorf("subtitle track %d: %w", *job.Spec.Subtitle, err)
 		}
 	}
-	// Made after the read, which can outlast scratchIdle, so the sweep doesn't
-	// remove it as abandoned.
 	dir, err := os.MkdirTemp(scratch, "job-")
 	if err != nil {
 		return err
@@ -837,7 +837,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				gather.slack = recodeSlack
 			} else if job.Spec.Recode != "" {
 				video, audio := recodeStart(film.Keyframes, layout, begin)
-				cmd, err = RecodeCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, recodeCuts(film.Keyframes, layout, begin), dir)
+				afterOwn := begin > 0 && w.stored(ctx, job.Hash, begin-1)
+				cmd, err = RecodeCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, recodeCuts(film.Keyframes, layout, begin), afterOwn, dir)
 				gather.slack = recodeSlack
 			} else {
 				video, audio := copyStart(film.Keyframes, layout, begin)
@@ -1158,12 +1159,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					}
 				}
 				if paused {
-					// A stopped ffmpeg makes no segment and writes nothing, which
-					// the stall check and the scratch sweep would both read as
-					// a hang.
-					now := time.Now()
-					progressAt = now
-					os.Chtimes(dir, now, now) //nolint:errcheck
+					// A stopped ffmpeg makes no segment, which the stall check would read as a hang.
+					progressAt = time.Now()
 				}
 				if next != progressed {
 					progressed, progressAt = next, time.Now()
@@ -1495,22 +1492,6 @@ func (w *Worker) stored(ctx context.Context, hash string, n int) bool {
 	}
 	body.Close()
 	return true
-}
-
-// scratchIdle is how long a job directory may go untouched before nobody is
-// using it: a live job stores a segment, and so changes its directory, far
-// more often, and a hung one is failed after Stall.
-var scratchIdle = 2 * time.Minute
-
-// clearScratch removes the directories a crashed worker left. Workers on one
-// host may share Scratch, so it leaves any that a job is still writing to.
-func (w *Worker) clearScratch() {
-	dirs, _ := filepath.Glob(filepath.Join(w.Scratch, "job-*"))
-	for _, dir := range dirs {
-		if info, err := os.Stat(dir); err == nil && time.Since(info.ModTime()) > scratchIdle {
-			os.RemoveAll(dir)
-		}
-	}
 }
 
 // tail keeps the end of what ffmpeg says, which is where the reason is.

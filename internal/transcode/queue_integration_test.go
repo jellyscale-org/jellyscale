@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -320,32 +321,41 @@ func TestShutdownDuringStartupIsNotAFailure(t *testing.T) {
 	}
 }
 
-// A crashed worker leaves job directories behind; the next one clears them,
-// but not those of a job another worker on the same host is writing, since
-// workers share the default scratch directory.
+// A crashed worker leaves its folder and its jobs' behind; the next one clears
+// them, but not the folder of another worker on the same host that lives,
+// however long ago that was touched, since workers share the scratch folder.
 func TestWorkerClearsScratchLeftByACrash(t *testing.T) {
 	r := newRig(t, nil)
-	made := func(name string, age time.Duration) string {
+	made := func(name string) string {
 		dir := filepath.Join(r.scratch, name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, "job-1"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "0.m4s"), []byte("x"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "job-1", "0.m4s"), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		old := time.Now().Add(-age)
+		old := time.Now().Add(-10 * time.Minute)
 		if err := os.Chtimes(dir, old, old); err != nil {
 			t.Fatal(err)
 		}
 		return dir
 	}
-	crashed, live := made("job-crashed", 10*time.Minute), made("job-live", time.Second)
+	crashed, live := made("worker-crashed"), made("worker-live")
+	// The living worker's lock, which the kernel would let go were it killed.
+	lock, err := os.Open(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
 	r.worker(t, nil)
 	waitFor(t, "the old directory to go", 5*time.Second, func() bool {
 		_, err := os.Stat(crashed)
 		return os.IsNotExist(err)
 	})
-	if _, err := os.Stat(live); err != nil {
+	if _, err := os.Stat(filepath.Join(live, "job-1")); err != nil {
 		t.Fatalf("another worker's job directory was removed: %v", err)
 	}
 }

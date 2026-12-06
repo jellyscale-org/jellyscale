@@ -125,6 +125,16 @@ type PlanStream struct {
 	StreamStartMs int64     `json:"streamStartMs"`
 	// Variant is what the playlist above it says of the stream.
 	Variant string `json:"variant"`
+	// Fallback is what Making makes in place of the copy's segments it has
+	// not stored, once a job finds the index wrong: an encode of the same
+	// codec cut the same way. Nil for a codec with none.
+	Fallback *PlanFallback `json:"fallback,omitempty"`
+}
+
+// PlanFallback is a stream's fallback encode, under its own name.
+type PlanFallback struct {
+	Spec spec.Spec `json:"spec"`
+	Hash string    `json:"hash"`
 }
 
 // pictureStream is the name of the one stream a converted playback has now:
@@ -440,8 +450,12 @@ func planOf(chosen candidate, started Started) Plan {
 		return plan
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
-	plan.Streams = map[string]PlanStream{pictureStream: {Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
-		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant}}
+	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
+		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant}
+	if converted.fallback != nil {
+		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash()}
+	}
+	plan.Streams = map[string]PlanStream{pictureStream: stream}
 	return plan
 }
 

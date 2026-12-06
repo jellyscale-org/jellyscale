@@ -75,9 +75,6 @@ func (r *rig) keepWatching(t *testing.T, j *Jobs, psid string) (stop func()) {
 // asking, being stopped is no stall, no idleness and no abandonment of its
 // scratch directory; once they stop asking it ends as any job does.
 func TestAJobPausesAtItsLeadAndResumes(t *testing.T) {
-	old := scratchIdle
-	scratchIdle = 2 * time.Second
-	defer func() { scratchIdle = old }()
 	r := newRig(t, nil)
 	var logs logBuffer
 	r.worker(t, func(w *Worker) {

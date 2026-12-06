@@ -151,9 +151,6 @@ func TestBurnSurvivesALongRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	old := scratchIdle
-	scratchIdle = time.Second
-	t.Cleanup(func() { scratchIdle = old })
 	var worker *Worker
 	r.worker(t, func(w *Worker) { worker = w })
 	stopSweeping := make(chan struct{})

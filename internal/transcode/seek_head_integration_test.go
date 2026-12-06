@@ -116,7 +116,7 @@ func TestEveryRestartCommandBuildsForAFilmWhoseAudioHeadIsLost(t *testing.T) {
 		}
 	})
 	t.Run("an HDR copy's fallback", func(t *testing.T) {
-		if _, err := RecodeCommand(ctx, input, spec.Recoded("hevc", "smpte2084"), "hevc", 20, 20, []float64{20, 24}, t.TempDir()); err != nil {
+		if _, err := RecodeCommand(ctx, input, spec.Recoded("hevc", "smpte2084"), "hevc", 20, 20, []float64{20, 24}, false, t.TempDir()); err != nil {
 			t.Errorf("the restart: %v", err)
 		}
 	})

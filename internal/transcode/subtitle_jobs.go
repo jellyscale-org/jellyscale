@@ -269,7 +269,7 @@ func awaitJob(ctx context.Context, pool *pgxpool.Pool, hub *Hub, job subtitleJob
 		var permanent, alive, unclaimed, extracting bool
 		// A running job whose lease has lapsed is as good as queued.
 		err := pool.QueryRow(ctx, `SELECT COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.permanent, false), `+workerAliveSQL+`,
-				COALESCE(j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at < now()), false),
+				COALESCE(j.state = 'queued' OR (j.state = 'running' AND j.lease_expires_at <= now()), false),
 				EXISTS (SELECT 1 FROM subtitle_jobs WHERE state = 'running' AND lease_expires_at > now() AND kind NOT IN ('chapters', 'images'))
 			FROM (SELECT 1) one LEFT JOIN subtitle_jobs j ON j.key = $2`, liveTiming("counted").Seconds(), job.Key).Scan(&state, &reason, &permanent, &alive, &unclaimed, &extracting)
 		if err != nil {
@@ -346,8 +346,13 @@ func (w *Worker) runJobs(ctx context.Context, queue string, n int) {
 	for {
 		select {
 		case slots <- struct{}{}:
-			jobCtx, session := w.subtitleContext(ctx)
-			job, ok, err := w.claimSubtitle(ctx, queue, session)
+			jobCtx, session, held := w.subtitleContext(ctx)
+			var job subtitleJob
+			var ok bool
+			var err error
+			if held {
+				job, ok, err = w.claimSubtitle(ctx, queue, session)
+			}
 			if err != nil && ctx.Err() == nil {
 				w.Log.Error("claiming a subtitle job failed", "error", err)
 			}
@@ -388,15 +393,20 @@ func (w *Worker) setID() {
 // subtitleContext is the context a job claimed now runs in, and the session it is
 // claimed for: the worker's own while it has one, which ends when another replica
 // forgets the worker, so that its extractions end with its jobs; the process's
-// when no Present keeps the worker's row.
-func (w *Worker) subtitleContext(ctx context.Context) (context.Context, string) {
+// when no Present keeps the worker's row. held is false while a worker that has
+// a row may not claim, as for a transcode job (jobContext).
+func (w *Worker) subtitleContext(ctx context.Context) (jobCtx context.Context, session string, held bool) {
 	w.heldMu.Lock()
-	held := w.held
+	present := w.held != nil
 	w.heldMu.Unlock()
-	if held == nil {
-		return ctx, ""
+	if !present {
+		return ctx, "", true
 	}
-	return held, sessionOf(held)
+	jobCtx, held = w.jobContext()
+	if !held {
+		return nil, "", false
+	}
+	return jobCtx, sessionOf(jobCtx), true
 }
 
 // claimSubtitle takes a queued job, or one whose worker stopped renewing its
@@ -405,13 +415,13 @@ func (w *Worker) subtitleContext(ctx context.Context) (context.Context, string) 
 // image-track jobs and the others are claimed apart, so none waits behind another.
 func (w *Worker) claimSubtitle(ctx context.Context, queue string, session string) (subtitleJob, bool, error) {
 	if _, err := w.Pool.Exec(ctx, `UPDATE subtitle_jobs SET state = 'failed', permanent = true, error = 'the worker stopped renewing its lease', ended_at = now()
-		WHERE state = 'running' AND lease_expires_at < now() AND attempts >= $1`, subtitleAttempts); err != nil {
+		WHERE state = 'running' AND lease_expires_at <= now() AND attempts >= $1`, subtitleAttempts); err != nil {
 		return subtitleJob{}, false, err
 	}
 	var job subtitleJob
 	err := w.Pool.QueryRow(ctx, `UPDATE subtitle_jobs SET state = 'running', worker = $1, attempts = attempts + 1,
 			lease_expires_at = now() + make_interval(secs => $2)
-		WHERE `+registeredIn("$1", "$4::text")+` AND key = (SELECT key FROM subtitle_jobs WHERE (state = 'queued' OR (state = 'running' AND lease_expires_at < now()))
+		WHERE `+registeredIn("$1", "$4::text")+` AND key = (SELECT key FROM subtitle_jobs WHERE (state = 'queued' OR (state = 'running' AND lease_expires_at <= now()))
 				AND (CASE WHEN kind IN ('chapters', 'images') THEN kind ELSE 'viewer' END) = $3
 			ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
 		RETURNING key, kind, item_id, source_id, idx`, w.ID, w.lease().Seconds(), queue, session).Scan(&job.Key, &job.Kind, &job.Item, &job.Source, &job.Index)
