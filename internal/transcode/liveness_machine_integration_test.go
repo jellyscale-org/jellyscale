@@ -109,6 +109,8 @@ func TestAWorkerHoldsOneLivenessConnectionHoweverOftenItsLockEndsAndLeavesNoneBe
 	if pid := r.lockPID(id); pid != 0 {
 		t.Errorf("a liveness lock of the stopped worker is still held by backend %d", pid)
 	}
+	// The look connection is built from the pool's ConnConfig, not LivenessConfig, so
+	// this dialer cannot count it; keepRow closes it with a defer on every exit.
 	if n := sockets.open.Load(); n != 0 {
 		t.Errorf("%d liveness sockets of the stopped worker are still open", n)
 	}
