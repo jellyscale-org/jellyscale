@@ -68,10 +68,16 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	// A restart draws an image track inside the film from its stored copy, a second input, when the
 	// worker has one: the film is then opened at the cut like a film with no subtitle.
 	stored := image != nil && image.Stored != nil && start > 0
+	// A re-encode made for a device reads only the film it was given, as a
+	// reading does; a fallback of a copy keeps its burn of a file beside it.
+	var confined []string
+	if spec.Level > 0 {
+		confined = mediatool.Confined(input, mediatool.FilmFormats)
+	}
 	var base, frameDuration float64
 	if start > 0 || burn || external {
 		var err error
-		if base, frameDuration, err = sourceTiming(ctx, input); err != nil {
+		if base, frameDuration, err = sourceTiming(ctx, input, confined...); err != nil {
 			return nil, err
 		}
 	}
@@ -84,7 +90,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	early := math.Inf(1)      // The start of the earliest cue still showing at the cut, when there is one
 	decodeFrom := math.Inf(1) // Where a TS must be opened to decode the restart's first frame
 	if start > 0 {
-		first, anyPacket, err := filmStart(ctx, input)
+		first, anyPacket, err := filmStart(ctx, input, confined...)
 		if err != nil {
 			return nil, err
 		}
@@ -94,9 +100,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		// a millisecond before a segment's time at or after it.
 		at := first + (float64(boundaryFrame(seek, frameDuration))-0.5)*frameDuration
 		if anyPacket {
-			keyframe, decodeFrom, err = tsFrameAt(ctx, input, at)
+			keyframe, decodeFrom, err = tsFrameAt(ctx, input, at, confined...)
 		} else {
-			keyframe, err = firstFrameAt(ctx, input, at)
+			keyframe, err = firstFrameAt(ctx, input, at, confined...)
 		}
 		if err != nil {
 			return nil, err
@@ -119,7 +125,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 			// A run from the start puts its AAC packets on a grid that begins where the
 			// track does, which is not on a multiple of a frame for every file, so the
 			// restart is asked for where that grid has a packet and cuts on it.
-			if grid, err = audioGrid(ctx, input, spec); err != nil {
+			if grid, err = audioGrid(ctx, input, spec, confined...); err != nil {
 				return nil, err
 			}
 		}
@@ -146,9 +152,11 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	if !external && !stored {
 		args = append(args, canvas...)
 	}
+	args = append(args, confined...)
 	args = append(args, "-i", input)
 	inputs := 1
 	if hasAudio {
+		args = append(args, confined...)
 		args = append(args, "-ss", seconds(audioSeek), "-i", input)
 		inputs++
 	}
@@ -196,6 +204,11 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	// is progressive; the rest pass through untouched. The captured profile
 	// asks for progressive H.264.
 	picture := fmt.Sprintf("yadif=mode=send_frame:parity=auto:deint=interlaced,scale=%d:%d:flags=bicubic", spec.Width, spec.Height)
+	if spec.Level > 0 {
+		// A picture fitted for a device has the displayed shape's sides, so its
+		// pixels are square; a fallback of a copy keeps the film's own pixels.
+		picture += ",setsar=1"
+	}
 	// An HDR picture is tone mapped at the output's size, which is a fifth of the
 	// work of a 4K one, and before the subtitles, which would otherwise be dimmed
 	// with it.
@@ -214,7 +227,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]",
 			trim, picture, track, spec.Width, spec.Height), "-map", "[o]")
 	}
-	args = append(args, enc.videoArgs...)
+	args = append(args, videoArgsAtLevel(enc.videoArgs, spec.Level)...)
 	args = append(args,
 		"-crf", "23", "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
 		"-x264-params", enc.params, "-forced-idr", "1",
@@ -276,6 +289,22 @@ func keyframesAt(start int, framesBefore int64, frameDuration float64) string {
 	}
 	frame := strconv.FormatFloat(frameDuration, 'g', -1, 64)
 	return fmt.Sprintf("expr:eq(n,0)+gte((round(t/%s)+%d)*%s,(n_forced+%d)*%d)", frame, framesBefore, frame, start, playback.SegmentSeconds)
+}
+
+// videoArgsAtLevel is an encoder's arguments with the H.264 level the output
+// needs, leaving them as they are for a job that names none (a copy or a
+// fallback of one, which the level 5.1 suits).
+func videoArgsAtLevel(args []string, level int) []string {
+	if level <= 0 {
+		return args
+	}
+	at := slices.Index(args, "-level")
+	if at < 0 || at+1 >= len(args) {
+		return args
+	}
+	out := slices.Clone(args)
+	out[at+1] = strconv.Itoa(level)
+	return out
 }
 
 // boundaryFrame is the frame, counted from the first, that a run from the film's start makes the first at or after
@@ -730,11 +759,11 @@ func sourceTiming(ctx context.Context, input string, before ...string) (base, fr
 // its picture begins: the video's first keyframe, since a TS recording can begin partway through a group of pictures,
 // whose frames before its first keyframe can't be decoded; or the first frame at or after 0 when that keyframe is before
 // it. anyPacket says whether the container's seek lands on any packet rather than a keyframe, as MPEG-TS's does.
-func filmStart(ctx context.Context, input string) (first float64, anyPacket bool, err error) {
+func filmStart(ctx context.Context, input string, before ...string) (first float64, anyPacket bool, err error) {
 	// Most films begin on a keyframe, so one packet is read first, and a group of pictures only when it is not one.
 	for _, packets := range []int{1, 1024} {
-		out, err := ffprobe(ctx, "-select_streams", "v:0", "-read_intervals", fmt.Sprintf("%%+#%d", packets),
-			"-show_entries", "format=format_name:packet=pts_time,flags", "-of", "json", input)
+		out, err := ffprobe(ctx, slices.Concat(before, []string{"-select_streams", "v:0", "-read_intervals", fmt.Sprintf("%%+#%d", packets),
+			"-show_entries", "format=format_name:packet=pts_time,flags", "-of", "json", input})...)
 		if err != nil {
 			return 0, false, err
 		}
@@ -758,7 +787,7 @@ func filmStart(ctx context.Context, input string) (first float64, anyPacket bool
 			}
 			if pts < 0 {
 				// Frames before 0 (an MP4's edit list) are dropped, and a run from the start begins at the first after.
-				first, err = firstFrameAt(ctx, input, 0)
+				first, err = firstFrameAt(ctx, input, 0, before...)
 				return first, anyPacket, err
 			}
 			return pts, anyPacket, nil
@@ -770,9 +799,9 @@ func filmStart(ctx context.Context, input string) (first float64, anyPacket bool
 // firstFrameAt returns the time of the first source video frame at or after t.
 // ffprobe starts reading at the keyframe before t, and counts the interval's
 // end as an absolute time, so the end is given as t plus two seconds.
-func firstFrameAt(ctx context.Context, input string, t float64) (float64, error) {
-	out, err := ffprobe(ctx, "-select_streams", "v:0", "-read_intervals", seconds(t)+"%"+seconds(t+2),
-		"-show_entries", "packet=pts_time", "-of", "csv=p=0", input)
+func firstFrameAt(ctx context.Context, input string, t float64, before ...string) (float64, error) {
+	out, err := ffprobe(ctx, slices.Concat(before, []string{"-select_streams", "v:0", "-read_intervals", seconds(t) + "%" + seconds(t+2),
+		"-show_entries", "packet=pts_time", "-of", "csv=p=0", input})...)
 	if err != nil {
 		return 0, err
 	}
@@ -792,10 +821,10 @@ func firstFrameAt(ctx context.Context, input string, t float64) (float64, error)
 // or not: from t, ffprobe would miss a frame shown after t but decoded before it, and ffmpeg could not decode the frame
 // at all. So it reads from earlier, and also returns decodeFrom, the decode time of the keyframe the frame is decoded
 // from, where a run must open the film. It looks further back until it finds that keyframe.
-func tsFrameAt(ctx context.Context, input string, t float64) (frame, decodeFrom float64, err error) {
+func tsFrameAt(ctx context.Context, input string, t float64, before ...string) (frame, decodeFrom float64, err error) {
 	for lookback := 2.0; lookback <= 64; lookback *= 2 {
-		out, err := ffprobe(ctx, "-select_streams", "v:0", "-read_intervals", seconds(t-lookback)+"%"+seconds(t+2),
-			"-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", input)
+		out, err := ffprobe(ctx, slices.Concat(before, []string{"-select_streams", "v:0", "-read_intervals", seconds(t-lookback) + "%" + seconds(t+2),
+			"-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", input})...)
 		if err != nil {
 			return 0, 0, err
 		}

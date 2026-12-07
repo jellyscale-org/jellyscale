@@ -282,7 +282,9 @@ const (
 // green and purple. A profile 8.4 file has an HLG base and is mapped as HLG.
 func (s Source) ToneMap() string {
 	video, _ := s.video()
-	if video.VideoRangeType == "DOVI" {
+	// Profile 5's base layer is no picture at all, and a Dolby Vision file
+	// whose base layer is SDR is already standard range.
+	if video.VideoRangeType == "DOVI" || video.VideoRangeType == "DOVIWithSDR" {
 		return ""
 	}
 	if transfer := video.Transfer(); transfer == PQ || transfer == HLG {

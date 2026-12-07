@@ -36,6 +36,7 @@ type capacityLearning struct {
 func (w *Worker) initCapacity() {
 	start, source := w.start()
 	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
+	w.capacity.estimator.AllowUpTo(w.most())
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
 	if err := w.kernel().Readable(); err != nil {
 		w.capacity.unreadable = true

@@ -29,9 +29,11 @@ const (
 	FilmChanged      Refusal = "film-changed"
 	FilmGone         Refusal = "film-gone"
 	Invalid          Refusal = "invalid-request"
-	// MachinesBusy and CannotConvertNow refuse a Play whose conversion can't
-	// start now; ConversionStopped ends a playback whose conversion stopped.
+	// MachinesBusy, MachinesTooSlow and CannotConvertNow refuse a Play whose
+	// conversion can't start now; ConversionStopped ends a playback whose
+	// conversion stopped.
 	MachinesBusy      Refusal = "machines-busy"
+	MachinesTooSlow   Refusal = "machines-too-slow"
 	CannotConvertNow  Refusal = "cannot-convert-now"
 	ConversionStopped Refusal = "conversion-stopped"
 	// NotOffered is a name the playback's plan doesn't hold, and WaitAgain a

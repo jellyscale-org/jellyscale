@@ -38,6 +38,9 @@ var (
 	copyFallbacks = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_copy_fallbacks_total",
 		Help: "Streams sent with their picture as it is that went on as an encode of the same codec, their film's keyframe index having proved wrong; one per stream."})
+	conversionStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_conversion_stalls_total",
+		Help: "Re-encodes that made no segment for the stall limit while their worker lived: counted when the stall is the film's own, which refuses it after three at one place."}, []string{"counted"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -49,7 +52,7 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls}
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
@@ -330,6 +333,19 @@ func (p *progress) pause(on bool) {
 		p.pausedFor += now.Sub(p.pausedAt)
 		p.pausedAt = time.Time{}
 	}
+}
+
+// filmSeconds is how much film ffmpeg had written, as its last progress said.
+func (p *progress) filmSeconds() float64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.samples) == 0 {
+		return 0
+	}
+	return p.samples[len(p.samples)-1].film
 }
 
 func (p *progress) pausedValue() float64 {

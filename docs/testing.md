@@ -462,3 +462,11 @@ A test of two copies of one reading meant to have the database give the second c
 - Cause: an update that changes no indexed column leaves the row's index entry where it was.
 - Changed: the test takes the copy off the reading and puts it back, which makes a new index entry.
 
+
+### 2026-12-07: a fallback encode's sound is 5 ms off at each join on ffmpeg 9.1
+
+`TestAStreamWhoseIndexProvesWrongGoesOnInTheSameCodec` failed on `Wrong Shore`, `Wrong Reef` and `Wrong Inlet`: from the segment where the picture's encode begins, each segment's sound starts 5 ms before the sound before it ended, and the gap grows by 5 ms a segment. It fails the same way on `main` at be8f9c42 with this host's ffmpeg 9.1, which CI does not run, so no change of the branch's is its cause. Cause not found; CI runs ffmpeg 6.1, where it has not been seen.
+
+### 2026-12-07: PocketID did not answer its discovery document within 90 s, once
+
+`TestFirefoxGetsTheMP4sItMisreadsAsAStreamOfTheirOwnPicture` failed in a whole `internal/playback` run with "PocketID did not answer its discovery document within 90s", while the container's log showed it listening within 2 s. It passed when run alone, and its siblings in the same run passed. Cause not found; it has not recurred.

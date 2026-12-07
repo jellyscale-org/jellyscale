@@ -14,13 +14,14 @@ import (
 // hash includes them: bump OutputVersion with any change to the ffmpeg
 // settings, and old segments simply stop being found.
 const (
-	OutputVersion  = 9
+	OutputVersion  = 10
 	SegmentSeconds = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
 
-	// MaxHeight caps the picture a transcode produces.
+	// MaxHeight and MaxWidth cap the picture a re-encode produces.
 	MaxHeight = 1080
+	MaxWidth  = 1920
 
 	MinVideoBitrate = 50_000
 	MinAudioBitrate = 32_000
@@ -173,7 +174,27 @@ type Spec struct {
 	AudioBitrate        int64
 	Width               int
 	Height              int
-	Copy                bool
+	// Level is the H.264 level the encode signals and the playlist names, for a
+	// re-encode made for a device. 0 for a copy and a fallback of one.
+	Level int
+	// SourceCodec is the film's own picture codec, which prices and admits the
+	// re-encode; it changes no bytes, so it is no part of the hash. "" for a
+	// copy and a fallback of one.
+	SourceCodec string
+	// Estimated marks a re-encode whose length was not measured from the
+	// picture's packets but taken from what the file says. Its last segment may
+	// end early, and up to 12 s early is the film's own end, not a failure.
+	// It changes no bytes of a segment, so it is no part of the hash.
+	Estimated bool
+	// LengthMs is the picture's own length the stream is cut over, which a
+	// re-encode's last segment follows. 0 means the file's runtime. It is no
+	// part of the hash: every segment but the last is the same.
+	LengthMs int64
+	// Solo says one worker makes the stream, with no helpers and no two-worker
+	// share: how every re-encode is made until sharing lands. It changes no
+	// bytes, so it is no part of the hash.
+	Solo bool
+	Copy bool
 	// ToneMap is the transfer function (PQ or HLG) of an HDR source that the
 	// encode maps to SDR BT.709, or "" for a picture left as it is. It comes from
 	// the source and never from the URL. A copy has none: it sends the picture
@@ -274,6 +295,25 @@ func (s Spec) Recoded(codec, toneMap string) Spec {
 	return s
 }
 
+// Framed is the re-encode made for a device: its picture at width×height,
+// signalled (and named in CODECS) at H.264 level, from a picture of
+// sourceCodec. The caller fits the size to the device (Fitted) and takes the
+// level the output needs (LevelFor). The bitrate is capped by the output's own
+// pixels.
+func (s Spec) Framed(width, height, level int, sourceCodec string) Spec {
+	s.Width, s.Height, s.Level, s.SourceCodec = width, height, level, sourceCodec
+	if budget := int64(width) * int64(height) * 6; s.VideoBitrate <= 0 || s.VideoBitrate > budget {
+		s.VideoBitrate = budget
+	}
+	return s
+}
+
+// Provisional says a job's price is a guess rather than a measurement, so a
+// sample of its speed must not teach a worker what it holds.
+func (s Spec) Provisional() bool {
+	return s.SourceCodec != "" && s.SourceCodec != "h264" && s.SourceCodec != "hevc"
+}
+
 // Hash names the spec in the segment store.
 func (s Spec) Hash() string {
 	text := fmt.Sprintf("v%d|%s|%s|%s|a%d|vb%d|ab%d|%dx%d|seg%d|%s",
@@ -291,6 +331,9 @@ func (s Spec) Hash() string {
 	}
 	if s.Recode != "" {
 		text += "|recode" + s.Recode
+	}
+	if s.Level > 0 {
+		text += fmt.Sprintf("|level%d", s.Level)
 	}
 	// Only an HDR source has one, so the hash of an SDR film is what it was.
 	if s.ToneMap != "" {
@@ -442,13 +485,24 @@ func Master(spec Spec, source Source, query string) string {
 // bandwidth, range, codecs, size and frame rate.
 func StreamInf(spec Spec, source Source) string {
 	rate := ""
-	if framerate := source.FrameRate(); framerate > 0 {
-		rate = ",FRAME-RATE=" + strconv.FormatFloat(framerate, 'f', 3, 64)
+	if video, ok := source.video(); ok {
+		framerate := video.AverageFrameRate
+		if spec.Level > 0 {
+			// A re-encode makes one frame for each frame in, so an interlaced
+			// picture's field rate is no part of what the player gets.
+			framerate = FrameRateOf(video)
+		}
+		if framerate > 0 {
+			rate = ",FRAME-RATE=" + strconv.FormatFloat(framerate, 'f', 3, 64)
+		}
 	}
 	codecs, audio, videoRange, supplemental := "avc1.640033", "mp4a.40.2", "SDR", ""
 	if spec.Copy {
 		codecs = source.codecs()
 		videoRange, supplemental = source.copiedRange()
+	}
+	if spec.Level > 0 {
+		codecs = LevelCodec(spec.Level)
 	}
 	if supplemental != "" {
 		supplemental = fmt.Sprintf(",SUPPLEMENTAL-CODECS=\"%s\"", supplemental)

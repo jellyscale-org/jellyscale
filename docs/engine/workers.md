@@ -76,7 +76,8 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 A worker's capacity is the cost it keeps at 1.2 times real time: **E = sum(cost × speed) / 1.2** over its running jobs.
 
-- **It starts from the CPUs the process may use** (a container's CPU limit as written, fractions too), or the operator's ceiling if that is lower. It is never above its start. It runs no benchmark: a start-up benchmark made workers register late, and requests timed out waiting.
+- **It starts at half the CPUs the process may use** (a container's CPU limit as written, fractions too), or the operator's ceiling if that is lower and counts as written. Half is honest: a fresh 4-core older worker would otherwise admit a 4K HDR re-encode that costs 3.2 reference cores and fall behind real time. It runs no benchmark: a start-up benchmark made workers register late, and requests timed out waiting.
+- **It learns up, never above the CPUs it may use** (or the operator's ceiling below them), so a worker that starts below what it holds admits more as its own jobs show it.
 - **It learns only from the jobs it runs**, one sample each heartbeat.
 - **Speed is ffmpeg's own progress, never the rate segments reach the store.** With store writes held 5 s and 8 s, ffmpeg's speed read 2 to 3% lower, while the stored rate fell 12% and 44%.
 - **A sample counts only when the worker is CPU-bound:** its transcode ffmpeg processes wanted (time on a CPU plus time waiting for one, from the kernel's scheduler figures) at least 0.9 of what the worker may use. Measured: every starved case read 1.86 or more; every case waiting on reads read 0.44 or less. Nothing between was measured.

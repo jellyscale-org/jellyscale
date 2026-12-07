@@ -6,25 +6,24 @@ import (
 	"jellyscale/internal/store"
 )
 
-// What a worker declares: its cores, else its slots as cores (a worker built by
-// a test, as the release before declared them), else the CPUs the process may use
-// (cpu.max when there is one, else GOMAXPROCS(0), injected here as a Kernel so that the
-// host's cgroup does not decide), each at the reference machine's speed, and no floor.
+// What a worker declares: its cores when below the processors it may use, else
+// its slots as cores (a worker built by a test, as the release before declared
+// them), else half the processors the process may use (cpu.max when there is
+// one, else GOMAXPROCS(0), injected here as a Kernel so that the host's cgroup
+// does not decide). The start is below the processors on purpose: a fresh
+// worker never admits work it can't keep up with, and learns up from its jobs.
 func TestAWorkersDeclaredCores(t *testing.T) {
-	// transcodeCores is a ceiling on the processors the worker may use (D-064).
 	if got := (&Worker{Cores: 2.5, Slots: 5, Kernel: &fakeKernel{cpus: 16}}).cores(); got != 2.5 {
 		t.Errorf("cores and slots declared on 16 CPUs: %v, want the cores", got)
 	}
-	if got := (&Worker{Cores: 2.5, Slots: 5, Kernel: &fakeKernel{cpus: 2}}).cores(); got != 2 {
-		t.Errorf("cores 2.5 on 2 CPUs: %v, want the 2 CPUs: a ceiling above them is not counted as written", got)
+	if got := (&Worker{Cores: 2.5, Slots: 5, Kernel: &fakeKernel{cpus: 2}}).cores(); got != 1 {
+		t.Errorf("cores 2.5 on 2 CPUs: %v, want half the 2 CPUs, the ceiling being above them", got)
 	}
 	if got := (&Worker{Slots: 3, Kernel: &fakeKernel{cpus: 16}}).cores(); got != 3 {
-		t.Errorf("slots declared: %v, want 3", got)
+		t.Errorf("slots declared: %v, want 3, as the operator wrote", got)
 	}
-	// D-044, D-062: a worker that declares nothing counts each processor at the reference machine's speed, with
-	// no floor and no measurement.
-	if got := (&Worker{Kernel: &fakeKernel{cpus: 3.5}}).cores(); got != 3.5 {
-		t.Errorf("nothing declared on a 3.5 CPU limit: %v, want 3.5", got)
+	if got := (&Worker{Kernel: &fakeKernel{cpus: 3.5}}).cores(); got != 1.75 {
+		t.Errorf("nothing declared on a 3.5 CPU limit: %v, want 1.75", got)
 	}
 }
 

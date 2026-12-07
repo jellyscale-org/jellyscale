@@ -76,11 +76,15 @@ type Chosen struct {
 	Because Refusal
 }
 
-// PictureSent is the picture as it is sent, and the range it is shown in.
+// PictureSent is the picture as it is sent, and the range it is shown in. A
+// re-encoded picture also says the film's own codec and size beside them.
 type PictureSent struct {
 	Codec         string
 	Width, Height int
 	HDR, Shown    string
+	FilmCodec     string
+	FilmWidth     int
+	FilmHeight    int
 }
 
 // TrackSent is how one track of the version reaches the player.
@@ -93,7 +97,7 @@ type TrackSent struct {
 
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
-const planRevision = 1
+const planRevision = 2
 
 // Plan is what a playback's link may send: one copy, at the version of its file
 // that was checked, as it is, or with hls the streams made from it.
@@ -111,6 +115,9 @@ type Plan struct {
 	CopyID  string                `json:"copyId,omitempty"`
 	StartMs int64                 `json:"startMs,omitempty"`
 	Streams map[string]PlanStream `json:"streams,omitempty"`
+	// Reencoded says the picture is an encode, not the film's own. The history
+	// rule of a device that failed on a re-encode reads it.
+	Reencoded bool `json:"reencoded,omitempty"`
 }
 
 // PlanStream is one stream of a converted playback, as decided at Play and
@@ -121,8 +128,16 @@ type PlanStream struct {
 	Hash          string    `json:"hash"`
 	OutputVersion int       `json:"outputVersion"`
 	ReadingID     string    `json:"readingId"`
-	IndexDigest   string    `json:"indexDigest"`
-	StreamStartMs int64     `json:"streamStartMs"`
+	// IndexDigest names the keyframe index a copy is cut on. A re-encoded
+	// stream has none: it is cut on a fixed grid over its length.
+	IndexDigest string `json:"indexDigest,omitempty"`
+	// LengthMs and Estimated, with a re-encoded stream: the picture's own
+	// length that the grid covers, and whether the reading measured it.
+	LengthMs  int64 `json:"lengthMs,omitempty"`
+	Estimated bool  `json:"estimated,omitempty"`
+	// Reencoded says the picture is an encode, not the film's own.
+	Reencoded     bool  `json:"reencoded,omitempty"`
+	StreamStartMs int64 `json:"streamStartMs"`
 	// Variant is what the playlist above it says of the stream.
 	Variant string `json:"variant"`
 	// Fallback is what Making makes in place of the copy's segments it has
@@ -152,7 +167,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, MachinesTooSlow, CannotConvertNow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind.
@@ -163,7 +178,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 	if err != nil {
 		return Started{}, err
 	}
-	all, err := service.candidates(ctx, request, copies, checking)
+	all, err := service.candidates(ctx, who, request, copies, checking)
 	if err != nil {
 		return Started{}, err
 	}
@@ -230,7 +245,7 @@ func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string
 // candidates are the title's versions, as its details list them, then those
 // whose only copies are being checked. A version the device can't play as it is
 // is weighed for playing with its picture as it is and the rest converted.
-func (service *Service) candidates(ctx context.Context, request Request, copies []collection.Copy, checking []string) ([]candidate, error) {
+func (service *Service) candidates(ctx context.Context, who Who, request Request, copies []collection.Copy, checking []string) ([]candidate, error) {
 	var all []candidate
 	for _, version := range request.Versions {
 		each := assess(request.Device, version, copies)
@@ -238,6 +253,12 @@ func (service *Service) candidates(ctx context.Context, request Request, copies 
 			converted, err := service.converts(ctx, request.Device, version, each.copy)
 			if err != nil {
 				return nil, err
+			}
+			if converted == nil {
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if converted != nil {
 				each.refusal, each.conversion = "", converted
@@ -402,7 +423,11 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	converted := chosen.conversion
 	started.Delivery, started.MimeType = "hls", "application/vnd.apple.mpegurl"
 	started.StreamStartMs = &converted.streamStartMs
-	started.Picture.Shown = shownOverHLS(request.Device, *picture)
+	if converted.reencoded {
+		started.Picture = converted.picture
+	} else {
+		started.Picture.Shown = shownOverHLS(request.Device, *picture)
+	}
 	started.Sound, started.Why = converted.sound, converted.why
 	started.Audio, started.Subtitles = tracksInStream(chosen.version)
 	return started
@@ -451,7 +476,9 @@ func planOf(chosen candidate, started Started) Plan {
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
 	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,
-		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant}
+		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
+		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated}
+	plan.Reencoded = converted.reencoded
 	if converted.fallback != nil {
 		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash()}
 	}

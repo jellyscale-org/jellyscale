@@ -26,7 +26,7 @@
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
-      "meaning": "This device can't play this film as it is, nor with its picture as it is and the rest converted, and the server can't re-encode it yet. A film whose conversion failed for its own file is refused this way until the file changes.",
+      "meaning": "This device can't play this film as it is, converted, or re-encoded. A film whose conversion failed for its own file is refused this way until the file changes.",
       "example": {
         "service": "jellyscale",
         "reason": "device-cannot-play",
@@ -108,6 +108,17 @@
         "service": "jellyscale",
         "reason": "cannot-convert-now",
         "action": "ask-operator"
+      }
+    },
+    "machines-too-slow": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "No machine here is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "machines-too-slow",
+        "action": "choose-another"
       }
     },
     "conversion-stopped": {
@@ -221,6 +232,7 @@
           "cannot-play-yet",
           "device-cannot-play",
           "machines-busy",
+          "machines-too-slow",
           "cannot-convert-now",
           "film-gone",
           "film-unreadable",
@@ -371,6 +383,76 @@
                       "reportEveryMs": 10000,
                       "endsAfterSilenceMs": 120000
                     }
+                  },
+                  "re-encoded": {
+                    "value": {
+                      "id": "4c2f7a1e-6b8d-4a3e-9f05-2c7d1e3b4a69",
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "chosen": null,
+                      "delivery": "hls",
+                      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+                      "mimeType": "application/vnd.apple.mpegurl",
+                      "lengthMs": 5712000,
+                      "fileStartMs": 0,
+                      "streamStartMs": 0,
+                      "startMs": 2712000,
+                      "how": {
+                        "as": "converted",
+                        "picture": {
+                          "sent": "re-encoded",
+                          "codec": "h264",
+                          "width": 1920,
+                          "height": 802,
+                          "hdr": "dolby-vision",
+                          "shown": "sdr",
+                          "filmCodec": "hevc",
+                          "filmWidth": 3840,
+                          "filmHeight": 1606
+                        },
+                        "sound": {
+                          "sent": "converted",
+                          "codec": "aac",
+                          "channels": 2,
+                          "filmCodec": "dts",
+                          "filmChannels": 6
+                        },
+                        "container": {
+                          "sent": "converted"
+                        },
+                        "why": [
+                          "picture-not-played",
+                          "fewer-lines",
+                          "standard-range",
+                          "sound-not-played",
+                          "fewer-channels"
+                        ]
+                      },
+                      "audio": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                          "delivery": "in-stream",
+                          "fileOrder": null,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        }
+                      ],
+                      "subtitles": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        }
+                      ],
+                      "reportEveryMs": 10000,
+                      "endsAfterSilenceMs": 120000
+                    }
                   }
                 }
               }
@@ -392,7 +474,7 @@
             }
           },
           "422": {
-            "description": "cannot-play-yet, device-cannot-play, film-unreadable",
+            "description": "cannot-play-yet, device-cannot-play, machines-too-slow, film-unreadable",
             "content": {
               "application/json": {
                 "schema": {
@@ -403,6 +485,13 @@
                     "value": {
                       "service": "jellyscale",
                       "reason": "cannot-play-yet",
+                      "action": "choose-another"
+                    }
+                  },
+                  "machines-too-slow": {
+                    "value": {
+                      "service": "jellyscale",
+                      "reason": "machines-too-slow",
                       "action": "choose-another"
                     }
                   },
@@ -575,7 +664,8 @@
           }
         },
         "x-optional-fields": [
-          "device.hls"
+          "device.hls",
+          "device.cannotPlay.picture"
         ]
       }
     },
@@ -2049,6 +2139,10 @@
               "null"
             ],
             "description": "null for the version; an audio track's id for that track."
+          },
+          "picture": {
+            "type": "string",
+            "description": "Optional: which picture failed it, as-it-is or re-encoded, the how.picture.sent it was given. re-encoded stops the server converting the picture for this version again. Left out, it means the film's own picture, and the server also reads whether that playback played on. Sent only when identity names device.cannotPlay.picture among startPlayback's optional fields."
           }
         }
       },
@@ -2212,6 +2306,18 @@
               "shown": {
                 "type": "string",
                 "description": "The range this player shows it in. Open: an app shows a value it doesn't know as converted, or by its action."
+              },
+              "filmCodec": {
+                "type": "string",
+                "description": "With sent re-encoded: the film's own codec."
+              },
+              "filmWidth": {
+                "type": "integer",
+                "description": "With sent re-encoded: the film's own width."
+              },
+              "filmHeight": {
+                "type": "integer",
+                "description": "With sent re-encoded: the film's own height."
               }
             }
           },
@@ -2260,7 +2366,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays, its picture its own. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays, its picture its own. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
           }
         }
       },

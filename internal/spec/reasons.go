@@ -14,8 +14,11 @@ const (
 	VideoRangeUnknown     = "VideoRangeUnknown"
 
 	// Why a transcode cannot be given: the refusals of PlaybackInfo, and the fallbacks that play the file as it is instead.
-	NoWorkerRunning             = "NoWorkerRunning"
-	NoWorkerWithFreeCores       = "NoWorkerWithFreeCores"
+	NoWorkerRunning       = "NoWorkerRunning"
+	NoWorkerWithFreeCores = "NoWorkerWithFreeCores"
+	// NoWorkerHoldsIt: no running worker could hold the job alone even with
+	// nothing else on it, so Play says machines-too-slow rather than busy.
+	NoWorkerHoldsIt             = "NoWorkerHoldsIt"
 	TranscodeStoreMismatch      = "TranscodeStoreMismatch"
 	RememberedFailure           = "RememberedFailure"
 	WorkersAtCopyBound          = "WorkersAtCopyBound"
@@ -35,7 +38,7 @@ func Reasons() []string {
 		"SecondaryAudioNotSupported", "VideoProfileNotSupported", "VideoLevelNotSupported", "VideoResolutionNotSupported",
 		"InterlacedVideoNotSupported", "AudioChannelsNotSupported", "ContainerBitrateExceedsLimit", "VideoRangeTypeNotSupported",
 		KeyframeIndexUnusable, BitrateUnknownUnderCap, VideoRangeNotCopyable, VideoRangeUnknown,
-		NoWorkerRunning, NoWorkerWithFreeCores, TranscodeStoreMismatch, RememberedFailure,
+		NoWorkerRunning, NoWorkerWithFreeCores, NoWorkerHoldsIt, TranscodeStoreMismatch, RememberedFailure,
 		WorkersAtCopyBound, NoWorkerOfThisOutputVersion, NoTranscodeStore, NoProbedDuration, CoresHeldByWatchedFilm,
 	}
 }

@@ -4,6 +4,7 @@ package playback_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -68,7 +69,8 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 
 // A version asked for plays converted even where another version of the title
 // plays as it is; with none asked for, the one that plays as it is is chosen.
-// The picture is never copied for a player that named the version in cannotPlay.
+// A player that named the version in cannotPlay is sent it re-encoded, never
+// with its picture copied, and is told the device failed on it.
 func TestTheVersionAskedForPlaysConvertedBesideOneThatPlaysAsItIs(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
@@ -88,15 +90,27 @@ func TestTheVersionAskedForPlaysConvertedBesideOneThatPlaysAsItIs(t *testing.T) 
 	}
 
 	failedOn := with(mp4Browser(), "cannotPlay", []map[string]any{{"versionId": cut, "trackId": nil}})
-	var gaveWay struct {
+	var again struct {
 		VersionID string `json:"versionId"`
 		Chosen    any    `json:"chosen"`
+		How       struct {
+			Picture struct {
+				Sent string `json:"sent"`
+			} `json:"picture"`
+			Why []string `json:"why"`
+		} `json:"how"`
 	}
-	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "versionId": cut, "device": failedOn}), http.StatusCreated, &gaveWay)
-	if gaveWay.VersionID != plain {
-		t.Errorf("a cut the player failed on: played %s, want %s", gaveWay.VersionID, plain)
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "versionId": cut, "device": failedOn}), http.StatusCreated, &again)
+	if again.VersionID != cut {
+		t.Errorf("a cut the player failed on: played %s, want the same cut", again.VersionID)
 	}
-	same(t, "a cut the player failed on: chosen", gaveWay.Chosen, `{"asked":"`+cut+`","because":"device-cannot-play"}`)
+	same(t, "a cut the player failed on: chosen", again.Chosen, `null`)
+	if again.How.Picture.Sent != "re-encoded" {
+		t.Errorf("a cut the player failed on: picture sent %q, want re-encoded", again.How.Picture.Sent)
+	}
+	if strings.Join(again.How.Why, ",") != "container-not-played,failed-on-device,sound-not-played,fewer-channels" {
+		t.Errorf("a cut the player failed on: why %v, want the container, the failure, and the sound", again.How.Why)
+	}
 }
 
 // Firefox, known by its User-Agent, plays an MP4 whose clock starts late, or

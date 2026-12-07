@@ -1,0 +1,114 @@
+package spec
+
+import "testing"
+
+// A re-encode fits the film's displayed shape into the largest engine box inside the device's, and never enlarges it.
+func TestTheReencodedPictureFitsTheFilmsShapeIntoTheDevicesBox(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		width, height         int
+		sar                   float64
+		maxWidth, maxHeight   int
+		wantWidth, wantHeight int
+	}{
+		{"a scope film in 1080 lines", 3840, 1606, 1, 3840, 2160, 1920, 802},
+		{"a device capped at 720 lines", 1920, 1080, 1, 1280, 720, 1280, 720},
+		{"a film already at the cap", 1440, 1080, 1, 3840, 2160, 1440, 1080},
+		{"an anamorphic 16:9 film", 720, 576, 64.0 / 45.0, 1920, 1080, 1024, 576},
+		{"a film smaller than the box is not enlarged", 640, 360, 0, 1920, 1080, 640, 360},
+		{"an odd side is rounded down", 1279, 719, 1, 1920, 1080, 1278, 718},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			width, height := Fitted(c.width, c.height, c.sar, c.maxWidth, c.maxHeight)
+			if width != c.wantWidth || height != c.wantHeight {
+				t.Errorf("%dx%d sar %v in %dx%d: got %dx%d, want %dx%d", c.width, c.height, c.sar,
+					c.maxWidth, c.maxHeight, width, height, c.wantWidth, c.wantHeight)
+			}
+		})
+	}
+}
+
+// A picture with no sides can't be fitted.
+func TestAPictureWithNoSidesIsNotFitted(t *testing.T) {
+	if width, height := Fitted(0, 1080, 1, 1920, 1080); width != 0 || height != 0 {
+		t.Errorf("a film with no width fitted to %dx%d", width, height)
+	}
+}
+
+// The level is the lowest whose frame size, macroblock rate and High-profile bitrate take the output.
+func TestTheH264LevelIsTheLowestThatTakesTheOutput(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		width, height int
+		frameRate     float64
+		bitrate       int64
+		want          int
+	}{
+		{"1280x720 at 30", 1280, 720, 30, 1280 * 720 * 6, 31},
+		{"1280x720 at 60", 1280, 720, 60, 1280 * 720 * 6, 32},
+		{"1920x1080 at 30", 1920, 1080, 30, 1920 * 1080 * 6, 40},
+		{"1920x802 at 30", 1920, 802, 30, 1920 * 802 * 6, 40},
+		{"1920x1080 at 60", 1920, 1080, 60, 1920 * 1080 * 6, 42},
+		{"a rate that outgrows level 5.1", 3840, 2160, 60, 3840 * 2160 * 6, 52},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			level, ok := LevelFor(c.width, c.height, c.frameRate, c.bitrate)
+			if !ok || level != c.want {
+				t.Errorf("%dx%d at %v fps, %d bits: got level %d (%t), want %d", c.width, c.height, c.frameRate, c.bitrate, level, ok, c.want)
+			}
+		})
+	}
+}
+
+// The CODECS string names H.264 High at the level's idc.
+func TestTheLevelNamesTheCodec(t *testing.T) {
+	if got, want := LevelCodec(40), "avc1.640028"; got != want {
+		t.Errorf("level 4.0 is %q, want %q", got, want)
+	}
+	if got, want := LevelCodec(31), "avc1.64001f"; got != want {
+		t.Errorf("level 3.1 is %q, want %q", got, want)
+	}
+}
+
+// An interlaced picture whose rate the reading gives in fields is judged by its frames.
+func TestAnInterlacedFieldRateIsHalved(t *testing.T) {
+	interlaced := Stream{AverageFrameRate: 59.94, IsInterlaced: true}
+	if got := FrameRateOf(interlaced); got != 29.97 {
+		t.Errorf("interlaced 59.94 fields: %v fps, want 29.97", got)
+	}
+	progressive := Stream{AverageFrameRate: 59.94}
+	if got := FrameRateOf(progressive); got != 59.94 {
+		t.Errorf("progressive 59.94 frames: %v fps, want 59.94", got)
+	}
+}
+
+// A re-encode made for a device is priced from its own film: measured H.264 and HEVC prices, and unmeasured codecs high.
+func TestAReencodeIsPricedFromItsFilm(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		spec Spec
+		want float64
+	}{
+		{"a 1080p SDR H.264 film", Spec{SourceCodec: "h264", SourceHeight: 1080, Height: 1080}, 1.4},
+		{"a 4K SDR H.264 film", Spec{SourceCodec: "h264", SourceHeight: 2160, Height: 1080}, 1.6},
+		{"a 1080p HDR HEVC film", Spec{SourceCodec: "hevc", SourceHeight: 1080, Height: 1080, ToneMap: PQ}, 2.0},
+		{"a 4K HDR HEVC film", Spec{SourceCodec: "hevc", SourceHeight: 2160, Height: 1080, ToneMap: PQ}, 3.2},
+		{"an unmeasured 1080p codec", Spec{SourceCodec: "mpeg2video", SourceHeight: 1080, Height: 1080}, 3.2},
+		{"an unmeasured 4K codec", Spec{SourceCodec: "vc1", SourceHeight: 2160, Height: 1080}, 4.8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.spec.Cost(); got != c.want {
+				t.Errorf("price %v cores, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// Only a measured picture codec teaches a worker what it holds.
+func TestAnUnmeasuredPictureCodecIsProvisional(t *testing.T) {
+	for codec, provisional := range map[string]bool{"h264": false, "hevc": false, "mpeg2video": true, "vc1": true, "av1": true, "": false} {
+		if got := (Spec{SourceCodec: codec}).Provisional(); got != provisional {
+			t.Errorf("%q: provisional %t, want %t", codec, got, provisional)
+		}
+	}
+}

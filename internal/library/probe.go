@@ -151,26 +151,27 @@ type ffprobeOutput struct {
 		Tags       map[string]string `json:"tags"`
 	} `json:"format"`
 	Streams []struct {
-		Index       int               `json:"index"`
-		ID          string            `json:"id"`
-		CodecType   string            `json:"codec_type"`
-		CodecName   string            `json:"codec_name"`
-		Profile     string            `json:"profile"`
-		Level       int               `json:"level"`
-		PixFmt      string            `json:"pix_fmt"`
-		FieldOrder  string            `json:"field_order"`
-		Transfer    string            `json:"color_transfer"`
-		SideData    []sideData        `json:"side_data_list"`
-		Width       int               `json:"width"`
-		Height      int               `json:"height"`
-		Channels    int               `json:"channels"`
-		SampleRate  string            `json:"sample_rate"`
-		BitRate     string            `json:"bit_rate"`
-		Duration    string            `json:"duration"`
-		StartTime   string            `json:"start_time"`
-		AvgFrame    string            `json:"avg_frame_rate"`
-		Tags        map[string]string `json:"tags"`
-		Disposition struct {
+		Index        int               `json:"index"`
+		ID           string            `json:"id"`
+		CodecType    string            `json:"codec_type"`
+		CodecName    string            `json:"codec_name"`
+		Profile      string            `json:"profile"`
+		Level        int               `json:"level"`
+		PixFmt       string            `json:"pix_fmt"`
+		FieldOrder   string            `json:"field_order"`
+		Transfer     string            `json:"color_transfer"`
+		SideData     []sideData        `json:"side_data_list"`
+		Width        int               `json:"width"`
+		Height       int               `json:"height"`
+		Channels     int               `json:"channels"`
+		SampleRate   string            `json:"sample_rate"`
+		BitRate      string            `json:"bit_rate"`
+		Duration     string            `json:"duration"`
+		StartTime    string            `json:"start_time"`
+		AvgFrame     string            `json:"avg_frame_rate"`
+		SampleAspect string            `json:"sample_aspect_ratio"`
+		Tags         map[string]string `json:"tags"`
+		Disposition  struct {
 			Default         int `json:"default"`
 			Forced          int `json:"forced"`
 			HearingImpaired int `json:"hearing_impaired"`
@@ -331,6 +332,9 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			}
 			if fps := frameRate(stream.AvgFrame); fps > 0 {
 				picture.FrameRate = fps
+			}
+			if ratio := aspectRatio(stream.SampleAspect); ratio > 0 {
+				picture.SampleAspectRatio = ratio
 			}
 			probe.Picture = &picture
 			probe.PictureNumber = videoOrdinal
@@ -508,6 +512,21 @@ func frameRate(value string) float64 {
 	n, err1 := strconv.ParseFloat(numerator, 64)
 	d, err2 := strconv.ParseFloat(denominator, 64)
 	if err1 != nil || err2 != nil || d == 0 {
+		return 0
+	}
+	return n / d
+}
+
+// aspectRatio reads a sample aspect ratio ffprobe writes as "n:d", or 0 when it
+// doesn't give one that means anything (anamorphic ratios are positive).
+func aspectRatio(value string) float64 {
+	numerator, denominator, found := strings.Cut(value, ":")
+	if !found {
+		return 0
+	}
+	n, err1 := strconv.ParseFloat(numerator, 64)
+	d, err2 := strconv.ParseFloat(denominator, 64)
+	if err1 != nil || err2 != nil || n <= 0 || d <= 0 {
 		return 0
 	}
 	return n / d

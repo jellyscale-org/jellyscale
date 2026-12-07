@@ -63,13 +63,15 @@ const (
 	voidUnreadable  = "unreadable"
 )
 
-// startFigure is the figure a worker begins from: the CPUs it may use, counted as written (3.5 is 3.5), or the ceiling
-// when that is lower. A ceiling above the CPUs is not counted as written. ceiling 0 is none.
+// startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else half the
+// CPUs it may use. Half is honest where each processor counted at the reference speed is not: a fresh 4-core older
+// worker would otherwise admit a 4K HDR re-encode that costs 3.2 reference cores and fall behind real time. The
+// worker learns up from its own jobs, to at most the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
 func startFigure(allotment, ceiling float64) (figure float64, source string) {
 	if ceiling > 0 && ceiling < allotment {
 		return ceiling, "ceiling"
 	}
-	return allotment, "assumed"
+	return allotment / 2, "assumed"
 }
 
 // streak is a run of consecutive samples that point the same way.
@@ -92,7 +94,11 @@ func (s *streak) reset() { *s = streak{} }
 
 type capacityEstimator struct {
 	start, figure float64
-	source        string
+	// most is the highest figure a sample may raise to: the CPUs the worker may
+	// use, which a start below them leaves room to learn up to.
+	most   float64
+	high   float64 // The highest figure jobs have confirmed, which a timed rise returns to.
+	source string
 	// moved is whether a sample has moved the figure, and settled whether one with no extraction in its window has:
 	// only a figure that has not been settled is lowered beside an extraction.
 	moved, settled bool
@@ -111,7 +117,14 @@ type capacityEstimator struct {
 
 func newCapacityEstimator(start float64, source string, lease time.Duration, at time.Time) *capacityEstimator {
 	gap := firstGapLeases * lease
-	return &capacityEstimator{start: start, figure: start, source: source, firstGap: gap, gap: gap, anchor: at}
+	return &capacityEstimator{start: start, figure: start, most: start, high: start, source: source, firstGap: gap, gap: gap, anchor: at}
+}
+
+// AllowUpTo lets a worker's figure learn up to most, the CPUs it may use, which its start is below.
+func (e *capacityEstimator) AllowUpTo(most float64) {
+	if most > e.most {
+		e.most = most
+	}
 }
 
 func (e *capacityEstimator) Figure() float64 { return e.figure }
@@ -251,11 +264,12 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 
 func (e *capacityEstimator) raise(least float64, at time.Time) {
 	e.rise.reset()
-	figure := min(least, e.start)
+	figure := min(least, e.most)
 	if figure <= e.figure {
 		return
 	}
 	e.figure, e.moved, e.settled, e.anchor = figure, true, true, at
+	e.high = max(e.high, figure)
 	e.confirmRise()
 }
 
@@ -268,12 +282,12 @@ func (e *capacityEstimator) confirmRise() {
 // Tick makes a timed rise if one is due: the figure is lowered, no sample has counted for the gap, so it returns to its
 // start for a job to test.
 func (e *capacityEstimator) Tick(at time.Time) (rose bool) {
-	if e.figure >= e.start || at.Sub(e.anchor) < e.gap {
+	if e.figure >= e.high || at.Sub(e.anchor) < e.gap {
 		return false
 	}
-	// A rise by time is no clean sample: the start it returns to has not been tested, so it is not held against an
+	// A rise by time is no clean sample: the figure it returns to has not been tested, so it is not held against an
 	// extraction (it may be lowered beside one, never raised) until three clean samples confirm it, or a rise from evidence.
-	e.figure, e.anchor, e.settled = e.start, at, false
+	e.figure, e.anchor, e.settled = e.high, at, false
 	e.pendingRise, e.confirmed = true, 0
 	e.low.reset()
 	e.rise.reset()

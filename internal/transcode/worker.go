@@ -123,6 +123,16 @@ type Worker struct {
 	freed chan struct{}
 	// faultedAt is when a job of the worker last failed for the worker's own fault, in Unix nanoseconds.
 	faultedAt atomic.Int64
+	// lockEpoch rises each time the liveness lock ends and is taken again, so a
+	// job can say whether its worker held the lock throughout.
+	lockEpoch atomic.Int64
+	// stallMu guards the stall record: the worker's previous stall of any
+	// film, when it last stored a segment, and where each spec's stream has
+	// been made, so a stall can be told from the machine's from the film's.
+	stallMu    sync.Mutex
+	lastStall  time.Time
+	lastMadeAt time.Time
+	made       map[string]map[int]time.Time
 
 	idOnce sync.Once
 	// folder is the worker's own in Scratch, and folderLock its lock, held while the process lives (scratch.go).
@@ -226,6 +236,10 @@ type claimed struct {
 	// Helper says the job is a helper (helpers.go): it belongs to all the
 	// spec's viewers, and its limit follows the furthest of them.
 	Helper bool
+	// lockEpoch is the worker's liveness-lock epoch when the job began, so a
+	// stall can tell a worker that held its lock throughout from one that lost
+	// it while its job went on.
+	lockEpoch int64
 
 	progress *progress  // How fast ffmpeg goes; set by Run.
 	lease    *leasedJob // Keeps the job's lease; set by run.
@@ -456,6 +470,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	}
 	// From here the keeper cancels ctx when the job is no longer to be run, and
 	// the job's every stage, a fetch or a call that hangs included, ends with it.
+	job.lockEpoch = w.lockEpoch.Load()
 	ctx, job.lease = w.keepJobLease(ctx, job, preempted)
 	ctx = withTurn(ctx, job.lease)
 	defer job.lease.stop()
@@ -499,8 +514,10 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		} else {
 			jobsEnded.WithLabelValues("failed").Inc()
 			fault, again = whose(err, w.Scratch)
-			// Only a copy's failures are counted against its film; any other job's stay the spec's.
-			if fault == faultFilm && (!job.Spec.Copy || job.Helper) {
+			// A film's own failure is counted against its revision, for a copy and
+			// a re-encode alike; a helper's stays the spec's, as it is no viewer's
+			// own job.
+			if fault == faultFilm && job.Helper {
 				fault = ""
 			}
 			if fault == faultWorker {
@@ -519,11 +536,12 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault); err != nil {
 		log.Error("recording the end of a transcode job failed", "error", err)
 	}
-	// A copy that fails for the film's own reason is counted against this version of the film, and
-	// refused at Play from FilmAttempts. Any other failure is never the film's.
+	// A copy or re-encode that fails for the film's own reason is counted against
+	// this version of the film, and refused at Play from FilmAttempts. Any other
+	// failure is never the film's.
 	if fault == faultFilm {
 		if err := rememberCopyFailure(finish, w.Pool, job, reason); err != nil {
-			log.Error("remembering a copy's failure failed", "error", err)
+			log.Error("remembering a film's failure failed", "error", err)
 		}
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
@@ -628,6 +646,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		return errors.New("the source file has changed or is gone")
 	}
 	film := playback.Source{RunTimeTicks: source.RunTimeTicks, Streams: source.Streams}
+	if job.Spec.LengthMs > 0 {
+		// A re-encode's layout is the picture's own length, as the plan cut it,
+		// not the file's runtime: the sound may outlast the picture.
+		film.RunTimeTicks = job.Spec.LengthMs * (ticksPerSecond / 1000)
+	}
 	if job.Spec.Subtitle != nil && film.SubtitleFingerprint(*job.Spec.Subtitle) != job.Spec.SubtitleFingerprint {
 		return errors.New("the subtitle file has changed or is gone")
 	}
@@ -663,7 +686,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
 		ended = filesOwn(ended, read.failure(), w.Scratch)
 	}()
-	input, closeInput, err := store.InputWithFailure(ctx, films, source.Key, source.Size, source.ETag, read.fail)
+	input, closeInput, err := store.InputWatched(ctx, films, source.Key, source.Size, source.ETag, read.fail, read)
 	if err != nil {
 		return fromStore(source.StoreURI, err)
 	}
@@ -904,6 +927,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		// out is cut wherever its input ended, so it is only stored if it is the
 		// film's real last one.
 		upload := func(final bool) (caughtUp bool, err error) {
+			estimatedEnd := false
 			for {
 				job.lease.turn() // A backlog is many calls to Postgres, each of which can be slow.
 				if next >= layout.Count() {
@@ -938,7 +962,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				} else if _, more := os.Stat(filepath.Join(dir, strconv.Itoa(next+1)+".m4s")); more != nil {
 					// The newest segment in place: ffmpeg may be writing it out as its input ends.
 					if final {
-						if err := checkLast(dir, next, layout); err != nil {
+						estimatedEnd, err = checkLast(dir, next, layout, job.Spec.Estimated)
+						if estimatedEnd {
+							log.Info("the film's length was estimated: its picture ended before the length the file gave, and the last segment is the film's own end", "segment", next)
+						}
+						if err != nil {
 							return false, err
 						}
 					} else if !wholeSegment(dir, name, next, layout) {
@@ -954,7 +982,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				if err := w.upload(ctx, job, next, name); err != nil {
 					return false, err
 				}
+				w.noteMade(job, next)
 				next++
+				if estimatedEnd {
+					// The playlist lists segments the picture never reached: this
+					// is the film's own end, so nothing more is waited for.
+					return true, nil
+				}
 				if w.stored(ctx, job.Hash, job.Generation, next) {
 					return true, nil
 				}
@@ -1174,9 +1208,31 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				if next != progressed {
 					progressed, progressAt = next, time.Now()
 				} else if since := time.Since(progressAt); since > orDefault(w.Stall, 30*time.Second) {
+					// A stall is the film's only on evidence of the film; otherwise
+					// it is the machine's and counts against nothing. Either way it
+					// is not retried: each retry would be another stall for the viewer.
+					now := time.Now()
+					counted, waiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
+					if job.Spec.Level > 0 {
+						// Only a re-encode made for a device is counted against a
+						// film at a place on the version's clock.
+						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, orDefault(w.Stall, 30*time.Second), now)
+					}
+					kind := "a copy"
+					switch {
+					case job.Spec.Level > 0:
+						kind = "a re-encode"
+					case job.Spec.Recode != "":
+						kind = "an encode"
+					}
+					log.Warn(kind+" made no progress and was stopped",
+						"seconds", since.Round(time.Second), "segment", next, "worker", w.ID,
+						"last_progress_s", job.progress.filmSeconds(), "input_waiting", waiting,
+						"input_waiting_s", forHow.Round(time.Millisecond), "slowest_read_s", slowest.Round(time.Millisecond),
+						"counted", counted)
+					w.noteStall(ctx, job, next, counted, log)
 					stop("ffmpeg has stalled")
-					// A tool that stands still says nothing of the film. The viewer has waited long enough to be told.
-					return &workerFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String()), once: true}
+					return &stallFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String())}
 				}
 			case <-ctx.Done():
 				if cause := context.Cause(ctx); errors.Is(cause, errInterrupted) {
@@ -1292,29 +1348,48 @@ func wholeSegment(dir, name string, n int, layout playback.Layout) bool {
 	return ticks >= place-wholeSegmentSlack
 }
 
-// checkLast rejects a final segment that ffmpeg cut short because its input
-// ended early, which it does without an error when the read fails midway.
-func checkLast(dir string, n int, layout playback.Layout) error {
-	if n < layout.Count()-1 {
-		return fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n, layout.Count())
-	}
-	if n > layout.Count()-1 {
-		return nil
+// checkLast judges the newest segment of an ffmpeg that has exited. A measured
+// length must hold its whole place within 1.5 s. A length the reading could
+// only estimate may end early: within 12 s is the film's own end, a normal end
+// that is no failure and counts against nothing, and the caller says so in the
+// log. It reports whether the end was such an estimate. More than 12 s early is
+// the file's failure, as a measured length's is.
+func checkLast(dir string, n int, layout playback.Layout, estimated bool) (estimatedEnd bool, err error) {
+	slack := 1.5
+	if estimated {
+		slack = 12
 	}
 	text, err := os.ReadFile(filepath.Join(dir, "index.m3u8"))
 	if err != nil {
-		return err
+		return false, err
 	}
-	var length float64
+	var last float64
 	for _, line := range strings.Split(string(text), "\n") {
 		if value, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
-			length, _ = strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
+			last, _ = strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
 		}
 	}
-	if _, ticks := layout.Segment(n); math.Abs(length-float64(ticks)/ticksPerSecond) > 1.5 {
-		return fmt.Errorf("%w: the last segment is %.2fs, not %.2fs", errEndedEarly, length, float64(ticks)/ticksPerSecond)
+	if n < layout.Count()-1 {
+		// The picture may end a segment or more before the length the file gave.
+		if estimated && float64(layout.End)/ticksPerSecond-(float64(n)*playback.SegmentSeconds+last) <= slack {
+			return true, nil
+		}
+		return false, fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n, layout.Count())
 	}
-	return nil
+	if n > layout.Count()-1 {
+		return false, nil
+	}
+	listed := float64(mustTicks(layout, n)) / ticksPerSecond
+	if math.Abs(last-listed) > slack {
+		return false, fmt.Errorf("%w: the last segment is %.2fs, not %.2fs", errEndedEarly, last, listed)
+	}
+	return estimated && listed-last > 1.5, nil
+}
+
+// mustTicks is segment n's listed length.
+func mustTicks(layout playback.Layout, n int) int64 {
+	_, ticks := layout.Segment(n)
+	return ticks
 }
 
 // playlistKept says whether the playlist of an ffmpeg that exited by itself is the whole one it wrote: its

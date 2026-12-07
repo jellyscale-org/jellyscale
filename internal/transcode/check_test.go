@@ -28,19 +28,26 @@ func TestCheckLast(t *testing.T) {
 		return dir
 	}
 	for _, c := range []struct {
-		name    string
-		n       int
-		extinf  string
-		failure string
+		name      string
+		n         int
+		extinf    string
+		estimated bool
+		expected  bool
+		failure   string
 	}{
-		{"the real last segment", 24, "4.000000", ""},
-		{"a last segment a frame short", 24, "3.958333", ""},
-		{"cut short by a failed read", 24, "0.750000", "the last segment is 0.75s"},
-		{"stopped before the end", 3, "4.000000", "stopped after segment 3 of 25"},
+		{"the real last segment", 24, "4.000000", false, false, ""},
+		{"a last segment a frame short", 24, "3.958333", false, false, ""},
+		{"cut short by a failed read", 24, "0.750000", false, false, "the last segment is 0.75s"},
+		{"stopped before the end", 3, "4.000000", false, false, "stopped after segment 3 of 25"},
+		{"an estimated length ending 4 s early", 24, "0.000000", true, true, ""},
+		{"an estimated length ending 16 s early", 20, "4.000000", true, false, "stopped after segment 20 of 25"},
 	} {
-		err := checkLast(write(c.extinf), c.n, playback.EncodedLayout(ticks))
+		estimatedEnd, err := checkLast(write(c.extinf), c.n, playback.EncodedLayout(ticks), c.estimated)
 		if c.failure == "" && err != nil || c.failure != "" && (err == nil || !strings.Contains(err.Error(), c.failure)) {
 			t.Errorf("%s: got %v, want %q", c.name, err, c.failure)
+		}
+		if estimatedEnd != c.expected {
+			t.Errorf("%s: estimated end %t, want %t", c.name, estimatedEnd, c.expected)
 		}
 	}
 }

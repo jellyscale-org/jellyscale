@@ -513,10 +513,11 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 			// The row carries the cores the worker declared from its first write, and
 			// slots as those cores rounded up for a replica of the release before.
 			cores, slots := w.registered()
-			_, err := w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, locked, output_version, session, no_helpers, locations)
-				VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9)
-				ON CONFLICT (id) DO UPDATE SET seen_at = now(), locked = true, slots = $4, cores = $5, session = $7, no_helpers = $8, locations = $9`,
-				w.ID, roles, storeURI, slots, cores, playback.OutputVersion, sessionOf(held), w.NoHelpers, w.Locations)
+			startCores, _ := w.start()
+			_, err := w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, start_cores, locked, output_version, session, no_helpers, locations)
+				VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10)
+				ON CONFLICT (id) DO UPDATE SET seen_at = now(), locked = true, slots = $4, cores = $5, start_cores = $6, session = $8, no_helpers = $9, locations = $10`,
+				w.ID, roles, storeURI, slots, cores, startCores, playback.OutputVersion, sessionOf(held), w.NoHelpers, w.Locations)
 			cancel()
 			if err == nil {
 				seen = time.Now()
@@ -754,6 +755,11 @@ func (w *Worker) setState(s liveState) {
 	w.heldMu.Lock()
 	w.state = s
 	w.heldMu.Unlock()
+	if s == stRelocking {
+		// A job goes on with its work while the lock is taken again, but a stall
+		// then says nothing about the film: the worker was not wholly alive.
+		w.lockEpoch.Add(1)
+	}
 }
 
 func (w *Worker) setLock(lock *liveness) {

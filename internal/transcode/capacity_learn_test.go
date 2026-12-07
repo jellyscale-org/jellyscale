@@ -114,13 +114,13 @@ func TestTheStartFigureIsTheLesserOfTheAllotmentAndTheCeiling(t *testing.T) {
 		want               float64
 		source             string
 	}{
-		{"a 3.5 CPU limit counts as written", 3.5, 0, 3.5, "assumed"},
-		{"a limit of 0.4 counts as written", 0.4, 0, 0.4, "assumed"},
-		{"the processors with no ceiling", 4, 0, 4, "assumed"},
+		{"a 3.5 CPU limit starts at half", 3.5, 0, 1.75, "assumed"},
+		{"a limit of 0.4 starts at half", 0.4, 0, 0.2, "assumed"},
+		{"the processors with no ceiling start at half", 4, 0, 2, "assumed"},
 		{"a ceiling below the processors", 8, 3, 3, "ceiling"},
 		{"a fractional ceiling below the processors", 8, 2.7, 2.7, "ceiling"},
-		{"a ceiling above the processors no longer counts as written", 2, 64, 2, "assumed"},
-		{"a ceiling above a fractional limit", 3.5, 8, 3.5, "assumed"},
+		{"a ceiling above the processors no longer counts as written", 2, 64, 1, "assumed"},
+		{"a ceiling above a fractional limit", 3.5, 8, 1.75, "assumed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, source := startFigure(tc.allotment, tc.ceiling)

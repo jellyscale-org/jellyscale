@@ -89,8 +89,9 @@ func TestWhatIsMadeIsDecidedByTheStoredPlaybackNeverByTheRequest(t *testing.T) {
 }
 
 // A conversion is offered only when a machine can start it, and says why not:
-// busy machines with a version that plays as it is given instead, no machine of
-// this release's output, and none at all. A job goes to the machine with room.
+// no machine fast enough with a version that plays as it is given instead, no
+// machine of this release's output, and none at all. A job goes to the machine
+// with room.
 func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
@@ -107,16 +108,13 @@ func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
 	}
 	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &gaveWay)
 	if gaveWay.VersionID != plain {
-		t.Errorf("every machine busy: played %s, want %s", gaveWay.VersionID, plain)
+		t.Errorf("no machine fast enough: played %s, want %s", gaveWay.VersionID, plain)
 	}
-	same(t, "every machine busy: chosen", gaveWay.Chosen, `{"asked":"`+cut+`","because":"machines-busy"}`)
+	same(t, "no machine fast enough: chosen", gaveWay.Chosen, `{"asked":"`+cut+`","because":"machines-too-slow"}`)
 	alone := map[string]any{"titleId": titleID, "versionId": cut,
 		"device": with(mp4Browser(), "cannotPlay", []map[string]any{{"versionId": plain, "trackId": nil}})}
-	busy := deploy.play(deploy.credential, alone)
-	wantRefused(t, "every machine busy, nothing else plays", busy, http.StatusServiceUnavailable, "machines-busy", "retry")
-	if retryAfter(busy) < 1 {
-		t.Errorf("machines-busy came with Retry-After %q", busy.header.Get("Retry-After"))
-	}
+	tooSlow := deploy.play(deploy.credential, alone)
+	wantRefused(t, "no machine fast enough, nothing else plays", tooSlow, http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 
 	roomy := deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2")
 	playing := deploy.playedConverted(alone)

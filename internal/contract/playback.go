@@ -67,6 +67,11 @@ type pictureSent struct {
 	Height int    `json:"height"`
 	HDR    string `json:"hdr"`
 	Shown  string `json:"shown"`
+	// FilmCodec, FilmWidth and FilmHeight are given when the picture is
+	// re-encoded, as sound gives the film's own codec and channels.
+	FilmCodec  string `json:"filmCodec,omitempty"`
+	FilmWidth  int    `json:"filmWidth,omitempty"`
+	FilmHeight int    `json:"filmHeight,omitempty"`
 }
 
 type partSent struct {
@@ -127,6 +132,16 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	writeJSON(writer, http.StatusCreated, playAnswerOf(started, strings.ToLower(params["version"]), server.deps.Playback))
 }
 
+// pictureSentOf is how the picture is sent: re-encoded when it is an encode of
+// the film's own, else as it is. A film's own picture in a converted stream is
+// still as it is.
+func pictureSentOf(started playback.Started) string {
+	if started.Picture.FilmCodec != "" {
+		return "re-encoded"
+	}
+	return "as-it-is"
+}
+
 // playableTitle is a film's or an episode's id and versions. A show or a season
 // has none.
 func playableTitle(details finding.Details) (string, []collection.Version, bool) {
@@ -151,8 +166,9 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 		ID: started.ID, TitleID: started.TitleID, VersionID: started.VersionID,
 		Delivery: started.Delivery, Link: link,
 		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StreamStartMs: started.StreamStartMs, StartMs: started.StartMs,
-		How: how{As: as, Picture: pictureSent{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
-			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown},
+		How: how{As: as, Picture: pictureSent{Sent: pictureSentOf(started), Codec: started.Picture.Codec, Width: started.Picture.Width,
+			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
+			FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight},
 			Sound:     soundSent{Sent: sound.Sent, Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.FilmCodec, FilmChannels: sound.FilmChannels},
 			Container: partSent{Sent: container}, Why: started.Why},
 		Audio: tracksAsked(started.Audio), Subtitles: tracksAsked(started.Subtitles),
