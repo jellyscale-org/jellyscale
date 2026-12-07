@@ -60,6 +60,21 @@ Measured on single-node stores in Docker, so relative only (`spikes/objstore`, `
 
 So a keyframe index matters most on object storage ([copy.md](copy.md)).
 
+A seek of five 4 s segments of a 20.65 Mbps 1080p H.264 film, one stream, warm, from the engine's command
+to its first whole segment (measured for JS-342, 2026-12-06; local disk, SeaweedFS and Garage within 0.05 s):
+
+| | requests | MB read from the store | seconds to the first segment |
+|---|---|---|---|
+| copy | 9 | 150–154 | 1.33–1.37 |
+| conversion restart | 21 | 195–212 | 1.09–1.74 |
+
+Four streams at once keep a copy at 1.35–1.88 s and take a conversion to 2.95–4.66 s, which is four
+1080p encodes on one loaded 16-CPU machine, not the store. With 50 ms before every request a copy takes
+1.79–1.85 s and a conversion 2.27–2.96 s: the wait follows the request count, not the bytes. An object
+store sends 188–208 MB per copy seek. Thirteen of a conversion restart's requests and 22–24 % of its
+reads are its probes; 9 requests and 26–33 MB of them are facts about the film that never change
+(BL-20261206-seek-per-file-facts).
+
 ## Cleaning up
 
 - **One worker lists the stores per sweep period (a minute)**, however many workers run, chosen in Postgres.

@@ -80,3 +80,4 @@ Otherwise it is encoded to stereo AAC at 192 kbps.
 - **A whole watch of a 2 hour film at 40 Mbps** with re-encoded audio reads 72 GB from the source and stores 36 GB (computed, not measured). From object storage that is 72 GB of egress.
 - **A seek waits for the whole segment it lands in.** Resuming a 1080p film two thirds in took 2.6 s from the click to a moving picture, on local disk and on S3.
 - **Each request for a copied stream reads the keyframe list** from Postgres: about 14 KB for a 2 hour film with a keyframe every 4 s. The request rate has not been measured.
+- **A seek reads about 2.9–3.1 times the film it plays:** 150–154 MB for 20 s of a 20.65 Mbps film, of which the design's two inputs for re-encoded sound are 108–114 MB and read-ahead 21–59 MB. It reaches its first segment in 1.3–1.4 s on local disk, SeaweedFS and Garage, and 8 copies still run at 4.5× each, so the store is not the limit (measured for JS-342, 2026-12-06).
