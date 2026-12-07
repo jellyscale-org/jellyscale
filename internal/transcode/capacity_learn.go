@@ -42,6 +42,9 @@ type learnJob struct {
 	Paused   bool          // At its lead at any moment of the window.
 	Copy     bool          // A copy: left out of the sum, voids nothing.
 	Fallback bool          // An HEVC or AV1 fallback: its CPU is not what its price says, so its speed is never a sample.
+	// Provisional: the job's price is a guess for a source nobody measured, so its speed would
+	// teach the worker more than it holds. The sample is void.
+	Provisional bool
 }
 
 // learnSample is what the worker saw over one window.
@@ -61,6 +64,7 @@ const (
 	voidPaused      = "paused"
 	voidMixedLoad   = "mixed_load"
 	voidUnreadable  = "unreadable"
+	voidProvisional = "provisional_price"
 )
 
 // startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else half the
@@ -234,6 +238,9 @@ func voidOf(jobs []learnJob, ended bool) string {
 		switch {
 		case job.Paused:
 			return voidPaused
+		case job.Provisional:
+			// The price is a guess: the speed it implies is no evidence of what the worker holds.
+			return voidProvisional
 		case job.Fallback || job.Age < jobMatures:
 			void = voidMixedLoad
 		}

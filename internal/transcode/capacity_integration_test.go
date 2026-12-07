@@ -744,12 +744,12 @@ func TestAFailingOverJobIsNotStartedOverAWorkersCores(t *testing.T) {
 	}
 }
 
-// With two 4 core workers, each of two 4K tone mapped jobs runs on its own.
+// With two 4 core workers on machines that may use 8 processors, each of two 4K tone mapped jobs runs on its own.
 // Real processes: the two workers claim at the same moment.
 func TestTwoFourCoreWorkersRunOneFourKToneMappedJobEach(t *testing.T) {
 	slow(t)
 	r := newRig(t, nil)
-	r.workers(t, 2, 2, 6, r.ownStore(t), "JELLYSCALE_TEST_CORES=4", "JELLYSCALE_TEST_NO_HELPERS=1")
+	r.workers(t, 2, 2, 6, r.ownStore(t), "JELLYSCALE_TEST_CORES=4", "JELLYSCALE_TEST_NO_HELPERS=1", "GOMAXPROCS=8")
 	j := r.jobs(t)
 	ctx := context.Background()
 	specs := []playback.Spec{r.costSpec(t, "hdr4k"), r.costSpec(t, "hdr4k")}

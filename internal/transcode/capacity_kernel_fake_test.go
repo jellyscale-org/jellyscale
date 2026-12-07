@@ -51,5 +51,13 @@ func (k *fakeKernel) wants(demand float64) {
 
 // starvedKernel is a kernel on which the worker's ffmpeg wanted 1.5 times its 4 CPUs: a throttled worker, or one starved by
 // hogs. idleKernel is one on which it wanted a sixteenth of them: the CPU is not what slows its jobs.
-func starvedKernel() *fakeKernel { return &fakeKernel{cpus: 4, demand: 6} }
-func idleKernel() *fakeKernel    { return &fakeKernel{cpus: 4, demand: 0.25} }
+func starvedKernel() *fakeKernel { return starvedKernelOn(4) }
+func idleKernel() *fakeKernel    { return idleKernelOn(4) }
+
+// starvedKernelOn and idleKernelOn are the same on a machine that may use cpus processors: a fresh worker starts at half
+// their number, so a fixture whose job needs a start of 4 says it has 8 (see startFigure).
+func starvedKernelOn(cpus float64) *fakeKernel {
+	return &fakeKernel{cpus: cpus, demand: 1.5 * cpus}
+}
+
+func idleKernelOn(cpus float64) *fakeKernel { return &fakeKernel{cpus: cpus, demand: 0.25} }

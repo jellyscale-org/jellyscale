@@ -192,9 +192,10 @@ func (r *rig) sharedPlay(t *testing.T) (spec playback.Spec, viewerJob, helper in
 func TestANewViewerWhoFitsOnlyByStoppingAWatchedFilmsHelperIsRefusedAndTheHelperStays(t *testing.T) {
 	// In this state (the viewer's 3.2 job on a, its helper on b, both at 2.72) stopping the helper makes a 1080p SDR
 	// newcomer fit on b, so the reason is the held film's. It does not make a 3.2 newcomer fit: b alone has 2.72, and a
-	// has 2.72 - 3.2 for a partner. That is plain shortage, NoWorkerWithFreeCores, which counts as demand for more workers and the
-	// helper-held reason must not relabel (the 4K state that does fit by stopping is in the next test).
-	for kind, want := range map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerWithFreeCores} {
+	// has 2.72 - 3.2 for a partner. That is plain shortage: no worker here holds 3.2 alone even with nothing else
+	// running, so the reason is NoWorkerHoldsIt (machines-too-slow at Play) and the helper-held reason must not relabel it
+	// (the 4K state that does fit by stopping is in the next test).
+	for kind, want := range map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerHoldsIt} {
 		t.Run(kind, func(t *testing.T) {
 			r := newRig(t, nil)
 			_, viewer, helper, watcher := r.sharedPlay(t)
@@ -250,7 +251,7 @@ func TestAWatchedFilmsHoldDoesNotDependOnWhichRowsAreLive(t *testing.T) {
 		{"the viewer's job running, no helper row, the last helper done", func(t *testing.T, r *rig, spec playback.Spec) {
 			r.addJob(t, spec, "running", "a", false, 0)
 			r.addJob(t, spec, "done", "b", true, 0)
-		}, map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerWithFreeCores}},
+		}, map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerHoldsIt}},
 	} {
 		for _, kind := range []string{"sdr1080", "hdr4k"} {
 			t.Run(st.name+"/"+kind, func(t *testing.T) {
@@ -301,7 +302,8 @@ func TestTheFirstViewersOwnSeekIsNotRefusedForItsOwnHelpers(t *testing.T) {
 // show no headroom to extrapolate. Each worker that counts must have 0.65 of the job's price free, 2.08 of the 3.2: capacity
 // is the price a worker keeps at 1.2 times real time, so 0.65 is the 0.78 of real time that each of two workers made the job
 // at alone (D-066; an earlier build read this as 0.78 of the price, 2.5 here, and refused a pair that holds the play); workers
-// below it do not count, whatever they sum to. Mutant: "sum of free capacities of helper-on workers >= cost" admits every
+// below it do not count, whatever they sum to, and the refusal then says no worker here holds the job alone (NoWorkerHoldsIt,
+// which Play answers machines-too-slow). Mutant: "sum of free capacities of helper-on workers >= cost" admits every
 // refused row here.
 func TestSharedAdmissionNeedsEachWorkerAtTheSlowestMeasuredSpeed(t *testing.T) {
 	for _, tc := range []struct {
@@ -327,8 +329,8 @@ func TestSharedAdmissionNeedsEachWorkerAtTheSlowestMeasuredSpeed(t *testing.T) {
 			if tc.admit && reason != "" {
 				t.Errorf("refused (%s): %s", reason, text)
 			}
-			if !tc.admit && reason != playback.NoWorkerWithFreeCores {
-				t.Errorf("reason %q (%s), want %s", reason, text, playback.NoWorkerWithFreeCores)
+			if !tc.admit && reason != playback.NoWorkerHoldsIt {
+				t.Errorf("reason %q (%s), want %s", reason, text, playback.NoWorkerHoldsIt)
 			}
 		})
 	}

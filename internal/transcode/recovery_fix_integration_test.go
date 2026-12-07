@@ -127,8 +127,13 @@ func TestAHealedStoreCutDoesNotMakeABrokenFileRetryable(t *testing.T) {
 	if strings.Contains(reason, "unexpected EOF") {
 		t.Errorf("the healed cut replaced ffmpeg's error: %q", reason)
 	}
-	if reason, err := j.Unavailable(context.Background(), r.spec, r.user, "device"); err != nil || !strings.Contains(reason, "the last attempt failed") {
-		t.Errorf("PlaybackInfo is not refused for the broken file: %q, %v", reason, err)
+	// A film's own failure is counted against the revision, for a re-encode as for a copy, and Play refuses it from
+	// FilmAttempts; one failure is not remembered against the spec.
+	if n := r.count(t, "SELECT count(*) FROM copy_failures"); n != 1 {
+		t.Errorf("%d films were counted as having failed for the broken file, want 1", n)
+	}
+	if reason, _ := j.Unavailable(context.Background(), r.spec, r.user, "device"); strings.Contains(reason, "the last attempt failed") {
+		t.Errorf("PlaybackInfo refuses the spec after one failure of the film's own: %q", reason)
 	}
 }
 

@@ -14,7 +14,7 @@ All of these must hold:
 - No subtitle is to be drawn into the picture.
 - The file has a keyframe index, and no gap between keyframes, or from the last keyframe to the end, is longer than 12 s.
 
-Not copied: an H.264 film in HDR, and Dolby Vision profile 5 (its base layer is neither HDR10 nor HLG). Both are re-encoded.
+Not copied: an H.264 film in HDR, and Dolby Vision profile 5 (it has no base layer of its own). Both are re-encoded.
 
 A copy is never capped: with no cap it carries the file's whole bitrate and size, 4K included. A playback's copy is decided at Play (`internal/playback`, from the device's statement and the stored reading) and its spec, hash and output version are stored with the playback; a request names only a stream and a segment, and a name or number the plan doesn't hold is refused. The query-string path (`ParseParams`, `Query`, `MasterURL`) is still in the tree and has no caller but its tests.
 

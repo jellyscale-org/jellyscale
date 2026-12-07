@@ -109,7 +109,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	w.liveMu.Lock()
 	for _, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
-		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback})
+		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional})
 		if pid != 0 {
 			pids = append(pids, pid)
 		}

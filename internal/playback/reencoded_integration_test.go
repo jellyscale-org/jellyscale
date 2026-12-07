@@ -4,9 +4,11 @@ package playback_test
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -145,6 +147,145 @@ func hdrFilm(t *testing.T, profile, compat int) []byte {
 	return data
 }
 
+// hdr4k is a 4K HEVC Main 10 film in HDR10 (base "pq") or HLG, with one stereo AAC track: a picture a phone can't
+// show, and one whose decode and tone map cost the 4K HDR price.
+func hdr4k(t *testing.T, base string, seconds int) []byte {
+	t.Helper()
+	params := "colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
+	if base == "hlg" {
+		params = "colorprim=bt2020:colormatrix=bt2020nc:transfer=arib-std-b67"
+	}
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=navy:size=3840x2160:rate=24:duration=%d", seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:"+params, "-c:a", "aac")
+}
+
+// A 4K HEVC Main 10 film in HDR10 or HLG is re-encoded and tone mapped to SDR: the picture made is H.264 High at the
+// level the output needs, with BT.709 primaries, transfer and matrix, and the plan and job say the output version and
+// the mapping. A build that skips the mapping leaves the picture in BT.2020/PQ or HLG, and one that ignores the level
+// signals another in the SPS.
+func TestA4KHevcFilmInHDR10OrHLGIsReEncodedAndToneMappedToSDR(t *testing.T) {
+	films := map[string][]byte{
+		"Steep Tide (2004).mp4": hdr4k(t, "pq", 2),
+		"Hazy Tide (2004).mp4":  hdr4k(t, "hlg", 2),
+	}
+	for _, c := range []struct {
+		name, film, title, transfer string
+	}{
+		{"pq", "Steep Tide (2004).mp4", "Steep", "smpte2084"},
+		{"hlg", "Hazy Tide (2004).mp4", "Hazy", "arib-std-b67"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.2 the job costs.
+			deploy := started(t, map[string][]byte{c.film: films[c.film]},
+				withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=4"))
+			titleID := deploy.filmID(c.title + " Tide")
+			playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
+			master := fetch(t, deploy.base, playing.Link, nil)
+			if master.status != http.StatusOK {
+				t.Fatalf("the master playlist: %d %s", master.status, master.body)
+			}
+			for _, want := range []string{`CODECS="avc1.640028,mp4a.40.2"`, "RESOLUTION=1920x1080", "VIDEO-RANGE=SDR"} {
+				if !strings.Contains(string(master.body), want) {
+					t.Errorf("the master playlist lacks %q: %s", want, master.body)
+				}
+			}
+			names := deploy.segmentNames(playing)
+			init := deploy.segment(playing, names[0])
+			first := deploy.segment(playing, names[1])
+			if init.status != http.StatusOK || first.status != http.StatusOK {
+				t.Fatalf("the init and first segment: %d %s / %d %s", init.status, init.body, first.status, first.body)
+			}
+			made := append(append([]byte{}, init.body...), first.body...)
+			got := probed(t, made, "v:0", "stream=codec_name,level,width,height,color_primaries,color_transfer,color_space")
+			if got != "h264,40,1920,1080,bt709,bt709,bt709" {
+				t.Errorf("the picture made is %q, want h264 at level 40, 1920x1080, BT.709 primaries, transfer and matrix", got)
+			}
+			if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 10 AND spec->>'Level' = '40'
+				AND spec->>'ToneMap' = $1 AND spec->>'SourceCodec' = 'hevc' AND spec->>'SourceHeight' = '2160'`, c.transfer) == 0 {
+				t.Errorf("no job carries the output version, level 40, the %s mapping and its 4K source", c.transfer)
+			}
+		})
+	}
+}
+
+// blocked is a 12 second HEVC film of red, then green, then blue, four seconds each, with one AAC track: a film whose
+// picture a phone can't show, so it is re-encoded, and whose colour tells which four second block a segment starts in.
+func blocked(t *testing.T) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", "color=c=red:size=640x360:rate=24:duration=4",
+		"-f", "lavfi", "-i", "color=c=lime:size=640x360:rate=24:duration=4",
+		"-f", "lavfi", "-i", "color=c=blue:size=640x360:rate=24:duration=4",
+		"-f", "lavfi", "-i", "sine=duration=12",
+		"-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+		"-map", "[v]", "-map", "3:a", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error", "-c:a", "aac")
+}
+
+// A seek into a re-encoded film gives the right first frame and sound: 9 s in, the player is sent the segment the
+// fixed grid starts at 8 s, and that segment begins with the film's blue block and its sound at 8 s, not the red block
+// at 0. A build whose restart seeks to the wrong frame begins with another block.
+func TestASeekIntoAReEncodedFilmGivesTheRightFirstFrameAndSound(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Deep Tide (2004).mp4": blocked(t)})
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Deep Tide"), "startMs": 9000, "device": mp4Browser()})
+	if playing.StartMs != 9000 || playing.StreamStartMs == nil || *playing.StreamStartMs != 0 {
+		t.Fatalf("the answer starts at %d ms with the stream at %v, want 9000 and 0", playing.StartMs, playing.StreamStartMs)
+	}
+	names := deploy.segmentNames(playing)
+	if len(names) != 4 {
+		t.Fatalf("the playlist lists %d names, want the init and 3 segments", len(names))
+	}
+	init := deploy.segment(playing, names[0])
+	beginning := deploy.segment(playing, names[1])
+	second := deploy.segment(playing, names[3]) // The segment from 8 s, the one holding 9 s.
+	if init.status != http.StatusOK || beginning.status != http.StatusOK || second.status != http.StatusOK {
+		t.Fatalf("the init, the first segment and the one at 8 s: %d / %d / %d %s", init.status, beginning.status, second.status, second.body)
+	}
+	start := sentOf(t, append(append([]byte{}, init.body...), beginning.body...))
+	sent := sentOf(t, append(append([]byte{}, init.body...), second.body...))
+	if math.Abs((sent.firstFrame-start.firstFrame)-8) > 1.0/24 {
+		t.Errorf("the segment starts its picture %.3f s after the first, want 8 s", sent.firstFrame-start.firstFrame)
+	}
+	if len(sent.sound) == 0 || len(start.sound) == 0 || math.Abs((sent.sound[0]-start.sound[0])-8) > 0.1 {
+		t.Errorf("the segment's sound starts %.3f s after the first, want 8 s", sent.sound[0]-start.sound[0])
+	}
+	red, green, blue := firstFrameColour(t, append(append([]byte{}, init.body...), beginning.body...))
+	if red < 2*green || red < 2*blue {
+		t.Errorf("the first frame is rgb(%d, %d, %d), want the red block at 0 s", red, green, blue)
+	}
+	red, green, blue = firstFrameColour(t, append(append([]byte{}, init.body...), second.body...))
+	if blue < 2*red || blue < 2*green {
+		t.Errorf("the frame at 8 s is rgb(%d, %d, %d), want the blue block", red, green, blue)
+	}
+}
+
+// firstFrameColour is the mean red, green and blue of the first picture in content, 0 to 255.
+func firstFrameColour(t *testing.T, content []byte) (red, green, blue int) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "frame.mp4")
+	if err := os.WriteFile(file, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-i", file, "-frames:v", "1",
+		"-f", "rawvideo", "-pix_fmt", "rgb24", "-").Output()
+	if err != nil {
+		t.Fatalf("decoding the first frame: %v", err)
+	}
+	if len(raw) < 3 {
+		t.Fatal("the first frame holds no pixels")
+	}
+	var sum [3]int
+	for at := 0; at+2 < len(raw); at += 3 {
+		sum[0], sum[1], sum[2] = sum[0]+int(raw[at]), sum[1]+int(raw[at+1]), sum[2]+int(raw[at+2])
+	}
+	pixels := len(raw) / 3
+	return sum[0] / pixels, sum[1] / pixels, sum[2] / pixels
+}
+
 // A film whose index is over the reading limit: the picture the device plays
 // still can't be sent unchanged, so it is re-encoded and the viewer is told the
 // server couldn't send the picture as it is. The operator's log names the
@@ -176,6 +317,62 @@ func TestAFilmWhoseIndexIsOverTheReadingLimitIsReEncodedAndSaysWhy(t *testing.T)
 	// The picture is made all the same: the index is no part of a re-encode.
 	if first := deploy.segment(playing, deploy.segmentNames(playing)[1]); first.status != http.StatusOK {
 		t.Fatalf("the first segment: %d %s", first.status, first.body)
+	}
+}
+
+// A film whose re-encode kept stalling at one place is not offered again: Play refuses it device-cannot-play and the
+// operator's log says it kept stalling, until the file changes. Nothing is queued for it.
+func TestAFilmThatKeptStallingAtOnePlaceIsNotOfferedAgain(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Stuck Tide (2004).mp4": hdr1080(t, "navy", 2)})
+	titleID := deploy.filmID("Stuck Tide")
+	version := deploy.onlyVersion(titleID).ID
+	// Three counted stalls at the place 8 s, as a worker's evidence leaves them.
+	deploy.sql(`INSERT INTO conversion_stalls (copy_id, token, start_ms, attempts)
+		SELECT m.id, m.object_etag, 8000, 3 FROM media_sources m JOIN readings r ON r.media_source_id = m.id WHERE r.id = $1::uuid`, version)
+
+	wantRefused(t, "a film that kept stalling at one place", deploy.play(deploy.credential,
+		map[string]any{"titleId": titleID, "device": mp4Browser()}),
+		http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs`); jobs != 0 {
+		t.Errorf("%d jobs were queued for a film that kept stalling", jobs)
+	}
+	if !strings.Contains(deploy.logs(), "kept stalling at one place") {
+		t.Error("the operator's log does not say the re-encode kept stalling")
+	}
+}
+
+// A film whose keyframe index was found wrong keeps its measured picture end: the index is gone, but the end read
+// from the packets is not, so the re-encode is cut over the picture's own length and no log calls it estimated. The
+// fixture states 12 s while the picture measures 4 s, so a build that ties the measurement to keyframe_state='read'
+// takes the stated length and plans three segments instead of one.
+func TestAFilmWhoseIndexIsFoundWrongKeepsItsMeasuredEnd(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Held Tide (2004).mkv": stereo(t, ".mkv", "olive", 4)})
+	titleID := deploy.filmID("Held Tide")
+	version := deploy.onlyVersion(titleID).ID
+	// What DropKeyframes leaves: no index, the old one kept aside, and video_end still measured from the packets.
+	deploy.sql(`UPDATE readings SET keyframe_state = 'none', keyframes = '{}', dropped_keyframes = keyframes,
+		tracks = jsonb_set(tracks, '{picture,lengthMs}', '12000') WHERE id = $1::uuid`, version)
+	if deploy.count(`SELECT count(*) FROM readings WHERE id = $1::uuid AND video_end IS NOT NULL AND cardinality(keyframes) = 0`, version) != 1 {
+		t.Fatal("the fixture has no measured end without an index")
+	}
+
+	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->>'estimated')::boolean, false)`, playing.ID) != 0 {
+		t.Error("the plan says the length was estimated, though the picture's end was measured")
+	}
+	// The plan is cut over the measured 4 s, not the stated 12 s.
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid
+		AND (plan->'streams'->'p'->>'lengthMs')::bigint BETWEEN 3900 AND 4100`, playing.ID) != 1 {
+		t.Error("the plan's length is not the picture's measured end")
+	}
+	if names := deploy.segmentNames(playing); len(names) != 2 {
+		t.Errorf("the playlist lists %d names, want the init and one segment over 4 s", len(names))
+	}
+	if strings.Contains(deploy.logs(), "length was estimated") {
+		t.Error("the log says the length was estimated, though the picture's end was measured")
+	}
+	if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 10 AND COALESCE((spec->>'Estimated')::boolean, false)`) != 0 {
+		t.Error("the job carries an estimated length, though the picture's end was measured")
 	}
 }
 

@@ -48,18 +48,23 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 | Job | Cores |
 |---|---|
-| Re-encode of a 1080p SDR source | 0.8 |
-| Re-encode of a 4K SDR source | 1.6 |
-| Re-encode of a 1080p HDR source, tone mapped | 2.0 |
-| Re-encode of a 4K HDR source, tone mapped | 3.2 |
+| Re-encode of a 1080p SDR H.264 or HEVC source | 1.4 |
+| Re-encode of a 4K SDR H.264 or HEVC source | 1.6 |
+| Re-encode of a 1080p HDR H.264 or HEVC source, tone mapped | 2.0 |
+| Re-encode of a 4K HDR H.264 or HEVC source, tone mapped | 3.2 |
+| Re-encode of another codec (AV1, VP9, MPEG-2, VC-1, MPEG-4 ASP), 1080p or less | 3.2, provisional |
+| Re-encode of another codec, above 1080p | 4.8, provisional |
 | HEVC fallback of a copy, 1080p / 4K | 3.2 / 4.0 |
 | AV1 fallback of a copy, SDR, 1080p / 4K | 2.0 / 2.4 |
 | AV1 fallback of a copy, HDR, 1080p / 4K | 3.6 / 4.2 |
 | A copy, its audio copied or re-encoded | 0.05 |
 
+- A provisional price is a guess for a source nobody measured. It is high on purpose, and a sample from its job teaches a worker nothing (below).
+- **Memory.** A 4K HDR re-encode, tone mapped to 1080 lines, peaked at about 1.5 GiB in ffmpeg on a 16-thread host (measured 2026-12-07, `-benchmark`'s `maxrss`: 1,538,152 KiB). A worker that runs one needs that much free memory beside the other work it holds.
+
 - Where a 4K HDR re-encode's CPU goes, per second of film on the reference machine: decode 1.19, scale 0.12, tone mapping 0.66, drawing a subtitle 0.00, encode 0.47.
 - The AV1 fallback is priced from ffmpeg 6.1, which uses about twice the CPU of ffmpeg 9 for the same SVT-AV1 arguments. x264 costs the same on both.
-- The prices were measured on synthetic sources, which are easier than a film. The 1080p SDR row measured 1.36 CPU-seconds per second on a hard film (`spikes/picture-quality`), so that row is low.
+- The prices were measured on synthetic sources, which are easier than a film. The 1080p SDR row measured 1.36 CPU-seconds per second on a hard film (`spikes/picture-quality`), so that row is priced at 1.4.
 - Copies are bounded apart from cores, at 32 per worker: a copy costs almost no CPU but still reads and writes a stream.
 - Subtitle extractions (4 at once), image-track extractions (2) and chapter-picture jobs (2) have slots of their own and never take a transcode's room. A whole-film read must not make a viewer's subtitle wait.
 
@@ -82,7 +87,7 @@ A worker's capacity is the cost it keeps at 1.2 times real time: **E = sum(cost 
 - **Speed is ffmpeg's own progress, never the rate segments reach the store.** With store writes held 5 s and 8 s, ffmpeg's speed read 2 to 3% lower, while the stored rate fell 12% and 44%.
 - **A sample counts only when the worker is CPU-bound:** its transcode ffmpeg processes wanted (time on a CPU plus time waiting for one, from the kernel's scheduler figures) at least 0.9 of what the worker may use. Measured: every starved case read 1.86 or more; every case waiting on reads read 0.44 or less. Nothing between was measured.
 - **The kernel's run-queue time already includes time a CPU limit throttled the thread.** Adding the throttled time counts it twice.
-- **A sample is void** when a job is paused at its lead, is under 15 s old, or just ended; when a copy's fallback encode runs (its CPU is 33 to 52% off its price); when the worker's own extraction runs or ended in the last 10 s; or when the kernel's figures can't be read.
+- **A sample is void** when a job is paused at its lead, is under 15 s old, or just ended; when a copy's fallback encode runs (its CPU is 33 to 52% off its price); when a re-encode's source has a provisional price, whose speed would show the worker holding more than it does; when the worker's own extraction runs or ended in the last 10 s; or when the kernel's figures can't be read.
 - **It moves only on evidence:** seven CPU-bound samples in a row with a job under 1.2x lower it to their mean, never below a quarter of its start; three that show more raise it; a 10% dead band both ways.
 - **A lowered figure no job has tested rises again by time**, the wait doubling each time a job shows the rise wrong.
 - **Lowering ends no job.** A running job its worker can no longer hold alone becomes a shared one.
@@ -94,4 +99,4 @@ A worker's capacity is the cost it keeps at 1.2 times real time: **E = sum(cost 
 - Run at least two workers, with the cost of the dearest film to spare between them.
 - Look for `fault="this worker, not the film` in a worker's log, or `fault = 'worker'` on its rows of `transcode_jobs` (with `worker` and `error`): the worker's own machine failed those jobs, and the line says how (its working folder full, a media tool stopped, missing or broken, a limit on threads, files or memory). No film is refused for them. Films found at fault are apart, in `copy_failures` ([segments.md](segments.md)).
 - Give a worker a CPU request equal to its limit, in whole cores. A limit above the request lets the kernel throttle the worker when neighbours are busy, which it meets as a slow CPU it cannot plan for.
-- A worker that is to hold a 4K HDR re-encode alone needs about 4 to 5 current cores to itself. A worker limited to 2 CPUs counts 2.0, under the 2.08 a share of that job needs: give a worker that is to share one a limit of 3 or more.
+- A worker that is to hold a 4K HDR re-encode alone needs about 4 to 5 current cores to itself. A fresh worker starts at half its limit, so one limited to 3 CPUs starts at 1.5, under the 2.08 a share of that job needs: it shares one only once it has learned up, and a worker that is to share one from its first play needs a limit that starts above 2.08, so 5 CPUs or more.

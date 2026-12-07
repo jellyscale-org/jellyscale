@@ -31,7 +31,7 @@ An HDR picture that is re-encoded is mapped to SDR, so it doesn't look washed ou
 - **`libplacebo` is not used:** it needs a GPU device a plain worker doesn't have.
 - **A copy is never tone mapped.**
 - **Cost:** 2.7 times a plain re-encode from a 1080p source and 2.0 times from 4K, about 3.2 cores to keep one 4K HDR stream at real time. The output is 11 to 38% bigger than an unmapped one at the same settings.
-- **Dolby Vision profile 5 is refused, never re-encoded:** its base layer is IPTPQc2, which these filters can't map, so a re-encode would come out in the wrong colours.
+- **Dolby Vision profile 5 is refused, never re-encoded:** it has no base layer of its own, only a picture in Dolby Vision's IPTPQc2, which these filters can't map, so a re-encode would come out in the wrong colours.
 
 ## Hardware, measured once
 

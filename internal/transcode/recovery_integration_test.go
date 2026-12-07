@@ -410,8 +410,10 @@ func TestTwoRequestsWaitingOnAJobAsItFailsStartOneFreshJobBetweenThem(t *testing
 	}
 }
 
-// What is the file's is not made again within failureMemory: ffmpeg failing on the file's own data, or the input
-// ending early (invariant 40). The request is answered with the failure, and the spec is refused as before.
+// What is the file's is not made again for the request that waited: ffmpeg failing on the file's own data, or the input
+// ending early (invariant 40). The request is answered with the failure, and the failure is counted against that revision
+// of the film: a copy's and a re-encode's alike. Another play is another attempt, and after FilmAttempts at the revision
+// Play refuses the film (device-cannot-play, conversion-failed on the re-encoded way).
 func TestAFailureThatIsTheFilesStartsNoFreshJob(t *testing.T) {
 	t.Run("ffmpeg fails on the file's own data", func(t *testing.T) {
 		r := newRig(t, nil)
@@ -434,16 +436,29 @@ func TestAFailureThatIsTheFilesStartsNoFreshJob(t *testing.T) {
 		if !errors.As(err, &failed) {
 			t.Fatalf("got %v, want the failure", err)
 		}
-		// Another viewer, within failureMemory: refused with the memory of it, and no job.
-		if _, err := r.fetch(t, j, psid(1), 0); !errors.As(err, &failed) || !strings.Contains(failed.Reason, "the last attempt failed") {
-			t.Errorf("a second viewer got %v, want the spec refused as before", err)
-		}
+		// The request that waited starts no fresh job, and the film's own failure is counted against this revision of
+		// its file: one attempt, which Play may take as a fault nobody recognised rather than the film's.
 		r.idle(t)
 		if states := r.states(t); len(states) != 1 || states[0] != "failed" {
 			t.Errorf("the jobs ended %v, want one failed job and no fresh one", states)
 		}
-		if reason, _ := j.Unavailable(context.Background(), r.spec, r.user, "device"); !strings.Contains(reason, "the last attempt failed") {
-			t.Errorf("PlaybackInfo is not refused for a file ffmpeg cannot read: %q", reason)
+		if n := r.count(t, "SELECT count(*) FROM copy_failures"); n != 1 {
+			t.Errorf("%d films are counted as having failed, want 1", n)
+		}
+		if why, err := CopyFailed(context.Background(), r.pool, r.spec.Source, r.spec.ETag); err != nil || why != "" {
+			t.Errorf("Play refuses the film after one failure of its own: %q, %v", why, err)
+		}
+		// Another play is another attempt at the same revision: at FilmAttempts failures Play refuses it
+		// device-cannot-play, and the re-encoded way carries conversion-failed.
+		if _, err := r.fetch(t, j, psid(1), 0); !errors.As(err, &failed) {
+			t.Fatalf("a second play got %v, want the failure", err)
+		}
+		r.idle(t)
+		if states := r.states(t); len(states) != 2 || states[0] != "failed" || states[1] != "failed" {
+			t.Errorf("the jobs ended %v, want the two attempts", states)
+		}
+		if why, err := CopyFailed(context.Background(), r.pool, r.spec.Source, r.spec.ETag); err != nil || why == "" {
+			t.Errorf("Play is not refused for a file ffmpeg cannot read after %d attempts: %q, %v", FilmAttempts, why, err)
 		}
 	})
 	for name, copied := range map[string]bool{"the input ends early, re-encoded": false, "the input ends early, copied": true} {

@@ -71,7 +71,9 @@ func cheapOutput(t *testing.T, spec playback.Spec) playback.Spec {
 func TestALoweredFigureRisesFromAJobThatShowsMoreWithNoTimedWait(t *testing.T) {
 	set, _ := paced(t, i5Speed)
 	r := newRig(t, nil)
-	w, _ := r.learner(t, starvedKernel(), func(worker *Worker) { worker.Lease = 30 * time.Second })
+	// The machine may use 8 processors, and its transcodeCores caps it at 4: a job at 3x shows more than its start
+	// without teaching it the 8, which is what the ceiling is for.
+	w, _ := r.learner(t, starvedKernelOn(8), func(worker *Worker) { worker.Lease, worker.Cores = 30*time.Second, 4 })
 	stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)
 	waitFor(t, "the worker's figure to fall", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.6 })
 	lowered := r.rowCores(t, w.ID)
@@ -123,7 +125,7 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecond(t *testing.T) {
 	_, runs := paced(t, i5Speed)
 	r := newRig(t, nil)
-	w, logs := r.learner(t, starvedKernel(), func(worker *Worker) { worker.Lease = 2 * time.Second })
+	w, logs := r.learner(t, starvedKernelOn(8), func(worker *Worker) { worker.Lease = 2 * time.Second })
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the worker's log:\n%s\njobs of the last spec played: %+v", logs.String(), r.jobsOf(t, r.hash))
@@ -167,14 +169,14 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 }
 
 // Criterion 10 (D-070), a learned figure: a sample taken while the worker's own extraction runs neither lowers nor raises
-// it. The worker learns 2.3 from a 4K HDR job beside nothing; then an extraction runs for the rest of the test and a 0.8 core
+// it. The worker learns 2.3 from a 4K HDR job beside nothing; then an extraction runs for the rest of the test and a 1.4 core
 // job at 0.3x (which would lower the figure to its floor) runs; the row stays exactly where it was. The raising case is the
 // unit test's (the same branch of the same estimator; a second 25 s here would add nothing the wiring has not shown).
 // Mutant: an extraction that lowers a learned figure.
 func TestAnExtractionBesideTheJobsNeverMovesAFigureTheWorkerLearned(t *testing.T) {
 	set, _ := paced(t, i5Speed)
 	r := newRig(t, nil)
-	w, _ := r.learner(t, starvedKernel(), nil)
+	w, _ := r.learner(t, starvedKernelOn(8), nil)
 	stop, _ := r.converge(t, w, 0)
 	stop()
 	learned := r.rowCores(t, w.ID)
@@ -191,7 +193,7 @@ func TestAnExtractionBesideTheJobsNeverMovesAFigureTheWorkerLearned(t *testing.T
 func TestAFigureNotYetLearnedIsLoweredBesideAnExtraction(t *testing.T) {
 	paced(t, 0.7)
 	r := newRig(t, nil)
-	w, _ := r.learner(t, starvedKernel(), nil)
+	w, _ := r.learner(t, starvedKernelOn(8), nil)
 	startExtraction(t, 90*time.Second)
 	defer r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)()
 	waitFor(t, "the figure to fall beside the extraction", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.6 })
@@ -244,7 +246,7 @@ func TestAReencodeUnderRealTimeBesideItsWorkersExtractionIsCountedWithItsOwnReas
 func TestAMoveNeverRestoresARowTheReaperDeleted(t *testing.T) {
 	paced(t, i5Speed)
 	r := newRig(t, nil)
-	kernel := idleKernel()
+	kernel := idleKernelOn(8)
 	w, _ := r.learner(t, kernel, nil)
 	stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)
 	defer stop()
@@ -261,7 +263,7 @@ func TestAMoveNeverRestoresARowTheReaperDeleted(t *testing.T) {
 	if _, err := holder.Exec(ctx, "SELECT 1 FROM transcode_nodes WHERE id = $1 FOR UPDATE", w.ID); err != nil {
 		t.Fatal(err)
 	}
-	kernel.wants(6) // The CPU is wanted from here: the samples count, and the move is on its way.
+	kernel.wants(12) // The CPU is wanted from here: the samples count, and the move is on its way.
 	app := "rig-worker-" + w.ID
 	waitFor(t, "the worker's statement that writes its new cores to wait for the row", learnHang, func() bool {
 		return r.count(t, `SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'
@@ -295,7 +297,7 @@ func TestAWorkerThatCannotReadTheKernelSaysSoOnceAtStartAndLearnsNothing(t *test
 	}
 	stop := r.playAs(t, r.costSpec(t, "sdr1080"), 0)
 	defer stop()
-	watchFigure(t, r, w, 4, 30*time.Second)
+	watchFigure(t, r, w, w.cores(), 30*time.Second)
 	if got := logLinesWith(logs.String(), "transcode capacity cannot be learned"); len(got) != 1 {
 		t.Errorf("%d lines say the worker cannot read the kernel's figures, want one for the start: %v", len(got), got)
 	}
@@ -311,7 +313,7 @@ func TestAWorkerThatCannotReadTheKernelSaysSoOnceAtStartAndLearnsNothing(t *test
 func TestAMoveWithinAFifthOfTheFigureLastLoggedIsNotLogged(t *testing.T) {
 	paced(t, 1.0)
 	r := newRig(t, nil)
-	kernel := &fakeKernel{cpus: 3.2, demand: 6}
+	kernel := &fakeKernel{cpus: 6.4, demand: 6}
 	w, logs := r.learner(t, kernel, nil)
 	defer r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)()
 	waitFor(t, "the figure to fall by a sixth", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.0 })

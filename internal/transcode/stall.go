@@ -67,6 +67,10 @@ func (w *Worker) stallEvidence(job claimed, segment int, read *readWatch, limit 
 	if read != nil {
 		waiting, forHow, slowest = read.inputWaiting(limit, now)
 	}
+	// A copy is not a conversion: its stall is never counted against the film.
+	if job.Spec.Level == 0 {
+		return false, waiting, forHow, slowest
+	}
 	if job.lockEpoch != w.lockEpoch.Load() {
 		return false, waiting, forHow, slowest
 	}
@@ -97,6 +101,10 @@ func (w *Worker) noteStall(ctx context.Context, job claimed, segment int, counte
 	w.stallMu.Lock()
 	w.lastStall = now
 	w.stallMu.Unlock()
+	// A copy and a fallback of one are not conversions: their stalls are no part of the count.
+	if job.Spec.Level == 0 {
+		return
+	}
 	conversionStalls.WithLabelValues(fmt.Sprint(counted)).Inc()
 	if !counted {
 		return

@@ -118,10 +118,11 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 
 // liveJob is what a worker knows of a job it is running, for /metrics.
 type liveJob struct {
-	copied   bool
-	fallback bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
-	cost     float64
-	progress *progress
+	copied      bool
+	fallback    bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
+	provisional bool // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
+	cost        float64
+	progress    *progress
 }
 
 // track notes that the worker runs the job, from the moment it claims it
@@ -133,7 +134,7 @@ func (w *Worker) track(job claimed) *progress {
 		w.live = map[int64]liveJob{}
 	}
 	p := &progress{now: time.Now, began: time.Now()}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", cost: job.Spec.Cost(), progress: p}
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: job.Spec.Cost(), progress: p}
 	return p
 }
 

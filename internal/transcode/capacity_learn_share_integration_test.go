@@ -26,8 +26,8 @@ func TestEachWorkersFigureIsItsOwnAndAMoveWritesOnlyItsOwnRow(t *testing.T) {
 	paced(t, i5Speed)
 	r := newRig(t, nil)
 	noHelpers := func(w *Worker) { w.NoHelpers = true } // So that each worker's sample is its own job's alone.
-	throttled, _ := r.learner(t, starvedKernel(), noHelpers)
-	roomy, _ := r.learner(t, idleKernel(), noHelpers)
+	throttled, _ := r.learner(t, starvedKernelOn(8), noHelpers)
+	roomy, _ := r.learner(t, idleKernelOn(8), noHelpers)
 	for n := range 2 {
 		stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), n)
 		defer stop()
@@ -55,8 +55,8 @@ func TestTwoWorkersThrottledToTheI5AreAdmittedTheFourKPlaySharedOnceConvergedAnd
 	// Each learns from a job of its own, the two started at once: each worker then has 0.8 free (a share is 2.08), so neither
 	// can host the other's helper, and each sample is its job's alone. (Started one after the other, the first job's helper
 	// would land on the second worker and take its cores.)
-	a, _ := r.learner(t, starvedKernel(), nil)
-	b, _ := r.learner(t, starvedKernel(), nil)
+	a, _ := r.learner(t, starvedKernelOn(8), nil)
+	b, _ := r.learner(t, starvedKernelOn(8), nil)
 	j := r.jobs(t)
 	specs := []playback.Spec{cheapOutput(t, r.costSpec(t, "hdr4k")), cheapOutput(t, r.costSpec(t, "hdr4k"))}
 	stops, errs := make([]func(), 2), make([]error, 2)

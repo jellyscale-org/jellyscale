@@ -30,8 +30,8 @@ func TestAFallbackThatIsNotCutIntoChunksIsNeverAdmittedAsShared(t *testing.T) {
 	r := newRig(t, nil)
 	r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
 	r.addNode(t, "b", sharedCapacity, playback.OutputVersion)
-	if reason, text := r.refusal(t, r.hevcFallback(t), "device"); reason != playback.NoWorkerWithFreeCores {
-		t.Errorf("reason %q (%s), want %s: no helper could take part of it", reason, text, playback.NoWorkerWithFreeCores)
+	if reason, text := r.refusal(t, r.hevcFallback(t), "device"); reason != playback.NoWorkerHoldsIt {
+		t.Errorf("reason %q (%s), want %s: no helper could take part of it, and no worker holds it alone", reason, text, playback.NoWorkerHoldsIt)
 	}
 }
 

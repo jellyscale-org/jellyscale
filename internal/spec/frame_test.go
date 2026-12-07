@@ -112,3 +112,26 @@ func TestAnUnmeasuredPictureCodecIsProvisional(t *testing.T) {
 		}
 	}
 }
+
+// A small output below 1080 lines takes a level below 3.0, which the table must name: a device whose H.264 entry caps
+// the level at 2.2 can play it, and a level the table lacks would refuse the picture. Mutant: the table starting at 3.0.
+func TestASmallOutputTakesAnH264LevelBelowThree(t *testing.T) {
+	for _, c := range []struct {
+		name                   string
+		width, height, bitrate int
+		frameRate              float64
+		level                  int
+	}{
+		{"a 320x240 picture at 24 fps", 320, 240, 480_000, 24, 13},
+		{"a 426x240 picture at 24 fps", 426, 240, 620_000, 24, 21},
+		{"a 640x360 picture at 30 fps", 640, 360, 1_400_000, 30, 22},
+		{"a 1280x720 picture at 30 fps", 1280, 720, 5_600_000, 30, 31},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			level, ok := LevelFor(c.width, c.height, c.frameRate, int64(c.bitrate))
+			if !ok || level != c.level {
+				t.Errorf("level %d, %t; want %d", level, ok, c.level)
+			}
+		})
+	}
+}

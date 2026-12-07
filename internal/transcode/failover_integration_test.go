@@ -97,8 +97,12 @@ func workerProcess(id string) {
 }
 
 // slotsOf is the cores a test worker process declares: two, as every test of it has, unless JELLYSCALE_TEST_SLOTS says more
-// (an HDR fallback may cost more than two cores, and a worker that has fewer refuses the job).
+// (an HDR fallback may cost more than two cores, and a worker that has fewer refuses the job), or "none" so that the
+// worker declares no ceiling and starts from half the CPUs it may use, as an undeclared worker does.
 func slotsOf(env string) int {
+	if env == "none" {
+		return 0
+	}
 	if n, err := strconv.Atoi(env); err == nil && n > 0 {
 		return n
 	}
