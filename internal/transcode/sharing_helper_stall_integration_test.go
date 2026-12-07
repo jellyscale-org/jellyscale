@@ -18,6 +18,10 @@ import (
 func TestAStoppedHelperIsGivenUpAndTheViewerGoesOn(t *testing.T) {
 	slow(t)
 	r := newRig(t, nil)
+	// A re-encode made for a device: a stall is counted against the film only for one of those.
+	spec := r.costSpec(t, "sdr1080")
+	spec = spec.Framed(spec.Width, spec.Height, 40, "h264")
+	r.spec, r.hash = spec, spec.Hash()
 	logs := &logBuffer{}
 	start := func() func() {
 		return r.worker(t, func(w *Worker) {
