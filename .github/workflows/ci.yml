@@ -48,7 +48,7 @@ concurrency:
 # runs the shards again, with every package of rest and the browser jobs, on the exact
 # commit that lands. The label ci:full runs that whole set on the pull request. A change
 # of only documents (.claude/, docs/ and Markdown) skips them. One that changes
-# nothing the video engine depends on runs the shard "rest" and not the twelve that hold
+# nothing the video engine depends on runs the shards of rest and not the twelve that hold
 # the engine's tests. test/changes.sh decides all of it. A change with only documents and
 # nothing under .claude/ skips lint-and-unit too: it is not
 # tested in CI (owner, 2026-11-22). That is safe because neither the application nor
@@ -131,11 +131,16 @@ jobs:
               matrix="${matrix:+$matrix,}{\"name\":\"${i}of12\",\"shard\":\"$i/12\",\"procs\":1}"
             done
           fi
-          if [ -n "$rest" ]; then
-            packages=""
-            [ "$rest" = all ] || packages=$rest
+          # rest is every package but the engine's, dealt into two shards by time when a whole
+          # run needs all of it; a pull request's scope stays one shard of its own packages.
+          if [ "$rest" = all ]; then
+            for r in 0 1; do
+              shards="${shards:+$shards }rest$r"
+              matrix="${matrix:+$matrix,}{\"name\":\"rest$r\",\"shard\":\"rest$r\",\"procs\":4,\"packages\":\"\"}"
+            done
+          elif [ -n "$rest" ]; then
             shards="${shards:+$shards }rest"
-            matrix="${matrix:+$matrix,}{\"name\":\"rest\",\"shard\":\"rest\",\"procs\":4,\"packages\":\"$packages\"}"
+            matrix="${matrix:+$matrix,}{\"name\":\"rest\",\"shard\":\"rest\",\"procs\":4,\"packages\":\"$rest\"}"
           fi
           if [ "$code" = true ] && [ -z "$shards" ]; then
             code=false why="the change reaches no package with integration tests"
@@ -239,8 +244,9 @@ jobs:
 
   # Everything the integration tier needs is installed here, so a test that
   # can't run fails, and test/report.sh fails the job if any test is skipped.
-  # internal/transcode holds most of the time and is dealt out in twelve by test; the
-  # thirteenth shard is every other package (test/shard.sh). A job runs its shard as `procs` go test
+  # internal/transcode holds most of the time and is dealt out in twelve by test; the other
+  # two shards, rest0 and rest1, are every other package, dealt by the same times (test/shard.sh),
+  # so fourteen run. A job runs its shard as `procs` go test
   # processes at once, each with a Postgres of its own (INTEGRATION_PROCS, test/integration.sh).
   integration-shard:
     name: integration shard (${{ matrix.name }})
@@ -345,7 +351,7 @@ jobs:
           if [ -z "$EXPECTED" ]; then echo "the changes job named no shard"; exit 1; fi
           if [ "$SHARDS" != success ] && [ "$ENGINE_BLOCKS" != false ]; then echo "the integration shards: $SHARDS ($ENGINE_BLOCKS_WHY)"; exit 1; fi
           if [ "$SHARDS" != success ]; then
-            # Each shard's own result, by its job's name: rest and a shard that did not report block.
+            # Each shard's own result, by its job's name: a shard of rest and one that did not report block.
             results=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '
               .jobs[] | select(.name | startswith("integration shard (")) | "\(.name | ltrimstr("integration shard (") | rtrimstr(")")) \(.conclusion)"')
             advisory=""
@@ -354,7 +360,7 @@ jobs:
               conclusion=$(awk -v name="$name" '$1 == name { print $2 }' <<<"$results")
               if [ "$conclusion" = success ]; then continue; fi
               if [ -z "$conclusion" ]; then echo "the shard $name left no result"; exit 1; fi
-              if [ "$name" = rest ]; then echo "the shard rest: $conclusion"; exit 1; fi
+              if [[ $name == rest* ]]; then echo "the shard $name: $conclusion"; exit 1; fi
               advisory="${advisory:+$advisory }$name"
             done
             if [ -z "$advisory" ]; then echo "the integration shards: $SHARDS, though each shard says success"; exit 1; fi
@@ -386,10 +392,12 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           if [ -z "$ADVISORY" ]; then bash test/check-shards.sh integration shards "$TOTAL" $EXPECTED; exit 0; fi
-          # Advisory engine shards are not added up: rest, which blocks, is checked alone.
-          case " $EXPECTED " in *" rest "*) ;; *) echo "only engine shards ran, and the red ones are advisory"; exit 0 ;; esac
+          # Advisory engine shards are not added up: rest's shards, which block, are checked alone.
+          rest_shards=$(tr ' ' '\n' <<<"$EXPECTED" | grep '^rest' || true)
+          [[ -n $rest_shards ]] || { echo "only engine shards ran, and the red ones are advisory"; exit 0; }
           find shards -name 'shard-integration-*of*.txt' -delete
-          bash test/check-shards.sh integration shards "$REST_TOTAL" rest
+          # shellcheck disable=SC2086
+          bash test/check-shards.sh integration shards "$REST_TOTAL" $rest_shards
       # How long each shard took and how far apart they are: the slowest sets the
       # wall time, and a spread is what test/shard-times.txt should be refreshed for.
       - if: always() && steps.decide.outputs.run == 'true'
