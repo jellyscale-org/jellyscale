@@ -649,7 +649,7 @@ func TestASegmentLedByAnInitSegmentIsSentAfterItUnderALengthThatCountsBoth(t *te
 	if err := segments.Put(context.Background(), SegmentKey("spec", 0), bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
 	}
-	segment, err := (&Jobs{Segments: segments}).Stored(context.Background(), "spec", 0)
+	segment, err := (&Jobs{Segments: segments}).Stored(context.Background(), "spec", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

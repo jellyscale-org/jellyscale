@@ -82,6 +82,8 @@ type Worker struct {
 	Locations string
 	// NoSweep keeps everything made: the sweep removes nothing.
 	NoSweep bool
+	// NoAssetSweep keeps every asset (fonts, pictures, extracted tracks): the sweep removes only segments and rows.
+	NoAssetSweep bool
 	// Retention is how long a spec's segments stay after its last request.
 	Retention time.Duration
 	// Budget is the most bytes the transcode store may hold, and 0 is no budget
@@ -219,6 +221,8 @@ type claimed struct {
 	Hash  string
 	Spec  playback.Spec
 	Start int
+	// Generation is the spec's when the job was made, the only one it writes into (spec_generations).
+	Generation int
 	// Helper says the job is a helper (helpers.go): it belongs to all the
 	// spec's viewers, and its limit follows the furthest of them.
 	Helper bool
@@ -371,8 +375,8 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))))
-			RETURNING id, spec_hash, spec, start_segment, helper`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
-			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper)
+			RETURNING id, spec_hash, spec, start_segment, helper, generation`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
+			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
 		}
@@ -837,8 +841,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				gather.slack = recodeSlack
 			} else if job.Spec.Recode != "" {
 				video, audio := recodeStart(film.Keyframes, layout, begin)
-				afterOwn := begin > 0 && w.stored(ctx, job.Hash, begin-1)
-				cmd, err = RecodeCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, recodeCuts(film.Keyframes, layout, begin), afterOwn, dir)
+				sent := -1.0
+				if begin > 0 {
+					if sent, err = w.soundSentBefore(ctx, &job, begin); err != nil {
+						return err
+					}
+				}
+				cmd, err = RecodeCommand(ctx, input, job.Spec, film.VideoCodec(), video, audio, recodeCuts(film.Keyframes, layout, begin), sent, dir)
 				gather.slack = recodeSlack
 			} else {
 				video, audio := copyStart(film.Keyframes, layout, begin)
@@ -946,7 +955,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					return false, err
 				}
 				next++
-				if w.stored(ctx, job.Hash, next) {
+				if w.stored(ctx, job.Hash, job.Generation, next) {
 					return true, nil
 				}
 				// At a chunk start the same ffmpeg goes on unless another job has
@@ -1185,7 +1194,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 
 	err = run(job.Start)
-	for err == nil && segmentRuns && next < layout.Count() && !w.stored(ctx, job.Hash, next) {
+	for err == nil && segmentRuns && next < layout.Count() && !w.stored(ctx, job.Hash, job.Generation, next) {
 		if ok, waitErr := room(next); !ok || waitErr != nil {
 			err = waitErr
 			break
@@ -1398,11 +1407,11 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 		return w.put(ctx, key, file)
 	}
 	if n == job.Start {
-		if err := put(SegmentKey(job.Hash, -1), filepath.Join(filepath.Dir(name), "init.mp4"), "ftyp", "moov"); err != nil {
+		if err := put(pieceKey(job.Hash, job.Generation, -1), filepath.Join(filepath.Dir(name), "init.mp4"), "ftyp", "moov"); err != nil {
 			return err
 		}
 	}
-	if err := put(SegmentKey(job.Hash, n), name); err != nil {
+	if err := put(pieceKey(job.Hash, job.Generation, n), name); err != nil {
 		return err
 	}
 	recorded, err := w.recordSegment(ctx, job, n)
@@ -1485,8 +1494,67 @@ func (b *countedBody) Read(p []byte) (int, error) {
 
 func (b *countedBody) Seek(offset int64, whence int) (int64, error) { return b.f.Seek(offset, whence) }
 
-func (w *Worker) stored(ctx context.Context, hash string, n int) bool {
-	body, _, err := w.Segments.Open(ctx, SegmentKey(hash, n), 0, "")
+// soundSentBefore is where, on the source's clock in seconds, a fallback's restart at segment n starts its sound so
+// that it follows on from the segment a player is sent before it: the copy's, which the stream sends first when it
+// is stored, or else the fallback's own. It reads that segment's last sound packet, so the cut is right whatever the
+// copy's run made of the keyframe's decode time (an open GOP's decodes early, by as much as where that run began).
+// It is -1 when neither is stored.
+func (w *Worker) soundSentBefore(ctx context.Context, job *claimed, n int) (float64, error) {
+	if job.Spec.Copied != "" {
+		var generation int
+		if err := w.Pool.QueryRow(ctx, "SELECT "+currentGeneration("$1"), job.Spec.Copied).Scan(&generation); err != nil {
+			return 0, err
+		}
+		cut, err := w.soundEndOf(ctx, job.Spec.Copied, generation, n-1)
+		if !errors.Is(err, store.ErrNotFound) {
+			return cut, err
+		}
+	}
+	cut, err := w.soundEndOf(ctx, job.Hash, job.Generation, n-1)
+	if errors.Is(err, store.ErrNotFound) {
+		return -1, nil
+	}
+	return cut, err
+}
+
+// soundEndOf is a time on the source's clock between the last sound packet of a stored segment and the packet after
+// it, or -1 for a segment with no sound, and store.ErrNotFound when the segment is not stored.
+func (w *Worker) soundEndOf(ctx context.Context, hash string, generation, n int) (float64, error) {
+	read := func(key string) ([]byte, error) {
+		body, _, err := w.Segments.Open(ctx, key, 0, "")
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		return io.ReadAll(body)
+	}
+	segment, err := read(pieceKey(hash, generation, n))
+	if err != nil {
+		return 0, err
+	}
+	init, err := read(pieceKey(hash, generation, -1))
+	if err != nil {
+		return 0, err
+	}
+	out, err := ffprobeFrom(ctx, bytes.NewReader(append(init, segment...)), "-select_streams", "a:0",
+		"-show_entries", "packet=pts_time", "-of", "csv=p=0", "-")
+	if err != nil {
+		return 0, err
+	}
+	lines := strings.Fields(string(out))
+	if len(lines) == 0 {
+		return -1, nil
+	}
+	last, err := strconv.ParseFloat(lines[len(lines)-1], 64)
+	if err != nil {
+		return 0, fmt.Errorf("the last sound packet of a stored segment is at %q", lines[len(lines)-1])
+	}
+	// A millisecond on: past the packet's start, however ffprobe rounds it, and short of any sound packet's end.
+	return last - tsOffset + 0.001, nil
+}
+
+func (w *Worker) stored(ctx context.Context, hash string, generation, n int) bool {
+	body, _, err := w.Segments.Open(ctx, pieceKey(hash, generation, n), 0, "")
 	if err != nil {
 		return false
 	}

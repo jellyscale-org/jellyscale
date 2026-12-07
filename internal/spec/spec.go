@@ -197,6 +197,9 @@ type Spec struct {
 	// 10 bits with the copy's own tags and no tone mapping, so a decoder that took the copy for its range goes on
 	// in it. "" for every other fallback, which is 8 bits (and tone mapped, for H.264). It is never set with ToneMap.
 	HDR string
+	// Copied is the hash of the copy a fallback goes on from, whose stored segments a player is sent before the
+	// fallback's own. No part of the hash; "" in a fallback recorded before it was.
+	Copied string `json:",omitempty"`
 }
 
 // NewSpec turns validated parameters into the output they ask for.
@@ -255,9 +258,9 @@ func CanRecode(codec string) bool { return codec == "h264" || codec == "hevc" ||
 // copy's range at 10 bits instead (HDR), since the player's buffer is typed for a 10-bit codec under a
 // master playlist that says PQ or HLG.
 func (s Spec) Recoded(codec, toneMap string) Spec {
-	sourceHeight := s.Height
+	sourceHeight, copied := s.Height, s.Hash()
 	s.Width, s.Height = outputSize(Stream{Width: s.Width, Height: s.Height}, Unlimited)
-	s.Copy, s.Recode, s.SourceHeight = false, codec, sourceHeight
+	s.Copy, s.Recode, s.SourceHeight, s.Copied = false, codec, sourceHeight, copied
 	if codec == "h264" {
 		s.ToneMap, s.HDR = toneMap, ""
 	} else {

@@ -197,7 +197,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images CASCADE")
+	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images, spec_generations CASCADE")
 	item := uuid.NewString()
 	r.user = uuid.NewString()
 	r.setMade(t, "file://"+dir)

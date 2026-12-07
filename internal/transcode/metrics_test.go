@@ -3,8 +3,13 @@ package transcode
 import (
 	"errors"
 	"fmt"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"jellyscale/internal/metrics"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -227,6 +232,29 @@ func TestSlowSegmentRequestsAreStalls(t *testing.T) {
 	}
 	if got := counterValue(t, refused); got != refusedBefore+1 {
 		t.Fatalf("refusals %v, was %v", got, refusedBefore)
+	}
+}
+
+// A stream that went on as an encode is counted where the operator scrapes, once each time.
+func TestAFallbackIsCountedOnTheMetricsPage(t *testing.T) {
+	scraped := func() string {
+		recorder := httptest.NewRecorder()
+		metrics.Handler(Collectors()...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+		for _, line := range strings.Split(recorder.Body.String(), "\n") {
+			if value, ok := strings.CutPrefix(line, "jellyscale_copy_fallbacks_total "); ok {
+				return value
+			}
+		}
+		t.Fatal("the metrics page has no jellyscale_copy_fallbacks_total")
+		return ""
+	}
+	before, err := strconv.ParseFloat(scraped(), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	CountFallback()
+	if got := scraped(); got != strconv.FormatFloat(before+1, 'f', -1, 64) {
+		t.Fatalf("after a fallback the page says %s, was %v", got, before)
 	}
 }
 

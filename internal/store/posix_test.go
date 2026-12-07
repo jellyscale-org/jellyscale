@@ -79,6 +79,28 @@ func TestPosixDeleteRemovesEmptyDirectory(t *testing.T) {
 	}
 }
 
+// A spec's generation is a folder in the spec's folder: deleting its last piece leaves neither behind, and keeps a
+// folder that still holds something.
+func TestPosixDeleteRemovesEveryFolderItLeavesEmpty(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	s := NewPosix(root)
+	for _, key := range []string{"segments/a/1/0.mp4", "segments/b/0.mp4"} {
+		if err := s.Put(ctx, key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Delete(ctx, "segments/a/1/0.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "segments/a")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the spec's emptied folder remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "segments/b/0.mp4")); err != nil {
+		t.Errorf("the folder holding another spec went: %v", err)
+	}
+}
+
 func TestPosixDeleteKeepsTheRoot(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "root")

@@ -35,6 +35,9 @@ var (
 		Name: "jellyscale_segment_stalls_total", Help: "Segment requests that took longer than 5 seconds, whatever their outcome."}, []string{"kind"})
 	segmentRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_segment_requests_refused_total", Help: "Requests refused: stopped (a playlist or segment of an ended session), no_worker, other_version (workers run, none of the job's output version) or busy (a segment that needed a job)."}, []string{"reason"})
+	copyFallbacks = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "jellyscale_copy_fallbacks_total",
+		Help: "Streams sent with their picture as it is that went on as an encode of the same codec, their film's keyframe index having proved wrong; one per stream."})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -46,8 +49,11 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks}
 }
+
+// CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
+func CountFallback() { copyFallbacks.Inc() }
 
 func countReaped(workers []string, jobs []int64) {
 	reaped.WithLabelValues("workers").Add(float64(len(workers)))

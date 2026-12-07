@@ -91,7 +91,7 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 	limit := min(limitFor(layout, at, w.lead()), layout.Count())
 	size := w.chunkSize()
 	for chunk := next / size; chunk*size < limit; chunk++ {
-		start, missing := w.firstMissing(ctx, job.Hash, chunk*size, min((chunk+1)*size, layout.Count()))
+		start, missing := w.firstMissing(ctx, job.Hash, job.Generation, chunk*size, min((chunk+1)*size, layout.Count()))
 		if !missing {
 			continue
 		}
@@ -108,12 +108,12 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 // firstMissing is the first segment of [from, to) that is not stored. A chunk
 // whose first and last are stored is taken as whole; a dead helper's leaves a
 // gap at its end.
-func (w *Worker) firstMissing(ctx context.Context, hash string, from, to int) (int, bool) {
-	if w.stored(ctx, hash, from) && w.stored(ctx, hash, to-1) {
+func (w *Worker) firstMissing(ctx context.Context, hash string, generation, from, to int) (int, bool) {
+	if w.stored(ctx, hash, generation, from) && w.stored(ctx, hash, generation, to-1) {
 		return 0, false
 	}
 	for n := from; n < to; n++ {
-		if !w.stored(ctx, hash, n) {
+		if !w.stored(ctx, hash, generation, n) {
 			return n, true
 		}
 	}
@@ -166,8 +166,10 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 			noRoom = err == nil
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5)`, job.Hash, raw, start, playback.OutputVersion, job.Spec.Cost())
+		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
+		// spec has since moved past.
+		_, err = tx.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, generation)
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`)`, job.Hash, raw, start, playback.OutputVersion, job.Spec.Cost())
 		return err
 	})
 	if err == nil && done && !noRoom {
@@ -180,7 +182,7 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 // segment next: no one has made its first segment, and no live job started in
 // the chunk, at or before next (a helper, or a seek's job, which then makes it).
 func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, error) {
-	if w.stored(ctx, job.Hash, next) {
+	if w.stored(ctx, job.Hash, job.Generation, next) {
 		return false, nil
 	}
 	var taken bool

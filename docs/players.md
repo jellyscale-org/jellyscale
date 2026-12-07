@@ -2,7 +2,7 @@
 
 Observations of real players, each with the version it was seen on. A design that depends on a player's behaviour cites a line here or adds one. Nothing here is a requirement, and a line about a player Octave doesn't use is kept only because the mechanism may recur.
 
-**Not observed at all:** Apple's AVPlayer. Any player on a real TV or phone: the Android lines below are from emulators. Safari. Any player on a converted film from jellyscale's own server.
+**Not observed at all:** Apple's AVPlayer. Any player on a real TV or phone: the Android lines below are from emulators. Safari. A converted film from jellyscale's own server in any player other than hls.js in Chromium and Firefox and Media3, and in those only as below.
 
 ## A film jellyscale sends as it is
 
@@ -39,6 +39,14 @@ The reason reaches the app only through its report: `410 playback-ended` (`play-
 | Firefox | Play pressed until the first frame, 6 s film | 34 and 39 ms plain; 38 and 32 ms behind HTTPS (desktop and phone size) |
 | Chromium | the same | 44 and 45 ms plain; 41 and 39 ms behind HTTPS |
 | Firefox, Chromium | 20-minute film, desktop size | 52 to 57 ms (Firefox, plain); 78 to 105 ms (Chromium, HTTPS) |
+
+## A converted film that changes to an encode mid-film
+
+Seen on 2026-12-06 on one workstation, with the server's own api, worker and stream roles on the same machine and generated films whose keyframe index was made wrong at 12 s, so that the copy failed at the end of its third segment and the stream went on as an encode of the same codec from segment 2 (8 s). The server's log said so once for each playback, and the index was found wrong.
+
+- **hls.js 1.7.4 in Chromium and Firefox played through the change and through seeks across it, with no error at all** (Playwright 1.65.2's Chromium headless shell and Firefox, desktop and phone sizes, `internal/playback`, browser tier). The film was 24 s of AV1 and Opus in Matroska, sent with its picture as it is and its sound copied, AV1 again after the change. It played from 0 through the change to 14 s, seeked ahead to 20 s, then back to 6 s and through the change again to 10 s. hls.js reported no error, fatal or not, and the element no dropped frame; the level was `av01.0.00M.08` and `opus`.
+- **Media3 ExoPlayer 1.11.1 played through the change and through seeks ahead and back across it, with no load error and no player error** (the test app of `spikes/pathsecret`, HLS source, on an Android TV emulator, API 36, system image `BT2A.260319.001`, emulator 37.3.10, software rendering, through `adb reverse`; ffmpeg 9.1 on the server). The films were H.264 and AAC in Matroska, sent with the picture as it is and the sound copied (`c2.goldfish.h264.decoder`, `c2.android.aac.decoder`). A 60 s film played from 0 through the change to 26 s; Media3 had buffered all of it by then, so its seeks to 40 s and back to 6 s asked nothing new and played on. A 300 s film played through the change to 16 s, then a seek to 240 s, past Media3's buffer and the encode's reach, showed a picture about 0.2 s later from an encode the seek started there; a seek back to 236 s, one segment, started another encode there and played on across the seam at 240 s to 249 s.
+- **Not seen:** whether sound was heard, or in step, across the change or the seam (the emulator had no sound output; the sound's continuity is checked from the segments in `internal/playback`'s fallback check); Media3 on a phone emulator or real hardware; an HEVC or open-GOP film in a player; HDR.
 
 ## A WebM or QuickTime film on Media3
 

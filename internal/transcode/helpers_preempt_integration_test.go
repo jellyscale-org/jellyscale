@@ -201,11 +201,13 @@ func TestNoViewersJobIsStoppedForAnother(t *testing.T) {
 	r := newRig(t, nil)
 	r.workers(t, 1, 2, 4, r.ownStore(t), "JELLYSCALE_TEST_NO_HELPERS=1")
 	j := r.jobs(t)
+	var held []string
 	for i, bitrate := range []int64{700_000, 800_000} {
 		spec, hash := r.otherStream(bitrate)
 		if _, err := r.firstSegment(j, spec, hash, psid(i)); err != nil {
 			t.Fatal(err)
 		}
+		held = append(held, hash)
 	}
 	spec, hash := r.otherStream(900_000)
 	if _, err := r.firstSegment(j, spec, hash, psid(2)); err == nil {
@@ -214,7 +216,8 @@ func TestNoViewersJobIsStoppedForAnother(t *testing.T) {
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'running'"); n != 2 {
 		t.Errorf("%d jobs run, want the two viewers' own", n)
 	}
-	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'cancelled' AND NOT helper AND ended_at IS NOT NULL AND error IS NOT NULL"); n != 0 {
+	// The newcomer's own job, refused at the queue timeout, is cancelled too: only the two viewers' jobs are looked at.
+	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state = 'cancelled' AND spec_hash = ANY($1)", held); n != 0 {
 		t.Errorf("%d viewer jobs were stopped for a newcomer", n)
 	}
 }

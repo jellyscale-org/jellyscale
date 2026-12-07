@@ -797,7 +797,7 @@ func cause(ctx context.Context, err error) error {
 func cancelRunning(ctx context.Context, q queryer, bound time.Duration, id int64, reason string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
-	q.Exec(ctx, "UPDATE transcode_jobs SET state = 'cancelled', error = NULLIF($2, '') WHERE id = $1 AND state = 'running'", id, reason) //nolint:errcheck
+	q.Exec(ctx, "UPDATE transcode_jobs SET state = 'cancelled', error = NULLIF($2, ''), ended_at = now() WHERE id = $1 AND state = 'running'", id, reason) //nolint:errcheck
 }
 
 // cancelUnwanted records that nobody watches the job, giving up after half a heartbeat.

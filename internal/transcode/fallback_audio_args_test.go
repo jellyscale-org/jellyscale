@@ -27,7 +27,7 @@ func TestOnlyAnHDRFallbackHasTheAudioArgumentsOfRestartWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := hdrFallbackSpec(smallCopy, c.codec, c.transfer)
 			spec.AudioCopy = c.audioCopy
-			cmd, err := RecodeCommand(context.Background(), "film.mkv", spec, c.codec, -1, -1, []float64{0, 5, 11}, false, "/out")
+			cmd, err := RecodeCommand(context.Background(), "film.mkv", spec, c.codec, -1, -1, []float64{0, 5, 11}, -1, "/out")
 			if err != nil {
 				t.Fatal(err)
 			}

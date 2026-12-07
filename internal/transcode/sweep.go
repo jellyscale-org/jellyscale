@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,7 +81,8 @@ func (w *Worker) sweep(ctx context.Context, segments, assets bool) error {
 		`DELETE FROM transcode_nodes WHERE seen_at < now() - interval '1 hour'`,
 		`UPDATE transcode_jobs SET state = 'cancelled', error = 'the worker stopped renewing its lease', ended_at = now()
 			WHERE state = 'running' AND lease_expires_at <= now()`,
-		`DELETE FROM transcode_jobs WHERE state IN ('done', 'failed', 'cancelled') AND created_at < now() - interval '1 day'`,
+		// A day after a job ended; a row cancelled before cancelling said when goes by when it was made.
+		`DELETE FROM transcode_jobs WHERE state IN ('done', 'failed', 'cancelled') AND COALESCE(ended_at, created_at) < now() - interval '1 day'`,
 		// A finished images job that left a track out keeps its row, which is the record that
 		// the film can't give it (decision D-003): the film is not read whole again for it. The row
 		// goes with the file version it is for, the key being subtitles.ImagesKey's.
@@ -96,19 +98,40 @@ func (w *Worker) sweep(ctx context.Context, segments, assets bool) error {
 	if segments && w.Segments != nil {
 		w.sweepSegments(ctx)
 	}
-	if assets && w.Media != nil && w.Sources != nil && w.Sources.Made != "" {
+	if assets && !w.NoAssetSweep && w.Media != nil && w.Sources != nil && w.Sources.Made != "" {
 		w.sweepAssets(ctx)
 	}
 	return nil
 }
 
+// pieceOf is the spec and generation of a key in the transcode store (pieceKey), and false for any other key.
+func pieceOf(key string) (hash string, generation int, ok bool) {
+	parts := strings.Split(key, "/")
+	switch len(parts) {
+	case 3:
+		return parts[1], 0, true
+	case 4:
+		generation, err := strconv.Atoi(parts[2])
+		return parts[1], generation, err == nil && generation > 0
+	}
+	return "", 0, false
+}
+
+// storedPiece is one object of a spec in the store, and the generation it is of.
+type storedPiece struct {
+	store.Object
+	generation int
+}
+
 // specUse is what the sweep knows of one spec in the store.
 type specUse struct {
 	hash    string
-	objects []store.Object
+	objects []storedPiece
 	size    int64
 	idle    float64 // Seconds since a viewer last asked for it; infinite if none ever did.
-	watched bool
+	watched bool    // A viewer asked for it in watchedWindow, or a job of it is live.
+	// generation is the one its requests read and its jobs write; its objects of those before are being removed.
+	generation int
 	// unreadable says some of the spec's folder could not be listed: what is in
 	// it is not known, so nothing of the spec is removed or forgotten.
 	unreadable bool
@@ -157,12 +180,12 @@ func (w *Worker) sweepSegments(ctx context.Context) {
 	var total int64
 	for _, object := range objects {
 		total += object.Size
-		parts := strings.Split(object.Key, "/")
-		if len(parts) != 3 {
+		hash, generation, ok := pieceOf(object.Key)
+		if !ok {
 			continue
 		}
-		spec := specOf(parts[1])
-		spec.objects = append(spec.objects, object)
+		spec := specOf(hash)
+		spec.objects = append(spec.objects, storedPiece{Object: object, generation: generation})
 		spec.size += object.Size
 	}
 	if err := w.sweepSpecs(ctx, specs, &total); err != nil {
@@ -212,6 +235,9 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if err := w.removeOldGenerations(ctx, specs, total); err != nil {
+		return err
+	}
 
 	// By age: the specs of viewers none of whom has asked for Retention, which
 	// may have no objects any more (their rows go too).
@@ -230,45 +256,15 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		if spec == nil {
 			spec = &specUse{hash: hash}
 		}
+		objects := len(spec.objects)
 		freed, done, err := w.evict(ctx, spec, retention, true)
 		*total -= freed
 		if err != nil {
 			return err
 		}
 		if done {
-			w.Log.Info("deleted the segments of an unused spec", "spec", hash, "segments", len(spec.objects))
+			w.Log.Info("deleted the segments of an unused spec", "spec", hash, "segments", objects)
 			delete(specs, hash)
-		}
-	}
-
-	// What a sweep that died partway began to remove, whatever the budget.
-	rows, err = w.Pool.Query(ctx, "SELECT spec_hash FROM sweep_evictions")
-	if err != nil {
-		return err
-	}
-	started, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for _, hash := range started {
-		spec := specs[hash]
-		done := spec == nil || !spec.unreadable && (len(spec.objects) == 0 || spec.watched)
-		if !done {
-			freed, ok, err := w.evict(ctx, spec, watchedWindow.Seconds(), false)
-			*total -= freed
-			if err != nil {
-				return err
-			}
-			done = ok
-			if ok {
-				w.Log.Info("finished removing a spec that an earlier sweep began to remove", "spec", hash, "objects", len(spec.objects))
-				delete(specs, hash)
-			}
-		}
-		if done {
-			if _, err := w.Pool.Exec(ctx, "DELETE FROM sweep_evictions WHERE spec_hash = $1", hash); err != nil {
-				return err
-			}
 		}
 	}
 
@@ -296,6 +292,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		if spec.watched {
 			continue
 		}
+		objects, size := len(spec.objects), spec.size
 		freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), false)
 		*total -= freed
 		if err != nil {
@@ -303,26 +300,28 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 		}
 		if done {
 			w.Log.Info("deleted the segments of the least recently used spec, the transcode store being over its budget",
-				"spec", spec.hash, "objects", len(spec.objects), "bytes", spec.size, "budget", w.Budget)
+				"spec", spec.hash, "objects", objects, "bytes", size, "budget", w.Budget)
 		}
 	}
 	if *total > w.Budget {
-		w.Log.Warn("the transcode store is over its budget and every spec that is left is being watched, so none is removed",
-			"bytes", *total, "budget", w.Budget)
+		w.Log.Warn("the transcode store is over its budget and nothing left can be removed now: what is left is being watched or made, "+
+			"earlier generations of such a spec, removed once nobody watches it, or in a folder that could not be listed",
+			"bytes", *total, "budget", w.Budget, "earlier_generations_bytes", earlierGenerations(order))
 	}
 	return nil
 }
 
-// evict removes a spec's objects, one at a time, each under the spec's lock
-// and only if nobody has asked for the spec since: a viewer who comes back
-// waits for one delete, not for the whole spec, and the removal stops the
-// moment the spec is wanted again. The spec's finished jobs are made to cover
-// nothing first, so that no viewer is told a segment is stored that is not
-// (the viewer's request then starts a job). A sweeper killed partway leaves
-// objects that the next sweep removes. window is how recently a request makes
-// the spec wanted; for the age sweep (ageOnly) a stopped viewer's request
-// counts too, and the viewers' rows go with the spec. It returns the bytes
-// freed and whether the whole spec went.
+// evict removes a spec's objects. In one short transaction, under the spec's
+// lock and only if nobody has asked for the spec in window and no job of it is
+// live, it moves the spec on to its next generation (spec_generations), records
+// the generation left in sweep_evictions, and makes the spec's finished jobs
+// cover nothing, so that no viewer is told a segment is stored that is not.
+// Every request from then on reads and every job writes the next generation, so
+// the old one's objects are deleted with no lock held, however long the store
+// takes; a sweeper stopped partway leaves objects that the next sweep deletes
+// (removeOldGenerations). For the age sweep (ageOnly) a stopped viewer's request
+// counts too, and the viewers' rows go with the spec. It returns the bytes freed
+// and whether the whole spec went.
 func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOnly bool) (freed int64, done bool, err error) {
 	if spec.unreadable {
 		return 0, false, nil
@@ -346,33 +345,163 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOn
 		})
 		return ran, err
 	}
-	ok, err := locked(func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions VALUES ($1) ON CONFLICT DO NOTHING", spec.hash); err != nil {
+	if len(spec.objects) > 0 {
+		var left int
+		ok, err := locked(func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+				ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1
+				RETURNING generation - 1`, spec.hash).Scan(&left); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions (spec_hash, generation) VALUES ($1, $2) ON CONFLICT DO NOTHING", spec.hash, left); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
+				WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, spec.hash)
 			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
-			WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, spec.hash)
-		return err
-	})
-	if err != nil || !ok {
-		return 0, false, err
-	}
-	for _, object := range spec.objects {
-		ok, err := locked(func(pgx.Tx) error { return w.Segments.Delete(ctx, object.Key) })
+		})
 		if err != nil || !ok {
+			return 0, false, err
+		}
+		if freed, err = w.deleteGenerations(ctx, spec, left); err != nil {
 			return freed, false, err
 		}
-		freed += object.Size
-	}
-	if _, err := w.Pool.Exec(ctx, "DELETE FROM sweep_evictions WHERE spec_hash = $1", spec.hash); err != nil {
-		return freed, false, err
 	}
 	if ageOnly {
-		ok, err = locked(func(tx pgx.Tx) error {
+		ok, err := locked(func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, "DELETE FROM transcode_viewers WHERE spec_hash = $1", spec.hash)
 			return err
 		})
 		return freed, ok, err
 	}
 	return freed, true, nil
+}
+
+// deleteGenerations deletes the spec's objects of generation upTo and those before, which no request reads and no
+// job writes any more, with no lock held; then the record that their removal began. It returns the bytes freed.
+func (w *Worker) deleteGenerations(ctx context.Context, spec *specUse, upTo int) (freed int64, err error) {
+	kept := spec.objects[:0]
+	for i, object := range spec.objects {
+		if object.generation > upTo {
+			kept = append(kept, object)
+			continue
+		}
+		if err := w.Segments.Delete(ctx, object.Key); err != nil {
+			spec.objects = append(kept, spec.objects[i:]...)
+			return freed, err
+		}
+		freed += object.Size
+		spec.size -= object.Size
+	}
+	spec.objects = kept
+	_, err = w.Pool.Exec(ctx, "DELETE FROM sweep_evictions WHERE spec_hash = $1 AND generation <= $2", spec.hash, upTo)
+	return freed, err
+}
+
+// removeOldGenerations deletes what is left of the generations specs have moved past: what a sweeper stopped
+// partway began to delete, and a piece a worker stored late into a generation its job no longer had. Only of a
+// spec nobody is watching, for a replica of a release before generations that still runs (none starts once the
+// database has them) reads generation 0 whatever the spec's.
+// It takes what it freed off total, and forgets the removals that have nothing left.
+func (w *Worker) removeOldGenerations(ctx context.Context, specs map[string]*specUse, total *int64) error {
+	hashes := make([]string, 0, len(specs))
+	for hash := range specs {
+		hashes = append(hashes, hash)
+	}
+	rows, err := w.Pool.Query(ctx, "SELECT spec_hash, generation FROM spec_generations WHERE spec_hash = ANY($1)", hashes)
+	if err != nil {
+		return err
+	}
+	current := map[string]int{}
+	for rows.Next() {
+		var hash string
+		var generation int
+		if err := rows.Scan(&hash, &generation); err != nil {
+			rows.Close()
+			return err
+		}
+		current[hash] = generation
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for hash, generation := range current {
+		spec := specs[hash]
+		spec.generation = generation
+		if spec.unreadable || spec.watched || !spec.holds(generation-1) {
+			continue
+		}
+		before := len(spec.objects)
+		freed, err := w.deleteGenerations(ctx, spec, generation-1)
+		*total -= freed
+		if err != nil {
+			return err
+		}
+		w.Log.Info("deleted the pieces of a spec's earlier generations", "spec", hash, "objects", before-len(spec.objects))
+		if len(spec.objects) == 0 {
+			delete(specs, hash)
+		}
+	}
+	rows, err = w.Pool.Query(ctx, "SELECT spec_hash, generation FROM sweep_evictions")
+	if err != nil {
+		return err
+	}
+	type eviction struct {
+		Hash       string
+		Generation int
+	}
+	evictions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[eviction])
+	if err != nil {
+		return err
+	}
+	for _, each := range evictions {
+		spec := specs[each.Hash]
+		if spec != nil && spec.unreadable {
+			continue
+		}
+		// A removal begun before generations left the spec where it was: it is finished as one begun now.
+		if spec != nil && !spec.watched && spec.holds(each.Generation) && current[each.Hash] <= each.Generation {
+			objects := len(spec.objects)
+			freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), false)
+			*total -= freed
+			if err != nil {
+				return err
+			}
+			if done {
+				w.Log.Info("finished removing a spec that an earlier sweep began to remove", "spec", each.Hash, "objects", objects)
+				delete(specs, each.Hash)
+			}
+			continue
+		}
+		if spec != nil && spec.holds(each.Generation) {
+			continue
+		}
+		if _, err := w.Pool.Exec(ctx, "DELETE FROM sweep_evictions WHERE spec_hash = $1 AND generation = $2", each.Hash, each.Generation); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// earlierGenerations is the bytes of the specs' objects of generations before their own.
+func earlierGenerations(specs []*specUse) int64 {
+	var size int64
+	for _, spec := range specs {
+		for _, object := range spec.objects {
+			if object.generation < spec.generation {
+				size += object.Size
+			}
+		}
+	}
+	return size
+}
+
+// holds says whether the spec has objects of the generation or one before.
+func (spec *specUse) holds(generation int) bool {
+	for _, object := range spec.objects {
+		if object.generation <= generation {
+			return true
+		}
+	}
+	return false
 }
