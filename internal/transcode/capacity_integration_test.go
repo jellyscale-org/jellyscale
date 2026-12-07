@@ -345,10 +345,12 @@ func TestPlaybackInfoRefusesWhereNoWorkerHasTheJobsCostFree(t *testing.T) {
 			}
 			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2"})
 		},
-		"a job that costs more than every worker has gives its cost and the most cores any has": func(t *testing.T, r *rig) {
+		// A re-encode is held by a pair at 0.65 of its cost each: with 2.08 of the 3.2 needed on each of two workers and
+		// neither worker that big, no pair could hold it, and the line gives its cost and each worker's capacity.
+		"a job no pair of workers could hold gives its cost and each worker's capacity": func(t *testing.T, r *rig) {
 			r.addNode(t, "small", 2, playback.OutputVersion)
 			r.addNode(t, "bigger", 3, playback.OutputVersion)
-			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2", `re:(^|[^.\d])3([^.\d]|\.\s|$)`})
+			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2", "2.00", "3.00"})
 		},
 		"a queued job not yet claimed counts": func(t *testing.T, r *rig) {
 			r.addNode(t, "w", 4, playback.OutputVersion)

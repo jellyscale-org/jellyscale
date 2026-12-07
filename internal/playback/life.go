@@ -86,11 +86,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			moved_at = CASE WHEN `+liveSQL(8)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
 			made_ms = CASE WHEN `+liveSQL(8)+` AND $6 THEN $4 ELSE made_ms END,
 			made_at = CASE WHEN `+liveSQL(8)+` AND $6 THEN $5 ELSE made_at END,
-			ended_because = CASE WHEN `+liveSQL(8)+` THEN NULL
-				WHEN ended_at IS NULL AND $7 THEN '`+string(ConversionStopped)+`'
+			ended_because = CASE WHEN $7 AND ended_at IS NULL THEN '`+string(ConversionStopped)+`'
+				WHEN `+liveSQL(8)+` THEN NULL
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
-			ended_at = CASE WHEN `+liveSQL(8)+` THEN NULL
-				WHEN ended_at IS NULL AND $7 THEN now()
+			ended_at = CASE WHEN $7 AND ended_at IS NULL THEN now()
+				WHEN `+liveSQL(8)+` THEN NULL
 				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,

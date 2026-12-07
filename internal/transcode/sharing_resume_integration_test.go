@@ -42,7 +42,9 @@ func TestANewcomerStopsTheFewestHelpersFurthestAheadAndNeverTheFilmsOwnJob(t *te
 func TestAStoppedHelperIsAskedForAgainWithoutRestartingTheFilmsOwnJob(t *testing.T) {
 	slow(t)
 	r := newRig(t, nil)
-	r.workers(t, 2, 3, 6, r.ownStore(t))
+	// Two workers with two cores each: the film's own job takes 0.8 of one, its two helpers 1.6 of the other, and a
+	// 1.6-core newcomer has no room until a helper's share is freed.
+	r.workers(t, 2, 2, 6, r.ownStore(t))
 	j := r.jobs(t)
 	played := r.playInBackground(t, j, psid(0))
 	waitFor(t, "the film's own job and two helpers", 60*time.Second, func() bool {
@@ -58,12 +60,16 @@ func TestAStoppedHelperIsAskedForAgainWithoutRestartingTheFilmsOwnJob(t *testing
 		t.Fatalf("no own job of the film: %+v", r.jobsOf(t, r.hash))
 	}
 	// A second viewer takes one helper's slot.
-	spec, hash := r.otherStream(800_000)
-	if _, err := r.firstSegment(j, spec, hash, psid(1)); err != nil {
+	spec := r.costSpec(t, "sdr4k")
+	if _, err := r.firstSegment(j, spec, spec.Hash(), psid(1)); err != nil {
 		t.Fatalf("the newcomer got no first segment: %v", err)
 	}
 	if n := r.helperRows(t, "cancelled"); n < 1 {
 		t.Fatalf("no helper was stopped for the newcomer: %+v", r.jobsOf(t, r.hash))
+	}
+	// The newcomer leaves, and the share it took is free again.
+	if err := j.Stop(context.Background(), r.user, psid(1), "", ""); err != nil {
+		t.Fatal(err)
 	}
 	waitFor(t, "a helper again at the film's next beat", 60*time.Second, func() bool {
 		for _, each := range running(r.jobsOf(t, r.hash)) {

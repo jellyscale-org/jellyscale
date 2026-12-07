@@ -119,7 +119,8 @@ func TestAChunkCheckMakesAtMostFourOpensCountedWhereTheCheckIs(t *testing.T) {
 	}
 }
 
-// checkOpenCount is the check's opens by location and result, as the package serves them.
+// checkOpenCount is the check's opens by location and result, as the package serves them. A series no check has made
+// yet has made none.
 func checkOpenCount(t *testing.T, location, result string) float64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -127,10 +128,11 @@ func checkOpenCount(t *testing.T, location, result string) float64 {
 	if recorder.Code != 200 {
 		t.Fatalf("/metrics answered %d", recorder.Code)
 	}
-	return value(recorder.Body.String(), `jellyscale_transcode_check_opens_total{location="`+location+`",result="`+result+`"}`)
+	return max(value(recorder.Body.String(), `jellyscale_transcode_check_opens_total{location="`+location+`",result="`+result+`"}`), 0)
 }
 
-// storeRequestCount is a store's calls by location, operation and result, as the store serves them.
+// storeRequestCount is a store's calls by location, operation and result, as the store serves them. A series no call has
+// made yet is none.
 func storeRequestCount(t *testing.T, location, operation, result string) float64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -138,7 +140,7 @@ func storeRequestCount(t *testing.T, location, operation, result string) float64
 	if recorder.Code != 200 {
 		t.Fatalf("/metrics answered %d", recorder.Code)
 	}
-	return value(recorder.Body.String(), `jellyscale_store_requests_total{location="`+location+`",operation="`+operation+`",result="`+result+`"}`)
+	return max(value(recorder.Body.String(), `jellyscale_store_requests_total{location="`+location+`",operation="`+operation+`",result="`+result+`"}`), 0)
 }
 
 // A shared play's made store gets one Put for each segment it stored and one init Put for each job that stored one,

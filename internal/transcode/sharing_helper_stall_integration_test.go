@@ -37,19 +37,24 @@ func TestAStoppedHelperIsGivenUpAndTheViewerGoesOn(t *testing.T) {
 		return len(running(r.jobsOf(t, r.hash))) == 3 && r.helperRows(t, "running") == 2
 	})
 
+	// A helper whose ffmpeg the check can find: a helper is claimed before its ffmpeg starts, and a worker runs its
+	// jobs one beside another, so the one furthest ahead that runs an ffmpeg now is the one to stop.
 	victim := job{}
-	for _, each := range r.jobsOf(t, r.hash) {
-		if each.Start >= 8 && r.isHelper(t, each.ID) {
-			victim = each
-			break
+	pid := 0
+	waitFor(t, "a helper's ffmpeg", 60*time.Second, func() bool {
+		for _, each := range r.jobsOf(t, r.hash) {
+			if each.State != "running" || !r.isHelper(t, each.ID) {
+				continue
+			}
+			found, ok := r.ffmpegAtStart(t, strconv.Itoa(each.Start))
+			if ok && (victim.ID == 0 || each.Start > victim.Start) {
+				victim, pid = each, found
+			}
 		}
-	}
+		return victim.ID != 0
+	})
 	if victim.ID == 0 {
-		t.Fatalf("no helper runs a later chunk: %+v", r.jobsOf(t, r.hash))
-	}
-	pid, found := r.ffmpegAtStart(t, strconv.Itoa(victim.Start))
-	if !found {
-		t.Fatalf("the helper at segment %d runs no ffmpeg the check can find", victim.Start)
+		t.Fatalf("no helper runs an ffmpeg the check can find: %+v", r.jobsOf(t, r.hash))
 	}
 	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGCONT) }) //nolint:errcheck
 	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {

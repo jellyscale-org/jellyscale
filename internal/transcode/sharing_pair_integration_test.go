@@ -55,14 +55,15 @@ func TestASharedPlayIsAdmittedOnAPairAndRefusedWhenNoPairCouldHoldIt(t *testing.
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t, nil)
 			c.nodes(t, r)
-			reason, text := r.refusal(t, r.costSpec(t, "hdr4k"), "device")
+			spec := r.costSpec(t, "hdr4k")
+			reason, text := r.refusal(t, spec, "device")
 			if reason != c.reason {
 				t.Fatalf("reason %q (%s), want %q", reason, text, c.reason)
 			}
 			if c.shared {
 				return
 			}
-			if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs"); jobs != 0 {
+			if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1", spec.Hash()); jobs != 0 {
 				t.Errorf("a refused play queued %d jobs", jobs)
 			}
 			if !strings.Contains(text, "3.2") {

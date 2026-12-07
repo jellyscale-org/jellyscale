@@ -4,8 +4,9 @@ package playback_test
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,8 +110,9 @@ func TestASharedPlayIsAdmittedOnAPairAndASeekDoesNotEndIt(t *testing.T) {
 	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2.72")
 	request := reencodeRequest(deploy, "Steep Tide")
 	playing := deploy.playedConverted(request)
-	if logs := deploy.logs(); !strings.Contains(logs, "how=shared") || !strings.Contains(logs, "capacities=[2.72 2.72]") {
-		t.Errorf("the decision line does not give both capacities and say shared: %s", logTail(logs, 40))
+	how, capacities := deploy.admissionLine()
+	if how != "shared" || !slices.Equal(capacities, []float64{2.72, 2.72}) {
+		t.Errorf("the decision line says how=%q with capacities %v, want shared with both workers' 2.72", how, capacities)
 	}
 	names := deploy.segmentNames(playing)
 	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
@@ -195,8 +197,8 @@ func TestAReportThatFindsTheFilmBehindEndsItAndTheSamePairIsTooSlow(t *testing.T
 	if after := strings.Count(deploy.logs(), "a conversion fell behind"); after != before+1 {
 		t.Errorf("%d warning lines were written, want exactly one", after-before)
 	}
-	if !strings.Contains(deploy.logs(), "cause=machine") {
-		t.Error("the line does not say the machines were the cause")
+	if got := deploy.fellBehindCause(); got != "machine" {
+		t.Errorf("the line says the cause is %q, want the machines were the cause", got)
 	}
 	if got := scalarString(t, deploy.db.Name, `SELECT slow_cause FROM spec_generations WHERE spec_hash = $1`, deploy.streamHash(playing)); got != "machine" {
 		t.Errorf("the record says %q, want machine", got)
@@ -225,9 +227,10 @@ func TestAReportThatFindsTheMadeLocationBehindAnswersCannotConvertNow(t *testing
 	if got := scalarString(t, deploy.db.Name, `SELECT slow_cause FROM spec_generations WHERE spec_hash = $1`, deploy.streamHash(playing)); got != "store" {
 		t.Errorf("the record says %q, want store", got)
 	}
-	if !strings.Contains(deploy.logs(), "cause=store") {
-		t.Error("the line does not name the made location")
+	if got := deploy.fellBehindCause(); got != "store" {
+		t.Errorf("the line says the cause is %q, want the made location", got)
 	}
+	deploy.stoppedJobs(playing)
 	wantRefused(t, "Play at once", deploy.play(deploy.credential, request),
 		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 	// The window passes and the made location is well again: the film is tried.
@@ -358,11 +361,66 @@ func reasonWords(value any) (found []string) {
 	return found
 }
 
-// logTail is the last lines of the roles' log, for a failure's message.
-func logTail(logs string, lines int) string {
-	parts := strings.Split(strings.TrimSpace(logs), "\n")
-	if len(parts) <= lines {
-		return logs
+// A film refused because no pair of workers has a share free answers machines-busy, so a viewer retries rather than
+// being told no machine can make it (D-20261208-capacity-at-play); only a pair that had the room and fell behind answers
+// machines-too-slow. No field, reason or action is added: both are already published.
+func TestAPairWithNoRoomIsBusyAndAPairThatFellBehindIsTooSlow(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Busy Tide (2004).mp4": hdr1080(t, "teal", 40),
+		"Slow Tide (2004).mp4": hdr1080(t, "plum", 40),
+	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.5"))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.5")
+	busy := reencodeRequest(deploy, "Busy Tide")
+	playing := deploy.playedConverted(busy)
+	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {
+		t.Fatalf("the first film's first segment: %d %s", got.status, got.body)
 	}
-	return fmt.Sprintf("...%s", strings.Join(parts[len(parts)-lines:], "\n"))
+	// The first film's shared play holds a share on both workers, so a second heavy film has no pair with a share free.
+	deploy.forcedRows(playing, 4, true, "")
+	got := deploy.play(deploy.credential, reencodeRequest(deploy, "Slow Tide"))
+	wantRefused(t, "a second film while the pair is taken", got, http.StatusServiceUnavailable, "machines-busy", "retry")
+	if got.header.Get("Retry-After") == "" {
+		t.Error("machines-busy came without a Retry-After")
+	}
+	// The pair had the room and fell behind: that is machines-too-slow, not busy.
+	deploy.sample(playing, 8000, 20*time.Second)
+	wantRefused(t, "the report that finds the film behind", deploy.report(deploy.credential, playing.ID, 0),
+		http.StatusGone, "conversion-stopped", "play-again")
+	deploy.stoppedJobs(playing)
+	wantRefused(t, "the pair that had the room and fell behind", deploy.play(deploy.credential, busy),
+		http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+}
+
+// admissionLine is the decision line the role wrote for an admitted conversion: how it was held, and the workers'
+// capacities.
+func (deploy *rig) admissionLine() (how string, capacities []float64) {
+	deploy.t.Helper()
+	for _, line := range strings.Split(deploy.logs(), "\n") {
+		var record struct {
+			Message    string    `json:"msg"`
+			How        string    `json:"how"`
+			Capacities []float64 `json:"capacities"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Message != "a conversion was admitted" {
+			continue
+		}
+		how, capacities = record.How, record.Capacities
+	}
+	return how, capacities
+}
+
+// fellBehindCause is the cause the last fall-behind line the roles wrote gives: machine or store.
+func (deploy *rig) fellBehindCause() string {
+	deploy.t.Helper()
+	cause := ""
+	for _, line := range strings.Split(deploy.logs(), "\n") {
+		var record struct {
+			Message string `json:"msg"`
+			Cause   string `json:"cause"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Message == "a conversion fell behind real time and its playback ended" {
+			cause = record.Cause
+		}
+	}
+	return cause
 }

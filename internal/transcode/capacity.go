@@ -256,10 +256,9 @@ func (l *ledger) why(job capJob) (reason, text string) {
 			return "", ""
 		}
 	}
-	mostCores, mostFree, atBound := 0.0, 0.0, true
+	mostCores, atBound := 0.0, true
 	for _, n := range l.nodes {
 		mostCores = max(mostCores, n.Cores)
-		mostFree = max(mostFree, l.free[n.ID])
 		atBound = atBound && l.copies[n.ID] >= copyBound
 	}
 	switch {
@@ -267,17 +266,18 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
 	case job.shareable() && !l.pairCouldHold(job):
 		return playback.NoPairFastEnough, fmt.Sprintf("cores are short: the job costs %.1f cores, and no pair of workers could hold it together, each with %.1f of them and one asking for helpers; the workers keep %s (output version %d)",
-			job.Cost, job.need(), l.capacityWords(), playback.OutputVersion)
+			job.Cost, job.Cost*shareFraction, l.capacityWords(), playback.OutputVersion)
 	case !job.shareable() && job.Cost > mostCores+coresSlack:
 		return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)", job.Cost, mostCores, playback.OutputVersion)
 	}
-	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion)
+	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores; the workers keep %s (output version %d)", job.Cost, l.capacityWords(), playback.OutputVersion)
 }
 
 // pairCouldHold says whether two workers could hold the job together even with nothing else on them: one big enough to
-// run it and asking for helpers, and another big enough for its helper.
+// run it and asking for helpers, and another big enough for its helper, each with a share of its cost. The job's whole
+// cost on one worker is not what a shared play takes, so a pair of workers too small alone can still hold it.
 func (l *ledger) pairCouldHold(job capJob) bool {
-	need := job.need()
+	need := job.Cost * shareFraction
 	for _, host := range l.nodes {
 		if l.noHelpers[host.ID] || host.Cores < need-coresSlack {
 			continue

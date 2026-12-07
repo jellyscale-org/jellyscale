@@ -580,7 +580,8 @@ func (w *Worker) slowCause(ctx context.Context, job claimed, err error, elapsed 
 	}
 	speed, ok := job.progress.speed()
 	rate := float64(made*playback.SegmentSeconds) / max(elapsed.Seconds(), 0.001)
-	if ok && speed > 1 && rate < speed*0.9 {
+	// A job that stored nothing never met the made location: it failed of its own, or before its first piece.
+	if ok && speed > 1 && made > 0 && rate < speed*0.9 {
 		return "store"
 	}
 	return "machine"
