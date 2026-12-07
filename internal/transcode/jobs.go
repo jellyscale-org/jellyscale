@@ -336,7 +336,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}
-			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, capOf(spec)))
+			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, capOf(spec)), jobs)
 			short = judged.Text
 		}
 		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.

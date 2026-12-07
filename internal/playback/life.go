@@ -94,7 +94,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
-		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.valid, ended, service.silenceMs()).Scan(&live, &because, &move.At)
+		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, ended, service.silenceMs()).Scan(&live, &because, &move.At)
 	if err != nil {
 		return "", err
 	}

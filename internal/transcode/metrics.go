@@ -358,6 +358,17 @@ func (p *progress) filmSeconds() float64 {
 	return p.samples[len(p.samples)-1].film
 }
 
+// activeSinceFirst is how long ffmpeg has run since its first progress, without the time it was paused, once it has
+// reported at all.
+func (p *progress) activeSinceFirst() (float64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.samples) == 0 {
+		return 0, false
+	}
+	return p.activeLocked(p.now()) - p.samples[0].active, true
+}
+
 func (p *progress) pausedValue() float64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()

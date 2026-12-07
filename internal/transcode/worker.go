@@ -532,7 +532,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// A fresh context: ctx may be why we stopped.
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	slow := w.slowCause(finish, job, err, time.Since(began))
+	slow := w.slowCause(finish, job, err)
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
 	if _, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
@@ -568,8 +568,9 @@ func (w *Worker) storeCause(job claimed, next int) string {
 }
 
 // slowCause is why a job that fell behind was slow, as its worker saw it: store when a made location failed the job
-// itself, or when ffmpeg made film at real time while the stored rate fell well behind it; machine otherwise.
-func (w *Worker) slowCause(ctx context.Context, job claimed, err error, elapsed time.Duration) string {
+// itself, or when ffmpeg made film at real time while the pieces reached the made store under real time and well under
+// ffmpeg's own speed; machine otherwise.
+func (w *Worker) slowCause(ctx context.Context, job claimed, err error) string {
 	var stored *storeError
 	if errors.As(err, &stored) && stored.uri == w.SegmentsURI {
 		return "store"
@@ -579,12 +580,22 @@ func (w *Worker) slowCause(ctx context.Context, job claimed, err error, elapsed 
 		return "machine"
 	}
 	speed, ok := job.progress.speed()
-	rate := float64(made*playback.SegmentSeconds) / max(elapsed.Seconds(), 0.001)
-	// A job that stored nothing never met the made location: it failed of its own, or before its first piece.
-	if ok && speed > 1 && made > 0 && rate < speed*0.9 {
+	running, started := job.progress.activeSinceFirst()
+	if ok && started && storeIsTheCause(made, running, speed) {
 		return "store"
 	}
 	return "machine"
+}
+
+// storeIsTheCause says the made store kept a job below real time: ffmpeg made film at real time while the pieces reached
+// the store under real time and well under ffmpeg's speed. A job that stored nothing never met the made location, and a
+// job whose pieces kept up is the machine's, whatever the speed says.
+func storeIsTheCause(made int, running, speed float64) bool {
+	if made == 0 || speed <= 1 {
+		return false
+	}
+	rate := float64(made*playback.SegmentSeconds) / max(running, 0.001)
+	return rate < 1 && rate < speed*0.9
 }
 
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,

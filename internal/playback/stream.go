@@ -194,19 +194,23 @@ func (service *Service) whyFailed(ctx context.Context, link Link) Refusal {
 	case state == collection.CopyChanged:
 		return FilmChanged
 	}
-	if hash := link.Plan.Streams[pictureStream].Hash; service.storeCaused(ctx, hash) {
+	if hash := link.Plan.Streams[pictureStream].Hash; service.storeCaused(ctx, hash, link.PlaybackID) {
 		service.noteSlowEnd(ctx, hash, "store")
 	}
 	return ConversionStopped
 }
 
-// storeCaused says whether the spec's most recent failed job ended within the store-failure window because the made
-// location could not keep up.
-func (service *Service) storeCaused(ctx context.Context, hash string) bool {
+// storeCaused says whether the playback's own job ended within the store-failure window because the made location could
+// not keep up. A helper's failure or another playback's job speaks for neither: only the job this playback waited on.
+func (service *Service) storeCaused(ctx context.Context, hash, playSessionID string) bool {
 	var cause string
-	err := service.Pool.QueryRow(ctx, `SELECT slow_cause FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed'
-		AND ended_at > now() - $2::bigint * interval '1 millisecond' ORDER BY ended_at DESC LIMIT 1`,
-		hash, service.storeFailing().Milliseconds()).Scan(&cause)
+	err := service.Pool.QueryRow(ctx, `SELECT j.slow_cause FROM transcode_jobs j
+		JOIN transcode_viewers v ON v.job_id = j.id AND v.spec_hash = j.spec_hash
+		WHERE j.spec_hash = $1 AND j.state = 'failed' AND NOT j.helper
+			AND v.play_session_id = $3
+			AND j.ended_at > now() - $2::bigint * interval '1 millisecond'
+		ORDER BY j.ended_at DESC LIMIT 1`,
+		hash, service.storeFailing().Milliseconds(), playSessionID).Scan(&cause)
 	return err == nil && cause == "store"
 }
 

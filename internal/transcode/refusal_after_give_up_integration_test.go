@@ -473,8 +473,8 @@ func TestAGivenUpJobsReplacementStillHoldsTheCoresAgainstAnotherFilm(t *testing.
 		case i < 2 && (err != nil || reason != ""):
 			// The replacement is the job the own viewer would have, and the one the same film's viewers join.
 			t.Errorf("%s was refused though a live job of its spec is there to join: reason %q (%s) %v", a.who, reason, text, err)
-		case i == 2 && (err != nil || reason != playback.NoPairFastEnough):
-			t.Errorf("with the replacement holding the worker's only cores, %s was answered reason %q (%s) %v, want %q", a.who, reason, text, err, playback.NoPairFastEnough)
+		case i == 2 && (err != nil || reason != playback.NoWorkerWithFreeCores):
+			t.Errorf("with the replacement holding the worker's only cores, %s was answered reason %q (%s) %v, want %q", a.who, reason, text, err, playback.NoWorkerWithFreeCores)
 		}
 	}
 }

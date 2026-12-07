@@ -13,16 +13,21 @@ import (
 )
 
 // fallBehindWindow is 20 s of film: the 10 s report interval, the 7 s hold and a
-// margin. A film ahead under it, making under real time across at least it, ends
-// its playback before the picture freezes.
+// margin. A film ahead under it, making more than three pieces short of real time
+// over at least it, ends its playback before the picture freezes.
 const fallBehindWindow = 20 * time.Second
 
 // madeSample is what one report found of a re-encode: how much film is stored
-// ahead of the position, and whether the film as a whole kept up since the last
-// sample. It is written on the playback's row even when it does not end anything.
+// ahead of the position, and whether the film as a whole kept up over the span
+// the row's sample started. It is written on the playback's row when it starts a sample.
 type madeSample struct {
-	valid  bool // A re-encode's stream was read.
-	hash   string
+	valid bool // A re-encode's stream was read.
+	hash  string
+	// write says this sample starts the span the rate is judged over: the first
+	// report, or one whose position jumped. Every other report keeps the sample
+	// already on the row, so a span grows to the window rather than being reset
+	// to the last ten seconds on every report.
+	write  bool
 	madeMs int64
 	at     time.Time
 	// aheadMs is the stored film ahead of the reported position; acrossMs and
@@ -31,10 +36,18 @@ type madeSample struct {
 	aheadMs, acrossMs, shortfallMs int64
 }
 
+// madeSlackMs is the quantisation the rate is judged with. The made end counts
+// whole 4 s pieces only, so over any span a film making exactly real time reads
+// up to one piece short, plus the piece being stored when the report is read:
+// three pieces leave room for both and a film at real time is never read as
+// fallen behind.
+const madeSlackMs = 3 * spec.SegmentSeconds * 1000
+
 // fallBehind samples the playback's film from Postgres and says whether it fell behind: the run of stored pieces from
-// the position the report carries, and the rate the film made between two samples no closer than the window. A report
-// that moves the position by more than the window only starts a new sample: a seek is never read as a film that fell
-// behind.
+// the position the report carries, and the rate the film made over the span since the sample on the row, once that
+// span is at least the window. A report that moves the position by more than the window starts a new sample: a seek is
+// never read as a film that fell behind. The span is kept across reports, so a film that is a little under real time is
+// told from one at real time by a shortfall that grows, not by one ten-second interval.
 func (service *Service) fallBehind(ctx context.Context, rawPlan []byte, positionMs, lastPosition int64, before *int64, beforeAt *time.Time) (madeSample, bool) {
 	var plan Plan
 	if json.Unmarshal(rawPlan, &plan) != nil {
@@ -70,17 +83,17 @@ func (service *Service) fallBehind(ctx context.Context, rawPlan []byte, position
 	}
 	sample := madeSample{valid: true, hash: stream.Hash, madeMs: at(end), at: time.Now()}
 	sample.aheadMs = max(sample.madeMs-position, 0)
-	if before == nil || beforeAt == nil {
+	if before == nil || beforeAt == nil || distance(positionMs, lastPosition) > fallBehindWindow.Milliseconds() {
+		sample.write = true
 		return sample, false
 	}
 	elapsed := time.Since(*beforeAt)
-	if elapsed < fallBehindWindow || distance(positionMs, lastPosition) > fallBehindWindow.Milliseconds() {
+	if elapsed < fallBehindWindow {
 		return sample, false
 	}
 	sample.acrossMs = sample.madeMs - *before
-	sample.shortfallMs = sample.acrossMs - elapsed.Milliseconds()
-	rate := float64(sample.acrossMs) / float64(elapsed.Milliseconds())
-	return sample, sample.aheadMs < fallBehindWindow.Milliseconds() && rate < 1
+	sample.shortfallMs = elapsed.Milliseconds() - sample.acrossMs
+	return sample, sample.aheadMs < fallBehindWindow.Milliseconds() && sample.shortfallMs > madeSlackMs
 }
 
 // noteFallBehind writes what ended the playback on the spec's record and the operator's line, and counts it once.

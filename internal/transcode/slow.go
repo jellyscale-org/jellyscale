@@ -119,11 +119,11 @@ func readSlow(ctx context.Context, q interface {
 }
 
 // applySlow refuses a play the spec's record says should not be tried again yet: a made location that could not keep up
-// is cannot-convert-now within its window; a machine-caused end refuses only a shared arrangement whose every worker
-// the record names.
+// is cannot-convert-now within its window; a machine-caused end refuses only a shared arrangement whose workers are all
+// the record's and still hold the jobs they held when it fell behind.
 func (j *Jobs) applySlow(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash string, admission Admission) Admission {
+}, hash string, admission Admission, jobs []capJob) Admission {
 	record, err := readSlow(ctx, q, hash)
 	if err != nil || record.cause == "" {
 		return admission
@@ -142,9 +142,23 @@ func (j *Jobs) applySlow(ctx context.Context, q interface {
 		if slices.ContainsFunc(admission.Workers, func(worker string) bool { return !slices.Contains(record.workers, worker) }) {
 			return admission // A worker the record does not name may help: one that joined, or one with room again.
 		}
+		if sharesFreed(record.workers, jobs) {
+			return admission // The film's own jobs have let a share go, so the viewer's place can be tried again.
+		}
 		admission.Reason = playback.NoPairFastEnough
 		admission.Text = "the workers that held this film's last playback could not keep up, so the same pair is not tried again until a worker joins or a share frees"
 		return admission
 	}
 	return admission
+}
+
+// sharesFreed says a worker the record named no longer runs a job: the arrangement that fell behind has given a share
+// back, so it is no longer the arrangement Play is refused on.
+func sharesFreed(recorded []string, jobs []capJob) bool {
+	for _, worker := range recorded {
+		if !slices.ContainsFunc(jobs, func(job capJob) bool { return job.Worker == worker }) {
+			return true
+		}
+	}
+	return false
 }

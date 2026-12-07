@@ -264,7 +264,9 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	switch {
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
-	case job.shareable() && !l.pairCouldHold(job):
+	case job.shareable() && mostCores < job.Cost-coresSlack && !l.pairCouldHold(job):
+		// No machine holds it alone and no pair together: waiting for room would not help. One worker that could hold
+		// it alone, or a pair that could, is busy now and answered as such below.
 		return playback.NoPairFastEnough, fmt.Sprintf("cores are short: the job costs %.1f cores, and no pair of workers could hold it together, each with %.1f of them and one asking for helpers; the workers keep %s (output version %d)",
 			job.Cost, job.Cost*shareFraction, l.capacityWords(), playback.OutputVersion)
 	case !job.shareable() && job.Cost > mostCores+coresSlack:
