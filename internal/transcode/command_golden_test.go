@@ -42,6 +42,9 @@ var (
 	copied  = playback.Spec{AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360, AudioCopy: "flac", Copy: true}
 	silent  = playback.Spec{AudioIndex: -1, VideoBitrate: 1_500_000, Width: 640, Height: 360}
 	toneMap = playback.Spec{AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360, ToneMap: "smpte2084"}
+	// framed is a re-encode made for a device: it signals its H.264 level and
+	// squares the pixels of a picture fitted to the device.
+	framed = playback.Spec{AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360, Level: 40, SourceCodec: "hevc"}
 )
 
 func withSubtitle(s playback.Spec, index int) playback.Spec { s.Subtitle = &index; return s }
@@ -68,6 +71,9 @@ func goldenCases() []goldenCase {
 		}
 		for _, start := range []int{0, 5} {
 			cases = append(cases, goldenCase{name: fmt.Sprintf("%s/tonemapped/segment%d", src.name, start), p: src.p, spec: toneMap, start: start})
+		}
+		for _, start := range []int{0, 5} {
+			cases = append(cases, goldenCase{name: fmt.Sprintf("%s/framed/segment%d", src.name, start), p: src.p, spec: framed, start: start})
 		}
 	}
 	// Every source, the negative start too: the subtitles are delayed by the
@@ -147,9 +153,9 @@ func goldenCopyCases() map[string]func(t *testing.T) string {
 }
 
 // The arguments Command makes, and the directory ffmpeg runs in, with the
-// probes' answers held fixed, are those of the code before the seam arithmetic
-// was pulled out of Command. The file is
-// recorded from that code with -update-command-golden, never written by hand.
+// probes' answers held fixed, are recorded from the code under test with
+// -update-command-golden, never written by hand. A change to them is a change
+// to what a worker runs, and the bump of OutputVersion that goes with it.
 func TestCommandArgumentsAreUnchanged(t *testing.T) {
 	// The golden holds the product's read rate; the integration build's init
 	// sets copyReadRate to 0 for its own tests (copy_integration_test.go), so

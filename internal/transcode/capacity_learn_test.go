@@ -20,6 +20,7 @@ import (
 //		Paused   bool          // at its lead at any moment of the window
 //		Copy     bool          // a copy: left out of the sum, voids nothing
 //		Fallback bool          // an HEVC or AV1 fallback (Spec.Recode): its speed is never a sample
+//		Provisional bool       // a price guessed for an unmeasured source: its speed is never a sample
 //	}
 //	type learnSample struct {
 //		At         time.Time
@@ -114,13 +115,13 @@ func TestTheStartFigureIsTheLesserOfTheAllotmentAndTheCeiling(t *testing.T) {
 		want               float64
 		source             string
 	}{
-		{"a 3.5 CPU limit counts as written", 3.5, 0, 3.5, "assumed"},
-		{"a limit of 0.4 counts as written", 0.4, 0, 0.4, "assumed"},
-		{"the processors with no ceiling", 4, 0, 4, "assumed"},
+		{"a 3.5 CPU limit starts at half", 3.5, 0, 1.75, "assumed"},
+		{"a limit of 0.4 starts at half", 0.4, 0, 0.2, "assumed"},
+		{"the processors with no ceiling start at half", 4, 0, 2, "assumed"},
 		{"a ceiling below the processors", 8, 3, 3, "ceiling"},
 		{"a fractional ceiling below the processors", 8, 2.7, 2.7, "ceiling"},
-		{"a ceiling above the processors no longer counts as written", 2, 64, 2, "assumed"},
-		{"a ceiling above a fractional limit", 3.5, 8, 3.5, "assumed"},
+		{"a ceiling above the processors no longer counts as written", 2, 64, 1, "assumed"},
+		{"a ceiling above a fractional limit", 3.5, 8, 1.75, "assumed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, source := startFigure(tc.allotment, tc.ceiling)
@@ -588,5 +589,39 @@ func TestAFigureThatRunningJobsConfirmIsNeverRaisedByTime(t *testing.T) {
 	}
 	if got := tl.e.Figure(); math.Abs(got-lowered) > lowered/10 {
 		t.Errorf("the figure is %v, was %v", got, lowered)
+	}
+}
+
+// A provisional price is a guess, and the speed it suggests is no evidence of what the worker holds: a 3.2 core job
+// at 2x would say a start of 4 holds 5.3, and the worker would then admit a 4.8 core job it cannot run. Mutant: a
+// mixed-load sample that does not look at the provisional job, which raises 4 to 5.33 within three samples.
+func TestAProvisionalPriceNeverTeachesAWorkerWhatItHolds(t *testing.T) {
+	tl := newSampleRun(4)
+	provisional := jobAt(3.2, 2.0)
+	provisional.Provisional = true
+	for range 120 { // Six minutes, longer than seven samples, a lowering and a timed rise.
+		if void := tl.feedJobs(1, starvedSample, provisional, jobAt(1.4, 2.0)); void != voidProvisional {
+			t.Fatalf("a sample of a provisional job was %q, want %q", void, voidProvisional)
+		}
+		if got := tl.e.Figure(); got != 4 {
+			t.Fatalf("a provisional job taught a worker of 4 that it holds %v", got)
+		}
+	}
+	if got, source := tl.e.Figure(), tl.e.Source(); got != 4 || source != "assumed" {
+		t.Errorf("the figure is %v from %q, want 4 assumed", got, source)
+	}
+}
+
+// A job of a measured source beside a provisional one is void too: the sample mixes a price it can trust with one it
+// cannot, and the guessed job's speed would inflate the sum.
+func TestAProvisionalJobVoidsTheWholeSampleBesideAMeasuredOne(t *testing.T) {
+	tl := newSampleRun(4)
+	provisional := jobAt(3.2, 2.0)
+	provisional.Provisional = true
+	for range 60 {
+		tl.feedJobs(1, starvedSample, jobAt(1.4, 3.0), provisional)
+	}
+	if got := tl.e.Figure(); got != 4 {
+		t.Errorf("a worker of 4 learned %v from a sample holding a provisional job", got)
 	}
 }

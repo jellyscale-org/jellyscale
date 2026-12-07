@@ -100,7 +100,12 @@ func filesOwn(err, readFailure error, scratch string) error {
 func whose(err error, scratch string) (fault string, again bool) {
 	var films *filesOwnError
 	var workers *workerFault
+	var stalled *stallFault
 	switch {
+	case errors.As(err, &stalled):
+		// A stall is the film's only when it was counted; even then it is
+		// remembered per place, not retried, and refused by its own count.
+		return "", false
 	case errors.As(err, &films):
 		return faultFilm, false
 	case notTheFiles(err) && !machinesFault(err, scratch):

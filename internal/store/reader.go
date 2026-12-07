@@ -132,14 +132,31 @@ func (r *Reader) Close() error {
 	return nil
 }
 
+// ReadWatcher is told when a read of the input starts and ends, so a caller can
+// tell a tool that waits on a slow read from one that makes no progress of its
+// own. It reports times as the caller's clock reads them.
+type ReadWatcher interface {
+	ReadStarted(time.Time)
+	ReadFinished(time.Time, time.Duration)
+}
+
 type failureReader struct {
 	io.ReadSeeker
 	ctx       context.Context // The tool's request, which ends when it hangs up.
 	onFailure func(error)
+	watcher   ReadWatcher
 }
 
 func (r failureReader) Read(p []byte) (int, error) {
+	var began time.Time
+	if r.watcher != nil {
+		began = time.Now()
+		r.watcher.ReadStarted(began)
+	}
 	n, err := r.ReadSeeker.Read(p)
+	if r.watcher != nil {
+		r.watcher.ReadFinished(time.Now(), time.Since(began))
+	}
 	if err != nil && !errors.Is(err, io.EOF) && r.ctx.Err() == nil {
 		r.onFailure(err)
 	}
@@ -161,9 +178,21 @@ func InputWithFailure(ctx context.Context, files Store, key string, size int64, 
 	return InputAdmitting(ctx, files, key, size, version, onFailure, nil)
 }
 
+// InputWatched is InputWithFailure with a watcher told about each read of the
+// input: a job whose ffmpeg stands still can then say whether its input was
+// waiting on a read when it stopped.
+func InputWatched(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error), watcher ReadWatcher) (string, func(), error) {
+	return inputAdmitting(ctx, files, key, size, version, onFailure, nil, watcher)
+}
+
 // InputAdmitting is InputWithFailure for a tool whose requests are bounded:
 // admit, unless nil, is asked about each, and one it refuses reads nothing.
 func InputAdmitting(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error), admit func() bool) (string, func(), error) {
+	return inputAdmitting(ctx, files, key, size, version, onFailure, admit, nil)
+}
+
+// inputAdmitting is InputAdmitting with the read watcher a job may give.
+func inputAdmitting(ctx context.Context, files Store, key string, size int64, version string, onFailure func(error), admit func() bool, watcher ReadWatcher) (string, func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -189,8 +218,8 @@ func InputAdmitting(ctx context.Context, files Store, key string, size int64, ve
 			reader.version = version
 			defer reader.Close()
 			var content io.ReadSeeker = reader
-			if onFailure != nil {
-				content = failureReader{ReadSeeker: reader, ctx: r.Context(), onFailure: onFailure}
+			if onFailure != nil || watcher != nil {
+				content = failureReader{ReadSeeker: reader, ctx: r.Context(), onFailure: onFailure, watcher: watcher}
 			}
 			// Set, or ServeContent reads the object to sniff a type.
 			w.Header().Set("Content-Type", "application/octet-stream")

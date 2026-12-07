@@ -37,6 +37,13 @@ type conversion struct {
 	sound         SoundSent
 	// fallback is the encode that goes on where the index proves wrong; nil for a codec with none.
 	fallback *spec.Spec
+	// reencoded says the picture is an encode, not the film's own; its layout is
+	// the fixed grid over lengthMs.
+	reencoded bool
+	lengthMs  int64
+	estimated bool
+	picture   PictureSent
+	cause     string // Why a measured length was not available, for the operator.
 }
 
 // converts says whether the version plays on the device with its picture as it
@@ -149,6 +156,12 @@ func (service *Service) admit(ctx context.Context, who Who, converted *conversio
 	case spec.NoWorkerWithFreeCores, spec.CoresHeldByWatchedFilm, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost)
 		return MachinesBusy, nil
+	case spec.NoWorkerHoldsIt:
+		// No worker could hold it alone even with nothing else on it: waiting
+		// for one to free up would not help.
+		slog.Warn("a conversion was refused: no machine is fast enough to make it as fast as it is watched",
+			"reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines)
+		return MachinesTooSlow, nil
 	case spec.RememberedFailure:
 		// Neither the film's own failure nor a worker's fault: Making remembers neither here.
 		slog.Warn("a conversion was refused for a while: its last attempt failed, and neither the film nor a worker was found at fault",

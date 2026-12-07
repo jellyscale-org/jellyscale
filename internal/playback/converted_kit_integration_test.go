@@ -3,6 +3,7 @@
 package playback_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -144,18 +145,38 @@ func (deploy *rig) whole(playing converted) []byte {
 }
 
 // probed is ffprobe's answer for one stream of a file: entries are
-// show_entries' list, and the answer one line per packet or stream.
+// show_entries' list, and the answer one line per packet or stream. Fields are
+// read by name because ffprobe orders them itself, and differently between
+// versions (ffmpeg 6.1: codec_name,width,height,level).
 func probed(t *testing.T, content []byte, selected, entries string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "probed")
 	if err := os.WriteFile(file, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", selected, "-show_entries", entries, "-of", "csv=p=0", file).Output()
+	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", selected, "-show_entries", entries, "-of", "json", file).Output()
 	if err != nil {
 		t.Fatalf("ffprobe %s %s: %v", selected, entries, err)
 	}
-	return strings.TrimSpace(string(out))
+	var answer map[string][]map[string]any
+	decoder := json.NewDecoder(strings.NewReader(string(out)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&answer); err != nil {
+		t.Fatalf("reading ffprobe's answer: %v", err)
+	}
+	_, asked, _ := strings.Cut(entries, "=")
+	names := strings.Split(asked, ",")
+	var lines []string
+	for _, section := range []string{"streams", "packets"} {
+		for _, item := range answer[section] {
+			values := make([]string, len(names))
+			for at, name := range names {
+				values[at] = fmt.Sprint(item[name])
+			}
+			lines = append(lines, strings.Join(values, ","))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // sql runs a statement on the installation's database, as an operator could.

@@ -4,7 +4,9 @@ Facts about the re-encode path in `internal/transcode` and the chapter code in `
 
 ## What a re-encode makes today
 
-- **H.264, SDR, at most 1080 lines, in software** (x264 `veryfast`, CRF 23, with a ceiling at the device's bitrate). A 4K or HDR film that must be re-encoded comes out 1080p SDR. This is the engine's largest gap against the product.
+- **H.264 High, SDR, progressive, at most 1920×1080, in software** (x264 `veryfast`, CRF 23, with a ceiling at the device's bitrate). A 4K or HDR film that must be re-encoded comes out 1080p SDR. This is the engine's largest gap against the product.
+- **The size keeps the film's shape.** The output is the largest of the engine's boxes (1920×1080, 1280×720, 960×540, 640×360, 426×240) inside the smaller of that and the device's H.264 box, with the film's displayed shape (width × sample aspect ratio by height) fitted inside it and never enlarged. Sides are even and pixels square (`setsar=1`), so an anamorphic film is not stretched.
+- **Its H.264 level is the lowest that takes the output's size, frame rate and bitrate** (ITU-T H.264, Table A-1). The encode signals it and the master playlist's `CODECS` names it, so 1080p30 is level 4.0 and 1080p60 is 4.2. An interlaced picture is judged, and levelled, by its frame rate, halving a rate the reading gives in fields. This raised the output version to 10.
 - **The 1080 cap exists because** software x264 at 4K needs more CPU than a worker usually has, and the player stalls. Size is in the spec, so segments of different sizes never mix.
 - **The bitrate ceiling is 6 × width × height bits per second**, whatever the device asks: 12.4 Mbps at 1920×1080. It ignores frame rate. Stored, that is at most about 5.7 GB per hour at 1080p 16:9, and 0.45 GB per hour for each megabit of a lower cap.
 - **Interlaced video is deinterlaced**, one frame out per frame in.
@@ -21,14 +23,15 @@ Measured in `spikes/picture-quality` (one workstation, relative numbers):
 
 An HDR picture that is re-encoded is mapped to SDR, so it doesn't look washed out.
 
-- **Decided from the file alone**, by the transfer function it declares: PQ or HLG. Dolby Vision is mapped by its base layer (8.1 as PQ, 8.4 as HLG); its own dynamic data is ignored.
+- **Decided from the file alone**, by the transfer function it declares: PQ or HLG. Dolby Vision is mapped by its base layer (8.1 as PQ, 8.4 as HLG) and 8.2, whose base is SDR, is not mapped; its own dynamic data is ignored.
+- **A Dolby Vision picture with no base layer of its own** (compatibility 0: profile 5 and AV1 profile 10.0, and any reading that does not give the compatibility) is never re-encoded. The filters can't map it, so it would come out in the wrong colours; Play refuses it instead.
 - **The transfer function is part of the spec**, so a washed-out segment stored earlier is never served for a mapped one.
 - **Software filters every supported ffmpeg has:** `zscale` to linear light and to BT.709, and `tonemap=hable:desat=0`, run after scaling, so the work is on at most 1080 lines, and before a subtitle is drawn, so the subtitle is not dimmed. The input is declared BT.2020 limited range, because `zscale` refuses a file that leaves its primaries unsaid.
 - **It keeps no state between frames**, so a restart on any worker makes the same frames, with no step in brightness at the join (tested on ffmpeg 6.1.1, 8.1.3 and 9.0.2).
 - **`libplacebo` is not used:** it needs a GPU device a plain worker doesn't have.
 - **A copy is never tone mapped.**
 - **Cost:** 2.7 times a plain re-encode from a 1080p source and 2.0 times from 4K, about 3.2 cores to keep one 4K HDR stream at real time. The output is 11 to 38% bigger than an unmapped one at the same settings.
-- **Not observed:** whether a re-encoded Dolby Vision profile 5 film's colours come out right.
+- **Dolby Vision profile 5 is refused, never re-encoded:** it has no base layer of its own, only a picture in Dolby Vision's IPTPQc2, which these filters can't map, so a re-encode would come out in the wrong colours.
 
 ## Hardware, measured once
 

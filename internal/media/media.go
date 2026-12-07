@@ -27,17 +27,22 @@ type DolbyVision struct {
 
 // Picture is the stored description of a film's picture track.
 type Picture struct {
-	Index      int     `json:"index"`
-	Codec      string  `json:"codec,omitempty"`
-	Profile    string  `json:"profile,omitempty"`
-	Level      int     `json:"level,omitempty"`
-	Width      int     `json:"width,omitempty"`
-	Height     int     `json:"height,omitempty"`
-	BitDepth   int     `json:"bitDepth,omitempty"`
-	FrameRate  float64 `json:"frameRate,omitempty"`
-	Interlaced bool    `json:"interlaced,omitempty"`
-	BitRate    int64   `json:"bitrate,omitempty"`
-	LengthMs   int64   `json:"lengthMs,omitempty"`
+	Index     int     `json:"index"`
+	Codec     string  `json:"codec,omitempty"`
+	Profile   string  `json:"profile,omitempty"`
+	Level     int     `json:"level,omitempty"`
+	Width     int     `json:"width,omitempty"`
+	Height    int     `json:"height,omitempty"`
+	BitDepth  int     `json:"bitDepth,omitempty"`
+	FrameRate float64 `json:"frameRate,omitempty"`
+	// SampleAspectRatio is the picture's pixel shape: 1 is square. A
+	// re-encode fits the picture's displayed shape into the device's box, so
+	// this is what keeps an anamorphic film from being stretched. A reading
+	// that doesn't say has 0, read as square.
+	SampleAspectRatio float64 `json:"sampleAspectRatio,omitempty"`
+	Interlaced        bool    `json:"interlaced,omitempty"`
+	BitRate           int64   `json:"bitrate,omitempty"`
+	LengthMs          int64   `json:"lengthMs,omitempty"`
 	// StartMs is where the picture starts on the file's clock, when the probe
 	// said. It is stored beside the tracks, not in them.
 	StartMs     *int64       `json:"-"`

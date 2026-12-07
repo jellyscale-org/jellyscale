@@ -22,13 +22,26 @@ const (
 	sourceLearned = "learned" // Moved by what its jobs showed.
 )
 
-// start is the figure the worker begins from and where it comes from: the lesser of the CPUs it may use and transcodeCores,
-// which a ceiling above them does not raise. transcodeSlots, which capacity learning leaves as it was, is that many cores.
+// start is the figure the worker begins from and where it comes from: transcodeCores when it is below the CPUs it may
+// use, else half of them (startFigure). transcodeSlots, which capacity learning leaves as it was, is that many cores.
 func (w *Worker) start() (float64, string) {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots), sourceCeiling
 	}
 	return startFigure(w.kernel().Allotment(), w.Cores)
+}
+
+// most is the highest figure the worker may learn up to: the CPUs it may use, or an operator's ceiling below them.
+// transcodeSlots holds it where it started.
+func (w *Worker) most() float64 {
+	if w.Cores <= 0 && w.Slots > 0 {
+		return float64(w.Slots)
+	}
+	allotment := w.kernel().Allotment()
+	if w.Cores > 0 && w.Cores < allotment {
+		return w.Cores
+	}
+	return allotment
 }
 
 // cores is the figure the worker starts from. What it holds now is in registered.

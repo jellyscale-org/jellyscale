@@ -67,7 +67,7 @@ func TestAReleaseFromBeforeGenerationsIsRefused(t *testing.T) {
 		pool.Close()
 		t.Fatal("a release at revision 25 started against a database with generations")
 	}
-	if !strings.Contains(err.Error(), "needs schema revision 26 or newer") {
-		t.Errorf("a release at revision 25 was refused with %v, want that the database needs revision 26", err)
+	if !strings.Contains(err.Error(), "needs schema revision 27 or newer") {
+		t.Errorf("a release at revision 25 was refused with %v, want that the database needs revision 27", err)
 	}
 }

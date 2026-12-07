@@ -28,7 +28,7 @@ const (
 
 	// readerVersion is raised when what a reading finds changes: every film an
 	// older reader concluded is then read again.
-	readerVersion = 2
+	readerVersion = 3
 )
 
 var errCrashed = errors.New("reading the film crashed")

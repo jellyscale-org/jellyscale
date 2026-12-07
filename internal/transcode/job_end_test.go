@@ -10,8 +10,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	playback "jellyscale/internal/spec"
 )
 
 // How a job ends comes from where the error came from, in one place.
@@ -191,5 +194,26 @@ func TestEndStateOfWhatStillFailsIsFailed(t *testing.T) {
 				t.Error("a failed job records no reason")
 			}
 		})
+	}
+}
+
+// A job that stalls while its input is waiting is the store's, not the film's: a read in flight when the stall is
+// judged, or one that took a stall's length to answer, counts against nothing.
+func TestAStallWithTheInputWaitingIsNotTheFilms(t *testing.T) {
+	w := &Worker{}
+	w.lockEpoch.Store(1)
+	spec := playback.Spec{Item: "item", Source: "source", ETag: "etag", Width: 1920, Height: 1080, Level: 40}
+	job := claimed{Spec: spec, lockEpoch: 1}
+	w.made = map[string]map[int]time.Time{spec.Hash(): {0: time.Now()}}
+	now := time.Now()
+	inFlight := &readWatch{}
+	inFlight.ReadStarted(now.Add(-time.Minute))
+	if counted, waiting, _, _ := w.stallEvidence(job, 2, inFlight, 30*time.Second, now); counted || !waiting {
+		t.Errorf("a stall with a read in flight: counted %t, waiting %t, want false, true", counted, waiting)
+	}
+	slow := &readWatch{}
+	slow.ReadFinished(now, 40*time.Second)
+	if counted, waiting, _, _ := w.stallEvidence(job, 2, slow, 30*time.Second, now); counted || waiting {
+		t.Errorf("a stall whose store took 40 s to answer: counted %t, waiting %t, want false, false", counted, waiting)
 	}
 }

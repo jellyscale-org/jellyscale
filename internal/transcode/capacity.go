@@ -41,6 +41,9 @@ const nodeCores = `(CASE WHEN cores > 0 THEN cores ELSE slots END)::float8`
 type capNode struct {
 	ID    string
 	Cores float64
+	// Start is the capacity the worker began from, before it learned what it
+	// holds: an operator tells a small machine from one learned slow by both.
+	Start float64
 	// NoHelpers: the worker's own jobs ask for no helpers (transcodeHelpers false), so it cannot host a shared play.
 	NoHelpers bool
 }
@@ -57,6 +60,8 @@ type capJob struct {
 	Start  int
 	// Whole: the job is not cut into chunks (an HEVC or AV1 fallback), so no helper can take a part of it.
 	Whole bool
+	// Solo: one worker makes it, with no helper and no two-worker share.
+	Solo bool
 	// Share: the job fits where shareFraction of its cost is free: a helper of a play that two workers hold together, or
 	// the viewer's job of one.
 	Share bool
@@ -73,7 +78,7 @@ func (j capJob) need() float64 {
 }
 
 // shareable says a play of the job may be held by two workers together: it is a re-encode cut into chunks.
-func (j capJob) shareable() bool { return !j.Copy && !j.Whole }
+func (j capJob) shareable() bool { return !j.Copy && !j.Whole && !j.Solo }
 
 // capQuery says what readCapacity counts.
 type capQuery struct {
@@ -95,7 +100,7 @@ type capQuery struct {
 func readCapacity(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, c capQuery) ([]capNode, []capJob, error) {
-	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, no_helpers FROM transcode_nodes WHERE output_version = $1
+	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers FROM transcode_nodes WHERE output_version = $1
 		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (`+c.Filter+`) ORDER BY id`,
 		playback.OutputVersion, liveTiming("counted").Seconds(), c.Self)
 	if err != nil {
@@ -108,7 +113,7 @@ func readCapacity(ctx context.Context, q interface {
 	rows, err = q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, spec_hash,
 			owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, CASE WHEN cost IS NULL THEN spec END,
-			COALESCE(spec->>'Recode', '') <> '',
+			COALESCE(spec->>'Recode', '') <> '', COALESCE((spec->>'Solo')::boolean, false),
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6)
 		FROM transcode_jobs WHERE output_version = $1
@@ -124,7 +129,7 @@ func readCapacity(ctx context.Context, q interface {
 		var job capJob
 		var cost *float64
 		var spec []byte
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Solo, &job.Watched); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -253,7 +258,7 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
 	case job.Cost > mostCores+coresSlack:
-		return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)", job.Cost, mostCores, playback.OutputVersion)
+		return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)", job.Cost, mostCores, playback.OutputVersion)
 	}
 	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion)
 }
@@ -267,6 +272,15 @@ type Admission struct {
 	Cost         float64
 	Capacities   []float64
 	Most         float64
+	// Machines are the workers' capacities, each with what it started from, for
+	// a refusal's line: the operator sees whether the machines are small or
+	// have been learned slow.
+	Machines []Machine
+}
+
+// Machine is one worker's capacity now and what it started from, in reference cores.
+type Machine struct {
+	Start, Held float64
 }
 
 // Where the job was admitted: on one worker that holds it alone, or shared.
@@ -281,6 +295,7 @@ func (l *ledger) admit(job capJob) Admission {
 	a := Admission{Cost: job.Cost}
 	for _, n := range l.nodes {
 		a.Most = max(a.Most, n.Cores)
+		a.Machines = append(a.Machines, Machine{Start: n.Start, Held: n.Cores})
 	}
 	best := ""
 	for _, n := range l.nodes {

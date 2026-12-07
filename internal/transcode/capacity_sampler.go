@@ -36,6 +36,7 @@ type capacityLearning struct {
 func (w *Worker) initCapacity() {
 	start, source := w.start()
 	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
+	w.capacity.estimator.AllowUpTo(w.most())
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
 	if err := w.kernel().Readable(); err != nil {
 		w.capacity.unreadable = true
@@ -108,7 +109,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	w.liveMu.Lock()
 	for _, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
-		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback})
+		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional})
 		if pid != 0 {
 			pids = append(pids, pid)
 		}

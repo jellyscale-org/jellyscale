@@ -90,6 +90,29 @@ func KeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID string) (k
 	return keyframes, *videoEnd, err
 }
 
+// PictureEnd is where a version's picture starts and ends on the file's clock,
+// in ticks, as the reading measured them from the packets, and whether that
+// measurement exists: a file whose packets were never read has none. A dropped
+// index has no keyframes left but its measured end stands, so an encode it
+// stands in for is still cut on the picture's own end. overLimit says the index
+// was there but too large to read, which Playback tells the operator from a
+// film that has no index at all.
+func PictureEnd(ctx context.Context, pool *pgxpool.Pool, versionID string) (start, end int64, measured, overLimit bool, err error) {
+	var state string
+	var videoEnd *int64
+	var pictureStart int64
+	err = pool.QueryRow(ctx, `SELECT COALESCE(video_end, 0), COALESCE(picture_start_ms, 0) * 10000,
+			COALESCE(keyframe_state, '')
+		FROM readings WHERE id = $1::uuid`, versionID).Scan(&videoEnd, &pictureStart, &state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, false, false, nil
+	}
+	if err != nil || videoEnd == nil || *videoEnd <= 0 {
+		return 0, 0, false, state == "over-limit", err
+	}
+	return pictureStart, *videoEnd, true, state == "over-limit", nil
+}
+
 // DroppedKeyframeIndex is the keyframe index a job found wrong and set aside,
 // with where the version's picture ends: none when no index was found wrong.
 func DroppedKeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID string) (keyframes []int64, end int64, err error) {

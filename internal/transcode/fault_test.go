@@ -50,7 +50,7 @@ func TestWhoseAFailedCopysFailureIs(t *testing.T) {
 		"invalid data, and the working folder is named":  {ffmpeg(183, "Could not open "+scratch+"/job-1/g3.m4s"), faultWorker, true},
 		"the working folder refuses a file":              {fmt.Errorf("joining segment 3: %w", full), faultWorker, true},
 		"the working folder did not keep a piece":        {kept("g3.m4s", []byte{0, 0, 0, 24, 'm', 'o', 'o', 'f'}, "moof", "mdat"), faultWorker, true},
-		"ffmpeg stands still":                            {&workerFault{err: errors.New("ffmpeg made no segment in 1m0s"), once: true}, faultWorker, false},
+		"ffmpeg stands still":                            {&stallFault{err: errors.New("ffmpeg made no segment in 1m0s")}, "", false},
 		"a store on a local disk is full":                {fromStore("file:///made", full), "", true},
 		"ffmpeg exits with a status nobody knows":        {ffmpeg(1, "Conversion failed!"), "", false},
 		"ffmpeg is given an argument it does not accept": {ffmpeg(234, "Invalid argument"), "", false},

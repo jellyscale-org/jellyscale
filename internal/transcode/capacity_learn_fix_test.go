@@ -29,11 +29,11 @@ func TestAJobAtExactlyTheAdmissionBoundIsNotSlow(t *testing.T) {
 	}
 }
 
-// A ceiling equal to the allotment is not below it, so it holds nothing and the start is assumed: the design's source is
-// ceiling only where transcodeCores is lower than the CPUs. Mutant: `ceiling <= allotment`.
-func TestACeilingEqualToTheAllotmentIsAssumed(t *testing.T) {
-	if got, source := startFigure(4, 4); got != 4 || source != "assumed" {
-		t.Errorf("startFigure(4, 4) = %v, %q; want 4, assumed", got, source)
+// A ceiling equal to the allotment is not below it, so it holds nothing and the start is half the CPUs: the design's
+// source is ceiling only where transcodeCores is lower than the CPUs. Mutant: `ceiling <= allotment`.
+func TestACeilingEqualToTheAllotmentStartsAtHalf(t *testing.T) {
+	if got, source := startFigure(4, 4); got != 2 || source != "assumed" {
+		t.Errorf("startFigure(4, 4) = %v, %q; want 2, assumed", got, source)
 	}
 }
 

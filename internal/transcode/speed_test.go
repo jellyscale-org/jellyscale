@@ -5,28 +5,29 @@ import (
 )
 
 // D-044, D-062: prices stay one table in cores of a named reference machine (docs/transcoding.md), and each
-// worker advertises its capacity in those units: what it declares (transcodeCores, or transcodeSlots as that many
-// cores), else its processors each at the reference speed, with no floor and no measurement. A worker's capacity is
-// what cores() returns and the row of transcode_nodes carries. (D-064: transcodeCores only lowers the start, and
-// the figure then moves with what the worker learns; capacity_learn_test.go has the rest.)
+// worker advertises its capacity in those units: an operator's ceiling, or its slots as that many cores, else half
+// its processors each at the reference speed. Half is honest: a fresh 4-core older worker would otherwise admit a
+// 4K HDR re-encode that costs 3.2 reference cores. A worker's capacity is what cores() returns and the row of
+// transcode_nodes carries. The figure then moves with what the worker learns, up to its processors
+// (capacity_learn_test.go has the rest).
 
 // jobCosts are job prices in cores, from the cheapest copy to the dearest AV1 fallback (internal/spec/cost.go).
 var jobCosts = []float64{0.05, 0.8, 1.0, 2.0, 3.2, 4.2}
 
-// A worker that declares nothing counts each of its processors at the reference machine's speed, with no floor, whatever
-// the number of processors: the processors the process may use, 1 or 3 or 16, and never the dearest job's 3.2.
-func TestAnUndeclaredWorkerCountsItsProcessorsAtTheReferenceSpeedWithNoFloor(t *testing.T) {
+// A worker that declares nothing starts at half of its processors each at the reference speed, whatever the number
+// of processors: the processors the process may use, 1 or 3 or 16. A fresh 4-core older worker refuses the dearest
+// job's 3.2, and a fresh reference machine's 16-thread 8 admits it (the design's P10).
+func TestAnUndeclaredWorkerStartsAtHalfItsProcessors(t *testing.T) {
 	for _, procs := range []int{1, 2, 3, 16} {
 		got := (&Worker{Kernel: &fakeKernel{cpus: float64(procs)}}).cores()
-		if got != float64(procs) {
-			t.Errorf("%d processors, nothing declared: %v cores, want %d", procs, got, procs)
+		if want := float64(procs) / 2; got != want {
+			t.Errorf("%d processors, nothing declared: %v cores, want %v", procs, got, want)
 		}
 	}
 }
 
-// transcodeCores is an optional ceiling (D-064): the capacity before any move is the lesser of the processors the
-// worker may use and the ceiling, so a ceiling above the processors is not counted as written; transcodeSlots, which
-// capacity learning does not touch, is as it was.
+// transcodeCores is an optional ceiling (D-064): a ceiling below the processors is the start, and one above them
+// leaves the start at half the processors; transcodeSlots, which capacity learning does not touch, is as it was.
 func TestTranscodeCoresIsACeilingNotAFigureWhateverTheProcessors(t *testing.T) {
 	for _, procs := range []int{1, 4, 16} {
 		kernel := &fakeKernel{cpus: float64(procs)} // The CPUs the worker may use, injected: not the host's cpu.max.
@@ -36,7 +37,9 @@ func TestTranscodeCoresIsACeilingNotAFigureWhateverTheProcessors(t *testing.T) {
 			"slots 3":           (&Worker{Slots: 3, Kernel: kernel}).cores(),
 			"cores 2.5 slots 3": (&Worker{Cores: 2.5, Slots: 3, Kernel: kernel}).cores(),
 		} {
-			want := map[string]float64{"cores 6": min(6, float64(procs)), "cores 0.5": 0.5, "slots 3": 3, "cores 2.5 slots 3": min(2.5, float64(procs))}[what]
+			six, _ := startFigure(float64(procs), 6)
+			twoAndAHalf, _ := startFigure(float64(procs), 2.5)
+			want := map[string]float64{"cores 6": six, "cores 0.5": 0.5, "slots 3": 3, "cores 2.5 slots 3": twoAndAHalf}[what]
 			if got != want {
 				t.Errorf("%d processors, %s: %v cores, want %v", procs, what, got, want)
 			}

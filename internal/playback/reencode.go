@@ -1,0 +1,271 @@
+package playback
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
+)
+
+// reencodes decides whether a version plays with its picture re-encoded to one
+// this device shows, and how. It is the third step, tried when neither the file
+// as it is nor its picture as it is plays. It is offered only to a device that
+// takes HLS, on a film whose range can be mapped to standard range, whose
+// re-encode has not failed for the film's own reason at this revision, and
+// which this device has not already failed on.
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy) (*conversion, error) {
+	picture := found.Reading.Picture
+	if picture == nil || !slices.Contains(device.Delivery, "hls") {
+		return nil, nil
+	}
+	if compatibility(picture) == 0 {
+		// Dolby Vision without a picture of its own beneath it, which the
+		// carried-over filters can't map: never re-encoded in the wrong colours.
+		return nil, nil
+	}
+	if device.failedOnReencode(version.ID) {
+		// The app said the re-encoded picture failed it.
+		return nil, nil
+	}
+	if device.cannot(version.ID, "") {
+		// The app named the version without saying which picture. A re-encode
+		// that didn't play on would be sent again and fail again.
+		progressed, err := service.reencodeHistory(ctx, who.DeviceID, version.ID)
+		if err != nil || !progressed {
+			return nil, err
+		}
+	}
+	if why, err := transcode.CopyFailed(ctx, service.Pool, found.ID, found.Token); err != nil || why != "" {
+		if why != "" {
+			slog.Warn("a film is not re-encoded: converting it failed for the film's own reason; it is tried again when its file changes, or in a while",
+				"version", version.ID, "why", why)
+		}
+		return nil, err
+	}
+	if why, err := transcode.ConversionFailed(ctx, service.Pool, found.ID, found.Token); err != nil || why != "" {
+		if why != "" {
+			slog.Warn("a film is not re-encoded: it kept stalling at one place; it is tried again when its file changes",
+				"version", version.ID, "why", why)
+		}
+		return nil, err
+	}
+	width, height, level := device.reencodeFrame(*picture)
+	if level == 0 {
+		// No H.264 entry of this device takes the output, so the third step is
+		// not offered; the as-it-is fact says why the picture can't be sent.
+		return nil, nil
+	}
+	start, end, measured, overLimit, err := collection.PictureEnd(ctx, service.Pool, version.ID)
+	if err != nil {
+		return nil, err
+	}
+	lengthTicks := end - start
+	estimated := !measured
+	if !measured {
+		if picture.LengthMs > 0 {
+			lengthTicks = picture.LengthMs * ticksPerMs
+		} else if version.LengthMs != nil {
+			lengthTicks = *version.LengthMs * ticksPerMs
+		}
+	}
+	if lengthTicks <= 0 {
+		return nil, nil
+	}
+	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams()}
+	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: false,
+		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
+	sound, hasSound := defaultAudio(version)
+	if hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound) {
+		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
+	}
+	made, err := spec.NewSpec(compact(version.ID), params, source)
+	if err != nil {
+		return nil, err
+	}
+	made = made.Framed(width, height, level, picture.Codec)
+	made.Solo = true
+	made.LengthMs = lengthTicks / ticksPerMs
+	made.Estimated = estimated
+	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
+		streamStartMs: start / ticksPerMs, reencoded: true, lengthMs: made.LengthMs, estimated: estimated,
+		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{},
+		picture: PictureSent{Codec: "h264", Width: width, Height: height, HDR: picture.HDR(), Shown: "sdr",
+			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
+	switch {
+	case overLimit:
+		converted.cause = "index-over-limit"
+	case !measured:
+		converted.cause = "no-keyframe-index"
+	}
+	switch {
+	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
+		converted.why = append(converted.why, "container-not-played")
+	case device.misreads(found):
+		converted.why = append(converted.why, "player-misreads-file")
+	}
+	if fact := device.pictureFact(version, found, measured); fact != "" {
+		converted.why = append(converted.why, fact)
+	}
+	if height < picture.Height {
+		converted.why = append(converted.why, "fewer-lines")
+	}
+	if made.ToneMap != "" {
+		converted.why = append(converted.why, "standard-range")
+	}
+	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
+		"level", level, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why)
+	if !hasSound {
+		converted.sound = SoundSent{Sent: "as-it-is"}
+		return converted, nil
+	}
+	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
+	if made.AudioCopy == "" {
+		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
+		converted.why = append(converted.why, "sound-not-played")
+	}
+	if converted.sound.Channels < sound.Channels {
+		converted.why = append(converted.why, "fewer-channels")
+	}
+	return converted, nil
+}
+
+// reencodeHistory says whether this device may be sent a re-encode of the
+// version: false when its most recent playback of the version was a re-encode
+// that never reported a position more than 10 s past where it started, as a
+// device whose decoder failed at once does. The rule holds for the seven days
+// a playback's record is kept.
+func (service *Service) reencodeHistory(ctx context.Context, deviceID, versionID string) (bool, error) {
+	var reencoded, progressed bool
+	err := service.Pool.QueryRow(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
+			COALESCE(position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000
+		FROM playbacks WHERE device_id = $1::uuid AND version_id = $2::uuid
+			AND started_at > now() - interval '7 days'
+		ORDER BY started_at DESC, id DESC LIMIT 1`, deviceID, versionID).Scan(&reencoded, &progressed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !reencoded || progressed, nil
+}
+
+// reencodeFrame is the picture a re-encode makes for this device and its H.264
+// level: the largest output any of its H.264 entries takes High in standard
+// range at, with the device's own box and frame rate. level 0 means no entry
+// takes one.
+func (device Device) reencodeFrame(picture media.Picture) (width, height, level int) {
+	frameRate := spec.FrameRateOf(picture.Stream())
+	for _, video := range device.videoOverHLS() {
+		if video.Codec != "h264" || !slices.Contains(video.Profiles, "high") || !slices.Contains(video.Ranges, "sdr") {
+			continue
+		}
+		if video.MaxFrameRate > 0 && frameRate > video.MaxFrameRate+frameRateSlack {
+			continue
+		}
+		fitWidth, fitHeight := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, video.MaxWidth, video.MaxHeight)
+		if fitWidth < 2 || fitHeight < 2 {
+			continue
+		}
+		foundLevel, ok := spec.LevelFor(fitWidth, fitHeight, frameRate, int64(fitWidth)*int64(fitHeight)*6)
+		if !ok || (video.MaxLevel > 0 && foundLevel > video.MaxLevel) {
+			continue
+		}
+		if width == 0 || fitWidth*fitHeight > width*height {
+			width, height, level = fitWidth, fitHeight, foundLevel
+		}
+	}
+	return width, height, level
+}
+
+// videoOverHLS is the kinds of picture the device shows over HLS: its own HLS
+// list when it has one, else its video list.
+func (device Device) videoOverHLS() []VideoCapability {
+	if device.HLS != nil && device.HLS.Video != nil {
+		return device.HLS.Video
+	}
+	return device.Video
+}
+
+// pictureFact is why the picture isn't sent as it is, in the refusal reasons' words, chosen
+// as that way's closer fact: a device that failed on it first, then a film
+// whose index can't be cut on, then the picture's own limits in the order a
+// device meets them. "" when the picture plays as it is.
+func (device Device) pictureFact(version collection.Version, found collection.Copy, measured bool) string {
+	if device.cannot(version.ID, "") {
+		return "failed-on-device"
+	}
+	if fact := device.pictureLimitFact(*found.Reading.Picture); fact != "" {
+		return fact
+	}
+	if !measured {
+		// The picture is one the device shows, but its index can't be cut on.
+		return "picture-not-kept"
+	}
+	return ""
+}
+
+// pictureLimitFact is pictureFact's part that judges the picture against the
+// device's entries.
+func (device Device) pictureLimitFact(picture media.Picture) string {
+	videos := device.videoOverHLS()
+	var size, interlaced, rate, rangeProblem bool
+	for _, video := range videos {
+		if video.Codec != picture.Codec {
+			continue
+		}
+		if picture.Profile != "" && !slices.Contains(video.Profiles, profileName(picture.Profile)) {
+			continue
+		}
+		if video.MaxLevel > 0 && picture.Level > video.MaxLevel {
+			continue
+		}
+		if video.MaxWidth > 0 && picture.Width > video.MaxWidth || video.MaxHeight > 0 && picture.Height > video.MaxHeight {
+			size = true
+			continue
+		}
+		if picture.Interlaced && !video.Interlaced {
+			interlaced = true
+			continue
+		}
+		if video.MaxFrameRate > 0 && picture.FrameRate > video.MaxFrameRate+frameRateSlack {
+			rate = true
+			continue
+		}
+		if _, ok := video.shows(picture); !ok {
+			rangeProblem = true
+			continue
+		}
+		return ""
+	}
+	switch {
+	case size:
+		return "size-not-played"
+	case interlaced:
+		return "interlaced-not-played"
+	case rate:
+		return "frame-rate-not-played"
+	case rangeProblem:
+		return "range-not-played"
+	}
+	return "picture-not-played"
+}
+
+// compatibility is a Dolby Vision picture's compatibility with a picture of
+// its own beneath it: 1 HDR10, 2 SDR, 4 HLG, 6 an enhancement layer over one of
+// them. 0 is profile 5 and AV1 profile 10.0, which have none, and so does a
+// reading that doesn't give one.
+func compatibility(picture *media.Picture) int {
+	if picture.DolbyVision == nil {
+		return -1
+	}
+	return picture.DolbyVision.Compatibility
+}

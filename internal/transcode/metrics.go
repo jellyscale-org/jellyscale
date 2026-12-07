@@ -38,6 +38,9 @@ var (
 	copyFallbacks = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "jellyscale_copy_fallbacks_total",
 		Help: "Streams sent with their picture as it is that went on as an encode of the same codec, their film's keyframe index having proved wrong; one per stream."})
+	conversionStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_conversion_stalls_total",
+		Help: "Re-encodes that made no segment for the stall limit while their worker lived: counted when the stall is the film's own, which refuses it after three at one place."}, []string{"counted"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -49,7 +52,7 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls}
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
@@ -115,10 +118,11 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 
 // liveJob is what a worker knows of a job it is running, for /metrics.
 type liveJob struct {
-	copied   bool
-	fallback bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
-	cost     float64
-	progress *progress
+	copied      bool
+	fallback    bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
+	provisional bool // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
+	cost        float64
+	progress    *progress
 }
 
 // track notes that the worker runs the job, from the moment it claims it
@@ -130,7 +134,7 @@ func (w *Worker) track(job claimed) *progress {
 		w.live = map[int64]liveJob{}
 	}
 	p := &progress{now: time.Now, began: time.Now()}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", cost: job.Spec.Cost(), progress: p}
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: job.Spec.Cost(), progress: p}
 	return p
 }
 
@@ -330,6 +334,19 @@ func (p *progress) pause(on bool) {
 		p.pausedFor += now.Sub(p.pausedAt)
 		p.pausedAt = time.Time{}
 	}
+}
+
+// filmSeconds is how much film ffmpeg had written, as its last progress said.
+func (p *progress) filmSeconds() float64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.samples) == 0 {
+		return 0
+	}
+	return p.samples[len(p.samples)-1].film
 }
 
 func (p *progress) pausedValue() float64 {

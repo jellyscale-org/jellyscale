@@ -58,10 +58,13 @@ type AudioCapability struct {
 }
 
 // CannotPlay is a version, or one of its audio tracks, the player failed on
-// though it said it could play it.
+// though it said it could play it. Picture says which picture failed it:
+// "as-it-is" or "re-encoded", the how.picture.sent it was given, or "" for the
+// film's own, which leaves the history rule to decide.
 type CannotPlay struct {
 	VersionID string  `json:"versionId"`
 	TrackID   *string `json:"trackId"`
+	Picture   string  `json:"picture"`
 }
 
 // A frame rate stated as 60 covers a picture of 59.94 and of 60.
@@ -123,6 +126,15 @@ func (device Device) cannot(versionID, trackID string) bool {
 			return failed.TrackID == nil
 		}
 		return failed.TrackID != nil && strings.EqualFold(*failed.TrackID, trackID)
+	})
+}
+
+// failedOnReencode says whether the device named the version's re-encoded
+// picture as one it failed on.
+func (device Device) failedOnReencode(versionID string) bool {
+	return slices.ContainsFunc(device.CannotPlay, func(failed CannotPlay) bool {
+		return strings.EqualFold(failed.VersionID, versionID) && failed.TrackID == nil &&
+			strings.EqualFold(failed.Picture, "re-encoded")
 	})
 }
 

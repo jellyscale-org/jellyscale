@@ -662,10 +662,11 @@ func TestAnInputThatEndsEarlyNeverLeavesACutShortSegmentStored(t *testing.T) {
 					}
 					reason, err := cr.other.Unavailable(context.Background(), cr.r.spec, cr.r.user, "device")
 					remembered := strings.Contains(reason, "the last attempt failed") && strings.Contains(reason, "the input ended early")
-					// A copy's is counted against its film instead, and the spec is not refused for it.
+					// The film's own failure is counted against its revision, for a copy and a re-encode alike, and Play
+					// refuses it from FilmAttempts; the spec is not refused for the one failure.
 					counted := cr.r.count(t, "SELECT count(*) FROM copy_failures WHERE failure LIKE '%the input ended early%'")
-					if err != nil || remembered == c.copied || (counted == 1) != c.copied {
-						t.Errorf("PlaybackInfo refuses the spec with %q, %v, and %d films are counted as having failed; want the memory of the failure, or for a copy the count",
+					if err != nil || remembered || counted != 1 {
+						t.Errorf("PlaybackInfo refuses the spec with %q, %v, and %d films are counted as having failed; want no memory of the spec's and the film counted once",
 							reason, err, counted)
 					}
 				}

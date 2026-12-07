@@ -238,8 +238,15 @@ type streamCut struct {
 }
 
 // cut is the stream's cut, from its version's index as it is now. An index
-// other than the one the playback was planned on ends the playback.
+// other than the one the playback was planned on ends the playback. A
+// re-encoded stream is cut on the fixed grid over its length, which no index
+// can change.
 func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (streamCut, error) {
+	if stream.Reencoded {
+		// The output's own start is where the film's picture starts, as a copy's
+		// is its first keyframe: the plan's stream start and its grid agree.
+		return streamCut{layout: spec.EncodedLayout(stream.LengthMs * ticksPerMs), firstKeyframe: stream.StreamStartMs * ticksPerMs}, nil
+	}
 	cut, known, err := service.index(ctx, stream)
 	if err != nil {
 		return streamCut{}, WaitAgain

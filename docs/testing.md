@@ -96,6 +96,13 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-07: the stress driver cancelled its own last Reap and counted it as an error
+
+`TestStressDriverCallsEveryOperationAtItsRate` (`internal/transcode`, shard 0of12 of run 47875383768) failed with `Reap: 1 errors on an idle database, the first: context canceled`: 1 of 49 calls, P50 1.78 ms and P99 13.94 ms against the call's 5 s bound, no step degraded, and every other operation with no error.
+
+- Cause, the test's own controller. Each reaper loop starts its Reap in a goroutine the fleet does not wait for (`stress_driver_test.go:396`), with the loop's context, which `stopLoad` cancels as the run ends (`:319`). A Reap whose tick came just before the run's deadline was still in flight when the run tore down, so it saw the parent's `context canceled`, not the call's own `deadline exceeded`. `reap` passes the caller's context to one `QueryRow` and adds neither a bound nor a cancellation of its own (`liveness.go:333`), and this branch does not change it.
+- Changed: nothing. Accepted as the run's own controller class (the product manager, JS-313). A driver that does not cancel a call it has already counted, for example by keeping in-flight calls off the teardown's context, would remove the race; none was made here.
+
 ### 2026-12-07: a slow database made every liveness look churn the pool, and a finished job's end went unrecorded
 
 `TestASlowDatabaseSetBeforeTheClaimCostsNoJobItsLeaseOrItsWorker` failed twice in the merge queue (shard 10of12), the second after the first was taken for the known runner-under-load class. The check holds every worker round trip at 1 s before the job is claimed. The liveness look is bounded at 500 ms (the lease's 1/20), so every look through the worker's pool was cancelled; pgx closes a connection whose query was cancelled, so the pool lost a connection on every look (about four a second under load). When the job's ffmpeg ended, its end write had 5 s to acquire a connection and could not: 2.005 s with an idle connection, 5.001 s with acquire=5.001 s and exec=0 s when the idle connections were discarded. The row stayed running, its lease ran out and the job was cancelled, though its ffmpeg had finished.
@@ -462,3 +469,21 @@ A test of two copies of one reading meant to have the database give the second c
 - Cause: an update that changes no indexed column leaves the row's index entry where it was.
 - Changed: the test takes the copy off the reading and puts it back, which makes a new index entry.
 
+
+### 2026-12-07: a fallback encode's sound is 5 ms off at each join on ffmpeg 9.1
+
+`TestAStreamWhoseIndexProvesWrongGoesOnInTheSameCodec` failed on `Wrong Shore`, `Wrong Reef` and `Wrong Inlet`: from the segment where the picture's encode begins, each segment's sound starts 5 ms before the sound before it ended, and the gap grows by 5 ms a segment. It fails the same way on `main` at be8f9c42 with this host's ffmpeg 9.1, which CI does not run, so no change of the branch's is its cause. Cause not found; CI runs ffmpeg 6.1, where it has not been seen.
+
+### 2026-12-07: PocketID did not answer its discovery document within 90 s, once
+
+`TestFirefoxGetsTheMP4sItMisreadsAsAStreamOfTheirOwnPicture` failed in a whole `internal/playback` run with "PocketID did not answer its discovery document within 90s", while the container's log showed it listening within 2 s. It passed when run alone, and its siblings in the same run passed. Cause not found; it has not recurred.
+
+### 2026-12-07: the engine's checks held a start workers no longer begin from, and refused a film's failure where Play now does
+
+The integration shards failed on the commit that added re-encoding, in the checks of admission, of capacity learning, and of a film whose own failure refuses it.
+
+- Cause, the fixtures: a fresh worker starts at half the processors it may use, and the fixtures that must run a 3.2 core 4K HDR job from a fresh worker still gave it 4 processors, a start of 2. They now give it 8, and one caps the worker at 4 reference cores so a job at 3x cannot teach it 8; the two workers of the real-process check on 4 CPUs run with GOMAXPROCS=8 and the 4 they declare.
+- Cause, the expectations: a job no worker holds alone, even with nothing else running, is refused `NoWorkerHoldsIt` (machines-too-slow at Play) and not `NoWorkerWithFreeCores`; a re-encode that fails for its file's own reason is counted against that revision of the file, so the spec is not remembered and Play refuses the film at FilmAttempts; and a job that stalls ends as nobody's fault and is not retried.
+- Changed: the shared-admission and watched-film checks expect the new reason; the capacity fixtures give the worker the processors its job needs; the cut-segment, recovery and healed-cut checks expect the failure counted against the film, and the recovery check plays a second attempt to prove Play's refusal; the stalled-tool check expects no fault and the spec's memory.
+- Shown, the mutations: with the refusal's `NoWorkerHoldsIt` case removed, the admission checks fail with "want NoWorkerHoldsIt"; with the start restored to the processors, the lone-worker and each-worker's-figure checks fail with "has 8 cores and 8 slots, want its start of 4 and 4"; with a re-encode's file failure left out of the count, the cut-segment and recovery checks fail with "0 films are counted as having failed"; with the stall returned as the worker's fault, the stalled-tool check fails.
+- Not the branch: two copy cases of the input that ends early, "cut at segment 3, no frame of the place is left", fail on this host's ffmpeg 9.1 (one with "segment 2 does not end on a keyframe of the file: the keyframe index is wrong", one waiting past 90 s for the shim's hold). CI runs ffmpeg 6.1, where they passed on this commit.

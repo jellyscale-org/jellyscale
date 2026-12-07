@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -121,6 +122,53 @@ func notTheFiles(err error) bool {
 type readWatch struct {
 	mu     sync.Mutex
 	failed error
+	// inFlight counts reads ffmpeg has asked for that the store has not
+	// answered, and slowest is the longest one that did answer. A job that
+	// stands still while its input is waiting is not the film's doing.
+	inFlight    int
+	waitingFrom time.Time
+	slowest     time.Duration
+}
+
+func (s *readWatch) ReadStarted(at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlight == 0 {
+		s.waitingFrom = at
+	}
+	s.inFlight++
+}
+
+func (s *readWatch) ReadFinished(at time.Time, took time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inFlight = max(s.inFlight-1, 0)
+	if took > s.slowest {
+		s.slowest = took
+	}
+	if s.inFlight == 0 {
+		s.waitingFrom = time.Time{}
+	}
+}
+
+// inputWaiting says whether a read was in flight when it was asked, and for how
+// long, and the longest read that answered. A read at least as long as the
+// stall limit is the store's slowness, not the film's.
+func (s *readWatch) inputWaiting(stall time.Duration, now time.Time) (waiting bool, forHow, slowest time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	waiting = s.inFlight > 0
+	if waiting {
+		forHow = now.Sub(s.waitingFrom)
+	}
+	return waiting, forHow, s.slowest
+}
+
+// answeredWithin says every read answered within limit and none was in flight
+// at the moment asked.
+func (s *readWatch) answeredWithin(limit time.Duration, now time.Time) bool {
+	waiting, _, slowest := s.inputWaiting(limit, now)
+	return !waiting && slowest < limit
 }
 
 func (s *readWatch) fail(err error) {

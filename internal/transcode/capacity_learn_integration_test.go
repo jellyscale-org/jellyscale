@@ -240,9 +240,9 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 	_, runs := paced(t, i5Speed)
 	r := newRig(t, nil)
 	four := cheapOutput(t, r.costSpec(t, "hdr4k"))
-	w, logs := r.learner(t, starvedKernel(), nil)
+	w, logs := r.learner(t, starvedKernelOn(8), nil)
 	if cores, slots, _, _ := r.nodeRow(t, w.ID); cores != 4 || slots != 4 {
-		t.Fatalf("the row of an undeclared worker on 4 CPUs has %v cores and %d slots, want its start of 4 and 4", cores, slots)
+		t.Fatalf("the row of an undeclared worker on 8 CPUs has %v cores and %d slots, want its start of 4 and 4", cores, slots)
 	}
 	text := scrape(t, w)
 	if value(text, `jellyscale_transcode_cores`) != 4 || value(text, `jellyscale_transcode_capacity_source{source="assumed"}`) != 1 {
@@ -292,14 +292,14 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 
 	// Criterion 7 (and the claim of 8): once converged, a second 4K HDR play on the lone worker is refused at PlaybackInfo,
 	// with the job's cost and the learned capacity in the words and no job queued, for every ask; a play the worker holds
-	// (the 0.8 row) is admitted; and the worker claims no 3.2 job from the queue, because every claim counts the figure the
+	// (the 1.4 row) is admitted; and the worker claims no 3.2 job from the queue, because every claim counts the figure the
 	// worker learned (a claim that counted the start of 4 takes it).
 	learned := r.rowCores(t, w.ID)
 	other := r.costSpec(t, "hdr4k")
 	for i := range 5 {
 		reason, text := r.refusal(t, other, deviceOf(0))
-		if reason != playback.NoWorkerWithFreeCores {
-			t.Fatalf("ask %d: reason %q (%s), want %s", i, reason, text, playback.NoWorkerWithFreeCores)
+		if reason != playback.NoWorkerHoldsIt {
+			t.Fatalf("ask %d: reason %q (%s), want %s", i, reason, text, playback.NoWorkerHoldsIt)
 		}
 		if !strings.Contains(text, "3.2") || !strings.Contains(text, strconv.FormatFloat(learned, 'g', -1, 64)[:3]) {
 			t.Errorf("ask %d: the refusal %q gives the job's cost (3.2) and the capacity the worker learned (%.3f)", i, text, learned)
@@ -309,7 +309,7 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 		t.Errorf("%d jobs were queued for the refused play", n)
 	}
 	if reason, text := r.refusal(t, r.costSpec(t, "sdr1080"), deviceOf(0)); reason != "" {
-		t.Errorf("the 0.8 core play that the worker holds is refused (%s): %s", reason, text)
+		t.Errorf("the 1.4 core play that the worker holds is refused (%s): %s", reason, text)
 	}
 	// A 3.2 job that stands in the queue, for a viewer of another device, stays unclaimed on a worker that holds 2.3.
 	stop()

@@ -1,0 +1,124 @@
+package spec
+
+import (
+	"math"
+)
+
+// The sizes a re-encode picks from. Snapping to them keeps the number of specs,
+// and so of stored copies, small across devices: a phone and a television ask
+// for the same few sizes. The largest is the most a software x264 re-encode
+// makes for now.
+var outputBoxes = []struct{ width, height int }{
+	{1920, 1080}, {1280, 720}, {960, 540}, {640, 360}, {426, 240},
+}
+
+// Fitted is the picture a re-encode makes for a device whose H.264 entry takes
+// maxWidth×maxHeight: the largest of the engine's boxes that fits inside that
+// and 1920×1080, with the film's displayed shape (width × sample aspect ratio
+// by height) fitted inside it, never larger than the film itself. Sides are
+// even and pixels square, since x264 with yuv420p needs even sides.
+func Fitted(width, height int, sampleAspectRatio float64, maxWidth, maxHeight int) (int, int) {
+	if width < 2 || height < 2 {
+		return 0, 0
+	}
+	boxWidth, boxHeight := MaxWidth, MaxHeight
+	if maxWidth > 0 {
+		boxWidth = min(boxWidth, maxWidth)
+	}
+	if maxHeight > 0 {
+		boxHeight = min(boxHeight, maxHeight)
+	}
+	boxWidth, boxHeight = even(boxWidth), even(boxHeight)
+	chosenWidth, chosenHeight := boxWidth, boxHeight
+	for _, box := range outputBoxes {
+		if box.width <= boxWidth && box.height <= boxHeight {
+			chosenWidth, chosenHeight = box.width, box.height
+			break
+		}
+	}
+	if sampleAspectRatio <= 0 {
+		sampleAspectRatio = 1
+	}
+	displayedWidth := float64(width) * sampleAspectRatio
+	scale := min(float64(chosenWidth)/displayedWidth, float64(chosenHeight)/float64(height))
+	// The box is a ceiling, not a target: a film smaller than it is not enlarged.
+	scale = min(scale, 1)
+	outWidth := even(int(math.Floor(displayedWidth * scale)))
+	outHeight := even(int(math.Floor(float64(height) * scale)))
+	return max(outWidth, 2), max(outHeight, 2)
+}
+
+// even rounds a length down to an even number of pixels, and never below two.
+func even(pixels int) int { return max(pixels&^1, 2) }
+
+// FrameRateOf is the picture's frame rate as one frame in, one frame out: an
+// interlaced picture whose rate the reading gives in fields is halved, because
+// yadif makes one frame for each frame in. Anything else is its rate.
+func FrameRateOf(picture Stream) float64 {
+	rate := picture.AverageFrameRate
+	if picture.IsInterlaced && rate > 30 {
+		// A rate this high on an interlaced picture is its field rate: 50
+		// fields are 25 frames, 59.94 are 29.97.
+		rate /= 2
+	}
+	return rate
+}
+
+// H264Levels is ITU-T H.264 Table A-1 for the levels a re-encode can need:
+// frame size in macroblocks, macroblock rate, and the ceiling on bitrate at
+// High profile in kbit/s. A level takes an output when all three fit.
+var H264Levels = []struct {
+	Level       int
+	FrameSize   int
+	Macroblock  int
+	BitrateKbit int
+}{
+	{10, 99, 1485, 80},
+	{11, 396, 3000, 240},
+	{12, 396, 6000, 480},
+	{13, 396, 11880, 960},
+	{20, 396, 11880, 2500},
+	{21, 792, 19800, 5000},
+	{22, 1620, 40500, 5000},
+	{30, 1620, 40500, 14000},
+	{31, 3600, 108000, 17500},
+	{32, 5120, 216000, 25000},
+	{40, 8192, 245760, 25000},
+	{41, 8192, 245760, 62500},
+	{42, 8704, 522240, 62500},
+	{50, 22080, 589824, 135000},
+	{51, 36864, 983040, 240000},
+	{52, 36864, 2073600, 240000},
+}
+
+// LevelFor is the lowest H.264 level whose frame size, macroblock rate and
+// High-profile bitrate take the output's size, frame rate and bitrate ceiling,
+// and false when none does.
+func LevelFor(width, height int, frameRate float64, bitrate int64) (int, bool) {
+	if width < 2 || height < 2 || frameRate <= 0 {
+		return 0, false
+	}
+	columns := (width + 15) / 16
+	rows := (height + 15) / 16
+	frameSize := columns * rows
+	macroblockRate := int(math.Ceil(float64(frameSize) * frameRate))
+	kilobits := int((bitrate + 999) / 1000)
+	for _, level := range H264Levels {
+		if frameSize <= level.FrameSize && macroblockRate <= level.Macroblock && kilobits <= level.BitrateKbit {
+			return level.Level, true
+		}
+	}
+	return 0, false
+}
+
+// LevelCodec is the RFC 6381 name of an H.264 High-profile stream at a level,
+// as the master playlist's CODECS gives it.
+func LevelCodec(level int) string {
+	return "avc1.6400" + twoHex(level)
+}
+
+// twoHex is a byte as two lowercase hexadecimal digits, for a level's idc.
+func twoHex(value int) string {
+	const digits = "0123456789abcdef"
+	return string([]byte{digits[(value>>4)&0xf], digits[value&0xf]})
+}

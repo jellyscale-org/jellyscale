@@ -41,7 +41,13 @@ func bodySchema(published map[string]any) map[string]any {
 // body: device.hls is the field hls of the field device.
 func hasField(document, schema map[string]any, field string) bool {
 	for _, name := range strings.Split(field, ".") {
-		properties, _ := resolveSchema(document, schema)["properties"].(map[string]any)
+		resolved := resolveSchema(document, schema)
+		// A list's fields are its items': cannotPlay.picture is the picture of
+		// one cannotPlay entry.
+		if items, ok := resolved["items"].(map[string]any); ok {
+			resolved = resolveSchema(document, items)
+		}
+		properties, _ := resolved["properties"].(map[string]any)
 		next, ok := properties[name].(map[string]any)
 		if !ok {
 			return false
