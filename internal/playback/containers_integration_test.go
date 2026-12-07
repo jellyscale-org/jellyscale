@@ -97,12 +97,16 @@ func (deploy *rig) playedAs(titleID string) playedAs {
 func TestFilmsReadBeforeAreReadAgainAndToldAsWhatTheyAre(t *testing.T) {
 	late := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=olive:size=320x180:rate=24:duration=2",
 		"-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-output_ts_offset", "2")
+	wide := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=duration=2", "-vf", "setsar=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
 	deploy := started(t, map[string][]byte{
-		"Web Tide (2004).webm":  webmFilm(t, ".webm"),
-		"Quick Tide (2004).mov": quickTimeFilm(t),
-		"Late Tide (2004).mkv":  late,
+		"Web Tide (2004).webm":    webmFilm(t, ".webm"),
+		"Quick Tide (2004).mov":   quickTimeFilm(t),
+		"Late Tide (2004).mkv":    late,
+		"Wide Tide (2004).mkv":    wide,
+		"Current Tide (2004).mkv": clip(t, ".mkv", "olive", 180),
 	})
-	names := []string{"Web Tide", "Quick Tide", "Late Tide"}
+	names := []string{"Web Tide", "Quick Tide", "Late Tide", "Wide Tide"}
 	before := map[string]playedAs{}
 	for _, name := range names {
 		titleID := deploy.filmID(name)
@@ -111,23 +115,35 @@ func TestFilmsReadBeforeAreReadAgainAndToldAsWhatTheyAre(t *testing.T) {
 		before[name] = deploy.playedAs(titleID)
 	}
 
-	// As the first reader stored them: WebM as Matroska, QuickTime as MP4, and a
-	// late Matroska as long as where it ends.
-	servertest.RunSQL(t, deploy.db.Name, `UPDATE readings SET reader = 1, claimed_reader = 1,
+	// As the earlier reader stored them: WebM as Matroska, QuickTime as MP4, a
+	// late Matroska as long as where it ends, and a non-square picture without
+	// its pixel shape. A film already read at this version keeps its reading.
+	servertest.RunSQL(t, deploy.db.Name, `UPDATE readings SET reader = 2, claimed_reader = 2,
 		container = CASE container WHEN 'webm' THEN 'mkv' WHEN 'mov' THEN 'mp4' ELSE container END,
-		length_ms = CASE WHEN container = 'mkv' AND start_ms > 1000 THEN length_ms + start_ms ELSE length_ms END
+		length_ms = CASE WHEN container = 'mkv' AND start_ms > 1000 THEN length_ms + start_ms ELSE length_ms END,
+		tracks = jsonb_set(tracks, '{picture}', (tracks->'picture') - 'sampleAspectRatio')
 		WHERE kind = 'video'`)
+	servertest.RunSQL(t, deploy.db.Name, `UPDATE readings SET reader = 3, claimed_reader = 3,
+		tracks = tracks || '{"kept":"yes"}'::jsonb
+		WHERE media_source_id IN (SELECT id FROM media_sources WHERE store_key LIKE 'Current Tide%')`)
 	for _, name := range names {
 		if got := deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID(name), "device": phone()}); got.status != http.StatusCreated {
 			t.Errorf("%s while it waits to be read again: %d %s, want it to play", name, got.status, got.body)
 		}
 	}
 	servertest.WaitUntil(t, "the films read again", func() bool {
-		return deploy.count("SELECT count(*) FROM readings WHERE kind = 'video' AND (reader = 1 OR worker IS NOT NULL)") == 0
+		return deploy.count("SELECT count(*) FROM readings WHERE kind = 'video' AND (reader = 2 OR worker IS NOT NULL)") == 0
 	})
 
+	if n := deploy.count(`SELECT count(*) FROM readings WHERE tracks->'picture'->>'sampleAspectRatio' = '2'`); n != 1 {
+		t.Errorf("%d readings carry the non-square picture's pixel shape after being read again, want 1", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM readings WHERE tracks->>'kept' = 'yes'`); n != 1 {
+		t.Errorf("the film already read at the current version was read again: kept marker seen %d times", n)
+	}
+
 	want := map[string][2]string{"Web Tide": {"film.webm", "video/webm"}, "Quick Tide": {"film.mov", "video/quicktime"},
-		"Late Tide": {"film.mkv", "video/x-matroska"}}
+		"Late Tide": {"film.mkv", "video/x-matroska"}, "Wide Tide": {"film.mkv", "video/x-matroska"}}
 	for _, name := range names {
 		after := deploy.playedAs(deploy.filmID(name))
 		if after.link != want[name][0] || after.mimeType != want[name][1] {
