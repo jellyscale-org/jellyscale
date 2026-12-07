@@ -182,7 +182,8 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, held bool,
 }
 
 // whyFailed is why a job of the playback failed, as the viewer is told: its
-// film changed or went, else its conversion stopped.
+// film changed or went, else its conversion stopped. A made location that failed
+// the job is recorded as the cause, so the next Play says cannot-convert-now.
 func (service *Service) whyFailed(ctx context.Context, link Link) Refusal {
 	state, err := collection.CopyState(ctx, service.Pool, link.Plan.CopyID, link.Plan.Token)
 	switch {
@@ -193,7 +194,20 @@ func (service *Service) whyFailed(ctx context.Context, link Link) Refusal {
 	case state == collection.CopyChanged:
 		return FilmChanged
 	}
+	if hash := link.Plan.Streams[pictureStream].Hash; service.storeCaused(ctx, hash) {
+		service.noteSlowEnd(ctx, hash, "store")
+	}
 	return ConversionStopped
+}
+
+// storeCaused says whether the spec's most recent failed job ended within the store-failure window because the made
+// location could not keep up.
+func (service *Service) storeCaused(ctx context.Context, hash string) bool {
+	var cause string
+	err := service.Pool.QueryRow(ctx, `SELECT slow_cause FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed'
+		AND ended_at > now() - $2::bigint * interval '1 millisecond' ORDER BY ended_at DESC LIMIT 1`,
+		hash, service.storeFailing().Milliseconds()).Scan(&cause)
+	return err == nil && cause == "store"
 }
 
 // storeFailed waits out a made location that fails, until it has failed every
@@ -207,6 +221,7 @@ func (service *Service) storeFailed(ctx context.Context, link Link) error {
 		return WaitAgain
 	}
 	slog.Error("a conversion stopped: the made location kept failing")
+	service.noteSlowEnd(ctx, link.Plan.Streams[pictureStream].Hash, "store")
 	return service.end(ctx, link, ConversionStopped)
 }
 

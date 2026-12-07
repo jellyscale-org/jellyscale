@@ -64,6 +64,9 @@ type Jobs struct {
 	// QueueTimeout is how long a job may wait for a worker. WaitTimeout bounds
 	// a request. Zero means the defaults, 6 and 90 seconds.
 	QueueTimeout, WaitTimeout time.Duration
+	// StoreFailing is how long a made location that could not keep up refuses a play: playback.StoreFailing unless a
+	// role or a check sets another.
+	StoreFailing time.Duration
 
 	Log *slog.Logger // Optional.
 
@@ -258,7 +261,8 @@ func (j *Jobs) Unavailable(ctx context.Context, spec playback.Spec, userID, devi
 }
 
 // Refusal is Unavailable with the reason of the refusal beside its words: one of playback.NoWorkerRunning,
-// NoWorkerWithFreeCores, CoresHeldByWatchedFilm, WorkersAtCopyBound, TranscodeStoreMismatch and RememberedFailure, or ""
+// NoWorkerWithFreeCores, NoWorkerHoldsIt, NoPairFastEnough, StoreCannotKeepUp, WorkersAtCopyBound, TranscodeStoreMismatch and
+// RememberedFailure, or ""
 // with no words where the transcode can start. The words may name a file (a failure's own text does); the reason never
 // does.
 func (j *Jobs) Refusal(ctx context.Context, spec playback.Spec, userID, deviceID string) (reason, text string, err error) {
@@ -332,7 +336,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}
-			judged, _ = judge(nodes, jobs, capOf(spec))
+			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, capOf(spec)))
 			short = judged.Text
 		}
 		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
@@ -536,6 +540,11 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 				}
 			}
 			switch {
+			case state.State == "failed" && state.Helper:
+				// A helper's failure is the film's own job's chunk to make, never a playback's end: the request starts or
+				// joins the film's own job at n.
+				job, look = 0, true
+				continue
 			case state.State == "failed" && state.Again && starts <= maxRestarts:
 				// Not the file's fault: a fresh job makes the segment. This request starts at most
 				// maxRestarts of them, and ensure counts the spec's recent failures, so the bound also
@@ -777,13 +786,9 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		if err != nil {
 			return err
 		}
-		// A newcomer that does not fit is refused, and queues nothing, where a film is held: a queued job would wait for
-		// cores that stay held for as long as that film is watched, and what a refusal does not do is stop a helper for it.
-		// Elsewhere it waits for cores that a job that ends, or a worker that returns, may free.
+		// A newcomer that does not fit waits for cores that a job that ends, a helper a newcomer may stop, or a worker
+		// that returns frees.
 		job := capOf(spec)
-		if admission, held := judge(nodes, jobs, job); held && admission.Reason != "" {
-			return ErrBusy
-		}
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
 			return err
 		}
@@ -821,6 +826,7 @@ type jobState struct {
 	Age          time.Duration
 	Stored       bool // Some job of the spec has recorded segment n as stored.
 	Again        bool // It failed for a cause that is not the file's.
+	Helper       bool // It is a helper: its failure is not a playback's end.
 }
 
 // covers reports whether the job went far enough to have stored segment n.
@@ -839,9 +845,10 @@ func (j *Jobs) state(ctx context.Context, id int64, hash string, n int) (jobStat
 	err := j.Pool.QueryRow(ctx, `SELECT state, COALESCE(error, ''), state = 'running' AND lease_expires_at <= now(), again,
 			extract(epoch FROM now() - created_at), start_segment, next_segment,
 			EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $2
-				AND CASE WHEN $3 < 0 THEN next_segment > start_segment ELSE start_segment <= $3 AND $3 < next_segment END)
+				AND CASE WHEN $3 < 0 THEN next_segment > start_segment ELSE start_segment <= $3 AND $3 < next_segment END),
+			helper
 		FROM transcode_jobs WHERE id = $1`, id, hash, n).
-		Scan(&s.State, &s.Error, &s.Dead, &s.Again, &age, &s.Start, &s.Next, &s.Stored)
+		Scan(&s.State, &s.Error, &s.Dead, &s.Again, &age, &s.Start, &s.Next, &s.Stored, &s.Helper)
 	s.Age = time.Duration(age * float64(time.Second))
 	return s, err
 }

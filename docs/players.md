@@ -101,6 +101,10 @@ One run on an Android TV emulator (API 36) against a stand-in server (`spikes/pa
 - **A browser's fetch has no timeout of its own:** Chromium held a subtitle request for 200 s and then took the answer.
 - **Joins between two encoder runs** played with a continuous buffer and no dropped frames in hls.js 1.7.4 and Shaka, five streams each (`spikes/seam`).
 
+## A conversion told before the picture freezes
+
+- **The 20 s warning window fits under every observed buffer.** A conversion's playback ends when the film stored ahead of the last reported position is under 20 s and the film has not kept up across that window. The observations above put the picture still moving 26 to 29 s after a link failed in Chromium, 26 to 50 s in Firefox, and 65 to 67 s in Media3, so the end is written and the app's next report (10 s) carries it while picture remains. This is derived from the lines above, not a new observation; the app showing the reason while picture still moves is still unobserved and needs its own run.
+
 ## A worker lost mid-film, as a viewer sees it
 
 In a browser, with the worker killed 1.6 s into playback (the least buffer there is): the picture of a re-encode stood still 2.5 to 2.8 s, a copy's 0.3 s. Later in a film, with a full buffer, nothing was seen. The player kept going because a silent request is retried.

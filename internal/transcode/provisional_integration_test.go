@@ -54,8 +54,8 @@ func TestAProvisionalPriceNeverTeachesARealWorkerWhatItHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if admission.Reason != playback.NoWorkerHoldsIt {
-		t.Errorf("a fresh 4-CPU worker judged the 3.2 job %q, want %q", admission.Reason, playback.NoWorkerHoldsIt)
+	if admission.Reason != playback.NoPairFastEnough {
+		t.Errorf("a fresh 4-CPU worker judged the 3.2 job %q, want %q", admission.Reason, playback.NoPairFastEnough)
 	}
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1", spec.Hash()); n != 0 {
 		t.Errorf("%d jobs were queued for a play the 4-CPU worker cannot hold", n)
@@ -85,8 +85,8 @@ func TestAProvisionalPriceNeverTeachesARealWorkerWhatItHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if judged.Reason != playback.NoWorkerHoldsIt {
-		t.Errorf("a worker that learned only its start judged the 4.8 job %q, want %q", judged.Reason, playback.NoWorkerHoldsIt)
+	if judged.Reason != playback.NoPairFastEnough {
+		t.Errorf("a worker that learned only its start judged the 4.8 job %q, want %q", judged.Reason, playback.NoPairFastEnough)
 	}
 }
 

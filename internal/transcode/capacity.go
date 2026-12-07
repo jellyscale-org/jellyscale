@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,8 +61,6 @@ type capJob struct {
 	Start  int
 	// Whole: the job is not cut into chunks (an HEVC or AV1 fallback), so no helper can take a part of it.
 	Whole bool
-	// Solo: one worker makes it, with no helper and no two-worker share.
-	Solo bool
 	// Share: the job fits where shareFraction of its cost is free: a helper of a play that two workers hold together, or
 	// the viewer's job of one.
 	Share bool
@@ -78,7 +77,7 @@ func (j capJob) need() float64 {
 }
 
 // shareable says a play of the job may be held by two workers together: it is a re-encode cut into chunks.
-func (j capJob) shareable() bool { return !j.Copy && !j.Whole && !j.Solo }
+func (j capJob) shareable() bool { return !j.Copy && !j.Whole }
 
 // capQuery says what readCapacity counts.
 type capQuery struct {
@@ -113,7 +112,7 @@ func readCapacity(ctx context.Context, q interface {
 	rows, err = q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, spec_hash,
 			owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, CASE WHEN cost IS NULL THEN spec END,
-			COALESCE(spec->>'Recode', '') <> '', COALESCE((spec->>'Solo')::boolean, false),
+			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6)
 		FROM transcode_jobs WHERE output_version = $1
@@ -129,7 +128,7 @@ func readCapacity(ctx context.Context, q interface {
 		var job capJob
 		var cost *float64
 		var spec []byte
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Solo, &job.Watched); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -183,7 +182,7 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 }
 
 func (l *ledger) take(worker string, job capJob) {
-	l.free[worker] -= job.Cost
+	l.free[worker] -= job.need()
 	if job.Copy {
 		l.copies[worker]++
 	}
@@ -222,7 +221,16 @@ func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 			continue
 		}
 		if _, ok := l.place(job); !ok && job.shareable() && !job.Helper {
+			// A play of two workers reserves its share on each of the two it will
+			// use, so a newcomer sees both taken rather than one free.
 			job.Share = true
+			if host, partner, ok := l.pair(job); ok {
+				helper := job
+				helper.Helper = true
+				l.take(host, job)
+				l.take(partner, helper)
+				continue
+			}
 			l.place(job) // Waiting for a play of two workers: counted on the one that will host it.
 		}
 	}
@@ -240,8 +248,8 @@ func (l *ledger) room(job capJob) (string, bool) {
 	return text, text == ""
 }
 
-// why is room's answer with the reason of the refusal beside its words: playback.NoWorkerWithFreeCores, or
-// playback.WorkersAtCopyBound. Both are empty where the job fits.
+// why is room's answer with the reason of the refusal beside its words: playback.NoWorkerWithFreeCores, NoWorkerHoldsIt,
+// NoPairFastEnough or WorkersAtCopyBound. All are empty where the job fits.
 func (l *ledger) why(job capJob) (reason, text string) {
 	for _, n := range l.nodes {
 		if l.fits(n.ID, job) {
@@ -257,10 +265,40 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	switch {
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
-	case job.Cost > mostCores+coresSlack:
+	case job.shareable() && !l.pairCouldHold(job):
+		return playback.NoPairFastEnough, fmt.Sprintf("cores are short: the job costs %.1f cores, and no pair of workers could hold it together, each with %.1f of them and one asking for helpers; the workers keep %s (output version %d)",
+			job.Cost, job.need(), l.capacityWords(), playback.OutputVersion)
+	case !job.shareable() && job.Cost > mostCores+coresSlack:
 		return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)", job.Cost, mostCores, playback.OutputVersion)
 	}
 	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion)
+}
+
+// pairCouldHold says whether two workers could hold the job together even with nothing else on them: one big enough to
+// run it and asking for helpers, and another big enough for its helper.
+func (l *ledger) pairCouldHold(job capJob) bool {
+	need := job.need()
+	for _, host := range l.nodes {
+		if l.noHelpers[host.ID] || host.Cores < need-coresSlack {
+			continue
+		}
+		for _, partner := range l.nodes {
+			if partner.ID != host.ID && partner.Cores >= need-coresSlack {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// capacityWords lists what each worker keeps, for a refusal's line.
+func (l *ledger) capacityWords() string {
+	held := make([]string, 0, len(l.nodes))
+	for _, n := range l.nodes {
+		held = append(held, fmt.Sprintf("%.2f", n.Cores))
+	}
+	slices.Sort(held)
+	return strings.Join(held, ", ")
 }
 
 // Admission is how a viewer's new job was judged: admitted on one worker or shared between two, or refused with a reason
@@ -276,6 +314,10 @@ type Admission struct {
 	// a refusal's line: the operator sees whether the machines are small or
 	// have been learned slow.
 	Machines []Machine
+	// Workers are the host that would run the job and every other worker with a
+	// helper's share free, of an admitted play: the arrangement a spec's slow
+	// record names to refuse it again.
+	Workers []string
 }
 
 // Machine is one worker's capacity now and what it started from, in reference cores.
@@ -305,10 +347,19 @@ func (l *ledger) admit(job capJob) Admission {
 	}
 	if best != "" {
 		a.How, a.Capacities = AdmittedOnOneWorker, []float64{l.cores[best]}
+		a.Workers = []string{best}
 		return a
 	}
 	if host, partner, ok := l.pair(job); ok {
 		a.How, a.Capacities = AdmittedShared, []float64{l.cores[host], l.cores[partner]}
+		a.Workers = append(a.Workers, host)
+		helper := job
+		helper.Helper = true
+		for _, n := range l.nodes {
+			if n.ID != host && l.fits(n.ID, helper) {
+				a.Workers = append(a.Workers, n.ID)
+			}
+		}
 		return a
 	}
 	a.Reason, a.Text = l.why(job)
@@ -391,27 +442,20 @@ func (l *ledger) reserve(held map[string]float64, jobs []capJob) {
 }
 
 // judge says whether a viewer's new job is admitted, as PlaybackInfo and a stream replica's request both ask. The asker's
-// own jobs and the helpers of films it does not watch give way to it; the helpers of a held film (heldFilms) do not, and a
-// newcomer that would fit only by stopping them is refused with playback.CoresHeldByWatchedFilm. held says whether any film
-// is held, which makes a refusal final: a job that does not fit is then not queued to wait for cores that stay held.
-func judge(nodes []capNode, jobs []capJob, job capJob) (a Admission, held bool) {
+// own jobs and the helpers of films it does not watch give way to it; a share is kept for the next helper of a film
+// another viewer is watching (heldFilms, reserve), so a newcomer does not take the room it needs between two helpers.
+func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 	free := newLedger(nodes, jobs, viewerJobs)
 	free.placeQueued(jobs, viewerJobs)
 	films := heldFilms(nodes, jobs, job.Spec)
 	if len(films) == 0 {
-		return free.admit(job), false
+		return free.admit(job)
 	}
 	keep := func(j capJob) bool { return viewerJobs(j) || (j.Helper && films[j.Spec] != 0) }
 	l := newLedger(nodes, jobs, keep)
 	l.placeQueued(jobs, keep)
 	l.reserve(films, jobs)
-	a = l.admit(job)
-	if a.Reason != "" && free.admit(job).Reason == "" {
-		a.Reason = playback.CoresHeldByWatchedFilm
-		a.Text = fmt.Sprintf("the cores are held by a film another viewer is watching, which runs on helpers of more than one worker and would stall if they stopped: the job costs %.1f cores and the most any worker has is %g (output version %d)",
-			job.Cost, a.Most, playback.OutputVersion)
-	}
-	return a, true
+	return l.admit(job)
 }
 
 // preemptHelpers cancels the helpers that a viewer's job of the cost needs
@@ -432,13 +476,12 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	if !stuck && l.admit(job).Reason == "" {
 		return false, nil
 	}
-	films := heldFilms(nodes, jobs, job.Spec)
 	// What stopping helpers on a worker would take to make the job fit it. A job's own helpers stay while it is placed
 	// (a seek of the viewer they work for), unless it has waited queued for a worker that never took it (stuck).
 	plan := func(n capNode, job capJob) (stop []int64, ok bool) {
 		var helpers []capJob
 		for _, held := range jobs {
-			if held.Worker == n.ID && held.Helper && films[held.Spec] == 0 && (held.Spec != job.Spec || stuck) {
+			if held.Worker == n.ID && held.Helper && (held.Spec != job.Spec || stuck) {
 				helpers = append(helpers, held)
 			}
 		}
@@ -449,7 +492,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 			if fits() {
 				break
 			}
-			free, stop = free+helper.Cost, append(stop, helper.ID)
+			free, stop = free+helper.need(), append(stop, helper.ID)
 		}
 		return stop, fits()
 	}
@@ -462,21 +505,31 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	if cancel == nil && job.shareable() {
 		share := job
 		share.Share = true
-		for _, h := range nodes {
-			hostStop, hostOK := plan(h, share)
-			if h.NoHelpers || !hostOK {
+		helper := share
+		helper.Helper = true
+		// The pair is chosen once from the ledger, not by walking every ordered pair: one worker to run the job and
+		// asking for helpers, one to take its first helper, each with the fewest helpers to stop.
+		host, hostStop := "", []int64(nil)
+		for _, n := range nodes {
+			if n.NoHelpers {
 				continue
 			}
-			for _, p := range nodes {
-				helper := share
-				helper.Helper = true
-				partnerStop, partnerOK := plan(p, helper)
-				if p.ID == h.ID || !partnerOK {
-					continue
-				}
-				if stop := append(slices.Clone(hostStop), partnerStop...); len(stop) > 0 && (cancel == nil || len(stop) < len(cancel)) {
-					cancel = stop
-				}
+			if stop, ok := plan(n, share); ok && (host == "" || len(stop) < len(hostStop)) {
+				host, hostStop = n.ID, stop
+			}
+		}
+		partner, partnerStop := "", []int64(nil)
+		for _, n := range nodes {
+			if n.ID == host {
+				continue
+			}
+			if stop, ok := plan(n, helper); ok && (partner == "" || len(stop) < len(partnerStop)) {
+				partner, partnerStop = n.ID, stop
+			}
+		}
+		if host != "" && partner != "" {
+			if stop := append(slices.Clone(hostStop), partnerStop...); len(stop) > 0 {
+				cancel = stop
 			}
 		}
 	}

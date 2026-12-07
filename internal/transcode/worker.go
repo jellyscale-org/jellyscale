@@ -233,6 +233,9 @@ type claimed struct {
 	Start int
 	// Generation is the spec's when the job was made, the only one it writes into (spec_generations).
 	Generation int
+	// Version is the output version the job was planned on: a helper asks for a job of the version it helps, so an
+	// upgraded worker never stores under an old plan's hash.
+	Version int
 	// Helper says the job is a helper (helpers.go): it belongs to all the
 	// spec's viewers, and its limit follows the furthest of them.
 	Helper bool
@@ -389,8 +392,8 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
-			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation)
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
+			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.Version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
 		}
@@ -529,11 +532,13 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// A fresh context: ctx may be why we stopped.
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	slow := w.slowCause(finish, job, err, time.Since(began))
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
 	if _, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
-		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, '')
-		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault); err != nil {
+		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, ''),
+			slow_cause = $7
+		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault, slow); err != nil {
 		log.Error("recording the end of a transcode job failed", "error", err)
 	}
 	// A copy or re-encode that fails for the film's own reason is counted against
@@ -545,6 +550,40 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		}
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
+}
+
+// storeCause is why a running job's pieces are behind, as its worker sees it now: store when ffmpeg has made film that
+// the made store has not taken, by more than the two segments normally in flight. The report's end reads the column to
+// tell a made location that could not keep up from machines that could not.
+func (w *Worker) storeCause(job claimed, next int) string {
+	if job.progress == nil {
+		return ""
+	}
+	made := job.progress.filmSeconds()
+	stored := float64(next-job.Start) * playback.SegmentSeconds
+	if made > 0 && stored+2*playback.SegmentSeconds < made*0.9 {
+		return "store"
+	}
+	return ""
+}
+
+// slowCause is why a job that fell behind was slow, as its worker saw it: store when a made location failed the job
+// itself, or when ffmpeg made film at real time while the stored rate fell well behind it; machine otherwise.
+func (w *Worker) slowCause(ctx context.Context, job claimed, err error, elapsed time.Duration) string {
+	var stored *storeError
+	if errors.As(err, &stored) && stored.uri == w.SegmentsURI {
+		return "store"
+	}
+	var made int
+	if err := w.Pool.QueryRow(ctx, `SELECT next_segment - start_segment FROM transcode_jobs WHERE id = $1`, job.ID).Scan(&made); err != nil {
+		return "machine"
+	}
+	speed, ok := job.progress.speed()
+	rate := float64(made*playback.SegmentSeconds) / max(elapsed.Seconds(), 0.001)
+	if ok && speed > 1 && rate < speed*0.9 {
+		return "store"
+	}
+	return "machine"
 }
 
 // fetchImageFile copies the PGS file, or the .idx and .sub of a VobSub pair,
@@ -1012,6 +1051,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		poll := time.NewTicker(100 * time.Millisecond)
 		defer poll.Stop()
 		loggedSlow := false
+		slowWritten := ""             // The cause last recorded on the job's row.
 		unhelped := map[string]bool{} // The reasons this job has said it gets no helper for.
 		waiting := false              // A finished segment is kept for Postgres.
 		progressed, progressAt := next, time.Now()
@@ -1174,6 +1214,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					// The operator's only signal beside GET /Sessions: jellyfin-web
 					// shows neither the speed nor the worker.
 					if speed, ok := w.measuredSpeed(job); ok {
+						if cause := w.storeCause(job, next); cause != slowWritten {
+							slowWritten = cause
+							if _, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET slow_cause = $2
+								WHERE id = $1 AND state = 'running' AND worker = $3`, job.ID, cause, w.ID); err != nil && ctx.Err() == nil {
+								log.Warn("recording why a slow job was slow failed", "error", err)
+							}
+						}
 						if speed < 1 && !loggedSlow {
 							log.Warn("transcode is slower than real time, so playback will stall", "speed", speed, "worker", w.ID)
 						}

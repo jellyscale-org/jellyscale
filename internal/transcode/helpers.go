@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"jellyscale/internal/db"
 	playback "jellyscale/internal/spec"
+	"jellyscale/internal/store"
 )
 
 // Parallel transcoding (DOMAINS 58). A re-encode is cut into chunks of
@@ -37,9 +39,10 @@ func (w *Worker) chunkSize() int {
 }
 
 // chunked says whether the job makes its segments in chunks. A copy is cheap
-// and cut at the source's keyframes, so it is not.
+// and cut at the source's keyframes, so it is not, and neither is a fallback
+// that stands in for a copy.
 func (w *Worker) chunked(job claimed) bool {
-	return !job.Spec.Copy && job.Spec.Recode == "" && !job.Spec.Solo
+	return !job.Spec.Copy && job.Spec.Recode == ""
 }
 
 func (w *Worker) helpBelow() float64 {
@@ -109,17 +112,42 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 
 // firstMissing is the first segment of [from, to) that is not stored. A chunk
 // whose first and last are stored is taken as whole; a dead helper's leaves a
-// gap at its end.
+// gap at its end. Each segment it asks about is asked once, so a chunk of four
+// makes at most four opens, and each is counted (jellyscale_transcode_check_opens_total).
 func (w *Worker) firstMissing(ctx context.Context, hash string, generation, from, to int) (int, bool) {
-	if w.stored(ctx, hash, generation, from) && w.stored(ctx, hash, generation, to-1) {
+	first, _ := w.storedCheck(ctx, hash, generation, from)
+	last, _ := w.storedCheck(ctx, hash, generation, to-1)
+	if first && last {
 		return 0, false
 	}
 	for n := from; n < to; n++ {
-		if !w.stored(ctx, hash, generation, n) {
+		switch {
+		case n == from && first, n == to-1 && last:
+			continue
+		case n == from || n == to-1:
+			return n, true
+		}
+		if ok, _ := w.storedCheck(ctx, hash, generation, n); !ok {
 			return n, true
 		}
 	}
 	return 0, false
+}
+
+// storedCheck is stored with its answer for the checks' counter: ok, not_found or failed.
+func (w *Worker) storedCheck(ctx context.Context, hash string, generation, n int) (bool, string) {
+	body, _, err := w.Segments.Open(ctx, pieceKey(hash, generation, n), 0, "")
+	if err != nil {
+		result := "failed"
+		if errors.Is(err, store.ErrNotFound) {
+			result = "not_found"
+		}
+		checkOpens.WithLabelValues(w.SegmentsURI, result).Inc()
+		return false, result
+	}
+	body.Close()
+	checkOpens.WithLabelValues(w.SegmentsURI, "ok").Inc()
+	return true, "ok"
 }
 
 // insertHelper queues a helper that starts at segment start of the chunk. done
@@ -170,8 +198,12 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 		}
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past.
+		version := job.Version
+		if version == 0 {
+			version = playback.OutputVersion
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, generation)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`)`, job.Hash, raw, start, playback.OutputVersion, job.Spec.Cost())
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`)`, job.Hash, raw, start, version, job.Spec.Cost())
 		return err
 	})
 	if err == nil && done && !noRoom {

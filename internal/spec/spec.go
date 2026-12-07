@@ -190,11 +190,7 @@ type Spec struct {
 	// re-encode's last segment follows. 0 means the file's runtime. It is no
 	// part of the hash: every segment but the last is the same.
 	LengthMs int64
-	// Solo says one worker makes the stream, with no helpers and no two-worker
-	// share: how every re-encode is made until sharing lands. It changes no
-	// bytes, so it is no part of the hash.
-	Solo bool
-	Copy bool
+	Copy     bool
 	// ToneMap is the transfer function (PQ or HLG) of an HDR source that the
 	// encode maps to SDR BT.709, or "" for a picture left as it is. It comes from
 	// the source and never from the URL. A copy has none: it sends the picture

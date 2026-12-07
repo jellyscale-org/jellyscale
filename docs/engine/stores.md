@@ -75,6 +75,13 @@ store sends 188–208 MB per copy seek. Thirteen of a conversion restart's reque
 reads are its probes; 9 requests and 26–33 MB of them are facts about the film that never change
 (BL-20261206-seek-per-file-facts).
 
+## What a film costs a store
+
+- **Counters, in each backend's own calls.** `jellyscale_store_requests_total{location,operation,result}` counts one call of the store interface: `get` (`Open` and `ReadRange`), `put`, `stat`, `list`, `delete`, with `result` `ok`, `not_found` or `failed`. `jellyscale_store_bytes_total{location,operation}` counts the bytes a `get` reads and a `put` writes as the body moves. `location` is the location's name, so the film's locations and the made one are told apart in one scrape.
+- **A chunk check's opens are counted twice, on purpose.** Each open is a made store `get` and also `jellyscale_transcode_check_opens_total{location,result}`, which only a helper's check increments. A chunk of four makes at most four: its first and last segment, then each missing one, each asked once. The stream's own reads and a job's own opens are not in that counter.
+- **One `Put` per segment and one init `Put` per job.** On the fault-free path, the made store's `put` count equals the segments stored plus one init segment for each job that stored one. A retry re-`Put`s.
+- **Nothing yet serves `/metrics`.** The counters are kept and tested; the scrape endpoint is planned on JS-328. Until then the warning line and the job rows are what an operator reads. No measured per-film or per-stored-hour traffic is stated here yet: it needs the run in the design, which has not been made.
+
 ## Cleaning up
 
 - **One worker lists the stores per sweep period (a minute)**, however many workers run, chosen in Postgres.

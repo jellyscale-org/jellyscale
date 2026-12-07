@@ -123,7 +123,8 @@ func (remote *S3) listOne(ctx context.Context, prefix string) error {
 
 // List pages through the bucket. Each listing page already carries size and
 // ETag, so a scan costs one request per thousand objects, with no HEADs.
-func (remote *S3) List(ctx context.Context, folder string) ([]Object, []Skipped, error) {
+func (remote *S3) List(ctx context.Context, folder string) (objects []Object, skipped []Skipped, err error) {
+	defer func() { countRequest(remote.name, "list", err) }()
 	folder = strings.TrimSuffix(folder, "/")
 	if folder != "" && !validKey(folder) {
 		return nil, nil, remote.badKey()
@@ -132,12 +133,10 @@ func (remote *S3) List(ctx context.Context, folder string) ([]Object, []Skipped,
 	if folder != "" {
 		root += "/"
 	}
-	var objects []Object
-	var skipped []Skipped
 	input := &s3.ListObjectsV2Input{Bucket: &remote.bucket, Prefix: &root, EncodingType: types.EncodingTypeUrl}
 	for {
 		var page *s3.ListObjectsV2Output
-		err := remote.request(ctx, func(ctx context.Context) (err error) {
+		err = remote.request(ctx, func(ctx context.Context) (err error) {
 			page, err = remote.client.ListObjectsV2(ctx, input)
 			return err
 		})
@@ -180,7 +179,8 @@ func unquoted(etag *string) string { return strings.Trim(aws.ToString(etag), `"`
 
 // Stat asks with one HEAD, and for a key that is not there, with a one-key list
 // that tells a missing bucket from a missing key.
-func (remote *S3) Stat(ctx context.Context, key string) (Object, error) {
+func (remote *S3) Stat(ctx context.Context, key string) (object Object, err error) {
+	defer func() { countRequest(remote.name, "stat", err) }()
 	if !validKey(key) {
 		return Object{}, remote.badKey()
 	}
@@ -188,7 +188,7 @@ func (remote *S3) Stat(ctx context.Context, key string) (Object, error) {
 	defer cancel(nil)
 	objectKey := remote.objectKey(key)
 	var head *s3.HeadObjectOutput
-	err := remote.retry(ctx, bounded, func() (err error) {
+	err = remote.retry(ctx, bounded, func() (err error) {
 		head, err = remote.client.HeadObject(bounded, &s3.HeadObjectInput{Bucket: &remote.bucket, Key: &objectKey})
 		return err
 	})
@@ -213,7 +213,8 @@ func (remote *S3) Open(ctx context.Context, key string, from int64, version stri
 }
 
 // get makes one GET of byteRange, which starts at from; "" is the whole object.
-func (remote *S3) get(ctx context.Context, key string, from int64, byteRange, version string) (io.ReadCloser, Object, error) {
+func (remote *S3) get(ctx context.Context, key string, from int64, byteRange, version string) (reader io.ReadCloser, object Object, err error) {
+	defer func() { countRequest(remote.name, "get", err) }()
 	if !validKey(key) {
 		return nil, Object{}, remote.badKey()
 	}
@@ -232,7 +233,7 @@ func (remote *S3) get(ctx context.Context, key string, from int64, byteRange, ve
 	defer firstByte.Stop()
 	var output *s3.GetObjectOutput
 	var buffered *bufio.Reader
-	err := remote.retry(ctx, reading, func() (err error) {
+	err = remote.retry(ctx, reading, func() (err error) {
 		output, err = remote.client.GetObject(reading, input)
 		if err != nil {
 			return err
@@ -253,7 +254,7 @@ func (remote *S3) get(ctx context.Context, key string, from int64, byteRange, ve
 		body.Close()
 		return &whole{ReadCloser: http.NoBody, left: 1, location: remote.name}, Object{Key: key, ETag: version}, nil
 	}
-	object := Object{Key: key, Size: from + aws.ToInt64(output.ContentLength), ETag: unquoted(output.ETag)}
+	object = Object{Key: key, Size: from + aws.ToInt64(output.ContentLength), ETag: unquoted(output.ETag)}
 	if version != "" && object.ETag != version { // A store that ignored If-Match.
 		body.Close()
 		return nil, Object{}, report(&fault{kind: ErrChanged, location: remote.name, cause: "another version was answered"})
@@ -276,6 +277,7 @@ func (body *s3Body) Read(into []byte) (int, error) {
 	wait := time.AfterFunc(body.store.waitBound, func() { body.cancel(errBound) })
 	count, err := body.buffered.Read(into)
 	wait.Stop()
+	countBytes(body.store.name, "get", count)
 	switch {
 	case err == nil || err == io.EOF:
 		return count, err
@@ -299,7 +301,8 @@ func (body *s3Body) Close() error {
 
 // Put sends the body in one request. There is no bound on the whole of it: an
 // attempt that stops making progress is ended and sent again.
-func (remote *S3) Put(ctx context.Context, key string, body io.Reader) error {
+func (remote *S3) Put(ctx context.Context, key string, body io.Reader) (err error) {
+	defer func() { countRequest(remote.name, "put", err) }()
 	if !validKey(key) {
 		return remote.badKey()
 	}
@@ -317,6 +320,7 @@ func (remote *S3) Put(ctx context.Context, key string, body io.Reader) error {
 		payload := &progress{
 			ReadSeeker: io.NewSectionReader(data, start, size),
 			moved:      func() { stall.Reset(remote.stallBound) },
+			location:   remote.name,
 		}
 		_, err := remote.client.PutObject(attempt, &s3.PutObjectInput{Bucket: &remote.bucket, Key: &objectKey, Body: payload, ContentLength: &size})
 		switch {
@@ -398,21 +402,25 @@ func (source *replay) end() error {
 // progress tells when a request takes more of its body.
 type progress struct {
 	io.ReadSeeker
-	moved func()
+	moved    func()
+	location string
 }
 
 func (payload *progress) Read(into []byte) (int, error) {
 	payload.moved()
-	return payload.ReadSeeker.Read(into)
+	count, err := payload.ReadSeeker.Read(into)
+	countBytes(payload.location, "put", count)
+	return count, err
 }
 
 // Delete removes an object. S3 answers success for a key that isn't there.
-func (remote *S3) Delete(ctx context.Context, key string) error {
+func (remote *S3) Delete(ctx context.Context, key string) (err error) {
+	defer func() { countRequest(remote.name, "delete", err) }()
 	if !validKey(key) {
 		return remote.badKey()
 	}
 	objectKey := remote.objectKey(key)
-	err := remote.request(ctx, func(ctx context.Context) error {
+	err = remote.request(ctx, func(ctx context.Context) error {
 		_, err := remote.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &remote.bucket, Key: &objectKey})
 		return err
 	})

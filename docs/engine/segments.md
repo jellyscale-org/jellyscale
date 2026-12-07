@@ -41,6 +41,7 @@ From `spikes/seam/README.md`, and enforced by a test that fails if a restart dri
 
 - **Any stream replica serves segment N:** from the store, else by waiting on a running job that will reach it (within three segments of its progress), else by starting a job at N. The check-and-start runs under one lock per spec, so concurrent requests start one job.
 - **A request for segment N starts its job at N**, even below the position the viewer resumed at.
+- **A request asks the made store whether N is there** (one `Open`, a `Get`), then joins or starts a job. A helper deciding whether a chunk is made asks its first and last segments, then each missing one: at most four opens for a four-segment chunk, each asked once and counted by `jellyscale_transcode_check_opens_total` ([stores.md](stores.md)). Nothing in that decision reads the film, its keyframe index or its facts.
 - **Viewers of one spec share its segments and its jobs.** A viewer's new request replaces that viewer's previous job unless another viewer is waiting on it.
 - **A request of a playback waits at most its hold (7 s)** before it is answered to ask again; the job runs on (`internal/playback`).
 - **A job lives while someone asks.** With no request for the spec in the idle time (60 s), it ends. Stopping a viewer marks them stopped, so a request still in flight can't bring the job back, and ends at once every job nobody else watches.
@@ -96,7 +97,9 @@ Measured for JS-342 on 2026-12-06 with a 20.65 Mbps film: a five-segment seek re
 - **A helper is an ordinary job row** with three limits: it is never claimed by the worker running the viewer's own job of that spec, it never takes a worker over its capacity, and a viewer who has asked is always claimed first.
 - **A helper's failure is not the spec's.** The viewer's job makes the chunk instead, and no helper is queued for that chunk for 30 s.
 - **A helper whose viewers have gone or seeked away is stopped** within about a second, cancelled and counted on its own. Before this, one held a worker for over five minutes making segments nobody watched.
-- **A new viewer never stops a helper a watched film needs** to stay at real time. The newcomer is refused with that reason.
+- **A helper carries the output version its film's plan was made for**, not the running build's, so a worker of another version never claims it and stores nothing under the old plan's hash. With no second worker of that version no helper runs: the film's own job makes the chunk.
+- **A request never waits on a helper.** A helper serves the film's own job, never a playback; a helper's failure is retried as the film's own job's work, and a helper's stall does not end a viewer's playback ([stalls](#whose-fault-a-failed-job-is)).
+- **A waiting viewer may stop a shared film's helpers**, the fewest that make its own job fit and the furthest ahead first, never the film's own job. The stopped film's job asks again at its next beat and gets a helper when a share frees; its stored pieces stay and nothing is remade. It is told and its playback ends only if the film as a whole then falls behind real time ([workers.md](workers.md), `internal/playback`).
 - **Two workers may share a job neither holds alone** when each has 0.65 of its cost free ([workers.md](workers.md)).
 - **A copy is not chunked.** A copy's fallback encode is not chunked either.
 

@@ -91,7 +91,6 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		return nil, err
 	}
 	made = made.Framed(width, height, level, picture.Codec)
-	made.Solo = true
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,

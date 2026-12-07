@@ -298,8 +298,8 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 	other := r.costSpec(t, "hdr4k")
 	for i := range 5 {
 		reason, text := r.refusal(t, other, deviceOf(0))
-		if reason != playback.NoWorkerHoldsIt {
-			t.Fatalf("ask %d: reason %q (%s), want %s", i, reason, text, playback.NoWorkerHoldsIt)
+		if reason != playback.NoPairFastEnough {
+			t.Fatalf("ask %d: reason %q (%s), want %s", i, reason, text, playback.NoPairFastEnough)
 		}
 		if !strings.Contains(text, "3.2") || !strings.Contains(text, strconv.FormatFloat(learned, 'g', -1, 64)[:3]) {
 			t.Errorf("ask %d: the refusal %q gives the job's cost (3.2) and the capacity the worker learned (%.3f)", i, text, learned)

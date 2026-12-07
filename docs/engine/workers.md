@@ -74,8 +74,11 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 - **A play that no worker can hold is refused at once**, with the job's cost and the most any worker has free. Before this rule a job was admitted on a worker too slow for it and stalled at about 0.85 times real time.
 - **A play is refused at once when no worker of this build's output version runs** (`NoWorkerOfThisOutputVersion`), where it was offered and its job left to wait 6 s for one and fail.
 - **A job carries the output version its playback was planned on** (`Jobs.PlanSegment`), not the asking replica's, so only a worker making that output takes it; with none, its request ends as "no worker of the job's output version".
-- **Two workers may hold together a re-encode neither holds alone** when each has 0.65 of its cost free. Capacity is what a worker keeps at 1.2 times real time, so 0.65 of the cost is 0.78 of real time, which is what each worker of the slowest measured pair made alone while the pair held 1.0 together.
-- **A queued, unclaimed job counts** against the worker with most room, so two replicas don't both promise the last room.
+- **Two workers may hold together a re-encode neither holds alone** when each has 0.65 of its cost free. Capacity is what a worker keeps at 1.2 times real time, so 0.65 of the cost is 0.78 of real time, which is what each worker of the slowest measured pair made alone while the pair held 1.0 together. Admission needs a pair: once the film runs, every worker with room may help, but three slow workers are not added up.
+- **No pair of workers could hold it** is `NoPairFastEnough`, answered `machines-too-slow`: waiting cannot help. A pair that could hold it but has no room now stays `NoWorkerWithFreeCores`, answered `machines-busy`.
+- **One reservation per viewer.** A queued shared job counts 0.65 of its cost on each of the two workers it will use, not the whole cost on one and not the whole cost twice. Its own viewer's request reserves nothing more; a second viewer of the same film joins the queued job and writes no row. A job one worker holds alone counts its whole cost on that worker and nothing on another.
+- **A queued, unclaimed job counts** against the worker with most room or those two shares, so two replicas don't both promise the last room.
+- **A waiting viewer may stop a shared film's helpers**, the fewest that make its job fit and the furthest ahead first, never the film's own job. If it still does not fit it is `machines-busy`. The stopped film's job asks again at its next beat, keeps every stored piece, and its viewer is told and its playback ends only if the film as a whole then falls behind real time.
 
 ## How a worker learns what it holds
 
@@ -94,9 +97,16 @@ A worker's capacity is the cost it keeps at 1.2 times real time: **E = sum(cost 
 - **The figure counts only once it is stored**, where every replica reads it.
 - One learned figure predicted the speeds of the other x264 rows within 10 to 14% on the same worker.
 
+## When a film falls behind
+
+- **The report decides, from Postgres alone.** One sample per playback is kept on its row: the end of the run of stored pieces from the segment the viewer's last reported position is in, and the rate the film made between two samples no closer than 20 s of film. A playback ends `conversion-stopped` when the film ahead is under 20 s and the rate is under real time across at least 20 s. A dip shorter than that ends nothing, and a report that moves the position by more than the window starts a new sample, so a seek is never read as a fall-behind.
+- **The cause is written where every replica reads it.** A worker's job row carries `slow_cause` (`machine` or `store`), decided while it runs from how far ffmpeg's picture is ahead of the pieces stored, and at its end from ffmpeg's speed against the stored rate, or from a job that ended failing on the made location itself. The report's end and the stream's own end write it on the spec's record with the workers that were running. A store-caused end makes the next Play `cannot-convert-now` for 20 s; a machine-caused one refuses the same shared pair `machines-too-slow` until a worker joins or a share frees. No new reason or field.
+- **One warning line per end**, with the spec hash, the workers, the film ahead, what was made, the shortfall and the cause; `jellyscale_conversion_falls_behind_total{cause}` rises by one. No title or path is written.
+
 ## What an operator has to do
 
-- Run at least two workers, with the cost of the dearest film to spare between them.
+- Run at least two workers, with the cost of the dearest film to spare between them: each needs 0.65 of its cost free. One worker refuses a film that is too heavy for it alone `machines-too-slow`.
 - Look for `fault="this worker, not the film` in a worker's log, or `fault = 'worker'` on its rows of `transcode_jobs` (with `worker` and `error`): the worker's own machine failed those jobs, and the line says how (its working folder full, a media tool stopped, missing or broken, a limit on threads, files or memory). No film is refused for them. Films found at fault are apart, in `copy_failures` ([segments.md](segments.md)).
+- Read `jellyscale_store_requests_total{location,operation,result}` and `jellyscale_store_bytes_total{location,operation}` for the source's and the made store's traffic, and `jellyscale_transcode_check_opens_total{location,result}` for a helper's chunk checks. No process serves `/metrics` yet, so today the warning line and the job rows are the record; the scrape endpoint is planned on JS-328.
 - Give a worker a CPU request equal to its limit, in whole cores. A limit above the request lets the kernel throttle the worker when neighbours are busy, which it meets as a slow CPU it cannot plan for.
 - A worker that is to hold a 4K HDR re-encode alone needs about 4 to 5 current cores to itself. A fresh worker starts at half its limit, so one limited to 3 CPUs starts at 1.5, under the 2.08 a share of that job needs: it shares one only once it has learned up, and a worker that is to share one from its first play needs a limit that starts above 2.08, so 5 CPUs or more.
