@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Splits the integration tier into shards that CI runs side by side.
-#   shard.sh args  <i/n|rest> [<k>/<m>|alone]   the arguments for `go test`, one per line
-#   shard.sh list  <i/n|rest> [<k>/<m>|alone]   one line "<package> <test>" for each test the shard runs, sorted
-#   shard.sh count <i/n|rest> [<k>/<m>|alone]   how many tests that is
+#   shard.sh args  <i/n|rest|rest0|rest1> [<k>/<m>|alone]   the arguments for `go test`, one per line
+#   shard.sh list  <i/n|rest|rest0|rest1> [<k>/<m>|alone]   one line "<package> <test>" for each test the shard runs, sorted
+#   shard.sh count <i/n|rest|rest0|rest1> [<k>/<m>|alone]   how many tests that is
 #   shard.sh dealt                              the packages the shards i/n deal out
 # A job can run its shard as m processes at once (INTEGRATION_PROCS, test/integration.sh):
 # <k>/<m> is the share of process k, the shard's tests dealt out again by time, longest
@@ -19,7 +19,8 @@
 # new test lands somewhere on its own. The same inputs always give the same split.
 # The shard "rest" runs every other package, whole, or of the packages SHARD_PACKAGES names
 # (./dir, space-separated), those that are not dealt: a pull request's scope
-# (test/changes.sh). The lists come from the compiler
+# (test/changes.sh). A whole run splits rest into rest0 and rest1 by the same measured
+# times, each shard in a job of its own. The lists come from the compiler
 # (`go test -list`), so a new test or package lands in a shard on its own;
 # test/check-shards.sh checks that the shards add up to the whole tier.
 set -euo pipefail
@@ -27,7 +28,7 @@ cd "$(dirname "$0")/.."
 dealt=(internal/transcode)
 mode=${1:-} shard=${2:-} part=${3:-}
 [[ $mode != dealt ]] || { printf './%s\n' "${dealt[@]}"; exit 0; }
-[[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard =~ ^[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]] || {
+[[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard == rest0 || $shard == rest1 || $shard =~ ^[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]] || {
   sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
@@ -66,14 +67,18 @@ deal() {
       }
     }'
 }
-if [[ $shard == rest ]]; then
+if [[ $shard == rest* ]]; then
   # shellcheck disable=SC2086
   packages=$(go list -buildvcs=false -tags integration ${SHARD_PACKAGES:-./...} | { grep -vE "/($(IFS='|'; echo "${dealt[*]}"))\$" || true; })
   [[ -n $packages ]] || { echo "shard.sh: rest has no package${SHARD_PACKAGES:+ among $SHARD_PACKAGES}" >&2; exit 1; }
-  if [[ $mode == args && -z $part ]]; then echo "$packages"; exit 0; fi
+  if [[ $mode == args && $shard == rest && -z $part ]]; then echo "$packages"; exit 0; fi
   # shellcheck disable=SC2086
   mine=$(names $packages)
   names_rest=$mine
+  if [[ $shard != rest ]]; then
+    mine=$(deal 2 <<<"$mine" | awk -v i="${shard#rest}" '$1 == i { print $2, $3 }' | LC_ALL=C sort)
+    [[ -n $mine ]] || { echo "shard.sh: shard $shard has no tests" >&2; exit 1; }
+  fi
 else
   i=${shard%/*} n=${shard#*/}
   (( n >= 1 && i < n )) || { echo "shard.sh: $shard is not i/n with 0 <= i < n" >&2; exit 2; }
@@ -97,7 +102,7 @@ if [[ -n $part ]]; then
     [[ -n $mine ]] || { echo "shard.sh: share $part of shard $shard has no tests" >&2; exit 1; }
   fi
 fi
-if [[ $mode == args && $shard == rest ]]; then
+if [[ $mode == args && $shard == rest* ]]; then
   # A share of rest is one go test run over its packages. A name in two packages would then
   # run in both, whichever share holds it, so that is refused.
   dup=$(awk '{ print $2 }' <<<"$names_rest" | sort | uniq -d | head -1)
