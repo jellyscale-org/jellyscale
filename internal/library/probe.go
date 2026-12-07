@@ -333,7 +333,9 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			if fps := frameRate(stream.AvgFrame); fps > 0 {
 				picture.FrameRate = fps
 			}
-			if ratio := aspectRatio(stream.SampleAspect); ratio > 0 {
+			// Square is what a reading without a ratio means, so only a picture
+			// whose pixels are not square says so.
+			if ratio := aspectRatio(stream.SampleAspect); ratio > 0 && ratio != 1 {
 				picture.SampleAspectRatio = ratio
 			}
 			probe.Picture = &picture

@@ -96,6 +96,13 @@ These classes of test caused most of the failures that reached the merge queue.
 
 A failure that taught something is recorded here, under this heading, with the date, what failed, the cause and what changed. A failure seen once and not explained is recorded too, with where its logs are. Never as an executable test of the test.
 
+### 2026-12-07: the stress driver cancelled its own last Reap and counted it as an error
+
+`TestStressDriverCallsEveryOperationAtItsRate` (`internal/transcode`, shard 0of12 of run 47875383768) failed with `Reap: 1 errors on an idle database, the first: context canceled`: 1 of 49 calls, P50 1.78 ms and P99 13.94 ms against the call's 5 s bound, no step degraded, and every other operation with no error.
+
+- Cause, the test's own controller. Each reaper loop starts its Reap in a goroutine the fleet does not wait for (`stress_driver_test.go:396`), with the loop's context, which `stopLoad` cancels as the run ends (`:319`). A Reap whose tick came just before the run's deadline was still in flight when the run tore down, so it saw the parent's `context canceled`, not the call's own `deadline exceeded`. `reap` passes the caller's context to one `QueryRow` and adds neither a bound nor a cancellation of its own (`liveness.go:333`), and this branch does not change it.
+- Changed: nothing. Accepted as the run's own controller class (the product manager, JS-313). A driver that does not cancel a call it has already counted, for example by keeping in-flight calls off the teardown's context, would remove the race; none was made here.
+
 ### 2026-12-07: a slow database made every liveness look churn the pool, and a finished job's end went unrecorded
 
 `TestASlowDatabaseSetBeforeTheClaimCostsNoJobItsLeaseOrItsWorker` failed twice in the merge queue (shard 10of12), the second after the first was taken for the known runner-under-load class. The check holds every worker round trip at 1 s before the job is claimed. The liveness look is bounded at 500 ms (the lease's 1/20), so every look through the worker's pool was cancelled; pgx closes a connection whose query was cancelled, so the pool lost a connection on every look (about four a second under load). When the job's ffmpeg ended, its end write had 5 s to acquire a connection and could not: 2.005 s with an idle connection, 5.001 s with acquire=5.001 s and exec=0 s when the idle connections were discarded. The row stayed running, its lease ran out and the job was cancelled, though its ffmpeg had finished.
