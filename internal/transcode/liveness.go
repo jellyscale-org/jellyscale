@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
 	playback "jellyscale/internal/spec"
@@ -199,6 +198,49 @@ func sessionOf(ctx context.Context) string {
 // errLockLost is why a worker's jobs were stopped.
 var errLockLost = errors.New("the worker's liveness lock was lost")
 
+// lookConfig connects a liveness session's look: the pool's own, without its
+// tracer, for a look that gives up is not Postgres being away for the pool's
+// readers.
+func (w *Worker) lookConfig() *pgx.ConnConfig {
+	cfg := w.Pool.Config().ConnConfig // A copy.
+	cfg.Tracer = nil
+	return cfg
+}
+
+// lookConn is the connection a liveness session looks through. It is the
+// look's own and not the pool's: a look that gives up closes the connection it
+// was sent on, and a connection lost that way is one every other reader of the
+// pool has to wait for.
+type lookConn struct {
+	w    *Worker
+	conn *pgx.Conn
+}
+
+// get returns the connection, making one if there is none or the last ended.
+// The caller's context bounds the connect as it bounds the look.
+func (c *lookConn) get(ctx context.Context) (queryer, error) {
+	if c.conn != nil && !c.conn.IsClosed() {
+		return c.conn, nil
+	}
+	conn, err := pgx.ConnectConfig(ctx, c.w.lookConfig())
+	if err != nil {
+		return nil, err
+	}
+	c.conn = conn
+	return conn, nil
+}
+
+// close ends the connection within the look's bound.
+func (c *lookConn) close() {
+	if c.conn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), liveTiming("bound"))
+	defer cancel()
+	c.conn.Close(ctx) //nolint:errcheck
+	c.conn = nil
+}
+
 // liveness is a held liveness lock.
 type liveness struct {
 	conn *pgx.Conn
@@ -288,8 +330,8 @@ func forgotHint(id string) string { return "forgot:" + id }
 // reap forgets the dead nodes among only, or all of them when only is nil. When
 // self is set, only a snapshot in which self holds its own lock forgets anyone
 // but self: a worker that cannot see its own lock cannot see anyone's.
-func reap(ctx context.Context, pool *pgxpool.Pool, self string, forget bool, only []string) (workers []string, jobs []int64, here bool, err error) {
-	err = pool.QueryRow(ctx, `WITH dead AS (
+func reap(ctx context.Context, q queryer, self string, forget bool, only []string) (workers []string, jobs []int64, here bool, err error) {
+	err = q.QueryRow(ctx, `WITH dead AS (
 			SELECT id FROM transcode_nodes n WHERE $3 AND locked AND NOT `+lockHeld("n.id")+`
 				AND ($2 = '' OR n.id = $2 OR `+lockHeld("$2")+`)
 				AND ($5::text[] IS NULL OR n.id = ANY($5))),
@@ -390,7 +432,9 @@ func (w *Worker) waitForJobs() {
 // lock's connection ends it takes the lock again on a connection of its own and
 // looks for its row only then. The row is inserted once: putting it back would
 // let the worker renew the leases Reap cut short. seen_at is refreshed every
-// every. It returns the lock it holds at the end, if any, and the state.
+// every. Its looks go through a connection of the session's own, so a look that
+// gives up costs the pool nothing. It returns the lock it holds at the end, if
+// any, and the state.
 func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, live *liveness, cfg *pgx.ConnConfig, state liveState, roles, storeURI string, every time.Duration) (*liveness, liveState) {
 	defer func() {
 		gone, cancel := context.WithTimeout(context.WithoutCancel(held), liveTiming("deleteBound"))
@@ -403,6 +447,8 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 		w.setState(state)
 	}
 	w.setState(state)
+	look := &lookConn{w: w}
+	defer look.close()
 	check := time.NewTicker(liveTiming("lookPeriod"))
 	defer check.Stop()
 	forgotten, unsubscribe := w.Hub.Subscribe(forgotHint(w.ID))
@@ -485,7 +531,7 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 		case stRelocking:
 			// Without the lock a reap would take this worker for dead, so it only looks
 			// for its row, which another replica's reap may have taken.
-			next(w.lookForOwnRow(held, fresh != nil))
+			next(w.lookForOwnRow(held, look, fresh != nil))
 			switch state {
 			case stRowGone:
 				w.Log.Error("another replica took this worker for dead and forgot it while its lock was gone")
@@ -495,13 +541,13 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 				w.Log.Info("the worker holds its liveness lock again and its row is there; its jobs went on")
 			}
 		case stLocked:
-			next(w.look(held))
+			next(w.look(held, look))
 			confirm = nil
 			if wait := w.nextConfirmation(); wait > 0 {
 				confirm = time.After(wait)
 			}
 			if state.allows(actRefreshSeenAt) && time.Since(seen) >= every {
-				w.refreshRow(held, &seen)
+				w.refreshRow(held, look, &seen)
 			}
 		}
 		if state == stRowGone {
@@ -548,11 +594,15 @@ func (w *Worker) relock(ctx context.Context, cfg *pgx.ConnConfig, taken chan<- *
 // lookForOwnRow reads the worker's own row, which a relocking worker may and
 // a locked one need not, and says which event that is. A database that does
 // not answer is no answer.
-func (w *Worker) lookForOwnRow(held context.Context, lockBack bool) liveEvent {
+func (w *Worker) lookForOwnRow(held context.Context, look *lookConn, lockBack bool) liveEvent {
 	ctx, cancel := context.WithTimeout(held, liveTiming("bound"))
 	defer cancel()
+	q, err := look.get(ctx)
+	if err != nil {
+		return evLookFailed
+	}
 	var here bool
-	if err := w.Pool.QueryRow(ctx, "SELECT "+registeredAs("$1"), w.ID).Scan(&here); err != nil {
+	if err := q.QueryRow(ctx, "SELECT "+registeredAs("$1"), w.ID).Scan(&here); err != nil {
 		return evLookFailed
 	}
 	switch {
@@ -576,11 +626,15 @@ func (w *Worker) lookForOwnRow(held context.Context, lockBack bool) liveEvent {
 // hold. A worker can never miss an outage, for its own lock's connection ends in
 // it; a live worker takes its lock again within milliseconds, a dead one never
 // does (on two CPUs a worker once forgot a live one and stopped its ffmpeg).
-func (w *Worker) look(held context.Context) liveEvent {
+func (w *Worker) look(held context.Context, look *lookConn) liveEvent {
 	ctx, cancel := context.WithTimeout(held, liveTiming("bound"))
 	defer cancel()
+	q, err := look.get(ctx)
+	if err != nil {
+		return evLookFailed
+	}
 	forget := time.Since(w.lockLost) >= liveTiming("hold")
-	here, reaper, err := w.takeTheRole(ctx, forget)
+	here, reaper, err := w.takeTheRole(ctx, q, forget)
 	switch {
 	case err != nil:
 		return evLookFailed
@@ -592,7 +646,7 @@ func (w *Worker) look(held context.Context) liveEvent {
 		return evLooked
 	}
 	var missing []string
-	if err := w.Pool.QueryRow(ctx, `SELECT COALESCE(array_agg(id), '{}') FROM transcode_nodes n WHERE locked AND NOT `+lockHeld("n.id")).Scan(&missing); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COALESCE(array_agg(id), '{}') FROM transcode_nodes n WHERE locked AND NOT `+lockHeld("n.id")).Scan(&missing); err != nil {
 		return evLookFailed
 	}
 	now, confirmed := time.Now(), []string{}
@@ -608,7 +662,7 @@ func (w *Worker) look(held context.Context) liveEvent {
 		}
 	}
 	w.lockGone = seen
-	workers, jobs, here, err := reap(ctx, w.Pool, w.ID, forget, confirmed)
+	workers, jobs, here, err := reap(ctx, q, w.ID, forget, confirmed)
 	if err != nil {
 		return evLookFailed
 	}
@@ -634,15 +688,15 @@ func (w *Worker) look(held context.Context) liveEvent {
 // killed, stopped, cut off from the database or without a lock it can trust:
 // none of them renews. Only a worker fit to forget anyone asks for it, and it
 // asks in one statement, so that two workers asking at once get one answer.
-func (w *Worker) takeTheRole(ctx context.Context, fit bool) (here, reaper bool, err error) {
+func (w *Worker) takeTheRole(ctx context.Context, q queryer, fit bool) (here, reaper bool, err error) {
 	var mine, open bool
-	err = w.Pool.QueryRow(ctx, `SELECT `+registeredAs("$1")+`,
+	err = q.QueryRow(ctx, `SELECT `+registeredAs("$1")+`,
 			COALESCE((SELECT holder = $1 AND until > now() FROM transcode_reaper), false),
 			COALESCE((SELECT `+roleFree("")+` FROM transcode_reaper), true)`, w.ID).Scan(&here, &mine, &open)
 	if err != nil || !here || !fit || !(mine || open) {
 		return here, false, err
 	}
-	err = w.Pool.QueryRow(ctx, `INSERT INTO transcode_reaper (holder, until) VALUES ($1, now() + make_interval(secs => $2))
+	err = q.QueryRow(ctx, `INSERT INTO transcode_reaper (holder, until) VALUES ($1, now() + make_interval(secs => $2))
 		ON CONFLICT (singleton) DO UPDATE SET holder = $1, until = now() + make_interval(secs => $2)
 		WHERE transcode_reaper.holder = $1 OR `+roleFree("transcode_reaper.")+`
 		RETURNING true`, w.ID, liveTiming("reaperLease").Seconds()).Scan(new(bool))
@@ -673,12 +727,16 @@ func (w *Worker) nextConfirmation() time.Duration {
 
 // refreshRow marks the worker seen. A row that is gone was already found by
 // the look before it, in the same tick.
-func (w *Worker) refreshRow(held context.Context, seen *time.Time) {
+func (w *Worker) refreshRow(held context.Context, look *lookConn, seen *time.Time) {
 	// Bounded like a look, so a slow commit never holds the next look up; a
 	// refresh that times out is tried again at the next tick.
 	ctx, cancel := context.WithTimeout(held, liveTiming("bound"))
 	defer cancel()
-	if _, err := w.Pool.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now() WHERE id = $1", w.ID); err == nil {
+	q, err := look.get(ctx)
+	if err != nil {
+		return
+	}
+	if _, err := q.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now() WHERE id = $1", w.ID); err == nil {
 		*seen = time.Now()
 	}
 }

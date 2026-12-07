@@ -17,7 +17,7 @@ Measured on a 16-thread AMD Ryzen 7 7800X3D with 62 GB of memory, Postgres 18.6 
 | 3200 | 800 | 55 ms | 58 ms | 499% | 873 |
 | 6400 | 1600 | 5.0 s | 5.0 s | 796% | 1673 |
 
-This run predates the single reaper and the lease keeper's connection ([workers.md](workers.md)), so it overstates the liveness load and understates connections by one per worker.
+This run predates the single reaper and the lease keeper's connection ([workers.md](workers.md)), so it overstates the liveness load and understates connections by two per worker.
 
 ## The pool is the first wall, not Postgres
 
@@ -31,7 +31,7 @@ The same ladder by pool size (p99 of a request):
 
 - With a pool of 4, every call queued for a connection at 400 viewers while Postgres used a quarter of one core.
 - The engine's default is 16, which holds 800 viewers and 200 workers' traffic per process.
-- The next wall is `max_connections`: a process opens up to its pool, plus two connections per worker. A stock Postgres (100) is reached at about 45 busy workers.
+- The next wall is `max_connections`: a process opens up to its pool, plus three connections per worker. A stock Postgres (100) is reached at about 28 busy workers.
 
 ## What follows
 

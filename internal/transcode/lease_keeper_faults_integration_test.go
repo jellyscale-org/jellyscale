@@ -99,8 +99,8 @@ func TestASlowDatabaseSetBeforeTheClaimCostsNoJobItsLeaseOrItsWorker(t *testing.
 	r, w, ctx := s.r, s.workers[0], context.Background()
 	count := r.useSlowFilm(t)
 	// The pool's and the keeper's connections, before the claim. The lock's connection stays
-	// as it was: its looks are bounded at half a second and a worker whose looks
-	// all time out claims nothing, which is the liveness lock's rule and not the keeper's.
+	// as it was: looks time out at half a second, which is no event, so the worker goes on and
+	// claims the job; a look that gives up must not cost the pool a connection.
 	w.db.Delay(time.Second)
 	w.keep.Delay(time.Second)
 	t.Cleanup(func() { w.db.Delay(0); w.keep.Delay(0) })
