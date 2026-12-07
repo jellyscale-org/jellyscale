@@ -6,7 +6,7 @@ How a task gets from the plan to `main`. The lead is the session a person talks 
 
 The plan, the decisions, PRODUCT.md, PRD.md, `docs/status.md` and the designs are in the private notes checkout at `$JELLYSCALE_NOTES`, at the paths named here; changes to them are committed and pushed there, not here.
 
-The plan lives in the private notes repository and the GitHub project, not in this repository. Tasks are built in the order the plan gives, each in its own worktree. A task is one capability with its checks and its documents. Independent tasks are built side by side, but only one or two heavy jobs (a build, a whole-package test run, a measurement) run at a time on the shared machine; the rest wait.
+The plan lives in the private notes repository and the GitHub project, not in this repository. Tasks are built in the order the plan gives, each in its own worktree. A task is one capability with its checks and its documents. **Start the next task while a pull request is in CI or the merge queue, rather than waiting for its result.** If that task must follow the parked one in code, stack its branch on the parked branch and rebase it onto `main` once the parked branch lands. Independent tasks are built side by side, but only one or two heavy jobs (a build, a whole-package test run, a measurement) run at a time on the shared machine; the rest wait.
 
 Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`: a red result is fixed on `main` first.
 
@@ -15,8 +15,8 @@ Before starting a task, run `gh run list --workflow ci.yml --event schedule -L1`
 **Every other task** goes through these steps, by the `build` workflow (`.claude/workflows/build.js`) or by hand:
 
 1. **Spec.** A spec writer turns the criteria into checks and shows each fails today. It may sharpen a criterion, never weaken one. The checks are then locked.
-2. **Check.** Any design that touches sign-in, credentials, tokens, access links or who may see what is also vetted for security before it is built (D-20261206-security-vetting). One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? Check refuses, as a blocker, a spec in which a criterion has neither a check nor an entry saying why it can't be checked, and a new integration test that proves what an existing one proves. A blocker or major sends the checks back once. A blocker left after that stops the run.
-3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Disputing a locked check stops the run; the lead settles it from evidence. An implementer who finds a bug in a locked check fixes it with a blind reviewer's sign-off and reports it, and the run goes on.
+2. **Check.** Any design that touches sign-in, credentials, tokens, access links or who may see what is also vetted for security before it is built (D-20261206-security-vetting). One blind reviewer reads the design and the checks before anything is built: would each check fail on a wrong build and pass on a right one? Check refuses, as a blocker, a spec in which a criterion has neither a check nor an entry saying why it can't be checked, and a new integration test that proves what an existing one proves. A blocker or major sends the checks back once. A blocker left after that stops the run. **No build starts, by workflow or by hand, until Check has passed on the written checks.** A task built by hand gets this step too; record the verdict in the handoff before starting the builder.
+3. **Build.** One implementer works until the checks and the whole of every package it touched pass. Disputing a locked check stops the run; the lead settles it from evidence. An implementer who finds a bug in a locked check fixes it with a blind reviewer's sign-off and reports it, and the run goes on. **When the builder hands off, push the branch and open the pull request as a draft at once, so CI runs while the blind review and any fix round proceed.** The same checks run either way; the draft only starts them sooner.
 4. **Verify,** side by side:
    - **Run,** for a `strong` task: each criterion tried by hand. The checks and the whole affected packages run on the pull request.
    - **Blind review:** one adversarial reviewer tries to break it, and says whether it is in the right place and what it costs. It sees the task, the checks, the diff and the documents, never the implementer's reasoning.
@@ -49,6 +49,7 @@ A finding needs evidence that runs: a failing test, or a command with its output
 **After each task**
 
 - Mark the task done (or dropped) in the plan, in the notes repository and the GitHub project.
+- Append one line to `.results/tasks.jsonl` in the main checkout for every task merged, including a task built by hand. Its format is in `tasks/README.md` in the notes repository. A review reads this file, not the lead's log.
 - Bring the product manager, in one brief, the evidenced blockers and majors left unfixed and any untriaged issue from Octave.
 
 ## The board
