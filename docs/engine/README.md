@@ -35,7 +35,6 @@ Code in `internal/spec` and `internal/transcode` that nothing in the server call
 - [stores.md](stores.md): what local disk and S3 do differently, what reads cost, cleaning up.
 - [scale.md](scale.md): what one Postgres carries.
 - `$JELLYSCALE_NOTES/docs/engine/gaps.md`, in the private notes repository: what the engine does not do yet, or does only for some films.
-- [test-history.md](test-history.md): the test tooling of the code in the tree.
 - [../players.md](../players.md): what players were seen to do.
 
 ## Reading the code's comments

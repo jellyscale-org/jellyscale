@@ -1,20 +1,17 @@
-# Building in lanes
+# Code, contract, and migration conventions
 
-Three lanes build side by side (D-20261128-build-lanes-approved). These rules keep them from editing the same files; the tech lead decides them (D-20261128-lane-layout and its companions).
+Conventions for package ownership, API contracts, database migrations, configuration, naming, and tests.
 
-## Lanes and owners
+## Package ownership
 
-| Lane | Owns |
+| Area | Owns |
 |---|---|
 | Collection | `internal/store`, `library`, `media`, `collection`, `finding` |
 | People | `internal/people` |
-| Playback | `internal/playback` (new), `spec`, `transcode`, `subtitles` |
-| After | `internal/place` |
+| Playback & Making | `internal/playback`, `spec`, `transcode`, `subtitles` |
+| Place | `internal/place` |
 
-Playback creates `internal/place` with only recording and reading a place and its places migration. The After lane owns it from then on and may reshape both. Playback calls only those two.
-
-- Change your own packages. In another lane's, add a new file; ask the lead before changing what is there.
-- `config`, `db`, `contract`, `testenv`, `cmd`: shared. Add files named for your domain; keep edits to shared files to the line that registers them.
+- `config`, `db`, `contract`, `testenv`, `cmd`: shared packages; keep domain logic in domain packages and only wire registration in shared files.
 
 ## Code
 
@@ -61,13 +58,11 @@ A folder or bucket films are kept in is a **location** in code, configuration an
 
 ## Tests
 
-- A domain's server tests live in its package (`package <domain>_test`) and start the real server with `testenv/servertest`, each on its own database.
-- Make another domain's state through the server (its commands and operations), never by inserting its rows. Its owner provides the helper (`peopletest`, `collectiontest`) when a second domain needs it. The engine's own tests keep `librarytest`, which Collection keeps working.
-- Run one whole integration tier at a time on a machine: starved runs lose leases ([testing.md](testing.md)).
+- Domain tests live in their package (`package <domain>_test`) and follow [docs/testing.md](testing.md).
+- Construct another domain's state through its public API or exported test helper (`peopletest`, `collectiontest`, `librarytest`) rather than inserting its rows directly.
 
 ## Documents
 
-- Designs: `docs/design/JS-<n>.md`, and operator pages, one per domain under `docs/operating/`, are in the notes checkout at `$JELLYSCALE_NOTES`.
-- Edit only your domain's page under `docs/domains/`. `DOMAINS.md`, `platform.md`, `contract.md`, `ARCHITECTURE.md`, AGENTS.md and this page change through the lead.
-- `$JELLYSCALE_NOTES/docs/status.md`: add your line under your domain's heading.
-- A new dependency goes to the tech lead first. Settle `go.mod` conflicts with `go mod tidy`.
+- Keep durable architecture and domain rules in `ARCHITECTURE.md`, `DOMAINS.md`, and `docs/domains/<domain>.md`.
+- Design specs and operator guides live in the private `$JELLYSCALE_NOTES` repository.
+- Settle `go.mod` conflicts with `go mod tidy`.
