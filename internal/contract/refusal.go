@@ -30,7 +30,7 @@ func writeJSON(writer http.ResponseWriter, status int, value any) {
 func (server *Server) refuse(writer http.ResponseWriter, name, action string) {
 	item, ok := server.reasons[name]
 	if !ok {
-		LogFailure(cmp.Or(server.role, "api"), "an unexpected error at "+Location())
+		server.logFailure(cmp.Or(server.role, "api"), "an unexpected error at "+Location())
 		writeRefusal(writer, http.StatusInternalServerError, "failed", "retry")
 		return
 	}
@@ -38,5 +38,5 @@ func (server *Server) refuse(writer http.ResponseWriter, name, action string) {
 		action = item.Action
 	}
 	writeRefusal(writer, item.Status, name, action)
-	logRefusal(name)
+	server.logRefusal(name)
 }

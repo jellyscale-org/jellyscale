@@ -32,7 +32,7 @@ func (server *Server) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	if ok {
-		guard(matched.operation.OperationID, writer, func(answer http.ResponseWriter) {
+		server.guard(matched.operation.OperationID, writer, func(answer http.ResponseWriter) {
 			server.serve(matched.operation, answer, request, params)
 		})
 		return

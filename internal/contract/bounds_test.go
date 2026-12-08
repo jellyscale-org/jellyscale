@@ -435,9 +435,9 @@ func TestWriteTimeoutLogsCountedLine(t *testing.T) {
 func writeTimeoutLogsCountedLine(t *testing.T, role, named string) {
 	captureLog(t, io.Discard)
 	line := countedLine{before: "Failed a response write timed out in " + named + ": ", after: " in the last minute."}
-	logMu.Lock()
-	before := counts[line]
-	logMu.Unlock()
+	defaultCounter.mu.Lock()
+	before := defaultCounter.counts[line]
+	defaultCounter.mu.Unlock()
 
 	done := make(chan struct{})
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -477,9 +477,9 @@ func writeTimeoutLogsCountedLine(t *testing.T, role, named string) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("handler did not finish after WriteTimeout")
 	}
-	logMu.Lock()
-	after := counts[line]
-	logMu.Unlock()
+	defaultCounter.mu.Lock()
+	after := defaultCounter.counts[line]
+	defaultCounter.mu.Unlock()
 	if after <= before {
 		t.Fatalf("write timeout count did not increment (before=%d, after=%d)", before, after)
 	}
@@ -516,9 +516,9 @@ func TestUnmatchedSignInReturnPreservesCookieAndExplainsWhy(t *testing.T) {
 	}
 
 	line := countedLine{before: "Failed the provider answer's state did not match the pending sign-in in signInReturn: ", after: " in the last minute."}
-	logMu.Lock()
-	before := counts[line]
-	logMu.Unlock()
+	server.counter.mu.Lock()
+	before := server.counter.counts[line]
+	server.counter.mu.Unlock()
 
 	retRec := httptest.NewRecorder()
 	retReq := httptest.NewRequest(http.MethodGet, "https://films.example.test/api/v1/sign-in/return?state=unmatched-state&code=x", nil)
@@ -537,9 +537,9 @@ func TestUnmatchedSignInReturnPreservesCookieAndExplainsWhy(t *testing.T) {
 	if strings.TrimSpace(retRec.Body.String()) != signInEndedLine {
 		t.Fatalf("body = %q, want %q", retRec.Body.String(), signInEndedLine)
 	}
-	logMu.Lock()
-	after := counts[line]
-	logMu.Unlock()
+	server.counter.mu.Lock()
+	after := server.counter.counts[line]
+	server.counter.mu.Unlock()
 	if after <= before {
 		t.Fatalf("expected operator log cause for unmatched state (before=%d, after=%d)", before, after)
 	}
@@ -787,9 +787,9 @@ func TestHeaderTimeoutCountsOnceAndCoversReusedConnections(t *testing.T) {
 	captureLog(t, io.Discard)
 	line := countedLine{before: "Failed a request header timed out in api: ", after: " in the last minute."}
 	readCount := func() int {
-		logMu.Lock()
-		defer logMu.Unlock()
-		return counts[line]
+		defaultCounter.mu.Lock()
+		defer defaultCounter.mu.Unlock()
+		return defaultCounter.counts[line]
 	}
 
 	mux := http.NewServeMux()

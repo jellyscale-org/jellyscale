@@ -1,6 +1,7 @@
 package people
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,13 +35,36 @@ const (
 	checksAtOnce = 16
 )
 
+func (service *Service) log() *slog.Logger {
+	if service != nil && service.settings.Log != nil {
+		return service.settings.Log
+	}
+	return slog.Default()
+}
+
+func (service *Service) checkInterval() time.Duration {
+	return cmp.Or(service.settings.CheckInterval, passEvery)
+}
+
+func (service *Service) retryPause() time.Duration {
+	return cmp.Or(service.settings.RetryPause, lostRetryPause)
+}
+
+func (service *Service) answerGrace() time.Duration {
+	return cmp.Or(service.settings.AnswerGrace, answerGrace)
+}
+
+func (service *Service) storePause() time.Duration {
+	return cmp.Or(service.settings.StorePause, storePause)
+}
+
 // CheckSignIns runs the periodic check until ctx ends.
 func (service *Service) CheckSignIns(ctx context.Context) {
-	ticker := time.NewTicker(passEvery)
+	ticker := time.NewTicker(service.checkInterval())
 	defer ticker.Stop()
 	for {
 		if err := service.pass(ctx); err != nil {
-			report("Could not check the sign-ins", err)
+			service.report("Could not check the sign-ins", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -52,9 +76,9 @@ func (service *Service) CheckSignIns(ctx context.Context) {
 
 // report logs a database failure of the check. Postgres being away is already
 // logged by the pool.
-func report(message string, err error) {
+func (service *Service) report(message string, err error) {
 	if !db.IsAway(err) {
-		slog.Error(message, "cause", db.Cause(err, "the sign-in check"))
+		service.log().Error(message, "cause", db.Cause(err, "the sign-in check"))
 	}
 }
 
@@ -84,13 +108,13 @@ func (service *Service) pass(ctx context.Context) error {
 		running.Go(func() {
 			defer func() { <-slots }()
 			if err := service.checkAccount(ctx, accountID); err != nil {
-				report("Could not check a sign-in", err)
+				service.report("Could not check a sign-in", err)
 			}
 		})
 	}
 	running.Wait()
-	if time.Since(started) > passEvery {
-		slog.Warn("Account checks are delayed", "due", len(due))
+	if time.Since(started) > service.checkInterval() {
+		service.log().Warn("Account checks are delayed", "due", len(due))
 	}
 	return nil
 }
@@ -226,11 +250,11 @@ func (service *Service) checkGrant(ctx context.Context, checked grant) (again bo
 	}
 	switch verdictCode(err) {
 	case "access_denied":
-		return service.applyVerdict(ctx, checked, shutOut)
+		return service.applyVerdict(ctx, checked, service.shutOut)
 	case "invalid_grant":
 		return service.applyVerdict(ctx, checked, service.dropGrant)
 	}
-	slog.Warn("Could not check a sign-in at the provider", "account", checked.accountID, "cause", failureWords(err))
+	service.log().Warn("Could not check a sign-in at the provider", "account", checked.accountID, "cause", failureWords(err))
 	return false, service.markRenewalFailed(ctx, checked)
 }
 
@@ -268,6 +292,8 @@ func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token,
 		return nil, 0, false, err
 	}
 	oauth := service.oauth(provider)
+	pause := service.retryPause()
+	grace := service.answerGrace()
 	started := time.Now()
 	for {
 		var startOrder int64
@@ -276,10 +302,14 @@ func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token,
 			startOrder, orderKnown = service.tryGroupsOrder(ctx)
 		}
 		fresh, err := oauth.TokenSource(service.withClient(ctx), &oauth2.Token{RefreshToken: token}).Token()
-		if err == nil || verdictCode(err) != "" || time.Since(started)+lostRetryPause >= answerGrace {
+		if err == nil || verdictCode(err) != "" || time.Since(started)+pause >= grace {
 			return fresh, startOrder, orderKnown, err
 		}
-		time.Sleep(lostRetryPause)
+		select {
+		case <-ctx.Done():
+			return nil, startOrder, orderKnown, ctx.Err()
+		case <-time.After(pause):
+		}
 	}
 }
 
@@ -329,24 +359,28 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 		if ctx.Err() != nil {
 			return err
 		}
-		report("Could not store a renewed sign-in; trying again", err)
-		time.Sleep(storePause)
+		service.report("Could not store a renewed sign-in; trying again", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(service.storePause()):
+		}
 	}
 
 	if service.settings.OperatorGroup == "" {
 		if !grantPresent {
 			return nil
 		}
-		return saveAgain(ctx, func() error { return service.clearNoOperatorGroupRenewal(ctx, checked) })
+		return service.saveAgain(ctx, func() error { return service.clearNoOperatorGroupRenewal(ctx, checked) })
 	}
 	if !orderKnown {
 		if !grantPresent {
 			return nil
 		}
-		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+		service.log().Warn("Could not confirm operator status at the provider; keeping the last known answer",
 			"account", checked.accountID, "cause", "the database could not order the check")
 		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
-		return saveAgain(ctx, func() error { return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown) })
+		return service.saveAgain(ctx, func() error { return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown) })
 	}
 
 	var subject string
@@ -362,17 +396,17 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 		if !grantPresent {
 			return nil
 		}
-		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+		service.log().Warn("Could not confirm operator status at the provider; keeping the last known answer",
 			"account", checked.accountID, "cause", renewalGroupsCause(confirmErr))
 		endOrder, endOrderKnown := service.tryGroupsOrder(ctx)
-		return saveAgain(ctx, func() error { return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown) })
+		return service.saveAgain(ctx, func() error { return service.markRenewalUnconfirmed(ctx, checked, endOrder, endOrderKnown) })
 	}
 
 	endOrder, err := service.nextGroupsOrder(ctx)
 	if err != nil {
 		return err
 	}
-	return saveAgain(ctx, func() error { return service.applyRenewalGroups(ctx, checked, groups, startOrder, endOrder) })
+	return service.saveAgain(ctx, func() error { return service.applyRenewalGroups(ctx, checked, groups, startOrder, endOrder) })
 }
 
 // saveAgain runs a save of what a renewal learned again for as long as its
@@ -380,14 +414,18 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 // past the idle-in-transaction limit (25P03), or with its connection, which is
 // how a pooler passes that on. Each save is ordered against newer answers, so
 // one run twice changes nothing more.
-func saveAgain(ctx context.Context, save func() error) error {
+func (service *Service) saveAgain(ctx context.Context, save func() error) error {
 	for {
 		err := save()
 		if err == nil || !transactionEnded(err) || ctx.Err() != nil {
 			return err
 		}
-		report("Could not store what a sign-in check learned; trying again", err)
-		time.Sleep(storePause)
+		service.report("Could not store what a sign-in check learned; trying again", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(service.storePause()):
+		}
 	}
 }
 
@@ -598,12 +636,12 @@ func (service *Service) applyVerdict(ctx context.Context, checked grant, verdict
 }
 
 // shutOut ends every sign-in of a person the provider refuses.
-func shutOut(ctx context.Context, tx pgx.Tx, checked grant) (bool, error) {
+func (service *Service) shutOut(ctx context.Context, tx pgx.Tx, checked grant) (bool, error) {
 	ended, err := endSignIns(ctx, tx, checked.accountID)
 	if err != nil {
 		return false, err
 	}
-	slog.Info("The provider no longer lets a person in; their devices are signed out", "account", checked.accountID, "devices", ended)
+	service.log().Info("The provider no longer lets a person in; their devices are signed out", "account", checked.accountID, "devices", ended)
 	return false, nil
 }
 
@@ -617,5 +655,5 @@ func (service *Service) dropGrant(ctx context.Context, tx pgx.Tx, checked grant)
 	if err != nil || found {
 		return found, err
 	}
-	return shutOut(ctx, tx, checked)
+	return service.shutOut(ctx, tx, checked)
 }

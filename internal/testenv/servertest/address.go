@@ -20,6 +20,7 @@ type Address struct {
 
 	mu     sync.Mutex
 	server *Process
+	alive  func() bool
 	listen string // Where that server listens.
 }
 
@@ -51,8 +52,15 @@ func (address *Address) Serve(t *testing.T, env []string, cfg string) (*Process,
 	process, base := Serve(t, env, cfg)
 	address.mu.Lock()
 	defer address.mu.Unlock()
-	address.server, address.listen = process, strings.TrimPrefix(base, "http://")
+	address.server, address.alive, address.listen = process, nil, strings.TrimPrefix(base, "http://")
 	return process, address.URL
+}
+
+// Point directs incoming connections to an in-process listener while alive reports true.
+func (address *Address) Point(listen string, alive func() bool) {
+	address.mu.Lock()
+	defer address.mu.Unlock()
+	address.server, address.alive, address.listen = nil, alive, listen
 }
 
 // forward joins client to the server. With none running, the connection ends at
@@ -60,9 +68,9 @@ func (address *Address) Serve(t *testing.T, env []string, cfg string) (*Process,
 func (address *Address) forward(client net.Conn) {
 	defer client.Close()
 	address.mu.Lock()
-	process, listen := address.server, address.listen
+	process, alive, listen := address.server, address.alive, address.listen
 	address.mu.Unlock()
-	if process == nil || process.ended() {
+	if (process == nil || process.ended()) && (alive == nil || !alive()) {
 		return
 	}
 	server, err := net.Dial("tcp", listen)

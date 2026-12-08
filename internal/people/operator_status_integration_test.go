@@ -409,7 +409,7 @@ func checkUnconfirmedStatus(t *testing.T, issuer *scriptedIssuer, row unconfirma
 }
 
 // loggedWarning is whether a warning in the server's log names the account.
-func loggedWarning(process *servertest.Process, account string) bool {
+func loggedWarning(process apiServer, account string) bool {
 	return slices.ContainsFunc(strings.Split(process.Out().String(), "\n"), func(line string) bool {
 		return strings.Contains(line, account) && strings.Contains(line, `"level":"WARN"`)
 	})
@@ -476,6 +476,7 @@ func TestARetryDuringADatabaseOutageStillAsksAndLeavesStatusUnconfirmed(t *testi
 	t.Parallel()
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
+	deploy.answerGrace = 10 * time.Second
 	_, setup := deploy.serve()
 	credential := issuer.signInAsSubject(t, deploy.publicAddress, "outage", "first", operators)
 	setup.Kill()
@@ -548,6 +549,7 @@ func TestACheckThatOutrunsItsIntervalSaysChecksAreDelayed(t *testing.T) {
 	t.Parallel()
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
+	deploy.checkInterval = 500 * time.Millisecond
 	_, setup := deploy.serve()
 	for _, tag := range []string{"one", "two", "three"} {
 		issuer.signInAsSubject(t, deploy.publicAddress, "slow-"+tag, tag, operators)
@@ -566,9 +568,8 @@ func TestACheckThatOutrunsItsIntervalSaysChecksAreDelayed(t *testing.T) {
 	}
 	_, process := deploy.serve()
 	waitFor(t, "the three renewals", func() bool { return issuer.refreshes() >= 3 })
-	// The stall itself: longer than the interval of one minute. Nothing is judged
-	// by how long anything took.
-	time.Sleep(70 * time.Second)
+	// Hold the lock longer than the configured 500 ms interval so the finished pass reports delayed checks.
+	time.Sleep(700 * time.Millisecond)
 	if err := lock.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
 	}

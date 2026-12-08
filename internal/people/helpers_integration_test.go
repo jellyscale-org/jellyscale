@@ -46,6 +46,8 @@ type deployment struct {
 	viewers       string   // group id: who may sign in at the provider
 	operators     string   // group id: who is an operator
 	members       map[string][]string
+	checkInterval time.Duration // optional override for CheckInterval
+	answerGrace   time.Duration // optional override for AnswerGrace
 }
 
 func newDeployment(t *testing.T) *deployment {
@@ -106,15 +108,15 @@ func (deploy *deployment) outsider(name string) string {
 
 // serve starts a replica of the server on the deployment's database, at the
 // address the provider returns to, and returns that address.
-func (deploy *deployment) serve() (string, *servertest.Process) {
-	process, base := deploy.public.Serve(deploy.t, deploy.env, deploy.config)
-	return base, process
+func (deploy *deployment) serve() (string, apiServer) {
+	deploy.t.Helper()
+	return deploy.serveInProcess(deploy.config, true)
 }
 
 // replica starts one more replica of the server on the same database, on its own port.
-func (deploy *deployment) replica() (string, *servertest.Process) {
-	process, base := servertest.Serve(deploy.t, deploy.env, deploy.config)
-	return base, process
+func (deploy *deployment) replica() (string, apiServer) {
+	deploy.t.Helper()
+	return deploy.serveInProcess(deploy.config, false)
 }
 
 // operate runs an operator's command against the deployment's configuration.

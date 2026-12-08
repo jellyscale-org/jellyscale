@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"net/http"
 	"sync/atomic"
@@ -63,6 +64,11 @@ type Dependencies struct {
 	// accepted holds a lookup slot, before its lookup: a check's way to hold
 	// lookups. Nil in production.
 	LinkLookupGate func()
+	// CountWindow is how long counted failure and refusal log lines aggregate
+	// before flushing (default one minute).
+	CountWindow time.Duration
+	// Log is where counted lines are written (default slog.Default()).
+	Log *slog.Logger
 }
 
 // Server answers the contract's operations and refuses everything else.
@@ -78,7 +84,8 @@ type Server struct {
 	// returnAddresses is where a sign-in returns to, for each app value.
 	returnAddresses map[string]string
 	// links is what a stream replica keeps about playback links.
-	links *playbackLinks
+	links   *playbackLinks
+	counter *eventCounter
 }
 
 // New joins the fragments and checks that every operation has one handler and
@@ -121,7 +128,23 @@ func New(deps *Dependencies) (*Server, error) {
 		role:            deps.Role,
 		returnAddresses: returnAddresses,
 		links:           newPlaybackLinks(deps.LinkLookupGate),
+		counter:         newEventCounter(deps.CountWindow, deps.Log),
 	}, nil
+}
+
+func (server *Server) events() *eventCounter {
+	if server != nil && server.counter != nil {
+		return server.counter
+	}
+	return defaultCounter
+}
+
+func (server *Server) logFailure(operation, cause string) {
+	server.events().logFailure(operation, cause)
+}
+
+func (server *Server) logRefusal(reason string) {
+	server.events().logRefusal(reason)
 }
 
 // Ready lets the server answer operations. Before it, every request is refused

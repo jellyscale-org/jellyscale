@@ -23,15 +23,28 @@ import (
 // own, or deploy.public.Serve, at the address the provider returns to.
 type starting func(t *testing.T, env []string, cfg string) (*servertest.Process, string)
 
-// serveThroughProxy starts a replica whose database connections go through a
-// proxy of its own, and returns its address and the proxy.
+// serveThroughProxy starts an in-process replica whose database connections go
+// through a proxy of its own, and returns its address and the proxy.
 func (deploy *deployment) serveThroughProxy() (string, *testenv.DBProxy) {
 	deploy.t.Helper()
-	base, proxy, _ := deploy.startThroughProxy(servertest.Serve)
+	base, proxy, _ := deploy.serveInProcessThroughProxy(false)
 	return base, proxy
 }
 
-// startThroughProxy is serveThroughProxy that also returns the replica's process.
+func (deploy *deployment) serveInProcessThroughProxy(public bool) (string, *testenv.DBProxy, apiServer) {
+	deploy.t.Helper()
+	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
+	host, port, err := net.SplitHostPort(proxy.Addr())
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	lines := servertest.WithSetting(deploy.t, deploy.lines, "database.host", host)
+	lines = servertest.WithSetting(deploy.t, lines, "database.port", port)
+	base, rep := deploy.serveInProcess(servertest.ConfigFile(deploy.t, lines), public)
+	return base, proxy, rep
+}
+
+// startThroughProxy starts an OS-process replica through a database proxy.
 func (deploy *deployment) startThroughProxy(serve starting) (string, *testenv.DBProxy, *servertest.Process) {
 	deploy.t.Helper()
 	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
@@ -48,7 +61,7 @@ func (deploy *deployment) startThroughProxy(serve starting) (string, *testenv.DB
 // servePublicThroughProxy is serveThroughProxy at the address the provider returns to.
 func (deploy *deployment) servePublicThroughProxy() (string, *testenv.DBProxy) {
 	deploy.t.Helper()
-	base, proxy, _ := deploy.startThroughProxy(deploy.public.Serve)
+	base, proxy, _ := deploy.serveInProcessThroughProxy(true)
 	return base, proxy
 }
 

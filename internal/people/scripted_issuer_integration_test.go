@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"jellyscale/internal/testenv"
-	"jellyscale/internal/testenv/servertest"
 )
 
 // scriptedIssuer is the fake provider with each answer in the check's hands: it
@@ -361,7 +360,7 @@ func countedFailure(cause, operation string) *regexp.Regexp {
 
 // awaitCounted waits for each counted line, which the server writes when the
 // minute its first event opened has ended.
-func awaitCounted(t *testing.T, process *servertest.Process, lines ...*regexp.Regexp) {
+func awaitCounted(t *testing.T, process apiServer, lines ...*regexp.Regexp) {
 	t.Helper()
 	for _, line := range lines {
 		waitFor(t, "the log to hold "+line.String(), func() bool {
@@ -371,7 +370,7 @@ func awaitCounted(t *testing.T, process *servertest.Process, lines ...*regexp.Re
 }
 
 // wantUnlogged fails if the server's log holds any of the values.
-func wantUnlogged(t *testing.T, process *servertest.Process, values ...string) {
+func wantUnlogged(t *testing.T, process apiServer, values ...string) {
 	t.Helper()
 	out := process.Out().String()
 	for _, value := range values {
@@ -396,7 +395,7 @@ func (deploy *deployment) awaitPassOver() {
 
 // restartDue ends the replica, makes every grant due, and starts a replica whose
 // first periodic check, at its start, renews them.
-func (deploy *deployment) restartDue(old *servertest.Process, serve func() (string, *servertest.Process)) (string, *servertest.Process) {
+func (deploy *deployment) restartDue(old apiServer, serve func() (string, apiServer)) (string, apiServer) {
 	deploy.t.Helper()
 	old.Kill()
 	deploy.makeChecksDue()

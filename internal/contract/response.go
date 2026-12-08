@@ -66,14 +66,14 @@ func (answer *answerWriter) send() error {
 // guard runs one operation. A panic is named in the log and its value never
 // written. Before anything is sent it becomes a refusal from the one writer;
 // afterwards only a broken connection can tell the client the answer failed.
-func guard(operation string, final http.ResponseWriter, run func(http.ResponseWriter)) {
+func (server *Server) guard(operation string, final http.ResponseWriter, run func(http.ResponseWriter)) {
 	headers := final.Header().Clone()
 	answer := &answerWriter{final: final}
 	defer func() {
 		if recovered := recover(); recovered == nil {
 			return
 		}
-		LogFailure(operation, "a crash at "+CrashLocation())
+		server.logFailure(operation, "a crash at "+CrashLocation())
 		if answer.sent {
 			panic(http.ErrAbortHandler)
 		}
@@ -83,6 +83,6 @@ func guard(operation string, final http.ResponseWriter, run func(http.ResponseWr
 	}()
 	run(answer)
 	if err := answer.send(); err != nil {
-		LogFailure(operation, "an unexpected error at "+Location())
+		server.logFailure(operation, "an unexpected error at "+Location())
 	}
 }

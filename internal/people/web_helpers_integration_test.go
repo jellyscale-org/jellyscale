@@ -98,7 +98,7 @@ type webServer struct {
 	t       *testing.T
 	deploy  *deployment
 	issuer  *scriptedIssuer
-	process *servertest.Process
+	process apiServer
 	base    string // The server's address, where Octave Web is served.
 	sign    *atomic.Int32
 }

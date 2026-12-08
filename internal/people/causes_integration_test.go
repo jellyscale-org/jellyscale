@@ -16,7 +16,7 @@ import (
 
 // awaitLines waits until the server's log holds each line. A refused sign-in's
 // cause is counted and written when its minute ends.
-func awaitLines(t *testing.T, process *servertest.Process, lines ...string) {
+func awaitLines(t *testing.T, process apiServer, lines ...string) {
 	t.Helper()
 	waitFor(t, "the log to say "+strings.Join(lines, "; "), func() bool {
 		out := process.Out().String()
