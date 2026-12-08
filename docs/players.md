@@ -2,7 +2,7 @@
 
 Observations of real players, each with the version it was seen on. A design that depends on a player's behaviour cites a line here or adds one. Nothing here is a requirement, and a line about a player Octave doesn't use is kept only because the mechanism may recur.
 
-**Not observed at all:** Apple's AVPlayer. Any player on a real TV or phone: the Android lines below are from emulators. Safari. A converted film from jellyscale's own server in any player other than hls.js in Chromium and Firefox and Media3, and in those only as below.
+**Not observed at all:** Apple's AVPlayer. A real TV: the Android lines below are from emulators. Safari. A converted film from jellyscale's own server in any player other than hls.js in Chromium, Firefox, a real phone (one re-encoded Dolby Vision film below) and Media3, and in those only as below.
 
 ## A film jellyscale sends as it is
 
@@ -47,6 +47,16 @@ Seen on 2026-12-06 on one workstation, with the server's own api, worker and str
 - **hls.js 1.7.4 in Chromium and Firefox played through the change and through seeks across it, with no error at all** (Playwright 1.65.2's Chromium headless shell and Firefox, desktop and phone sizes, `internal/playback`, browser tier). The film was 24 s of AV1 and Opus in Matroska, sent with its picture as it is and its sound copied, AV1 again after the change. It played from 0 through the change to 14 s, seeked ahead to 20 s, then back to 6 s and through the change again to 10 s. hls.js reported no error, fatal or not, and the element no dropped frame; the level was `av01.0.00M.08` and `opus`.
 - **Media3 ExoPlayer 1.11.1 played through the change and through seeks ahead and back across it, with no load error and no player error** (the test app of `spikes/pathsecret`, HLS source, on an Android TV emulator, API 36, system image `BT2A.260319.001`, emulator 37.3.10, software rendering, through `adb reverse`; ffmpeg 9.1 on the server). The films were H.264 and AAC in Matroska, sent with the picture as it is and the sound copied (`c2.goldfish.h264.decoder`, `c2.android.aac.decoder`). A 60 s film played from 0 through the change to 26 s; Media3 had buffered all of it by then, so its seeks to 40 s and back to 6 s asked nothing new and played on. A 300 s film played through the change to 16 s, then a seek to 240 s, past Media3's buffer and the encode's reach, showed a picture about 0.2 s later from an encode the seek started there; a seek back to 236 s, one segment, started another encode there and played on across the seam at 240 s to 249 s.
 - **Not seen:** whether sound was heard, or in step, across the change or the seam (the emulator had no sound output; the sound's continuity is checked from the segments in `internal/playback`'s fallback check); Media3 on a phone emulator or real hardware; an HEVC or open-GOP film in a player; HDR.
+
+## A re-encoded Dolby Vision film on a real phone
+
+Seen on 2026-12-07 on the test installation: a 2160p HEVC Main10 Dolby Vision profile 8 film that the device could not play as it was. The server sent a 1920×1080 standard-range re-encode, with `range-not-played`, `fewer-lines` and `standard-range` in the decision line, and admitted it twice with that plan. The viewer reported that the picture looked right (no wrong colour cast), that the app showed the re-encoded size and range with the reasons, and that playback ran on. This is the owner's own eye observation on their phone, not an emulator, and no film title, personal detail or installation address is kept here.
+
+**Tone mapping on a real screen:** the same demanding HDR10+ film was refused at Play until the worker's learned capacity recovered, then played. The viewer reported that the picture looked right (no wrong colour cast), that the app showed the conversion with its reasons, and that playback ran on without a freeze. This is an owner observation on their own screen, not an emulator; no film title, personal detail or installation address is kept here.
+
+**Moving between 4K UHD films:** on 2026-12-08, the owner navigated from one 4K UHD film to another on the test installation and playback started seamlessly on each one tried. The device and app are not recorded here, and no film title or personal detail is kept.
+
+**Jumps inside a converted film:** on the same installation, a converted 4K film on a mobile browser was jumped forward several times; the first jump worked, and after a later jump the playback ended `conversion-stopped` and the next Play was refused `machines-too-slow`. The app showed generic device wording. No title, personal detail or installation address is kept here.
 
 ## A WebM or QuickTime film on Media3
 
