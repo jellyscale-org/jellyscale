@@ -1,0 +1,699 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
+	"jellyscale/internal/testenv/servertest"
+)
+
+// hdr360 is a compact 640x360 HEVC HDR10 film (cost 2.0, shared share 1.30)
+// that exercises tone-mapped shared admission without saturating 2-CPU runners.
+func hdr360(t *testing.T, color string, seconds int) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=640x360:rate=24:duration=%d", color, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400",
+		"-c:a", "aac")
+}
+
+// sdr360 is a compact 640x360 HEVC SDR film (cost 1.4, fits alone on a 1.65-core worker).
+func sdr360(t *testing.T, color string, seconds int) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=640x360:rate=24:duration=%d", color, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
+		"-map", "0:v", "-map", "1:a",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error", "-c:a", "aac")
+}
+
+// pacedFFmpeg returns a PATH env override pointing at a wrapper script that
+// paces ffmpeg's input at rate times real time (for example "0.25" or "0.60").
+func pacedFFmpeg(t *testing.T, rate string) string {
+	t.Helper()
+	real := testenv.FFmpeg(t)
+	dir := t.TempDir()
+	script := "#!/bin/sh\nexec " + real + " -readrate " + rate + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// withMadeS3Proxy puts location.made in SeaweedFS behind an HTTP reverse proxy
+// so a test can trickle or fail PUTs on the real wire without any production seam.
+func withMadeS3Proxy(t *testing.T, onPut func(http.ResponseWriter, *http.Request, *httputil.ReverseProxy)) rigOption {
+	t.Helper()
+	return func(deploy *rig) {
+		var target objectStore
+		for _, entry := range testenv.S3(t) {
+			name, uri, _ := strings.Cut(entry, "=")
+			if target.bucket == "" || name == "seaweedfs" {
+				target = parseObjectStore(t, uri)
+			}
+		}
+		if target.bucket == "" {
+			t.Fatal("the integration tier started no S3 object store")
+		}
+		upstream, err := url.Parse(target.endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := httputil.NewSingleHostReverseProxy(upstream)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut && onPut != nil {
+				onPut(w, r, proxy)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+
+		prefix := "made-" + servertest.RandomHex(t, 6)
+		remote, err := store.NewS3(store.S3Location{
+			Name: "made", Endpoint: target.endpoint, Bucket: target.bucket, Region: target.region,
+			Prefix: prefix, AccessKeyID: target.key, SecretAccessKey: target.secret,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { emptyStore(t, remote) })
+
+		deploy.lines = withoutPrefix(deploy.lines, "location.made.")
+		deploy.lines = append(deploy.lines,
+			"location.made.kind = s3",
+			"location.made.endpoint = "+srv.URL,
+			"location.made.bucket = "+target.bucket,
+			"location.made.region = "+target.region,
+			"location.made.prefix = "+prefix)
+		deploy.env = append(deploy.env,
+			"JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID="+target.key,
+			"JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY="+target.secret)
+	}
+}
+
+// tricklePut reads r.Body slowly over duration while keeping bytes moving, then
+// forwards the whole body to the real S3 store.
+func tricklePut(duration time.Duration) func(http.ResponseWriter, *http.Request, *httputil.ReverseProxy) {
+	return func(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		const steps = 25
+		step := duration / steps
+		for range steps {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(step):
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		r.ContentLength = int64(len(raw))
+		proxy.ServeHTTP(w, r)
+	}
+}
+
+// keyShape returns the recursive sorted key structure of a decoded JSON value
+// so Play responses can be checked for schema equality without comparing dynamic values.
+func keyShape(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = keyShape(val)
+		}
+		return out
+	case []any:
+		if len(x) == 0 {
+			return []any{}
+		}
+		return []any{keyShape(x[0])}
+	default:
+		return fmt.Sprintf("%T", v)
+	}
+}
+
+func (deploy *rig) reportPaused(credential, playbackID string, positionMs int64, paused bool) answer {
+	deploy.t.Helper()
+	return deploy.send(http.MethodPost, "/api/v1/playbacks/"+playbackID+"/reports", credential,
+		map[string]any{"positionMs": positionMs, "paused": paused})
+}
+
+func (deploy *rig) waitForSegments(playing converted, names []string, upTo int) {
+	deploy.t.Helper()
+	for i := 0; i <= upTo && i < len(names); i++ {
+		if got := deploy.segment(playing, names[i]); got.status != http.StatusOK {
+			deploy.t.Fatalf("segment %s: %d %s", names[i], got.status, got.body)
+		}
+	}
+}
+
+func (deploy *rig) countLog(needle string) int {
+	return strings.Count(deploy.logs(), needle)
+}
+
+func (deploy *rig) madeMsOf(playbackID string) int64 {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var got int64
+	if err := conn.QueryRow(context.Background(),
+		`SELECT COALESCE(made_ms, 0) FROM playbacks WHERE id = $1::uuid`, playbackID).Scan(&got); err != nil {
+		deploy.t.Fatal(err)
+	}
+	return got
+}
+
+func (deploy *rig) slowCauseOf() string {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var cause string
+	_ = conn.QueryRow(context.Background(),
+		`SELECT COALESCE(slow_cause, '') FROM spec_generations WHERE slow_cause <> '' ORDER BY slow_at DESC LIMIT 1`).Scan(&cause)
+	return cause
+}
+
+func (deploy *rig) slowAtOf(cause string) time.Time {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var at time.Time
+	if err := conn.QueryRow(context.Background(),
+		`SELECT slow_at FROM spec_generations WHERE slow_cause = $1 ORDER BY slow_at DESC LIMIT 1`, cause).Scan(&at); err != nil {
+		deploy.t.Fatal(err)
+	}
+	return at
+}
+
+func (deploy *rig) playedConvertedAs(credential string, request map[string]any) converted {
+	deploy.t.Helper()
+	var got converted
+	deploy.decode(deploy.play(credential, request), http.StatusCreated, &got)
+	if got.Delivery != "hls" || !hlsLink.MatchString(got.Link) || got.StreamStartMs == nil {
+		deploy.t.Fatalf("played %+v, want an HLS stream with its start", got)
+	}
+	return got
+}
+
+// Two 2.72-core workers admit a 4K HDR re-encode (cost 3.2) as shared, answer
+// the exact same Play JSON shape as a single-worker re-encode, log the shared
+// decision and capacities, survive a forward seek past the made end, and play
+// all the way through the last 20 seconds without a false fall-behind end.
+func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
+	film := hdr4k(t, "pq", 40)
+
+	// Reference Play JSON key shape from a single-worker re-encode.
+	soloRig := started(t, map[string][]byte{"Shared Tide (2004).mp4": film},
+		withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=4"))
+	soloAns := soloRig.play(soloRig.credential, map[string]any{"titleId": soloRig.filmID("Shared Tide"), "device": mp4Browser()})
+	if soloAns.status != http.StatusCreated {
+		t.Fatalf("solo play: %d %s", soloAns.status, soloAns.body)
+	}
+	var soloJSON any
+	if err := json.Unmarshal(soloAns.body, &soloJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shared pair: two 2.72-core workers (each below 3.2 alone, above 2.08 together).
+	deploy := started(t, map[string][]byte{"Shared Tide (2004).mp4": film},
+		withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=2.72"))
+	deploy.anotherWorker("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=2.72")
+	titleID := deploy.filmID("Shared Tide")
+
+	sharedAns := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
+	if sharedAns.status != http.StatusCreated {
+		t.Fatalf("shared play: %d %s", sharedAns.status, sharedAns.body)
+	}
+	var sharedJSON any
+	if err := json.Unmarshal(sharedAns.body, &sharedJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(keyShape(soloJSON), keyShape(sharedJSON)) {
+		t.Errorf("shared Play JSON shape differs from single-worker Play:\nsolo:   %#v\nshared: %#v", keyShape(soloJSON), keyShape(sharedJSON))
+	}
+	var playing converted
+	if err := json.Unmarshal(sharedAns.body, &playing); err != nil {
+		t.Fatal(err)
+	}
+	if logs := deploy.logs(); !strings.Contains(logs, "a conversion was admitted") || !strings.Contains(logs, `"how":"shared"`) {
+		t.Errorf("operator log does not record shared admission with capacities:\n%s", logs)
+	}
+
+	names := deploy.segmentNames(playing)
+	deploy.waitForSegments(playing, names, 1) // init + segment 0
+
+	// Report at 0, then seek >20 s forward past the made end (e.g. 28 s): must not end conversion-stopped.
+	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
+		t.Fatalf("report at 0: %d %s", got.status, got.body)
+	}
+	if got := deploy.report(deploy.credential, playing.ID, 28000); got.status != http.StatusNoContent {
+		t.Fatalf("report after forward seek past made end: %d %s", got.status, got.body)
+	}
+
+	// Stream through the final segment and send real reports in the last 20 s of the film:
+	// the end-of-film guard must keep playback live once every segment is made.
+	deploy.waitForSegments(playing, names, len(names)-1)
+	if got := deploy.report(deploy.credential, playing.ID, 24000); got.status != http.StatusNoContent {
+		t.Fatalf("report at 24s with full film made: %d %s", got.status, got.body)
+	}
+	time.Sleep(10 * time.Second)
+	if got := deploy.report(deploy.credential, playing.ID, 34000); got.status != http.StatusNoContent {
+		t.Fatalf("report at 34s in last 20s of finished film: %d %s", got.status, got.body)
+	}
+}
+
+// A pair that cannot keep up ends playback via real 10 s reports before the
+// viewer's buffer runs dry, writes one operator warning with cause=machine,
+// cancels the live jobs, ignores a duplicate post-end report, refuses Play with
+// machines-too-slow (and falls back to a playable sibling with chosen.because),
+// and admits again as soon as a third worker joins. When a capable pair has one
+// worker busy, Play answers machines-busy with Retry-After, never machines-too-slow.
+func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoins(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Slow Pair (2004) - 360p.mp4": hdr360(t, "navy", 80),
+	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.25")))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.25"))
+
+	titleID := deploy.filmID("Slow Pair")
+	uhd := deploy.versionOfHeight(titleID, 360)
+	uhdOnly := map[string]any{"titleId": titleID, "versionId": uhd, "device": mp4Browser()}
+
+	playing := deploy.playedConverted(uhdOnly)
+	names := deploy.segmentNames(playing)
+	// Build 24 s of contiguous made buffer (init + segments 0..5) before real-time reporting starts.
+	deploy.waitForSegments(playing, names, 6)
+
+	var stoppedPos int64
+	var stopped bool
+	for pos := int64(0); pos <= 50000; pos += 10000 {
+		ans := deploy.report(deploy.credential, playing.ID, pos)
+		if ans.status == http.StatusGone {
+			wantRefused(t, "report when slow pair fell behind", ans, http.StatusGone, "conversion-stopped", "play-again")
+			stoppedPos = pos
+			stopped = true
+			break
+		}
+		if ans.status != http.StatusNoContent {
+			t.Fatalf("report at %dms: %d %s", pos, ans.status, ans.body)
+		}
+		time.Sleep(10 * time.Second)
+	}
+	if !stopped {
+		t.Fatal("slow pair never ended playback via real 10 s reports")
+	}
+	// Told before freeze: contiguous made segments still reached past the reported position.
+	madeAtEnd := deploy.madeMsOf(playing.ID)
+	if madeAtEnd <= stoppedPos {
+		t.Errorf("ended at position %dms with made_ms=%dms; want made_ms > position (told before freeze)", stoppedPos, madeAtEnd)
+	}
+	const warnMsg = "a conversion fell behind real time and its playback ended"
+	if got := deploy.countLog(warnMsg); got != 1 {
+		t.Errorf("fall-behind warning lines = %d, want 1", got)
+	}
+	if cause := deploy.slowCauseOf(); cause != "machine" {
+		t.Errorf("spec_generations.slow_cause = %q, want machine", cause)
+	}
+	servertest.WaitUntil(t, "ended playback jobs to be cancelled", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
+	})
+
+	// Duplicate report after fall-behind end changes nothing and leaves one operator warning.
+	slowAtBefore := deploy.slowAtOf("machine")
+	wantRefused(t, "duplicate post-end report", deploy.report(deploy.credential, playing.ID, stoppedPos),
+		http.StatusGone, "conversion-stopped", "play-again")
+	if got := deploy.countLog(warnMsg); got != 1 {
+		t.Errorf("duplicate post-end report wrote extra warning line (count=%d, want 1)", got)
+	}
+	slowAtAfter := deploy.slowAtOf("machine")
+	if !slowAtAfter.Equal(slowAtBefore) {
+		t.Errorf("duplicate post-end report refreshed slow_at: %v -> %v", slowAtBefore, slowAtAfter)
+	}
+
+	// Unchanged slow pair refuses standalone 4K with machines-too-slow.
+	wantRefused(t, "Play again on unchanged slow pair", deploy.play(deploy.credential, uhdOnly),
+		http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+
+	// Adding a playable 480p sibling falls back to it with chosen.because = machines-too-slow.
+	deploy.put("Slow Pair (2004) - 480p.mp4", clip(t, ".mp4", "blue", 480))
+	deploy.rescan()
+	sd := deploy.versionOfHeight(titleID, 480)
+	var fellBack struct {
+		VersionID string `json:"versionId"`
+		Chosen    any    `json:"chosen"`
+	}
+	deploy.decode(deploy.play(deploy.credential, uhdOnly), http.StatusCreated, &fellBack)
+	if fellBack.VersionID != sd {
+		t.Errorf("sibling choice played %s, want %s", fellBack.VersionID, sd)
+	}
+	same(t, "sibling chosen", fellBack.Chosen, `{"asked":"`+uhd+`","because":"machines-too-slow"}`)
+
+	// A third worker joins: wait until all 3 are registered, then Play admits the HDR film again.
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65")
+	servertest.WaitUntil(t, "third worker to register", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked`) == 3
+	})
+	admitted := deploy.playedConverted(uhdOnly)
+	if admitted.VersionID != uhd {
+		t.Errorf("after 3rd worker joined, played %s, want %s", admitted.VersionID, uhd)
+	}
+}
+
+// A slow made store — completing slow Puts (8 s per 4 s segment, on shared
+// workers paced at 0.85x so neither worker runs >= 1x alone) — ends playback at
+// real 10 s report cadence, names the made location and cause=store in operator
+// logs, and causes Play to answer cannot-convert-now rather than machines-too-slow.
+// A refused PUT also ends conversion and answers cannot-convert-now.
+func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing.T) {
+	var mode atomic.Int32 // 0 = fast, 1 = completing 8s Put, 2 = refuse PUT with 500
+	trickle := tricklePut(8 * time.Second)
+	onPut := func(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
+		switch mode.Load() {
+		case 1:
+			trickle(w, r, proxy)
+		case 2:
+			http.Error(w, "made store refusing writes", http.StatusInternalServerError)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}
+
+	deploy := started(t, map[string][]byte{"Store Tide (2004).mp4": hdr360(t, "navy", 80)},
+		withMadeS3Proxy(t, onPut),
+		withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.85")))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.85"))
+	request := map[string]any{"titleId": deploy.filmID("Store Tide"), "device": mp4Browser()}
+
+	playing := deploy.playedConverted(request)
+	names := deploy.segmentNames(playing)
+	// Build 24 s of contiguous buffer at fast store speed (init + segments 0..5).
+	deploy.waitForSegments(playing, names, 6)
+
+	// Switch the made S3 proxy to slow trickle; drive real 10 s reports.
+	mode.Store(1)
+	var stoppedPos int64
+	var stopped bool
+	for pos := int64(0); pos <= 50000; pos += 10000 {
+		ans := deploy.report(deploy.credential, playing.ID, pos)
+		if ans.status == http.StatusGone {
+			wantRefused(t, "report when made store fell behind", ans, http.StatusGone, "conversion-stopped", "play-again")
+			stoppedPos = pos
+			stopped = true
+			break
+		}
+		if ans.status != http.StatusNoContent {
+			t.Fatalf("report at %dms: %d %s", pos, ans.status, ans.body)
+		}
+		time.Sleep(10 * time.Second)
+	}
+	if !stopped {
+		t.Fatal("slow made store never ended playback via real 10 s reports")
+	}
+	if madeAtEnd := deploy.madeMsOf(playing.ID); madeAtEnd <= stoppedPos {
+		t.Errorf("ended at %dms with made_ms=%dms; want made_ms > position", stoppedPos, madeAtEnd)
+	}
+	if logs := deploy.logs(); !strings.Contains(logs, `"cause":"store"`) || !strings.Contains(logs, `"made_location":"made"`) {
+		t.Errorf("operator log does not name cause=store and made_location=made:\n%s", logs)
+	}
+	if cause := deploy.slowCauseOf(); cause != "store" {
+		t.Errorf("spec_generations.slow_cause = %q, want store", cause)
+	}
+	// Immediate Play answers cannot-convert-now, NEVER machines-too-slow.
+	wantRefused(t, "Play while made store is slow", deploy.play(deploy.credential, request),
+		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	// Once the made store recovers and the store slow window passes, Play admits again.
+	mode.Store(0)
+	deploy.sql(`UPDATE spec_generations SET slow_at = now() - interval '2 minutes'`)
+	again := deploy.playedConverted(request)
+	if got := deploy.segment(again, names[1]); got.status != http.StatusOK {
+		t.Fatalf("segment after store recovery: %d %s", got.status, got.body)
+	}
+	// A refused PUT on an unmade segment also ends playback and makes Play answer cannot-convert-now.
+	mode.Store(2)
+	lastSeg := deploy.segment(again, names[len(names)-1])
+	wantRefused(t, "segment whose made-store PUT was refused", lastSeg, http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "report after refused PUT", deploy.report(deploy.credential, again.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	wantRefused(t, "Play after refused made-store PUT", deploy.play(deploy.credential, request),
+		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+}
+
+// A report sent after a playback has silently ended answers playback-ended
+// (never conversion-stopped), leaves ended_because='silent', and writes no
+// fall-behind warning line or slow spec record even past the 20 s window.
+func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Silent Tide (2004).mp4": sdr360(t, "navy", 60)},
+		withSeams("GOMAXPROCS=4", "JELLYSCALE_TEST_WORKER_CORES=2", "JELLYSCALE_TEST_PLAYBACK_SILENCE=3s"))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Silent Tide"), "device": mp4Browser()})
+	names := deploy.segmentNames(playing)
+	// Keep the playback live while segment 0 encodes on slow runners, then stop reporting.
+	stopKeepalive := make(chan struct{})
+	keepaliveDone := make(chan struct{})
+	go func() {
+		defer close(keepaliveDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopKeepalive:
+				return
+			case <-ticker.C:
+				_ = deploy.report(deploy.credential, playing.ID, 0)
+			}
+		}
+	}()
+	deploy.waitForSegments(playing, names, 1)
+	close(stopKeepalive)
+	<-keepaliveDone
+
+	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
+		t.Fatalf("initial report: %d %s", got.status, got.body)
+	}
+	// Stop ffmpeg so no further segments are made while waiting past both silence (3 s) and the 20 s fall-behind window.
+	pids := childFFmpegPIDs(deploy.worker.PID())
+	for _, pid := range pids {
+		_ = syscall.Kill(pid, syscall.SIGSTOP)
+	}
+	t.Cleanup(func() {
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGCONT)
+		}
+	})
+	time.Sleep(22 * time.Second)
+
+	wantRefused(t, "report after silent end", deploy.report(deploy.credential, playing.ID, 0),
+		http.StatusGone, "playback-ended", "play-again")
+	if got := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_because = 'silent'`, playing.ID); got != 1 {
+		t.Errorf("playback ended_because is not 'silent'")
+	}
+	if got := deploy.countLog("a conversion fell behind real time"); got != 0 {
+		t.Errorf("silent end wrote %d fall-behind warning lines, want 0", got)
+	}
+	if cause := deploy.slowCauseOf(); cause != "" {
+		t.Errorf("silent end wrote spec_generations.slow_cause = %q, want empty", cause)
+	}
+}
+
+// Paused playback does not accumulate shortfall across reports, and a brief
+// slowdown that recovers before the shortfall bound keeps the film playing.
+func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Pause Tide (2004).mp4": sdr360(t, "maroon", 60)},
+		withSeams("GOMAXPROCS=4", "JELLYSCALE_TEST_WORKER_CORES=2"))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Pause Tide"), "device": mp4Browser()})
+	names := deploy.segmentNames(playing)
+	deploy.waitForSegments(playing, names, 2) // init + segments 0, 1
+
+	// Pause ffmpeg via SIGSTOP on the worker's child processes and send paused reports past 20 s.
+	pids := childFFmpegPIDs(deploy.worker.PID())
+	for _, pid := range pids {
+		_ = syscall.Kill(pid, syscall.SIGSTOP)
+	}
+	t.Cleanup(func() {
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGCONT)
+		}
+	})
+	for i := range 3 {
+		if got := deploy.reportPaused(deploy.credential, playing.ID, 4000, true); got.status != http.StatusNoContent {
+			t.Fatalf("paused report %d: %d %s", i, got.status, got.body)
+		}
+		if i < 2 {
+			time.Sleep(10 * time.Second)
+		}
+	}
+	// Unpause ffmpeg and resume playback: brief dip recovers and next segment returns 200.
+	for _, pid := range pids {
+		_ = syscall.Kill(pid, syscall.SIGCONT)
+	}
+	if got := deploy.report(deploy.credential, playing.ID, 4000); got.status != http.StatusNoContent {
+		t.Fatalf("report on resume: %d %s", got.status, got.body)
+	}
+	if got := deploy.segment(playing, names[3]); got.status != http.StatusOK {
+		t.Fatalf("segment after recovery: %d %s", got.status, got.body)
+	}
+}
+
+// Two 1.65-core workers at 0.60x each keep an HDR film (cost 2.0, share 1.30)
+// up together (1.20x). A newcomer (SDR cost 1.4 <= 1.65) takes room from Film A's
+// helper on W2 without stopping Film A's own job on W1; Film A alone on W1 (0.60x)
+// falls behind at real 10 s report cadence and ends before freeze; while the
+// newcomer holds W2, Play answers machines-busy; once the newcomer leaves, Play
+// resumes Film A at its last place with stored segments intact.
+func TestGiveUpStopsOnlyHelpersAndResumesAtLastPlaceWhenRoomReturns(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Giveup Film (2004).mp4":   hdr360(t, "navy", 80),
+		"Newcomer Film (2004).mp4": sdr360(t, "olive", 80),
+	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.60")))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.60"))
+
+	filmA := deploy.filmID("Giveup Film")
+	filmB := deploy.filmID("Newcomer Film")
+	reqA := map[string]any{"titleId": filmA, "device": mp4Browser()}
+
+	playingA := deploy.playedConverted(reqA)
+	namesA := deploy.segmentNames(playingA)
+	// Build 28 s of contiguous buffer (init + segments 0..6) while both workers share Film A.
+	deploy.waitForSegments(playingA, namesA, 7)
+
+	// Newcomer plays Film B (cost 1.4, fits alone on the partner worker): must take helper room only.
+	secondUser := deploy.signInSecondPerson()
+	playingB := deploy.playedConvertedAs(secondUser, map[string]any{"titleId": filmB, "device": mp4Browser()})
+	if got := deploy.segment(playingB, deploy.segmentNames(playingB)[1]); got.status != http.StatusOK {
+		t.Fatalf("newcomer first segment: %d %s", got.status, got.body)
+	}
+	// Film A's own job must not have been cancelled by the newcomer.
+	if cancelledOwn := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT helper AND state = 'cancelled' AND COALESCE(spec->>'ToneMap', '') <> ''`); cancelledOwn != 0 {
+		t.Errorf("newcomer cancelled %d of Film A's own jobs, want 0", cancelledOwn)
+	}
+
+	// Keep newcomer alive while driving Film A's real 10 s reports: alone at 0.60x, A falls behind and ends before freeze.
+	var stoppedPos int64
+	var stopped bool
+	for pos := int64(0); pos <= 60000; pos += 10000 {
+		_ = deploy.report(secondUser, playingB.ID, 0)
+		ans := deploy.report(deploy.credential, playingA.ID, pos)
+		if ans.status == http.StatusGone {
+			wantRefused(t, "Film A after losing helper", ans, http.StatusGone, "conversion-stopped", "play-again")
+			stoppedPos = pos
+			stopped = true
+			break
+		}
+		if ans.status != http.StatusNoContent {
+			t.Fatalf("Film A report at %dms: %d %s", pos, ans.status, ans.body)
+		}
+		time.Sleep(10 * time.Second)
+	}
+	if !stopped {
+		t.Fatal("Film A did not end after losing its helper worker")
+	}
+	if madeAtEnd := deploy.madeMsOf(playingA.ID); madeAtEnd <= stoppedPos {
+		t.Errorf("Film A ended at %dms with made_ms=%dms; want made_ms > position", stoppedPos, madeAtEnd)
+	}
+
+	// While newcomer still holds the partner worker, Play for Film A answers machines-busy with Retry-After.
+	busyAns := deploy.play(deploy.credential, reqA)
+	wantRefused(t, "Film A while newcomer holds partner", busyAns, http.StatusServiceUnavailable, "machines-busy", "retry")
+	if retryAfter(busyAns) < 1 {
+		t.Errorf("machines-busy Retry-After = %q, want >= 1", busyAns.header.Get("Retry-After"))
+	}
+
+	// Snapshot stored segment files before resuming.
+	beforeFiles := storedSegmentNames(t, deploy.madePath())
+
+	// Newcomer ends: room returns and Film A resumes at its last reported place.
+	if got := deploy.end(secondUser, playingB.ID); got.status != http.StatusNoContent {
+		t.Fatalf("end Film B: %d %s", got.status, got.body)
+	}
+	servertest.WaitUntil(t, "Film B job to finish stopping", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
+	})
+	resumed := deploy.playedConverted(reqA)
+	if resumed.StartMs != stoppedPos {
+		t.Errorf("resumed Film A startMs = %d, want last reported place %d", resumed.StartMs, stoppedPos)
+	}
+	afterFiles := storedSegmentNames(t, deploy.madePath())
+	for _, f := range beforeFiles {
+		if !containsStr(afterFiles, f) {
+			t.Errorf("stored segment %s disappeared across give-up and resume", f)
+		}
+	}
+}
+
+func childFFmpegPIDs(parentPID int) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, entry := range entries {
+		var pid int
+		if _, err := fmt.Sscanf(entry.Name(), "%d", &pid); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		raw := string(stat)
+		closeParen := strings.LastIndex(raw, ")")
+		if closeParen < 0 || !strings.Contains(raw[:closeParen], "ffmpeg") {
+			continue
+		}
+		var state string
+		var ppid int
+		if _, err := fmt.Sscanf(raw[closeParen+2:], "%s %d", &state, &ppid); err == nil && ppid == parentPID {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func storedSegmentNames(t *testing.T, root string) []string {
+	t.Helper()
+	var names []string
+	_ = filepath.WalkDir(filepath.Join(root, "segments"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".mp4") {
+			rel, _ := filepath.Rel(root, p)
+			names = append(names, rel)
+		}
+		return nil
+	})
+	sort.Strings(names)
+	return names
+}
+
+func containsStr(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}

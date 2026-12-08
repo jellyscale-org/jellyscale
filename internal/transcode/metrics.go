@@ -41,6 +41,12 @@ var (
 	conversionStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_stalls_total",
 		Help: "Re-encodes that made no segment for the stall limit while their worker lived: counted when the stall is the film's own, which refuses it after three at one place."}, []string{"counted"})
+	checkOpens = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_transcode_check_opens_total",
+		Help: "Made-store Stat checks made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
+	fallBehindEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_playback_fall_behind_total",
+		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine or store)."}, []string{"cause"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -52,11 +58,14 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds}
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
 func CountFallback() { copyFallbacks.Inc() }
+
+// CountFallBehind counts a playback ended because its conversion fell behind real time.
+func CountFallBehind(cause string) { fallBehindEnds.WithLabelValues(cause).Inc() }
 
 func countReaped(workers []string, jobs []int64) {
 	reaped.WithLabelValues("workers").Add(float64(len(workers)))

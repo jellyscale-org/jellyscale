@@ -232,7 +232,8 @@ func diskObject(key string, info fs.FileInfo) Object {
 }
 
 // Stat describes the file at key. A folder or a link is not a file.
-func (location *Posix) Stat(ctx context.Context, key string) (Object, error) {
+func (location *Posix) Stat(ctx context.Context, key string) (object Object, err error) {
+	defer func() { countRequest(location.Name, "stat", err) }()
 	if !validKey(key) {
 		return Object{}, location.fail(location.badKey())
 	}
@@ -254,7 +255,8 @@ type openFile struct {
 }
 
 // Open reads key from an offset to the end the file has when it is opened.
-func (location *Posix) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, Object, error) {
+func (location *Posix) Open(ctx context.Context, key string, from int64, version string) (reader io.ReadCloser, object Object, err error) {
+	defer func() { countRequest(location.Name, "get", err) }()
 	if !validKey(key) {
 		return nil, Object{}, location.fail(location.badKey())
 	}
@@ -320,6 +322,7 @@ func (body *diskBody) Read(into []byte) (int, error) {
 	buffer := body.buffer[:len(into)]
 	count, err := onDisk(body.ctx, body.location, func() (int, error) { return body.file.Read(buffer) }, nil)
 	copy(into, buffer[:count])
+	countBytes(body.location.Name, "get", int64(count))
 	if err != nil && err != io.EOF {
 		body.failed = body.location.fail(err)
 		return count, body.failed
@@ -331,7 +334,8 @@ func (body *diskBody) Close() error { return body.file.Close() }
 
 // Put writes to a temporary file and renames it, so that a reader sees the old
 // file or the new one, never part of either.
-func (location *Posix) Put(ctx context.Context, key string, body io.Reader) error {
+func (location *Posix) Put(ctx context.Context, key string, body io.Reader) (err error) {
+	defer func() { countRequest(location.Name, "put", err) }()
 	if !validKey(key) {
 		return location.fail(location.badKey())
 	}
@@ -350,7 +354,7 @@ func (location *Posix) Put(ctx context.Context, key string, body io.Reader) erro
 	}
 	defer location.remove(context.WithoutCancel(ctx), temp.object.Key)
 	defer temp.file.Close()
-	if err := location.write(ctx, temp.file, body); err != nil {
+	if err = location.write(ctx, temp.file, body); err != nil {
 		return err
 	}
 	_, err = onRoot(ctx, location, func(root *os.Root) (struct{}, error) {
@@ -368,7 +372,9 @@ func (location *Posix) write(ctx context.Context, file *os.File, body io.Reader)
 		}
 		count, readErr := body.Read(buffer)
 		if count > 0 {
-			if _, err := onDisk(ctx, location, func() (int, error) { return file.Write(buffer[:count]) }, nil); err != nil {
+			written, err := onDisk(ctx, location, func() (int, error) { return file.Write(buffer[:count]) }, nil)
+			countBytes(location.Name, "put", int64(written))
+			if err != nil {
 				return location.fail(err)
 			}
 		}
@@ -422,11 +428,12 @@ func createInDir(ctx context.Context, root *os.Root, dir string) (openFile, erro
 
 // Delete removes the file, and each folder above it that leaves empty, so swept
 // transcode specs and their generations don't leave a folder each.
-func (location *Posix) Delete(ctx context.Context, key string) error {
+func (location *Posix) Delete(ctx context.Context, key string) (err error) {
+	defer func() { countRequest(location.Name, "delete", err) }()
 	if !validKey(key) {
 		return location.fail(location.badKey())
 	}
-	_, err := onRoot(ctx, location, func(root *os.Root) (struct{}, error) {
+	_, err = onRoot(ctx, location, func(root *os.Root) (struct{}, error) {
 		found, info, err := lookup(root, key)
 		if absent(err) {
 			return struct{}{}, nil
@@ -454,7 +461,8 @@ func (location *Posix) Delete(ctx context.Context, key string) error {
 
 // List walks the folder tree. The version is made of a file's size and time,
 // which survive a rename, so a moved file can keep its title.
-func (location *Posix) List(ctx context.Context, folder string) ([]Object, []Skipped, error) {
+func (location *Posix) List(ctx context.Context, folder string) (objects []Object, skipped []Skipped, err error) {
+	defer func() { countRequest(location.Name, "list", err) }()
 	folder = strings.TrimSuffix(folder, "/")
 	if folder != "" && !validKey(folder) {
 		return nil, nil, location.fail(location.badKey())
@@ -465,7 +473,7 @@ func (location *Posix) List(ctx context.Context, folder string) ([]Object, []Ski
 	}
 	defer root.Close()
 	walk := &diskWalk{ctx: ctx, location: location, root: root}
-	if err := walk.start(folder); err != nil {
+	if err = walk.start(folder); err != nil {
 		return nil, nil, location.fail(err)
 	}
 	slices.SortFunc(walk.objects, func(first, second Object) int { return strings.Compare(first.Key, second.Key) })

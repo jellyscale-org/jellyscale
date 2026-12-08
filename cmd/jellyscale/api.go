@@ -78,7 +78,9 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.People = signIns
-	playbacks := &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence), Making: &transcode.Jobs{Pool: pool}}
+	storeFailing := seam("STORE_FAILING", playback.StoreFailing)
+	playbacks := &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence),
+		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing}, StoreFailing: storeFailing}
 	dependencies.Playback = playbacks
 
 	fillSortFacts(context.Background(), pool)

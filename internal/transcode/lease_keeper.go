@@ -87,10 +87,11 @@ func (id leaseID) table() int {
 // leasedJob is what the keeper knows of a job whose lease it keeps. Its fields
 // below the line are the keeper's, under its mu.
 type leasedJob struct {
-	id     leaseID
-	keeper *leaseKeeper
-	cancel context.CancelCauseFunc // Ends the job's work.
-	speed  func() (float64, bool)  // The job's measured speed, for GET /Sessions; nil for a subtitle job.
+	id        leaseID
+	keeper    *leaseKeeper
+	cancel    context.CancelCauseFunc // Ends the job's work.
+	speed     func() (float64, bool)  // The job's measured speed, for GET /Sessions; nil for a subtitle job.
+	slowCause func() string           // "store" when the made location is slowing the job, else ""; nil for a subtitle job.
 	// lost says why the job is no longer this worker's, asking on q.
 	lost func(ctx context.Context, q queryer) string
 	// Beats gets a value after each renewal the job's heartbeat sent: true when
@@ -141,9 +142,10 @@ func (w *Worker) keeperConfig() *pgx.ConnConfig {
 // when its work ends.
 func (w *Worker) keepJobLease(ctx context.Context, job claimed, wake <-chan struct{}) (context.Context, *leasedJob) {
 	return w.keeper().keep(ctx, &leasedJob{
-		id:    leaseID{id: job.ID},
-		speed: func() (float64, bool) { return w.measuredSpeed(job) },
-		lost:  func(ctx context.Context, q queryer) string { return lostReason(ctx, q, job) },
+		id:        leaseID{id: job.ID},
+		speed:     func() (float64, bool) { return w.measuredSpeed(job) },
+		slowCause: func() string { return job.uploads.slowCause(job.progress) },
+		lost:      func(ctx context.Context, q queryer) string { return lostReason(ctx, q, job) },
 	}, wake)
 }
 
@@ -616,7 +618,7 @@ func (k *leaseKeeper) closeConn(conn **pgx.Conn) {
 // for its spec lately.
 func (k *leaseKeeper) renewTranscodes(ctx context.Context, q queryer, jobs []*leasedJob, skipLocked bool) (map[leaseID]bool, error) {
 	w := k.w
-	ids, speeds := make([]int64, len(jobs)), make([]float64, len(jobs))
+	ids, speeds, causes := make([]int64, len(jobs)), make([]float64, len(jobs)), make([]string, len(jobs))
 	for i, job := range jobs {
 		ids[i], speeds[i] = job.id.id, -1 // Negative: no speed to store.
 		if job.speed != nil {
@@ -624,16 +626,20 @@ func (k *leaseKeeper) renewTranscodes(ctx context.Context, q queryer, jobs []*le
 				speeds[i] = value
 			}
 		}
+		if job.slowCause != nil {
+			causes[i] = job.slowCause()
+		}
 	}
 	rows, err := q.Query(ctx, `UPDATE transcode_jobs j SET lease_expires_at = now() + make_interval(secs => $3),
-			encode_speed = CASE WHEN s.speed >= 0 THEN s.speed ELSE j.encode_speed END
+			encode_speed = CASE WHEN s.speed >= 0 THEN s.speed ELSE j.encode_speed END,
+			slow_cause = s.cause
 		FROM (SELECT id FROM transcode_jobs
 			WHERE id = ANY($1::bigint[]) AND worker = $2 AND state = 'running' AND lease_expires_at > now() AND `+registeredAs("$2")+`
-			`+lockClause(skipLocked)+`) mine, unnest($1::bigint[], $5::float8[]) AS s(id, speed)
+			`+lockClause(skipLocked)+`) mine, unnest($1::bigint[], $5::float8[], $6::text[]) AS s(id, speed, cause)
 		WHERE j.id = mine.id AND s.id = mine.id
 		RETURNING j.id, EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
 			AND v.last_seen_at > now() - make_interval(secs => $4))`,
-		pgx.QueryExecModeExec, ids, w.ID, w.lease().Seconds(), w.idle().Seconds(), speeds)
+		pgx.QueryExecModeExec, ids, w.ID, w.lease().Seconds(), w.idle().Seconds(), speeds, causes)
 	if err != nil {
 		return nil, err
 	}

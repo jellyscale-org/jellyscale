@@ -1,0 +1,324 @@
+package transcode
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	playback "jellyscale/internal/spec"
+)
+
+// A film that fell behind is remembered on its spec's record: the workers that
+// were running it, and whether the machines or the made location looked like
+// the cause. Play reads it so an unchanged slow pair is not admitted again at
+// once, and a made location that could not keep up answers cannot-convert-now
+// until its window passes.
+
+// storeFailureWindow is how long a store-caused record refuses Play: the same
+// 20 s a playback's made location is judged failing over.
+const storeFailureWindow = 20 * time.Second
+
+func (j *Jobs) storeFailing() time.Duration {
+	if j.StoreFailing > 0 {
+		return j.StoreFailing
+	}
+	return storeFailureWindow
+}
+
+// slowPutHold keeps slow-Put evidence across completing slow Puts so a
+// heartbeat between two slow Puts does not clear slow_cause during the 20 s
+// fall-behind window.
+const slowPutHold = 25 * time.Second
+
+// uploadWatch tracks a running job's made-store Put activity alongside ffmpeg's
+// progress. The lease keeper reads it on every heartbeat on its own connection,
+// so a Put that blocks the upload loop never starves recording slow_cause.
+type uploadWatch struct {
+	mu             sync.Mutex
+	now            func() time.Time
+	putStarted     time.Time
+	lastSlowPutAt  time.Time
+	putTotal       time.Duration
+	storedSegments int
+	ffmpegDone     bool
+	storeFailed    bool
+}
+
+func newUploadWatch() *uploadWatch {
+	return &uploadWatch{now: time.Now}
+}
+
+func (u *uploadWatch) beginPut() {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.putStarted = u.now()
+	u.mu.Unlock()
+}
+
+func (u *uploadWatch) endPut(madeStoreErr bool) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	now := u.now()
+	if !u.putStarted.IsZero() {
+		dur := now.Sub(u.putStarted)
+		u.putTotal += dur
+		if dur >= time.Duration(playback.SegmentSeconds)*time.Second {
+			u.lastSlowPutAt = now
+		}
+		u.putStarted = time.Time{}
+	}
+	if madeStoreErr {
+		u.storeFailed = true
+	}
+	u.mu.Unlock()
+}
+
+func (u *uploadWatch) noteStored() {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.storedSegments++
+	u.mu.Unlock()
+}
+
+func (u *uploadWatch) noteFFmpegDone() {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.ffmpegDone = true
+	u.mu.Unlock()
+}
+
+// isStoreSlow reports whether the made location is holding this job below real
+// time: a made-store Put failed, a Put is in flight or recently completed in at
+// least one segment's duration (works for both solo and <1x shared workers, and
+// stays warm between completing slow Puts), or cumulative Put time alone exceeds
+// the film duration stored while ffmpeg kept up. A slow CPU or a stalled ffmpeg
+// spends milliseconds in Put and never trips this.
+func (u *uploadWatch) isStoreSlow(p *progress) bool {
+	if u == nil {
+		return false
+	}
+	u.mu.Lock()
+	now := u.now()
+	failed := u.storeFailed
+	ffmpegDone := u.ffmpegDone
+	stored := u.storedSegments
+	total := u.putTotal
+	lastSlow := u.lastSlowPutAt
+	var inFlight time.Duration
+	if !u.putStarted.IsZero() {
+		inFlight = now.Sub(u.putStarted)
+		total += inFlight
+	}
+	u.mu.Unlock()
+	if failed {
+		return true
+	}
+	segDur := time.Duration(playback.SegmentSeconds) * time.Second
+	if inFlight >= segDur || (!lastSlow.IsZero() && now.Sub(lastSlow) < slowPutHold) {
+		return true
+	}
+	var speed float64
+	var hasSpeed, paused bool
+	if p != nil {
+		speed, hasSpeed = p.speed()
+		paused = p.pausedValue() != 0
+	}
+	ffmpegKeepingUp := ffmpegDone || paused || (hasSpeed && speed >= 1)
+	storedFilm := float64(stored) * playback.SegmentSeconds
+	return total >= 2*segDur && total.Seconds() > storedFilm && ffmpegKeepingUp
+}
+
+// slowCause is what the worker writes to transcode_jobs.slow_cause on each
+// heartbeat: "store" when the made location is slowing the job, else "".
+func (u *uploadWatch) slowCause(p *progress) string {
+	if u.isStoreSlow(p) {
+		return "store"
+	}
+	return ""
+}
+
+// recordSlow writes the spec's record in one statement: the workers that ran
+// the film across the falling-behind span (excluding any worker taken away by
+// another spec or whose helper was cancelled for a newcomer), and the cause.
+// cause overrides detection when the caller already knows it (e.g. store from a
+// failing made location); "" reads transcode_jobs.slow_cause across running
+// jobs and jobs that ended during the span (since).
+func recordSlow(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash, cause string, since *time.Time, fallbackWindow time.Duration) (string, []string, error) {
+	if fallbackWindow <= 0 {
+		fallbackWindow = storeFailureWindow
+	}
+	var written string
+	var workers []string
+	err := q.QueryRow(ctx, `WITH span AS (
+			SELECT COALESCE($3::timestamptz, now() - $4::bigint * interval '1 millisecond') AS since
+		)
+		INSERT INTO spec_generations AS g (spec_hash, generation, slow_workers, slow_cause, slow_at)
+		VALUES ($1, 0,
+			ARRAY(
+				SELECT DISTINCT j.worker FROM transcode_jobs j, span
+				WHERE j.spec_hash = $1 AND j.worker IS NOT NULL
+					AND (j.state = 'running' OR (j.state = 'done' AND j.ended_at >= span.since))
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = j.worker AND o.spec_hash <> $1 AND o.state = 'running' AND o.lease_expires_at > now())
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs c WHERE c.spec_hash = $1 AND c.worker = j.worker AND c.helper AND c.state = 'cancelled' AND c.error = 'a new viewer needed its slot' AND c.ended_at >= span.since)
+			),
+			CASE WHEN $2 <> '' THEN $2
+				WHEN EXISTS (SELECT 1 FROM transcode_jobs, span WHERE spec_hash = $1 AND slow_cause = 'store' AND (state = 'running' OR ended_at >= span.since)) THEN 'store'
+				ELSE 'machine' END,
+			now())
+		ON CONFLICT (spec_hash) DO UPDATE SET slow_workers = EXCLUDED.slow_workers,
+			slow_cause = EXCLUDED.slow_cause, slow_at = now()
+		RETURNING slow_cause, slow_workers`, hash, cause, since, fallbackWindow.Milliseconds()).Scan(&written, &workers)
+	return written, workers, err
+}
+
+// MakeSlow records that a playback of the spec ended because it fell behind.
+func (j *Jobs) MakeSlow(ctx context.Context, hash, cause string) (string, []string, error) {
+	return recordSlow(ctx, j.Pool, hash, cause, nil, j.storeFailing())
+}
+
+// MakeSlowIn is MakeSlow in the caller's transaction, so a report's end and its
+// spec record land together. since is when the falling-behind span began.
+func (j *Jobs) MakeSlowIn(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash, cause string, since time.Time) (string, []string, error) {
+	var ptr *time.Time
+	if !since.IsZero() {
+		ptr = &since
+	}
+	return recordSlow(ctx, q, hash, cause, ptr, j.storeFailing())
+}
+
+// MadeRun is the end, as a segment number, of the contiguous run of stored
+// pieces from segment from: a piece counts as stored if any job of the spec
+// recorded it (start_segment up to next_segment, the film's own job and its
+// helpers alike), and the first gap ends the run. ok is false when nothing
+// covers from. It reads no film and no store.
+func (j *Jobs) MadeRun(ctx context.Context, hash string, from int) (end int, ok bool, err error) {
+	return madeRun(ctx, j.Pool, hash, from)
+}
+
+// MadeRunIn is MadeRun in the caller's transaction so Report never opens a
+// second pool connection while holding a row lock.
+func (j *Jobs) MadeRunIn(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, hash string, from int) (end int, ok bool, err error) {
+	return madeRun(ctx, q, hash, from)
+}
+
+func madeRun(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, hash string, from int) (end int, ok bool, err error) {
+	rows, err := q.Query(ctx, `SELECT start_segment, next_segment FROM transcode_jobs
+		WHERE spec_hash = $1 AND next_segment > start_segment`, hash)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	type piece struct{ start, next int }
+	var pieces []piece
+	for rows.Next() {
+		var at piece
+		if err := rows.Scan(&at.start, &at.next); err != nil {
+			return 0, false, err
+		}
+		pieces = append(pieces, at)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	end, covered := from, false
+	for {
+		extended := false
+		for _, at := range pieces {
+			if at.start <= end && end < at.next {
+				end, covered, extended = at.next, true, true
+			}
+		}
+		if !extended {
+			return end, covered, nil
+		}
+	}
+}
+
+// StoreCaused says whether this playback's own non-helper job for any of hashes
+// ended within window with slow_cause = 'store'.
+func (j *Jobs) StoreCaused(ctx context.Context, playSessionID string, hashes ...string) (string, bool) {
+	var specHash, cause string
+	err := j.Pool.QueryRow(ctx, `SELECT j.spec_hash, j.slow_cause FROM transcode_jobs j
+		JOIN transcode_viewers v ON v.job_id = j.id AND v.spec_hash = j.spec_hash
+		WHERE j.spec_hash = ANY($1::text[]) AND j.state = 'failed' AND NOT j.helper
+			AND v.play_session_id = $3
+			AND j.ended_at > now() - $2::bigint * interval '1 millisecond'
+		ORDER BY j.ended_at DESC LIMIT 1`,
+		hashes, j.storeFailing().Milliseconds(), playSessionID).Scan(&specHash, &cause)
+	return specHash, err == nil && cause == "store"
+}
+
+type slowRecord struct {
+	workers     []string
+	cause       string
+	storeActive bool
+}
+
+func readSlow(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash string, storeWindow time.Duration) (slowRecord, error) {
+	var record slowRecord
+	err := q.QueryRow(ctx, `SELECT slow_workers, slow_cause,
+			slow_cause = 'store' AND slow_at IS NOT NULL AND slow_at > now() - $2::bigint * interval '1 millisecond'
+		FROM spec_generations WHERE spec_hash = $1`, hash, storeWindow.Milliseconds()).
+		Scan(&record.workers, &record.cause, &record.storeActive)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return record, err
+	}
+	return record, nil
+}
+
+// applySlow refuses a Play the spec's record says should not be tried again
+// yet: a made location that could not keep up answers StoreCannotKeepUp within
+// its window (judged on Postgres's clock); a machine-caused end refuses a
+// shared arrangement whose every worker is already named by the record, so Play
+// answers machines-too-slow instead of re-admitting the same slow pair in a
+// loop, while a new worker, a worker whose room returned after being taken
+// away, or a one-worker play is admitted at once.
+func (j *Jobs) applySlow(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash string, admission Admission) Admission {
+	record, err := readSlow(ctx, q, hash, j.storeFailing())
+	if err != nil || record.cause == "" {
+		return admission
+	}
+	switch record.cause {
+	case "store":
+		if record.storeActive {
+			admission.Reason = playback.StoreCannotKeepUp
+			admission.Text = "the made location could not keep up with this film's last playback, and is given time to recover"
+		}
+		return admission
+	case "machine":
+		if admission.Reason != "" || admission.How != AdmittedShared || len(record.workers) == 0 {
+			return admission
+		}
+		if slices.ContainsFunc(admission.Workers, func(worker string) bool { return !slices.Contains(record.workers, worker) }) {
+			return admission // A worker not in the slow arrangement may help.
+		}
+		admission.Reason = playback.NoWorkerHoldsIt
+		admission.Text = "the workers that held this film's last playback could not keep up, so the same pair is not tried again until another worker can help"
+		return admission
+	}
+	return admission
+}

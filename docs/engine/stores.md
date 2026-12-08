@@ -75,6 +75,22 @@ store sends 188–208 MB per copy seek. Thirteen of a conversion restart's reque
 reads are its probes; 9 requests and 26–33 MB of them are facts about the film that never change
 (BL-20261206-seek-per-file-facts).
 
+One shared 4K HDR HEVC re-encode (60 s synthetic source, 38.57 Mbps, 275.87 MiB, 17.36 GB/h), two
+2.72-core workers paced at 0.85× real time (3 jobs: 1 main + 2 helpers across both workers), two
+viewers watching all 15 segments (measured 2026-12-08 via `jellyscale_store_requests_total`,
+`jellyscale_store_bytes_total`, and `jellyscale_transcode_check_opens_total`):
+
+| Backend | Source `get` (req / MiB / ratio / GB/h) | Made `put` (req / MiB / GB/h) | Made `get` (ok + not_found / MiB / GB/h) | Check opens (ok + not_found / bytes read) |
+|---|---|---|---|---|
+| Local disk | 20 / 723.93 / 2.63× / 45.55 | 18 / 89.17 / 5.61 | 62 + 183 / 178.33 / 11.22 | 28 + 169 / 0 |
+| SeaweedFS | 20 / 725.52 / 2.63× / 45.65 | 18 / 89.10 / 5.61 | 60 + 183 / 178.20 / 11.21 | 26 + 169 / 0 |
+| Garage | 20 / 699.12 / 2.54× / 43.99 | 18 / 89.22 / 5.61 | 64 + 183 / 178.44 / 11.23 | 30 + 169 / 0 |
+
+Check opens use `Stat` (`HEAD` on object storage, zero body bytes transferred). Source reads are 2.54×–2.63× the film's size (44.0–45.7 GB/h at 38.6 Mbps)
+because every restart/helper job opens the interleaved MP4 source twice (video and audio inputs for
+exact audio join alignment) plus probes and read-ahead past the 16 s chunk boundary. Not measured: a
+full two-hour film end to end (the GB/h rates scale linearly from the 60 s run).
+
 ## Cleaning up
 
 - **One worker lists the stores per sweep period (a minute)**, however many workers run, chosen in Postgres.

@@ -236,6 +236,8 @@ type claimed struct {
 	Start int
 	// Generation is the spec's when the job was made, the only one it writes into (spec_generations).
 	Generation int
+	// OutputVersion is the plan's output version from the job row; helpers carry it too.
+	OutputVersion int
 	// Helper says the job is a helper (helpers.go): it belongs to all the
 	// spec's viewers, and its limit follows the furthest of them.
 	Helper bool
@@ -244,8 +246,16 @@ type claimed struct {
 	// it while its job went on.
 	lockEpoch int64
 
-	progress *progress  // How fast ffmpeg goes; set by Run.
-	lease    *leasedJob // Keeps the job's lease; set by run.
+	progress *progress    // How fast ffmpeg goes; set by Run.
+	uploads  *uploadWatch // Made-store Put activity; set by run.
+	lease    *leasedJob   // Keeps the job's lease; set by run.
+}
+
+func (c claimed) outputVersion() int {
+	if c.OutputVersion > 0 {
+		return c.OutputVersion
+	}
+	return playback.OutputVersion
 }
 
 // defaultLease is the lease a job gets unless the worker is told another, and
@@ -392,8 +402,8 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
-			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation)
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
+			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
 		}
@@ -474,6 +484,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// From here the keeper cancels ctx when the job is no longer to be run, and
 	// the job's every stage, a fetch or a call that hangs included, ends with it.
 	job.lockEpoch = w.lockEpoch.Load()
+	job.uploads = newUploadWatch()
 	ctx, job.lease = w.keepJobLease(ctx, job, preempted)
 	ctx = withTurn(ctx, job.lease)
 	defer job.lease.stop()
@@ -532,11 +543,19 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// A fresh context: ctx may be why we stopped.
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	slow := ""
+	var storedErr *storeError
+	if (errors.As(err, &storedErr) && storedErr.uri == w.SegmentsURI) || job.uploads.isStoreSlow(job.progress) {
+		slow = "store"
+	} else if state == "failed" {
+		slow = "machine"
+	}
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
 	if _, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
-		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, '')
-		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault); err != nil {
+		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, ''),
+			slow_cause = CASE WHEN $7 <> '' THEN $7 ELSE slow_cause END
+		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault, slow); err != nil {
 		log.Error("recording the end of a transcode job failed", "error", err)
 	}
 	// A copy or re-encode that fails for the film's own reason is counted against
@@ -1100,6 +1119,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					return fromStore(source.AssetStoreURI, feed.cause())
 				}
 				if err == nil {
+					job.uploads.noteFFmpegDone()
 					// ffmpeg exits like this with its working folder full too: nothing more of the run is stored.
 					if lost := playlistKept(dir); lost != nil {
 						return lost
@@ -1131,8 +1151,16 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					return nil // The caller starts the run for the next segment.
 				}
 				// A cut input can end exactly between two segments, leaving no
-				// partial one to notice.
+				// partial one to notice. When the length was only estimated and the
+				// ticker already uploaded the last real segment before ffmpeg exited,
+				// checkLast still judges that last uploaded segment as the film's end.
 				if next < layout.Count() && !caughtUp {
+					if job.Spec.Estimated {
+						if estimatedEnd, checkErr := checkLast(dir, next-1, layout, true); checkErr == nil && estimatedEnd {
+							log.Info("the film's length was estimated: its picture ended before the length the file gave, and the last segment is the film's own end", "segment", next-1)
+							return nil
+						}
+					}
 					return fmt.Errorf("%w: ffmpeg stopped after segment %d of %d: %s", errEndedEarly, next-1, layout.Count(), stderr.String())
 				}
 				return nil
@@ -1482,7 +1510,11 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 				return err
 			}
 		}
-		return w.put(ctx, key, file)
+		job.uploads.beginPut()
+		err = w.put(ctx, key, file)
+		var storedErr *storeError
+		job.uploads.endPut(errors.As(err, &storedErr) && storedErr.uri == w.SegmentsURI)
+		return err
 	}
 	if n == job.Start {
 		if err := put(pieceKey(job.Hash, job.Generation, -1), filepath.Join(filepath.Dir(name), "init.mp4"), "ftyp", "moov"); err != nil {
@@ -1505,6 +1537,7 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 		// A copied run can have many segments waiting; don't keep storing them.
 		return fmt.Errorf("%w: %s", errInterrupted, lostReason(ctx, w.Pool, job))
 	}
+	job.uploads.noteStored()
 	Notify(ctx, w.Pool, segmentHint(job.Hash))
 	return nil
 }
@@ -1632,12 +1665,25 @@ func (w *Worker) soundEndOf(ctx context.Context, hash string, generation, n int)
 }
 
 func (w *Worker) stored(ctx context.Context, hash string, generation, n int) bool {
-	body, _, err := w.Segments.Open(ctx, pieceKey(hash, generation, n), 0, "")
-	if err != nil {
-		return false
+	_, err := w.Segments.Stat(ctx, pieceKey(hash, generation, n))
+	return err == nil
+}
+
+// checkStored is stored for a chunk check (firstMissing), using Stat (HEAD on
+// object storage) so zero bytes of any piece are read, and counting each check
+// in jellyscale_transcode_check_opens_total by location and result.
+func (w *Worker) checkStored(ctx context.Context, hash string, generation, n int) bool {
+	_, err := w.Segments.Stat(ctx, pieceKey(hash, generation, n))
+	result := "ok"
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrNotFound):
+		result = "not_found"
+	default:
+		result = "failed"
 	}
-	body.Close()
-	return true
+	checkOpens.WithLabelValues(w.SegmentsURI, result).Inc()
+	return err == nil
 }
 
 // tail keeps the end of what ffmpeg says, which is where the reason is.

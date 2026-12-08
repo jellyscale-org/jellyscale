@@ -11,11 +11,10 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-044, D-046, D-050: admission by what the workers with room keep at real time, alone or together, and the
-// rule that a viewer already watching at real time is never taken under it by a newcomer. Rows stand for workers as
-// the cluster sees them: transcode_nodes.cores is the worker's capacity in reference cores (what the worker declared or assumed), and a new column, transcode_nodes.no_helpers, says the worker's jobs ask for no helpers
-// (transcodeHelpers false), which a replica must read to know whether a play can be shared. The names the build adds:
-// that column, playback.CoresHeldByWatchedFilm, and a refusal's words that carry the cost and the most any worker has.
+// Rows stand for workers as the cluster sees them: transcode_nodes.cores is the worker's capacity in reference cores
+// (what the worker declared or assumed), and transcode_nodes.no_helpers says the worker's jobs ask for no helpers
+// (transcodeHelpers false), which a replica reads to know whether a play can be shared. A refusal's words carry the
+// cost and the most any worker has.
 //
 // A 4K tone mapped re-encode costs 3.2 cores. A worker throttled to 0.85 times real time on it alone has 0.85 * 3.2 =
 // 2.72 reference cores. Two such workers kept it at 1.0x with helpers (docs/transcoding.md), a
@@ -184,95 +183,43 @@ func (r *rig) sharedPlay(t *testing.T) (spec playback.Spec, viewerJob, helper in
 	return spec, viewerJob, helper, watcher
 }
 
-// A new viewer whose job fits only by stopping a helper that a watched job needs to stay at real time is refused
-// within seconds with the reason of its own, whatever the newcomer costs, and the helper is not stopped, neither by
-// the refusal nor by a stream replica's segment request that queues the job (the same rule for both). Once the first
-// viewer stops, the same play is admitted on its first PlaybackInfo. Today the newcomer is admitted and the helper
-// stopped.
-func TestANewViewerWhoFitsOnlyByStoppingAWatchedFilmsHelperIsRefusedAndTheHelperStays(t *testing.T) {
-	// In this state (the viewer's 3.2 job on a, its helper on b, both at 2.72) stopping the helper makes a 1080p SDR
-	// newcomer fit on b, so the reason is the held film's. It does not make a 3.2 newcomer fit: b alone has 2.72, and a
-	// has 2.72 - 3.2 for a partner. That is plain shortage: no worker here holds 3.2 alone even with nothing else
-	// running, so the reason is NoWorkerHoldsIt (machines-too-slow at Play) and the helper-held reason must not relabel it
-	// (the 4K state that does fit by stopping is in the next test).
-	for kind, want := range map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerHoldsIt} {
-		t.Run(kind, func(t *testing.T) {
-			r := newRig(t, nil)
-			_, viewer, helper, watcher := r.sharedPlay(t)
-			newcomer := r.costSpec(t, kind)
-			reason, text := r.refusal(t, newcomer, "device-2")
-			if reason != want {
-				t.Fatalf("the newcomer's reason is %q (%s), want %s", reason, text, want)
-			}
-			if want == playback.CoresHeldByWatchedFilm && !strings.Contains(strings.ToLower(text), "watch") {
-				t.Errorf("the words %q do not say the cores are held by a film another viewer is watching", text)
-			}
-			// A stream replica's request for the same play: refused, and no helper stopped or delayed.
-			_, _, _ = r.jobs(t).ensure(context.Background(), newcomer, newcomer.Hash(), psid(1), 0, 0)
-			for name, id := range map[string]int64{"the helper": helper, "the viewer's job": viewer} {
-				if got := r.state(t, id); got != "running" {
-					t.Errorf("%s is %s after the newcomer was refused", name, got)
-				}
-			}
-			if n := r.count(t, fmt.Sprintf("SELECT count(*) FROM transcode_jobs WHERE spec_hash = '%s' AND state IN ('queued','running')", newcomer.Hash())); n != 0 {
-				t.Errorf("a refused play left %d live jobs", n)
-			}
-			// The first viewer stops: the same play is admitted at its next PlaybackInfo.
-			if err := r.jobs(t).Stop(context.Background(), r.user, watcher, "", ""); err != nil {
-				t.Fatal(err)
-			}
-			if reason, text := r.refusal(t, newcomer, "device-2"); reason != "" {
-				t.Errorf("after the first viewer stopped, the same play is refused (%s): %s", reason, text)
-			}
-		})
-	}
-}
-
-// What a watched film holds is judged from the ledger, per watched spec, and not from a helper row alone: it was seen that
-// the second viewer arrive with both workers holding helpers of the first (its own job had made its chunk), and with
-// the helper just finished. A helper row, or a running viewer job of a worker too small for it, are two states of one
-// hold. In each the newcomer is refused with the held reason, and nothing is stopped, queued or delayed. Mutants:
-// "held = a helper whose spec has a running non-helper job on a worker with capacity under its cost" (fails the
-// first), "held = a live helper row" (fails the second). Today each newcomer is admitted and any helper stopped.
-func TestAWatchedFilmsHoldDoesNotDependOnWhichRowsAreLive(t *testing.T) {
-	type state struct {
-		name  string
-		setup func(t *testing.T, r *rig, spec playback.Spec)
-		// The reason each newcomer gets: stopping a helper makes the 4K one fit only where both workers' cores are the
-		// helpers' (then two free workers hold it together).
-		want map[string]string
-	}
-	for _, st := range []state{
-		{"helpers only, on both workers (the viewer's own job has made its chunk)", func(t *testing.T, r *rig, spec playback.Spec) {
-			r.addJob(t, spec, "done", "a", false, 0)
-			r.addJob(t, spec, "running", "a", true, 0)
-			r.addJob(t, spec, "running", "b", true, 0)
-		}, map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.CoresHeldByWatchedFilm}},
-		{"the viewer's job running, no helper row, the last helper done", func(t *testing.T, r *rig, spec playback.Spec) {
-			r.addJob(t, spec, "running", "a", false, 0)
-			r.addJob(t, spec, "done", "b", true, 0)
-		}, map[string]string{"sdr1080": playback.CoresHeldByWatchedFilm, "hdr4k": playback.NoWorkerHoldsIt}},
-	} {
-		for _, kind := range []string{"sdr1080", "hdr4k"} {
-			t.Run(st.name+"/"+kind, func(t *testing.T) {
-				r := newRig(t, nil)
-				r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
-				r.addNode(t, "b", sharedCapacity, playback.OutputVersion)
-				spec := r.costSpec(t, "hdr4k")
-				r.watchedBy(t, spec, "device-1")
-				st.setup(t, r, spec)
-				before := r.stringOf(t, "SELECT string_agg(id || ':' || state, ',' ORDER BY id) FROM transcode_jobs")
-				newcomer := r.costSpec(t, kind)
-				if reason, text := r.refusal(t, newcomer, "device-2"); reason != st.want[kind] {
-					t.Fatalf("the newcomer's reason is %q (%s), want %s", reason, text, st.want[kind])
-				}
-				_, _, _ = r.jobs(t).ensure(context.Background(), newcomer, newcomer.Hash(), psid(1), 0, 0)
-				if after := r.stringOf(t, "SELECT string_agg(id || ':' || state, ',' ORDER BY id) FROM transcode_jobs"); after != before {
-					t.Errorf("a refused newcomer changed the jobs: %s, was %s", after, before)
-				}
-			})
+// A waiting viewer whose job fits by stopping a shared film's helper is
+// admitted and stops only the helper, never the film's own job. A waiting
+// viewer that cannot fit even without helpers is refused as busy (since a pair
+// could hold it) and stops nothing.
+func TestAWaitingViewerTakesOnlyTheHelpersItNeedsAndNeverTheFilmsOwnJob(t *testing.T) {
+	t.Run("sdr1080 takes the helper on worker b and leaves the film's own job on worker a", func(t *testing.T) {
+		r := newRig(t, nil)
+		_, viewer, helper, _ := r.sharedPlay(t)
+		newcomer := r.costSpec(t, "sdr1080")
+		if reason, text := r.refusal(t, newcomer, "device-2"); reason != "" {
+			t.Fatalf("the newcomer was refused (%s): %s", reason, text)
 		}
-	}
+		if _, _, err := r.jobs(t).ensure(context.Background(), newcomer, newcomer.Hash(), psid(1), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.state(t, helper); got != "cancelled" {
+			t.Errorf("the helper is %s, want cancelled to make room for the waiting viewer", got)
+		}
+		if got := r.state(t, viewer); got != "running" {
+			t.Errorf("the film's own job is %s, want running (a waiting viewer never stops it)", got)
+		}
+	})
+	t.Run("a second hdr4k cannot fit while worker a holds the first film's own job and is busy", func(t *testing.T) {
+		r := newRig(t, nil)
+		_, viewer, helper, _ := r.sharedPlay(t)
+		newcomer := r.costSpec(t, "hdr4k")
+		reason, text := r.refusal(t, newcomer, "device-2")
+		if reason != playback.NoWorkerWithFreeCores {
+			t.Fatalf("reason %q (%s), want %s (the pair could hold it, just busy now)", reason, text, playback.NoWorkerWithFreeCores)
+		}
+		if got := r.state(t, helper); got != "running" {
+			t.Errorf("the helper is %s after a refusal, want running", got)
+		}
+		if got := r.state(t, viewer); got != "running" {
+			t.Errorf("the film's own job is %s, want running", got)
+		}
+	})
 }
 
 // The first viewer's own seek is never refused for that play's own helpers: its job is replaced (the old one is

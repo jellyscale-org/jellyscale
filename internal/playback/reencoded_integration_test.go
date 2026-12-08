@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"jellyscale/internal/testenv"
+	"jellyscale/internal/testenv/servertest"
 )
 
 // hdr1080 is an HEVC film in HDR10, 1920×1080, of the seconds asked, with one
@@ -395,6 +396,10 @@ func TestAnEstimatedLengthEndingEightSecondsEarlyIsANormalEnd(t *testing.T) {
 	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {
 		t.Fatalf("a segment within the real picture: %d %s", got.status, got.body)
 	}
+	// Wait for ffmpeg's exit and final job row so logs and failure tables reflect the finished run.
+	servertest.WaitUntil(t, "estimated-length transcode job to finish", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
+	})
 	if deploy.count(`SELECT count(*) FROM copy_failures`) != 0 || deploy.count(`SELECT count(*) FROM conversion_stalls`) != 0 {
 		t.Error("a normal end on an estimated length was counted against the film")
 	}

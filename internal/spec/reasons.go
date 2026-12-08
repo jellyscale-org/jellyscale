@@ -16,18 +16,17 @@ const (
 	// Why a transcode cannot be given: the refusals of PlaybackInfo, and the fallbacks that play the file as it is instead.
 	NoWorkerRunning       = "NoWorkerRunning"
 	NoWorkerWithFreeCores = "NoWorkerWithFreeCores"
-	// NoWorkerHoldsIt: no running worker could hold the job alone even with
-	// nothing else on it, so Play says machines-too-slow rather than busy.
+	// NoWorkerHoldsIt: no running worker, and no pair of workers for a
+	// shareable re-encode, could hold the job even with nothing else on them,
+	// so Play says machines-too-slow rather than busy.
 	NoWorkerHoldsIt             = "NoWorkerHoldsIt"
+	StoreCannotKeepUp           = "StoreCannotKeepUp"
 	TranscodeStoreMismatch      = "TranscodeStoreMismatch"
 	RememberedFailure           = "RememberedFailure"
 	WorkersAtCopyBound          = "WorkersAtCopyBound"
 	NoWorkerOfThisOutputVersion = "NoWorkerOfThisOutputVersion"
 	NoTranscodeStore            = "NoTranscodeStore"
 	NoProbedDuration            = "NoProbedDuration"
-	// CoresHeldByWatchedFilm: the cores the play needs are held by a film another viewer is watching, a play that runs on
-	// helpers (D-046): the newcomer would fit only by stopping them, which would take that viewer under real time.
-	CoresHeldByWatchedFilm = "CoresHeldByWatchedFilm"
 )
 
 // Reasons is the whole vocabulary of the decision line, its counters and TranscodeReasons: Jellyfin's names where it has
@@ -38,8 +37,8 @@ func Reasons() []string {
 		"SecondaryAudioNotSupported", "VideoProfileNotSupported", "VideoLevelNotSupported", "VideoResolutionNotSupported",
 		"InterlacedVideoNotSupported", "AudioChannelsNotSupported", "ContainerBitrateExceedsLimit", "VideoRangeTypeNotSupported",
 		KeyframeIndexUnusable, BitrateUnknownUnderCap, VideoRangeNotCopyable, VideoRangeUnknown,
-		NoWorkerRunning, NoWorkerWithFreeCores, NoWorkerHoldsIt, TranscodeStoreMismatch, RememberedFailure,
-		WorkersAtCopyBound, NoWorkerOfThisOutputVersion, NoTranscodeStore, NoProbedDuration, CoresHeldByWatchedFilm,
+		NoWorkerRunning, NoWorkerWithFreeCores, NoWorkerHoldsIt, StoreCannotKeepUp, TranscodeStoreMismatch, RememberedFailure,
+		WorkersAtCopyBound, NoWorkerOfThisOutputVersion, NoTranscodeStore, NoProbedDuration,
 	}
 }
 

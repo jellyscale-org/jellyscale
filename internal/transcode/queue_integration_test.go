@@ -296,27 +296,48 @@ func TestShutdownInterruptsRatherThanFinishesOrFails(t *testing.T) {
 func TestShutdownDuringStartupIsNotAFailure(t *testing.T) {
 	r := newRig(t, nil)
 	started, release := make(chan struct{}), make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	var wid string
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	stop := r.worker(t, func(w *Worker) {
+		wid = w.ID
+		// Keep the background asset sweep off w.Media so started fires only when the job opens its film.
+		w.NoAssetSweep = true
 		w.Media = func(string) (store.Store, error) {
-			close(started)
+			startOnce.Do(func() { close(started) })
 			<-release
 			return nil, errors.New("late failure")
 		}
 	})
-	go r.fetch(t, r.jobs(t), psid(0), 0) //nolint:errcheck
+	fetchCtx, cancelFetch := context.WithCancel(context.Background())
+	fetchDone := make(chan struct{})
+	j := r.jobs(t)
+	go func() {
+		defer close(fetchDone)
+		if err := j.Watch(fetchCtx, r.viewer(psid(0)), r.hash, 0); err == nil {
+			_, _ = bytesOf(j.Segment(fetchCtx, r.spec, r.hash, r.viewer(psid(0)), 0, 0))
+		}
+	}()
+	t.Cleanup(func() {
+		cancelFetch()
+		<-fetchDone
+	})
 	<-started
 	done := make(chan struct{})
 	go func() {
 		stop()
 		close(done)
 	}()
-	time.Sleep(200 * time.Millisecond)
-	close(release)
+	// Wait until shutdown has cancelled the worker's context and released its liveness lock before unblocking w.Media.
+	waitFor(t, "worker shutdown to begin", 5*time.Second, func() bool { return !r.locked(wid) })
+	releaseOnce.Do(func() { close(release) })
 	<-done
+	cancelFetch()
+	<-fetchDone
 	// The still-waiting fetch may have queued a replacement by now. The job
 	// that was starting is the first one; that is the one shutdown must have
 	// cancelled, not failed. An unqualified read can return either row.
-	starting := mustScalar(t, r, "SELECT id::text FROM transcode_jobs ORDER BY id LIMIT 1")
+	starting := mustScalar(t, r, "SELECT min(id)::text FROM transcode_jobs WHERE spec_hash = '"+r.hash+"'")
 	if state := mustScalar(t, r, "SELECT state FROM transcode_jobs WHERE id = "+starting); state != "cancelled" {
 		t.Fatalf("a job cut short while starting is %s", state)
 	}

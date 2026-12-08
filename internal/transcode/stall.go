@@ -111,12 +111,27 @@ func (w *Worker) noteStall(ctx context.Context, job claimed, segment int, counte
 	}
 	// The place is the segment's start on the version's own clock.
 	startMs := int64(segment) * 1000 * spec.SegmentSeconds
-	_, err := w.Pool.Exec(ctx, `INSERT INTO conversion_stalls (copy_id, token, start_ms)
+	var attempts int
+	err := w.Pool.QueryRow(ctx, `INSERT INTO conversion_stalls (copy_id, token, start_ms)
 		SELECT id, $2, $3 FROM media_sources WHERE id = $1::uuid
-		ON CONFLICT (copy_id, token, start_ms) DO UPDATE SET attempts = conversion_stalls.attempts + 1, stalled_at = now()`,
-		job.Spec.Source, job.Spec.ETag, startMs)
-	if err != nil {
+		ON CONFLICT (copy_id, token, start_ms) DO UPDATE SET attempts = conversion_stalls.attempts + 1, stalled_at = now()
+		RETURNING attempts`,
+		job.Spec.Source, job.Spec.ETag, startMs).Scan(&attempts)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		log.Error("remembering a counted stall failed", "error", err)
+		return
+	}
+	if attempts >= stallAttempts && job.Helper {
+		// The third counted stall at one place refuses the film for this
+		// revision and ends its playback, even when it was a helper that
+		// stalled there.
+		if _, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'failed',
+				error = 'the film kept stalling at one place and was stopped three times there', ended_at = now()
+			WHERE spec_hash = $1 AND NOT helper AND state IN ('queued', 'running')`, job.Hash); err != nil {
+			log.Error("ending a stalled film's job failed", "error", err)
+			return
+		}
+		Notify(ctx, w.Pool, segmentHint(job.Hash))
 	}
 }
 

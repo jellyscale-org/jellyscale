@@ -203,7 +203,7 @@ func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.R
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs)
+	err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
 	if err != nil {
 		server.refusePlayback(writer, "reportPlayback", err)
 		return
