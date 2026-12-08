@@ -48,6 +48,19 @@ type deployment struct {
 	members       map[string][]string
 }
 
+// fastCheckEnv configures short periodic-check and retry timings so tests
+// exercise the real renewal and backoff paths without sleeping wall-clock minutes.
+func fastCheckEnv(base []string) []string {
+	env := slices.Clone(base)
+	return append(env,
+		"JELLYSCALE_TEST_CHECK_EVERY=100ms",
+		"JELLYSCALE_TEST_RETRY_PAUSE=50ms",
+		"JELLYSCALE_TEST_RETRY_LIMIT=3",
+		"JELLYSCALE_TEST_STORE_PAUSE=50ms",
+		"JELLYSCALE_TEST_COUNT_WINDOW=200ms",
+	)
+}
+
 func newDeployment(t *testing.T) *deployment {
 	t.Helper()
 	db := servertest.NewDatabase(t)
@@ -58,7 +71,7 @@ func newDeployment(t *testing.T) *deployment {
 	deploy.public = servertest.HoldPublicAddress(t)
 	deploy.publicAddress = deploy.public.URL
 	deploy.client, deploy.secret = provider.CreateClient(deploy.publicAddress+"/api/v1/sign-in/return", deploy.viewers)
-	deploy.env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", deploy.secret)
+	deploy.env = fastCheckEnv(servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", deploy.secret))
 	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", deploy.publicAddress)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", provider.Issuer)

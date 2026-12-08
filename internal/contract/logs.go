@@ -3,6 +3,7 @@ package contract
 import (
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,6 +23,16 @@ var (
 	counts = map[countedLine]int{}
 )
 
+// countWindow returns the aggregation window for counted log lines.
+func countWindow() time.Duration {
+	if raw := os.Getenv("JELLYSCALE_TEST_COUNT_WINDOW"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return time.Minute
+}
+
 // countEvent counts one event of a line. The first opens a minute, and when it
 // ends the line is written once with every event of that minute.
 // shortcut: a process that stops loses its open minute's counts; write them out
@@ -30,7 +41,7 @@ func countEvent(line countedLine) {
 	logMu.Lock()
 	defer logMu.Unlock()
 	if counts[line] == 0 {
-		time.AfterFunc(time.Minute, func() { writeCount(line) })
+		time.AfterFunc(countWindow(), func() { writeCount(line) })
 	}
 	counts[line]++
 }

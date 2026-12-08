@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -34,9 +36,29 @@ const (
 	checksAtOnce = 16
 )
 
+// checkTiming reads an optional test-only duration override, defaulting to fallback in production.
+func checkTiming(env string, fallback time.Duration) time.Duration {
+	if raw := os.Getenv(env); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
+}
+
+// retryLimit reads an optional test-only cap on renewal attempts (0 uses production answerGrace).
+func retryLimit() int {
+	if raw := os.Getenv("JELLYSCALE_TEST_RETRY_LIMIT"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
 // CheckSignIns runs the periodic check until ctx ends.
 func (service *Service) CheckSignIns(ctx context.Context) {
-	ticker := time.NewTicker(passEvery)
+	ticker := time.NewTicker(checkTiming("JELLYSCALE_TEST_CHECK_EVERY", passEvery))
 	defer ticker.Stop()
 	for {
 		if err := service.pass(ctx); err != nil {
@@ -89,7 +111,7 @@ func (service *Service) pass(ctx context.Context) error {
 		})
 	}
 	running.Wait()
-	if time.Since(started) > passEvery {
+	if time.Since(started) > checkTiming("JELLYSCALE_TEST_CHECK_EVERY", passEvery) {
 		slog.Warn("Account checks are delayed", "due", len(due))
 	}
 	return nil
@@ -268,18 +290,31 @@ func (service *Service) renew(ctx context.Context, token string) (*oauth2.Token,
 		return nil, 0, false, err
 	}
 	oauth := service.oauth(provider)
+	pause := checkTiming("JELLYSCALE_TEST_RETRY_PAUSE", lostRetryPause)
+	grace := checkTiming("JELLYSCALE_TEST_ANSWER_GRACE", answerGrace)
+	limit := retryLimit()
 	started := time.Now()
-	for {
+	for attempts := 1; ; attempts++ {
 		var startOrder int64
 		var orderKnown bool
 		if service.settings.OperatorGroup != "" {
 			startOrder, orderKnown = service.tryGroupsOrder(ctx)
 		}
 		fresh, err := oauth.TokenSource(service.withClient(ctx), &oauth2.Token{RefreshToken: token}).Token()
-		if err == nil || verdictCode(err) != "" || time.Since(started)+lostRetryPause >= answerGrace {
+		if err == nil || verdictCode(err) != "" {
 			return fresh, startOrder, orderKnown, err
 		}
-		time.Sleep(lostRetryPause)
+		if limit > 0 && attempts >= limit {
+			return fresh, startOrder, orderKnown, err
+		}
+		if limit == 0 && time.Since(started)+pause >= grace {
+			return fresh, startOrder, orderKnown, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, startOrder, orderKnown, ctx.Err()
+		case <-time.After(pause):
+		}
 	}
 }
 
@@ -330,7 +365,11 @@ func (service *Service) keep(ctx context.Context, checked grant, fresh *oauth2.T
 			return err
 		}
 		report("Could not store a renewed sign-in; trying again", err)
-		time.Sleep(storePause)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(checkTiming("JELLYSCALE_TEST_STORE_PAUSE", storePause)):
+		}
 	}
 
 	if service.settings.OperatorGroup == "" {
@@ -387,7 +426,11 @@ func saveAgain(ctx context.Context, save func() error) error {
 			return err
 		}
 		report("Could not store what a sign-in check learned; trying again", err)
-		time.Sleep(storePause)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(checkTiming("JELLYSCALE_TEST_STORE_PAUSE", storePause)):
+		}
 	}
 }
 

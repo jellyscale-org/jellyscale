@@ -542,12 +542,13 @@ func TestAnOverdueAccountCheckIsReportedAsDelayed(t *testing.T) {
 }
 
 // A periodic check that runs longer than its interval says that account checks
-// are delayed, and how many accounts were due. The check is held past the real
-// interval of a minute by locking the rows it must write.
+// are delayed, and how many accounts were due. The check is held past its
+// configured interval by locking the rows it must write.
 func TestACheckThatOutrunsItsIntervalSaysChecksAreDelayed(t *testing.T) {
 	t.Parallel()
 	issuer := newScriptedIssuer(t)
 	deploy := newFakeDeployment(t, issuer.fakeProvider)
+	deploy.env = servertest.WithEnv(t, deploy.env, "JELLYSCALE_TEST_CHECK_EVERY", "500ms")
 	_, setup := deploy.serve()
 	for _, tag := range []string{"one", "two", "three"} {
 		issuer.signInAsSubject(t, deploy.publicAddress, "slow-"+tag, tag, operators)
@@ -566,9 +567,8 @@ func TestACheckThatOutrunsItsIntervalSaysChecksAreDelayed(t *testing.T) {
 	}
 	_, process := deploy.serve()
 	waitFor(t, "the three renewals", func() bool { return issuer.refreshes() >= 3 })
-	// The stall itself: longer than the interval of one minute. Nothing is judged
-	// by how long anything took.
-	time.Sleep(70 * time.Second)
+	// Hold the lock longer than the 500 ms pass interval so the finished pass reports delayed checks.
+	time.Sleep(700 * time.Millisecond)
 	if err := lock.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
 	}

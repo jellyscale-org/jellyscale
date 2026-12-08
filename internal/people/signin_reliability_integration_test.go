@@ -115,7 +115,7 @@ func newScriptedDeployment(t *testing.T, issuerURL string) *deployment {
 	t.Helper()
 	db := servertest.NewDatabase(t)
 	public := servertest.HoldPublicAddress(t)
-	deploy := &deployment{t: t, db: db, env: servertest.Env(db.Password), public: public, publicAddress: public.URL, members: map[string][]string{}}
+	deploy := &deployment{t: t, db: db, env: fastCheckEnv(servertest.Env(db.Password)), public: public, publicAddress: public.URL, members: map[string][]string{}}
 	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", deploy.publicAddress)
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.issuer", issuerURL)
