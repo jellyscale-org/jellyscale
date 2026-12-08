@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. jellyscale is being rebuilt, so open an issue before starting anything: the plan is new.
+Thanks for helping. Please open an issue before starting substantial work.
 
 Read [DOMAINS.md](DOMAINS.md) for the rules a change must keep, and [AGENTS.md](AGENTS.md) for the rules of working here; they hold for people as for agents.
 
@@ -13,7 +13,7 @@ go test ./...        # Tests that need nothing outside Go
 test/integration.sh  # Everything, with disposable Postgres, SeaweedFS and Garage and real ffmpeg
 ```
 
-[docs/testing.md](docs/testing.md) says what a test is for and which kinds of test have failed us.
+[docs/testing.md](docs/testing.md) describes the testing strategy and rules.
 
 ## Rules
 
@@ -28,6 +28,6 @@ Pull requests are squash-merged, so the title becomes the commit message.
 
 ## Releases
 
-None while the rebuild is under way, and no image is built or published.
+Pre-release; no public release or container image is published yet.
 
 By contributing, you agree your work is licensed under GPL-3.0-or-later.

@@ -31,7 +31,7 @@ Conventions for package ownership, API contracts, database migrations, configura
 - One sequence: `internal/db/migrations/NNNN_<domain>_<what>.sql`.
 - Take the next free number. If main has taken it when you land, renumber yours. The server refuses to start on a repeated or missing number, so the merge queue catches it. Recreate your disposable database after renumbering.
 - Never edit a migration on main.
-- Until the first release of the new server, a table may be dropped as soon as nothing uses it.
+- Until the first release, an unused table may be dropped once nothing references it.
 
 ## Configuration and commands
 
