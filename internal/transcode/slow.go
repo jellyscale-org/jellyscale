@@ -157,34 +157,37 @@ func (u *uploadWatch) slowCause(p *progress) string {
 // jobs and jobs that ended during the span (since).
 func recordSlow(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, hash, cause string, since time.Time) (string, []string, error) {
-	if since.IsZero() {
-		since = time.Now().Add(-storeFailureWindow)
+}, hash, cause string, since *time.Time, fallbackWindow time.Duration) (string, []string, error) {
+	if fallbackWindow <= 0 {
+		fallbackWindow = storeFailureWindow
 	}
 	var written string
 	var workers []string
-	err := q.QueryRow(ctx, `INSERT INTO spec_generations AS g (spec_hash, generation, slow_workers, slow_cause, slow_at)
+	err := q.QueryRow(ctx, `WITH span AS (
+			SELECT COALESCE($3::timestamptz, now() - $4::bigint * interval '1 millisecond') AS since
+		)
+		INSERT INTO spec_generations AS g (spec_hash, generation, slow_workers, slow_cause, slow_at)
 		VALUES ($1, 0,
 			ARRAY(
-				SELECT DISTINCT j.worker FROM transcode_jobs j
+				SELECT DISTINCT j.worker FROM transcode_jobs j, span
 				WHERE j.spec_hash = $1 AND j.worker IS NOT NULL
-					AND (j.state = 'running' OR (j.state = 'done' AND j.ended_at >= $3))
+					AND (j.state = 'running' OR (j.state = 'done' AND j.ended_at >= span.since))
 					AND NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = j.worker AND o.spec_hash <> $1 AND o.state = 'running' AND o.lease_expires_at > now())
-					AND NOT EXISTS (SELECT 1 FROM transcode_jobs c WHERE c.spec_hash = $1 AND c.worker = j.worker AND c.helper AND c.state = 'cancelled' AND c.error = 'a new viewer needed its slot' AND c.ended_at >= $3)
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs c WHERE c.spec_hash = $1 AND c.worker = j.worker AND c.helper AND c.state = 'cancelled' AND c.error = 'a new viewer needed its slot' AND c.ended_at >= span.since)
 			),
 			CASE WHEN $2 <> '' THEN $2
-				WHEN EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND slow_cause = 'store' AND (state = 'running' OR ended_at >= $3)) THEN 'store'
+				WHEN EXISTS (SELECT 1 FROM transcode_jobs, span WHERE spec_hash = $1 AND slow_cause = 'store' AND (state = 'running' OR ended_at >= span.since)) THEN 'store'
 				ELSE 'machine' END,
 			now())
 		ON CONFLICT (spec_hash) DO UPDATE SET slow_workers = EXCLUDED.slow_workers,
 			slow_cause = EXCLUDED.slow_cause, slow_at = now()
-		RETURNING slow_cause, slow_workers`, hash, cause, since).Scan(&written, &workers)
+		RETURNING slow_cause, slow_workers`, hash, cause, since, fallbackWindow.Milliseconds()).Scan(&written, &workers)
 	return written, workers, err
 }
 
 // MakeSlow records that a playback of the spec ended because it fell behind.
 func (j *Jobs) MakeSlow(ctx context.Context, hash, cause string) (string, []string, error) {
-	return recordSlow(ctx, j.Pool, hash, cause, time.Now().Add(-j.storeFailing()))
+	return recordSlow(ctx, j.Pool, hash, cause, nil, j.storeFailing())
 }
 
 // MakeSlowIn is MakeSlow in the caller's transaction, so a report's end and its
@@ -192,7 +195,11 @@ func (j *Jobs) MakeSlow(ctx context.Context, hash, cause string) (string, []stri
 func (j *Jobs) MakeSlowIn(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, hash, cause string, since time.Time) (string, []string, error) {
-	return recordSlow(ctx, q, hash, cause, since)
+	var ptr *time.Time
+	if !since.IsZero() {
+		ptr = &since
+	}
+	return recordSlow(ctx, q, hash, cause, ptr, j.storeFailing())
 }
 
 // MadeRun is the end, as a segment number, of the contiguous run of stored

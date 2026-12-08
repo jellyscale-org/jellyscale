@@ -11,11 +11,10 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-044, D-046, D-050: admission by what the workers with room keep at real time, alone or together, and the
-// rule that a viewer already watching at real time is never taken under it by a newcomer. Rows stand for workers as
-// the cluster sees them: transcode_nodes.cores is the worker's capacity in reference cores (what the worker declared or assumed), and a new column, transcode_nodes.no_helpers, says the worker's jobs ask for no helpers
-// (transcodeHelpers false), which a replica must read to know whether a play can be shared. The names the build adds:
-// that column, playback.CoresHeldByWatchedFilm, and a refusal's words that carry the cost and the most any worker has.
+// Rows stand for workers as the cluster sees them: transcode_nodes.cores is the worker's capacity in reference cores
+// (what the worker declared or assumed), and transcode_nodes.no_helpers says the worker's jobs ask for no helpers
+// (transcodeHelpers false), which a replica reads to know whether a play can be shared. A refusal's words carry the
+// cost and the most any worker has.
 //
 // A 4K tone mapped re-encode costs 3.2 cores. A worker throttled to 0.85 times real time on it alone has 0.85 * 3.2 =
 // 2.72 reference cores. Two such workers kept it at 1.0x with helpers (docs/transcoding.md), a

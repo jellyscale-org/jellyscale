@@ -27,6 +27,30 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
+// hdr360 is a compact 640x360 HEVC HDR10 film (cost 2.0, shared share 1.30)
+// that exercises tone-mapped shared admission without saturating 2-CPU runners.
+func hdr360(t *testing.T, color string, seconds int) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=640x360:rate=24:duration=%d", color, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400",
+		"-c:a", "aac")
+}
+
+// sdr360 is a compact 640x360 HEVC SDR film (cost 1.4, fits alone on a 1.65-core worker).
+func sdr360(t *testing.T, color string, seconds int) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=640x360:rate=24:duration=%d", color, seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
+		"-map", "0:v", "-map", "1:a",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error", "-c:a", "aac")
+}
+
 // pacedFFmpeg returns a PATH env override pointing at a wrapper script that
 // paces ffmpeg's input at rate times real time (for example "0.25" or "0.60").
 func pacedFFmpeg(t *testing.T, rate string) string {
@@ -220,8 +244,8 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 
 	// Shared pair: two 2.72-core workers (each below 3.2 alone, above 2.08 together).
 	deploy := started(t, map[string][]byte{"Shared Tide (2004).mp4": film},
-		withSeams("JELLYSCALE_TEST_WORKER_CORES=2.72"))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2.72")
+		withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=2.72"))
+	deploy.anotherWorker("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=2.72")
 	titleID := deploy.filmID("Shared Tide")
 
 	sharedAns := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
@@ -274,12 +298,12 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 // worker busy, Play answers machines-busy with Retry-After, never machines-too-slow.
 func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoins(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Slow Pair (2004) - 2160p.mp4": hdr4k(t, "pq", 80),
-	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=2.72", pacedFFmpeg(t, "0.25")))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2.72", pacedFFmpeg(t, "0.25"))
+		"Slow Pair (2004) - 360p.mp4": hdr360(t, "navy", 80),
+	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.25")))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.25"))
 
 	titleID := deploy.filmID("Slow Pair")
-	uhd := deploy.versionOfHeight(titleID, 2160)
+	uhd := deploy.versionOfHeight(titleID, 360)
 	uhdOnly := map[string]any{"titleId": titleID, "versionId": uhd, "device": mp4Browser()}
 
 	playing := deploy.playedConverted(uhdOnly)
@@ -351,8 +375,8 @@ func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoin
 	}
 	same(t, "sibling chosen", fellBack.Chosen, `{"asked":"`+uhd+`","because":"machines-too-slow"}`)
 
-	// A third worker joins: wait until all 3 are registered, then Play admits the 4K HDR film again.
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2.72")
+	// A third worker joins: wait until all 3 are registered, then Play admits the HDR film again.
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65")
 	servertest.WaitUntil(t, "third worker to register", func() bool {
 		return deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked`) == 3
 	})
@@ -381,10 +405,10 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 		}
 	}
 
-	deploy := started(t, map[string][]byte{"Store Tide (2004).mp4": hdr4k(t, "pq", 80)},
+	deploy := started(t, map[string][]byte{"Store Tide (2004).mp4": hdr360(t, "navy", 80)},
 		withMadeS3Proxy(t, onPut),
-		withSeams("JELLYSCALE_TEST_WORKER_CORES=2.72", pacedFFmpeg(t, "0.85")))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2.72", pacedFFmpeg(t, "0.85"))
+		withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.85")))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.85"))
 	request := map[string]any{"titleId": deploy.filmID("Store Tide"), "device": mp4Browser()}
 
 	playing := deploy.playedConverted(request)
@@ -445,11 +469,29 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 // (never conversion-stopped), leaves ended_because='silent', and writes no
 // fall-behind warning line or slow spec record even past the 20 s window.
 func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Silent Tide (2004).mp4": hdr1080(t, "navy", 60)},
-		withSeams("JELLYSCALE_TEST_PLAYBACK_SILENCE=3s"))
+	deploy := started(t, map[string][]byte{"Silent Tide (2004).mp4": sdr360(t, "navy", 60)},
+		withSeams("GOMAXPROCS=4", "JELLYSCALE_TEST_WORKER_CORES=2", "JELLYSCALE_TEST_PLAYBACK_SILENCE=3s"))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Silent Tide"), "device": mp4Browser()})
 	names := deploy.segmentNames(playing)
+	// Keep the playback live while segment 0 encodes on slow runners, then stop reporting.
+	stopKeepalive := make(chan struct{})
+	keepaliveDone := make(chan struct{})
+	go func() {
+		defer close(keepaliveDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopKeepalive:
+				return
+			case <-ticker.C:
+				_ = deploy.report(deploy.credential, playing.ID, 0)
+			}
+		}
+	}()
 	deploy.waitForSegments(playing, names, 1)
+	close(stopKeepalive)
+	<-keepaliveDone
 
 	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
 		t.Fatalf("initial report: %d %s", got.status, got.body)
@@ -471,7 +513,7 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 	if got := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_because = 'silent'`, playing.ID); got != 1 {
 		t.Errorf("playback ended_because is not 'silent'")
 	}
-	if got := deploy.countLog("a conversion fell behind real time and its playback ended"); got != 0 {
+	if got := deploy.countLog("a conversion fell behind real time"); got != 0 {
 		t.Errorf("silent end wrote %d fall-behind warning lines, want 0", got)
 	}
 	if cause := deploy.slowCauseOf(); cause != "" {
@@ -482,7 +524,8 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 // Paused playback does not accumulate shortfall across reports, and a brief
 // slowdown that recovers before the shortfall bound keeps the film playing.
 func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Pause Tide (2004).mp4": hdr1080(t, "maroon", 60)})
+	deploy := started(t, map[string][]byte{"Pause Tide (2004).mp4": sdr360(t, "maroon", 60)},
+		withSeams("GOMAXPROCS=4", "JELLYSCALE_TEST_WORKER_CORES=2"))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Pause Tide"), "device": mp4Browser()})
 	names := deploy.segmentNames(playing)
 	deploy.waitForSegments(playing, names, 2) // init + segments 0, 1
@@ -517,18 +560,18 @@ func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
 	}
 }
 
-// Two 2.72-core workers at 0.60x each keep a 4K HDR film up together (1.20x).
-// A newcomer takes room from Film A's helper on W2 without stopping Film A's own
-// job on W1; Film A alone on W1 (0.60x) falls behind at real 10 s report cadence
-// and ends before freeze; while the newcomer holds W2, Play answers machines-busy;
-// once the newcomer leaves, Play resumes Film A at its last place with stored
-// segments intact.
+// Two 1.65-core workers at 0.60x each keep an HDR film (cost 2.0, share 1.30)
+// up together (1.20x). A newcomer (SDR cost 1.4 <= 1.65) takes room from Film A's
+// helper on W2 without stopping Film A's own job on W1; Film A alone on W1 (0.60x)
+// falls behind at real 10 s report cadence and ends before freeze; while the
+// newcomer holds W2, Play answers machines-busy; once the newcomer leaves, Play
+// resumes Film A at its last place with stored segments intact.
 func TestGiveUpStopsOnlyHelpersAndResumesAtLastPlaceWhenRoomReturns(t *testing.T) {
 	deploy := started(t, map[string][]byte{
-		"Giveup Film (2004).mp4":   hdr4k(t, "pq", 80),
-		"Newcomer Film (2004).mp4": hdr1080(t, "olive", 80),
-	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=2.72", pacedFFmpeg(t, "0.60")))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2.72", pacedFFmpeg(t, "0.60"))
+		"Giveup Film (2004).mp4":   hdr360(t, "navy", 80),
+		"Newcomer Film (2004).mp4": sdr360(t, "olive", 80),
+	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.60")))
+	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.60"))
 
 	filmA := deploy.filmID("Giveup Film")
 	filmB := deploy.filmID("Newcomer Film")
@@ -539,14 +582,14 @@ func TestGiveUpStopsOnlyHelpersAndResumesAtLastPlaceWhenRoomReturns(t *testing.T
 	// Build 28 s of contiguous buffer (init + segments 0..6) while both workers share Film A.
 	deploy.waitForSegments(playingA, namesA, 7)
 
-	// Newcomer plays Film B (cost 2.0, fits alone on the partner worker): must take helper room only.
+	// Newcomer plays Film B (cost 1.4, fits alone on the partner worker): must take helper room only.
 	secondUser := deploy.signInSecondPerson()
 	playingB := deploy.playedConvertedAs(secondUser, map[string]any{"titleId": filmB, "device": mp4Browser()})
 	if got := deploy.segment(playingB, deploy.segmentNames(playingB)[1]); got.status != http.StatusOK {
 		t.Fatalf("newcomer first segment: %d %s", got.status, got.body)
 	}
 	// Film A's own job must not have been cancelled by the newcomer.
-	if cancelledOwn := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT helper AND state = 'cancelled' AND spec->>'SourceHeight' = '2160'`); cancelledOwn != 0 {
+	if cancelledOwn := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT helper AND state = 'cancelled' AND COALESCE(spec->>'ToneMap', '') <> ''`); cancelledOwn != 0 {
 		t.Errorf("newcomer cancelled %d of Film A's own jobs, want 0", cancelledOwn)
 	}
 

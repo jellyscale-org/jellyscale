@@ -114,10 +114,9 @@ One run on an Android TV emulator (API 36) against a stand-in server (`spikes/pa
 
 In a browser, with the worker killed 1.6 s into playback (the least buffer there is): the picture of a re-encode stood still 2.5 to 2.8 s, a copy's 0.3 s. Later in a film, with a full buffer, nothing was seen. The player kept going because a silent request is retried.
 
-## Shared re-encodes: two seams not yet observed
+## Shared re-encodes: what is still not observed
 
-- **Media3 at a join between two encoder runs was not observed.** The nearest line above is a different seam: a film changing from a copy to an encode, with the sound copied, played through and seeked across on an Android TV emulator. Joins between two encoder runs were seen in hls.js and Shaka only. A design that assumes Media3 crosses a chunk join must not cite the copy-to-encode change as if it were the same seam.
-- **A 410 while the picture still moves was seen at the media link, not in an app.** After the server answered 410, Media3 reported two load errors and stayed buffering with no picture; a playback that ends while playing gives the app the reason only at the next report, later still. No app was seen showing that reason while picture still moved. A check that expects one needs its own run.
+- **A 410 while the picture still moves was seen at the media link, not in an app UI.** After the server answered 410, Media3 reported two load errors and stayed buffering with no picture; a playback that ends while playing gives the app the reason only at the next report, later still. No app UI was seen showing that reason while picture still moved. A check that expects one needs its own run.
 
 ## Other players
 

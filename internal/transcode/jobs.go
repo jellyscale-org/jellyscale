@@ -508,16 +508,16 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			if n < 0 {
 				start = startAt
 			}
-			var created bool
+			var created, preempted bool
 			err = db.Retry(ctx, j.Pool, func() (err error) {
-				job, created, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start)
+				job, created, preempted, err = j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, n, start)
 				return
 			})
 			if err != nil {
 				return nil, err
 			}
 			awayAtJob = db.Of(j.Pool).Total()
-			madeRoom = false
+			madeRoom = preempted
 			if *source == "" {
 				*source = "waited"
 				if created {
@@ -699,17 +699,18 @@ func orDefault(d, fallback time.Duration) time.Duration {
 // viewer's job or starts its own; that one stops at its next heartbeat. Other
 // viewers' jobs, and any a viewer has lately used, are left running.
 func (j *Jobs) ensure(ctx context.Context, spec playback.Spec, hash, owner string, n, start int) (int64, bool, error) {
-	return j.ensureVersion(ctx, spec, hash, playback.OutputVersion, owner, n, start)
+	id, created, _, err := j.ensureVersion(ctx, spec, hash, playback.OutputVersion, owner, n, start)
+	return id, created, err
 }
 
 // ensureVersion is ensure for a job of the output version.
-func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int) (int64, bool, error) {
+func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash string, version int, owner string, n, start int) (int64, bool, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	if err := expireQueued(ctx, j.Pool, orDefault(j.QueueTimeout, queueTimeout)); err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	var id int64
 	var failure string
@@ -774,20 +775,6 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			// A revision already refused by three counted stalls at one place
-			// starts no further re-encode job even if no own job was live when
-			// a helper recorded the third stall.
-			if spec.Level > 0 && spec.Source != "" && spec.ETag != "" {
-				var stalled bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM conversion_stalls
-					WHERE copy_id = $1::uuid AND token = $2 AND attempts >= $3)`,
-					spec.Source, spec.ETag, stallAttempts).Scan(&stalled); err != nil {
-					return err
-				}
-				if stalled {
-					return FailedError{"this film's re-encode kept stalling at one place"}
-				}
-			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND id <> $3
 			AND state IN ('queued', 'running') AND ((owner = $2 AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
@@ -819,7 +806,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		return namesJob(ctx, tx, owner, hash, id)
 	})
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	if preempted {
 		Notify(ctx, j.Pool, preemptHint)
@@ -827,7 +814,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 	if created {
 		Notify(ctx, j.Pool, jobHint)
 	}
-	return id, created, nil
+	return id, created, preempted, nil
 }
 
 // namesJob makes the viewer's row name its job in the transaction that chose or

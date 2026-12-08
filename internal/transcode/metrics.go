@@ -43,7 +43,7 @@ var (
 		Help: "Re-encodes that made no segment for the stall limit while their worker lived: counted when the stall is the film's own, which refuses it after three at one place."}, []string{"counted"})
 	checkOpens = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_check_opens_total",
-		Help: "Made-store opens made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
+		Help: "Made-store Stat checks made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
 	fallBehindEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_fall_behind_total",
 		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine or store)."}, []string{"cause"})

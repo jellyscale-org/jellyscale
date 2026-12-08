@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -93,5 +95,38 @@ func TestPosixStoreCountsRequestsAndBytes(t *testing.T) {
 	}
 	if got := req("delete", "ok"); got != 1 {
 		t.Errorf("delete ok = %v, want 1", got)
+	}
+}
+
+func TestS3StoreCountsPutBytesOnceAcrossSeekableBody(t *testing.T) {
+	ctx := context.Background()
+	loc := "metrics-s3-" + t.Name()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("ETag", `"etag-put"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	st, err := NewS3(S3Location{
+		Name: loc, Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1",
+		AccessKeyID: "k", SecretAccessKey: "s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("z"), 4096)
+	if err := st.Put(ctx, "a/b.bin", bytes.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "ok")); got != 1 {
+		t.Errorf("s3 put ok = %v, want 1", got)
+	}
+	if got := counterValue(t, storeBytes.WithLabelValues(loc, "put")); got != 4096 {
+		t.Errorf("s3 put bytes = %v, want 4096 (must not double-count seekable payload hash pass)", got)
 	}
 }
