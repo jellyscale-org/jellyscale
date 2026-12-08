@@ -1151,8 +1151,16 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					return nil // The caller starts the run for the next segment.
 				}
 				// A cut input can end exactly between two segments, leaving no
-				// partial one to notice.
+				// partial one to notice. When the length was only estimated and the
+				// ticker already uploaded the last real segment before ffmpeg exited,
+				// checkLast still judges that last uploaded segment as the film's end.
 				if next < layout.Count() && !caughtUp {
+					if job.Spec.Estimated {
+						if estimatedEnd, checkErr := checkLast(dir, next-1, layout, true); checkErr == nil && estimatedEnd {
+							log.Info("the film's length was estimated: its picture ended before the length the file gave, and the last segment is the film's own end", "segment", next-1)
+							return nil
+						}
+					}
 					return fmt.Errorf("%w: ffmpeg stopped after segment %d of %d: %s", errEndedEarly, next-1, layout.Count(), stderr.String())
 				}
 				return nil
