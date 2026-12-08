@@ -58,7 +58,7 @@ A folder or bucket films are kept in is a **location** in code, configuration an
 
 ## Tests
 
-- Domain tests live in their package (`package <domain>_test`) and follow [docs/testing.md](testing.md).
+- Domain tests live in their package (`package <domain>_test`) and follow [AGENTS.md](../AGENTS.md#testing) and any package-local `AGENTS.md`.
 - Construct another domain's state through its public API or exported test helper (`peopletest`, `collectiontest`, `librarytest`) rather than inserting its rows directly.
 
 ## Documents

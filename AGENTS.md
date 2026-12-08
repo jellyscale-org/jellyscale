@@ -1,69 +1,55 @@
 # jellyscale
 
-A self-hosted streaming server in Go for a private collection of films and shows, exposing its own API for client apps (Octave first).
+A self-hosted streaming server in Go for a private collection of films and shows, exposing its own API for client apps (Octave first). This repository is the backend only; never modify Octave's repository.
 
-This repository is the backend only: the server, its capabilities, and its published API contract. Octave is a separate client repository; never modify Octave's repository or treat client work as backend work.
+## Where to read
 
-## Goal
-
-Deliver a functioning, horizontally scalable streaming server. Build from viewer, operator, and deployer outcomes rather than internal mechanisms or feature parity with other servers.
-
-## Where to read first
-
-| For | Read |
-|---|---|
-| System architecture and role boundaries | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| Domain ownership and dependency rules | [DOMAINS.md](DOMAINS.md), `docs/domains/<domain>.md`, and `docs/domains/platform.md` |
-| Code layout, naming, contract, and migration conventions | [docs/lanes.md](docs/lanes.md) |
-| Video engine invariants and storage behavior | [docs/engine/README.md](docs/engine/README.md) and the page for the area you touch |
-| Empirical player behavior | [docs/players.md](docs/players.md) |
-| Testing strategy and commands | [docs/testing.md](docs/testing.md) |
-
-Product specs, roadmap, and operator guides live in the private `$JELLYSCALE_NOTES` checkout when available.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — roles (`api`, `stream`, `worker`) and system boundaries.
+- [DOMAINS.md](DOMAINS.md), `docs/domains/<domain>.md`, `docs/domains/platform.md` — domain ownership and invariants.
+- [docs/lanes.md](docs/lanes.md) — code, naming, contract, and migration conventions.
+- [docs/engine/README.md](docs/engine/README.md) & [docs/players.md](docs/players.md) — video engine invariants and observed player behavior.
+- Nested `AGENTS.md` files inside packages hold package-specific rules and testing practices.
 
 ## Commands
 
 ```sh
-go test ./...                               # Fast unit tier (no external dependencies)
+go test ./...                               # Unit tier (no external dependencies)
 test/integration.sh                         # Full integration tier (disposable Postgres, SeaweedFS, Garage, ffmpeg)
 INTEGRATION_SHARD=0/12 test/integration.sh  # One CI shard
-test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X  # Under Ubuntu 24.04 ffmpeg 6.1 (as CI)
+test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X  # Under CI's Ubuntu 24.04 ffmpeg 6.1
 test/browser.sh                             # Playwright Chromium and Firefox browser tier
 ```
 
 ## Rules
 
-### Reasoning and verification
-- Prefer retrieval-led reasoning: read the relevant code, contracts, and current documentation before making assumptions.
-- Observe real players rather than guessing player behavior, and verify claims against real stores or players before calling them working.
-- Report every command you ran with its real outcome, and state plainly anything you did not verify.
+### Engineering and verification
+- Build from viewer, operator, and deployer outcomes; do not copy other servers.
+- Read the relevant code and docs before deciding; observe real players and stores rather than guessing.
+- Keep code simple, legible, and files small; keep the main path in the main body and edge cases in their own branches. Prefer duplication over hasty abstraction, and comment why, not what.
+- Publish capabilities in the contract before serving them, and let nothing fail silently.
+- Report every command you ran with its real outcome, and state plainly anything unverified.
 
-### Documentation
-- Keep documentation minimal, accurate, and long-lived: document only durable architectural boundaries, domain invariants, contracts, and verified technical facts that remain true across changes.
-- Update existing documents in place when a durable fact changes, and delete documents that no longer describe the current system.
-- Do not create point-in-time documents in the repository (incident logs, failure diaries, per-PR summaries, temporary workflow or model notes, or one-off experiment write-ups); commit messages, git history, and pull requests hold point-in-time context.
+### Documentation and instruction files
+- Keep documentation minimal, accurate, and long-lived: record only durable boundaries, invariants, and verified facts.
+- Update existing files in place when facts change, and delete files that no longer describe the current system.
+- Put package-specific instructions in nested `AGENTS.md` files near the code they govern rather than growing root instruction files.
+- Do not create point-in-time documents (incident logs, failure diaries, per-PR write-ups, temporary workflow/model notes); use git commits and PRs for point-in-time context.
 - Never put task IDs or tracking labels in application code, tests, comments, strings, or file names.
 
-### Code and API design
-- Write for humans: keep code simple, legible, and files small.
-- Keep the main path in the main body of a function and edge cases in their own branches.
-- Prefer duplication over hasty abstraction; match surrounding style and comment why, not what.
-- Publish a capability in the contract before the server serves it, and design contract changes before implementing them.
-- Let nothing fail silently: surface every error or refusal with a clear reason.
+## Testing
 
-### Testing
-Follow [docs/testing.md](docs/testing.md):
-- Prove each behavior at the cheapest deterministic layer that can verify it: unit tests for logic and state machines, disposable Postgres/S3 with controllable seams for SQL and coordination, and real `ffmpeg`/PocketID/browsers for media and player seams.
-- Use small, opt-in seams (clock, encoder runner, OIDC test provider, explicit core ceiling) that default to production behavior so timing, backoff, and coordination tests run deterministically in milliseconds.
-- Never use `time.Sleep` for synchronization; wait on explicit channels, contexts, locks, or state predicates.
-- Never pass or fail a test on measured duration, wall-clock speed, or host CPU count.
-- Every test must be able to fail; show that a bug fix's test catches the bug.
-- Fail on missing dependencies—never skip—and never mask failures with retries or longer timeouts.
-- Test application behavior only (never docs, static assets, CI YAML, or source structure).
-- Verify changes to ffmpeg arguments, probing, or media fixtures under `test/ffmpeg61.sh`.
+Every test must produce the same result on a 2-core CI runner and a 16-core workstation:
+- Prove each behavior at the cheapest deterministic layer: pure unit tests (`*_test.go`) for logic and state machines; disposable Postgres/S3 integration tests (`//go:build integration`) with opt-in seams (clock, encoder stub, `httptest` OIDC) for SQL and coordination; and real `ffmpeg 6.1`, PocketID, and Playwright (`//go:build browser`) strictly for seams that cannot be faked plus a lean E2E smoke suite.
+- Opt-in test seams must default to production behavior when unset.
+- Never use `time.Sleep` for synchronization; wait on explicit channels, `ctx.Done()`, locks, or DB state predicates.
+- Never pass or fail a test on measured duration, wall-clock speed, or host CPU count; timeouts only bound hangs.
+- Force concurrency interleavings explicitly rather than hoping loops hit a race, and cache synthetic media fixtures once per test binary.
+- Test application behavior only (never docs, static assets, CI YAML, or source shape). Every test must be able to fail; show a bug's test catches the bug.
+- Fail clearly on missing dependencies—never skip—and never mask failures with retries or longer timeouts.
+- Run affected packages whole before merging, and isolate all containers, processes, goroutines, and DB state per test with cleanup in `t.Cleanup`.
 
-### Safety
-- Work only in the checkout you were assigned. Do not commit or push unless asked.
+## Safety
+- Work only in your assigned checkout; do not commit or push unless asked.
 - Use disposable infrastructure on Docker-assigned ports; never connect to pre-existing local services or stop containers you did not start.
-- Wait on long commands with a single foreground or background invocation—never a polling loop.
-- This repository is public: never put personal names, credentials, real film titles, local filesystem paths, or private server/network details into any file, commit, PR, issue, or comment.
+- Wait on long commands with a single foreground or background run—never a polling loop.
+- Public repository: never write personal names, credentials, real film titles, local paths, or private server/network details into any file, commit, PR, issue, or comment.

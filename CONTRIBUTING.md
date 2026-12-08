@@ -13,7 +13,7 @@ go test ./...        # Tests that need nothing outside Go
 test/integration.sh  # Everything, with disposable Postgres, SeaweedFS and Garage and real ffmpeg
 ```
 
-[docs/testing.md](docs/testing.md) describes the testing strategy and rules.
+[AGENTS.md](AGENTS.md#testing) describes the testing strategy and rules.
 
 ## Rules
 
