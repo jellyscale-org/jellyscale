@@ -37,6 +37,7 @@ func (w *Worker) initCapacity() {
 	start, source := w.start()
 	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
 	w.capacity.estimator.AllowUpTo(w.most())
+	w.capacity.estimator.SetFirstGap(w.RiseGap)
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
 	if err := w.kernel().Readable(); err != nil {
 		w.capacity.unreadable = true
@@ -139,7 +140,7 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	w.capacity.mu.Lock()
 	held, wroteAt := w.capacity.held, w.capacity.wroteAt
 	w.capacity.mu.Unlock()
-	if figure == held || now.Sub(wroteAt) < writeEvery {
+	if figure == held || now.Sub(wroteAt) < orDefault(w.CapacityWriteEvery, writeEvery) {
 		return
 	}
 	jobCtx, ok := w.jobContext()

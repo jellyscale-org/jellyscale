@@ -202,7 +202,11 @@ func TestEveryJobOfEveryWorkerGoesOnThroughAnOutage(t *testing.T) {
 				t.Errorf("%d running jobs have a lease that has run out", n)
 			}
 			for _, w := range s.workers {
-				loggedTheOutage(t, "worker "+w.id, w.log.String())
+				if shape.terminate {
+					loggedTerminationOrOutage(t, "worker "+w.id, w.log.String())
+				} else {
+					loggedTheOutage(t, "worker "+w.id, w.log.String())
+				}
 			}
 		})
 	}

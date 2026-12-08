@@ -96,6 +96,9 @@ type Worker struct {
 	// Lease and Heartbeat default to 10 and 3 seconds. A job waits QueueTimeout
 	// (default 6) for a worker; later, nobody is waiting for it.
 	Lease, Heartbeat, QueueTimeout time.Duration
+	// RiseGap and CapacityWriteEvery are optional test seams for timed capacity
+	// rises and row updates; zero uses production defaults (30 * lease, 15 s).
+	RiseGap, CapacityWriteEvery time.Duration
 	// Stall is how long ffmpeg may go without finishing a segment before the
 	// job fails (default 30 seconds). The lease alone can't tell a hung ffmpeg
 	// from a working one, and viewers would wait on it for good.

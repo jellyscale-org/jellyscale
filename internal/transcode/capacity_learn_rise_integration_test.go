@@ -125,13 +125,17 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecond(t *testing.T) {
 	_, runs := paced(t, i5Speed)
 	r := newRig(t, nil)
-	w, logs := r.learner(t, starvedKernelOn(8), func(worker *Worker) { worker.Lease = 2 * time.Second })
+	const gap = 3 * time.Second
+	w, logs := r.learner(t, starvedKernelOn(8), func(worker *Worker) {
+		worker.Lease = 2 * time.Second
+		worker.RiseGap = gap
+		worker.CapacityWriteEvery = 200 * time.Millisecond
+	})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the worker's log:\n%s\njobs of the last spec played: %+v", logs.String(), r.jobsOf(t, r.hash))
 		}
 	})
-	const gap = 60 * time.Second // 30 leases of 2 s.
 	stop, lowered := r.converge(t, w, 0)
 	stop()
 	waitFor(t, "the first timed rise", 2*gap, func() bool { return r.rowCores(t, w.ID) == 4 })
