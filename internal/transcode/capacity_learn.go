@@ -131,6 +131,13 @@ func (e *capacityEstimator) AllowUpTo(most float64) {
 	}
 }
 
+// SetFirstGap overrides the initial timed-rise wait (default firstGapLeases * lease).
+func (e *capacityEstimator) SetFirstGap(gap time.Duration) {
+	if gap > 0 {
+		e.firstGap, e.gap = gap, gap
+	}
+}
+
 func (e *capacityEstimator) Figure() float64 { return e.figure }
 
 // Source is where the figure comes from: what the worker started from until a sample has moved it, then "learned".

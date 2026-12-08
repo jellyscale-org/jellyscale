@@ -102,7 +102,7 @@ func serve(ctx context.Context, set options) error {
 
 	fmt.Println("Building the server from this checkout.")
 	binary := filepath.Join(work, "jellyscale")
-	if _, err := run(ctx, "go", "build", "-o", binary, "./cmd/jellyscale"); err != nil {
+	if _, err := run(ctx, "go", "build", "-o", binary, "jellyscale/cmd/jellyscale"); err != nil {
 		return fmt.Errorf("run this from the top of a jellyscale checkout: %w", err)
 	}
 	fmt.Println("Making the films and shows.")

@@ -590,9 +590,30 @@ func (n *nodeWatch) forgotten() []string {
 }
 
 var (
-	wentAway = regexp.MustCompile(`(?i)((postgres|database).*(away|unreachable|unavailable|is down|went|gone|lost|cannot be reached|not reachable))|((away|unreachable|unavailable|lost|cannot reach).*(postgres|database))`)
-	cameBack = regexp.MustCompile(`(?i)((postgres|database).*(is back|came back|back again|reachable again|recovered|restored|returned|available again|answers again))|((back|again|recovered|restored).*(postgres|database))`)
+	wentAway         = regexp.MustCompile(`(?i)((postgres|database).*(away|unreachable|unavailable|is down|went|gone|lost|cannot be reached|not reachable))|((away|unreachable|unavailable|lost|cannot reach).*(postgres|database))`)
+	cameBack         = regexp.MustCompile(`(?i)((postgres|database).*(is back|came back|back again|reachable again|recovered|restored|returned|available again|answers again))|((back|again|recovered|restored).*(postgres|database))`)
+	livenessEnded    = regexp.MustCompile(`the worker's liveness connection ended`)
+	livenessRestored = regexp.MustCompile(`the worker holds its liveness lock again`)
 )
+
+// loggedTerminationOrOutage accepts either the pool's away/back log or the
+// dedicated liveness connection's ended/restored log: a zero-hold
+// pg_terminate_backend always hits the open liveness connection, while an idle
+// pool may have no query in flight at that instant.
+func loggedTerminationOrOutage(t *testing.T, who, log string) {
+	t.Helper()
+	lines := strings.Split(log, "\n")
+	for i, line := range lines {
+		if livenessEnded.MatchString(line) {
+			for _, after := range lines[i+1:] {
+				if livenessRestored.MatchString(after) {
+					return
+				}
+			}
+		}
+	}
+	loggedTheOutage(t, who, log)
+}
 
 // loggedTheOutage fails the test unless the log has a line that says Postgres
 // went away and, after it, one that says it was back.
