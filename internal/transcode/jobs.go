@@ -64,6 +64,9 @@ type Jobs struct {
 	// QueueTimeout is how long a job may wait for a worker. WaitTimeout bounds
 	// a request. Zero means the defaults, 6 and 90 seconds.
 	QueueTimeout, WaitTimeout time.Duration
+	// StoreFailing is how long a store-caused fall-behind refuses Play: 20 s
+	// unless a role or check sets another.
+	StoreFailing time.Duration
 
 	Log *slog.Logger // Optional.
 
@@ -258,7 +261,7 @@ func (j *Jobs) Unavailable(ctx context.Context, spec playback.Spec, userID, devi
 }
 
 // Refusal is Unavailable with the reason of the refusal beside its words: one of playback.NoWorkerRunning,
-// NoWorkerWithFreeCores, CoresHeldByWatchedFilm, WorkersAtCopyBound, TranscodeStoreMismatch and RememberedFailure, or ""
+// NoWorkerWithFreeCores, NoWorkerHoldsIt, StoreCannotKeepUp, WorkersAtCopyBound, TranscodeStoreMismatch and RememberedFailure, or ""
 // with no words where the transcode can start. The words may name a file (a failure's own text does); the reason never
 // does.
 func (j *Jobs) Refusal(ctx context.Context, spec playback.Spec, userID, deviceID string) (reason, text string, err error) {
@@ -332,7 +335,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}
-			judged, _ = judge(nodes, jobs, capOf(spec))
+			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, capOf(spec)))
 			short = judged.Text
 		}
 		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
@@ -472,6 +475,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 
 	var job int64
 	starts, unreadable := 0, 0
+	madeRoom := false
 	var awayAtJob time.Duration // How long Postgres had been away when the job was found.
 	watched := time.Now()
 	// The store is looked at first, and again only when Postgres says the
@@ -513,6 +517,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 				return nil, err
 			}
 			awayAtJob = db.Of(j.Pool).Total()
+			madeRoom = false
 			if *source == "" {
 				*source = "waited"
 				if created {
@@ -530,12 +535,18 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			if err := db.Retry(ctx, j.Pool, func() error { return j.queuedTooLong(ctx, job, version, state) }); err != nil {
 				return nil, err
 			}
-			if state.State == "queued" && state.Age > orDefault(j.QueueTimeout, queueTimeout)/2 {
+			if !madeRoom && state.State == "queued" && state.Age > orDefault(j.QueueTimeout, queueTimeout)/2 {
+				madeRoom = true
 				if err := db.Retry(ctx, j.Pool, func() error { return j.makeRoom(ctx, job) }); err != nil {
 					return nil, err
 				}
 			}
 			switch {
+			case state.State == "failed" && state.Helper:
+				// A helper's failure is the film's own job's chunk to make, never
+				// a playback's end: start or join a non-helper job at n.
+				job, look = 0, true
+				continue
 			case state.State == "failed" && state.Again && starts <= maxRestarts:
 				// Not the file's fault: a fresh job makes the segment. This request starts at most
 				// maxRestarts of them, and ensure counts the spec's recent failures, so the bound also
@@ -652,14 +663,15 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		}
 		var copied, whole bool
 		var hash string
-		if err := tx.QueryRow(ctx, "SELECT COALESCE((spec->>'Copy')::boolean, false), COALESCE(spec->>'Recode', '') <> '', spec_hash FROM transcode_jobs WHERE id = $1", job).Scan(&copied, &whole, &hash); err != nil {
+		var version int
+		if err := tx.QueryRow(ctx, "SELECT COALESCE((spec->>'Copy')::boolean, false), COALESCE(spec->>'Recode', '') <> '', spec_hash, output_version FROM transcode_jobs WHERE id = $1", job).Scan(&copied, &whole, &hash, &version); err != nil {
 			return err
 		}
-		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout)})
+		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), OutputVersion: version})
 		if err != nil {
 			return err
 		}
-		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{Cost: c, Copy: copied, Whole: whole, Spec: hash}, true)
+		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash}, true)
 		return err
 	})
 	if preempted {
@@ -719,12 +731,13 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		if stopped {
 			return refusedAsStopped()
 		}
-		// The init segment (n < 0) comes with any job's first segment, so any
-		// live job will do.
+		// The init segment (n < 0) comes with any job's first segment. Prefer a
+		// viewer's own job over a helper when both cover n, while still joining a
+		// running helper when seeking into its chunk.
 		err = tx.QueryRow(ctx, `SELECT id FROM transcode_jobs WHERE spec_hash = $1
 			AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))
 			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
-			ORDER BY owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id)
+			ORDER BY helper ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -761,6 +774,20 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			// A revision already refused by three counted stalls at one place
+			// starts no further re-encode job even if no own job was live when
+			// a helper recorded the third stall.
+			if spec.Level > 0 && spec.Source != "" && spec.ETag != "" {
+				var stalled bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM conversion_stalls
+					WHERE copy_id = $1::uuid AND token = $2 AND attempts >= $3)`,
+					spec.Source, spec.ETag, stallAttempts).Scan(&stalled); err != nil {
+					return err
+				}
+				if stalled {
+					return FailedError{"this film's re-encode kept stalling at one place"}
+				}
+			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND id <> $3
 			AND state IN ('queued', 'running') AND ((owner = $2 AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
@@ -773,17 +800,13 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 			return namesJob(ctx, tx, owner, hash, id)
 		}
 		created = true
-		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), UserID: userID, DeviceID: deviceID, Session: owner})
+		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), OutputVersion: version, UserID: userID, DeviceID: deviceID, Session: owner})
 		if err != nil {
 			return err
 		}
-		// A newcomer that does not fit is refused, and queues nothing, where a film is held: a queued job would wait for
-		// cores that stay held for as long as that film is watched, and what a refusal does not do is stop a helper for it.
-		// Elsewhere it waits for cores that a job that ends, or a worker that returns, may free.
+		// A waiting viewer takes room from helpers if needed, never from another
+		// viewer's own job.
 		job := capOf(spec)
-		if admission, held := judge(nodes, jobs, job); held && admission.Reason != "" {
-			return ErrBusy
-		}
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
 			return err
 		}
@@ -821,6 +844,7 @@ type jobState struct {
 	Age          time.Duration
 	Stored       bool // Some job of the spec has recorded segment n as stored.
 	Again        bool // It failed for a cause that is not the file's.
+	Helper       bool // It is a helper: its failure never ends a playback.
 }
 
 // covers reports whether the job went far enough to have stored segment n.
@@ -839,9 +863,10 @@ func (j *Jobs) state(ctx context.Context, id int64, hash string, n int) (jobStat
 	err := j.Pool.QueryRow(ctx, `SELECT state, COALESCE(error, ''), state = 'running' AND lease_expires_at <= now(), again,
 			extract(epoch FROM now() - created_at), start_segment, next_segment,
 			EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $2
-				AND CASE WHEN $3 < 0 THEN next_segment > start_segment ELSE start_segment <= $3 AND $3 < next_segment END)
+				AND CASE WHEN $3 < 0 THEN next_segment > start_segment ELSE start_segment <= $3 AND $3 < next_segment END),
+			helper
 		FROM transcode_jobs WHERE id = $1`, id, hash, n).
-		Scan(&s.State, &s.Error, &s.Dead, &s.Again, &age, &s.Start, &s.Next, &s.Stored)
+		Scan(&s.State, &s.Error, &s.Dead, &s.Again, &age, &s.Start, &s.Next, &s.Stored, &s.Helper)
 	s.Age = time.Duration(age * float64(time.Second))
 	return s, err
 }

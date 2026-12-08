@@ -349,7 +349,8 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOn
 		var left int
 		ok, err := locked(func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
-				ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1
+				ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1,
+					slow_workers = '{}', slow_cause = '', slow_at = NULL
 				RETURNING generation - 1`, spec.hash).Scan(&left); err != nil {
 				return err
 			}

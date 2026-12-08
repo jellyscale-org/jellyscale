@@ -39,7 +39,7 @@ func (w *Worker) chunkSize() int {
 // chunked says whether the job makes its segments in chunks. A copy is cheap
 // and cut at the source's keyframes, so it is not.
 func (w *Worker) chunked(job claimed) bool {
-	return !job.Spec.Copy && job.Spec.Recode == "" && !job.Spec.Solo
+	return !job.Spec.Copy && job.Spec.Recode == ""
 }
 
 func (w *Worker) helpBelow() float64 {
@@ -68,9 +68,10 @@ func (w *Worker) askForHelp(ctx context.Context, job claimed, chunked bool, next
 	if err != nil || !noRoom {
 		return "", err
 	}
+	version := job.outputVersion()
 	var others int
 	err = w.Pool.QueryRow(ctx, `SELECT count(*) FROM transcode_nodes WHERE output_version = $1 AND id <> $2 AND (slots > 0 OR cores > 0)
-		AND seen_at > now() - make_interval(secs => $3)`, playback.OutputVersion, w.ID, liveTiming("counted").Seconds()).Scan(&others)
+		AND seen_at > now() - make_interval(secs => $3)`, version, w.ID, liveTiming("counted").Seconds()).Scan(&others)
 	if err != nil {
 		return "", err
 	}
@@ -92,7 +93,18 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 	}
 	limit := min(limitFor(layout, at, w.lead()), layout.Count())
 	size := w.chunkSize()
-	for chunk := next / size; chunk*size < limit; chunk++ {
+	firstChunk := next/size + 1
+	if firstChunk*size >= limit {
+		return false, nil
+	}
+	taken, err := w.takenChunks(ctx, job.Hash, size)
+	if err != nil {
+		return false, err
+	}
+	for chunk := firstChunk; chunk*size < limit; chunk++ {
+		if taken[chunk] {
+			continue
+		}
 		start, missing := w.firstMissing(ctx, job.Hash, job.Generation, chunk*size, min((chunk+1)*size, layout.Count()))
 		if !missing {
 			continue
@@ -107,19 +119,60 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 	return false, nil
 }
 
+// takenChunks returns chunks already covered by a live job or a recently failed
+// helper so startHelper skips store checks for them. tryHelper re-checks under
+// the advisory lock before inserting.
+func (w *Worker) takenChunks(ctx context.Context, hash string, size int) (map[int]bool, error) {
+	rows, err := w.Pool.Query(ctx, `SELECT start_segment, next_segment, state = 'failed' FROM transcode_jobs j
+		WHERE j.spec_hash = $1 AND (`+live("j")+`
+			OR (j.helper AND j.state = 'failed' AND j.ended_at > now() - make_interval(secs => $2)))`,
+		hash, failureMemory.Seconds())
+	if err != nil {
+		return nil, fromPool(err)
+	}
+	defer rows.Close()
+	taken := map[int]bool{}
+	for rows.Next() {
+		var start, next int
+		var failed bool
+		if err := rows.Scan(&start, &next, &failed); err != nil {
+			return nil, err
+		}
+		taken[start/size] = true
+		if !failed && next >= 0 {
+			taken[next/size] = true
+			if (next+1)%size == 0 {
+				taken[(next+1)/size] = true
+			}
+		}
+	}
+	return taken, rows.Err()
+}
+
 // firstMissing is the first segment of [from, to) that is not stored. A chunk
 // whose first and last are stored is taken as whole; a dead helper's leaves a
-// gap at its end.
+// gap at its end. First and last answers are reused so a chunk check makes at
+// most (to - from) opens (at most four for a four-segment chunk).
 func (w *Worker) firstMissing(ctx context.Context, hash string, generation, from, to int) (int, bool) {
-	if w.stored(ctx, hash, generation, from) && w.stored(ctx, hash, generation, to-1) {
+	if from >= to {
 		return 0, false
 	}
-	for n := from; n < to; n++ {
-		if !w.stored(ctx, hash, generation, n) {
+	if !w.checkStored(ctx, hash, generation, from) {
+		return from, true
+	}
+	last := to - 1
+	if last == from {
+		return 0, false
+	}
+	if w.checkStored(ctx, hash, generation, last) {
+		return 0, false
+	}
+	for n := from + 1; n < last; n++ {
+		if !w.checkStored(ctx, hash, generation, n) {
 			return n, true
 		}
 	}
-	return 0, false
+	return last, true
 }
 
 // insertHelper queues a helper that starts at segment start of the chunk. done
@@ -163,15 +216,16 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 		if !watched {
 			return nil
 		}
-		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), job.Hash, job.Spec.Cost())
+		version := job.outputVersion()
+		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), job.Hash, job.Spec.Cost(), version)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
 		}
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
-		// spec has since moved past.
+		// spec has since moved past. The helper carries the job's own output version, never the build constant.
 		_, err = tx.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, generation)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`)`, job.Hash, raw, start, playback.OutputVersion, job.Spec.Cost())
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`)`, job.Hash, raw, start, version, job.Spec.Cost())
 		return err
 	})
 	if err == nil && done && !noRoom {
@@ -202,8 +256,8 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 // for it, nor for the spec's queued helpers. No room is kept for a viewer who has
 // not asked (D-046): the operator and the autoscaler keep it. Under the helpers
 // lock, so that helpers decided at once do not each see the room the others take.
-func roomForHelper(ctx context.Context, tx pgx.Tx, queue time.Duration, spec string, cost float64) (bool, error) {
-	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue})
+func roomForHelper(ctx context.Context, tx pgx.Tx, queue time.Duration, spec string, cost float64, version int) (bool, error) {
+	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, OutputVersion: version})
 	if err != nil {
 		return false, err
 	}

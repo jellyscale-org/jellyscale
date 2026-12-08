@@ -171,7 +171,11 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, held bool,
 		return service.end(ctx, link, ConversionStopped)
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
-		return service.end(ctx, link, service.whyFailed(ctx, link))
+		why, storeHash := service.whyFailed(ctx, link)
+		if storeHash != "" {
+			return service.endWith(ctx, link, why, func() { service.noteSlowEnd(ctx, storeHash, "store") })
+		}
+		return service.end(ctx, link, why)
 	case transcode.IsStoreError(err):
 		return service.storeFailed(ctx, link)
 	case held:
@@ -182,18 +186,31 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, held bool,
 }
 
 // whyFailed is why a job of the playback failed, as the viewer is told: its
-// film changed or went, else its conversion stopped.
-func (service *Service) whyFailed(ctx context.Context, link Link) Refusal {
+// film changed or went, else its conversion stopped. storeHash is the spec hash
+// when the playback's own job ended because the made location failed or could
+// not keep up, so the next Play answers cannot-convert-now.
+func (service *Service) whyFailed(ctx context.Context, link Link) (Refusal, string) {
 	state, err := collection.CopyState(ctx, service.Pool, link.Plan.CopyID, link.Plan.Token)
 	switch {
 	case err != nil:
 		slog.Warn("a failed conversion's film could not be looked at", "error", err)
 	case state == collection.CopyGone:
-		return FilmGone
+		return FilmGone, ""
 	case state == collection.CopyChanged:
-		return FilmChanged
+		return FilmChanged, ""
 	}
-	return ConversionStopped
+	if service.Making == nil {
+		return ConversionStopped, ""
+	}
+	stream := link.Plan.Streams[pictureStream]
+	hashes := []string{stream.Hash}
+	if stream.Fallback != nil && stream.Fallback.Hash != "" {
+		hashes = append(hashes, stream.Fallback.Hash)
+	}
+	if hash, ok := service.Making.StoreCaused(ctx, link.PlaybackID, hashes...); ok {
+		return ConversionStopped, hash
+	}
+	return ConversionStopped, ""
 }
 
 // storeFailed waits out a made location that fails, until it has failed every
@@ -206,8 +223,11 @@ func (service *Service) storeFailed(ctx context.Context, link Link) error {
 	if err != nil || !past {
 		return WaitAgain
 	}
-	slog.Error("a conversion stopped: the made location kept failing")
-	return service.end(ctx, link, ConversionStopped)
+	hash := link.Plan.Streams[pictureStream].Hash
+	return service.endWith(ctx, link, ConversionStopped, func() {
+		slog.Error("a conversion stopped: the made location kept failing")
+		service.noteSlowEnd(ctx, hash, "store")
+	})
 }
 
 // storeAnswers forgets that the made location failed the playback.
@@ -222,7 +242,11 @@ func (service *Service) storeAnswers(ctx context.Context, link Link) {
 
 // end ends the playback why, and answers its link as an ended one.
 func (service *Service) end(ctx context.Context, link Link, why Refusal) error {
-	if err := service.EndBecause(ctx, link.PlaybackID, why); err != nil {
+	return service.endWith(ctx, link, why, nil)
+}
+
+func (service *Service) endWith(ctx context.Context, link Link, why Refusal, beforeStop func()) error {
+	if _, err := service.endBecause(ctx, link.PlaybackID, why, beforeStop); err != nil {
 		slog.Warn("a playback whose conversion stopped could not be ended", "error", err)
 		return WaitAgain
 	}

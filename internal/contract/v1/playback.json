@@ -103,7 +103,7 @@
       "status": 503,
       "action": "ask-operator",
       "owner": "Playback",
-      "meaning": "This server can't convert films now: no machine that converts films is running, they are being upgraded, they are set up differently, no machine can keep up with converting it, or the place made films are kept keeps failing. The operator's log says which.",
+      "meaning": "This server can't convert films now: no machine that converts films is running, they are being upgraded, they are set up differently, no machine can keep up with converting it, or the place made films are kept keeps failing or can't keep up. The operator's log says which.",
       "example": {
         "service": "jellyscale",
         "reason": "cannot-convert-now",
@@ -114,7 +114,7 @@
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
-      "meaning": "No machine here is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine.",
+      "meaning": "No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one.",
       "example": {
         "service": "jellyscale",
         "reason": "machines-too-slow",

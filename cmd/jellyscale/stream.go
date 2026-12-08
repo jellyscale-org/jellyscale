@@ -92,9 +92,10 @@ func runStream(args []string) {
 	// Seen among the roles that send segments, so that a made location that
 	// differs from the workers' refuses conversions plainly.
 	go transcode.Register(context.Background(), pool, slog.Default(), "stream-"+uuid.NewString(), "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
-	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default()}
+	storeFailing := seam("STORE_FAILING", playback.StoreFailing)
+	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), StoreFailing: storeFailing}
 	dependencies.Playback = &playback.Service{Pool: pool, Silence: silence, Making: jobs,
-		Hold: seam("SEGMENT_HOLD", playback.Hold), StoreFailing: seam("STORE_FAILING", playback.StoreFailing)}
+		Hold: seam("SEGMENT_HOLD", playback.Hold), StoreFailing: storeFailing}
 	server.Ready()
 	fmt.Println("Ready: jellyscale stream.")
 	if err := <-serveErrors; err != nil {

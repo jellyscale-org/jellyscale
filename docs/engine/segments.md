@@ -94,9 +94,11 @@ Measured for JS-342 on 2026-12-06 with a 20.65 Mbps film: a five-segment seek re
 - **A re-encode is cut into chunks of 4 segments (16 s).** A job nobody helps is still one ffmpeg that runs on across chunk starts.
 - **A job running below 1.2 times real time asks for a helper** for the first chunk ahead that nobody is making. It is judged only after 2 s of output: ffmpeg's output comes in bursts, and a speed over the first two seconds swung from 0.9x to 1.6x for a job that makes 1.4x.
 - **A helper is an ordinary job row** with three limits: it is never claimed by the worker running the viewer's own job of that spec, it never takes a worker over its capacity, and a viewer who has asked is always claimed first.
-- **A helper's failure is not the spec's.** The viewer's job makes the chunk instead, and no helper is queued for that chunk for 30 s.
+- **A helper carries its plan's output version**, not the worker's build constant, and is only queued when another worker of that output version has room.
+- **A helper's failure is not the spec's.** The viewer's job makes the chunk instead, and no helper is queued for that chunk for 30 s. On a third counted stall at one place, live jobs of the spec are failed and the revision is refused.
+- **Checking whether a chunk is already made reads none of it.** `startHelper` skips chunks already covered by a live job or a recently failed helper in Postgres, then `firstMissing` checks the chunk's first and last segments via `Stat` (`HEAD` on object storage, transferring zero body bytes, reusing both answers so a four-segment chunk makes at most four checks) and counts checks in `jellyscale_transcode_check_opens_total{location,result}`.
 - **A helper whose viewers have gone or seeked away is stopped** within about a second, cancelled and counted on its own. Before this, one held a worker for over five minutes making segments nobody watched.
-- **A new viewer never stops a helper a watched film needs** to stay at real time. The newcomer is refused with that reason.
+- **A waiting viewer stops only the fewest, furthest-ahead helpers it needs**, at most once per queued job, and never a film's own job. Sharing resumes on the next beat once room returns; if a watching film falls behind after losing helpers, its playback ends before a freeze with `conversion-stopped`.
 - **Two workers may share a job neither holds alone** when each has 0.65 of its cost free ([workers.md](workers.md)).
 - **A copy is not chunked.** A copy's fallback encode is not chunked either.
 
