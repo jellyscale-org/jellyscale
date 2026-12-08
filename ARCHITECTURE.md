@@ -1,8 +1,6 @@
 # Architecture
 
-What the new server is meant to look like, and why. [DOMAINS.md](DOMAINS.md) gives the rules, and [docs/engine/](docs/engine/README.md) holds what is known about the carried-over video engine. This file is intent: where the code departs from it, either the code is wrong or this file changes with a reason.
-
-It does not design the new server. Sign-in, the collection, the API and the database are designed task by task, from the product.
+What the server looks like and why. [DOMAINS.md](DOMAINS.md) gives the domain rules, and [docs/engine/](docs/engine/README.md) documents the video engine's technical invariants. Where the code departs from this file, either the code is wrong or this file changes with a reason.
 
 ## Shape
 
@@ -28,18 +26,12 @@ Postgres and the stores (local disk or S3-compatible) are the only things the ro
 8. **No state another replica needs lives in one process.** Any replica answers any request.
 9. **`stream` starts like the worker:** configuration refused in one run, locations asked and reported, Postgres opened, then ready.
 
-## What comes over, and what is new
+## Video engine boundary
 
-**Comes over:** the video engine and its tests. It becomes the inside of the Making domain, with the file-reading code the Collection needs (what a file holds, its keyframes, its chapters) and the stores under Platform.
+The video engine (`internal/transcode`, `internal/spec`, `internal/subtitles`) lives inside the Making domain, alongside file-reading in Collection (`internal/library`, `internal/mediatool`) and storage in Platform (`internal/store`).
 
-**New, designed for this product:** people and sign-in; the collection's identity, naming and scanning; finding; the playback a server owns, its plan and its link; place; the published contract and the edge; the database.
-
-**The line between them:**
-
-- The engine knows no HTTP, account or viewer. What it is asked for arrives as a stored plan's spec, never as a request's text.
-- Nothing shaped for another server's clients crosses the line: not its device statements, link shapes, session keys, answer shapes or reason names.
-- The engine's facts ([docs/engine/](docs/engine/README.md)) stay true across the move, or the change that breaks one says so and changes the page.
-- The earlier server's code is gone from the tree (the tag `pre-rebuild` keeps it). It is not a pattern to follow, and nothing new is built on it. What the engine still carries of it is in `$JELLYSCALE_NOTES/docs/engine/gaps.md`.
+- The engine knows no HTTP, account, or viewer. Work arrives as a stored plan's spec, never as raw request text.
+- The engine's documented invariants ([docs/engine/](docs/engine/README.md)) stay accurate: update them in the same change when behavior changes.
 
 ## Open for the design
 

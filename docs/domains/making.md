@@ -2,7 +2,7 @@
 
 Everything made from a film: segments, extracted tracks, fonts and pictures; jobs, workers, capacity and the storage budget.
 
-The carried-over video engine lives here. What is known about it, measured, is in [docs/engine/](../engine/README.md): read the page for the part a task touches.
+The video engine lives here. Its measured invariants are in [docs/engine/](../engine/README.md): read the page for the part you touch.
 
 ## Words
 
