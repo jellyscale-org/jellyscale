@@ -30,13 +30,19 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var refusal Refusal
+	var profileID string
+	var endedNow bool
 	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var err error
-		refusal, err = service.report(ctx, tx, deviceID, playbackID, positionMs)
+		refusal, profileID, endedNow, err = service.report(ctx, tx, deviceID, playbackID, positionMs)
 		return err
 	})
 	if err != nil {
 		return err
+	}
+	if endedNow {
+		// This report ended the playback: the film's own job and its helpers hold no room past it.
+		service.stopWork(ctx, playbackID, profileID, deviceID)
 	}
 	if refusal != "" {
 		return refusal
@@ -47,26 +53,26 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 // report is Report's one transaction. The playback's row is held from the
 // first statement, so two reports of one playback land in the order the
 // database took them, and the place's time is read only once it is held.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64) (Refusal, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64) (Refusal, string, bool, error) {
 	var move place.Move
 	var fileStart, lastPosition int64
 	var length *int64
-	var neverMoved bool
+	var neverMoved, wasLive bool
 	var plan []byte
 	var madeBefore *int64
 	var madeAtBefore *time.Time
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
-			length_ms, moved_at = started_at, plan, made_ms, made_at
+			length_ms, moved_at = started_at, ended_at IS NULL, plan, made_ms, made_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID).Scan(&move.ProfileID, &move.TitleID, &fileStart, &lastPosition, &length, &neverMoved, &plan, &madeBefore, &madeAtBefore)
+		playbackID, deviceID).Scan(&move.ProfileID, &move.TitleID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &plan, &madeBefore, &madeAtBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Ended, nil
+		return Ended, "", false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
-		return Invalid, nil
+		return Invalid, "", false, nil
 	}
 	// A player counting from zero reports a film whose clock starts before zero
 	// as before its first moment; that is its beginning.
@@ -96,20 +102,22 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
 		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, ended, service.silenceMs()).Scan(&live, &because, &move.At)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	if moved {
 		if err := place.Record(ctx, tx, move); err != nil {
-			return "", err
+			return "", "", false, err
 		}
 	}
-	if ended {
+	// Only the report that ends a live playback writes the cause and counts the end; a report after the end changes neither.
+	endedNow := ended && wasLive
+	if endedNow {
 		service.noteFallBehind(ctx, tx, plan, sample)
 	}
 	if live {
-		return "", nil
+		return "", "", false, nil
 	}
-	return endedBecause(because), nil
+	return endedBecause(because), move.ProfileID, endedNow, nil
 }
 
 // finishesNow says that a report in the last 5 % finishes the title though it

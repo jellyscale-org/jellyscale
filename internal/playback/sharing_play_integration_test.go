@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +69,7 @@ func (deploy *rig) nextReport(playing converted, jobID, next int, position int64
 // forcedRows replaces the play's job rows with the made range a report is to find: one own row up to segment next, and
 // when helper, one on the other worker. The play's own job is cancelled first, so the worker cannot move the range the
 // check wrote. It returns the own row's id and the two workers it is on, as the end's record will name them.
-func (deploy *rig) forcedRows(playing converted, next int, helper bool, slowCause string) (id int, own, other string) {
+func (deploy *rig) forcedRows(playing converted, next int, helper bool) (id int, own, other string) {
 	deploy.t.Helper()
 	hash := deploy.streamHash(playing)
 	deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now()
@@ -75,10 +77,10 @@ func (deploy *rig) forcedRows(playing converted, next int, helper bool, slowCaus
 	own = scalarString(deploy.t, deploy.db.Name, `SELECT id FROM transcode_nodes WHERE roles = 'worker' AND (cores > 0 OR slots > 0) ORDER BY id LIMIT 1`)
 	other = deploy.otherWorker(own)
 	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version,
-			state, worker, lease_expires_at, cost, generation, slow_cause)
+			state, worker, lease_expires_at, cost, generation)
 		SELECT spec_hash, spec, 'forced', 0, $2, false, output_version, 'running', $3,
-			now() + interval '1 hour', cost, generation, $4
-		FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, hash, next, own, slowCause)
+			now() + interval '1 hour', cost, generation
+		FROM transcode_jobs WHERE spec_hash = $1 ORDER BY id DESC LIMIT 1`, hash, next, own)
 	id = deploy.count(`SELECT id FROM transcode_jobs WHERE spec_hash = $1 AND NOT helper ORDER BY id DESC LIMIT 1`, hash)
 	if helper {
 		deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version,
@@ -127,7 +129,7 @@ func TestASharedPlayIsAdmittedOnAPairAndASeekDoesNotEndIt(t *testing.T) {
 	// The film's own job's made range is pinned at 24 s, so a build that judges the seek against the sample finds no
 	// film made across it. The app's own reports, at production's 10 s interval, start and keep the sample: nothing
 	// is pre-seeded on the playback.
-	deploy.forcedRows(playing, 6, false, "")
+	deploy.forcedRows(playing, 6, false)
 	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
 		t.Fatalf("the first report: %d %s", got.status, got.body)
 	}
@@ -195,7 +197,7 @@ func TestAReportThatFindsTheFilmBehindEndsItAndTheSamePairIsTooSlow(t *testing.T
 	// 24 s made at the first report, 4 s more in the next ten, and none in the ten after: 20 s of real time across
 	// which the film made 4 s, under real time, with 8 s stored ahead of the viewer. A helper on the other worker
 	// makes the record name the pair. The reports are the app's own, at production's 10 s interval.
-	id, _, _ := deploy.forcedRows(playing, 6, true, "")
+	id, _, _ := deploy.forcedRows(playing, 6, true)
 	before := strings.Count(deploy.logs(), "a conversion fell behind")
 	if got := deploy.report(deploy.credential, playing.ID, 20000); got.status != http.StatusNoContent {
 		t.Fatalf("the first report: %d %s", got.status, got.body)
@@ -214,9 +216,24 @@ func TestAReportThatFindsTheFilmBehindEndsItAndTheSamePairIsTooSlow(t *testing.T
 	if got := scalarString(t, deploy.db.Name, `SELECT slow_cause FROM spec_generations WHERE spec_hash = $1`, deploy.streamHash(playing)); got != "machine" {
 		t.Errorf("the record says %q, want machine", got)
 	}
-	// The pair's jobs end, so a share is free: the last place plays again rather than the pair staying pinned until
-	// the record is evicted.
-	deploy.stoppedJobs(playing)
+	slowAt := scalarString(t, deploy.db.Name, `SELECT slow_at::text FROM spec_generations WHERE spec_hash = $1`, deploy.streamHash(playing))
+	// A report after the end neither writes the line nor refreshes the record.
+	wantRefused(t, "a report after the end", deploy.report(deploy.credential, playing.ID, 20000),
+		http.StatusGone, "conversion-stopped", "play-again")
+	if after := strings.Count(deploy.logs(), "a conversion fell behind"); after != before+1 {
+		t.Errorf("a report after the end wrote another warning line: %d, want one", after-before)
+	}
+	if got := scalarString(t, deploy.db.Name, `SELECT slow_at::text FROM spec_generations WHERE spec_hash = $1`, deploy.streamHash(playing)); got != slowAt {
+		t.Errorf("a report after the end refreshed the record: slow_at %q, want %q", got, slowAt)
+	}
+	if got := deploy.fellBehindCause(); got != "machine" {
+		t.Errorf("the cause after the end is %q, want the machines", got)
+	}
+	// The end cancelled the film's own job and its helper, so the pair holds no room past it.
+	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running')`, deploy.streamHash(playing)); jobs != 0 {
+		t.Errorf("%d of the film's jobs still hold room after the report ended it", jobs)
+	}
+	// A share is free, so the last place plays again rather than the pair staying pinned until the record is evicted.
 	var resumed playback
 	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &resumed)
 	if resumed.StartMs != 20000 {
@@ -229,40 +246,45 @@ func TestAReportThatFindsTheFilmBehindEndsItAndTheSamePairIsTooSlow(t *testing.T
 		http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 }
 
-// A report whose end the made location caused is recorded as the store's, and the next Play answers
-// cannot-convert-now, never machines-too-slow; a made location that has recovered after the window plays. The reports
-// are the app's own, at production's 10 s interval.
-func TestAReportThatFindsTheMadeLocationBehindAnswersCannotConvertNow(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Silting Tide (2004).mp4": hdr1080(t, "maroon", 40)},
+// A job whose made location refuses a write ends the playback conversion-stopped, its own cause naming the store, and
+// the next Play answers cannot-convert-now, never machines-too-slow; a made location that has recovered after the
+// window plays. No check writes slow_cause: the worker records it when the job ends.
+func TestAMadeLocationThatRefusesAWriteAnswersCannotConvertNow(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Silting Tide (2004).mp4": hdr1080(t, "maroon", 150)},
 		withSeams("JELLYSCALE_TEST_WORKER_CORES=1.5"))
 	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.5")
 	request := reencodeRequest(deploy, "Silting Tide")
 	playing := deploy.playedConverted(request)
-	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {
+	names := deploy.segmentNames(playing)
+	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
 		t.Fatalf("the first segment: %d %s", got.status, got.body)
 	}
-	id, _, _ := deploy.forcedRows(playing, 6, false, "store")
-	if got := deploy.report(deploy.credential, playing.ID, 20000); got.status != http.StatusNoContent {
-		t.Fatalf("the first report: %d %s", got.status, got.body)
+	segments := filepath.Join(deploy.madePath(), "segments", deploy.streamHash(playing))
+	if err := os.Chmod(segments, 0o500); err != nil {
+		t.Fatal(err)
 	}
-	if got := deploy.nextReport(playing, id, 7, 20000); got.status != http.StatusNoContent {
-		t.Fatalf("a report before the window: %d %s", got.status, got.body)
+	t.Cleanup(func() { _ = os.Chmod(segments, 0o755) })
+	// A segment the job has not made yet: its write is refused, and the job ends for the made location.
+	wantRefused(t, "a segment whose write the store refused", deploy.segment(playing, names[20]),
+		http.StatusGone, "playback-ended", "play-again")
+	if got := scalarString(t, deploy.db.Name, `SELECT slow_cause FROM transcode_jobs
+		WHERE spec_hash = $1 AND state = 'failed' AND NOT helper ORDER BY ended_at DESC LIMIT 1`, deploy.streamHash(playing)); got != "store" {
+		t.Errorf("the failed job's slow cause is %q, want store", got)
 	}
-	wantRefused(t, "the report", deploy.nextReport(playing, id, 7, 20000),
-		http.StatusGone, "conversion-stopped", "play-again")
 	if got := scalarString(t, deploy.db.Name, `SELECT slow_cause FROM spec_generations WHERE spec_hash = $1`, deploy.streamHash(playing)); got != "store" {
 		t.Errorf("the record says %q, want store", got)
 	}
 	if got := deploy.fellBehindCause(); got != "store" {
 		t.Errorf("the line says the cause is %q, want the made location", got)
 	}
-	deploy.stoppedJobs(playing)
 	wantRefused(t, "Play at once", deploy.play(deploy.credential, request),
 		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
-	// The window passes and the made location is well again: the film is tried.
+	// The made location is well again, and the failed job's memory passes: the film is tried.
+	if err := os.Chmod(segments, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	deploy.sql(`UPDATE spec_generations SET slow_at = now() - interval '1 minute' WHERE spec_hash = $1`, deploy.streamHash(playing))
-	deploy.stoppedJobs(playing)
-	deploy.sql(`UPDATE transcode_nodes SET cores = 1.5 WHERE roles = 'worker'`)
+	time.Sleep(failureMemory)
 	if got := deploy.play(deploy.credential, request); got.status != http.StatusCreated {
 		t.Errorf("a made location that has recovered: %d %s", got.status, got.body)
 	}
@@ -280,7 +302,7 @@ func TestASampleInsideTheWindowDoesNotEndTheFilm(t *testing.T) {
 	if got := deploy.segment(playing, names[1]); got.status != http.StatusOK {
 		t.Fatalf("the first segment: %d %s", got.status, got.body)
 	}
-	id, _, _ := deploy.forcedRows(playing, 2, false, "")
+	id, _, _ := deploy.forcedRows(playing, 2, false)
 	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
 		t.Fatalf("the first report: %d %s", got.status, got.body)
 	}
@@ -399,7 +421,7 @@ func TestAPairWithNoRoomIsBusyAndAPairThatFellBehindIsTooSlow(t *testing.T) {
 		t.Fatalf("the first film's first segment: %d %s", got.status, got.body)
 	}
 	// The first film's shared play holds a share on both workers, so a second heavy film has no pair with a share free.
-	id, _, _ := deploy.forcedRows(playing, 4, true, "")
+	id, _, _ := deploy.forcedRows(playing, 4, true)
 	got := deploy.play(deploy.credential, reencodeRequest(deploy, "Slow Tide"))
 	wantRefused(t, "a second film while the pair is taken", got, http.StatusServiceUnavailable, "machines-busy", "retry")
 	if got.header.Get("Retry-After") == "" {
@@ -414,9 +436,11 @@ func TestAPairWithNoRoomIsBusyAndAPairThatFellBehindIsTooSlow(t *testing.T) {
 	}
 	wantRefused(t, "the report that finds the film behind", deploy.nextReport(playing, id, 4, 0),
 		http.StatusGone, "conversion-stopped", "play-again")
-	// The pair's jobs end, so a share is free and the film plays again; a pair that cannot hold it at all is
-	// machines-too-slow, which is what the reason is published for.
-	deploy.stoppedJobs(playing)
+	// The end cancelled the pair's jobs, so a share is free and the film plays again; a pair that cannot hold it at
+	// all is machines-too-slow, which is what the reason is published for.
+	if jobs := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running')`, deploy.streamHash(playing)); jobs != 0 {
+		t.Errorf("%d of the film's jobs still hold room after the report ended it", jobs)
+	}
 	if got := deploy.play(deploy.credential, busy); got.status != http.StatusCreated {
 		t.Errorf("the film after its share freed: %d %s", got.status, got.body)
 	}

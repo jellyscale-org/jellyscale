@@ -554,9 +554,14 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 
 // storeCause is why a running job's pieces are behind, as its worker sees it now: store when ffmpeg has made film that
 // the made store has not taken, by more than the two segments normally in flight. The report's end reads the column to
-// tell a made location that could not keep up from machines that could not.
+// tell a made location that could not keep up from machines that could not. A stalled ffmpeg has made nothing lately,
+// so its speed is no longer above real time and the stall is the machine's, not the made location's.
 func (w *Worker) storeCause(job claimed, next int) string {
 	if job.progress == nil {
+		return ""
+	}
+	speed, ok := job.progress.speed()
+	if !ok || speed <= 1 {
 		return ""
 	}
 	made := job.progress.filmSeconds()
