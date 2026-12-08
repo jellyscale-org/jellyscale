@@ -40,7 +40,7 @@ test/browser.sh                             # Playwright Chromium and Firefox br
 
 Every test must produce the same result on a 2-core CI runner and a 16-core workstation:
 - Prove each behavior at the cheapest deterministic layer: pure unit tests (`*_test.go`) for logic and state machines; disposable Postgres/S3 integration tests (`//go:build integration`) with opt-in seams (clock, encoder stub, `httptest` OIDC) for SQL and coordination; and real `ffmpeg 6.1`, PocketID, and Playwright (`//go:build browser`) strictly for seams that cannot be faked plus a lean E2E smoke suite.
-- Opt-in test seams must default to production behavior when unset. Do not add `*_TEST_*` environment variables or test-environment checks to production code; inject dependencies, clocks, and intervals via normal Go struct fields or options.
+- **Application code must never know it is being tested.** Do not add `*_TEST_*` environment variables, test-only branches, or test-environment checks to production code; inject dependencies, clocks, loggers, and intervals via normal Go struct fields or options with zero-value production defaults.
 - Never use `time.Sleep` for synchronization; wait on explicit channels, `ctx.Done()`, locks, or DB state predicates.
 - Never pass or fail a test on measured duration, wall-clock speed, or host CPU count; timeouts only bound hangs.
 - Force concurrency interleavings explicitly rather than hoping loops hit a race, and cache synthetic media fixtures once per test binary.

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -350,13 +349,13 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 	if err != nil {
 		return Issued{}, err
 	}
-	warnGroupsUnconfirmed(warnAccountID)
+	service.warnGroupsUnconfirmed(warnAccountID)
 	return issued, nil
 }
 
-func warnGroupsUnconfirmed(accountID string) {
+func (service *Service) warnGroupsUnconfirmed(accountID string) {
 	if accountID != "" {
-		slog.Warn("Could not confirm operator status at the provider; keeping the last known answer",
+		service.log().Warn("Could not confirm operator status at the provider; keeping the last known answer",
 			"account", accountID, "cause", "the provider gave no groups and has no userinfo endpoint")
 	}
 }
@@ -400,7 +399,7 @@ func (service *Service) issueProof(ctx context.Context, pending Pending, person 
 	if err != nil {
 		return "", err
 	}
-	warnGroupsUnconfirmed(warnAccountID)
+	service.warnGroupsUnconfirmed(warnAccountID)
 	return proof, nil
 }
 

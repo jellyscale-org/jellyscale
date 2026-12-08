@@ -170,12 +170,14 @@ func TestAReusedConnectionIsAsYoungAsItsNewRequest(t *testing.T) {
 	newcomer.wantServed(t, "the newcomer")
 }
 
-// plainServer is a replica with no sign-in provider to reach.
-func plainServer(t *testing.T) (servertest.Database, *servertest.Process, string) {
+// plainServer is an in-process replica with no sign-in provider to reach.
+func plainServer(t *testing.T) (servertest.Database, apiServer, string) {
 	t.Helper()
 	db := servertest.NewDatabase(t)
-	process, base := servertest.StartServing(t, db)
-	return db, process, base
+	lines := servertest.Settings(t, db, "127.0.0.1:0")
+	deploy := &deployment{t: t, db: db, env: servertest.Env(db.Password), lines: lines, config: servertest.ConfigFile(t, lines)}
+	base, rep := deploy.serveInProcess(deploy.config, false)
+	return db, rep, base
 }
 
 // lockIn begins a transaction of the check's own on the deployment's database,

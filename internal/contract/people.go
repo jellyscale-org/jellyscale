@@ -86,7 +86,7 @@ func (server *Server) signedIn(writer http.ResponseWriter, request *http.Request
 
 // reasonFor names an error from a domain. A failure that is not a refusal is
 // logged with its cause.
-func reasonFor(operation string, err error) string {
+func (server *Server) reasonFor(operation string, err error) string {
 	var refused people.Refusal
 	if errors.As(err, &refused) {
 		return string(refused)
@@ -95,31 +95,31 @@ func reasonFor(operation string, err error) string {
 	if db.IsAway(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "unavailable"
 	}
-	LogFailure(operation, db.Cause(err, Location()))
+	server.logFailure(operation, db.Cause(err, Location()))
 	return "failed"
 }
 
-func logPeopleFailure(operation string, err error) {
+func (server *Server) logPeopleFailure(operation string, err error) {
 	var failure people.Failure
 	if !errors.As(err, &failure) {
 		return
 	}
 	if failure.Refusal == people.ProviderUnavailable || failure.Refusal == people.ProviderRefused || failure.Refusal == people.TooBusy {
-		LogFailure(operation, failure.Cause)
+		server.logFailure(operation, failure.Cause)
 	}
 	if failure.Bound != "" {
-		LogFailure(operation, failure.Bound)
+		server.logFailure(operation, failure.Bound)
 	}
 }
 
 func (server *Server) refuseError(writer http.ResponseWriter, operation string, err error) {
-	name := reasonFor(operation, err)
+	name := server.reasonFor(operation, err)
 	if name == "failed" {
 		// Logged as a failure above, and not counted again as a refusal.
 		writeRefusal(writer, http.StatusInternalServerError, "failed", "retry")
 		return
 	}
-	logPeopleFailure(operation, err)
+	server.logPeopleFailure(operation, err)
 	var failure people.Failure
 	if errors.As(err, &failure) && failure.RetryAfter > 0 {
 		writer.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(failure.RetryAfter.Seconds())))))
@@ -136,13 +136,13 @@ func returnTo(writer http.ResponseWriter, request *http.Request, returnAddress, 
 // redirectRefusal sends the browser back to the app with the reason and the
 // next action.
 func (server *Server) redirectRefusal(writer http.ResponseWriter, request *http.Request, returnAddress, appState, operation string, err error) {
-	name := reasonFor(operation, err)
+	name := server.reasonFor(operation, err)
 	if name != "failed" {
-		logRefusal(name)
+		server.logRefusal(name)
 	}
 	// A refusal for the provider, the connection to it, or a reached bound also
 	// says why, for the operator.
-	logPeopleFailure(operation, err)
+	server.logPeopleFailure(operation, err)
 	returnTo(writer, request, returnAddress, appState, url.Values{"reason": {name}, "action": {server.reasons[name].Action}})
 }
 
@@ -255,9 +255,9 @@ func (server *Server) phonePendingOf(request *http.Request) (people.Pending, str
 	return pending, returnAddress, known
 }
 
-func writeUnmatchedSignInReturn(writer http.ResponseWriter, cause string) {
-	logRefusal(string(people.SignInEnded))
-	LogFailure("signInReturn", cause)
+func (server *Server) writeUnmatchedSignInReturn(writer http.ResponseWriter, cause string) {
+	server.logRefusal(string(people.SignInEnded))
+	server.logFailure("signInReturn", cause)
 	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	writer.WriteHeader(http.StatusBadRequest)
 	_, _ = io.WriteString(writer, signInEndedLine+"\n")
@@ -267,13 +267,13 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 	writer.Header().Set("Referrer-Policy", "no-referrer")
 	query, err := parseDeclaredQuery(request.URL.RawQuery, "state", "code", "error")
 	if err != nil {
-		writeUnmatchedSignInReturn(writer, "the provider answer's query could not be read")
+		server.writeUnmatchedSignInReturn(writer, "the provider answer's query could not be read")
 		return
 	}
 	webPending, hasWeb := server.webPendingOf(request)
 	phonePending, returnAddress, hasPhone := server.phonePendingOf(request)
 	if !hasWeb && !hasPhone {
-		writeUnmatchedSignInReturn(writer, "no pending sign-in matched the answer")
+		server.writeUnmatchedSignInReturn(writer, "no pending sign-in matched the answer")
 		return
 	}
 	var unmatchedCause string
@@ -293,7 +293,7 @@ func (server *Server) signInReturn(writer http.ResponseWriter, request *http.Req
 		}
 		unmatchedCause = cause
 	}
-	writeUnmatchedSignInReturn(writer, unmatchedCause)
+	server.writeUnmatchedSignInReturn(writer, unmatchedCause)
 }
 
 func (server *Server) finishWebReturn(writer http.ResponseWriter, request *http.Request, pending people.Pending, query url.Values) {
@@ -301,7 +301,7 @@ func (server *Server) finishWebReturn(writer http.ResponseWriter, request *http.
 	defer cancel()
 	issued, waited, err := server.deps.People.Finish(workCtx, pending, query)
 	if waited {
-		LogFailure("signInReturn", "the provider sign-in bound was reached")
+		server.logFailure("signInReturn", "the provider sign-in bound was reached")
 	}
 	if err != nil {
 		server.expireWebPendingCookie(writer)
@@ -336,7 +336,7 @@ func (server *Server) finishPhoneReturn(writer http.ResponseWriter, request *htt
 	defer cancel()
 	issued, waited, err := server.deps.People.Finish(workCtx, pending, query)
 	if waited {
-		LogFailure("signInReturn", "the provider sign-in bound was reached")
+		server.logFailure("signInReturn", "the provider sign-in bound was reached")
 	}
 	if err != nil {
 		server.redirectRefusal(writer, request, returnAddress, pending.AppState, "signInReturn", err)
@@ -360,7 +360,7 @@ func (server *Server) createDevice(writer http.ResponseWriter, request *http.Req
 	writer.Header().Set("Cache-Control", "no-store")
 	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, bodyLimit))
 	if isReadTimeout(err) {
-		LogFailure("createDevice", "a request timed out")
+		server.logFailure("createDevice", "a request timed out")
 		writer.Header().Set("Connection", "close")
 		server.refuse(writer, "request-timed-out", "")
 		return
@@ -382,7 +382,7 @@ func (server *Server) createDevice(writer http.ResponseWriter, request *http.Req
 	}
 	credential, device, waited, err := server.deps.People.CreateDevice(request.Context(), body.Code, body.Verifier, name)
 	if waited {
-		LogFailure("createDevice", "the sign-in request bound was reached")
+		server.logFailure("createDevice", "the sign-in request bound was reached")
 	}
 	if err != nil {
 		server.refuseError(writer, "createDevice", err)

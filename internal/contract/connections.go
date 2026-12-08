@@ -83,6 +83,7 @@ type ConnPool struct {
 	mu      sync.Mutex
 	limit   int
 	role    string
+	counter *eventCounter
 	nextSeq uint64
 	conns   map[*trackedConn]struct{}
 }
@@ -91,10 +92,15 @@ type ConnPool struct {
 // and connection-tracking pool.
 func NewHTTPServer(handler http.Handler, limits ServerLimits) (*http.Server, *ConnPool) {
 	cfg := limits.withDefaults()
+	counter := defaultCounter
+	if s, ok := handler.(*Server); ok {
+		counter = s.events()
+	}
 	pool := &ConnPool{
-		limit: cfg.MaxConns,
-		role:  cfg.Role,
-		conns: map[*trackedConn]struct{}{},
+		limit:   cfg.MaxConns,
+		role:    cfg.Role,
+		counter: counter,
+		conns:   map[*trackedConn]struct{}{},
 	}
 	httpServer := &http.Server{
 		Handler:           handler,
@@ -180,7 +186,7 @@ func (pool *ConnPool) admit(raw net.Conn) (*trackedConn, bool) {
 		if victim == nil {
 			pool.mu.Unlock()
 			_ = raw.Close()
-			LogFailure(pool.role, "the connection bound was reached")
+			pool.counter.logFailure(pool.role, "the connection bound was reached")
 			return nil, false
 		}
 		delete(pool.conns, victim)
@@ -190,7 +196,7 @@ func (pool *ConnPool) admit(raw net.Conn) (*trackedConn, bool) {
 		pool.conns[tracked] = struct{}{}
 		pool.mu.Unlock()
 		_ = victim.Close()
-		LogFailure(pool.role, "the connection bound was reached")
+		pool.counter.logFailure(pool.role, "the connection bound was reached")
 		return tracked, true
 	}
 	pool.nextSeq++
@@ -276,7 +282,7 @@ func (conn *trackedConn) Read(buffer []byte) (int, error) {
 	if err != nil && connPhase(conn.phase.Load()) == phasePreHeader && conn.sawHeaderBytes.Load() && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			if conn.headerTimeoutLogged.CompareAndSwap(false, true) {
-				LogFailure(conn.pool.role, "a request header timed out")
+				conn.pool.counter.logFailure(conn.pool.role, "a request header timed out")
 			}
 		}
 	}
@@ -287,7 +293,7 @@ func (conn *trackedConn) Write(buffer []byte) (int, error) {
 	written, err := conn.Conn.Write(buffer)
 	if err != nil && !conn.closed.Load() {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			LogFailure(conn.pool.role, "a response write timed out")
+			conn.pool.counter.logFailure(conn.pool.role, "a response write timed out")
 		}
 	}
 	return written, err

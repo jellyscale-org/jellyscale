@@ -104,7 +104,7 @@ func namedCookies(request *http.Request, name string) []*http.Cookie {
 }
 
 func (server *Server) redirectWebStartRefusal(writer http.ResponseWriter, request *http.Request, reasonName, action string) {
-	logRefusal(reasonName)
+	server.logRefusal(reasonName)
 	query := url.Values{"reason": {reasonName}, "action": {action}}
 	http.Redirect(writer, request, server.deps.PublicAddress+"/?"+query.Encode(), http.StatusFound)
 }
@@ -115,11 +115,11 @@ func (server *Server) redirectWebFragment(writer http.ResponseWriter, request *h
 }
 
 func (server *Server) redirectWebFragmentRefusal(writer http.ResponseWriter, request *http.Request, returnPath, appState, operation string, err error) {
-	name := reasonFor(operation, err)
+	name := server.reasonFor(operation, err)
 	if name != "failed" {
-		logRefusal(name)
+		server.logRefusal(name)
 	}
-	logPeopleFailure(operation, err)
+	server.logPeopleFailure(operation, err)
 	server.redirectWebFragment(writer, request, returnPath, appState, url.Values{"reason": {name}, "action": {server.reasons[name].Action}})
 }
 
@@ -218,7 +218,7 @@ func (server *Server) finishWebSignIn(writer http.ResponseWriter, request *http.
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, bodyLimit))
 	if isReadTimeout(err) {
-		LogFailure("finishWebSignIn", "a request timed out")
+		server.logFailure("finishWebSignIn", "a request timed out")
 		writer.Header().Set("Connection", "close")
 		server.refuse(writer, "request-timed-out", "")
 		return
@@ -245,7 +245,7 @@ func (server *Server) finishWebSignIn(writer http.ResponseWriter, request *http.
 	}
 	sessionCookie, device, waited, err := server.deps.People.FinishWebSignIn(request.Context(), pending, body.Code, body.PageKey, name)
 	if waited {
-		LogFailure("finishWebSignIn", "the sign-in request bound was reached")
+		server.logFailure("finishWebSignIn", "the sign-in request bound was reached")
 	}
 	if err != nil {
 		server.refuseError(writer, "finishWebSignIn", err)

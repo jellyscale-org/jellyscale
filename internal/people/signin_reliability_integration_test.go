@@ -218,6 +218,7 @@ func TestOverlappingSignInsAndRenewalsKeepNewestOperatorStatus(t *testing.T) {
 	t.Run("later-learned retry on an older grant wins over an earlier sign-in", func(t *testing.T) {
 		p := newScriptedProvider(t, false)
 		deploy := newScriptedDeployment(t, p.URL)
+		deploy.answerGrace = 10 * time.Second
 		base, _ := deploy.serve()
 		const subject = "op-subject-retry"
 

@@ -38,7 +38,7 @@ func (server *Server) startTvSignIn(writer http.ResponseWriter, request *http.Re
 	name, _ := requestedDeviceName(body.Name)
 	started, waited, err := server.deps.People.StartTVSignIn(request.Context(), body.App, body.Challenge, name)
 	if waited {
-		LogFailure("startTvSignIn", "the TV sign-in request bound was reached")
+		server.logFailure("startTvSignIn", "the TV sign-in request bound was reached")
 	}
 	if err != nil {
 		server.refuseError(writer, "startTvSignIn", err)
@@ -66,7 +66,7 @@ func (server *Server) finishTvSignIn(writer http.ResponseWriter, request *http.R
 	}
 	finished, waited, err := server.deps.People.FinishTVSignIn(request.Context(), body.Code, body.Verifier)
 	if waited {
-		LogFailure("finishTvSignIn", "the TV sign-in request bound was reached")
+		server.logFailure("finishTvSignIn", "the TV sign-in request bound was reached")
 	}
 	if err != nil {
 		server.refuseError(writer, "finishTvSignIn", err)
