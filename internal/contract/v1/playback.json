@@ -2096,7 +2096,7 @@
             "items": {
               "type": "string"
             },
-            "description": "From sdr, hdr10, hdr10-plus, hlg, dolby-vision. HDR10+ plays on a player that shows hdr10, shown as hdr10. Dolby Vision profile 8.1, 8.4 and 8.2 plays on one that shows its base layer's range, shown as that range."
+            "description": "From sdr, hdr10, hdr10-plus, hlg, dolby-vision. HDR10+ plays on a player that shows hdr10, shown as hdr10. Dolby Vision profile 8.1, 8.4 and 8.2 plays on one that shows its base layer's range, shown as that range. A Dolby Vision profile 7 file whose base is HDR10 plays on one that shows hdr10, sent as a copy with the Dolby Vision layers removed and shown as hdr10."
           },
           "dolbyVisionProfiles": {
             "type": "array",

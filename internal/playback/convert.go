@@ -51,7 +51,11 @@ type conversion struct {
 // whose own file failed, and a picture the engine can't copy never do.
 func (service *Service) converts(ctx context.Context, device Device, version collection.Version, found collection.Copy) (*conversion, error) {
 	picture := found.Reading.Picture
-	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil || shownOverHLS(device, *picture) == "" {
+	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil {
+		return nil, nil
+	}
+	shown := shownOverHLS(device, *picture)
+	if shown == "" {
 		return nil, nil
 	}
 	keyframes, end, err := collection.KeyframeIndex(ctx, service.Pool, version.ID)
@@ -83,9 +87,16 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	if err != nil {
 		return nil, err
 	}
+	if stripsDolbyVision(*picture, shown) {
+		made.StripDolbyVision = true
+	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		digest: indexDigest(keyframes, end), streamStartMs: keyframes[0] / ticksPerMs, why: []string{},
 		layout: layout, firstKeyframe: keyframes[0]}
+	if made.StripDolbyVision {
+		// The film's own range is not played as it is; the HDR10 base is.
+		converted.why = append(converted.why, "range-not-played")
+	}
 	if codec := source.VideoCodec(); spec.CanRecode(codec) {
 		fallback := made.Recoded(codec, source.ToneMap())
 		converted.fallback = &fallback

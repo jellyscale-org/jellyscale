@@ -427,6 +427,11 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		started.Picture = converted.picture
 	} else {
 		started.Picture.Shown = shownOverHLS(request.Device, *picture)
+		if converted.made.StripDolbyVision {
+			// The Dolby Vision layers are gone, so the picture's own range is
+			// the HDR10 base the player shows.
+			started.Picture.HDR = started.Picture.Shown
+		}
 	}
 	started.Sound, started.Why = converted.sound, converted.why
 	started.Audio, started.Subtitles = tracksInStream(chosen.version)

@@ -568,6 +568,12 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 			// container, which would give workers different init segments. hvc1 is
 			// what the master playlist's CODECS says and what Chrome and Safari take.
 			args = append(args, "-tag:v", "hvc1")
+			if spec.StripDolbyVision {
+				// Keep only the HDR10 base layer: a client without the file's
+				// Dolby Vision profile would otherwise pick a Dolby Vision decoder
+				// from the markers and show wrong colours.
+				args = append(args, "-bsf:v", "dovi_split=mode=bl")
+			}
 		}
 	}
 	if hasAudio && both {

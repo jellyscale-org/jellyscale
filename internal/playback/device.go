@@ -87,9 +87,18 @@ func (device Device) playsAsItIs(version collection.Version, found collection.Co
 		return "", false
 	}
 	for _, video := range device.Video {
-		if shown, ok := video.shows(*found.Reading.Picture); ok {
-			return shown, true
+		shown, ok := video.shows(*found.Reading.Picture)
+		if !ok {
+			continue
 		}
+		// A profile 7 file carries Dolby Vision markers, and a client that
+		// cannot show profile 7 may pick a Dolby Vision decoder from them and
+		// show wrong colours. It is sent as a copy with the Dolby Vision layers
+		// removed instead (stripsDolbyVision).
+		if stripsDolbyVision(*found.Reading.Picture, shown) {
+			continue
+		}
+		return shown, true
 	}
 	return "", false
 }
@@ -177,6 +186,11 @@ func baseRange(picture media.Picture) string {
 		return ""
 	}
 	if picture.DolbyVision.Profile != 8 {
+		// A profile 7 file's base layer is a plain HDR10 picture. The
+		// enhancement layer and RPU can be dropped, leaving that base.
+		if picture.DolbyVision.Profile == 7 && picture.DolbyVision.Compatibility == 6 {
+			return "hdr10"
+		}
 		return ""
 	}
 	switch picture.DolbyVision.Compatibility {
@@ -188,6 +202,15 @@ func baseRange(picture media.Picture) string {
 		return "hlg"
 	}
 	return ""
+}
+
+// stripsDolbyVision says the picture is a Dolby Vision profile 7 file that the
+// player shows only as its base layer in shown, so the Dolby Vision layers must
+// be removed before it is sent: the file's own markers would make the client
+// pick a Dolby Vision decoder it cannot honour. shown is "" for no picture.
+func stripsDolbyVision(picture media.Picture, shown string) bool {
+	return picture.DolbyVision != nil && picture.DolbyVision.Profile == 7 &&
+		shown != "" && shown != "dolby-vision"
 }
 
 // profileName is ffprobe's profile name as a statement gives it: "Main 10" is

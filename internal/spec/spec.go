@@ -191,6 +191,11 @@ type Spec struct {
 	// part of the hash: every segment but the last is the same.
 	LengthMs int64
 	Copy     bool
+	// StripDolbyVision removes the Dolby Vision enhancement layer and RPU from
+	// a copy, leaving its HDR10 base layer, for a client that shows HDR10 and
+	// not the file's Dolby Vision profile. The bytes differ, so it is part of
+	// the hash.
+	StripDolbyVision bool
 	// ToneMap is the transfer function (PQ or HLG) of an HDR source that the
 	// encode maps to SDR BT.709, or "" for a picture left as it is. It comes from
 	// the source and never from the URL. A copy has none: it sends the picture
@@ -277,7 +282,7 @@ func CanRecode(codec string) bool { return codec == "h264" || codec == "hevc" ||
 func (s Spec) Recoded(codec, toneMap string) Spec {
 	sourceHeight, copied := s.Height, s.Hash()
 	s.Width, s.Height = outputSize(Stream{Width: s.Width, Height: s.Height}, Unlimited)
-	s.Copy, s.Recode, s.SourceHeight, s.Copied = false, codec, sourceHeight, copied
+	s.Copy, s.StripDolbyVision, s.Recode, s.SourceHeight, s.Copied = false, false, codec, sourceHeight, copied
 	if codec == "h264" {
 		s.ToneMap, s.HDR = toneMap, ""
 	} else {
@@ -324,6 +329,9 @@ func (s Spec) Hash() string {
 	}
 	if s.Copy {
 		text += "|copy"
+	}
+	if s.StripDolbyVision {
+		text += "|dvbl"
 	}
 	if s.Recode != "" {
 		text += "|recode" + s.Recode
