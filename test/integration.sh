@@ -95,9 +95,9 @@ fi
 # Postgres 18's PGDATA=/var/lib/postgresql/18/docker) with fsync and full_page_writes
 # off so commits never stall on the runner's disk.
 for pg in "${pgs[@]}"; do
-  docker run -d --rm --name "$pg" --tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=512m \
+  docker run -d --rm --name "$pg" --tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=2g \
     -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 \
-    -c fsync=off -c full_page_writes=off -c log_min_duration_statement=1000 -c log_lock_waits=on -c 'log_line_prefix=%m [%p] %a ' >/dev/null || exit 1
+    -c fsync=off -c full_page_writes=off -c max_wal_size=256MB -c log_min_duration_statement=1000 -c log_lock_waits=on -c 'log_line_prefix=%m [%p] %a ' >/dev/null || exit 1
 done
 urls=()
 for pg in "${pgs[@]}"; do

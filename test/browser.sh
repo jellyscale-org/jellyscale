@@ -55,8 +55,8 @@ result_start
 [[ $# -eq 0 ]] && result_name=browser
 
 # Disposable Postgres in RAM with fsync and full_page_writes off so no check waits on disk.
-docker run -d --rm --name "$pg" --tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=512m \
-  -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 -c fsync=off -c full_page_writes=off >/dev/null || exit 1
+docker run -d --rm --name "$pg" --tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=2g \
+  -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 -c fsync=off -c full_page_writes=off -c max_wal_size=256MB >/dev/null || exit 1
 port=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 ready=0
 for _ in $(seq 1 120); do
