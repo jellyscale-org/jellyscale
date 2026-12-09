@@ -682,6 +682,9 @@ func AV1SegmentCommand(ctx context.Context, input string, spec playback.Spec, st
 			}
 			args = append(args, "-ss", seconds(audioSeek))
 			drop = fmt.Sprintf("lt(pts\\,%d)", first)
+		} else {
+			// The run from the start opens the track as audioGrid does, so that its packets are on the grid a restart cuts on.
+			args = append(args, "-ss", seconds(0))
 		}
 		if end >= 0 {
 			// Two frames more than the last packet needs, which the drop takes off.

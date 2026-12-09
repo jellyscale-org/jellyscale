@@ -441,7 +441,7 @@ func (s *scannedFilm) fresh(t *testing.T) {
 func (s *scannedFilm) worker(t *testing.T, m *meter) (stop func()) {
 	t.Helper()
 	return s.rig.worker(t, func(w *Worker) {
-		w.Slots, w.NoHelpers, w.Lead = 1, true, 8*time.Second
+		w.Slots, w.NoHelpers, w.Lead, w.Lease = 1, true, 8*time.Second, 30*time.Second
 		w.Media = func(uri string) (store.Store, error) {
 			if strings.TrimPrefix(uri, "file://") == s.media {
 				return m, nil

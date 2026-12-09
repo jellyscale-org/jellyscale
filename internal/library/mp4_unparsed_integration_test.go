@@ -118,8 +118,12 @@ func scatteredNames(t *testing.T, film []byte, gap int) []byte {
 	start := moov.start + len(index(make([]int, count))) + 8
 	places := make([]int, count)
 	var data []byte
-	for entry, sample := range layout.samples {
-		places[entry] = start + entry*gap
+	// Store chapter names in reverse offset order so every chapter read seeks
+	// backward by gap and forward HTTP/TCP readahead cannot coalesce requests.
+	for i := range count {
+		entry := count - 1 - i
+		sample := layout.samples[entry]
+		places[entry] = start + i*gap
 		data = append(data, film[sample.start:sample.start+sample.size]...)
 		data = append(data, make([]byte, gap-sample.size)...)
 	}
