@@ -63,7 +63,7 @@ func TestAReportSaysThatThePlaybackEndedAndWhy(t *testing.T) {
 // itself is tried on the players.
 func TestASilentPlaybackEndsForGoodAndPlayStartsAgainWhereAsked(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Short Tide (2004).mkv": clip(t, ".mkv", "red", 180)},
-		withSeams("JELLYSCALE_TEST_PLAYBACK_SILENCE=3s"))
+		withOptions(rigOptions{silence: 3 * time.Second}))
 	titleID := deploy.filmID("Short Tide")
 	started := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
 	if got := fetch(t, deploy.base, started.Link, map[string]string{"Range": "bytes=0-999"}); got.status != http.StatusPartialContent {

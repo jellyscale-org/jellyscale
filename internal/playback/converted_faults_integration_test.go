@@ -31,7 +31,9 @@ func faultyTool(t *testing.T, fault string) (rigOption, string) {
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return withSeams("PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")), flag
+	return func(deploy *rig) {
+		deploy.env = append(deploy.env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}, flag
 }
 
 // fullSpace is faultyTool's fault of a working space that is full: the tool's
@@ -226,7 +228,7 @@ func TestAMediaToolStoppedAloneIsNoFaultOfTheFilm(t *testing.T) {
 }
 
 // toolsOf are the process IDs of the ffmpeg processes the worker runs.
-func toolsOf(t *testing.T, worker *servertest.Process) []int {
+func toolsOf(t *testing.T, worker workerHandle) []int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {

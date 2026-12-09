@@ -9,7 +9,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,19 +52,23 @@ type PosterLimits struct {
 	lookups chan struct{}
 	sends   chan struct{}
 	reads   chan struct{}
-	gate    *posterGate
 }
 
 // NewPosterLimits bounds the sends at once and how long a request waits for a
-// send or a read slot. A check may set gateAt above 0: every store read then
-// waits until that many poster requests have reached the read slots.
-func NewPosterLimits(sends int, wait time.Duration, gateAt int) *PosterLimits {
-	limits := &PosterLimits{wait: wait, lookups: make(chan struct{}, posterLookups),
-		sends: make(chan struct{}, sends), reads: make(chan struct{}, posterReads)}
-	if gateAt > 0 {
-		limits.gate = &posterGate{want: gateAt, open: make(chan struct{})}
+// send or a read slot. Zero values use PosterSends and PosterWait.
+func NewPosterLimits(sends int, wait time.Duration) *PosterLimits {
+	if sends <= 0 {
+		sends = PosterSends
 	}
-	return limits
+	if wait <= 0 {
+		wait = PosterWait
+	}
+	return &PosterLimits{
+		wait:    wait,
+		lookups: make(chan struct{}, posterLookups),
+		sends:   make(chan struct{}, sends),
+		reads:   make(chan struct{}, posterReads),
+	}
 }
 
 // getPoster sends a title's poster as stored. It reads no sign-in.
@@ -159,21 +162,17 @@ func (server *Server) lookUpPicture(ctx context.Context, titleID string, lookup 
 		return collection.PictureFile{}, err
 	}
 	defer release()
-	if server.deps.PosterLookupGate != nil {
-		server.deps.PosterLookupGate()
-	}
 	return lookup(ctx, server.deps.DB, titleID)
 }
 
 // open opens the poster in a read slot, and gives the slot back once the store
 // has answered with the first byte.
 func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster collection.PictureFile) (*bufio.Reader, io.Closer, store.Object, error) {
-	release, err := limits.takeRead(ctx)
+	release, err := limits.take(ctx, limits.reads)
 	if err != nil {
 		return nil, nil, store.Object{}, err
 	}
 	defer release()
-	limits.gate.hold(ctx)
 	body, object, err := files.Open(ctx, poster.Key, 0, poster.Version)
 	if err != nil {
 		return nil, nil, store.Object{}, err
@@ -184,19 +183,6 @@ func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster 
 		return nil, nil, store.Object{}, err
 	}
 	return picture, body, object, nil
-}
-
-// takeRead takes a read slot as take does. The gate counts a request once it
-// holds a slot or has found none free.
-func (limits *PosterLimits) takeRead(ctx context.Context) (func(), error) {
-	select {
-	case limits.reads <- struct{}{}:
-		limits.gate.arrive()
-		return func() { <-limits.reads }, nil
-	default:
-	}
-	limits.gate.arrive()
-	return limits.take(ctx, limits.reads)
 }
 
 // take takes a slot, waiting up to the limits' wait for one. A free slot is
@@ -233,35 +219,4 @@ func (watched *watchedReader) Read(data []byte) (int, error) {
 		watched.err = err
 	}
 	return count, err
-}
-
-// posterGate is a check's seam: it counts poster requests as they reach the
-// read slots, and holds every store read until want have. Nil, it holds nothing.
-type posterGate struct {
-	want    int
-	mu      sync.Mutex
-	arrived int
-	open    chan struct{}
-}
-
-func (gate *posterGate) arrive() {
-	if gate == nil {
-		return
-	}
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	gate.arrived++
-	if gate.arrived == gate.want {
-		close(gate.open)
-	}
-}
-
-func (gate *posterGate) hold(ctx context.Context) {
-	if gate == nil {
-		return
-	}
-	select {
-	case <-gate.open:
-	case <-ctx.Done():
-	}
 }

@@ -42,8 +42,10 @@ type DBProxy struct {
 
 	stmt *statementHook // Armed by OnStatement.
 
-	gate      func(sent []byte) bool // Armed by HoldStatement: the statement it keeps from Postgres.
-	gateUntil chan struct{}
+	gate       func(sent []byte) bool // Armed by HoldStatement / HoldStatements: statements kept from Postgres.
+	gateUntil  chan struct{}
+	gateKeep   bool
+	gateOnHold func()
 
 	servers map[net.Conn]struct{} // Our side of each connection to Postgres.
 	quiet   bool                  // CutServers was called: a closed server side no longer closes the client's.
@@ -257,22 +259,48 @@ func (p *DBProxy) OnStatement(match func(sent []byte) bool, before, after func()
 func (p *DBProxy) HoldStatement(match func(sent []byte) bool) (release func()) {
 	until := make(chan struct{})
 	p.mu.Lock()
-	p.gate, p.gateUntil = match, until
+	p.gate, p.gateUntil, p.gateKeep, p.gateOnHold = match, until, false, nil
 	p.mu.Unlock()
 	var once sync.Once
 	return func() { once.Do(func() { close(until) }) }
 }
 
-// holdGate waits where HoldStatement says, if sent is the statement it keeps.
+// HoldStatements keeps every statement for which match is true from reaching Postgres,
+// on its connection only, until release is called. onHold, when non-nil, is called each
+// time a statement enters the hold.
+func (p *DBProxy) HoldStatements(match func(sent []byte) bool, onHold func()) (release func()) {
+	until := make(chan struct{})
+	p.mu.Lock()
+	p.gate, p.gateUntil, p.gateKeep, p.gateOnHold = match, until, true, onHold
+	p.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			if p.gateUntil == until {
+				p.gate, p.gateKeep, p.gateOnHold = nil, false, nil
+			}
+			p.mu.Unlock()
+			close(until)
+		})
+	}
+}
+
+// holdGate waits where HoldStatement or HoldStatements says, if sent is matched.
 func (p *DBProxy) holdGate(sent []byte) {
 	p.mu.Lock()
-	match, until := p.gate, p.gateUntil
+	match, until, keep, onHold := p.gate, p.gateUntil, p.gateKeep, p.gateOnHold
 	if match == nil || !match(sent) {
 		p.mu.Unlock()
 		return
 	}
-	p.gate = nil
+	if !keep {
+		p.gate = nil
+	}
 	p.mu.Unlock()
+	if onHold != nil {
+		onHold()
+	}
 	<-until
 }
 

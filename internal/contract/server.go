@@ -56,14 +56,9 @@ type Dependencies struct {
 	SendProgress time.Duration
 	// Posters bound the posters stream sends.
 	Posters *PosterLimits
-	// PosterLookupGate, when set, is called while a poster request holds a
-	// lookup slot, before its lookup: a check's way to hold lookups. Nil in
-	// production.
-	PosterLookupGate func()
-	// LinkLookupGate, when set, is called while a link the replica has not
-	// accepted holds a lookup slot, before its lookup: a check's way to hold
-	// lookups. Nil in production.
-	LinkLookupGate func()
+	// LinkLookupWait is how long a link not yet accepted by this replica waits
+	// for a lookup slot before answering too-busy (default 10s).
+	LinkLookupWait time.Duration
 	// CountWindow is how long counted failure and refusal log lines aggregate
 	// before flushing (default one minute).
 	CountWindow time.Duration
@@ -127,7 +122,7 @@ func New(deps *Dependencies) (*Server, error) {
 		deps:            deps,
 		role:            deps.Role,
 		returnAddresses: returnAddresses,
-		links:           newPlaybackLinks(deps.LinkLookupGate),
+		links:           newPlaybackLinks(deps.LinkLookupWait),
 		counter:         newEventCounter(deps.CountWindow, deps.Log),
 	}, nil
 }

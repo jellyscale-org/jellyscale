@@ -78,16 +78,15 @@ func runAPI(args []string) {
 		os.Exit(1)
 	}
 	dependencies.People = signIns
-	storeFailing := seam("STORE_FAILING", playback.StoreFailing)
-	playbacks := &playback.Service{Pool: pool, Silence: seam("PLAYBACK_SILENCE", playback.Silence),
-		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing}, StoreFailing: storeFailing}
+	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence,
+		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}, StoreFailing: playback.StoreFailing}
 	dependencies.Playback = playbacks
 
 	fillSortFacts(context.Background(), pool)
 	fillTrackLanguages(context.Background(), pool)
 	server.Ready()
 	go signIns.CheckSignIns(context.Background())
-	go deleteOldPlaybacks(playbacks, seam("PLAYBACK_DELETE_EVERY", time.Hour))
+	go deleteOldPlaybacks(playbacks, time.Hour)
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	if err := <-serveErrors; err != nil {
 		fmt.Printf("Not started: an unexpected error at %s while listening on %s. Report it with its location.\n", contract.Location(), cfg.Listen)

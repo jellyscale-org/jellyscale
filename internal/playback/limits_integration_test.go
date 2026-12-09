@@ -22,7 +22,7 @@ import (
 func TestASlowViewerGetsTheWholeFilmAndOneThatStopsReadingIsCut(t *testing.T) {
 	big := theBigFilm(t)
 	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big},
-		withSeams("JELLYSCALE_TEST_STREAM_WRITE_TIMEOUT=1s", "JELLYSCALE_TEST_SEND_PROGRESS=2s"))
+		withOptions(rigOptions{writeTimeout: time.Second, sendProgress: 2 * time.Second}))
 	replica := deploy.streams[0]
 	started := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Long Tide"), "device": phone()})
 
@@ -48,7 +48,7 @@ func TestASlowViewerGetsTheWholeFilmAndOneThatStopsReadingIsCut(t *testing.T) {
 // the production limit only takes more requests to fill.
 func TestOnePlaybackHoldsAtMostFourSendsOnAReplica(t *testing.T) {
 	big := theBigFilm(t)
-	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withSeams("JELLYSCALE_TEST_STREAM_MAX_CONNS=8"))
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withOptions(rigOptions{maxConns: 8}))
 	replica := deploy.streams[0]
 	titleID := deploy.filmID("Long Tide")
 	greedy := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
@@ -80,7 +80,7 @@ func TestOnePlaybackHoldsAtMostFourSendsOnAReplica(t *testing.T) {
 // production read timeout.
 func TestARequestThatNeverSendsItsDeclaredBodyIsLetGo(t *testing.T) {
 	big := theBigFilm(t)
-	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withSeams("JELLYSCALE_TEST_STREAM_MAX_CONNS=8"))
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withOptions(rigOptions{maxConns: 8}))
 	replica := deploy.streams[0]
 	titleID := deploy.filmID("Long Tide")
 	held := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
@@ -128,7 +128,7 @@ func TestARequestThatNeverSendsItsDeclaredBodyIsLetGo(t *testing.T) {
 // the production limit only takes more connections to fill.
 func TestAFloodOfUnfinishedRequestsNeverDropsAFilmBeingSent(t *testing.T) {
 	big := theBigFilm(t)
-	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withSeams("JELLYSCALE_TEST_STREAM_MAX_CONNS=8"))
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": big}, withOptions(rigOptions{maxConns: 8}))
 	replica := deploy.streams[0]
 	started := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Long Tide"), "device": phone()})
 	playing := openSlow(t, replica, started.Link, nil)

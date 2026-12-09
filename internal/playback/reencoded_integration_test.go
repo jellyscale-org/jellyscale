@@ -182,7 +182,7 @@ func TestA4KHevcFilmInHDR10OrHLGIsReEncodedAndToneMappedToSDR(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.2 the job costs.
 			deploy := started(t, map[string][]byte{c.film: films[c.film]},
-				withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=4"))
+				withOptions(rigOptions{maxProcs: 8, workerCores: 4}))
 			titleID := deploy.filmID(c.title + " Tide")
 			playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 			master := fetch(t, deploy.base, playing.Link, nil)
@@ -433,7 +433,7 @@ func TestADeviceThatFailedOnAReEncodedPictureIsNotSentAnother(t *testing.T) {
 // line gives the job's cost and each machine's capacity.
 func TestNoMachineFastEnoughAnswersMachinesTooSlow(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Tall Tide (2004).mp4": hdr1080(t, "navy", 2)},
-		withSeams("JELLYSCALE_TEST_WORKER_CORES=0.5"))
+		withOptions(rigOptions{workerCores: 0.5}))
 	got := deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID("Tall Tide"), "device": mp4Browser()})
 	wantRefused(t, "no machine holds the job", got, http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 	if logs := deploy.logs(); !strings.Contains(logs, "no machine is fast enough") || !strings.Contains(logs, `"machines"`) {

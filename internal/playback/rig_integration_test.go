@@ -52,20 +52,23 @@ var appClient = &http.Client{
 // at, which sends /api/stream/ to stream and the rest to api, as the operator's
 // proxy does.
 type rig struct {
-	t        *testing.T
-	db       servertest.Database
-	provider *pocketid.Provider
-	person   string
-	group    string // The group whose members may use the server.
-	lines    []string
-	env      []string
-	films    string      // The films' folder, when they are kept on disk.
-	objects  store.Store // The films' store, when they are kept in object storage.
-	front    *front
-	base     string // The front's address: the server's own address to an app.
-	worker   *servertest.Process
-	streams  []string             // Each stream replica's own address, in the order they started.
-	outputs  []*servertest.Output // What every role wrote.
+	t             *testing.T
+	db            servertest.Database
+	provider      *pocketid.Provider
+	person        string
+	group         string // The group whose members may use the server.
+	lines         []string
+	env           []string
+	films         string      // The films' folder, when they are kept on disk.
+	objects       store.Store // The films' store, when they are kept in object storage.
+	front         *front
+	base          string // The front's address: the server's own address to an app.
+	worker        workerHandle
+	streams       []string             // Each stream replica's own address, in the order they started.
+	outputs       []*servertest.Output // What every subprocess role wrote.
+	inProcessLogs []*syncLogBuffer     // What every in-process role logged.
+	opts          rigOptions
+	pacedRate     string
 	// credential is the first phone's, signed in when the rig starts.
 	credential string
 }
@@ -110,12 +113,6 @@ func inObjectStorage(name string) rigOption {
 			"JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID="+target.key,
 			"JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY="+target.secret)
 	}
-}
-
-// withSeams starts every role with test timings, each a JELLYSCALE_TEST_ variable
-// that is the production timing when unset. A check that sets one says what it hides.
-func withSeams(variables ...string) rigOption {
-	return func(deploy *rig) { deploy.env = append(deploy.env, variables...) }
 }
 
 type objectStore struct{ endpoint, bucket, region, key, secret string }
@@ -192,8 +189,14 @@ func newRig(t *testing.T, options ...rigOption) *rig {
 // start runs api and one stream replica behind the front, and signs a phone in.
 func (deploy *rig) start() *rig {
 	deploy.t.Helper()
-	api, apiAddress := servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, deploy.lines))
-	deploy.outputs = append(deploy.outputs, api.Out())
+	var apiAddress string
+	if deploy.opts.hasAPI() {
+		apiAddress = deploy.startAPIInProcess()
+	} else {
+		var api *servertest.Process
+		api, apiAddress = servertest.Serve(deploy.t, deploy.env, servertest.ConfigFile(deploy.t, deploy.lines))
+		deploy.outputs = append(deploy.outputs, api.Out())
+	}
 	deploy.front.route(deploy.t, apiAddress, deploy.stream(deploy.lines))
 	deploy.credential = deploy.signIn()
 	return deploy
@@ -215,6 +218,9 @@ func started(t *testing.T, films map[string][]byte, options ...rigOption) *rig {
 // own address, which a check uses to reach that replica alone.
 func (deploy *rig) stream(lines []string) string {
 	deploy.t.Helper()
+	if deploy.opts.hasStream() {
+		return deploy.startStreamInProcess()
+	}
 	process := servertest.Start(deploy.t, deploy.env, "stream", "--config", servertest.ConfigFile(deploy.t, lines))
 	address := "http://" + process.Await(deploy.t, "the stream listening line", servertest.ListenedLine)[1]
 	process.Await(deploy.t, "the stream ready line", servertest.Text("Ready: jellyscale stream"))
@@ -262,10 +268,19 @@ const busyReading = `SELECT (SELECT count(*) FROM media_sources WHERE state = 'p
 func (deploy *rig) scan() {
 	deploy.t.Helper()
 	if deploy.worker == nil {
-		deploy.worker = servertest.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
-		deploy.outputs = append(deploy.outputs, deploy.worker.Out())
-		deploy.worker.Await(deploy.t, "the worker's ready line", servertest.Text("Ready: jellyscale worker."))
-		deploy.worker.Await(deploy.t, "the first scan", servertest.Text(" finished: "))
+		if deploy.opts.hasWorker() {
+			deploy.worker = deploy.startWorkerInProcess(workerOptions{
+				cores:      deploy.opts.workerCores,
+				maxProcs:   deploy.opts.maxProcs,
+				ffmpegRate: deploy.opts.ffmpegRate,
+			}, true)
+		} else {
+			proc := servertest.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
+			deploy.worker = proc
+			deploy.outputs = append(deploy.outputs, proc.Out())
+			proc.Await(deploy.t, "the worker's ready line", servertest.Text("Ready: jellyscale worker."))
+			proc.Await(deploy.t, "the first scan", servertest.Text(" finished: "))
+		}
 	} else {
 		config := servertest.ConfigFile(deploy.t, deploy.lines)
 		if out, code := servertest.Run(deploy.t, deploy.env, "scan", "request", "--config", config); code != 0 {
@@ -830,6 +845,9 @@ func (deploy *rig) logs() string {
 	var text strings.Builder
 	for _, output := range deploy.outputs {
 		text.WriteString(output.String())
+	}
+	for _, buf := range deploy.inProcessLogs {
+		text.WriteString(buf.String())
 	}
 	return text.String()
 }

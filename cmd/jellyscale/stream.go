@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
-	"math"
 	"net"
-	"os"
 	"syscall"
 	"time"
 
@@ -60,14 +58,12 @@ func runStream(args []string) {
 	for name, files := range opened {
 		stores[name] = files
 	}
-	silence := seam("PLAYBACK_SILENCE", playback.Silence)
-	limits := contract.ServerLimits{WriteTimeout: seam("STREAM_WRITE_TIMEOUT", contract.DefaultWriteTimeout),
-		MaxConns: countSeam("STREAM_MAX_CONNS", contract.DefaultMaxConns), Role: "stream"}
+	limits := contract.ServerLimits{WriteTimeout: contract.DefaultWriteTimeout,
+		MaxConns: contract.DefaultMaxConns, Role: "stream"}
 
-	posters := contract.NewPosterLimits(posterSends(),
-		seam("POSTER_WAIT", contract.PosterWait), posterGate())
+	posters := contract.NewPosterLimits(contract.PosterSends, contract.PosterWait)
 	dependencies := &contract.Dependencies{PublicAddress: cfg.PublicAddress, Role: "stream", Stores: stores,
-		SendProgress: seam("SEND_PROGRESS", sendProgress), Posters: posters}
+		SendProgress: sendProgress, Posters: posters}
 	server, err := contract.New(dependencies)
 	if err != nil {
 		refuse(fmt.Sprintf("Not started: %s.", err))
@@ -92,30 +88,12 @@ func runStream(args []string) {
 	// Seen among the roles that send segments, so that a made location that
 	// differs from the workers' refuses conversions plainly.
 	go transcode.Register(context.Background(), pool, slog.Default(), "stream-"+uuid.NewString(), "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
-	storeFailing := seam("STORE_FAILING", playback.StoreFailing)
-	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), StoreFailing: storeFailing}
-	dependencies.Playback = &playback.Service{Pool: pool, Silence: silence, Making: jobs,
-		Hold: seam("SEGMENT_HOLD", playback.Hold), StoreFailing: storeFailing}
+	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), StoreFailing: playback.StoreFailing}
+	dependencies.Playback = &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs,
+		Hold: playback.Hold, StoreFailing: playback.StoreFailing}
 	server.Ready()
 	fmt.Println("Ready: jellyscale stream.")
 	if err := <-serveErrors; err != nil {
 		refuse(fmt.Sprintf("Not started: an unexpected error at %s while listening on %s. Report it with its location.", contract.Location(), cfg.Listen))
 	}
-}
-
-// posterGate is a check's seam: unset, no poster read waits for others to arrive.
-func posterGate() int {
-	if _, set := os.LookupEnv("JELLYSCALE_TEST_POSTER_GATE"); !set {
-		return 0
-	}
-	return countSeam("POSTER_GATE", math.MaxInt)
-}
-
-// posterSends is a check's seam: it may lower the sends at once, never raise them.
-func posterSends() int {
-	sends := countSeam("POSTER_SENDS", contract.PosterSends)
-	if sends > contract.PosterSends {
-		refuse(fmt.Sprintf("Not started: JELLYSCALE_TEST_POSTER_SENDS is above %d.", contract.PosterSends))
-	}
-	return sends
 }

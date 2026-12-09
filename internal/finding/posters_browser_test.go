@@ -4,16 +4,29 @@ package finding_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/contract"
+	"jellyscale/internal/db"
+	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/browsertest"
 	"jellyscale/internal/testenv/pocketid"
 	"jellyscale/internal/testenv/servertest"
@@ -109,20 +122,127 @@ func postersStack(t *testing.T, secure bool) *browsertest.Stack {
 	api, apiAddress := servertest.Serve(t, stack.Env, config)
 	worker := servertest.Start(t, stack.Env, "worker", "--config", config)
 	worker.Await(t, "the first scan", servertest.Text(" finished: "))
-	streamEnv := stack.Env
+	var streamAddress string
+	var streamOut func() string
 	if secure {
-		streamEnv = append(append([]string{}, stack.Env...), fmt.Sprintf("JELLYSCALE_TEST_POSTER_GATE=%d", gridPosters))
+		streamAddress = startGatedBrowserStream(t, db.Name, address, films, gridPosters)
+		streamOut = func() string { return "(in-process gated stream)" }
+	} else {
+		stream := servertest.Start(t, stack.Env, "stream", "--config", config)
+		streamAddress = "http://" + stream.Await(t, "the stream listening line", servertest.ListenedLine)[1]
+		stream.Await(t, "the stream ready line", servertest.Text("Ready: jellyscale stream"))
+		streamOut = func() string { return stream.Out().String() }
 	}
-	stream := servertest.Start(t, streamEnv, "stream", "--config", config)
-	streamAddress := "http://" + stream.Await(t, "the stream listening line", servertest.ListenedLine)[1]
-	stream.Await(t, "the stream ready line", servertest.Text("Ready: jellyscale stream"))
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("api:\n%s\nworker:\n%s\nstream:\n%s", api.Out(), worker.Out(), stream.Out())
+			t.Logf("api:\n%s\nworker:\n%s\nstream:\n%s", api.Out(), worker.Out(), streamOut())
 		}
 	})
 	front.ForwardByPrefix(t, apiAddress, streamAddress)
 	return stack
+}
+
+type browserPosterGate struct {
+	mu      sync.Mutex
+	want    int
+	slots   int
+	arrived int
+	opened  int
+	open    chan struct{}
+	closed  bool
+}
+
+func (g *browserPosterGate) arrive() {
+	g.mu.Lock()
+	g.arrived++
+	if !g.closed && g.arrived >= g.want && g.opened >= g.slots {
+		g.closed = true
+		close(g.open)
+	}
+	g.mu.Unlock()
+}
+
+func (g *browserPosterGate) hold(ctx context.Context) {
+	g.mu.Lock()
+	g.opened++
+	if !g.closed && g.arrived >= g.want && g.opened >= g.slots {
+		g.closed = true
+		close(g.open)
+	}
+	g.mu.Unlock()
+	select {
+	case <-g.open:
+	case <-ctx.Done():
+	}
+}
+
+func (g *browserPosterGate) release() {
+	g.mu.Lock()
+	if !g.closed {
+		g.closed = true
+		close(g.open)
+	}
+	g.mu.Unlock()
+}
+
+type browserGatedStore struct {
+	store.Store
+	gate *browserPosterGate
+}
+
+func (s browserGatedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	s.gate.hold(ctx)
+	return s.Store.Open(ctx, key, from, version)
+}
+
+func startGatedBrowserStream(t *testing.T, dbName, publicAddress, films string, gateAt int) string {
+	t.Helper()
+	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ConnConfig.Database = dbName
+	settings.MaxConns = db.DefaultMaxConns
+	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	gate := &browserPosterGate{want: gateAt, slots: min(gateAt, 32), open: make(chan struct{})}
+	t.Cleanup(gate.release)
+	server, err := contract.New(&contract.Dependencies{
+		DB:            pool,
+		PublicAddress: publicAddress,
+		Role:          "stream",
+		Stores:        map[string]store.Store{"films": browserGatedStore{Store: store.NewPosix(films), gate: gate}},
+		SendProgress:  30 * time.Second,
+		Posters:       contract.NewPosterLimits(contract.PosterSends, contract.PosterWait),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Ready()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/stream/v1/pictures/") {
+			gate.arrive()
+		}
+		server.ServeHTTP(w, r)
+	})
+	httpServer, conns := contract.NewHTTPServer(handler, contract.ServerLimits{Role: "stream"})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- httpServer.Serve(conns.Wrap(listener)) }()
+	t.Cleanup(func() {
+		_ = httpServer.Close()
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("in-process stream stopped: %v", err)
+		}
+	})
+	return "http://" + listener.Addr().String()
 }
 
 // posterPNG is a picture 20 pixels wide, which the page checks each image by.
