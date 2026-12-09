@@ -1,0 +1,107 @@
+name: FFmpeg Base Images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/ffmpeg.Dockerfile
+      - .github/workflows/ffmpeg-images.yml
+  pull_request:
+    paths:
+      - docker/ffmpeg.Dockerfile
+      - .github/workflows/ffmpeg-images.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ffmpeg-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        run: |
+          owner=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          sha=$(git rev-parse --short=12 HEAD)
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build ffmpeg-runtime
+        id: runtime
+        uses: docker/build-push-action@v7
+        with:
+          context: docker
+          file: docker/ffmpeg.Dockerfile
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-runtime:9.1
+            ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-runtime:9.1-${{ steps.meta.outputs.sha }}
+
+      - name: Build ffmpeg-test
+        id: test
+        uses: docker/build-push-action@v7
+        with:
+          context: docker
+          file: docker/ffmpeg.Dockerfile
+          target: test
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-test:9.1
+            ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-test:9.1-${{ steps.meta.outputs.sha }}
+
+      - name: Build ffmpeg-browser
+        id: browser
+        uses: docker/build-push-action@v7
+        with:
+          context: docker
+          file: docker/ffmpeg.Dockerfile
+          target: browser
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-browser:9.1
+            ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-browser:9.1-${{ steps.meta.outputs.sha }}
+
+      - name: Published digests
+        if: steps.meta.outputs.push == 'true'
+        run: |
+          {
+            echo "### Published FFmpeg 9.1 base images"
+            echo ""
+            echo "\`\`\`"
+            echo "ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-runtime:9.1@${{ steps.runtime.outputs.digest }}"
+            echo "ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-test:9.1@${{ steps.test.outputs.digest }}"
+            echo "ghcr.io/${{ steps.meta.outputs.owner }}/ffmpeg-browser:9.1@${{ steps.browser.outputs.digest }}"
+            echo "\`\`\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
