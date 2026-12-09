@@ -652,16 +652,7 @@ func (entry *front) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 // made is what ffmpeg writes with args, into a file with the extension.
 func made(t *testing.T, extension string, args ...string) []byte {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "made"+extension)
-	full := append([]string{"-nostdin", "-v", "error", "-y"}, args...)
-	if output, err := exec.Command("ffmpeg", append(full, out)...).CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg %v: %v: %s", args, err, output)
-	}
-	content, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return content
+	return testenv.FFmpegFixture(t, extension, args...)
 }
 
 // clip is a 2 s H.264 film with one AAC sound track, marked the default, height

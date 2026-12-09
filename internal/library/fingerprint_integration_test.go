@@ -22,16 +22,7 @@ import (
 
 func describedFilm(t *testing.T, extension string, args ...string) []byte {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "described"+extension)
-	full := append(append([]string{"-nostdin", "-v", "error", "-y"}, args...), out)
-	if output, err := testenv.Command(t, "ffmpeg", full...).CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg: %v: %s", err, output)
-	}
-	body, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return body
+	return testenv.FFmpegFixture(t, extension, args...)
 }
 
 func writtenFile(t *testing.T, name string, body []byte) string {

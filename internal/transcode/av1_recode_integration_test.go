@@ -39,28 +39,32 @@ var av1Keyframes = []int{0, 5, 11, 16, 23, 29, 36, 41, 47, 53, 60}
 func av1Film(t *testing.T, name, rate string) string {
 	t.Helper()
 	testenv.FFmpeg(t)
-	frameAt := func(seconds int) int { // The first frame at or after the time.
-		num, den := 25, 1
-		if rate == "24000/1001" {
-			num, den = 24000, 1001
+	dir := film(t)
+	testenv.CachedFile(t, fixtureCache(t), []string{"av1-film-v1", rate}, ".mkv", filepath.Join(dir, name), func(dst string) error {
+		frameAt := func(seconds int) int { // The first frame at or after the time.
+			num, den := 25, 1
+			if rate == "24000/1001" {
+				num, den = 24000, 1001
+			}
+			return (seconds*num + den - 1) / den
 		}
-		return (seconds*num + den - 1) / den
-	}
-	pieces := t.TempDir()
-	var list strings.Builder
-	for i := 0; i+1 < len(av1Keyframes); i++ {
-		piece := filepath.Join(pieces, strconv.Itoa(i)+".mkv")
-		run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate="+rate+":duration=60",
-			"-vf", fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS", frameAt(av1Keyframes[i]), frameAt(av1Keyframes[i+1])),
-			"-c:v", "libsvtav1", "-preset", "10", "-g", "2000", "-pix_fmt", "yuv420p", piece)
-		fmt.Fprintf(&list, "file '%s'\n", piece)
-	}
-	if err := os.WriteFile(filepath.Join(pieces, "list"), []byte(list.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", filepath.Join(pieces, "list"),
-		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=60", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "ac3",
-		filepath.Join(film(t), name))
+		pieces := t.TempDir()
+		var list strings.Builder
+		for i := 0; i+1 < len(av1Keyframes); i++ {
+			piece := filepath.Join(pieces, strconv.Itoa(i)+".mkv")
+			run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate="+rate+":duration=60",
+				"-vf", fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS", frameAt(av1Keyframes[i]), frameAt(av1Keyframes[i+1])),
+				"-c:v", "libsvtav1", "-preset", "10", "-g", "2000", "-pix_fmt", "yuv420p", piece)
+			fmt.Fprintf(&list, "file '%s'\n", piece)
+		}
+		if err := os.WriteFile(filepath.Join(pieces, "list"), []byte(list.String()), 0o644); err != nil {
+			return err
+		}
+		run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", filepath.Join(pieces, "list"),
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=60", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "ac3",
+			dst)
+		return nil
+	})
 	return name
 }
 

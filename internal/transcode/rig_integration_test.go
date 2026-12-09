@@ -37,9 +37,26 @@ import (
 // processes are counted by reading /proc.
 
 var (
-	filmOnce sync.Once
-	filmDir  string
+	filmOnce        sync.Once
+	filmDir         string
+	seekFilmsDir    string
+	fixtureCacheMu  sync.Mutex
+	fixtureCacheDir string
 )
+
+func fixtureCache(t *testing.T) string {
+	t.Helper()
+	fixtureCacheMu.Lock()
+	defer fixtureCacheMu.Unlock()
+	if fixtureCacheDir == "" {
+		dir, err := os.MkdirTemp("", "jellyscale-transcode-cache-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixtureCacheDir = dir
+	}
+	return fixtureCacheDir
+}
 
 func TestMain(m *testing.M) {
 	if id := os.Getenv("JELLYSCALE_TEST_WORKER"); id != "" {
@@ -58,6 +75,12 @@ func TestMain(m *testing.M) {
 	if filmDir != "" {
 		os.RemoveAll(filmDir)
 	}
+	if seekFilmsDir != "" {
+		os.RemoveAll(seekFilmsDir)
+	}
+	if fixtureCacheDir != "" {
+		os.RemoveAll(fixtureCacheDir)
+	}
 	os.Exit(code)
 }
 
@@ -72,10 +95,13 @@ func film(t *testing.T) string {
 			t.Fatal(err)
 		}
 		testenv.FFmpeg(t)
-		run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
-			"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=90",
-			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=90",
-			"-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-g", "240", "-c:a", "aac", filepath.Join(dir, "film.mkv"))
+		testenv.CachedFile(t, fixtureCache(t), []string{"transcode-film-v1"}, ".mkv", filepath.Join(dir, "film.mkv"), func(out string) error {
+			run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+				"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=90",
+				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=90",
+				"-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-g", "240", "-c:a", "aac", out)
+			return nil
+		})
 		filmDir = dir
 	})
 	if filmDir == "" {
