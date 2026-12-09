@@ -13,7 +13,7 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 - **A request waits while a worker is on the job**, which for a big file on object storage is as long as reading it: up to one hour per run. With no worker, or a job nobody claims for 6 s, the request is refused.
 - **A track ffmpeg hangs on costs the film's other tracks nothing:** after a run that hit a time or stall limit (a minute without reading or writing), each remaining track gets a run of its own.
 - **Any output from ffmpeg at error level fails the extraction**, exit code 0 included: that is how it reports a file cut short.
-- **Cue times count from the film's start.** On ffmpeg 6.1 a negative audio start is also applied, so cues can be 23 ms late there.
+- **Cue times count from the film's start.**
 - **Cost:** reading a text track reads the whole film once from the media store. A 40 GB film is 40 GB of reads.
 
 ## Subtitle files beside a film
@@ -52,7 +52,7 @@ An image cue is one packet when it appears, so a run that begins after it would 
 - **A run reads the last point before its cut** (two ranged reads of a few hundred bytes), tells whether a picture is showing, and for a picture built by several packets reads back to the one that starts it.
 - **Inside a cue, it reads and decodes the film from the cue's first packet to the cut.** The cost grows with the cue's age and has no cap: capping it would drop a cue that is on screen. Measured: a cue 8 s old cost 13.3 MB and 1.2 s to the first segment; 50 s old, 24.4 MB and 2.8 s; no cue showing, 9.3 MB and 0.9 s.
 - **A muxer can write a packet well before the video of its time**, so each point also keeps the last video keyframe at or before it.
-- **Frames before the cut are dropped with a filter, not `-ss`**, whose first frame differs between ffmpeg 6 and 9.
+- **Frames before the cut are dropped with a `trim` filter, not `-ss`**, so decoding starts at the cue's keyframe and drops frames deterministically up to the cut.
 
 ### The stored track
 

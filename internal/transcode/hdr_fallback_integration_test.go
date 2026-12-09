@@ -25,8 +25,7 @@ import (
 // The fallback of an HDR copy whose keyframe index was found wrong keeps the picture's range: 10 bits with the
 // copy's tags and no tone mapping (compat/captures/hdr-fallback-12.4.md). Every check makes the film, the source and the
 // spec as the worker's own path does (fallbackOf and hdrFallbackSpec are the places that spell how the api turns a copy into its
-// fallback), runs a real worker and ffmpeg, and reads what the worker stored with ffprobe. Run them under
-// test/ffmpeg61.sh as well: the criterion names Ubuntu 24.04's ffmpeg 6.1 and ffmpeg 9.
+// fallback), runs a real worker and ffmpeg, and reads what the worker stored with ffprobe.
 
 // hdrKeyframes are the keyframes of the short films (seconds): irregular, so the copy's layout differs from the 4 s grid.
 var hdrKeyframes = []int{0, 5, 11, 16, 23, 29}
@@ -65,8 +64,8 @@ func (f filmOf) svtParams() string {
 	return "color-range=0"
 }
 
-// make writes the film into the shared film directory and returns its file name. SVT-AV1 in ffmpeg 6.1 ignores
-// -force_key_frames, so an AV1 picture is encoded in pieces that each start at a keyframe time and joined.
+// make writes the film into the shared film directory and returns its file name. Each AV1 piece starts at a keyframe
+// time and is joined so the fixture's keyframes match f.keyframes exactly.
 func (f filmOf) make(t *testing.T) string {
 	t.Helper()
 	testenv.FFmpeg(t)
@@ -118,7 +117,7 @@ func (f filmOf) make(t *testing.T) string {
 			run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", filepath.Join(pieces, "list")}, audio...), "-c:v", "copy", dst)...)
 		case "hevc":
 			x265 := "keyint=2000:scenecut=0:open-gop=0:log-level=error"
-			if f.fullRange { // ffmpeg 6.1's libx265 writes tv whatever the frames say; the encoder's own flag says pc on 6.1 and 9.
+			if f.fullRange {
 				x265 += ":range=full"
 			}
 			if f.transfer == "smpte2084" {
@@ -358,7 +357,6 @@ var hdrCases = []hdrCase{
 // bits, a Dolby Vision 8.2) is the 8-bit picture it was, with the ffmpeg arguments it had. A Dolby Vision kind the build
 // leaves out is named in docs/transcoding.md with what the viewer gets instead.
 func TestTheFallbackOfACopyIsTheCopysOwnPictureAtTenBitsForHDRAndAsItWasOtherwise(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	for _, c := range hdrCases {
 		t.Run(c.name, func(t *testing.T) {
 			name := c.make(t)
@@ -432,7 +430,6 @@ func TestTheFallbackOfACopyIsTheCopysOwnPictureAtTenBitsForHDRAndAsItWasOtherwis
 // frames of the tone-mapped fallback today's build makes of the same film, both read as 10-bit code
 // values; and its ffmpeg command has no tone-mapping filter and no 8-bit pixel format on the way (HEVC and AV1).
 func TestAnHDRFallbackIsNearerTheSourceThanTheToneMappedFallbackOfToday(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	for _, c := range []struct{ codec, encode string }{
 		{"hevc", "-c:v libx265 -preset veryfast -crf 26 -x265-params log-level=error"},
 		{"av1", "-c:v libsvtav1 -preset 10 -crf 32"},
@@ -481,10 +478,8 @@ func TestAnHDRFallbackIsNearerTheSourceThanTheToneMappedFallbackOfToday(t *testi
 // A fallback run of an HDR10 HEVC and of an HDR10 AV1 copy begun at segment 1, at a middle segment and at the last, as a
 // restart begins, splices with the earlier segments of a run from the start: a byte-identical init segment (so the same
 // bit depth and tags), the same number of frames, frame times within 1 ms, audio packet times within 0.5 ms and no
-// decoder warning across the join that the run from the start lacks. Under test/ffmpeg61.sh and on ffmpeg 9. SVT-AV1 in
-// ffmpeg 6.1 ignores -force_key_frames, which the shim makes true on any ffmpeg.
+// decoder warning across the join that the run from the start lacks.
 func TestAnHDRFallbackRestartSplicesWithEarlierSegments(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	for _, codec := range []string{"hevc", "av1"} {
 		t.Run(codec, func(t *testing.T) {
 			name := filmOf{name: "restart-" + codec, codec: codec, transfer: "smpte2084", tenBit: true, keyframes: av1Keyframes, rate: "24000/1001"}.make(t)
@@ -533,10 +528,8 @@ func TestAnHDRFallbackRestartSplicesWithEarlierSegments(t *testing.T) {
 
 // A worker killed in the middle of an HDR copy's fallback is replaced by another, which makes the rest from the first
 // missing segment, and the request that waited is answered with the segment, not an error (invariant 22). The segments
-// of the two workers join as a run from the start's do. Three runs in a row on two CPUs under ffmpeg 6.1
-// (test/ffmpeg61.sh with JELLYSCALE_TEST_CPUS=0-1, -count=3), for HEVC and for AV1.
+// of the two workers join as a run from the start's do.
 func TestAKilledWorkerMakingAnHDRFallbackIsReplacedAndTheSegmentsJoin(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	for _, codec := range []string{"hevc", "av1"} {
 		t.Run(codec, func(t *testing.T) {
 			name := filmOf{name: "failover-" + codec, codec: codec, transfer: "smpte2084", tenBit: true, keyframes: av1Keyframes, rate: "24000/1001"}.make(t)
@@ -632,8 +625,7 @@ func TestAnHDRFallbackJobIsQueuedAtAnOutputVersionTheReleaseBeforeDoesNotMake(t 
 // source, HEVC and AV1, logged beside what Cost says; docs/transcoding.md's rows must cover it
 // (internal/spec's TestTheHDRFallbacksPriceCoversTheCPUItsFfmpegUses). It asserts only that the fallback runs on the
 // sources the rows name, is 10 bits PQ, encodes with the copy's codec, and that a 4K copy's fallback is 1920x1080: what a
-// CPU takes depends on the machine, so the figures are logged, to be copied into the docs by whoever measures them on
-// ffmpeg 6.1 (test/ffmpeg61.sh) and on ffmpeg 9.
+// CPU takes depends on the machine, so the figures are logged, to be copied into the docs by whoever measures them.
 func TestTheHDRFallbacksCommandsAreMeasuredOnA1080pAndA4KSource(t *testing.T) {
 	testenv.FFmpeg(t)
 	const seconds = 6

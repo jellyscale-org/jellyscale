@@ -287,8 +287,7 @@ func transitions(all []frame, from, to float64) (found []string) {
 // starts at zero (Matroska, as ffmpeg writes it) and one whose does not
 // (MPEG-TS). The cues are 6 to 14 s and 18 to 34 s, and the runs cover each
 // edge: the run from segment 1 sees three, the one from 4 the cue's start at
-// 18, and the one from 6 its end at 34. Under ffmpeg 6.1 (test/ffmpeg61.sh) and
-// 9, whichever is on the PATH: the criterion names both, and CI runs the first.
+// 18, and the one from 6 its end at 34.
 func TestACueDrawnFromTheStoredTrackAppearsAndEndsOnTheSameFrameAsInARunFromZero(t *testing.T) {
 	for _, tc := range []struct {
 		name string

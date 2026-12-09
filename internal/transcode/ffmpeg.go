@@ -512,7 +512,7 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	restart := recode && video >= 0 && hasAudio
 	var soundCut float64
 	if restart {
-		soundCut = fallbackSoundCut(video, frame, sent)
+		soundCut = fallbackSoundCut(codec, video, frame, sent)
 	}
 	drop := ""
 	if restart && both {
@@ -537,7 +537,7 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 			seek, first := aacCutAt(soundCut, base, grid)
 			args = append(args, "-ss", seconds(seek))
 			drop = fmt.Sprintf("noise=drop=lt(pts\\,%d)", first)
-		case hdr:
+		case hdr || (recode && codec == "av1"):
 			// The run from the start opens the track as audioGrid does, so that its packets are on the grid a restart cuts on.
 			args = append(args, "-ss", seconds(0))
 		case audio >= 0:
@@ -582,19 +582,25 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	return mediatool.Command(ctx, "ffmpeg", append(args, fragmentOutput(dir)...)...), nil
 }
 
-// recodeReorder is how many frames recodeArgs' encoders hold back before a keyframe (bframes=2).
-const recodeReorder = 2
+// recodeReorder is how many frames recodeArgs' encoders hold back before a keyframe:
+// 2 for x264 and x265 (bframes=2), 0 for SVT-AV1 (packets carry pts == dts).
+func recodeReorder(codec string) float64 {
+	if codec == "av1" {
+		return 0
+	}
+	return 2
+}
 
 // fallbackSoundCut is where, on the source's clock in seconds, a fallback's restart at video starts its sound: where
 // the segment a player is sent before it ended its own (sent, read from that segment), or, with none stored, where
 // the fallback's own will end it when it makes it: the muxer cuts the sound at the keyframe's decode time, and the
 // encoder holds recodeReorder frames back.
-func fallbackSoundCut(video, frame, sent float64) float64 {
+func fallbackSoundCut(codec string, video, frame, sent float64) float64 {
 	if sent >= 0 {
 		return sent
 	}
 	// The encoder sees frame numbers, as aacCut says.
-	return (math.Round(video/frame) - recodeReorder) * frame
+	return (math.Round(video/frame) - recodeReorder(codec)) * frame
 }
 
 // fragmentOutput is the muxer's end of the command that writes fragments, g0.m4s, g1.m4s ... with init.mp4.
@@ -610,110 +616,6 @@ func fragmentOutput(dir string) []string {
 	}
 }
 
-// AV1SegmentCommand is RecodeCommand for an AV1 copy: SVT-AV1 in ffmpeg 6.1 ignores -force_key_frames, so each
-// segment of the playlist is encoded by a run of its own, which starts on a keyframe on any ffmpeg and stops at
-// the next segment's start. start and end are the times (the source's clock, in seconds) at which the segment
-// and the one after it begin, end negative for the last; start is negative for the first, which opens the file at
-// its start. Every segment is a function of its own start and end, so a restart makes what a run from the start
-// does. The audio is cut as a run from zero cuts it: copied packets from the segment's start to the next's, AAC
-// packets on the grid of a run from zero (aacCut).
-func AV1SegmentCommand(ctx context.Context, input string, spec playback.Spec, start, end, sent float64, dir string) (*exec.Cmd, error) {
-	encode, err := recodeArgs("av1", spec)
-	if err != nil {
-		return nil, err
-	}
-	hasAudio := spec.AudioIndex >= 0
-	base, frame, err := sourceTiming(ctx, input)
-	if err != nil {
-		return nil, err
-	}
-	// A quarter frame before the first frame is read as that frame on every ffmpeg (see seamPlan), and a
-	// neighbour's end is the same time, so no frame is in two segments or in none.
-	var seek float64
-	if start >= 0 {
-		seek = max(start-base-frame/4, 0)
-	}
-	args := []string{"-nostdin", "-v", "error", "-progress", "pipe:1", "-nostats", "-y", "-copyts"}
-	if start >= 0 {
-		args = append(args, "-ss", seconds(seek))
-	}
-	if end >= 0 {
-		// An input's -t counts from its seek, on the file's clock.
-		args = append(args, "-t", seconds(end-base-frame/4-seek))
-	}
-	args = append(args, "-i", input)
-	// The audio's own input, when it is re-encoded, comes before any output option.
-	var audio []string
-	switch {
-	case hasAudio && spec.AudioCopy != "" && start < 0 && end < 0:
-		// The source's own packets, from the input the video is read from.
-		audio = []string{"-map", "0:" + strconv.Itoa(spec.AudioIndex), "-c:a", "copy"}
-	case hasAudio && spec.AudioCopy != "":
-		// The source's own packets of the segment alone. Neither the source nor the encode reorders AV1 frames, so the
-		// muxer of a copy or of another segment's run cut the sound at the picture's own times. They are read apart from
-		// the picture, whose -t stops a quarter frame early, and from the keyframe before the seek, a second on: the drop
-		// takes off what lies outside.
-		var drop []string
-		if start >= 0 {
-			args = append(args, "-ss", seconds(seek))
-			drop = append(drop, fmt.Sprintf("lt(pts*tb\\,%s)", seconds(start-1e-6)))
-		}
-		if end >= 0 {
-			args = append(args, "-t", seconds(end-base-seek+1))
-			drop = append(drop, fmt.Sprintf("gte(pts*tb\\,%s)", seconds(end-1e-6)))
-		}
-		args = append(args, "-i", input)
-		audio = []string{"-map", "1:" + strconv.Itoa(spec.AudioIndex), "-c:a", "copy", "-bsf:a", "noise=drop=" + strings.Join(drop, "+")}
-	case hasAudio:
-		var grid int64
-		if start >= 0 && sent >= 0 {
-			grid = int64(math.Round((sent - 0.001) * audioRate))
-		} else if start >= 0 || end >= 0 {
-			if grid, err = audioGrid(ctx, input, spec); err != nil {
-				return nil, err
-			}
-		}
-		var audioSeek float64
-		drop := ""
-		if start >= 0 {
-			var first int64
-			if sent >= 0 {
-				audioSeek, first = aacCutAt(sent, base, grid)
-			} else {
-				audioSeek, first = aacCut(0, base, frame, start, grid)
-			}
-			args = append(args, "-ss", seconds(audioSeek))
-			drop = fmt.Sprintf("lt(pts\\,%d)", first)
-		} else {
-			// The run from the start opens the track as audioGrid does, so that its packets are on the grid a restart cuts on.
-			args = append(args, "-ss", seconds(0))
-		}
-		if end >= 0 {
-			// Two frames more than the last packet needs, which the drop takes off.
-			_, last := aacCut(0, base, frame, end, grid)
-			args = append(args, "-t", seconds(float64(last)/audioRate-base-audioSeek+2*aacFrame))
-			if drop != "" {
-				drop += "+"
-			}
-			drop += fmt.Sprintf("gte(pts\\,%d)", last)
-		}
-		args = append(args, "-i", input)
-		audio = []string{"-map", "1:" + strconv.Itoa(spec.AudioIndex),
-			"-c:a", "aac", "-b:a", strconv.FormatInt(spec.AudioBitrate, 10), "-ac", "2", "-ar", strconv.Itoa(audioRate)}
-		if drop != "" {
-			audio = append(audio, "-bsf:a", "noise=drop="+drop)
-		}
-	}
-	picture := fmt.Sprintf("yadif=mode=send_frame:parity=auto:deint=interlaced,scale=%d:%d:flags=bicubic", spec.Width, spec.Height)
-	if spec.ToneMap != "" {
-		picture += "," + playback.ToneMapFilter(spec.ToneMap)
-	}
-	args = append(args, "-map", "0:v:0", "-vf", picture+","+recodeFormat(spec))
-	args = append(args, encode...)
-	args = append(args, audio...)
-	return mediatool.Command(ctx, "ffmpeg", append(args, fragmentOutput(dir)...)...), nil
-}
-
 // recodeFormat is the pixel format of a fallback's picture: 8 bits, except for an HDR copy's (spec.HDR), which keeps
 // its 10 bits. No tags are named: the decoded frames carry the copy's own and the encoders write them (compat/captures/hdr-fallback-12.4.md).
 func recodeFormat(spec playback.Spec) string {
@@ -724,9 +626,9 @@ func recodeFormat(spec playback.Spec) string {
 }
 
 // recodeArgs is the encoder of a copy's video that is made again: the codec the copy had, since the
-// player's buffer is typed by the master playlist's, with the fixed B-frames and closed GOP that make
-// a restart produce the same frames, and a keyframe only where the playlist cuts (scenecut off, keyint far
-// off). An AV1 fallback has one run for each segment instead.
+// player's buffer is typed by the master playlist's, with fixed B-frames and closed GOPs where the
+// encoder reorders frames, and a keyframe only where the playlist cuts (scene-cut detection off,
+// keyframe interval far off).
 func recodeArgs(codec string, spec playback.Spec) ([]string, error) {
 	vb := spec.VideoBitrate
 	switch codec {
@@ -739,8 +641,7 @@ func recodeArgs(codec string, spec playback.Spec) ([]string, error) {
 			"-x265-params", fmt.Sprintf("bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:vbv-maxrate=%d:vbv-bufsize=%d:log-level=error", vb/1000, 2*vb/1000),
 			"-forced-idr", "1"}, nil
 	case "av1":
-		// One run for each segment (AV1SegmentCommand), so the only keyframe is the first and the others are never wanted.
-		return []string{"-c:v", "libsvtav1", "-preset", "10", "-crf", "32", "-g", "100000"}, nil
+		return []string{"-c:v", "libsvtav1", "-preset", "10", "-crf", "32", "-g", "100000", "-svtav1-params", "scd=0"}, nil
 	}
 	return nil, fmt.Errorf("a %s copy whose keyframe index was found wrong cannot go on: its re-encode fallback is not built", codec)
 }

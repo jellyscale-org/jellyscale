@@ -373,7 +373,7 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		// jobs. The rig's workers have a kernel of their own that shows 64 idle CPUs, so that a test's declared figure is the
 		// figure on any host and no sample moves it; the checks of learning set theirs.
 		Kernel: &fakeKernel{cpus: 64}}
-	// A job costing more cores than the two (a 4K AV1 fallback costs 2.4) is refused by a worker that declares fewer.
+	// A job costing more cores than the two (a 4K AV1 HDR fallback costs 2.6) is refused by a worker that declares fewer.
 	if r.spec.Item != "" {
 		if cost := r.spec.Cost(); cost > float64(w.Slots) {
 			w.Slots = int(math.Ceil(cost))

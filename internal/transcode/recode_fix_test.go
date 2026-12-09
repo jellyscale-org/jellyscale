@@ -9,9 +9,7 @@ import (
 )
 
 // An AV1 copy's fallback is an SVT-AV1 encode (compat/captures/av1-fallback-12.4.md: an H.264 segment cannot
-// follow an AV1 SourceBuffer). How it is cut on the playlist's layout is not fixed here: SVT-AV1 in ffmpeg 6.1 ignores
-// -force_key_frames, so one command with forced keyframes cannot do it there, and the integration checks
-// (av1_recode_integration_test.go) hold the build to the layout with a shim that makes every ffmpeg behave so.
+// follow an AV1 SourceBuffer), cut on the playlist's layout with forced keyframes in RecodeCommand.
 func TestAnAV1FallbackIsAnSVTAV1Encode(t *testing.T) {
 	spec := playback.Spec{AudioIndex: 1, AudioBitrate: 128_000, Width: 3840, Height: 2160, Copy: true}.Recoded("av1", "")
 	encode, err := recodeArgs("av1", spec)

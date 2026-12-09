@@ -175,7 +175,7 @@ var (
 	assumedDesc      = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is its processors, each at the reference speed (which overstates a slower CPU or SMT threads) and nothing has moved it, 0 when it is held by transcodeCores or learned.", nil, nil)
 	sourceDesc       = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: assumed (its processors), ceiling (transcodeCores holds it below them, or transcodeSlots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
 	unreadableDesc   = prometheus.NewDesc("jellyscale_transcode_capacity_unreadable", "1 when this worker cannot read the kernel's scheduler figures and so learns nothing: its capacity stays what it started as.", nil, nil)
-	belowDearestDesc = prometheus.NewDesc("jellyscale_transcode_capacity_below_dearest_row", "1 when this worker's capacity is below the dearest row of the price table (4.2 cores), 0 when not.", nil, nil)
+	belowDearestDesc = prometheus.NewDesc("jellyscale_transcode_capacity_below_dearest_row", "1 when this worker's capacity is below the dearest row of the price table (4.0 cores), 0 when not.", nil, nil)
 	unhelpedDesc     = prometheus.NewDesc("jellyscale_transcode_unhelped_jobs_total", "Re-encodes of this worker that ran under 1.2 times real time and got no helper, counted once for each job and reason: lone_worker, helpers_off, no_room (no worker has the helper's cost free) or not_chunked (an HEVC or AV1 fallback, which is not cut into chunks); own_extraction counts a re-encode under real time beside the worker's own extraction, whether or not it got a helper. The capacity label is the source of the worker's capacity: assumed, ceiling or learned.", []string{"reason", "capacity"}, nil)
 	busyDesc         = prometheus.NewDesc("jellyscale_transcode_cores_busy", "Cores the jobs this worker runs cost, paused jobs included (docs/transcoding.md has the costs).", nil, nil)
 	queueCoresDesc   = prometheus.NewDesc("jellyscale_transcode_queue_cores", "Cores the queued jobs cost, in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on.", nil, nil)
@@ -320,14 +320,6 @@ func (p *progress) add(film float64) {
 	for len(p.samples) > 1 && p.samples[1].active <= last.active-speedWindow {
 		p.samples = p.samples[1:]
 	}
-}
-
-// restart forgets the samples, for an ffmpeg that counts its film time from where it began, as each of an AV1
-// fallback's runs does: the speed would otherwise be the step from one run's last time to the next one's first.
-func (p *progress) restart() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.samples = nil
 }
 
 // pause says that ffmpeg was stopped or let go on.

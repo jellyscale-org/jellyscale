@@ -91,7 +91,7 @@ func TestSeveralSeeksInOnePlayOfAFilmWhoseAudioHeadIsLostEachGetTheirSegment(t *
 
 // Each command that cuts a restart asks where the audio's packets fall, and none may end for a track whose head is lost: the
 // restart of a re-encode (Command) runs and its segment has the film's sound, and the restarts of an HDR copy's fallback
-// (RecodeCommand with an HDR spec) and of an AV1 fallback (AV1SegmentCommand) build.
+// and of an AV1 fallback (RecodeCommand) build.
 func TestEveryRestartCommandBuildsForAFilmWhoseAudioHeadIsLost(t *testing.T) {
 	films := newSeekFilms(t)
 	a := seekRow(t, "dtshdma-6-head")
@@ -121,7 +121,7 @@ func TestEveryRestartCommandBuildsForAFilmWhoseAudioHeadIsLost(t *testing.T) {
 		}
 	})
 	t.Run("an AV1 fallback", func(t *testing.T) {
-		if _, err := AV1SegmentCommand(ctx, input, spec.Recoded("av1", "smpte2084"), 20, 24, -1, t.TempDir()); err != nil {
+		if _, err := RecodeCommand(ctx, input, spec.Recoded("av1", "smpte2084"), "av1", 20, 20, []float64{20, 24}, -1, t.TempDir()); err != nil {
 			t.Errorf("the restart: %v", err)
 		}
 	})
