@@ -91,7 +91,7 @@ func TestAPosterSendIsCutWhenItsClientStopsReadingAndSendsAreBounded(t *testing.
 	rig := newPostersRig(t)
 
 	t.Run("bounded", func(t *testing.T) {
-		stream := rig.startStream("JELLYSCALE_TEST_POSTER_SENDS=1", "JELLYSCALE_TEST_POSTER_WAIT=1s")
+		stream := rig.startStream(streamOptions{posterSends: 1, posterWait: time.Second})
 		stuck := openSlow(t, stream, rig.bigLink)
 		if stuck.status != http.StatusOK {
 			t.Fatalf("the stuck client: status %d, want 200", stuck.status)
@@ -100,7 +100,7 @@ func TestAPosterSendIsCutWhenItsClientStopsReadingAndSendsAreBounded(t *testing.
 	})
 
 	t.Run("cut", func(t *testing.T) {
-		stream := rig.startStream("JELLYSCALE_TEST_POSTER_SENDS=1", "JELLYSCALE_TEST_SEND_PROGRESS=1s")
+		stream := rig.startStream(streamOptions{posterSends: 1, sendProgress: time.Second})
 		stuck := openSlow(t, stream, rig.bigLink)
 		if stuck.status != http.StatusOK {
 			t.Fatalf("the stuck client: status %d, want 200", stuck.status)
@@ -119,7 +119,7 @@ func TestAPosterSendIsCutWhenItsClientStopsReadingAndSendsAreBounded(t *testing.
 // longer than the progress deadline between two reads.
 func TestASlowClientGetsItsWholePoster(t *testing.T) {
 	rig := newPostersRig(t)
-	stream := rig.startStream("JELLYSCALE_TEST_STREAM_WRITE_TIMEOUT=1s", "JELLYSCALE_TEST_SEND_PROGRESS=2s")
+	stream := rig.startStream(streamOptions{writeTimeout: time.Second, sendProgress: 2 * time.Second})
 	slow := openSlow(t, stream, rig.bigLink)
 	if slow.status != http.StatusOK {
 		t.Fatalf("status %d, want 200", slow.status)
@@ -136,7 +136,7 @@ func TestASlowClientGetsItsWholePoster(t *testing.T) {
 // but for the number of sends.
 func TestARequestThatNeverSendsItsDeclaredBodyGivesBackItsSend(t *testing.T) {
 	rig := newPostersRig(t)
-	stream := rig.startStream("JELLYSCALE_TEST_POSTER_SENDS=1")
+	stream := rig.startStream(streamOptions{posterSends: 1})
 	conn, err := net.Dial("tcp", strings.TrimPrefix(stream, "http://"))
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestPosterReadsAreBoundedAndARequestWaitsForOne(t *testing.T) {
 	rig := newPostersRig(t)
 
 	t.Run("refused after its wait", func(t *testing.T) {
-		stream := rig.startStream("JELLYSCALE_TEST_POSTER_GATE=34", "JELLYSCALE_TEST_POSTER_WAIT=1s")
+		stream := rig.startStream(streamOptions{posterGate: 34, posterWait: time.Second})
 		answers := askAtOnce(t, stream, rig.smallLink, 33)
 		select {
 		case first := <-answers:
@@ -177,7 +177,7 @@ func TestPosterReadsAreBoundedAndARequestWaitsForOne(t *testing.T) {
 	})
 
 	t.Run("served after its wait", func(t *testing.T) {
-		stream := rig.startStream("JELLYSCALE_TEST_POSTER_GATE=34")
+		stream := rig.startStream(streamOptions{posterGate: 34})
 		answers := askAtOnce(t, stream, rig.smallLink, 34)
 		for request := range 34 {
 			wantPoster(t, "request "+strconv.Itoa(request), awaitAnswer(t, answers), rig.small, "image/png")

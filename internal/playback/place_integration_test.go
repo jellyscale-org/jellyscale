@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os/exec"
 	"testing"
+	"time"
 
 	"jellyscale/internal/testenv/servertest"
 )
@@ -120,7 +121,7 @@ func TestPlayWithNoStartStartsAtTheViewersPlaceOnWhicheverVersionPlays(t *testin
 // What that hides: nothing of the rule.
 func TestAReportJustAfterThePlaybackEndedStillMovesThePlaceUnlessSignedOut(t *testing.T) {
 	films, _, early := placedFilms(t)
-	deploy := started(t, films, withSeams("JELLYSCALE_TEST_PLAYBACK_SILENCE=3s"))
+	deploy := started(t, films, withOptions(rigOptions{silence: 3 * time.Second}))
 	titleID := deploy.filmID("Held Tide")
 	short := deploy.versionOfHeight(titleID, 180)
 	play := map[string]any{"titleId": titleID, "versionId": short, "device": phone()}
@@ -187,7 +188,7 @@ func TestAFilmOfUnknownLengthKeepsTheStartAskedForAndThePlace(t *testing.T) {
 // hourly.
 func TestThePlaceOutlivesTheRecordOfItsPlayback(t *testing.T) {
 	films, _, early := placedFilms(t)
-	deploy := started(t, films, withSeams("JELLYSCALE_TEST_PLAYBACK_DELETE_EVERY=1s"))
+	deploy := started(t, films, withOptions(rigOptions{deleteEvery: time.Second}))
 	titleID := deploy.filmID("Held Tide")
 	short := deploy.versionOfHeight(titleID, 180)
 	watching := deploy.played(deploy.credential, map[string]any{"titleId": titleID, "versionId": short, "device": phone()})

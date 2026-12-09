@@ -51,19 +51,6 @@ func sdr360(t *testing.T, color string, seconds int) []byte {
 		"-x265-params", "keyint=48:log-level=error", "-c:a", "aac")
 }
 
-// pacedFFmpeg returns a PATH env override pointing at a wrapper script that
-// paces ffmpeg's input at rate times real time (for example "0.25" or "0.60").
-func pacedFFmpeg(t *testing.T, rate string) string {
-	t.Helper()
-	real := testenv.FFmpeg(t)
-	dir := t.TempDir()
-	script := "#!/bin/sh\nexec " + real + " -readrate " + rate + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
-}
-
 // withMadeS3Proxy puts location.made in SeaweedFS behind an HTTP reverse proxy
 // so a test can trickle or fail PUTs on the real wire without any production seam.
 func withMadeS3Proxy(t *testing.T, onPut func(http.ResponseWriter, *http.Request, *httputil.ReverseProxy)) rigOption {
@@ -232,7 +219,7 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 
 	// Reference Play JSON key shape from a single-worker re-encode.
 	soloRig := started(t, map[string][]byte{"Shared Tide (2004).mp4": film},
-		withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=4"))
+		withOptions(rigOptions{maxProcs: 8, workerCores: 4}))
 	soloAns := soloRig.play(soloRig.credential, map[string]any{"titleId": soloRig.filmID("Shared Tide"), "device": mp4Browser()})
 	if soloAns.status != http.StatusCreated {
 		t.Fatalf("solo play: %d %s", soloAns.status, soloAns.body)
@@ -244,8 +231,8 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 
 	// Shared pair: two 2.72-core workers (each below 3.2 alone, above 2.08 together).
 	deploy := started(t, map[string][]byte{"Shared Tide (2004).mp4": film},
-		withSeams("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=2.72"))
-	deploy.anotherWorker("GOMAXPROCS=8", "JELLYSCALE_TEST_WORKER_CORES=2.72")
+		withOptions(rigOptions{maxProcs: 8, workerCores: 2.72}))
+	deploy.anotherWorker(workerOptions{maxProcs: 8, cores: 2.72})
 	titleID := deploy.filmID("Shared Tide")
 
 	sharedAns := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
@@ -297,10 +284,11 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 // and admits again as soon as a third worker joins. When a capable pair has one
 // worker busy, Play answers machines-busy with Retry-After, never machines-too-slow.
 func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoins(t *testing.T) {
+	sdClip := clip(t, ".mp4", "blue", 480)
 	deploy := started(t, map[string][]byte{
 		"Slow Pair (2004) - 360p.mp4": hdr360(t, "navy", 80),
-	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.25")))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.25"))
+	}, withOptions(rigOptions{workerCores: 1.65, ffmpegRate: "0.25"}))
+	deploy.anotherWorker(workerOptions{cores: 1.65, ffmpegRate: "0.25"})
 
 	titleID := deploy.filmID("Slow Pair")
 	uhd := deploy.versionOfHeight(titleID, 360)
@@ -362,7 +350,7 @@ func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoin
 		http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 
 	// Adding a playable 480p sibling falls back to it with chosen.because = machines-too-slow.
-	deploy.put("Slow Pair (2004) - 480p.mp4", clip(t, ".mp4", "blue", 480))
+	deploy.put("Slow Pair (2004) - 480p.mp4", sdClip)
 	deploy.rescan()
 	sd := deploy.versionOfHeight(titleID, 480)
 	var fellBack struct {
@@ -376,7 +364,7 @@ func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoin
 	same(t, "sibling chosen", fellBack.Chosen, `{"asked":"`+uhd+`","because":"machines-too-slow"}`)
 
 	// A third worker joins: wait until all 3 are registered, then Play admits the HDR film again.
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65")
+	deploy.anotherWorker(workerOptions{cores: 1.65})
 	servertest.WaitUntil(t, "third worker to register", func() bool {
 		return deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked`) == 3
 	})
@@ -407,8 +395,8 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 
 	deploy := started(t, map[string][]byte{"Store Tide (2004).mp4": hdr360(t, "navy", 80)},
 		withMadeS3Proxy(t, onPut),
-		withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.85")))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.85"))
+		withOptions(rigOptions{workerCores: 1.65, ffmpegRate: "0.85"}))
+	deploy.anotherWorker(workerOptions{cores: 1.65, ffmpegRate: "0.85"})
 	request := map[string]any{"titleId": deploy.filmID("Store Tide"), "device": mp4Browser()}
 
 	playing := deploy.playedConverted(request)
@@ -470,7 +458,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 // fall-behind warning line or slow spec record even past the 20 s window.
 func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Silent Tide (2004).mp4": sdr360(t, "navy", 60)},
-		withSeams("GOMAXPROCS=4", "JELLYSCALE_TEST_WORKER_CORES=2", "JELLYSCALE_TEST_PLAYBACK_SILENCE=3s"))
+		withOptions(rigOptions{maxProcs: 4, workerCores: 2, silence: 3 * time.Second}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Silent Tide"), "device": mp4Browser()})
 	names := deploy.segmentNames(playing)
 	// Keep the playback live while segment 0 encodes on slow runners, then stop reporting.
@@ -525,7 +513,7 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 // slowdown that recovers before the shortfall bound keeps the film playing.
 func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Pause Tide (2004).mp4": sdr360(t, "maroon", 60)},
-		withSeams("GOMAXPROCS=4", "JELLYSCALE_TEST_WORKER_CORES=2"))
+		withOptions(rigOptions{maxProcs: 4, workerCores: 2}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Pause Tide"), "device": mp4Browser()})
 	names := deploy.segmentNames(playing)
 	deploy.waitForSegments(playing, names, 2) // init + segments 0, 1
@@ -570,8 +558,8 @@ func TestGiveUpStopsOnlyHelpersAndResumesAtLastPlaceWhenRoomReturns(t *testing.T
 	deploy := started(t, map[string][]byte{
 		"Giveup Film (2004).mp4":   hdr360(t, "navy", 80),
 		"Newcomer Film (2004).mp4": sdr360(t, "olive", 80),
-	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.60")))
-	deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=1.65", pacedFFmpeg(t, "0.60"))
+	}, withOptions(rigOptions{workerCores: 1.65, ffmpegRate: "0.60"}))
+	deploy.anotherWorker(workerOptions{cores: 1.65, ffmpegRate: "0.60"})
 
 	filmA := deploy.filmID("Giveup Film")
 	filmB := deploy.filmID("Newcomer Film")

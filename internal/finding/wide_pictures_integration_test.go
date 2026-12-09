@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // wideLink is the shape of every wide picture's link.
@@ -165,7 +166,7 @@ func TestWidePicturesShareThePostersSends(t *testing.T) {
 	rig.putContent("Small Isle (2011)-fanart.png", pngOf(t, 40, 20, 5))
 	rig.scan()
 	link := rig.wantWide("films", rig.titleID("films", "Small Isle", ""), 40, 20, false)
-	stream := rig.startStream("JELLYSCALE_TEST_POSTER_SENDS=1", "JELLYSCALE_TEST_POSTER_WAIT=1s")
+	stream := rig.startStream(streamOptions{posterSends: 1, posterWait: time.Second})
 	if stuck := openSlow(t, stream, rig.bigLink); stuck.status != http.StatusOK {
 		t.Fatalf("the stuck client: status %d, want 200", stuck.status)
 	}

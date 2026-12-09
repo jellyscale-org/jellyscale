@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,25 +196,14 @@ func (deploy *rig) madePath() string {
 	return ""
 }
 
-// anotherWorker starts one more worker, with the extra environment on top of the
-// installation's.
-func (deploy *rig) anotherWorker(extra ...string) *servertest.Process {
+// anotherWorker starts one more worker in-process with the Go options given.
+func (deploy *rig) anotherWorker(options ...workerOptions) workerHandle {
 	deploy.t.Helper()
-	var env []string
-	for _, variable := range deploy.env {
-		name, _, _ := strings.Cut(variable, "=")
-		if !slices.ContainsFunc(extra, func(each string) bool { return strings.HasPrefix(each, name+"=") }) {
-			env = append(env, variable)
-		}
+	var opts workerOptions
+	if len(options) > 0 {
+		opts = options[0]
 	}
-	env = append(env, extra...)
-	worker := servertest.Start(deploy.t, env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
-	deploy.outputs = append(deploy.outputs, worker.Out())
-	worker.Await(deploy.t, "the worker's ready line", servertest.Text("Ready: jellyscale worker."))
-	servertest.WaitUntil(deploy.t, "the worker to take jobs", func() bool {
-		return deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'worker' AND locked`) > 1
-	})
-	return worker
+	return deploy.startWorkerInProcess(opts, false)
 }
 
 // waitForNoWorker waits until no worker is recorded as running.
@@ -228,7 +216,7 @@ func (deploy *rig) waitForNoWorker() {
 
 // ffmpegStates are the states (R, S, T and so on) of the ffmpeg processes the
 // worker runs, from the kernel's own record.
-func ffmpegStates(t *testing.T, worker *servertest.Process) []string {
+func ffmpegStates(t *testing.T, worker workerHandle) []string {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {

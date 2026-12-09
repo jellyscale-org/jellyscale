@@ -35,18 +35,20 @@ var (
 // answer: every request and every recheck still asks the database.
 type playbackLinks struct {
 	lookups chan struct{}
-	// gate is Dependencies.LinkLookupGate.
-	gate func()
+	wait    time.Duration
 
 	mu       sync.Mutex
 	accepted map[[sha256.Size]byte]time.Time // When each was last asked for.
 	sends    map[string][]*mediaWriter       // By playback, oldest first.
 }
 
-func newPlaybackLinks(gate func()) *playbackLinks {
+func newPlaybackLinks(wait time.Duration) *playbackLinks {
+	if wait <= 0 {
+		wait = lookupWait
+	}
 	return &playbackLinks{
 		lookups:  make(chan struct{}, lookupSlots),
-		gate:     gate,
+		wait:     wait,
 		accepted: map[[sha256.Size]byte]time.Time{},
 		sends:    map[string][]*mediaWriter{},
 	}
@@ -99,7 +101,7 @@ func (links *playbackLinks) knows(hash [sha256.Size]byte) bool {
 
 // slot waits up to lookupWait for a lookup slot.
 func (links *playbackLinks) slot(ctx context.Context) (release func(), err error) {
-	timer := time.NewTimer(lookupWait)
+	timer := time.NewTimer(links.wait)
 	defer timer.Stop()
 	select {
 	case links.lookups <- struct{}{}:
@@ -108,11 +110,7 @@ func (links *playbackLinks) slot(ctx context.Context) (release func(), err error
 	case <-ctx.Done():
 		return nil, errGaveUp
 	}
-	release = func() { <-links.lookups }
-	if links.gate != nil {
-		links.gate()
-	}
-	return release, nil
+	return func() { <-links.lookups }, nil
 }
 
 // startSend counts a send of the playback, and cuts its oldest when it has more

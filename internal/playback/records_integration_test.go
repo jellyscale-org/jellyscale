@@ -5,6 +5,7 @@ package playback_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"jellyscale/internal/testenv/servertest"
 )
@@ -21,7 +22,7 @@ import (
 // deletion runs hourly in production, which reviewers read.
 func TestAPlaybackRecordIsDeletedSevenDaysAfterItEnded(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Short Tide (2004).mkv": clip(t, ".mkv", "red", 180)},
-		withSeams("JELLYSCALE_TEST_PLAYBACK_DELETE_EVERY=1s", "JELLYSCALE_TEST_PLAYBACK_SILENCE=1h"))
+		withOptions(rigOptions{deleteEvery: time.Second, silence: time.Hour}))
 	play := map[string]any{"titleId": deploy.filmID("Short Tide"), "device": phone()}
 	backdated := func(times string) playback {
 		t.Helper()

@@ -3,16 +3,19 @@
 package playback_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/contract"
@@ -30,24 +33,23 @@ import (
 // at the gate, at production timings.
 func TestUnknownLinksWaitForALookupAndNeverDelayAnAcceptedLink(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Short Tide (2004).mkv": clip(t, ".mkv", "red", 180)})
-	var holding atomic.Bool
-	var held atomic.Int32
-	release := make(chan struct{})
-	replica := deploy.streamInProcess(func() {
-		if !holding.Load() {
-			return
-		}
-		held.Add(1)
-		<-release
-	})
-	open := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(open)
+	proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+	replica := deploy.streamInProcess(proxy)
 	accepted := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Short Tide"), "device": phone()})
 	if got := fetch(t, replica, accepted.Link, map[string]string{"Range": "bytes=0-99"}); got.status != http.StatusPartialContent {
 		t.Fatalf("the link before the flood: status %d %s", got.status, got.body)
 	}
 
-	holding.Store(true)
+	acceptedSum := sha256.Sum256([]byte(secretOf(t, accepted.Link)))
+	acceptedHex := []byte(hex.EncodeToString(acceptedSum[:]))
+	var held atomic.Int32
+	open := proxy.HoldStatements(
+		func(sent []byte) bool {
+			return bytes.Contains(sent, []byte("FROM playbacks WHERE link_hash")) && !bytes.Contains(sent, acceptedHex)
+		},
+		func() { held.Add(1) },
+	)
+	t.Cleanup(open)
 	const flood, slots = 30, 8
 	answers := make(chan answer, flood)
 	var answered atomic.Int32
@@ -88,17 +90,17 @@ func TestUnknownLinksWaitForALookupAndNeverDelayAnAcceptedLink(t *testing.T) {
 	}
 }
 
-// streamInProcess runs a stream replica in the check's own process, on the
-// rig's database and films, with gate called inside each lookup slot before the
-// lookup, and returns its address.
-func (deploy *rig) streamInProcess(gate func()) string {
+// streamInProcess runs a stream replica in-process against proxy, on the
+// rig's database and films, and returns its address.
+func (deploy *rig) streamInProcess(proxy *testenv.DBProxy) string {
 	t := deploy.t
 	t.Helper()
-	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	settings, err := pgxpool.ParseConfig(proxy.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
 	settings.ConnConfig.Database = deploy.db.Name
+	settings.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +111,7 @@ func (deploy *rig) streamInProcess(gate func()) string {
 		Playback:       &playbacks.Service{Pool: pool, Silence: playbacks.Silence},
 		Stores:         map[string]store.Store{"films": store.NewPosix(deploy.films)},
 		SendProgress:   30 * time.Second,
-		LinkLookupGate: gate,
+		LinkLookupWait: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

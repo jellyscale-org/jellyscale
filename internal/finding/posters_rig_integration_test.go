@@ -7,13 +7,18 @@ package finding_test
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -22,9 +27,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/contract"
+	"jellyscale/internal/db"
+	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -32,20 +44,160 @@ import (
 // reached, naming the title and a digest, and nothing else of the collection.
 var posterLink = regexp.MustCompile(`^/api/stream/v1/pictures/[0-9a-f-]{36}/[A-Za-z0-9_-]{43}$`)
 
-// startStream starts a stream replica with the deployment's configuration and
-// the seams given, each a JELLYSCALE_TEST_ variable, and returns its own address.
-func (deploy *deployment) startStream(seams ...string) string {
+// streamOptions configures an in-process stream replica when a test needs
+// tighter bounds or a read barrier than production defaults.
+type streamOptions struct {
+	posterSends  int
+	posterWait   time.Duration
+	sendProgress time.Duration
+	writeTimeout time.Duration
+	posterGate   int
+}
+
+func (o streamOptions) custom() bool {
+	return o.posterSends > 0 || o.posterWait > 0 || o.sendProgress > 0 || o.writeTimeout > 0 || o.posterGate > 0
+}
+
+// posterReadGate holds every store.Open of a poster until both want requests
+// have reached the handler and all 32 read slots (or want, if fewer) are held.
+type posterReadGate struct {
+	mu      sync.Mutex
+	want    int
+	slots   int
+	arrived int
+	opened  int
+	open    chan struct{}
+	closed  bool
+}
+
+func newPosterReadGate(want int) *posterReadGate {
+	return &posterReadGate{want: want, slots: min(want, 32), open: make(chan struct{})}
+}
+
+func (g *posterReadGate) arrive() {
+	g.mu.Lock()
+	g.arrived++
+	g.maybeOpenLocked()
+	g.mu.Unlock()
+}
+
+func (g *posterReadGate) holdOpen(ctx context.Context) {
+	g.mu.Lock()
+	g.opened++
+	g.maybeOpenLocked()
+	g.mu.Unlock()
+	select {
+	case <-g.open:
+	case <-ctx.Done():
+	}
+}
+
+func (g *posterReadGate) maybeOpenLocked() {
+	if !g.closed && g.arrived >= g.want && g.opened >= g.slots {
+		g.closed = true
+		close(g.open)
+	}
+}
+
+func (g *posterReadGate) release() {
+	g.mu.Lock()
+	if !g.closed {
+		g.closed = true
+		close(g.open)
+	}
+	g.mu.Unlock()
+}
+
+type gatedStore struct {
+	store.Store
+	gate *posterReadGate
+}
+
+func (s gatedStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	s.gate.holdOpen(ctx)
+	return s.Store.Open(ctx, key, from, version)
+}
+
+// startStream starts a stream replica with the deployment's configuration. With
+// no custom options it runs the compiled jellyscale stream binary; with custom
+// options it runs contract.Server in-process with those Go options injected.
+func (deploy *deployment) startStream(options ...streamOptions) string {
 	deploy.t.Helper()
-	env := append(append([]string{}, deploy.env...), seams...)
-	process := servertest.Start(deploy.t, env, "stream", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
-	address := "http://" + process.Await(deploy.t, "the stream listening line", servertest.ListenedLine)[1]
-	process.Await(deploy.t, "the stream ready line", servertest.Text("Ready: jellyscale stream"))
-	deploy.t.Cleanup(func() {
-		if deploy.t.Failed() {
-			deploy.t.Logf("stream:\n%s", process.Out())
+	var opts streamOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	if !opts.custom() {
+		process := servertest.Start(deploy.t, deploy.env, "stream", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
+		address := "http://" + process.Await(deploy.t, "the stream listening line", servertest.ListenedLine)[1]
+		process.Await(deploy.t, "the stream ready line", servertest.Text("Ready: jellyscale stream"))
+		deploy.t.Cleanup(func() {
+			if deploy.t.Failed() {
+				deploy.t.Logf("stream:\n%s", process.Out())
+			}
+		})
+		return address
+	}
+
+	t := deploy.t
+	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ConnConfig.Database = deploy.db.Name
+	settings.MaxConns = db.DefaultMaxConns
+	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	var files store.Store = store.NewPosix(deploy.films)
+	var gate *posterReadGate
+	if opts.posterGate > 0 {
+		gate = newPosterReadGate(opts.posterGate)
+		t.Cleanup(gate.release)
+		files = gatedStore{Store: files, gate: gate}
+	}
+	server, err := contract.New(&contract.Dependencies{
+		DB:            pool,
+		PublicAddress: deploy.base,
+		Role:          "stream",
+		Stores:        map[string]store.Store{"films": files},
+		SendProgress:  cmp.Or(opts.sendProgress, 30*time.Second),
+		Posters:       contract.NewPosterLimits(opts.posterSends, opts.posterWait),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Ready()
+
+	var handler http.Handler = server
+	if gate != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/stream/v1/pictures/") {
+				gate.arrive()
+			}
+			server.ServeHTTP(w, r)
+		})
+	}
+	httpServer, conns := contract.NewHTTPServer(handler, contract.ServerLimits{
+		WriteTimeout: opts.writeTimeout,
+		Role:         "stream",
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- httpServer.Serve(conns.Wrap(listener)) }()
+	t.Cleanup(func() {
+		_ = httpServer.Close()
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("in-process stream stopped: %v", err)
 		}
 	})
-	return address
+	return "http://" + listener.Addr().String()
 }
 
 // picture is a small PNG of one colour; two colours are two pictures.

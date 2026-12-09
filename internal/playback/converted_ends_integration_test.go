@@ -96,7 +96,7 @@ func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Twin Tide (2004) - 720p.mkv": surround(t, ".mkv", "teal", 4),
 		"Twin Tide (2004) - 480p.mp4": clip(t, ".mp4", "blue", 480),
-	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=0.01"))
+	}, withOptions(rigOptions{workerCores: 0.01}))
 	titleID := deploy.filmID("Twin Tide")
 	cut := deploy.versionOfHeight(titleID, 180)
 	plain := deploy.versionOfHeight(titleID, 480)
@@ -116,7 +116,7 @@ func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
 	tooSlow := deploy.play(deploy.credential, alone)
 	wantRefused(t, "no machine fast enough, nothing else plays", tooSlow, http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
 
-	roomy := deploy.anotherWorker("JELLYSCALE_TEST_WORKER_CORES=2")
+	roomy := deploy.anotherWorker(workerOptions{cores: 2})
 	playing := deploy.playedConverted(alone)
 	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {
 		t.Fatalf("a segment: %d %s", got.status, got.body)
@@ -156,7 +156,7 @@ func TestAFilmWhoseOnlyMachineStopsEndsItsPlaybackAndPlaySaysWhy(t *testing.T) {
 // least; it hides nothing of what a wait within the hold gets.
 func TestASegmentStillBeingMadeIsAnsweredUnavailableAndAskedForAgain(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)},
-		withSeams("JELLYSCALE_TEST_SEGMENT_HOLD=300ms"))
+		withOptions(rigOptions{segmentHold: 300 * time.Millisecond}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()})
 	name := deploy.segmentNames(playing)[1]
 	first := fetch(t, deploy.base, playing.in(name), nil)
@@ -174,7 +174,7 @@ func TestASegmentStillBeingMadeIsAnsweredUnavailableAndAskedForAgain(t *testing.
 // not 20 s; it hides nothing but the length of the wait.
 func TestAMadeLocationThatKeepsFailingEndsThePlayback(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)},
-		withSeams("JELLYSCALE_TEST_STORE_FAILING=2s"))
+		withOptions(rigOptions{storeFailing: 2 * time.Second}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()})
 	name := deploy.segmentNames(playing)[1]
 	if got := deploy.segment(playing, name); got.status != http.StatusOK {

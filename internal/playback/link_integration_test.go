@@ -23,7 +23,7 @@ func TestTheLinkSendsTheFilmsOwnBytesFromDiskAndObjectStorage(t *testing.T) {
 		"Mp4 Tide": {"Mp4 Tide (2004).mp4", "video/mp4", clip(t, ".mp4", "blue", 180)},
 	}
 	places := map[string]rigOption{
-		"disk":      withSeams(),
+		"disk":      withOptions(rigOptions{}),
 		"seaweedfs": inObjectStorage("seaweedfs"),
 		"garage":    inObjectStorage("garage"),
 	}

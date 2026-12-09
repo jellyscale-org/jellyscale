@@ -66,7 +66,7 @@ func TestAPlayIsOfferedAConversionOnlyWithRoomForItsOwnStart(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Long Tide (2004).mkv":  surround(t, ".mkv", "maroon", 150),
 		"Other Tide (2004).mkv": surround(t, ".mkv", "teal", 6),
-	}, withSeams("JELLYSCALE_TEST_WORKER_CORES=0.06"))
+	}, withOptions(rigOptions{workerCores: 0.06}))
 	longID := deploy.filmID("Long Tide")
 	playing := deploy.playedConverted(map[string]any{"titleId": longID, "startMs": 0, "device": mp4Browser()})
 	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {

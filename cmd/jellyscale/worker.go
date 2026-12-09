@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -40,7 +39,6 @@ func runWorker(args []string) {
 		refuse(problems...)
 	}
 	opened, _ := askLocations(cfg, credentials)
-	cores := coresSeam()
 	var films []collection.Location
 	for _, location := range cfg.Films() {
 		films = append(films, collection.Location{Name: location.Name, Files: opened[location.Name]})
@@ -81,7 +79,7 @@ func runWorker(args []string) {
 	making := make(chan struct{})
 	go func() {
 		defer close(making)
-		runMaking(ctx, pool, cfg.Made, node, opened, cores)
+		runMaking(ctx, pool, cfg.Made, node, opened)
 	}()
 	scanner.Run(ctx)
 	<-reading
@@ -96,7 +94,7 @@ func runWorker(args []string) {
 
 // runMaking makes what playbacks convert until ctx ends: it keeps the worker's
 // place among the workers, and claims and runs jobs while it holds it.
-func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transcode.WorkerNode, opened map[string]answering, cores float64) {
+func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transcode.WorkerNode, opened map[string]answering) {
 	// Shared by the workers of a host, so that one reclaims the folder of another that was killed.
 	scratch := filepath.Join(os.TempDir(), "jellyscale-scratch")
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
@@ -104,7 +102,7 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 	}
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: made},
-		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Cores: cores, Locations: node.Films,
+		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
 		// shortcut: no asset is removed, since nothing yet keeps a job's assets from a delete; turn it on with
 		// the first task that makes assets and fences them.
 		NoAssetSweep: true,
@@ -127,18 +125,4 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 	}()
 	worker.Run(ctx)
 	running.Wait()
-}
-
-// coresSeam is a check's seam: the most cores the worker counts, below the
-// CPUs it may use. Unset, it counts those CPUs.
-func coresSeam() float64 {
-	value, set := os.LookupEnv("JELLYSCALE_TEST_WORKER_CORES")
-	if !set {
-		return 0
-	}
-	cores, err := strconv.ParseFloat(value, 64)
-	if err != nil || cores <= 0 {
-		refuse("Not started: JELLYSCALE_TEST_WORKER_CORES is not a positive number.")
-	}
-	return cores
 }

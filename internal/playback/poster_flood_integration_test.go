@@ -3,15 +3,16 @@
 package playback_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/contract"
@@ -34,30 +35,20 @@ func TestAFilmKeepsPlayingWhileAnyoneFloodsPosters(t *testing.T) {
 		"Short Tide (2004).mkv": clip(t, ".mkv", "red", 180),
 		"Short Tide (2004).jpg": []byte("a poster, as far as the check needs"),
 	})
-	var holding atomic.Bool
-	var held atomic.Int32
-	release := make(chan struct{})
-	replica := deploy.streamWithPosters(func(pool *pgxpool.Pool) {
-		if !holding.Load() {
-			return
-		}
-		conn, err := pool.Acquire(context.Background())
-		if err != nil {
-			return
-		}
-		defer conn.Release()
-		held.Add(1)
-		<-release
-	})
-	open := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(open)
+	proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+	replica := deploy.streamWithPosters(proxy)
 	film := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Short Tide"), "device": phone()})
 	if got := fetch(t, replica, film.Link, map[string]string{"Range": "bytes=0-99"}); got.status != http.StatusPartialContent {
 		t.Fatalf("the film before the flood: status %d %s", got.status, got.body)
 	}
 	poster := deploy.posterLink("Short Tide")
 
-	holding.Store(true)
+	var held atomic.Int32
+	open := proxy.HoldStatements(
+		func(sent []byte) bool { return bytes.Contains(sent, []byte("t.picture_location")) },
+		func() { held.Add(1) },
+	)
+	t.Cleanup(open)
 	const flood, lookups = 40, 4
 	answers := make(chan answer, flood)
 	var answered atomic.Int32
@@ -115,18 +106,18 @@ func (deploy *rig) posterLink(name string) string {
 	return ""
 }
 
-// streamWithPosters runs a stream replica in the check's own process, on the
-// rig's database and films with production's 16 database connections, with gate
-// called inside each poster lookup slot before the lookup, and returns its
-// address.
-func (deploy *rig) streamWithPosters(gate func(*pgxpool.Pool)) string {
+// streamWithPosters runs a stream replica in-process against proxy, on the
+// rig's database and films with production's 16 database connections, and
+// returns its address.
+func (deploy *rig) streamWithPosters(proxy *testenv.DBProxy) string {
 	t := deploy.t
 	t.Helper()
-	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	settings, err := pgxpool.ParseConfig(proxy.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
 	settings.ConnConfig.Database = deploy.db.Name
+	settings.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	settings.MaxConns = db.DefaultMaxConns
 	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
 	if err != nil {
@@ -135,11 +126,10 @@ func (deploy *rig) streamWithPosters(gate func(*pgxpool.Pool)) string {
 	t.Cleanup(pool.Close)
 	server, err := contract.New(&contract.Dependencies{
 		DB: pool, PublicAddress: deploy.base, Role: "stream",
-		Playback:         &playbacks.Service{Pool: pool, Silence: playbacks.Silence},
-		Stores:           map[string]store.Store{"films": store.NewPosix(deploy.films)},
-		SendProgress:     30 * time.Second,
-		Posters:          contract.NewPosterLimits(contract.PosterSends, time.Second, 0),
-		PosterLookupGate: func() { gate(pool) },
+		Playback:     &playbacks.Service{Pool: pool, Silence: playbacks.Silence},
+		Stores:       map[string]store.Store{"films": store.NewPosix(deploy.films)},
+		SendProgress: 30 * time.Second,
+		Posters:      contract.NewPosterLimits(contract.PosterSends, time.Second),
 	})
 	if err != nil {
 		t.Fatal(err)
