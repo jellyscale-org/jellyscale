@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/contract"
+	"jellyscale/internal/db"
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
@@ -101,6 +102,7 @@ func (deploy *rig) streamInProcess(proxy *testenv.DBProxy) string {
 	}
 	settings.ConnConfig.Database = deploy.db.Name
 	settings.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	settings.MaxConns = db.DefaultMaxConns
 	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
 	if err != nil {
 		t.Fatal(err)
