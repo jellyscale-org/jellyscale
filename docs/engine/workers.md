@@ -55,15 +55,15 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | Re-encode of another codec (AV1, VP9, MPEG-2, VC-1, MPEG-4 ASP), 1080p or less | 3.2, provisional |
 | Re-encode of another codec, above 1080p | 4.8, provisional |
 | HEVC fallback of a copy, 1080p / 4K | 3.2 / 4.0 |
-| AV1 fallback of a copy, SDR, 1080p / 4K | 2.0 / 2.4 |
-| AV1 fallback of a copy, HDR, 1080p / 4K | 3.6 / 4.2 |
+| AV1 fallback of a copy, SDR, 1080p / 4K | 1.2 / 1.6 |
+| AV1 fallback of a copy, HDR, 1080p / 4K | 1.8 / 2.6 |
 | A copy, its audio copied or re-encoded | 0.05 |
 
 - A provisional price is a guess for a source nobody measured. It is high on purpose, and a sample from its job teaches a worker nothing (below).
 - **Memory.** A 4K HDR re-encode, tone mapped to 1080 lines, peaked at about 1.5 GiB in ffmpeg on a 16-thread host (measured 2026-12-07, `-benchmark`'s `maxrss`: 1,538,152 KiB). A worker that runs one needs that much free memory beside the other work it holds.
 
 - Where a 4K HDR re-encode's CPU goes, per second of film on the reference machine: decode 1.19, scale 0.12, tone mapping 0.66, drawing a subtitle 0.00, encode 0.47.
-- The AV1 fallback is priced from ffmpeg 6.1, which uses about twice the CPU of ffmpeg 9 for the same SVT-AV1 arguments. x264 costs the same on both.
+- The AV1 fallback is priced from single-process SVT-AV1 4.3.0 on ffmpeg 9.1 (measured 0.66, 0.99, 1.00 and 1.63 CPU-seconds per second for 1080p/4K SDR and 1080p/4K HDR on 16 threads, priced with headroom at 1.2, 1.6, 1.8 and 2.6).
 - The prices were measured on synthetic sources, which are easier than a film. The 1080p SDR row measured 1.36 CPU-seconds per second on a hard film (`spikes/picture-quality`), so that row is priced at 1.4.
 - Copies are bounded apart from cores, at 32 per worker: a copy costs almost no CPU but still reads and writes a stream.
 - Subtitle extractions (4 at once), image-track extractions (2) and chapter-picture jobs (2) have slots of their own and never take a transcode's room. A whole-film read must not make a viewer's subtitle wait.

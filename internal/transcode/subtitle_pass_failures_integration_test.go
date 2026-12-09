@@ -150,7 +150,18 @@ func TestAFilmFFmpegCannotOpenCostsOneReadWhateverTracksAreAsked(t *testing.T) {
 	testenv.FFmpeg(t)
 	r := newRig(t, nil)
 	source, assets := r.textTracks(t)
-	if err := os.WriteFile(filepath.Join(film(t), "tracks.mkv"), []byte("not a film"), 0o644); err != nil {
+	// The film directory is the package's fixture, and other tests scan it: the film is put back when this test ends.
+	path := filepath.Join(film(t), "tracks.mkv")
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile(path, whole, 0o644); err != nil {
+			t.Errorf("putting the film back: %v", err)
+		}
+	})
+	if err := os.WriteFile(path, []byte("not a film"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r.restat(t)

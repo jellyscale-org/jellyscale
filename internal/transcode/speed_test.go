@@ -11,8 +11,8 @@ import (
 // transcode_nodes carries. The figure then moves with what the worker learns, up to its processors
 // (capacity_learn_test.go has the rest).
 
-// jobCosts are job prices in cores, from the cheapest copy to the dearest AV1 fallback (internal/spec/cost.go).
-var jobCosts = []float64{0.05, 0.8, 1.0, 2.0, 3.2, 4.2}
+// jobCosts are job prices in cores, from the cheapest copy to the dearest non-provisional fallback (internal/spec/cost.go).
+var jobCosts = []float64{0.05, 0.8, 1.2, 2.0, 3.2, 4.0}
 
 // A worker that declares nothing starts at half of its processors each at the reference speed, whatever the number
 // of processors: the processors the process may use, 1 or 3 or 16. A fresh 4-core older worker refuses the dearest

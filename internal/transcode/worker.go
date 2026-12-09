@@ -792,8 +792,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	unbounded := limit >= layout.Count()
 	limitAt := time.Now()
 	chunked, size := w.chunked(job), w.chunkSize()
-	// An AV1 fallback is made by one ffmpeg for each segment (AV1SegmentCommand).
-	segmentRuns := job.Spec.Recode == "av1"
 	// A track inside the film that is stored: a run that begins mid-film
 	// draws the cue showing at its cut from the stored file, read as a second
 	// input, and opens the film at its cut and no earlier. The read of the file
@@ -836,38 +834,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	next := job.Start // The next segment to store.
 
-	// room holds the job, before it starts the ffmpeg for segment n, until n is within the lead of its viewers, as gate
-	// holds one that runs. It reports false when the job is to end: its viewers have left it behind.
-	room := func(n int) (bool, error) {
-		for !unbounded && (n >= limit || freed) {
-			job.lease.turn()
-			if time.Since(limitAt) >= leadCheck {
-				limitAt = time.Now()
-				at, served, free, err := w.furthest(ctx, job, n)
-				switch {
-				case err != nil:
-					log.Warn("reading the viewers' segments failed", "error", err)
-				case free:
-					limit, freed = layout.Count(), true
-				case !served && n >= limit:
-					w.cancelUnwanted(ctx, job)
-					return false, nil
-				default:
-					limit, freed = limitFor(layout, at, w.lead()), false
-				}
-			}
-			if n < limit {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return false, endedBy(ctx)
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-		return true, nil
-	}
-
 	// run is the job's ffmpeg, from segment begin.
 	run := func(begin int) (err error) {
 		var cmd *exec.Cmd
@@ -875,22 +841,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if fragments {
 			next = begin
 			gather = newGatherer(dir, layout, film.Keyframes[0])
-			if job.Spec.Recode == "av1" {
-				// One ffmpeg for this segment alone; the job goes on with the next below.
-				for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
-					os.Remove(stale)
-				}
-				os.Remove(filepath.Join(dir, "index.m3u8"))
-				video, _ := recodeStart(film.Keyframes, layout, begin)
-				sent := -1.0
-				if begin > 0 {
-					if sent, err = w.soundSentBefore(ctx, &job, begin); err != nil {
-						return err
-					}
-				}
-				cmd, err = AV1SegmentCommand(ctx, input, job.Spec, video, recodeEnd(film.Keyframes, layout, begin), sent, dir)
-				gather.slack = recodeSlack
-			} else if job.Spec.Recode != "" {
+			if job.Spec.Recode != "" {
 				video, audio := recodeStart(film.Keyframes, layout, begin)
 				sent := -1.0
 				if begin > 0 {
@@ -919,9 +870,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		var stderr tail
 		cmd.Stderr = &stderr
 		cmd.Stdout = job.progress
-		if segmentRuns && job.progress != nil {
-			job.progress.restart()
-		}
 		if err := mediatool.Start(cmd); err != nil {
 			return err
 		}
@@ -960,9 +908,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				job.lease.turn() // A backlog is many calls to Postgres, each of which can be slow.
 				if next >= layout.Count() {
 					return false, nil // A copied run has fragments past the end.
-				}
-				if segmentRuns && next > begin {
-					return false, nil // The run was for one segment.
 				}
 				if next < begin {
 					name := filepath.Join(dir, strconv.Itoa(next)+".m4s")
@@ -1050,10 +995,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		// within its window any more: they have seeked past it or gone, and its
 		// slot is better given back than held for them.
 		gate := func() bool {
-			// A one-segment run ends by itself once its segment is made, so it is never paused (the pause
-			// would find the process just gone, and its failure lifts the lead for good); room holds the
-			// job between its runs.
-			if unbounded || segmentRuns {
+			if unbounded {
 				return true
 			}
 			// Segment limit-1 is made when it is in scratch (a copy: when its
@@ -1152,9 +1094,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				if next <= begin {
 					return fmt.Errorf("ffmpeg ended without a segment: %s", stderr.String())
-				}
-				if segmentRuns {
-					return nil // The caller starts the run for the next segment.
 				}
 				// A cut input can end exactly between two segments, leaving no
 				// partial one to notice. When the length was only estimated and the
@@ -1287,13 +1226,6 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 
 	err = run(job.Start)
-	for err == nil && segmentRuns && next < layout.Count() && !w.stored(ctx, job.Hash, job.Generation, next) {
-		if ok, waitErr := room(next); !ok || waitErr != nil {
-			err = waitErr
-			break
-		}
-		err = run(next)
-	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {
 		// ffmpeg says only that its input was invalid or ended; a read the store failed for good, which
 		// store.Reader did not heal, is the cause. It also outranks a wrong index, which would be

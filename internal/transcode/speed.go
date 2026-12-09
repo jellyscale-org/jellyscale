@@ -12,8 +12,8 @@ import (
 // capacity_sampler.go). It measures nothing of its own: a benchmark at the start moved with the host's load and delayed the
 // row a rolling restart's replacement is waited for by.
 
-// dearestRow is the price of the dearest job in the table, the AV1 fallback of a 4K HDR source.
-var dearestRow = playback.Spec{Recode: "av1", ToneMap: "hable", SourceHeight: 2160}.Cost()
+// dearestRow is the price of the dearest non-provisional job in the table, the HEVC fallback of a 4K source (4.0 cores).
+var dearestRow = playback.Spec{Recode: "hevc", Width: 1920, Height: 1080, SourceHeight: 2160}.Cost()
 
 // Where a worker's capacity comes from, as the log and the labels of /metrics say it.
 const (

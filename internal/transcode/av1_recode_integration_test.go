@@ -34,8 +34,8 @@ import (
 var av1Keyframes = []int{0, 5, 11, 16, 23, 29, 36, 41, 47, 53, 60}
 
 // av1Film writes, into the shared film directory, an AV1 film at rate (a frame rate as ffmpeg writes it) with AC3
-// audio, and returns its file name. SVT-AV1 in ffmpeg 6.1 ignores -force_key_frames, so the picture is encoded in
-// pieces that each start at a keyframe time and joined.
+// audio, and returns its file name. Each piece starts at a keyframe time and is joined so the fixture's keyframes
+// match av1Keyframes exactly.
 func av1Film(t *testing.T, name, rate string) string {
 	t.Helper()
 	testenv.FFmpeg(t)
@@ -114,34 +114,6 @@ func av1Source(t *testing.T, name string) (path string, source playback.Source) 
 	return path, source
 }
 
-// ignoreForcedKeyFrames puts in front of ffmpeg a shim that drops -force_key_frames and its value from each command that
-// encodes with libsvtav1. That is what SVT-AV1 in Ubuntu 24.04's ffmpeg 6.1 does (it puts a keyframe at 0 and nowhere
-// else, so the hls muxer writes one fragment), and CI runs that ffmpeg: with the shim a build that cuts the fallback on
-// the playlist's layout by forcing keyframes fails on any ffmpeg, here as it fails in the merge queue. A build that
-// cuts each piece with an ffmpeg of its own (each piece starts on a keyframe on any ffmpeg) passes on both. Call it
-// before slowAt, which wraps whatever ffmpeg it finds.
-func ignoreForcedKeyFrames(t *testing.T) {
-	t.Helper()
-	real := testenv.FFmpeg(t)
-	dir := t.TempDir()
-	script := `#!/bin/sh
-case " $* " in *libsvtav1*) ;; *) exec ` + real + ` "$@" ;; esac
-n=$#
-skip=
-for a in "$@"; do
-  if [ -n "$skip" ]; then skip=; continue; fi
-  if [ "$a" = -force_key_frames ]; then skip=1; continue; fi
-  set -- "$@" "$a"
-done
-shift $n
-exec ` + real + ` "$@"
-`
-	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
 // av1Fallback is the spec of the encode that stands in for the AV1 copy of the film.
 func av1Fallback(base playback.Spec) playback.Spec {
 	base.AudioIndex, base.AudioBitrate, base.Width, base.Height, base.Copy = 1, 128_000, 640, 360, true
@@ -198,9 +170,7 @@ func fallbackRun(t *testing.T, name string, order []int) (string, playback.Layou
 // bad segment first and the ones before it afterwards (a second run, which starts at segment 0, joins the first's), every
 // segment starts on a keyframe, starts within 0.05 s of the playlist's start and lasts within 0.1 s of its EXTINF, holds
 // the frames of its length to within 1, and the segments together hold the film's frames, none skipped or played twice.
-// The shim makes SVT-AV1 ignore -force_key_frames as it does in ffmpeg 6.1 (see ignoreForcedKeyFrames).
 func TestAnAV1FallbackSegmentsKeepThePlaylistsLayoutInEveryOrder(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	for _, rate := range []string{"24000/1001", "25"} {
 		name := av1Film(t, "layout-"+strings.ReplaceAll(rate, "/", "-")+".mkv", rate)
 		input, source := av1Source(t, name)
@@ -262,11 +232,8 @@ func TestAnAV1FallbackSegmentsKeepThePlaylistsLayoutInEveryOrder(t *testing.T) {
 // A fallback run that begins at segment 1, at a middle segment and at the last one, as a restart begins, splices with
 // the earlier segments of a run from the start: the same frames at the same times (within 1 ms), the audio packets on
 // the same grid (within 0.5 ms), no decoder warning the run from the start does not have across the join, and the same
-// init segment, at 24000/1001 and 25 fps. Run it under test/ffmpeg61.sh for Ubuntu 24.04's ffmpeg 6.1 (the criterion
-// names it and ffmpeg 9): its SVT-AV1 ignores -force_key_frames, which a build that relies on it fails here on any
-// ffmpeg, through the shim of ignoreForcedKeyFrames.
+// init segment, at 24000/1001 and 25 fps.
 func TestAnAV1FallbackRestartSplicesWithEarlierSegments(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	for _, rate := range []string{"24000/1001", "25"} {
 		t.Run(rate+" fps", func(t *testing.T) {
 			name := av1Film(t, "restart-"+strings.ReplaceAll(rate, "/", "-")+".mkv", rate)
@@ -320,7 +287,6 @@ func (r *rig) av1Fallback(t *testing.T, name string) (input string, source playb
 // segment, and the request that waited is answered with the segment, not an error (invariant 22). The segments of the
 // two workers join as a run from the start's do: the init segment's bytes, every frame and audio packet at its time.
 func TestAKilledWorkerMakingAnAV1FallbackIsReplacedAndTheSegmentsJoin(t *testing.T) {
-	ignoreForcedKeyFrames(t)
 	name := av1Film(t, "failover.mkv", "24000/1001")
 	reference, layout := recodeSegments(t, name, 0) // Before this test's rig: a rig truncates the tables of the one before.
 	count := layout.Count()

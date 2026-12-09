@@ -17,10 +17,9 @@ const (
 	x265Extra = 2.4
 )
 
-// What an AV1 fallback costs, above the CPU its ffmpeg used for each second of film on the oldest ffmpeg the project
-// supports, 6.1 with SVT-AV1 1.7.0 (docs/transcoding.md: 1.76, 2.01, 3.17 and 3.82, which ffmpeg 9 with SVT-AV1 4.2.0
-// does in 0.84, 1.30, 1.91 and 2.70). A worker on 6.1 that holds jobs that add up to its cores keeps up.
-var av1Cost = struct{ sdr, sdr4K, toneMap, toneMap4K float64 }{2.0, 2.4, 3.6, 4.2}
+// What an AV1 fallback costs, with headroom above the CPU its single-process SVT-AV1 4.3.0 run used per second
+// of film on ffmpeg 9.1 (0.66, 0.99, 1.00 and 1.63 cores for 1080p/4K SDR and 1080p/4K HDR on 16 threads).
+var av1Cost = struct{ sdr, sdr4K, toneMap, toneMap4K float64 }{1.2, 1.6, 1.8, 2.6}
 
 // Cost is the cores the job takes from a worker, fixed by the spec alone, so
 // every replica and worker reads the same number from a stored row. A re-encode
@@ -33,8 +32,7 @@ func (s Spec) Cost() float64 {
 	}
 	if s.Recode == "av1" {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
-		// An HDR copy's fallback is not tone mapped but is priced as the tone-mapped one was: it is a 10-bit
-		// encode, and its measured CPU (docs/transcoding.md) is under that price on 6.1 and 9.
+		// An HDR copy's fallback is not tone mapped but shares the 10-bit/HDR price tier.
 		hdr := s.ToneMap != "" || s.HDR != ""
 		switch {
 		case hdr && fourK:

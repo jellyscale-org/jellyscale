@@ -27,7 +27,7 @@ An HDR picture that is re-encoded is mapped to SDR, so it doesn't look washed ou
 - **A Dolby Vision picture with no base layer of its own** (compatibility 0: profile 5 and AV1 profile 10.0, and any reading that does not give the compatibility) is never re-encoded. The filters can't map it, so it would come out in the wrong colours; Play refuses it instead.
 - **The transfer function is part of the spec**, so a washed-out segment stored earlier is never served for a mapped one.
 - **Software filters every supported ffmpeg has:** `zscale` to linear light and to BT.709, and `tonemap=hable:desat=0`, run after scaling, so the work is on at most 1080 lines, and before a subtitle is drawn, so the subtitle is not dimmed. The input is declared BT.2020 limited range, because `zscale` refuses a file that leaves its primaries unsaid.
-- **It keeps no state between frames**, so a restart on any worker makes the same frames, with no step in brightness at the join (tested on ffmpeg 6.1.1, 8.1.3 and 9.0.2).
+- **It keeps no state between frames**, so a restart on any worker makes the same frames, with no step in brightness at the join.
 - **`libplacebo` is not used:** it needs a GPU device a plain worker doesn't have.
 - **A copy is never tone mapped.**
 - **Cost:** 2.7 times a plain re-encode from a 1080p source and 2.0 times from 4K, about 3.2 cores to keep one 4K HDR stream at real time. The output is 11 to 38% bigger than an unmapped one at the same settings.
