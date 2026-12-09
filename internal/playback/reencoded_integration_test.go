@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
@@ -116,7 +117,7 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 	if probed := probed(t, append(init.body, first.body...), "v:0", "stream=codec_name,level,width,height,sample_aspect_ratio"); probed != "h264,40,1920,1080,1:1" {
 		t.Errorf("the made picture is %q, want h264,40,1920,1080,1:1", probed)
 	}
-	if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 10 AND spec->>'Level' = '40' AND spec->>'ToneMap' = 'smpte2084' AND spec->>'SourceCodec' = 'hevc'`) == 0 {
+	if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = $1 AND spec->>'Level' = '40' AND spec->>'ToneMap' = 'smpte2084' AND spec->>'SourceCodec' = 'hevc'`, spec.OutputVersion) == 0 {
 		t.Error("no job carries the level, the mapping and the film's codec")
 	}
 }
@@ -205,8 +206,8 @@ func TestA4KHevcFilmInHDR10OrHLGIsReEncodedAndToneMappedToSDR(t *testing.T) {
 			if got != "h264,40,1920,1080,bt709,bt709,bt709" {
 				t.Errorf("the picture made is %q, want h264 at level 40, 1920x1080, BT.709 primaries, transfer and matrix", got)
 			}
-			if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 10 AND spec->>'Level' = '40'
-				AND spec->>'ToneMap' = $1 AND spec->>'SourceCodec' = 'hevc' AND spec->>'SourceHeight' = '2160'`, c.transfer) == 0 {
+			if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = $1 AND spec->>'Level' = '40'
+				AND spec->>'ToneMap' = $2 AND spec->>'SourceCodec' = 'hevc' AND spec->>'SourceHeight' = '2160'`, spec.OutputVersion, c.transfer) == 0 {
 				t.Errorf("no job carries the output version, level 40, the %s mapping and its 4K source", c.transfer)
 			}
 		})
@@ -372,7 +373,7 @@ func TestAFilmWhoseIndexIsFoundWrongKeepsItsMeasuredEnd(t *testing.T) {
 	if strings.Contains(deploy.logs(), "length was estimated") {
 		t.Error("the log says the length was estimated, though the picture's end was measured")
 	}
-	if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = 10 AND COALESCE((spec->>'Estimated')::boolean, false)`) != 0 {
+	if deploy.count(`SELECT count(*) FROM transcode_jobs WHERE output_version = $1 AND COALESCE((spec->>'Estimated')::boolean, false)`, spec.OutputVersion) != 0 {
 		t.Error("the job carries an estimated length, though the picture's end was measured")
 	}
 }
