@@ -106,10 +106,16 @@ var copySpec = playback.Spec{AudioIndex: 1, AudioBitrate: 128_000, Copy: true}
 // and returns the directory holding its segments, as the worker would build them.
 func copySegments(t *testing.T, input string, source playback.Source, start int) (string, playback.Layout) {
 	t.Helper()
+	return copySegmentsSpec(t, input, source, start, copySpec)
+}
+
+// copySegmentsSpec is copySegments with the copy spec the caller gives.
+func copySegmentsSpec(t *testing.T, input string, source playback.Source, start int, spec playback.Spec) (string, playback.Layout) {
+	t.Helper()
 	layout := source.Layout(true)
 	dir := t.TempDir()
 	video, audio := copyStart(source.Keyframes, layout, start)
-	cmd, err := CopyCommand(context.Background(), input, copySpec, source.VideoCodec(), video, audio, dir)
+	cmd, err := CopyCommand(context.Background(), input, spec, source.VideoCodec(), video, audio, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

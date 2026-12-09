@@ -139,7 +139,7 @@ func TestADolbyVisionFilmWithNoBasePictureIsNeverReEncoded(t *testing.T) {
 func hdrFilm(t *testing.T, profile, compat int) []byte {
 	t.Helper()
 	out := t.TempDir() + "/dv.mp4"
-	if err := testenv.MakeHDRFilm(out, testenv.HDRFilm{Base: "pq", DVProfile: profile, DVCompat: compat, Seconds: 2}); err != nil {
+	if err := testenv.MakeHDRFilm(out, testenv.HDRFilm{Base: "pq", DVProfile: profile, DVCompat: compat, DVEnhancement: profile == 7, Seconds: 2}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(out)
