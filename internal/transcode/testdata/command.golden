@@ -21,7 +21,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -100,7 +100,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -186,7 +186,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -267,7 +267,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -665,7 +665,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -743,7 +743,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -827,7 +827,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=3.993573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=3.993573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -911,7 +911,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -989,7 +989,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -1073,7 +1073,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -1151,7 +1151,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -1235,7 +1235,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -1313,7 +1313,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2032,7 +2032,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2113,7 +2113,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2201,7 +2201,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2284,7 +2284,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2682,7 +2682,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2760,7 +2760,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2844,7 +2844,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=11.493573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=11.493573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -2928,7 +2928,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -3006,7 +3006,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -3090,7 +3090,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -3168,7 +3168,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -3252,7 +3252,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -3330,7 +3330,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=27.509573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4049,7 +4049,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4130,7 +4130,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4219,7 +4219,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4302,7 +4302,7 @@ arg /scratch/cues.sup
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[2:0]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4703,7 +4703,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4781,7 +4781,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4866,7 +4866,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=3.993573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=3.993573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -4951,7 +4951,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -5029,7 +5029,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -5114,7 +5114,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -5192,7 +5192,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -5277,7 +5277,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v
@@ -5355,7 +5355,7 @@ arg /media/film.mkv
 arg -map
 arg 1:1
 arg -filter_complex
-arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
+arg [0:v:0]trim=start=20.009573,yadif=mode=send_frame:parity=auto:deint=interlaced,scale=640:360:flags=bicubic[v];[0:2]scale=640:360:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]
 arg -map
 arg [o]
 arg -c:v

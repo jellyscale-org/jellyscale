@@ -26,8 +26,9 @@ concurrency:
 # Branch protection requires three checks, lint-and-unit, integration and browser, and all
 # report on every pull request. (Adding browser to the required checks is a repository
 # setting, not a file: the owner of the settings makes it, as it did for the other two.)
-# Every job runs on ubuntu-24.04, pinned: its ffmpeg 6.1 is the oldest jellyscale
-# supports, which ubuntu-latest would stop testing silently.
+# Every job runs on ubuntu-24.04, pinned; media and browser tiers execute inside the
+# pinned FFmpeg 9.1 Docker image (Dockerfile) shared with production and
+# local runs (test/ffmpeg.sh).
 # integration is the last job of a fan-out: its shards (the "integration shard"
 # jobs) run the integration tier side by side, and the job named integration
 # fails if any shard failed or was cancelled, or if a shard that had to run did not,
@@ -242,15 +243,36 @@ jobs:
             echo "rest-total=$rest_total" >> "$GITHUB_OUTPUT"
           fi
 
-  # Everything the integration tier needs is installed here, so a test that
-  # can't run fails, and test/report.sh fails the job if any test is skipped.
+  # Builds the pinned FFmpeg 9.1 image (Dockerfile) once and saves all
+  # stages (runtime, test, browser) to GitHub Actions cache so every shard and browser job
+  # loads cached layers instead of rebuilding in parallel. Also runs on push to main to keep
+  # main's shared cache warm for pull requests.
+  ffmpeg-image:
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true' || needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: browser
+          push: false
+          cache-from: type=gha,scope=ffmpeg9-browser
+          cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=gha,mode=max,scope=ffmpeg9-browser' || '' }}
+
+  # Everything the integration tier needs is in Dockerfile (target: test), so
+  # a test that can't run fails, and test/report.sh fails the job if any test is skipped.
   # internal/transcode holds most of the time and is dealt out in twelve by test; the other
   # two shards, rest0 and rest1, are every other package, dealt by the same times (test/shard.sh),
   # so fourteen run. A job runs its shard as `procs` go test
   # processes at once, each with a Postgres of its own (INTEGRATION_PROCS, test/integration.sh).
   integration-shard:
     name: integration shard (${{ matrix.name }})
-    needs: changes
+    needs: [changes, ffmpeg-image]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60 # Above the tests' own limit of 45, set in test/integration.sh.
@@ -265,37 +287,30 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # ffmpeg from Ubuntu has libx264, libx265, libsvtav1 and libass; burn-in needs a font.
-      # The .deb files of the install below, kept per runner image and package list: a hit installs
-      # them with no mirror (test/apt.sh); a miss installs as always and saves them.
-      - id: image
-        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
         with:
-          path: /home/runner/apt-debs
-          key: apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-${{ steps.image.outputs.ImageVersion }}
-          # A new runner image installs the last image's files rather than ask the mirror
-          # (test/apt.sh falls back to the mirror if dpkg refuses them). The second key is the
-          # cache main held before the key was reordered; remove it once main has saved a new one.
-          restore-keys: |
-            apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-
-            apt-debs-20261111.370.1-ffmpeg-fontconfig-fonts-dejavu-core
-      - run: bash test/apt.sh ffmpeg fontconfig fonts-dejavu-core
+          context: .
+          file: Dockerfile
+          target: test
+          load: true
+          tags: jellyscale-ffmpeg9-test:ci
+          cache-from: type=gha,scope=ffmpeg9-browser
+        timeout-minutes: 10
+      - name: CI tests pinned ffmpeg 9.1 on a known number of CPUs
         env:
-          APT_DEBS: /home/runner/apt-debs
-        timeout-minutes: 5 # A stalled mirror fails in minutes, not at the job's limit.
-      - name: CI tests ffmpeg 6.1 on a known number of CPUs
+          JELLYSCALE_FFMPEG_IMAGE: jellyscale-ffmpeg9-test:ci
         run: |
           nproc
-          ffmpeg -version | head -1
-          ffmpeg -version | head -1 | grep -q '^ffmpeg version 6\.1' || { echo 'CI must test ffmpeg 6.1, the oldest jellyscale supports'; exit 1; }
+          bash test/ffmpeg.sh bash -c "ffmpeg -version | head -1 && ffmpeg -version | head -1 | grep -q '^ffmpeg version 9\.1'"
       - run: |
           # A runner that runs out of memory is shut down with nothing in the log to say so
           # (actions/runner-images#15202): print what is left while the tests run.
           while sleep 15; do awk '/^(MemAvailable|SwapFree):/ {printf "%s %d MiB  ", $1, $2/1024} END {print ""}' /proc/meminfo; done &
           trap "kill $!" EXIT
-          bash test/integration.sh
+          bash test/ffmpeg.sh bash test/integration.sh
         env:
+          JELLYSCALE_FFMPEG_IMAGE: jellyscale-ffmpeg9-test:ci
           INTEGRATION_SHARD: ${{ matrix.shard }}
           INTEGRATION_PROCS: ${{ matrix.procs }}
           SHARD_PACKAGES: ${{ matrix.packages }}
@@ -434,7 +449,7 @@ jobs:
   # A browser that is missing or can't start fails the job, naming it.
   browser-run:
     name: browser run (${{ matrix.browser }})
-    needs: changes
+    needs: [changes, ffmpeg-image]
     if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -453,18 +468,16 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # A check makes its test film with ffmpeg; installed as the integration shards do (test/apt.sh).
-      - id: image
-        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
         with:
-          path: /home/runner/apt-debs
-          key: apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-${{ steps.image.outputs.ImageVersion }}
-          restore-keys: apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-
-      - run: bash test/apt.sh ffmpeg fontconfig fonts-dejavu-core
-        env:
-          APT_DEBS: /home/runner/apt-debs
-        timeout-minutes: 5
+          context: .
+          file: Dockerfile
+          target: browser
+          load: true
+          tags: jellyscale-ffmpeg9-browser:ci
+          cache-from: type=gha,scope=ffmpeg9-browser
+        timeout-minutes: 10
       - id: playwright
         run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
@@ -474,8 +487,9 @@ jobs:
       # On a cache hit the install finds the browser and downloads nothing.
       - run: cd test/browser && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install ${{ matrix.install }}
         timeout-minutes: 5
-      - run: bash test/browser.sh
+      - run: bash test/ffmpeg.sh --browser bash test/browser.sh
         env:
+          JELLYSCALE_FFMPEG_IMAGE: jellyscale-ffmpeg9-browser:ci
           JELLYSCALE_BROWSERS: ${{ matrix.browser }}
           JELLYSCALE_LOG_DIR: ${{ runner.temp }}/logs
       - uses: actions/upload-artifact@v7
@@ -596,33 +610,6 @@ jobs:
         run: |
           echo "lint-and-unit failed, so the integration jobs of run $GITHUB_RUN_ID are cancelled"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-
-  # A push to main installs the shards' packages and saves their .deb files in
-  # main's cache, which every branch can read.
-  deb-cache:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      # The .deb files of the install below, kept per runner image and package list: a hit installs
-      # them with no mirror (test/apt.sh); a miss installs as always and saves them.
-      - id: image
-        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: /home/runner/apt-debs
-          key: apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-${{ steps.image.outputs.ImageVersion }}
-          # A new runner image installs the last image's files rather than ask the mirror
-          # (test/apt.sh falls back to the mirror if dpkg refuses them). The second key is the
-          # cache main held before the key was reordered; remove it once main has saved a new one.
-          restore-keys: |
-            apt-debs-ffmpeg-fontconfig-fonts-dejavu-core-on-
-            apt-debs-20261111.370.1-ffmpeg-fontconfig-fonts-dejavu-core
-      - run: bash test/apt.sh ffmpeg fontconfig fonts-dejavu-core
-        env:
-          APT_DEBS: /home/runner/apt-debs
-        timeout-minutes: 5 # A stalled mirror fails in minutes, not at the job's limit.
 
   # A push to main downloads the browsers into main's cache, which every branch can read (a
   # cache saved in a merge group is seen only there).

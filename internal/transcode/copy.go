@@ -53,6 +53,8 @@ type gatherer struct {
 	// slack is how far a fragment may start from where the layout says: a copy's keyframes are
 	// the file's own, and an encode's are the first frame at or after the time it was asked for.
 	slack int64
+	// ended is true once index.m3u8 holds #EXT-X-ENDLIST.
+	ended bool
 }
 
 func newGatherer(dir string, layout playback.Layout, first int64) *gatherer {
@@ -70,6 +72,8 @@ func (g *gatherer) segment(ctx context.Context, n int, final bool) (bool, error)
 	start, length := g.layout.Segment(n)
 	end := start + length
 	last := n == g.layout.Count()-1
+	lastStart, lastLength := g.layout.Segment(g.layout.Count() - 1)
+	filmEnd := lastStart + lastLength
 	var mine []piece
 	for _, p := range pieces {
 		if p.start >= start-g.slack && p.start < end-g.slack {
@@ -96,6 +100,17 @@ func (g *gatherer) segment(ctx context.Context, n int, final bool) (bool, error)
 	case len(mine) == 0 || math.Abs(float64(mine[0].start-start)) > float64(g.slack):
 		return false, fmt.Errorf("segment %d does not start on a keyframe of the file: %w", n, errWrongIndex)
 	case !last && math.Abs(float64(mine[len(mine)-1].end-end)) > float64(g.slack):
+		// When EOF hits right at the next segment's boundary, ffmpeg flushes
+		// trailing audio into the last fragment of this segment (extending its
+		// #EXTINF past slack) and writes #EXT-X-ENDLIST with no fragment after
+		// it, well short of the film's end. That is an early EOF, not a bad index:
+		// wait for ffmpeg's exit before failing so any source-store error wins.
+		if (final || g.ended) && mine[len(mine)-1].file == pieces[len(pieces)-1].file && reached < filmEnd-endSlack {
+			if final {
+				return false, fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n-1, g.layout.Count())
+			}
+			return false, nil
+		}
 		return false, fmt.Errorf("segment %d does not end on a keyframe of the file: %w", n, errWrongIndex)
 	case last && math.Abs(float64(reached-end)) > endSlack:
 		// As checkLast does: ffmpeg exits cleanly when its input is cut short.
@@ -133,6 +148,8 @@ func (g *gatherer) pieces(ctx context.Context) ([]piece, error) {
 		case strings.HasSuffix(line, ".m4s") && length > 0:
 			pieces = append(pieces, piece{file: filepath.Join(g.dir, line), end: length}) // Its length, until the start is known.
 			length = 0
+		case strings.TrimSpace(line) == "#EXT-X-ENDLIST":
+			g.ended = true
 		}
 	}
 	if len(pieces) == 0 {

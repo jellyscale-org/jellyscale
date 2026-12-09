@@ -16,7 +16,7 @@ A self-hosted streaming server in Go for a private collection of films and shows
 go test ./...                               # Unit tier (no external dependencies)
 test/integration.sh                         # Full integration tier (disposable Postgres, SeaweedFS, Garage, ffmpeg)
 INTEGRATION_SHARD=0/12 test/integration.sh  # One CI shard
-test/ffmpeg61.sh go test -tags integration ./internal/transcode -run X  # Under CI's Ubuntu 24.04 ffmpeg 6.1
+test/ffmpeg.sh go test -tags integration ./internal/transcode -run X  # Under the pinned FFmpeg 9.1 Docker image
 test/browser.sh                             # Playwright Chromium and Firefox browser tier
 ```
 
@@ -39,7 +39,7 @@ test/browser.sh                             # Playwright Chromium and Firefox br
 ## Testing
 
 Every test must produce the same result on a 2-core CI runner and a 16-core workstation:
-- Prove each behavior at the cheapest deterministic layer: pure unit tests (`*_test.go`) for logic and state machines; disposable Postgres/S3 integration tests (`//go:build integration`) with opt-in seams (clock, encoder stub, `httptest` OIDC) for SQL and coordination; and real `ffmpeg 6.1`, PocketID, and Playwright (`//go:build browser`) strictly for seams that cannot be faked plus a lean E2E smoke suite.
+- Prove each behavior at the cheapest deterministic layer: pure unit tests (`*_test.go`) for logic and state machines; disposable Postgres/S3 integration tests (`//go:build integration`) with opt-in seams (clock, encoder stub, `httptest` OIDC) for SQL and coordination; and real `ffmpeg 9.1`, PocketID, and Playwright (`//go:build browser`) strictly for seams that cannot be faked plus a lean E2E smoke suite.
 - **Write application code to genuinely satisfy the behavior a test asserts—never make application code test-aware to pass a test.** Application code must never know it is being tested: no `*_TEST_*` environment variables, test-only branches, test-environment checks, or test-only side effects. Inject dependencies, clocks, loggers, and intervals via normal Go struct fields or options with zero-value production defaults.
 - Never use `time.Sleep` for synchronization; wait on explicit channels, `ctx.Done()`, locks, or DB state predicates.
 - Never pass or fail a test on measured duration, wall-clock speed, or host CPU count; timeouts only bound hangs.

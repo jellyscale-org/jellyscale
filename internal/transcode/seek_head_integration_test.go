@@ -121,7 +121,7 @@ func TestEveryRestartCommandBuildsForAFilmWhoseAudioHeadIsLost(t *testing.T) {
 		}
 	})
 	t.Run("an AV1 fallback", func(t *testing.T) {
-		if _, err := AV1SegmentCommand(ctx, input, spec.Recoded("av1", "smpte2084"), 20, 24, t.TempDir()); err != nil {
+		if _, err := AV1SegmentCommand(ctx, input, spec.Recoded("av1", "smpte2084"), 20, 24, -1, t.TempDir()); err != nil {
 			t.Errorf("the restart: %v", err)
 		}
 	})

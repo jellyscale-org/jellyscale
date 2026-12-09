@@ -136,8 +136,12 @@ func videoMD5(t *testing.T, file string) string {
 
 // audioDifference decodes the first audio stream of two files and returns the
 // largest difference between their samples, as a fraction of full scale, and
-// where in the first it is. Samples after limit seconds are ignored.
-func audioDifference(t *testing.T, a, b string, limit float64) (worst, at float64) {
+// where in the first it is. Samples after limit seconds are ignored. When
+// maxLag > 0 (Matroska's 1 ms timestamp resolution rounds AC-3's 5.333 ms
+// priming delay to 5 ms, a 16-sample / 0.333 ms offset between unseeked and
+// seeked decodes), the region after spliceAt is aligned by a single constant
+// lag within ±maxLag samples.
+func audioDifference(t *testing.T, a, b string, origin, spliceAt, limit float64, maxLag int) (worst, at float64) {
 	t.Helper()
 	decode := func(file string) []int16 {
 		raw := run(t, "ffmpeg", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0", "-f", "s16le", "-ac", "1", "-ar", "48000", "-")
@@ -151,12 +155,43 @@ func audioDifference(t *testing.T, a, b string, limit float64) (worst, at float6
 	if len(x) != len(y) {
 		t.Fatalf("%d audio samples against %d", len(x), len(y))
 	}
-	for i := range x {
-		if time := float64(i) / 48000; time < limit-tsOffset {
+	end := min(len(x), int((limit-origin)*48000))
+	if maxLag == 0 {
+		for i := range end {
 			if d := math.Abs(float64(x[i])-float64(y[i])) / 32768; d > worst {
-				worst, at = d, time
+				worst, at = d, float64(i)/48000
 			}
 		}
+		return worst, at
+	}
+	splice := int((spliceAt - origin) * 48000)
+	// Before the splice, both files share the same segments and must match at 0 lag.
+	for i := 0; i < min(end, max(0, splice-1024)); i++ {
+		if d := math.Abs(float64(x[i])-float64(y[i])) / 32768; d > worst {
+			worst, at = d, float64(i)/48000
+		}
+	}
+	// After the splice, find one constant lag within ±maxLag that aligns the whole tail.
+	afterStart := min(end, max(0, splice+1024))
+	afterEnd := max(afterStart, end-maxLag)
+	bestWorst, bestAt := math.Inf(1), 0.0
+	for lag := -maxLag; lag <= maxLag; lag++ {
+		w, wAt := 0.0, 0.0
+		for i := afterStart; i < afterEnd; i++ {
+			j := i + lag
+			if j < 0 || j >= len(y) {
+				continue
+			}
+			if d := math.Abs(float64(x[i])-float64(y[j])) / 32768; d > w {
+				w, wAt = d, float64(i)/48000
+			}
+		}
+		if w < bestWorst {
+			bestWorst, bestAt = w, wAt
+		}
+	}
+	if bestWorst > worst && !math.IsInf(bestWorst, 1) {
+		worst, at = bestWorst, bestAt
 	}
 	return worst, at
 }
@@ -244,9 +279,17 @@ func restartsSplice(t *testing.T, input string, source playback.Source, codec st
 		compare(t, fmt.Sprintf("restart %d audio", start),
 			before(sound, endOfAudio), before(times(t, spliced, "a:0", "packet=pts_time"), endOfAudio), 0.0005)
 		// The encoder starts warm at a restart, so the audio's bytes differ.
-		// Decoded, the difference is bounded: 0.31% to 0.36% of full
-		// scale (-49 dB) on the fixture's tone across ffmpeg 6.1, 8.1 and 9.0.
-		worst, at := audioDifference(t, full, spliced, endOfAudio)
+		// Decoded, the difference is bounded: ~0.3% of full scale (-49 dB) on
+		// the fixture's tone. Matroska's 1 ms timestamp resolution quantizes
+		// AC-3's 5.333 ms priming delay to 5 ms (+16 samples / 0.333 ms between
+		// unseeked and seeked decodes on ffmpeg 9.1), so MKV allows a constant
+		// lag within ±0.5 ms (24 samples) after the splice.
+		maxLag := 0
+		if strings.HasSuffix(input, ".mkv") {
+			maxLag = 24
+		}
+		resumedStart := times(t, join(t, filepath.Join(resumed, "init.mp4"), filepath.Join(resumed, fmt.Sprintf("%d.m4s", start))), "a:0", "packet=pts_time")[0]
+		worst, at := audioDifference(t, full, spliced, sound[0], resumedStart, endOfAudio, maxLag)
 		t.Logf("restart %d: the decoded audio differs by at most %.4f of full scale, at %.2f s", start, worst, at)
 		if worst > 0.01 {
 			t.Errorf("restart %d: the decoded audio differs by %.4f of full scale at %.2f s", start, worst, at)

@@ -178,7 +178,31 @@ func slowAt(t *testing.T, rate string) {
 	film(t)
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
-	script := "#!/bin/sh\nexec " + real + " -readrate " + rate + " \"$@\"\n"
+	// Replace any -readrate argument (CopyCommand passes -readrate 0 in tests,
+	// which ffmpeg 9.1 lets override an earlier -readrate); prepend one when
+	// none is present (re-encodes).
+	script := fmt.Sprintf(`#!/bin/sh
+n=$#
+found=0
+skip=0
+while [ "$n" -gt 0 ]; do
+  arg=$1; shift; n=$((n - 1))
+  if [ "$skip" -eq 1 ]; then
+    set -- "$@" %s
+    skip=0
+    continue
+  fi
+  if [ "$arg" = "-readrate" ]; then
+    found=1
+    skip=1
+  fi
+  set -- "$@" "$arg"
+done
+if [ "$found" -eq 0 ]; then
+  set -- -readrate %s "$@"
+fi
+exec %s "$@"
+`, rate, rate, real)
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
