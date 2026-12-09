@@ -219,12 +219,14 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		args = append(args, "-vf", trim+picture+subtitles+",format=yuv420p")
 	} else {
 		// eof_action=pass lets the video go on when the track's packets end,
-		// as they do before the film does.
+		// as they do before the film does. fast_bilinear avoids libswscale's
+		// slow bicubic BGRA->YUVA420P path across sub2video's per-frame
+		// heartbeats while keeping bitmap subtitle edges crisp.
 		track := fmt.Sprintf("0:%d", *spec.Subtitle)
 		if external || stored {
 			track = fmt.Sprintf("%d:0", inputs)
 		}
-		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]",
+		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]",
 			trim, picture, track, spec.Width, spec.Height), "-map", "[o]")
 	}
 	args = append(args, videoArgsAtLevel(enc.videoArgs, spec.Level)...)

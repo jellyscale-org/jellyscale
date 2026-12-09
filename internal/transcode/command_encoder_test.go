@@ -169,18 +169,19 @@ func containsRun(args, run []string) bool {
 // cannot make it, so it must not claim its job), 7 the 10-bit fallback of an HDR copy (a worker of 6 would store an 8-bit picture under its hash),
 // 8 a restart's later segments cut where a run from the film's start cuts them (a worker of 7 cut them a frame late),
 // 9 a restart of a TS or of a film whose picture starts late cut where that run cuts (a worker of 8 cut them out of step),
-// 10 a re-encode signalled and named at the H.264 level its output needs, with square pixels (a worker of 9 signalled 5.1 for all).
+// 10 a re-encode signalled and named at the H.264 level its output needs, with square pixels (a worker of 9 signalled 5.1 for all),
+// 11 ffmpeg 9.1 and fast_bilinear scaling for bitmap subtitle burn-in.
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 10 {
-		t.Errorf("OutputVersion is %d, want 10", playback.OutputVersion)
+	if playback.OutputVersion != 11 {
+		t.Errorf("OutputVersion is %d, want 11", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "09e033594d5b8a4f2d7b4d876c80baaf"; got != want {
+	if got, want := plain.Hash(), "d130d3407d4c60977c64351d27e85ffb"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "f4db3c3294cfe1b4a1e59e5fd2e3e1da"; got != want {
+	if got, want := rich.Hash(), "663b818632b3e17cc0f78267b52910dd"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }
