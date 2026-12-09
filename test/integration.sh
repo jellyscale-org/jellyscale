@@ -91,11 +91,13 @@ fi
 # ("too many clients already", SQLSTATE 53300), failing tests at random.
 # A process has a whole Postgres, not a database in a shared one: some tests end
 # backends chosen from pg_locks, which is cluster-wide.
-# fsync=off: a disposable Postgres has nothing to keep, and a commit that waits for the runner's disk holds its rows
-# meanwhile. One such wait of 8 s cut a job whose worker and Postgres were both up (docs/testing.md).
+# Keep disposable Postgres data in RAM (tmpfs over /var/lib/postgresql, which covers
+# Postgres 18's PGDATA=/var/lib/postgresql/18/docker) with fsync and full_page_writes
+# off so commits never stall on the runner's disk.
 for pg in "${pgs[@]}"; do
-  docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 \
-    -c fsync=off -c log_min_duration_statement=1000 -c log_lock_waits=on -c 'log_line_prefix=%m [%p] %a ' >/dev/null || exit 1
+  docker run -d --rm --name "$pg" --tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=512m \
+    -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=1000 \
+    -c fsync=off -c full_page_writes=off -c log_min_duration_statement=1000 -c log_lock_waits=on -c 'log_line_prefix=%m [%p] %a ' >/dev/null || exit 1
 done
 urls=()
 for pg in "${pgs[@]}"; do
@@ -122,6 +124,8 @@ source "$repo/test/s3-lib.sh"
 start_seaweed "$sw" "$work" conformance || exit 1
 start_garage "$ga" "$work" conformance || exit 1
 export JELLYSCALE_TEST_S3="seaweedfs=s3://conformance?endpoint=http://127.0.0.1:$seaweed_port&key=$seaweed_key&secret=$seaweed_secret,garage=s3://conformance?endpoint=http://127.0.0.1:$garage_port&region=garage&key=$garage_key&secret=$garage_secret"
+mkdir -p "$work/fixtures"
+export JELLYSCALE_TEST_FIXTURE_CACHE="$work/fixtures"
 
 # Extra arguments pick tests (-run), so the count of tests is only checked without them.
 cd "$repo" || exit 1

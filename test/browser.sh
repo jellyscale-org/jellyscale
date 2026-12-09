@@ -54,8 +54,9 @@ clean; trap finish EXIT; trap 'exit 143' TERM HUP INT
 result_start
 [[ $# -eq 0 ]] && result_name=browser
 
-# fsync=off, as test/integration.sh: a disposable Postgres has nothing to keep, and no check waits for the runner's disk.
-docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 -c fsync=off >/dev/null || exit 1
+# Disposable Postgres in RAM with fsync and full_page_writes off so no check waits on disk.
+docker run -d --rm --name "$pg" --tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=512m \
+  -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine -c max_connections=200 -c fsync=off -c full_page_writes=off >/dev/null || exit 1
 port=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 ready=0
 for _ in $(seq 1 120); do
@@ -69,6 +70,8 @@ for _ in $(seq 1 120); do
 done
 [ "$ready" -ge 2 ] || { echo "postgres never became reachable on port $port" >&2; exit 1; }
 export JELLYSCALE_TEST_DATABASE_URL=postgres://postgres:it@127.0.0.1:$port/postgres
+mkdir -p "$work/fixtures"
+export JELLYSCALE_TEST_FIXTURE_CACHE="$work/fixtures"
 
 cd "$repo" || exit 1
 results=${JELLYSCALE_LOG_DIR:-$(result_logdir browser)}

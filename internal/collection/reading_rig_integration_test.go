@@ -35,12 +35,7 @@ const readBound = 90 * time.Second
 // madeFilm is what ffmpeg writes with args, into a file with the extension.
 func madeFilm(t *testing.T, extension string, args ...string) []byte {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "made"+extension)
-	full := append([]string{"-nostdin", "-v", "error", "-y"}, args...)
-	if output, err := testenv.Command(t, "ffmpeg", append(full, out)...).CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg %v: %v: %s", args, err, output)
-	}
-	return fileBytes(t, out)
+	return testenv.FFmpegFixture(t, extension, args...)
 }
 
 func fileBytes(t *testing.T, path string) []byte {

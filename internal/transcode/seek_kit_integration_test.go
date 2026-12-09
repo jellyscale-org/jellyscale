@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,28 +137,52 @@ type seekFilms struct {
 	dir, video, sup string
 }
 
+var (
+	seekFilmsOnce   sync.Once
+	sharedSeekFilms *seekFilms
+)
+
 func newSeekFilms(t *testing.T) *seekFilms {
 	t.Helper()
 	testenv.FFmpeg(t)
-	f := &seekFilms{dir: t.TempDir()}
-	f.video = filepath.Join(f.dir, "video.mkv")
-	// A keyframe every 2 seconds, as a Blu-ray's 24000/1001 frames at -g 24 are not: no keyframe of the
-	// source falls on a segment's time.
-	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=24000/1001:duration=%d", seekWidth, seekHeight, seekFilmSeconds),
-		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "38", "-g", "48", f.video)
-	var cues []testenv.Cue
-	for at := 5.0; at < seekFilmSeconds-10; at += 60 {
-		if len(cues)%2 == 0 {
-			cues = append(cues, top(at, at+8))
-		} else {
-			cues = append(cues, bottom(at, at+8))
+	seekFilmsOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "jellyscale-seek-films-")
+		if err != nil {
+			t.Fatal(err)
 		}
+		seekFilmsDir = dir
+		f := &seekFilms{
+			dir:   dir,
+			video: filepath.Join(dir, "video.mkv"),
+			sup:   filepath.Join(dir, "track.sup"),
+		}
+		// A keyframe every 2 seconds, as a Blu-ray's 24000/1001 frames at -g 24 are not: no keyframe of the
+		// source falls on a segment's time.
+		testenv.CachedFile(t, fixtureCache(t), []string{
+			"seek-video-v1",
+			strconv.Itoa(seekWidth), strconv.Itoa(seekHeight), strconv.Itoa(seekFilmSeconds),
+		}, ".mkv", f.video, func(out string) error {
+			run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=24000/1001:duration=%d", seekWidth, seekHeight, seekFilmSeconds),
+				"-c:v", "libx264", "-preset", "ultrafast", "-crf", "38", "-g", "48", out)
+			return nil
+		})
+		var cues []testenv.Cue
+		for at := 5.0; at < seekFilmSeconds-10; at += 60 {
+			if len(cues)%2 == 0 {
+				cues = append(cues, top(at, at+8))
+			} else {
+				cues = append(cues, bottom(at, at+8))
+			}
+		}
+		if err := os.WriteFile(f.sup, testenv.PGS(1920, 1080, cues...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sharedSeekFilms = f
+	})
+	if sharedSeekFilms == nil {
+		t.Fatal("the seek film fixtures could not be made; see the first test that asked for them")
 	}
-	f.sup = filepath.Join(f.dir, "track.sup")
-	if err := os.WriteFile(f.sup, testenv.PGS(1920, 1080, cues...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return f
+	return sharedSeekFilms
 }
 
 // film makes the film of the audio, seekFilmSeconds long.

@@ -81,53 +81,61 @@ func (f filmOf) make(t *testing.T) string {
 	duration := f.keyframes[len(f.keyframes)-1]
 	source := fmt.Sprintf("testsrc2=size=%dx%d:rate=%s:duration=%d", f.width, f.height, rate, duration)
 	out := filepath.Join(film(t), f.name+".mkv")
-	audio := []string{"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:sample_rate=48000:duration=%d", duration), "-map", "0:v", "-map", "1:a", "-c:a", "ac3"}
 	forced := make([]string, len(f.keyframes))
 	for i, k := range f.keyframes {
 		forced[i] = strconv.Itoa(k)
 	}
-	switch f.codec {
-	case "av1":
-		pieces := t.TempDir()
-		var list strings.Builder
-		frameAt := func(seconds int) int {
-			num, den := 24, 1
-			if rate == "24000/1001" {
-				num, den = 24000, 1001
-			} else if rate == "25" {
-				num = 25
-			}
-			return (seconds*num + den - 1) / den
-		}
-		for i := 0; i+1 < len(f.keyframes); i++ {
-			piece := filepath.Join(pieces, strconv.Itoa(i)+".mkv")
-			run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source,
-				"-vf", fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS,%s,format=%s", frameAt(f.keyframes[i]), frameAt(f.keyframes[i+1]), f.tags(), pix),
-				"-c:v", "libsvtav1", "-preset", "10", "-g", "2000", "-svtav1-params", f.svtParams(), piece)
-			fmt.Fprintf(&list, "file '%s'\n", piece)
-		}
-		if err := os.WriteFile(filepath.Join(pieces, "list"), []byte(list.String()), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", filepath.Join(pieces, "list")}, audio...), "-c:v", "copy", out)...)
-	case "hevc":
-		x265 := "keyint=2000:scenecut=0:open-gop=0:log-level=error"
-		if f.fullRange { // ffmpeg 6.1's libx265 writes tv whatever the frames say; the encoder's own flag says pc on 6.1 and 9.
-			x265 += ":range=full"
-		}
-		if f.transfer == "smpte2084" {
-			x265 += ":hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
-		}
-		run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source}, audio...),
-			"-vf", f.tags()+",format="+pix, "-c:v", "libx265", "-preset", "veryfast", "-x265-params", x265, "-forced-idr", "1",
-			"-force_key_frames", strings.Join(forced, ","), out)...)
-	case "h264":
-		run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source}, audio...),
-			"-vf", f.tags()+",format="+pix, "-c:v", "libx264", "-preset", "ultrafast", "-g", "2000", "-sc_threshold", "0",
-			"-force_key_frames", strings.Join(forced, ","), out)...)
-	default:
-		t.Fatalf("no film of codec %q", f.codec)
+	keyParts := []string{
+		"hdr-fallback-film-v1", f.codec, f.transfer, strconv.FormatBool(f.tenBit),
+		strings.Join(forced, ","), strconv.Itoa(f.width), strconv.Itoa(f.height),
+		rate, f.primaries, strconv.FormatBool(f.fullRange),
 	}
+	testenv.CachedFile(t, fixtureCache(t), keyParts, ".mkv", out, func(dst string) error {
+		audio := []string{"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:sample_rate=48000:duration=%d", duration), "-map", "0:v", "-map", "1:a", "-c:a", "ac3"}
+		switch f.codec {
+		case "av1":
+			pieces := t.TempDir()
+			var list strings.Builder
+			frameAt := func(seconds int) int {
+				num, den := 24, 1
+				if rate == "24000/1001" {
+					num, den = 24000, 1001
+				} else if rate == "25" {
+					num = 25
+				}
+				return (seconds*num + den - 1) / den
+			}
+			for i := 0; i+1 < len(f.keyframes); i++ {
+				piece := filepath.Join(pieces, strconv.Itoa(i)+".mkv")
+				run(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source,
+					"-vf", fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS,%s,format=%s", frameAt(f.keyframes[i]), frameAt(f.keyframes[i+1]), f.tags(), pix),
+					"-c:v", "libsvtav1", "-preset", "10", "-g", "2000", "-svtav1-params", f.svtParams(), piece)
+				fmt.Fprintf(&list, "file '%s'\n", piece)
+			}
+			if err := os.WriteFile(filepath.Join(pieces, "list"), []byte(list.String()), 0o644); err != nil {
+				return err
+			}
+			run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", filepath.Join(pieces, "list")}, audio...), "-c:v", "copy", dst)...)
+		case "hevc":
+			x265 := "keyint=2000:scenecut=0:open-gop=0:log-level=error"
+			if f.fullRange { // ffmpeg 6.1's libx265 writes tv whatever the frames say; the encoder's own flag says pc on 6.1 and 9.
+				x265 += ":range=full"
+			}
+			if f.transfer == "smpte2084" {
+				x265 += ":hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
+			}
+			run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source}, audio...),
+				"-vf", f.tags()+",format="+pix, "-c:v", "libx265", "-preset", "veryfast", "-x265-params", x265, "-forced-idr", "1",
+				"-force_key_frames", strings.Join(forced, ","), dst)...)
+		case "h264":
+			run(t, "ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source}, audio...),
+				"-vf", f.tags()+",format="+pix, "-c:v", "libx264", "-preset", "ultrafast", "-g", "2000", "-sc_threshold", "0",
+				"-force_key_frames", strings.Join(forced, ","), dst)...)
+		default:
+			t.Fatalf("no film of codec %q", f.codec)
+		}
+		return nil
+	})
 	return filepath.Base(out)
 }
 

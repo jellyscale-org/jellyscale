@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -41,12 +41,7 @@ func readFile(t *testing.T, path string) []byte {
 // made is what ffmpeg writes with args, into a file with the extension.
 func made(t *testing.T, extension string, args ...string) []byte {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "made"+extension)
-	full := append([]string{"-nostdin", "-v", "error", "-y"}, args...)
-	if output, err := exec.Command("ffmpeg", append(full, out)...).CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg %v: %v: %s", args, err, output)
-	}
-	return readFile(t, out)
+	return testenv.FFmpegFixture(t, extension, args...)
 }
 
 // clip is a short film with a picture and one sound track. Two colors are two films.

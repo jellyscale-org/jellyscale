@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 )
@@ -32,8 +33,34 @@ const (
 	x265SDR = "colorprim=bt709:colormatrix=bt709:transfer=bt709"
 )
 
-// MakeHDRFilm writes the film to out, an .mp4 path, with ffmpeg.
+// MakeHDRFilm writes the film to out, an .mp4 path, with ffmpeg. Identical
+// specifications are cached once per test binary (and across processes when
+// JELLYSCALE_TEST_FIXTURE_CACHE is set).
 func MakeHDRFilm(out string, f HDRFilm) error {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil || inTempDir(ffmpegPath) {
+		return buildHDRFilm(out, f)
+	}
+	parts := []string{
+		"hdrfilm-v1", ffmpegPath, f.Base,
+		strconv.FormatBool(f.HDR10Plus),
+		strconv.Itoa(f.DVProfile), strconv.Itoa(f.DVCompat),
+		strconv.FormatBool(f.DVEnhancement),
+		strconv.Itoa(max(f.Seconds, 1)),
+	}
+	data, err := cachedFixtureBytes(parts, ".mp4", func(tmp string) error {
+		return buildHDRFilm(tmp, f)
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(out, data, 0o644)
+}
+
+func buildHDRFilm(out string, f HDRFilm) error {
 	seconds := max(f.Seconds, 1)
 	args := []string{"-nostdin", "-v", "error", "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=" + strconv.Itoa(seconds),

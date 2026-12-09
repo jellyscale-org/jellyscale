@@ -36,10 +36,11 @@ func clip(t *testing.T, file string) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=2",
-		"-c:v", "libx264", "-preset", "ultrafast", file).CombinedOutput()
-	if err != nil {
-		t.Fatalf("ffmpeg: %v: %s", err, out)
+	body := testenv.FFmpegFixture(t, filepath.Ext(file),
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=2",
+		"-c:v", "libx264", "-preset", "ultrafast")
+	if err := os.WriteFile(file, body, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
