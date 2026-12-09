@@ -519,9 +519,18 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	if hasAudio && !both {
 		switch {
 		case restart:
-			grid, err := audioGrid(ctx, input, spec, confined...)
-			if err != nil {
-				return nil, err
+			var grid int64
+			if sent >= 0 {
+				// sent is the previous stored segment's last AAC packet plus 1 ms
+				// (soundEndOf); recover that packet's exact sample grid so the
+				// fallback follows on without a 256-sample AC-3 seek shift.
+				grid = int64(math.Round((sent - 0.001) * audioRate))
+			} else {
+				var err error
+				grid, err = audioGrid(ctx, input, spec, confined...)
+				if err != nil {
+					return nil, err
+				}
 			}
 			seek, first := aacCutAt(soundCut, base, grid)
 			args = append(args, "-ss", seconds(seek))
@@ -606,7 +615,7 @@ func fragmentOutput(dir string) []string {
 // its start. Every segment is a function of its own start and end, so a restart makes what a run from the start
 // does. The audio is cut as a run from zero cuts it: copied packets from the segment's start to the next's, AAC
 // packets on the grid of a run from zero (aacCut).
-func AV1SegmentCommand(ctx context.Context, input string, spec playback.Spec, start, end float64, dir string) (*exec.Cmd, error) {
+func AV1SegmentCommand(ctx context.Context, input string, spec playback.Spec, start, end, sent float64, dir string) (*exec.Cmd, error) {
 	encode, err := recodeArgs("av1", spec)
 	if err != nil {
 		return nil, err
@@ -655,7 +664,9 @@ func AV1SegmentCommand(ctx context.Context, input string, spec playback.Spec, st
 		audio = []string{"-map", "1:" + strconv.Itoa(spec.AudioIndex), "-c:a", "copy", "-bsf:a", "noise=drop=" + strings.Join(drop, "+")}
 	case hasAudio:
 		var grid int64
-		if start >= 0 || end >= 0 {
+		if start >= 0 && sent >= 0 {
+			grid = int64(math.Round((sent - 0.001) * audioRate))
+		} else if start >= 0 || end >= 0 {
 			if grid, err = audioGrid(ctx, input, spec); err != nil {
 				return nil, err
 			}
@@ -664,7 +675,11 @@ func AV1SegmentCommand(ctx context.Context, input string, spec playback.Spec, st
 		drop := ""
 		if start >= 0 {
 			var first int64
-			audioSeek, first = aacCut(0, base, frame, start, grid)
+			if sent >= 0 {
+				audioSeek, first = aacCutAt(sent, base, grid)
+			} else {
+				audioSeek, first = aacCut(0, base, frame, start, grid)
+			}
 			args = append(args, "-ss", seconds(audioSeek))
 			drop = fmt.Sprintf("lt(pts\\,%d)", first)
 		}

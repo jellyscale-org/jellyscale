@@ -882,7 +882,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				os.Remove(filepath.Join(dir, "index.m3u8"))
 				video, _ := recodeStart(film.Keyframes, layout, begin)
-				cmd, err = AV1SegmentCommand(ctx, input, job.Spec, video, recodeEnd(film.Keyframes, layout, begin), dir)
+				sent := -1.0
+				if begin > 0 {
+					if sent, err = w.soundSentBefore(ctx, &job, begin); err != nil {
+						return err
+					}
+				}
+				cmd, err = AV1SegmentCommand(ctx, input, job.Spec, video, recodeEnd(film.Keyframes, layout, begin), sent, dir)
 				gather.slack = recodeSlack
 			} else if job.Spec.Recode != "" {
 				video, audio := recodeStart(film.Keyframes, layout, begin)
