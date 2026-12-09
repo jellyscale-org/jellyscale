@@ -103,9 +103,13 @@ func (g *gatherer) segment(ctx context.Context, n int, final bool) (bool, error)
 		// When EOF hits right at the next segment's boundary, ffmpeg flushes
 		// trailing audio into the last fragment of this segment (extending its
 		// #EXTINF past slack) and writes #EXT-X-ENDLIST with no fragment after
-		// it, well short of the film's end. That is an early EOF, not a bad index.
+		// it, well short of the film's end. That is an early EOF, not a bad index:
+		// wait for ffmpeg's exit before failing so any source-store error wins.
 		if (final || g.ended) && mine[len(mine)-1].file == pieces[len(pieces)-1].file && reached < filmEnd-endSlack {
-			return false, fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n-1, g.layout.Count())
+			if final {
+				return false, fmt.Errorf("%w: ffmpeg stopped after segment %d of %d", errEndedEarly, n-1, g.layout.Count())
+			}
+			return false, nil
 		}
 		return false, fmt.Errorf("segment %d does not end on a keyframe of the file: %w", n, errWrongIndex)
 	case last && math.Abs(float64(reached-end)) > endSlack:
