@@ -72,6 +72,7 @@ func TestMain(m *testing.M) {
 		return
 	}
 	code := m.Run()
+	dropMigrated(os.Getenv("JELLYSCALE_TEST_DATABASE_URL"))
 	if filmDir != "" {
 		os.RemoveAll(filmDir)
 	}
@@ -157,34 +158,10 @@ func (r *rig) whileWorkersAreStopped(forget func()) {
 	}
 }
 
-// sharedState is what outlives a test's rows in the database: the user triggers
-// and functions, and the settings of the database itself.
-func sharedState(t *testing.T, pool *pgxpool.Pool) map[string]bool {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `
-		SELECT 'trigger ' || tgname || ' on ' || tgrelid::regclass FROM pg_trigger WHERE NOT tgisinternal
-		UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-		UNION ALL SELECT 'setting ' || unnest(setconfig) FROM pg_db_role_setting
-			WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	found := map[string]bool{}
-	for rows.Next() {
-		var what string
-		if err := rows.Scan(&what); err != nil {
-			t.Fatal(err)
-		}
-		found[what] = true
-	}
-	return found
-}
-
 func newRig(t *testing.T, segments store.Store) *rig {
 	t.Helper()
 	testenv.FFmpeg(t)
-	// D-070: whether a worker's job runs beside an extraction of its own is read from a count that is process-wide
+	// Whether a worker's job runs beside an extraction of its own is read from a count that is process-wide
 	// (mediatool.Extracting: a tool that runs, or ended within the speed window), and a CI process runs about a hundred tests in
 	// sequence, so a tool an earlier test left running or ended just now would make this test's job count as beside one
 	// (a lone worker's job is then also counted as own_extraction). Every rig starts from a quiet process: at most the window
@@ -192,7 +169,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 	waitFor(t, "the tools of earlier tests in this process to have ended and the speed window to have passed", time.Minute, func() bool {
 		return !mediatool.Extracting(speedWindow * time.Second)
 	})
-	dsn := testenv.DatabaseURL(t)
+	dsn := ownDatabase(t)    // Dropped after the stray check below, which ends after every other cleanup.
 	testenv.NoStrays(t, dsn) // First, so it runs after every cleanup of the rig's workers and of the test.
 	dir := film(t)
 	pool, err := dbtest.OpenDSN(context.Background(), dsn)
@@ -200,17 +177,6 @@ func newRig(t *testing.T, segments store.Store) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	// The rig only truncates tables, so what a test makes besides rows stays for every
-	// test after it: the guard fails the one that leaves it.
-	before := sharedState(t, pool)
-	t.Cleanup(func() {
-		after := sharedState(t, pool)
-		for what := range after {
-			if !before[what] {
-				t.Errorf("the test left %s in the database", what)
-			}
-		}
-	})
 	r := &rig{dsn: dsn, pool: pool, sources: &library.Sources{Pool: pool}, scratch: t.TempDir(),
 		log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))}
 	if segments == nil {
@@ -223,6 +189,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
+	// A test's subtests share its database (ownDatabase), so a rig starts from no rows of an earlier one.
 	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images, spec_generations CASCADE")
 	item := uuid.NewString()
 	r.user = uuid.NewString()

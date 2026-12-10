@@ -227,7 +227,7 @@ func (p *sweeperProc) wait(t *testing.T) {
 }
 
 func (r *rig) sweeperEnv(tg target, budget int64, hold string) []string {
-	env := []string{"JELLYSCALE_TEST_SEGMENTS_URI=" + tg.uri, "JELLYSCALE_TEST_BUDGET=" + strconv.FormatInt(budget, 10)}
+	env := []string{"JELLYSCALE_TEST_DATABASE_URL=" + r.dsn, "JELLYSCALE_TEST_SEGMENTS_URI=" + tg.uri, "JELLYSCALE_TEST_BUDGET=" + strconv.FormatInt(budget, 10)}
 	if hold != "" {
 		env = append(env, "JELLYSCALE_TEST_HOLD="+hold)
 	}
@@ -387,7 +387,7 @@ func TestTwoWorkersSweepingTheAssetStoresAtOnceEndWithTheObjectsOfOne(t *testing
 			newV := e.putVersion(changed, "c2", streams("fp"), fontSum("new"))
 
 			dir := t.TempDir()
-			env := []string{"JELLYSCALE_TEST_SEGMENTS_URI=file://" + t.TempDir(), "JELLYSCALE_TEST_ASSET_URIS=" + tg.uri}
+			env := []string{"JELLYSCALE_TEST_DATABASE_URL=" + e.r.dsn, "JELLYSCALE_TEST_SEGMENTS_URI=file://" + t.TempDir(), "JELLYSCALE_TEST_ASSET_URIS=" + tg.uri}
 			second := startSweeper(t, dir, "B", append(env, "JELLYSCALE_TEST_HOLD=assets:after-list")...)
 			second.await(t, "listed-B")
 			first := startSweeper(t, dir, "A", env...)

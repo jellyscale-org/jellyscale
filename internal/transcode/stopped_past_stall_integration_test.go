@@ -110,7 +110,7 @@ func TestAWorkerStoppedPastItsLeaseAndTheStallLimitEndsItsJobCancelled(t *testin
 func stallWorker(t *testing.T, r *rig, segments, slow string) (*exec.Cmd, *logBuffer) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER=worker-a", "JELLYSCALE_TEST_SEGMENTS="+segments, "JELLYSCALE_TEST_SCRATCH="+r.scratch,
+	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_DATABASE_URL="+r.dsn, "JELLYSCALE_TEST_WORKER=worker-a", "JELLYSCALE_TEST_SEGMENTS="+segments, "JELLYSCALE_TEST_SCRATCH="+r.scratch,
 		"JELLYSCALE_TEST_LEASE=3s", "JELLYSCALE_TEST_HEARTBEAT=500ms", "JELLYSCALE_TEST_STALL=5s", slowPutEnv(slow))
 	log := &logBuffer{}
 	cmd.Stderr = log

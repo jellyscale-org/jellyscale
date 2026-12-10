@@ -46,7 +46,7 @@ func TestTheAssetSweepRereadsNoLibraryBeforeEachDelete(t *testing.T) {
 			keep := e.addFilm(e.lib, "kept", "n1", streams("fp"))
 			e.putVersion(keep, "n1", streams("fp"))
 
-			proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+			proxy := testenv.NewDBProxy(t, ownDatabase(t))
 			pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
 			if err != nil {
 				t.Fatal(err)
