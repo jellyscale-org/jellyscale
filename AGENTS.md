@@ -33,7 +33,7 @@ test/browser.sh                             # Playwright Chromium and Firefox br
 - Update existing files in place when facts change, and delete files that no longer describe the current system.
 - Put package-specific instructions in nested `AGENTS.md` files near the code they govern rather than growing root instruction files.
 - Do not create point-in-time documents (incident logs, failure diaries, per-PR write-ups, temporary workflow/model notes); use git commits and PRs for point-in-time context.
-- Never put task IDs or tracking labels in application code, tests, comments, strings, or file names.
+- Never put internal tracking identifiers or labels in application code, tests, comments, strings, or file names.
 
 ## Testing
 
