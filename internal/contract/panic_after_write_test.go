@@ -1,5 +1,3 @@
-//go:build integration
-
 package contract
 
 import (
@@ -11,7 +9,7 @@ import (
 
 // A panic after part of an answer was written is answered as a refusal, not as a success
 // with a refusal inside it, and the crash is logged with a place. The failure line is
-// written when its minute ends, so the check waits for that line before it reads the log.
+// written when its window ends, so the check waits for that line before it reads the log.
 func TestPanicAfterPartialWriteIsARefusalAndAFailureLine(t *testing.T) {
 	var lines lockedBuffer
 	captureLog(t, &lines)
@@ -24,6 +22,7 @@ func TestPanicAfterPartialWriteIsARefusalAndAFailureLine(t *testing.T) {
 	t.Cleanup(func() { delete(handlers, "panic-probe") })
 
 	server := testServer("panic-probe", "/panic")
+	server.counter = newEventCounter(countWindow, nil)
 	result := httptest.NewRecorder()
 	server.ServeHTTP(result, httptest.NewRequest(http.MethodGet, "/panic", nil))
 	if result.Code != http.StatusInternalServerError {
