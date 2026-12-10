@@ -18,6 +18,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # A pull request without ci:full leaves the tests of
+  # test/daily.txt to the daily run (test/shard.sh).
+  INTEGRATION_DAILY_TESTS: >-
+    ${{ github.event_name == 'pull_request'
+    && !contains(github.event.pull_request.labels.*.name, 'ci:full')
+    && 'leave' || 'run' }}
+
 concurrency:
   # The daily run has a group of its own: a push to main would otherwise cancel it.
   group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
@@ -229,11 +237,11 @@ jobs:
             packages=$REST
             [ "$ENGINE" = false ] || packages="$packages $(bash test/shard.sh dealt)"
             # shellcheck disable=SC2086
-            total=$(go test -tags integration -list '.*' $packages 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+            total=$(bash test/shard.sh total $packages)
           elif [ "$ENGINE" = false ]; then
             total=$(bash test/shard.sh count rest)
           else
-            total=$(go test -tags integration -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+            total=$(bash test/shard.sh total)
           fi
           echo "total=$total" >> "$GITHUB_OUTPUT"
           # rest's own count, for a run whose red engine shards are advisory: rest is then checked alone.
