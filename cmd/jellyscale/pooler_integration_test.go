@@ -20,7 +20,7 @@ import (
 // The images of this check: a Postgres of its own, which a pooler in a container
 // can reach, and PgBouncer.
 const (
-	poolerPostgres = "postgres:18-alpine"
+	poolerPostgres = "mirror.gcr.io/library/postgres:18-alpine"
 	poolerImage    = "edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d"
 )
 

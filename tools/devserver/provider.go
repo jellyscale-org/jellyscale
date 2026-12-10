@@ -84,7 +84,7 @@ func startContainer(ctx context.Context, name string, args ...string) (string, e
 func startPostgres(ctx context.Context, set options) (postgres, error) {
 	database := postgres{password: secret()}
 	name, err := startContainer(ctx, postgresContainer(set),
-		"-e", "POSTGRES_PASSWORD="+database.password, "-p", "127.0.0.1::5432", "postgres:18-alpine")
+		"-e", "POSTGRES_PASSWORD="+database.password, "-p", "127.0.0.1::5432", "mirror.gcr.io/library/postgres:18-alpine")
 	if err != nil {
 		return database, err
 	}

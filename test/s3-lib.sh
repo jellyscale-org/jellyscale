@@ -7,7 +7,7 @@ start_seaweed() {
 {"identities":[{"name":"it","credentials":[{"accessKey":"$seaweed_key","secretKey":"$seaweed_secret"}],"actions":["Admin","Read","Write","List"]}]}
 J
   docker run -d --rm --name "$name" -p 127.0.0.1::8333 -v "$work/s3.json:/s3.json:ro" \
-    chrislusf/seaweedfs:4.50 server -s3 -s3.config=/s3.json -volume.max=20 -dir=/data >/dev/null || return 1
+    mirror.gcr.io/chrislusf/seaweedfs:4.50 server -s3 -s3.config=/s3.json -volume.max=20 -dir=/data >/dev/null || return 1
   seaweed_port=$(docker port "$name" 8333/tcp | head -1 | sed 's/.*://')
   for _ in $(seq 1 60); do curl -s -m1 -o /dev/null "http://127.0.0.1:$seaweed_port/" && break; sleep 1; done
   sleep 4
@@ -30,7 +30,7 @@ rpc_secret = "0000000000000000000000000000000000000000000000000000000000000001"
 s3_region = "garage"
 api_bind_addr = "0.0.0.0:3900"
 T
-  docker run -d --rm --name "$name" -p 127.0.0.1::3900 -v "$work/garage.toml:/etc/garage.toml:ro" dxflrs/garage:v2.1.0 >/dev/null || return 1
+  docker run -d --rm --name "$name" -p 127.0.0.1::3900 -v "$work/garage.toml:/etc/garage.toml:ro" mirror.gcr.io/dxflrs/garage:v2.1.0 >/dev/null || return 1
   garage_port=$(docker port "$name" 3900/tcp | head -1 | sed 's/.*://')
   sleep 4
   node=$(docker exec "$name" /garage status 2>/dev/null | awk '/^[0-9a-f]{16}/{print $1; exit}')

@@ -20,7 +20,7 @@ pg=jellyscale-stress-pg-$$
 clean() { docker rm -fv "$pg" >/dev/null 2>&1; }
 finish() { clean; rm -rf "$tmp_base" "$work/t"; }
 clean; trap finish EXIT
-docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 postgres:18-alpine \
+docker run -d --rm --name "$pg" -e POSTGRES_PASSWORD=it -p 127.0.0.1::5432 mirror.gcr.io/library/postgres:18-alpine \
   -c max_connections=2000 >/dev/null || exit 1
 port=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 ready=0
