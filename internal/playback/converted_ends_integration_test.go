@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // failureMemory is past the engine's own memory of a failed job, 30 s: a
@@ -125,6 +127,11 @@ func TestAConversionIsOfferedOnlyWhenAMachineCanStartIt(t *testing.T) {
 		t.Error("the job did not run on the machine with room")
 	}
 
+	// A live job is joined whatever its worker's output version, so the earlier
+	// playback's job must have ended before only machines of another output are left.
+	servertest.WaitUntil(t, "the earlier playback's job to finish", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
+	})
 	deploy.sql(`UPDATE transcode_nodes SET output_version = 1`)
 	wantRefused(t, "only machines of another output", deploy.play(deploy.credential, alone), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 

@@ -2,7 +2,7 @@
 
 Observations of real players, each with the version it was seen on. A design that depends on a player's behaviour cites a line here or adds one. Nothing here is a requirement, and a line about a player Octave doesn't use is kept only because the mechanism may recur.
 
-**Not observed at all:** Apple's AVPlayer. Any player on a real TV or phone: the Android lines below are from emulators. Safari. A converted film from jellyscale's own server in any player other than hls.js in Chromium and Firefox and Media3, and in those only as below.
+**Not observed at all:** Apple's AVPlayer. A real TV: the Android lines below are from emulators. Safari. A converted film from jellyscale's own server in any player other than hls.js in Chromium, Firefox and a real phone (one re-encoded Dolby Vision film below) and Media3, and in those only as below.
 
 ## A film jellyscale sends as it is
 
@@ -56,6 +56,16 @@ Seen on 2026-12-08 on one workstation against the real `api`, `stream` and two `
 - **Media3 ExoPlayer 1.11.1 on an Android TV emulator** (API 36, `android-tv` x86_64, software rendering, `c2.goldfish.h264.decoder`, `c2.android.aac.decoder`, via `adb reverse`) showed `VIDEO 1920x1080` (first frame 7.29 s after link) and played across the 16 s worker join to 25.79 s (`buffered=40000`) with 0 player errors and 0 load errors.
 - **Media3 ExoPlayer 1.11.1 on an Android phone emulator** (API 36, `google_apis_playstore` x86_64, `pixel_6`, software rendering, via `adb reverse`) played across the 16 s worker join to 24.29 s (`buffered=40000`) with 0 player errors and 0 load errors.
 - **Not seen:** real TV or phone hardware decoders; audible sound continuity on the emulators (host had no audio output); Apple AVPlayer or Safari; Firefox.
+
+## A re-encoded Dolby Vision film on a real phone
+
+Seen on 2026-12-07 on the test installation: a 2160p HEVC Main10 Dolby Vision profile 8 film that the device could not play as it was. The server sent a 1920×1080 standard-range re-encode, with `range-not-played`, `fewer-lines` and `standard-range` in the decision line, and admitted it twice with that plan. The viewer reported that the picture looked right (no wrong colour cast), that the app showed the re-encoded size and range with the reasons, and that playback ran on. This is the owner's own eye observation on their phone, not an emulator, and no film title, personal detail or installation address is kept here.
+
+**Tone mapping on a real screen:** the same demanding HDR10+ film was refused at Play until the worker's learned capacity recovered, then played. The viewer reported that the picture looked right (no wrong colour cast), that the app showed the conversion with its reasons, and that playback ran on without a freeze. This is an owner observation on their own screen, not an emulator; no film title, personal detail or installation address is kept here.
+
+**Moving between 4K UHD films:** on 2026-12-08, the owner navigated from one 4K UHD film to another on the test installation and playback started seamlessly on each one tried. The device and app are not recorded here, and no film title or personal detail is kept.
+
+**Jumps inside a converted film:** on the same installation, a converted 4K film on a mobile browser was jumped forward several times; the first jump worked, and after a later jump the playback ended `conversion-stopped` and the next Play was refused `machines-too-slow`. The app showed generic device wording. No title, personal detail or installation address is kept here.
 
 ## A WebM or QuickTime film on Media3
 
