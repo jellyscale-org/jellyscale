@@ -1,14 +1,12 @@
 # jellyscale
 
-A self-hosted streaming server in Go for a private collection of films and shows, exposing its own API for client apps (Octave first). This repository is the backend only; never modify Octave's repository.
+The premier self-hosted, horizontally scalable, cloud-native, streaming server in Go for a private collection of films and shows, exposing its own API for client apps (Octave first). This repository is the backend only; never modify Octave's repository.
 
 ## Where to read
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — roles (`api`, `stream`, `worker`) and system boundaries.
 - [DOMAINS.md](DOMAINS.md), `docs/domains/<domain>.md`, `docs/domains/platform.md` — domain ownership and invariants.
-- [docs/lanes.md](docs/lanes.md) — code, naming, contract, and migration conventions.
 - [docs/engine/README.md](docs/engine/README.md) & [docs/players.md](docs/players.md) — video engine invariants and observed player behavior.
-- Nested `AGENTS.md` files inside packages hold package-specific rules and testing practices.
 
 ## Commands
 
@@ -24,12 +22,13 @@ test/browser.sh                             # Playwright Chromium and Firefox br
 
 ### Engineering and verification
 - Build from viewer, operator, and deployer outcomes; do not copy other servers.
-- Read the relevant code and docs before deciding; observe real players and stores rather than guessing.
+- Use retrieval-led reasoning with context7 and other tools over training-led reasoning.
 - Keep code simple, legible, and files small; keep the main path in the main body and edge cases in their own branches. Prefer duplication over hasty abstraction, and comment why, not what.
 - Publish capabilities in the contract before serving them, and let nothing fail silently.
-- Report every command you ran with its real outcome, and state plainly anything unverified.
+- Use the latest and greatest technology.
 
 ### Documentation and instruction files
+- Never change an `AGENTS.md` (root or nested) or `CLAUDE.md` without the owner's explicit permission for that change; propose the wording instead.
 - Keep documentation minimal, accurate, and long-lived: record only durable boundaries, invariants, and verified facts.
 - Update existing files in place when facts change, and delete files that no longer describe the current system.
 - Put package-specific instructions in nested `AGENTS.md` files near the code they govern rather than growing root instruction files.
