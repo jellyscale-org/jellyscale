@@ -4,6 +4,7 @@
 #   shard.sh list  <i/n|rest|rest0|rest1> [<k>/<m>|alone]   one line "<package> <test>" for each test the shard runs, sorted
 #   shard.sh count <i/n|rest|rest0|rest1> [<k>/<m>|alone]   how many tests that is
 #   shard.sh dealt                              the packages the shards i/n deal out
+#   shard.sh total [<package>...]                how many tests the packages (all of them by default) hold
 # A job can run its shard as m processes at once (INTEGRATION_PROCS, test/integration.sh):
 # <k>/<m> is the share of process k, the shard's tests dealt out again by time, longest
 # first, with the tests of test/alone.txt left out (SHARD_ALONE names another file). Those
@@ -30,7 +31,7 @@ cd "$(dirname "$0")/.."
 dealt=(internal/transcode)
 mode=${1:-} shard=${2:-} part=${3:-}
 [[ $mode != dealt ]] || { printf './%s\n' "${dealt[@]}"; exit 0; }
-[[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard == rest0 || $shard == rest1 || $shard =~ ^[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]] || {
+[[ $mode == total ]] || { [[ $mode == args || $mode == list || $mode == count ]] && [[ $shard == rest || $shard == rest0 || $shard == rest1 || $shard =~ ^[0-9]+/[0-9]+$ ]] && [[ -z $part || $part == alone || $part =~ ^[0-9]+/[0-9]+$ ]]; } || {
   sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
@@ -45,6 +46,13 @@ names() {
     /^ok/ { p = $2; sub(/^[^\/]*\//, "", p); for (i = 0; i < n; i++) if (!((p " " b[i]) in leave)) print p, b[i]; n = 0; next }
     /^(Test|Example|Fuzz)/ { b[n++] = $1 }' | LC_ALL=C sort
 }
+
+if [[ $mode == total ]]; then
+  shift
+  # shellcheck disable=SC2068
+  names ${@:-./...} | wc -l | tr -d ' '
+  exit 0
+fi
 
 # Reads "<package> <test>" lines and prints "<shard> <package> <test>" for each test: the longest first, to the shard with the least total.
 deal() {

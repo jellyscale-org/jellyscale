@@ -237,11 +237,11 @@ jobs:
             packages=$REST
             [ "$ENGINE" = false ] || packages="$packages $(bash test/shard.sh dealt)"
             # shellcheck disable=SC2086
-            total=$(go test -tags integration -list '.*' $packages 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+            total=$(bash test/shard.sh total $packages)
           elif [ "$ENGINE" = false ]; then
             total=$(bash test/shard.sh count rest)
           else
-            total=$(go test -tags integration -list '.*' ./... 2>/dev/null | grep -cE '^(Test|Example|Fuzz)')
+            total=$(bash test/shard.sh total)
           fi
           echo "total=$total" >> "$GITHUB_OUTPUT"
           # rest's own count, for a run whose red engine shards are advisory: rest is then checked alone.
