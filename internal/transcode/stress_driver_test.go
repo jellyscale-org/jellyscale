@@ -102,11 +102,14 @@ func (r *recorder) callIntended(ctx context.Context, name string, timeout time.D
 	return r.record(ctx, name, timeout, counted, f)
 }
 
-func (r *recorder) record(ctx context.Context, name string, timeout time.Duration, counted bool, f func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (r *recorder) record(run context.Context, name string, timeout time.Duration, counted bool, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(run, timeout)
 	defer cancel()
 	began := time.Now()
 	err := f(ctx)
+	if err != nil && run.Err() != nil {
+		return err // The run ended under the call: neither a sample nor an error of the operation.
+	}
 	if counted {
 		r.mu.Lock()
 		op := r.log(name)
