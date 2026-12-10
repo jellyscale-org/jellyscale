@@ -473,6 +473,6 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s did not happen within 10 minutes", what)
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
