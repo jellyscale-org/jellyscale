@@ -23,9 +23,10 @@ const tokenPath = "/api/oidc/token"
 
 // Request is one request the provider received from the server.
 type Request struct {
-	Method    string
-	Path      string
-	GrantType string // The grant of a token request, empty for any other.
+	Method       string
+	Path         string
+	GrantType    string // The grant of a token request, empty for any other.
+	RefreshToken string // The refresh token a refresh request presented.
 }
 
 // scripted is an answer the proxy gives to the next token request instead of
@@ -127,6 +128,17 @@ func (proxy *Proxy) RefreshCount() int {
 	return count
 }
 
+// PresentedRefreshTokens are the refresh tokens the server's refresh requests presented, in order.
+func (proxy *Proxy) PresentedRefreshTokens() []string {
+	var presented []string
+	for _, request := range proxy.Requests() {
+		if request.GrantType == "refresh_token" {
+			presented = append(presented, request.RefreshToken)
+		}
+	}
+	return presented
+}
+
 // RefreshTokens are the refresh tokens the provider issued, in order.
 func (proxy *Proxy) RefreshTokens() []string {
 	proxy.mu.Lock()
@@ -165,6 +177,7 @@ func (proxy *Proxy) note(request *http.Request) {
 		request.Body = io.NopCloser(bytes.NewReader(body))
 		form, _ := url.ParseQuery(string(body))
 		entry.GrantType = form.Get("grant_type")
+		entry.RefreshToken = form.Get("refresh_token")
 	}
 	proxy.mu.Lock()
 	defer proxy.mu.Unlock()
