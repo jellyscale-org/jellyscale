@@ -202,7 +202,9 @@ func TestEveryJobOfEveryWorkerGoesOnThroughAnOutage(t *testing.T) {
 				t.Errorf("%d running jobs have a lease that has run out", n)
 			}
 			for _, w := range s.workers {
-				if shape.terminate {
+				// With no hold, a worker's pool may have had no query in flight while Postgres was
+				// away, so only its liveness connection saw the outage.
+				if shape.hold == 0 {
 					loggedTerminationOrOutage(t, "worker "+w.id, w.log.String())
 				} else {
 					loggedTheOutage(t, "worker "+w.id, w.log.String())
