@@ -11,7 +11,7 @@ on:
   merge_group:
   # The whole of every tier on main once a day, so that what a merge group left out of
   # the engine's shards is found within a day (test/changes.sh). A red run is fixed on
-  # main before a new task is built (docs/testing.md), and reported in an issue (ci-red).
+  # main before a new task is built (AGENTS.md), and reported in an issue (ci-red).
   schedule:
     - cron: "23 2 * * *"
 
@@ -34,7 +34,7 @@ concurrency:
 # fails if any shard failed or was cancelled, or if a shard that had to run did not,
 # or the shards did not add up to every test they had (test/check-shards.sh). A red engine
 # shard blocks every change: the advisory rule ended once the server sent what the engine
-# makes to viewers (docs/testing.md). The steps below that read an "advisory:" line from
+# makes to viewers (AGENTS.md). The steps below that read an "advisory:" line from
 # test/changes.sh are kept for a rule like it; none is given now. The job ci-red still
 # opens or comments on an issue for a red daily run.
 #
@@ -48,11 +48,10 @@ concurrency:
 # it changes, so a failure shows there before the change is queued. The merge queue then
 # runs the shards again, with every package of rest and the browser jobs, on the exact
 # commit that lands. The label ci:full runs that whole set on the pull request. A change
-# of only documents (.claude/, docs/ and Markdown) skips them. One that changes
+# of only documents (docs/ and Markdown) skips them. One that changes
 # nothing the video engine depends on runs the shards of rest and not the twelve that hold
-# the engine's tests. test/changes.sh decides all of it. A change with only documents and
-# nothing under .claude/ skips lint-and-unit too: it is not
-# tested in CI (owner, 2026-11-22). That is safe because neither the application nor
+# the engine's tests. test/changes.sh decides all of it. A change with only documents
+# skips lint-and-unit too: it is not tested in CI. That is safe because neither the application nor
 # its tests read documents. The daily run on main runs everything. A push to main was
 # tested in its merge group (and the daily run covers what that left out): it runs
 # lint-and-unit and refills the cache of the shards' packages, which only main's scope
@@ -99,7 +98,7 @@ jobs:
           { read -r kind || true; read -r engine_why || true; read -r scope || true; read -r browser_said || true; read -r engine_said || true; } <<<"$said"
           case $GITHUB_EVENT_NAME in
           pull_request | merge_group)
-            if [[ $kind == untested || $kind == docs-only ]]; then
+            if [[ $kind == untested ]]; then
               code=false why="only documents changed"
             fi ;;
           push) code=false why="a push to main, tested in its merge group" ;;
@@ -126,7 +125,7 @@ jobs:
           # The shards that run: the engine's twelve, and rest unless a pull request reached none of it.
           shards="" matrix=""
           if [ "$engine" = true ]; then
-            # One test process each: two on a 4-CPU runner starved Postgres and ffmpeg of CPU (docs/testing.md).
+            # One test process each: two on a 4-CPU runner starved Postgres and ffmpeg of CPU (AGENTS.md).
             for i in $(seq 0 11); do
               shards="${shards:+$shards }$i/12"
               matrix="${matrix:+$matrix,}{\"name\":\"${i}of12\",\"shard\":\"$i/12\",\"procs\":1}"
@@ -146,9 +145,9 @@ jobs:
           if [ "$code" = true ] && [ -z "$shards" ]; then
             code=false why="the change reaches no package with integration tests"
           fi
-          # A change of documents, nothing under .claude/, is not tested at all (owner, 2026-11-22).
+          # A change of documents only is not tested at all.
           untested=false
-          [ "$kind" = untested ] && untested=true why="only documents outside .claude/ changed, which CI does not test"
+          [ "$kind" = untested ] && untested=true why="only documents changed, which CI does not test"
           {
             echo "code=$code"
             echo "untested=$untested"
@@ -163,13 +162,13 @@ jobs:
             echo "browser=$browser"
             echo "browser-why=$browser_why"
           } >> "$GITHUB_OUTPUT"
-          echo "integration shards: $code${why:+ ($why)}, documents outside .claude/ only: $untested"
+          echo "integration shards: $code${why:+ ($why)}, documents only: $untested"
           echo "engine shards: $engine${engine_why:+ ($engine_why)}; $engine_blocks_why"
           echo "packages of rest: ${rest:-none}"
           echo "browser jobs: $browser${browser_why:+ ($browser_why)}"
 
   lint-and-unit:
-    # Skipped for a change of documents outside .claude/, which reports as passed; run whenever the changes
+    # Skipped for a change of documents only, which reports as passed; run whenever the changes
     # job failed or said nothing, so a broken classifier never skips the tests.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.untested != 'true' }}
@@ -536,7 +535,7 @@ jobs:
       - if: steps.decide.outputs.run == 'true'
         run: bash test/check-browsers.sh records chromium firefox
 
-  # Nothing red passes silently (docs/testing.md): an engine shard that integration let pass as
+  # Nothing red passes silently (AGENTS.md): an engine shard that integration let pass as
   # advisory, and a red daily run, open the issue below or comment on it while it is open, naming
   # the run and the tests that failed. Not from a fork's pull request.
   ci-red:

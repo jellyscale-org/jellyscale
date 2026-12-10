@@ -64,5 +64,5 @@ A folder or bucket films are kept in is a **location** in code, configuration an
 ## Documents
 
 - Keep durable architecture and domain rules in `ARCHITECTURE.md`, `DOMAINS.md`, and `docs/domains/<domain>.md`.
-- Design specs and operator guides live in the private `$JELLYSCALE_NOTES` repository.
+- Operator and client-developer guides live in `docs/operating/` and `docs/client-development.md`, and change with the behaviour they describe.
 - Settle `go.mod` conflicts with `go mod tidy`.

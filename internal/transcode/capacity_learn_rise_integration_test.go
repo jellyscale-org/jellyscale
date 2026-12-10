@@ -50,7 +50,7 @@ func (r *rig) converge(t *testing.T, w *Worker, n int) (stop func(), at time.Tim
 // is the spec's, unchanged, and the work ffmpeg does is a small part of it, so that the job makes the speed the test paces it
 // to on any host: a 1080p tone mapped encode on a 2-CPU runner with ffmpeg 6.1 does not reach 1.6x (the merge queue's
 // TestALoweredFigureRisesFromAJobThatShowsMoreWithNoTimedWait waited out its bound), and a check whose job must reach a speed
-// the machine caps is a bar under docs/testing.md.
+// the machine caps is a bar under AGENTS.md.
 func cheapOutput(t *testing.T, spec playback.Spec) playback.Spec {
 	t.Helper()
 	price := spec.Cost()

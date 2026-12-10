@@ -63,7 +63,7 @@ const i5Speed = 0.88
 
 // learnHang bounds the wait for a figure to move: 120 s, 2.7 times the design's 45 s from a job's claim to the figure's move
 // (docs/transcoding.md, section 4). It is a bound on a hang, not a bar: no check asserts that a move came within the 45 s, and
-// a closer bound (1.5 times, 67 s) would be a duration measured on the machine that decides (docs/testing.md), which a
+// a closer bound (1.5 times, 67 s) would be a duration measured on the machine that decides (AGENTS.md), which a
 // runner whose heartbeats are late would break. 2.7 times is the least that still stops a sampler on a 30 s ticker, which
 // needs 210 s, from passing every convergence wait; a ticker of 10 s (70 s) it does not stop, which is why the sampler's
 // cadence is a check of its own, by mechanism (TestTheSamplerTakesOneSampleEveryHeartbeat), in a multiple of the heartbeat.

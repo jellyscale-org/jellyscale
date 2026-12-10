@@ -953,7 +953,7 @@ func TestAHealthyFilmPlayedToItsEndStoresEverySegmentOnceInBothOrders(t *testing
 	}
 }
 
-// The time to a first segment, for the record (docs/testing.md, Mechanisms not speeds): logged, never judged.
+// The time to a first segment, for the record (AGENTS.md, Testing): logged, never judged.
 func TestTimeToFirstSegmentIsLoggedForAHealthyFilm(t *testing.T) {
 	for _, copied := range []bool{false, true} {
 		for _, seek := range []bool{false, true} {
