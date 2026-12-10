@@ -1,0 +1,26 @@
+# Tests a pull request leaves to the daily run (and to the label ci:full), because what they add
+# to the tests that run on every change costs minutes each. INTEGRATION_DAILY_TESTS=leave leaves
+# them out of every shard (test/shard.sh); CI sets it on a pull request without ci:full.
+# Lines are "<package> <test> <reason>".
+internal/transcode TestFaultSchedulesHoldTheLeaseAndFailoverInvariants randomized fault schedules; a seed that fails is replayed with JELLYSCALE_TEST_FAULT_SEED
+internal/transcode TestTheFallbackOfACopyIsTheCopysOwnPictureAtTenBitsForHDRAndAsItWasOtherwise every HDR kind's fallback, a real encode each
+internal/transcode TestTheHDRFallbacksCommandsAreMeasuredOnA1080pAndA4KSource measures what the fallback commands cost
+internal/transcode TestTheScanReadsNoMoreOfAFilmForItsImageTrackAndNothingThatGrowsWithTheFilm measures how much of a film the scan reads
+internal/transcode TestAHangingTrackIsFoundAtTheDefaultStallLimit waits out the production stall limit; shorter limits run on every change
+internal/collection TestAClaimDoesNotReadMoreOfTheLibraryForALargerBacklog measures what a claim reads for backlogs of several sizes
+internal/collection TestAReadingToolThatHangsIsEndedAndReportedAsOurTimeLimit waits out the production limit of 60 s without progress
+internal/transcode TestASeekGetsItsSegment_aac_2 one codec of the seek matrix; aac_6 and dtshdma_6_head run every path on every change
+internal/transcode TestASeekGetsItsSegment_ac3_2 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_ac3_6 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_eac3_2 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_eac3_6 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_dts_2 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_dts_6 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_dtshdma_8 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_dtshdma_6 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_truehd_2 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_truehd_6 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_flac_2 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_flac_6 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_opus_2 one codec of the seek matrix
+internal/transcode TestASeekGetsItsSegment_opus_6 one codec of the seek matrix

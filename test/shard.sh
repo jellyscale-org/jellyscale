@@ -23,6 +23,8 @@
 # times, each shard in a job of its own. The lists come from the compiler
 # (`go test -list`), so a new test or package lands in a shard on its own;
 # test/check-shards.sh checks that the shards add up to the whole tier.
+# INTEGRATION_DAILY_TESTS=leave leaves the tests of test/daily.txt out of every shard and count;
+# CI sets it on a pull request without the label ci:full.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dealt=(internal/transcode)
@@ -33,10 +35,14 @@ mode=${1:-} shard=${2:-} part=${3:-}
   exit 2
 }
 
-# "<package relative to the module> <test>" for each test of the given packages.
+# "<package relative to the module> <test>" for each test of the given packages, less those of
+# test/daily.txt when INTEGRATION_DAILY_TESTS=leave.
 names() {
-  go test -tags integration -list '.*' "$@" | awk '
-    /^ok/ { p = $2; sub(/^[^\/]*\//, "", p); for (i = 0; i < n; i++) print p, b[i]; n = 0; next }
+  local daily=/dev/null
+  [[ ${INTEGRATION_DAILY_TESTS:-run} != leave ]] || daily=${SHARD_DAILY:-test/daily.txt}
+  go test -tags integration -list '.*' "$@" | awk -v daily="$daily" '
+    BEGIN { while ((getline line < daily) > 0) if (line !~ /^#/ && split(line, f, " ") >= 2) leave[f[1] " " f[2]] = 1 }
+    /^ok/ { p = $2; sub(/^[^\/]*\//, "", p); for (i = 0; i < n; i++) if (!((p " " b[i]) in leave)) print p, b[i]; n = 0; next }
     /^(Test|Example|Fuzz)/ { b[n++] = $1 }' | LC_ALL=C sort
 }
 

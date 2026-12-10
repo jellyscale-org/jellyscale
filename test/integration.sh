@@ -8,6 +8,7 @@
 # INTEGRATION_SHARD=rest every other package (test/shard.sh); CI runs them side
 # by side. Without it, or with -run arguments, the whole tier runs. SHARD_PACKAGES narrows
 # rest to a pull request's packages (test/shard.sh).
+# INTEGRATION_DAILY_TESTS=leave leaves the tests of test/daily.txt out of a shard (test/shard.sh).
 # INTEGRATION_PROCS=n (n >= 2) runs the shard as n go test processes at once, each over
 # its own share of the shard's tests (test/shard.sh) and against a Postgres of its own,
 # then the tests of test/alone.txt on their own. INTEGRATION_PROC=k runs only process
