@@ -25,7 +25,7 @@ func TestASegmentSweepThatLosesPostgresAfterListingRemovesNothing(t *testing.T) 
 			r := newRig(t, st)
 			r.seedSpec(t, st, hex32("a"), []int64{1000, 1000, 1000}, 3*time.Hour)
 			r.seedSpec(t, st, hex32("b"), []int64{1000, 1000, 1000}, 25*time.Hour) // Past its age too.
-			proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+			proxy := testenv.NewDBProxy(t, ownDatabase(t))
 			pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN())
 			if err != nil {
 				t.Fatal(err)

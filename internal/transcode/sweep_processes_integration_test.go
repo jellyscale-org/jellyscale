@@ -227,7 +227,7 @@ func (p *sweeperProc) wait(t *testing.T) {
 }
 
 func (r *rig) sweeperEnv(tg target, budget int64, hold string) []string {
-	env := []string{"JELLYSCALE_TEST_SEGMENTS_URI=" + tg.uri, "JELLYSCALE_TEST_BUDGET=" + strconv.FormatInt(budget, 10)}
+	env := []string{"JELLYSCALE_TEST_DATABASE_URL=" + r.dsn, "JELLYSCALE_TEST_SEGMENTS_URI=" + tg.uri, "JELLYSCALE_TEST_BUDGET=" + strconv.FormatInt(budget, 10)}
 	if hold != "" {
 		env = append(env, "JELLYSCALE_TEST_HOLD="+hold)
 	}

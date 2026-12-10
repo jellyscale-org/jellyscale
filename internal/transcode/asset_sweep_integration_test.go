@@ -391,7 +391,7 @@ func TestAnAssetSweepThatLosesPostgresAfterListingRemovesNothing(t *testing.T) {
 			f := e.addFilm(e.lib, "f", "r1", streams("fp"))
 			e.putVersion(f, "r1", streams("fp"))
 			e.remove(f)
-			proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+			proxy := testenv.NewDBProxy(t, ownDatabase(t))
 			pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN())
 			if err != nil {
 				t.Fatal(err)
@@ -447,7 +447,7 @@ func TestAnAssetSweepsPostgresQueriesDoNotGrowWithTheObjects(t *testing.T) {
 			e.putVersion(gone, "g1", streams("fp"), fontSum(name+"gone"))
 			e.remove(gone)
 		}
-		proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+		proxy := testenv.NewDBProxy(t, ownDatabase(t))
 		var count atomic.Int64
 		proxy.OnStatement(func(sent []byte) bool {
 			if len(sent) > 0 && sent[0] == 'Q' && !perObject(string(sent)) {
