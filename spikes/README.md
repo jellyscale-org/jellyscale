@@ -12,7 +12,7 @@ Measured on one workstation (16 threads, local NVMe, Postgres and stores in Dock
 | `s3cost` | What does reading a film from object storage cost? | A probe under 6 MB. A seek about 22 MB, or 325 MB for a Matroska file with no index |
 | `redirect` | Do players follow a redirect to storage? | ffmpeg, mpv, GStreamer and Chromium all do. ffmpeg and mpv forward the `Authorization` header |
 | [picture-quality](picture-quality/README.md) | Which x264 preset gives the best picture without slowing a start? | `faster`: +2.5 VMAF on average for 1.2 to 1.6 times the CPU. Two presets can't share one stream |
-| `pathsecret` | Can a player hold a link with its secret in the path across a long pause, and what does it report when the link is refused? | Media3 1.11.1: yes across a 30-minute pause and a seek. A refused link raises load errors, not a player error ([docs/players.md](../docs/players.md)) |
+| `pathsecret` | Can a player hold a link with its secret in the path across a long pause, and what does it report when the link is refused? | Media3 1.11.1: yes across a 30-minute pause and a seek. A refused link raises load errors, not a player error |
 
 ## Not tested by any spike
 

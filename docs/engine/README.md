@@ -27,4 +27,3 @@ Supporting packages: `internal/media` (track/file metadata), `internal/db` (conn
 - [subtitles.md](subtitles.md): text tracks, sidecar files, fonts, image tracks, and subtitle burning.
 - [stores.md](stores.md): local disk vs. S3 differences, read costs, and cleanup.
 - [scale.md](scale.md): Postgres load measurements.
-- [../players.md](../players.md): empirical player behavior.

@@ -301,7 +301,7 @@ func (r *rig) apiProcess(t *testing.T, index int, at int64) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_API_TRACK="+strconv.Itoa(index), "JELLYSCALE_TEST_API_AT="+strconv.FormatInt(at, 10),
-		"JELLYSCALE_TEST_API_ITEM="+r.spec.Item)
+		"JELLYSCALE_TEST_API_ITEM="+r.spec.Item, "JELLYSCALE_TEST_DATABASE_URL="+r.dsn)
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	return cmd

@@ -4,14 +4,10 @@ package people_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 )
-
-// rotationGrace is how long PocketID accepts a refresh token it has rotated. The
-// wait past it is a precondition the check needs, not a duration the check asserts.
-const rotationGrace = 65 * time.Second
 
 // grants is how many provider grants the database holds.
 func (deploy *deployment) grants() int {
@@ -115,9 +111,8 @@ func TestFailingProviderIsNeverTakenAsRemoval(t *testing.T) {
 }
 
 // The periodic check keeps a person signed in from one check to the next. The
-// provider accepts a rotated refresh token again for one minute only, so the
-// second check, which comes after that minute, is refused if the server did not
-// keep the token the first check was given.
+// provider accepts a rotated refresh token again for a minute, so the second
+// check must present the token the first check was given, not the one it rotated.
 func TestPeriodicChecksKeepThePersonSignedIn(t *testing.T) {
 	deploy := newDeployment(t)
 	base, _ := deploy.serve()
@@ -134,7 +129,6 @@ func TestPeriodicChecksKeepThePersonSignedIn(t *testing.T) {
 		t.Fatalf("after the first check the operator's list says %q, want ok", check)
 	}
 
-	time.Sleep(rotationGrace)
 	deploy.makeChecksDue()
 	waitFor(t, "the second periodic check", func() bool {
 		return proxy.RefreshCount() == 2 && deploy.checksSettled()
@@ -142,5 +136,9 @@ func TestPeriodicChecksKeepThePersonSignedIn(t *testing.T) {
 	assertSignedIn(t, base, "after the second check", credential)
 	if check := deploy.accountOf(subject)["check"]; check != "ok" {
 		t.Fatalf("after the second check the operator's list says %q, want ok", check)
+	}
+	presented := proxy.PresentedRefreshTokens()
+	if len(presented) != 2 || presented[1] == presented[0] || !slices.Contains(proxy.RefreshTokens(), presented[1]) {
+		t.Errorf("the second check did not present the token the first check was given (%d refreshes)", len(presented))
 	}
 }

@@ -17,7 +17,7 @@ import (
 // In hls.js, a converted film whose keyframe index proves wrong mid-film plays on
 // past the change to an encode of the same codec, and then seeks ahead and back
 // across the change, with no error the player can't get past. What the player
-// saw is logged for docs/players.md.
+// saw is logged.
 func TestHlsJsPlaysOnPastAFallbackAndSeeksAcrossIt(t *testing.T) {
 	film := fallbackBrowserFilm(t)
 	player, err := os.ReadFile("../../test/browser/node_modules/hls.js/dist/hls.min.js")

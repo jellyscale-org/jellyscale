@@ -65,8 +65,8 @@ func tone(channels int) string {
 // same 512-sample frames), and the 5.1 one again with the damaged head of the flag above. No ffmpeg encoder makes DTS-HD MA, so
 // its rows are ffmpeg's own test streams (FATE's dts/master_audio_7.1_24bit, 12.5 seconds, and dts/dcadec-suite/xll_51_24_48_768
 // as raw DTS, 64 milliseconds), repeated by bytes to the film's length. There is no DTS-HD MA stereo row: no stream of it is in
-// FATE and no ffmpeg encoder makes one (unverified beyond FATE's listing of 2026-11-20). That makes 17 rows and, with a burnt
-// image subtitle or not, 34 films, and 10 more with the sound copied.
+// FATE and no ffmpeg encoder makes one (unverified beyond FATE's listing of 2026-11-20). That makes 17 rows, 10 of them also
+// with the sound copied.
 func seekAudios() []seekAudio {
 	var rows []seekAudio
 	for _, c := range []struct {

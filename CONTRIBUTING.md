@@ -18,7 +18,7 @@ test/integration.sh  # Everything, with disposable Postgres, SeaweedFS and Garag
 ## Rules
 
 - **Copy no other server's code.** jellyscale is written for its own product, from its own design and from what real players are observed to do.
-- **Show that it works.** Include the commands you ran. For a player's behaviour, observe a real player and record it in [docs/players.md](docs/players.md).
+- **Show that it works.** Include the commands you ran. For a player's behaviour, observe a real player and say what you saw in the pull request.
 - **Tests must be able to fail.** A bug fix needs a test that fails without it. Concurrency claims need real contention.
 - **A missing dependency fails a test.** A CI failure is never fixed by adding a skip, a retry or a longer timeout.
 - **Keep the engine's facts true.** A change to the video engine that makes a line in [docs/engine/](docs/engine/README.md) untrue changes that line.
