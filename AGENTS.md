@@ -6,7 +6,7 @@ The premier self-hosted, horizontally scalable, cloud-native, streaming server i
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — roles (`api`, `stream`, `worker`) and system boundaries.
 - [DOMAINS.md](DOMAINS.md), `docs/domains/<domain>.md`, `docs/domains/platform.md` — domain ownership and invariants.
-- [docs/engine/README.md](docs/engine/README.md) & [docs/players.md](docs/players.md) — video engine invariants and observed player behavior.
+- [docs/engine/README.md](docs/engine/README.md) — video engine invariants.
 
 ## Commands
 

@@ -15,7 +15,7 @@ import (
 // In the browser's own video element, a WebM film, named as Matroska, plays
 // through its link, sent as WebM. A QuickTime film of H.264 and AAC is offered
 // as MP4's kin to a browser that lists MP4; whether the element plays it is
-// logged, not judged (docs/players.md).
+// logged, not judged.
 func TestABrowserPlaysAWebMAndIsOfferedAQuickTimeFilmAsWhatTheyAre(t *testing.T) {
 	films := map[string][]byte{
 		"Web Tide (2004).mkv":   kindFilm(t, ".webm", "-c:v", "libsvtav1", "-c:a", "libopus"),
