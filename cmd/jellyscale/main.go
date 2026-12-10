@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 )
@@ -9,7 +10,7 @@ import (
 // main only dispatches to a role or an operator command. Each one lives in its
 // own file and owns its own start-up checks.
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{ReplaceAttr: utcTimes})))
+	slog.SetDefault(newLogger(os.Stdout))
 	switch {
 	case len(os.Args) >= 2 && os.Args[1] == "api":
 		runAPI(os.Args[2:])
@@ -29,6 +30,11 @@ func main() {
 		fmt.Println("Not started: name the role as the first word: api, worker or stream.")
 		os.Exit(1)
 	}
+}
+
+// newLogger writes JSON records to out with their times in UTC.
+func newLogger(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{ReplaceAttr: utcTimes}))
 }
 
 // utcTimes writes log times in UTC, whatever zone the machine is in.
