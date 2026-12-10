@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"jellyscale/internal/testenv"
 )
 
 // The stress driver's fake workers hold, as real ones do, a connection for the
@@ -20,7 +18,7 @@ import (
 // alone, which is under 20, and 20 with a keeper's as well.
 func TestTheStressDriverHoldsTwoConnectionsPerFakeWorker(t *testing.T) {
 	ctx := context.Background()
-	dsn := testenv.DatabaseURL(t)
+	dsn := ownDatabase(t)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

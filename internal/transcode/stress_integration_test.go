@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/stress"
-	"jellyscale/internal/testenv"
 )
 
 // A short run of the control-plane stress driver, at real call rates, so the
@@ -23,7 +22,7 @@ import (
 // They do not compile until it exists.
 
 func TestStressDriverCallsEveryOperationAtItsRate(t *testing.T) {
-	step, firstErrors, err := runStress(context.Background(), t, testenv.DatabaseURL(t), stressConfig{Viewers: 8, Workers: 2, Specs: 4, Duration: 6 * time.Second})
+	step, firstErrors, err := runStress(context.Background(), t, ownDatabase(t), stressConfig{Viewers: 8, Workers: 2, Specs: 4, Duration: 6 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +64,7 @@ func TestStressDriverCallsEveryOperationAtItsRate(t *testing.T) {
 // driver must give up on each call, not hang, and return stress.ErrRate.
 func TestStressDriverFailsLoudlyWhenItCannotKeepTheRate(t *testing.T) {
 	ctx := context.Background()
-	holder, err := pgx.Connect(ctx, testenv.DatabaseURL(t))
+	holder, err := pgx.Connect(ctx, ownDatabase(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +84,7 @@ func TestStressDriverFailsLoudlyWhenItCannotKeepTheRate(t *testing.T) {
 			}
 		}}
 	start := time.Now()
-	_, _, err = runStress(ctx, t, testenv.DatabaseURL(t), cfg)
+	_, _, err = runStress(ctx, t, ownDatabase(t), cfg)
 	if !errors.Is(err, stress.ErrRate) {
 		t.Fatalf("a run whose calls were all blocked returned %v, want stress.ErrRate", err)
 	}

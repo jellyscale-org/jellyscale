@@ -61,7 +61,7 @@ func TestTheTestThatLeaksAWorker(t *testing.T) {
 	case "process":
 		r := newRig(t, nil)
 		cmd := exec.Command(os.Args[0])
-		cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_WORKER="+id, "JELLYSCALE_TEST_SEGMENTS="+t.TempDir(), "JELLYSCALE_TEST_SCRATCH="+r.scratch)
+		cmd.Env = append(os.Environ(), "JELLYSCALE_TEST_DATABASE_URL="+r.dsn, "JELLYSCALE_TEST_WORKER="+id, "JELLYSCALE_TEST_SEGMENTS="+t.TempDir(), "JELLYSCALE_TEST_SCRATCH="+r.scratch)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)

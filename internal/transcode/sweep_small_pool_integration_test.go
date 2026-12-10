@@ -87,7 +87,7 @@ func TestTheAssetSweepOpensOneLockConnectionWhateverTheOrphans(t *testing.T) {
 			putSized(t, e.st, key, 10)
 		}
 		e.cache.Put(tg.uri, e.st)
-		proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+		proxy := testenv.NewDBProxy(t, ownDatabase(t))
 		pool, err := dbtest.OpenDSN(context.Background(), proxy.DSN(), db.WithMaxConns(1))
 		if err != nil {
 			t.Fatal(err)

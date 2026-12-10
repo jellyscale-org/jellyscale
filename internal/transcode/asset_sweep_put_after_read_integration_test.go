@@ -164,7 +164,7 @@ func (a *assetRace) heldSweep(where string, act func()) error {
 	t.Cleanup(letGo)
 	hold := func() { close(reached); <-release }
 	if where == "after its state read" {
-		proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+		proxy := testenv.NewDBProxy(t, ownDatabase(t))
 		pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
 		if err != nil {
 			t.Fatal(err)
