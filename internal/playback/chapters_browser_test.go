@@ -17,7 +17,7 @@ import (
 // start, as the title's details give it, lands where that chapter begins: the
 // picture just before is the chapter before, and just after is the chapter. For
 // films whose own clock starts at zero and at 2 s, MP4 and WebM. Chromium counts
-// the file's own clock and Firefox counts from zero (docs/players.md). Firefox is
+// the file's own clock and Firefox counts from zero. Firefox is
 // refused the MP4 whose clock starts late, which Chromium plays.
 func TestSeekingToAChaptersStartLandsWhereTheChapterBegins(t *testing.T) {
 	films := map[string][]byte{

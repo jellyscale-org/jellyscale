@@ -1,7 +1,5 @@
 # internal/playback
 
-Observe real player behavior before assuming how clients handle HLS/MP4 edge cases, and keep verified observations in [docs/players.md](../../docs/players.md).
-
 ## Testing
 - Configure custom timings, connection caps, and worker capacity via Go struct options (`withOptions(rigOptions{...})` / `anotherWorker(workerOptions{...})`) on in-process roles; never add `JELLYSCALE_TEST_*` environment variables to production code.
 - Always pass explicit `maxProcs` alongside `workerCores` when a test needs starting capacity above 2 cores so results never depend on the runner's CPU count.
