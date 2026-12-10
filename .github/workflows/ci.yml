@@ -74,11 +74,11 @@ jobs:
       browser: ${{ steps.diff.outputs.browser }}
       browser-why: ${{ steps.diff.outputs.browser-why }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # test/changes.sh asks the compiler what the engine depends on.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         with:
           go-version-file: go.mod
@@ -175,13 +175,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal spikes)"
       - run: go vet ./...
+      # Known vulnerabilities in reachable code of the module, its dependencies and the Go release.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       # The integration tier has a build tag; vet type-checks it and the second
       # command links its test binaries, so a tagged file can't rot unseen.
       - run: go vet -tags integration ./...
@@ -193,7 +195,7 @@ jobs:
         run: bash test/unit.sh
         env:
           JELLYSCALE_LOG_DIR: ${{ runner.temp }}/logs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: unit-logs
@@ -212,8 +214,8 @@ jobs:
       total: ${{ steps.count.outputs.total }}
       rest-total: ${{ steps.count.outputs.rest-total }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - id: count
@@ -252,9 +254,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: Dockerfile
@@ -282,12 +284,12 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: Dockerfile
@@ -314,7 +316,7 @@ jobs:
           INTEGRATION_PROCS: ${{ matrix.procs }}
           SHARD_PACKAGES: ${{ matrix.packages }}
           JELLYSCALE_LOG_DIR: ${{ runner.temp }}/logs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: integration-shard-${{ matrix.name }}
@@ -323,7 +325,7 @@ jobs:
           path: |
             ${{ runner.temp }}/logs/shard-*.txt
             ${{ runner.temp }}/logs/**/tests.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: integration-logs-${{ matrix.name }}
@@ -389,9 +391,9 @@ jobs:
           fi
           echo "shards=$EXPECTED" >> "$GITHUB_OUTPUT"
           echo run=true >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.decide.outputs.run == 'true'
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.decide.outputs.run == 'true'
         with:
           pattern: integration-shard-*
@@ -429,7 +431,7 @@ jobs:
       # A notice: it fails nothing.
       - if: always() && steps.decide.outputs.run == 'true'
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: integration-shard-*
           path: shard-logs
@@ -463,12 +465,12 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/playwright-browsers
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: Dockerfile
@@ -479,7 +481,7 @@ jobs:
         timeout-minutes: 10
       - id: playwright
         run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: playwright-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}-ubuntu-24.04
@@ -491,13 +493,13 @@ jobs:
           JELLYSCALE_FFMPEG_IMAGE: jellyscale-ffmpeg9-browser:ci
           JELLYSCALE_BROWSERS: ${{ matrix.browser }}
           JELLYSCALE_LOG_DIR: ${{ runner.temp }}/logs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: browser-record-${{ matrix.browser }}
           path: ${{ runner.temp }}/logs/browser-*.txt
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: browser-logs-${{ matrix.browser }}
@@ -522,9 +524,9 @@ jobs:
           if [ "$BROWSER" = false ]; then echo "the browser jobs did not run: $WHY"; echo run=false >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$RUNS" != success ]; then echo "the browser jobs: $RUNS"; exit 1; fi
           echo run=true >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.decide.outputs.run == 'true'
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.decide.outputs.run == 'true'
         with:
           pattern: browser-record-*
@@ -549,7 +551,7 @@ jobs:
       issues: write
     steps:
       # The shards' test records; a shard that left none is still reported, by the run's link.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           pattern: integration-shard-*
@@ -628,10 +630,10 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/playwright-browsers
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: playwright
         run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: playwright-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}-ubuntu-24.04
