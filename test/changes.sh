@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Says what a change needs from CI, in five lines:
-#   1. "untested", "docs-only" or "code"
+#   1. "untested" or "code"
 #   2. "run: <why>" or "skip: <why>", for the video engine's shards
 #   3. "all", or "only:" and the packages (./dir) of the integration shard "rest" whose
 #      tests a pull request runs: nothing after "only:" runs no package of rest
@@ -8,12 +8,11 @@
 #   5. "blocking: <why>", for a red engine shard: always, since the server sends what the
 #      engine makes to viewers (D-20261204-engine-checks-advisory has ended). CI still reads
 #      an "advisory: <why>" line, which no change gives now.
-# Documents are .claude/, docs/ and Markdown anywhere: the application and its
+# Documents are docs/ and Markdown anywhere: the application and its
 # tests read none of them. A .go file, and anything under testdata/, is never one.
 # All *.md and docs/ count so by name alone: a future //go:embed of a Markdown file would
 # make a change to it skip every tier.
-# A change of documents only is "docs-only", or "untested" when it leaves .claude/ alone: CI
-# does not test that at all (owner, 2026-11-22). Anything else is "code".
+# A change of documents only is "untested": CI does not test it at all. Anything else is "code".
 #
 # The engine's shards are skipped only when every other path is known to be outside what
 # their tests are built from: a file of a Go package of this module that neither the dealt
@@ -55,7 +54,6 @@ while IFS= read -r -d '' status && IFS= read -r -d '' file; do
   [[ -n $engine_touched || $file != internal/transcode/* ]] || engine_touched="blocking: $file is the engine's"
   case $file in
   *.go | testdata/* | */testdata/*) ;;
-  .claude/*) [[ $kind == code ]] || kind=docs-only; continue ;;
   docs/* | *.md) continue ;;
   esac
   kind=code

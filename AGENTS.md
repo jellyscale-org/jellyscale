@@ -48,6 +48,14 @@ Every test must produce the same result on a 2-core CI runner and a 16-core work
 - Fail clearly on missing dependencies—never skip—and never mask failures with retries or longer timeouts.
 - Run affected packages whole before merging, and isolate all containers, processes, goroutines, and DB state per test with cleanup in `t.Cleanup`.
 
+## How work lands
+
+- Work comes from the private Jellyscale board (GitHub project); [PRODUCT.md](PRODUCT.md) gives the direction. There is no other plan.
+- One agent per item: read the code and docs it touches, write tests that can fail, build, and get CI green on a pull request that closes the item.
+- A second model reviews before merging only changes to sign-in or access, changes that raise the engine's output version, and migrations.
+- A change to the contract reaches Octave as an issue saying what changed.
+- The owner merges.
+
 ## Safety
 - Work only in your assigned checkout; do not commit or push unless asked.
 - Use disposable infrastructure on Docker-assigned ports; never connect to pre-existing local services or stop containers you did not start.
