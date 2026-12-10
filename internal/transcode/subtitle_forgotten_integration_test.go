@@ -56,7 +56,7 @@ func (r *rig) recordCuts(t *testing.T) {
 			r.pool.Exec(context.Background(), sql) //nolint:errcheck
 		}
 	}
-	t.Cleanup(drop) // Registered before anything is made, as docs/testing.md asks.
+	t.Cleanup(drop) // Registered before anything is made, as AGENTS.md asks.
 	r.exec(t, "CREATE TABLE forgotten_leases (worker text, key text, lease timestamptz, at timestamptz)")
 	r.exec(t, `CREATE FUNCTION record_forgotten() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 		INSERT INTO forgotten_leases SELECT OLD.id, key, lease_expires_at, now() FROM subtitle_jobs WHERE worker = OLD.id AND state = 'running';

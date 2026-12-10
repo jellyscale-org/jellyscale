@@ -46,7 +46,7 @@ import (
 // The seed is printed with the steps when a schedule starts, and every failure
 // names the invariant broken, the seed, and the step it followed. A seed replays
 // the steps, in the same order, with the same targets and lengths; the interleaving
-// of the processes is not replayed (JELLYSCALE_TEST_FAULT_SEED, docs/testing.md).
+// of the processes is not replayed (JELLYSCALE_TEST_FAULT_SEED, AGENTS.md).
 // JELLYSCALE_TEST_FAULT_SOAK=n runs the same test n times with a new seed each,
 // for hunting flakes.
 

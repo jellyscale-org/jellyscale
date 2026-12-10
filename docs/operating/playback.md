@@ -1,0 +1,56 @@
+# Playing films
+
+The `stream` role sends films to players, and posters to anyone. Apps press Play through `api`, and are given a link that `stream` answers; lists and title details give poster links that `stream` answers too.
+
+## Running it
+
+```sh
+jellyscale stream --config FILE
+```
+
+- It reads the same configuration file and database password as every role, and needs the same location credentials (`JELLYSCALE_LOCATION_<NAME>_*`) and disk mounts as the worker: it reads films where they are kept.
+- It starts like the worker. Every problem with the file or the locations is refused in one run, each location is asked and reported (`Location films answers.`), Postgres is opened, and only then does it write `Ready: jellyscale stream.` A database it can't use stops it with a line that starts `Not started:`.
+- It needs at least 4,096 open files: with a lower hard limit (`ulimit -Hn`) it stops with `Not started: the open-file limit is {limit}; jellyscale stream needs 4,096.`
+- Run as many replicas as bandwidth needs. Any replica answers any link.
+
+## Routing
+
+Apps reach `api` and `stream` at one address. Send every path under `/api/stream/` to `stream`, and every other path under `/api` to `api`, behind every address apps are given; paths outside `/api` go to Octave Web if your proxy serves it (see [sign-in.md](sign-in.md)). `api` answers `not-offered` for a film's or a poster's link, and `stream` for anything else.
+
+`stream` must be reached at the server's own address: it never redirects, and a player is never sent to object storage. Every link the server gives is a path, which apps use at the address they reached the server at, so a proxy that ends HTTPS or rewrites the host needs nothing more.
+
+## What a link does
+
+- It opens one playback only, and needs nothing but itself: no sign-in, cookie or header.
+- It is checked against the database on every request, and while a film is being sent at least every five seconds. When the playback ends, falls silent for two minutes, or its device is signed out, every replica stops sending it within seconds.
+- While the database can't be reached, a link is refused as `unavailable` and a film being sent stops.
+- A film is never cut off for taking long to send; a player that stops reading for 30 seconds is.
+- A device holds at most eight playbacks: a ninth Play ends its oldest.
+- One playback has at most four requests being sent at once on a replica; another ends its oldest.
+- A replica looks up at most eight links it hasn't accepted yet at once. Others wait up to ten seconds and are then refused as `too-busy`, and the replica logs how many were in each minute. Links it has accepted are never held up by them.
+- No log carries a link. A proxy that logs paths writes links that work only while their playback lives.
+
+## Converted films
+
+- A film whose container or sound a device can't play has its picture sent as it is and only the rest converted, and the viewer is told what was converted and why.
+- A seek reads 150–154 MB and 9 requests for 20 s of a 20.65 Mbps 1080p film. An object store sends 188–208 MB of it. About 108–114 MB is the two reads the design makes for converted sound, not read-ahead, which is 21–59 MB.
+- A seek reaches its first segment in 1.3–1.4 s (1.8 s with 50 ms before every request). Four at once take 1.35–1.88 s, and eight copies run at 4.5× each, so the store is not the limit.
+- A 2-hour film at this bitrate is 18.6 GB, so 1,000 seeks read 150–154 GB (an object store sends 188–208 GB). Count this traffic and egress if the store is metered. A higher-bitrate film reads proportionally more.
+- Nothing is for the operator to tune.
+- A re-encode too heavy for one worker is made by two together, but only if each has 0.65 of that film's cost free: run at least two workers with that much spare, and add a worker to let more such plays start. On one worker the film is refused `machines-too-slow`. If the machines or the made location fall behind, the viewer is told before a freeze; one warning line gives the cause (naming the made location on a store cause), and no title or path. On a 60 s 38.57 Mbps 4K HDR HEVC shared play (two 2.72-core workers at 0.85×, two viewers), source reads measured 2.54×–2.63× the film's size (44.0 GB/h Garage, 45.6 GB/h disk, 45.7 GB/h SeaweedFS), made puts 5.61 GB/h, made gets 11.2 GB/h (two viewers), and chunk existence checks read zero bytes (195–199 opens/min).
+- Measured on one shared 16-CPU machine with one synthetic 20.65 Mbps 1080p H.264 Matroska (5.1 AC-3, indexed, no subtitles or image tracks) and single-node SeaweedFS 4.50 and Garage 2.1.0, warm, on the same machine. Not measured: AWS S3, a cold store, a real network, a real player's click to a picture, HDR, HEVC, AV1, MP4, no index, 40 Mbps, long films, the fallback, play from 0, and production scale.
+
+## Posters
+
+- A film's or show's poster is the picture kept beside its files that the scan chose ([collection.md](collection.md)), sent as it is stored. A picture over 10 MiB is not chosen, and the scan report names it.
+- Posters are public: anyone with a poster's link gets it, without signing in. A link names the title and a digest of its picture, nothing else, and changes when the picture does; browsers and proxies may keep a poster for a year under its link.
+- Each replica looks up at most four posters in the database at once, so that anyone asking for posters leaves the database connections that films being played need. It opens at most 32 posters from storage at once, and sends at most 256 at once. A request that finds no turn free at any of these waits up to 10 seconds for it, then is refused as `too-busy`, which apps show as a placeholder. A poster is never cut off for taking long to send; a client that stops reading for 30 seconds is.
+- Nothing is for the operator to set. Someone who knows the server's address and a poster's link can make posters go blank for a while by holding sends open, and can use upload; films, sign-in and browsing keep working. A proxy in front may limit each client, if the operator wants that.
+
+## Records
+
+A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone.
+
+## Where viewers were
+
+The position an app reports is kept in Postgres as the person's place, one for each person and title, so a database backup holds it. Whether they have played the title is kept beside it, in the same backup. Both are kept apart from the record of the playback that reported them.
