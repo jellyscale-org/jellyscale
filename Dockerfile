@@ -63,7 +63,7 @@ RUN apt-get update \
     libxtst6 \
   && rm -rf /var/lib/apt/lists/*
 
-FROM docker.io/library/golang:1.27.4 AS build
+FROM docker.io/library/golang:1.27.5 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

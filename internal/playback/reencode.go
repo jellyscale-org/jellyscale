@@ -20,7 +20,7 @@ import (
 // takes HLS, on a film whose range can be mapped to standard range, whose
 // re-encode has not failed for the film's own reason at this revision, and
 // which this device has not already failed on.
-func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy) (*conversion, error) {
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks) (*conversion, error) {
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return nil, nil
@@ -82,7 +82,10 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams()}
 	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: false,
 		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
-	sound, hasSound := defaultAudio(version)
+	sound, hasSound := picks.sound(version)
+	if picks.audio.ID != "" {
+		params.AudioIndex = picks.audioIndex
+	}
 	if hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound) {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}

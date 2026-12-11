@@ -6,14 +6,14 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 - **Read out of the file once, by a worker**, whatever the number of requests and replicas. The first request queues one job and waits on the result in the asset store. Only workers run media tools.
 - **An MP4 text track named by a video track's `tref`/`chap` link is a chapter track, not a subtitle.** Reading hides it from the track list and parses its samples as chapters. The same text track without the link remains an ordinary subtitle.
-- **One ffmpeg writes every text track of the film** into every format, stored as one object per track, so a reader never sees half of one. The key includes the file's revision, so a changed file gets fresh text.
+- **One confined ffmpeg reads every text track of the film.** Each track has a bundled object and a WebVTT object that the stream role sends without decoding the bundle. The keys include the file's revision, so a changed file gets fresh text.
 - **Its own table and slots (4 per worker)**, never the transcode slots: an extraction must proceed while every transcode slot is busy, because a player may fetch a subtitle once and not retry.
 - **A killed worker's extraction is taken over** about a second later, up to three attempts.
 - **A failed read is remembered for 30 s**, so a bad track isn't read again by every request; then the next request tries afresh.
 - **A request waits while a worker is on the job**, which for a big file on object storage is as long as reading it: up to one hour per run. With no worker, or a job nobody claims for 6 s, the request is refused.
 - **A track ffmpeg hangs on costs the film's other tracks nothing:** after a run that hit a time or stall limit (a minute without reading or writing), each remaining track gets a run of its own.
 - **Any output from ffmpeg at error level fails the extraction**, exit code 0 included: that is how it reports a file cut short.
-- **Cue times count from the film's start.**
+- **Cue zero is `fileStartMs` on the version clock.** For HLS, add `fileStartMs − streamStartMs` to the cues. A seek does not change this offset. The playback link serves only the WebVTT track in its plan; the app retries `unavailable` while a cold extraction runs.
 - **Cost:** reading a text track reads the whole film once from the media store. A 40 GB film is 40 GB of reads.
 
 ## Subtitle files beside a film

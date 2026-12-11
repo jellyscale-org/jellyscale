@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"jellyscale/internal/library"
@@ -34,6 +35,11 @@ func Key(src media.Source, index int) string {
 		name += "-" + file.Fingerprint
 	}
 	return "subtitles/" + src.ID + "/" + hashOf(src.ETag) + "/" + name + ".json"
+}
+
+// WebVTTKey names the streamable WebVTT produced by a text pass.
+func WebVTTKey(src media.Source, index int) string {
+	return strings.TrimSuffix(Key(src, index), ".json") + ".vtt"
 }
 
 // PassKey names the job that extracts every text track inside src's file in one
@@ -210,7 +216,7 @@ func FillTextStalling(ctx context.Context, src media.Source, films, assets store
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for index, track := range tracks {
-		if err := assets.Put(ctx, Key(src, index), track.Encode()); err != nil {
+		if err := putText(ctx, assets, src, index, track); err != nil {
 			return err
 		}
 	}
@@ -254,7 +260,7 @@ func fillEach(ctx context.Context, src media.Source, films, assets store.Store, 
 			continue
 		case err == nil:
 			putCtx, cancel := context.WithTimeout(ctx, timeout)
-			err := assets.Put(putCtx, Key(src, index), tracks[index].Encode())
+			err := putText(putCtx, assets, src, index, tracks[index])
 			cancel()
 			if err != nil {
 				return err
@@ -268,6 +274,13 @@ func fillEach(ctx context.Context, src media.Source, films, assets store.Store, 
 		return limit
 	}
 	return nil
+}
+
+func putText(ctx context.Context, assets store.Store, src media.Source, index int, track Track) error {
+	if err := assets.Put(ctx, WebVTTKey(src, index), strings.NewReader(track.VTT)); err != nil {
+		return err
+	}
+	return assets.Put(ctx, Key(src, index), track.Encode())
 }
 
 // inPass keeps the streams that are still tracks of the pass.
@@ -293,7 +306,7 @@ func extractRun(ctx context.Context, films store.Store, src media.Source, indexe
 		return nil, err
 	}
 	defer closeInput()
-	tracks, err := extractAll(ctx, input, indexes, stall, watched.progress)
+	tracks, err := extractAll(ctx, input, indexes, stall, watched.progress, mediatool.Confined(input, mediatool.FilmFormats)...)
 	switch {
 	case err == nil:
 	case watched.failed.Load():

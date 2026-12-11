@@ -25,6 +25,8 @@ const (
 	DeviceCannotPlay Refusal = "device-cannot-play"
 	FilmUnreadable   Refusal = "film-unreadable"
 	VersionNotFound  Refusal = "version-not-found"
+	TrackNotFound    Refusal = "track-not-found"
+	TrackUnavailable Refusal = "track-unavailable"
 	Ended            Refusal = "playback-ended"
 	FilmChanged      Refusal = "film-changed"
 	FilmGone         Refusal = "film-gone"

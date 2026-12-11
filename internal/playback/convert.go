@@ -49,7 +49,7 @@ type conversion struct {
 // converts says whether the version plays on the device with its picture as it
 // is and the rest converted, and how. A version the player failed on, a copy
 // whose own file failed, and a picture the engine can't copy never do.
-func (service *Service) converts(ctx context.Context, device Device, version collection.Version, found collection.Copy) (*conversion, error) {
+func (service *Service) converts(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks) (*conversion, error) {
 	picture := found.Reading.Picture
 	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil {
 		return nil, nil
@@ -79,7 +79,10 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	}
 	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: true,
 		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
-	sound, hasSound := defaultAudio(version)
+	sound, hasSound := picks.sound(version)
+	if picks.audio.ID != "" {
+		params.AudioIndex = picks.audioIndex
+	}
 	if hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound) {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}

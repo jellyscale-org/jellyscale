@@ -445,7 +445,8 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 	go func() {
 		defer close(done)
 		var wg sync.WaitGroup
-		wg.Add(4)
+		wg.Add(5)
+		go func() { defer wg.Done(); w.RunSubtitles(ctx) }()
 		go func() { defer wg.Done(); readers.Run(ctx) }()
 		go func() { defer wg.Done(); scanner.Run(ctx) }()
 		go func() { defer wg.Done(); hub.Run(ctx) }()

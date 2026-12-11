@@ -17,6 +17,7 @@ import (
 	"jellyscale/internal/media"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // Who starts a playback: People's device and profile.
@@ -29,10 +30,11 @@ type Who struct {
 type Request struct {
 	TitleID string
 	// Versions are the title's, as its details list them.
-	Versions  []collection.Version
-	VersionID string // "" when none was named.
-	StartMs   *int64
-	Device    Device
+	Versions                      []collection.Version
+	VersionID                     string // "" when none was named.
+	AudioTrackID, SubtitleTrackID *string
+	StartMs                       *int64
+	Device                        Device
 }
 
 // Started is a playback that has begun: how it plays and why.
@@ -52,12 +54,13 @@ type Started struct {
 	FileStartMs int64
 	StartMs     int64
 	// StreamStartMs is, with hls, the version's time at the player's position 0.
-	StreamStartMs *int64
-	Picture       PictureSent
-	Sound         SoundSent
-	Why           []string
-	Audio         []TrackSent
-	Subtitles     []TrackSent
+	StreamStartMs                                 *int64
+	Picture                                       PictureSent
+	Sound                                         SoundSent
+	Why                                           []string
+	Audio                                         []TrackSent
+	Subtitles                                     []TrackSent
+	SelectedAudioTrackID, SelectedSubtitleTrackID string
 }
 
 // SoundSent is how the default sound reaches the player: as it is or
@@ -90,14 +93,17 @@ type PictureSent struct {
 // TrackSent is how one track of the version reaches the player.
 type TrackSent struct {
 	TrackID   string
-	Delivery  string // in-file, in-stream or unavailable.
+	Delivery  string // in-file, in-stream, webvtt or unavailable.
 	FileOrder *int   // Its place among the file's tracks of its kind; nil for one beside the film.
 	Reason    string // Why it is unavailable.
 }
 
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
-const planRevision = 2
+const (
+	avPlanRevision = 2
+	planRevision   = 3 // Adds a separately served WebVTT track.
+)
 
 // Plan is what a playback's link may send: one copy, at the version of its file
 // that was checked, as it is, or with hls the streams made from it.
@@ -115,6 +121,7 @@ type Plan struct {
 	CopyID  string                `json:"copyId,omitempty"`
 	StartMs int64                 `json:"startMs,omitempty"`
 	Streams map[string]PlanStream `json:"streams,omitempty"`
+	WebVTT  *int                  `json:"webVtt,omitempty"` // The selected subtitle's stream index in this copy.
 	// Reencoded says the picture is an encode, not the film's own. The history
 	// rule of a device that failed on a re-encode reads it.
 	Reencoded bool `json:"reencoded,omitempty"`
@@ -164,10 +171,12 @@ type candidate struct {
 	refusal    Refusal // "" when it plays.
 	shown      string
 	conversion *conversion
+	picks      trackPicks
+	webVTT     *int
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind.
@@ -195,6 +204,15 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 	// A version of unknown length has no end to hold the start to.
 	if length := chosen.version.LengthMs; length != nil {
 		start = min(start, fileStart+*length)
+	}
+	if chosen.webVTT != nil {
+		alive, err := transcode.WorkerAlive(ctx, service.Pool)
+		if err != nil {
+			return Started{}, err
+		}
+		if !alive {
+			return Started{}, CannotConvertNow
+		}
 	}
 	started := answer(request, chosen, asked, start)
 	secret, hash, err := newSecret()
@@ -248,23 +266,31 @@ func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string
 func (service *Service) candidates(ctx context.Context, who Who, request Request, copies []collection.Copy, checking []string) ([]candidate, error) {
 	var all []candidate
 	for _, version := range request.Versions {
-		each := assess(request.Device, version, copies)
+		each := assess(request, version, copies)
 		if each.refusal == DeviceCannotPlay {
-			converted, err := service.converts(ctx, request.Device, version, each.copy)
+			converted, err := service.converts(ctx, request.Device, version, each.copy, each.picks)
 			if err != nil {
 				return nil, err
 			}
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy)
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks)
 				if err != nil {
 					return nil, err
 				}
 			}
 			if converted != nil {
 				each.refusal, each.conversion = "", converted
+				if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
+					!request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+					each.refusal = TrackUnavailable
+				}
+				each.offerWebVTT()
 			}
 		}
 		all = append(all, each)
+	}
+	if request.hasTrackPicks() && request.VersionID == "" {
+		return all, nil
 	}
 	for _, id := range checking {
 		listed := slices.ContainsFunc(all, func(each candidate) bool { return each.version.ID == id })
@@ -275,8 +301,13 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	return all, nil
 }
 
-func assess(device Device, version collection.Version, copies []collection.Copy) candidate {
-	each := candidate{version: version}
+func assess(request Request, version collection.Version, copies []collection.Copy) candidate {
+	picks, matches := picksFor(request, version)
+	each := candidate{version: version, picks: picks}
+	if !matches {
+		each.refusal = TrackNotFound
+		return each
+	}
 	switch version.State {
 	case "unsupported":
 		each.refusal = CannotPlayYet
@@ -300,9 +331,19 @@ func assess(device Device, version collection.Version, copies []collection.Copy)
 		return each
 	}
 	each.copy = copies[at]
-	shown, plays := device.playsAsItIs(version, each.copy)
-	if !plays {
+	if !each.picks.bind(each.copy) {
+		each.refusal = TrackUnavailable
+		return each
+	}
+	device := request.Device
+	played, _ := defaultAudio(version)
+	shown, plays := device.playsAsItIs(version, each.copy, each.picks.audio)
+	if !plays || (picks.audio.ID != "" && unavailableBecause(device, version.ID, picks.audio, played.ID) != "") {
 		each.refusal = DeviceCannotPlay
+		return each
+	}
+	if picks.subtitle.ID != "" && unavailableBecause(device, version.ID, picks.subtitle, played.ID) != "" {
+		each.offerWebVTT()
 	}
 	each.shown = shown
 	return each
@@ -327,6 +368,9 @@ func (service *Service) choose(ctx context.Context, who Who, request Request, al
 		if asked.refusal == "" {
 			return *asked, nil, nil
 		}
+		if request.hasTrackPicks() {
+			return candidate{}, nil, asked.refusal
+		}
 	}
 	best, err := service.best(ctx, who, request, all)
 	if err != nil {
@@ -344,6 +388,9 @@ func (service *Service) choose(ctx context.Context, who Who, request Request, al
 		if slices.ContainsFunc(all, func(each candidate) bool { return each.refusal == refusal }) {
 			return candidate{}, nil, refusal
 		}
+	}
+	if request.hasTrackPicks() {
+		return candidate{}, nil, TrackNotFound
 	}
 	return candidate{}, nil, NotReady
 }
@@ -414,10 +461,11 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		LengthMs: lengthOf(chosen.version), FileStartMs: chosen.copy.StartMs, StartMs: start,
 		Picture: PictureSent{Codec: picture.Codec, Width: picture.Width, Height: picture.Height, HDR: picture.HDR(), Shown: chosen.shown},
 		Sound:   SoundSent{Sent: "as-it-is"}, Why: []string{},
+		SelectedAudioTrackID: chosen.picks.audio.ID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
 	}
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
-		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version)
+		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks.subtitle.ID, chosen.webVTT != nil)
 		return started
 	}
 	converted := chosen.conversion
@@ -434,7 +482,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		}
 	}
 	started.Sound, started.Why = converted.sound, converted.why
-	started.Audio, started.Subtitles = tracksInStream(chosen.version)
+	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks)
 	return started
 }
 
@@ -453,14 +501,17 @@ func shownOverHLS(device Device, picture media.Picture) string {
 }
 
 // tracksInStream lists every track of a converted version: its default sound
-// is the stream's, and every other track can't be sent with it yet.
-func tracksInStream(version collection.Version) (audio, subtitles []TrackSent) {
+// (or the chosen sound) is the stream's. Only the chosen subtitle has a link.
+func tracksInStream(version collection.Version, picks trackPicks) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
-	played, _ := defaultAudio(version)
+	played, _ := picks.sound(version)
 	for _, track := range version.Tracks {
 		sent := TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
-		if track.Kind == "audio" && track.ID == played.ID {
+		if track.ID == played.ID {
 			sent.Delivery, sent.Reason = "in-stream", ""
+		}
+		if track.ID == picks.subtitle.ID {
+			sent.Delivery, sent.Reason = "webvtt", ""
 		}
 		if track.Kind == "audio" {
 			audio = append(audio, sent)
@@ -473,8 +524,11 @@ func tracksInStream(version collection.Version) (audio, subtitles []TrackSent) {
 
 // planOf is what the playback's link may send.
 func planOf(chosen candidate, started Started) Plan {
-	plan := Plan{Revision: planRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
+	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
+	if chosen.webVTT != nil {
+		plan.Revision, plan.CopyID, plan.WebVTT = planRevision, chosen.copy.ID, chosen.webVTT
+	}
 	converted := chosen.conversion
 	if converted == nil {
 		return plan
@@ -493,7 +547,7 @@ func planOf(chosen candidate, started Started) Plan {
 
 // tracksSent lists every track of the version, each as itself: in the file for
 // the player to pick, or unavailable and why.
-func tracksSent(device Device, version collection.Version) (audio, subtitles []TrackSent) {
+func tracksSent(device Device, version collection.Version, subtitleID string, webVTT bool) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
 	played, _ := defaultAudio(version)
 	order := map[string]int{}
@@ -507,6 +561,9 @@ func tracksSent(device Device, version collection.Version) (audio, subtitles []T
 		sent.Reason = unavailableBecause(device, version.ID, track, played.ID)
 		if sent.Reason != "" {
 			sent.Delivery = "unavailable"
+		}
+		if webVTT && track.ID == subtitleID {
+			sent.Delivery, sent.Reason, sent.FileOrder = "webvtt", "", nil
 		}
 		if track.Kind == "audio" {
 			audio = append(audio, sent)
