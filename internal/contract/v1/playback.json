@@ -211,7 +211,8 @@
                 "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
                 "device": {
                   "delivery": [
-                    "file"
+                    "file",
+                    "hls"
                   ],
                   "file": {
                     "containers": [
@@ -296,6 +297,7 @@
                 },
                 "examples": {
                   "file": {
+                    "summary": "The version plays as it is: both picks are in the file, at their fileOrder.",
                     "value": {
                       "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
                       "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
@@ -310,6 +312,8 @@
                       "lengthMs": 5712000,
                       "fileStartMs": 0,
                       "startMs": 2712000,
+                      "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
                       "how": {
                         "as": "as-it-is",
                         "picture": {
@@ -361,6 +365,7 @@
                     }
                   },
                   "hls": {
+                    "summary": "The container and sound are converted and the picture copied: the picked sound is the stream's, and the picked subtitle is at its WebVTT link.",
                     "value": {
                       "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
                       "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
@@ -418,9 +423,10 @@
                       "subtitles": [
                         {
                           "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                          "delivery": "unavailable",
+                          "delivery": "webvtt",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
                           "fileOrder": null,
-                          "reason": "not-yet"
+                          "reason": null
                         }
                       ],
                       "reportEveryMs": 10000,
@@ -428,6 +434,7 @@
                     }
                   },
                   "re-encoded": {
+                    "summary": "The picture is re-encoded: the picked sound is the stream's, and the picked subtitle is at its WebVTT link.",
                     "value": {
                       "id": "4c2f7a1e-6b8d-4a3e-9f05-2c7d1e3b4a69",
                       "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
@@ -440,6 +447,8 @@
                       "fileStartMs": 0,
                       "streamStartMs": 0,
                       "startMs": 2712000,
+                      "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -488,9 +497,10 @@
                       "subtitles": [
                         {
                           "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
-                          "delivery": "unavailable",
+                          "delivery": "webvtt",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
                           "fileOrder": null,
-                          "reason": "not-yet"
+                          "reason": null
                         }
                       ],
                       "reportEveryMs": 10000,
