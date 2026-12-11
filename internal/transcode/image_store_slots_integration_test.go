@@ -50,12 +50,12 @@ func TestImageTrackJobsHaveSlotsOfTheirOwn(t *testing.T) {
 		}
 	}
 
-	// Each image extraction's ffmpeg waits for a file the test writes, so the jobs
-	// are still running when the track is asked for, whatever the machine.
+	// Hold image extractions by their Matroska output format. Both image and
+	// text extractions name Matroska in the input format whitelist.
 	real := testenv.FFmpeg(t)
 	dir := t.TempDir()
 	gate := filepath.Join(dir, "go")
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *matroska*) while [ ! -e %q ]; do sleep 0.1; done;; esac\nexec %q \"$@\"\n", gate, real)
+	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" -f matroska \"*) while [ ! -e %q ]; do sleep 0.1; done;; esac\nexec %q \"$@\"\n", gate, real)
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
