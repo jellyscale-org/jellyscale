@@ -18,6 +18,7 @@ import (
 type Copy struct {
 	ID        string
 	VersionID string
+	TrackList string
 	Location  string
 	Key       string
 	Token     string
@@ -42,7 +43,7 @@ const lateBy = 100 * time.Millisecond
 // versions with a copy that is being checked; "" stands for a copy that has no
 // version yet.
 func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []Copy, checking []string, err error) {
-	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size,
+	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size, COALESCE(track_list_id::text, ''),
 			COALESCE(container, ''), COALESCE(start_ms, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id) > COALESCE(start_ms, 0) + $2,
 				keyframes[1] > (COALESCE(start_ms, 0) + $2) * 10000, false),
@@ -54,7 +55,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	}
 	var found Copy
 	var tracks []byte
-	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size,
+	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
 		&found.Container, &found.StartMs, &found.PictureLate, &tracks, &found.Held}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {

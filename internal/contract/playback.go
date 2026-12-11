@@ -29,22 +29,24 @@ func init() {
 }
 
 type playAnswer struct {
-	ID                 string       `json:"id"`
-	TitleID            string       `json:"titleId"`
-	VersionID          string       `json:"versionId"`
-	Chosen             *chosenOne   `json:"chosen"`
-	Delivery           string       `json:"delivery"`
-	Link               string       `json:"link"`
-	MimeType           string       `json:"mimeType"`
-	LengthMs           int64        `json:"lengthMs"`
-	FileStartMs        int64        `json:"fileStartMs"`
-	StreamStartMs      *int64       `json:"streamStartMs,omitempty"`
-	StartMs            int64        `json:"startMs"`
-	How                how          `json:"how"`
-	Audio              []trackAsked `json:"audio"`
-	Subtitles          []trackAsked `json:"subtitles"`
-	ReportEveryMs      int64        `json:"reportEveryMs"`
-	EndsAfterSilenceMs int64        `json:"endsAfterSilenceMs"`
+	ID                      string       `json:"id"`
+	TitleID                 string       `json:"titleId"`
+	VersionID               string       `json:"versionId"`
+	Chosen                  *chosenOne   `json:"chosen"`
+	Delivery                string       `json:"delivery"`
+	Link                    string       `json:"link"`
+	MimeType                string       `json:"mimeType"`
+	LengthMs                int64        `json:"lengthMs"`
+	FileStartMs             int64        `json:"fileStartMs"`
+	StreamStartMs           *int64       `json:"streamStartMs,omitempty"`
+	StartMs                 int64        `json:"startMs"`
+	How                     how          `json:"how"`
+	Audio                   []trackAsked `json:"audio"`
+	Subtitles               []trackAsked `json:"subtitles"`
+	SelectedAudioTrackID    string       `json:"selectedAudioTrackId,omitempty"`
+	SelectedSubtitleTrackID string       `json:"selectedSubtitleTrackId,omitempty"`
+	ReportEveryMs           int64        `json:"reportEveryMs"`
+	EndsAfterSilenceMs      int64        `json:"endsAfterSilenceMs"`
 }
 
 type chosenOne struct {
@@ -92,14 +94,17 @@ type trackAsked struct {
 	Delivery  string  `json:"delivery"`
 	FileOrder *int    `json:"fileOrder"`
 	Reason    *string `json:"reason"`
+	Link      string  `json:"link,omitempty"`
 }
 
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		TitleID   string           `json:"titleId"`
-		VersionID string           `json:"versionId"`
-		StartMs   *int64           `json:"startMs"`
-		Device    *playback.Device `json:"device"`
+		TitleID         string           `json:"titleId"`
+		VersionID       string           `json:"versionId"`
+		AudioTrackID    *string          `json:"audioTrackId"`
+		SubtitleTrackID *string          `json:"subtitleTrackId"`
+		StartMs         *int64           `json:"startMs"`
+		Device          *playback.Device `json:"device"`
 	}
 	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
 		return
@@ -124,7 +129,8 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
-		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs, Device: *body.Device})
+		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
+			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, Device: *body.Device})
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
 		return
@@ -171,7 +177,8 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 			FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight},
 			Sound:     soundSent{Sent: sound.Sent, Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.FilmCodec, FilmChannels: sound.FilmChannels},
 			Container: partSent{Sent: container}, Why: started.Why},
-		Audio: tracksAsked(started.Audio), Subtitles: tracksAsked(started.Subtitles),
+		Audio: tracksAsked(started.Audio, folder), Subtitles: tracksAsked(started.Subtitles, folder),
+		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
 		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
 	}
 	if started.Chosen != nil {
@@ -180,10 +187,13 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 	return answer
 }
 
-func tracksAsked(tracks []playback.TrackSent) []trackAsked {
+func tracksAsked(tracks []playback.TrackSent, folder string) []trackAsked {
 	asked := make([]trackAsked, len(tracks))
 	for index, track := range tracks {
 		asked[index] = trackAsked{TrackID: track.TrackID, Delivery: track.Delivery, FileOrder: track.FileOrder}
+		if track.Delivery == "webvtt" {
+			asked[index].Link = folder + selectedSubtitlePath
+		}
 		if track.Reason != "" {
 			asked[index].Reason = &track.Reason
 		}

@@ -182,6 +182,7 @@ func (service *Service) stopWork(ctx context.Context, playbackID, profileID, dev
 // Link is the live playback a link opens, and what it may send.
 type Link struct {
 	PlaybackID string
+	TitleID    string
 	ProfileID  string
 	DeviceID   string
 	Plan       Plan
@@ -203,10 +204,10 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	var link Link
 	var plan []byte
 	var live bool
-	err := service.Pool.QueryRow(ctx, `SELECT id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
+	err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
 			COALESCE(position_ms, file_start_ms), store_failing_since IS NOT NULL
 		FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
-		Scan(&link.PlaybackID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
+		Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Link{}, Ended
 	}

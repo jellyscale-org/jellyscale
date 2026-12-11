@@ -71,9 +71,8 @@ type CannotPlay struct {
 const frameRateSlack = 0.01
 
 // playsAsItIs says whether the device plays the copy as it is, and the range it
-// shows the picture in. A version whose default sound it can't play doesn't
-// play as it is, so a film is never sent silent.
-func (device Device) playsAsItIs(version collection.Version, found collection.Copy) (string, bool) {
+// shows the picture in. It must play the chosen sound (or the default).
+func (device Device) playsAsItIs(version collection.Version, found collection.Copy, sound collection.Track) (string, bool) {
 	if !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container) {
 		return "", false
 	}
@@ -83,7 +82,10 @@ func (device Device) playsAsItIs(version collection.Version, found collection.Co
 	if device.misreads(found) {
 		return "", false
 	}
-	if sound, has := defaultAudio(version); has && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
+	if sound.ID == "" {
+		sound, _ = defaultAudio(version)
+	}
+	if sound.ID != "" && (device.cannot(version.ID, sound.ID) || !device.playsAudio(sound)) {
 		return "", false
 	}
 	for _, video := range device.Video {

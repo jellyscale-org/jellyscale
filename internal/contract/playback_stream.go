@@ -75,7 +75,16 @@ func (server *Server) sendPlaybackSegment(writer http.ResponseWriter, request *h
 // openStream is the converted playback a link opens, or false once the
 // request is answered.
 func (server *Server) openStream(writer http.ResponseWriter, request *http.Request, operation string, params map[string]string) (playback.Link, bool) {
-	link, err := server.links.open(request.Context(), server.deps.Playback, params["link"])
+	link, ok := server.openPlaybackMedia(writer, request, operation, params["link"])
+	if ok && link.Plan.Delivery != "hls" {
+		server.refuse(writer, "not-offered", "")
+		return link, false
+	}
+	return link, ok
+}
+
+func (server *Server) openPlaybackMedia(writer http.ResponseWriter, request *http.Request, operation, secret string) (playback.Link, bool) {
+	link, err := server.links.open(request.Context(), server.deps.Playback, secret)
 	switch {
 	case errors.Is(err, playback.Ended):
 		server.refuse(writer, string(playback.Ended), "")
@@ -93,9 +102,6 @@ func (server *Server) openStream(writer http.ResponseWriter, request *http.Reque
 	case err != nil:
 		LogFailure(operation, "a link could not be checked")
 		server.refuse(writer, "unavailable", "")
-		return link, false
-	case link.Plan.Delivery != "hls":
-		server.refuse(writer, "not-offered", "")
 		return link, false
 	}
 	markConnPhase(request.Context(), phaseVerified)

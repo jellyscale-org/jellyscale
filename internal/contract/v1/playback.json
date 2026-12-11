@@ -55,6 +55,20 @@
         "action": "reload"
       }
     },
+    "track-not-found": {
+      "status": 404,
+      "action": "reload",
+      "owner": "Playback",
+      "meaning": "The title has no matching audio or subtitle track on the requested version. Read the title again.",
+      "example": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" }
+    },
+    "track-unavailable": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "The server or player cannot deliver the chosen track. Choose a different track; none was substituted.",
+      "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" }
+    },
     "playback-ended": {
       "status": 410,
       "action": "play-again",
@@ -134,6 +148,29 @@
     }
   },
   "paths": {
+    "/api/stream/{version}/playbacks/{link}/subtitles/selected.vtt": {
+      "get": {
+        "operationId": "getPlaybackSubtitle",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is permission for just the selected track, while the playback lives and its device is signed in. No sign-in credential is read.",
+        "x-served-by": "stream",
+        "description": "The selected text subtitle when its delivery is webvtt. The media link alone opens it, only while the playback lives. Cue zero is fileStartMs on the version clock. In HLS, add fileStartMs minus streamStartMs to each cue to place it on the player's clock. Never offset cues by the requested seek position. An uncached track may take a worker a full read of the film; an unavailable response may be retried. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "link", "in": "path", "required": true, "schema": { "type": "string" }, "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4" }
+        ],
+        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable"],
+        "responses": {
+          "200": { "description": "The selected subtitle.", "content": { "text/vtt": { "schema": { "type": "string" }, "example": "WEBVTT\n\n00:01.000 --> 00:03.000\nA cue.\n" } } },
+          "404": { "description": "not-offered or version-not-served", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } } } } },
+          "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
+          "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
+          "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
+          "503": { "description": "unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } } },
+          "500": { "description": "failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } } }
+        }
+      }
+    },
     "/api/{version}/playbacks": {
       "post": {
         "operationId": "startPlayback",
@@ -170,6 +207,8 @@
                 "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
                 "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
                 "startMs": 2712000,
+                "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
                 "device": {
                   "delivery": [
                     "file"
@@ -237,6 +276,8 @@
           "film-gone",
           "film-unreadable",
           "version-not-found",
+          "track-not-found",
+          "track-unavailable",
           "title-not-found",
           "invalid-request",
           "not-signed-in",
@@ -332,6 +373,8 @@
                       "fileStartMs": 0,
                       "streamStartMs": 42,
                       "startMs": 2712000,
+                      "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -474,13 +517,16 @@
             }
           },
           "422": {
-            "description": "cannot-play-yet, device-cannot-play, machines-too-slow, film-unreadable",
+            "description": "cannot-play-yet, device-cannot-play, machines-too-slow, film-unreadable, track-unavailable",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Refusal"
                 },
                 "examples": {
+                  "track-unavailable": {
+                    "value": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" }
+                  },
                   "cannot-play-yet": {
                     "value": {
                       "service": "jellyscale",
@@ -529,13 +575,16 @@
             }
           },
           "404": {
-            "description": "version-not-found, title-not-found, version-not-served",
+            "description": "version-not-found, track-not-found, title-not-found, version-not-served",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Refusal"
                 },
                 "examples": {
+                  "track-not-found": {
+                    "value": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" }
+                  },
                   "version-not-found": {
                     "value": {
                       "service": "jellyscale",
@@ -665,7 +714,9 @@
         },
         "x-optional-fields": [
           "device.hls",
-          "device.cannotPlay.picture"
+          "device.cannotPlay.picture",
+          "audioTrackId",
+          "subtitleTrackId"
         ]
       }
     },
@@ -1970,6 +2021,16 @@
             "type": "integer",
             "description": "Where to start, on the version's own clock, as chapters are. Before fileStartMs is taken as fileStartMs; past the version's end is taken as its end, when its length is known. Without it the viewer's place in the title, the beginning when they watched it to its end, whichever version they watched, and the version's own start when they have none."
           },
+          "audioTrackId": {
+            "type": "string",
+            "description": "An exact audio track ID from getTitle. Only versions that hold the pick are eligible; an explicit version must hold it. If unavailable, Play refuses rather than picking another track. Omit to keep default behavior. Send only if identity lists audioTrackId under startPlayback.",
+            "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.1"
+          },
+          "subtitleTrackId": {
+            "type": "string",
+            "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. Embedded text only for WebVTT delivery; no sidecar files or image conversion. Omit for no explicit selection. Send only if identity lists subtitleTrackId under startPlayback.",
+            "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
+          },
           "device": {
             "$ref": "#/components/schemas/DeviceStatement"
           }
@@ -2237,6 +2298,16 @@
             "type": "integer",
             "description": "Silent this long, the playback has ended for good; Play again starts where the app asks, else at the viewer's place."
           },
+          "selectedAudioTrackId": {
+            "type": "string",
+            "description": "The honored audio pick, present only when requested. For in-file the app must select its fileOrder; for in-stream it is the audio the server muxed. This is the planned track, not a device playback measurement.",
+            "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.1"
+          },
+          "selectedSubtitleTrackId": {
+            "type": "string",
+            "description": "The honored subtitle pick, present only when requested. Select its in-file fileOrder or render its external WebVTT link. The server never burns the pick into the picture.",
+            "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
+          },
           "streamStartMs": {
             "type": "integer",
             "description": "With hls only: the time on the version's own clock of the player's position 0. Version clock = player position + streamStartMs, for reports, chapters and startMs; a time before it is position 0."
@@ -2385,7 +2456,12 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the stream's sound; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the stream's sound; webvtt: the selected text subtitle is at link, outside the file or HLS; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
+          },
+          "link": {
+            "type": "string",
+            "description": "Only with webvtt: the playback-scoped path for the selected track. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
+            "example": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"
           },
           "fileOrder": {
             "type": [
@@ -2399,7 +2475,7 @@
               "string",
               "null"
             ],
-            "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a file beside the film, or with hls any track but the stream's sound, which this release can't send. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a track not carried by this playback. An in-file audio or text subtitle track may be requested on a new Play. Open: an app shows a value it doesn't know as converted, or by its action."
           }
         }
       },

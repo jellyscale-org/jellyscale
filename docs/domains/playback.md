@@ -20,7 +20,7 @@ Run media tools; write history rules.
 2. A media link opens one playback, carries no account credential, and stops working when its playback ends.
 3. A playback lives while its app reports. Silent for long enough, it has ended, and an ended playback never revives. Play then starts again at the viewer's place, with their picks, without an error.
 4. Refusal happens at Play, with a reason and what the viewer can do. A playback that has begun is not refused for something Play could have known.
-5. A plan offers only what the server can deliver now. Every track is listed as itself; one that can't be delivered carries its reason, and a pick is never played as another track.
+5. A plan offers only what the server can deliver now. Every track is listed as itself; one that can't be delivered carries its reason, and a pick is never played as another track. A Play with a track pick is refused rather than falling back to a version without that track. The answer identifies the pick and whether the app selects it in-file, receives the selected audio muxed in HLS, or renders a separate text subtitle.
 6. What a playback may fetch is decided by its stored plan, never by what a link or a request says.
 7. The picture is sent as it is when the device plays it. Otherwise only what the device can't handle is converted, and the picture is re-encoded last. A subtitle is drawn into the picture only for a player that can show none of it.
 8. Changing audio or subtitles never restarts or re-makes the picture.

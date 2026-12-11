@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -126,6 +127,33 @@ func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets sto
 		err = fmt.Errorf("%w: its result is missing", ErrUnreadable)
 	}
 	return track, fromStore(src.AssetStoreURI, err)
+}
+
+// OpenWebVTT opens the pinned copy's text track, using the existing shared
+// extraction pass on a cache miss. The send can outlive the wait for the job.
+func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, token string, index int) (io.ReadCloser, error) {
+	sources := library.Sources{Pool: jobs.Pool, Made: jobs.SegmentsURI}
+	source, found, err := sources.Source(waiting, titleID, copyID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || source.ETag != token || !slices.Contains(subtitles.TextTracks(source), index) {
+		return nil, ErrUnreadable
+	}
+	key := subtitles.WebVTTKey(source, index)
+	body, _, err := jobs.Segments.Open(sending, key, 0, "")
+	if !errors.Is(err, store.ErrNotFound) {
+		return body, err
+	}
+	job := subtitleJob{Key: subtitles.PassKey(source), Kind: "track", Item: titleID, Source: source.ID, Index: index}
+	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
+		return nil, err
+	}
+	body, _, err = jobs.Segments.Open(sending, key, 0, "")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrUnreadable
+	}
+	return body, err
 }
 
 // FetchSup makes sure PGS track index of src is in the asset store as a .sup

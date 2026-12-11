@@ -119,6 +119,7 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 				continue
 			}
 			state.keep[subtitles.Key(src, stream.Index)] = true
+			state.keep[subtitles.WebVTTKey(src, stream.Index)] = true
 			state.keep[subtitles.SupKey(src, stream.Index)] = true
 			state.keep[subtitles.ImageKey(src, stream.Index)] = true
 		}
@@ -167,7 +168,7 @@ func jobPrefix(kind, source string) string {
 func assetKind(key string) string {
 	parts := strings.Split(key, "/")
 	switch {
-	case parts[0] == "subtitles" && len(parts) == 4 && strings.HasSuffix(key, ".json"):
+	case parts[0] == "subtitles" && len(parts) == 4 && (strings.HasSuffix(key, ".json") || strings.HasSuffix(key, ".vtt")):
 		return "subtitles"
 	case parts[0] == "subtitles" && len(parts) == 4 && strings.HasSuffix(key, ".sup"):
 		return "sup"

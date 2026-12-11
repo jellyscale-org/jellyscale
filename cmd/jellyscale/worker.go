@@ -103,9 +103,6 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: made},
 		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
-		// shortcut: no asset is removed, since nothing yet keeps a job's assets from a delete; turn it on with
-		// the first task that makes assets and fences them.
-		NoAssetSweep: true,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -114,7 +111,7 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 			return files, nil
 		}}
 	var running sync.WaitGroup
-	running.Add(2)
+	running.Add(3)
 	go func() {
 		defer running.Done()
 		hub.Run(ctx)
@@ -122,6 +119,10 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 	go func() {
 		defer running.Done()
 		worker.Present(ctx, "worker", node.Made, transcode.LivenessHeartbeat())
+	}()
+	go func() {
+		defer running.Done()
+		worker.RunSubtitles(ctx)
 	}()
 	worker.Run(ctx)
 	running.Wait()
