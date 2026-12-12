@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // logged runs write with the default logger captured, and is its JSON lines.
@@ -62,27 +65,33 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 	cannot := versions(asked)
 	cannot[0].refusal = DeviceCannotPlay
 
+	expired, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
 	for _, each := range []struct {
 		name           string
 		askedVersion   string
 		all            []candidate
 		err            error
+		ctx            context.Context
 		version        string
 		reason         string
 		cause, fix     string
 		operatorChange bool
 	}{
-		{"every worker busy, the asked version named", asked, busy, MachinesBusy, asked, "machines-busy", workersBusy.why, workersBusy.fix, true},
-		{"too slow for the film", "", slow, MachinesTooSlow, asked, "machines-too-slow", tooSlow.why, tooSlow.fix, true},
-		{"a slow made location", "", store, CannotConvertNow, asked, "cannot-convert-now", storeSlow.why, storeSlow.fix, true},
-		{"a database that didn't answer", asked, nil, fmt.Errorf("reading copies: %w", &pgconn.PgError{Code: "08006"}), asked, "unavailable", databaseAway.why, databaseAway.fix, true},
-		{"a wait past its limit, not the database going away", "", nil, fmt.Errorf("reading copies: %w", context.DeadlineExceeded), "", "unavailable", "reading copies: context deadline exceeded", "", false},
-		{"an unreadable film", "", unreadable, FilmUnreadable, asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
-		{"a device that can't play it", "", cannot, DeviceCannotPlay, asked, "device-cannot-play", "device-cannot-play", "", false},
+		{"every worker busy, the asked version named", asked, busy, MachinesBusy, context.Background(), asked, "machines-busy", workersBusy.why, workersBusy.fix, true},
+		{"too slow for the film", "", slow, MachinesTooSlow, context.Background(), asked, "machines-too-slow", tooSlow.why, tooSlow.fix, true},
+		{"a slow made location", "", store, CannotConvertNow, context.Background(), asked, "cannot-convert-now", storeSlow.why, storeSlow.fix, true},
+		{"a database that didn't answer", asked, nil, fmt.Errorf("reading copies: %w", &pgconn.PgError{Code: "08006"}), context.Background(), asked, "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"a connection that ran out its wait", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", &net.OpError{Op: "dial", Err: context.DeadlineExceeded}), context.Background(), "", "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"a worker's lock not retaken within the wait", "", nil, fmt.Errorf("%w: %w", transcode.ErrLockWaitExpired, context.DeadlineExceeded), context.Background(), "", "unavailable", "a worker's lock was not retaken within the wait", "", false},
+		{"the request's own wait ran out", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", context.DeadlineExceeded), expired, "", "unavailable", "the request's wait ran out", "", false},
+		{"a wait inside the request ran out", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", context.DeadlineExceeded), context.Background(), "", "unavailable", "timed out while starting the playback", "", false},
+		{"an unreadable film", "", unreadable, FilmUnreadable, context.Background(), asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
+		{"a device that can't play it", "", cannot, DeviceCannotPlay, context.Background(), asked, "device-cannot-play", "device-cannot-play", "", false},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			request := Request{TitleID: title, VersionID: each.askedVersion}
-			lines := logged(t, func() { logRefused(request, each.all, each.err) })
+			lines := logged(t, func() { logRefused(each.ctx, request, each.all, each.err) })
 			if len(lines) != 1 {
 				t.Fatalf("%d lines, want one: %v", len(lines), lines)
 			}
@@ -113,7 +122,7 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 // refused Play to log.
 func TestAPlayNobodyWaitsForIsNotLoggedAsRefused(t *testing.T) {
 	for _, err := range []error{context.Canceled, fmt.Errorf("a plan that won't marshal")} {
-		if lines := logged(t, func() { logRefused(Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
+		if lines := logged(t, func() { logRefused(context.Background(), Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
 			t.Errorf("%v: logged %v", err, lines)
 		}
 	}

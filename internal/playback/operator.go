@@ -3,11 +3,18 @@ package playback
 import (
 	"context"
 	"errors"
+	"io"
+	"io/fs"
 	"log/slog"
+	"net"
 	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // cause is what the operator's log says of a refused Play or a mid-play end:
@@ -32,6 +39,9 @@ var (
 	capTooLow          = cause{"the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
 	capSoundNotPlayed  = cause{"the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
 	capNotReencoded    = cause{"the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed"}
+	lockWaitExpired    = cause{"a worker's lock was not retaken within the wait", ""}
+	requestWaitRanOut  = cause{"the request's wait ran out", ""}
+	timedOutStarting   = cause{"timed out while starting the playback", ""}
 )
 
 // admissionCause is why Making refused a conversion, by its reason.
@@ -86,14 +96,15 @@ func causeOf(refusal Refusal) cause {
 // refused (the asked one first), the reason the app was given, the cause and
 // the fix. Its time is the record's. A database that didn't answer is named
 // though the app is told only to retry; a wait that ran out for another reason
-// keeps that reason as its cause. A viewer who went away is no refusal.
-func logRefused(request Request, all []candidate, err error) {
+// is told by a fixed phrase, never by the error's own text. A viewer who went
+// away is no refusal.
+func logRefused(ctx context.Context, request Request, all []candidate, err error) {
 	var refusal Refusal
 	if !errors.As(err, &refusal) {
 		if db.IsAway(err) {
 			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, databaseAway)
 		} else if errors.Is(err, context.DeadlineExceeded) {
-			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, cause{why: err.Error()})
+			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, timeoutCause(ctx, err))
 		}
 		return
 	}
@@ -111,6 +122,42 @@ func logRefused(request Request, all []candidate, err error) {
 		}
 	}
 	logPlayRefused(request.TitleID, version, refusal, why)
+}
+
+// timeoutCause is the fixed cause of a wait that ran out, told by what kind
+// of wait it was. The error's own text is never read into the log: it can
+// carry hosts and wrapper detail.
+func timeoutCause(ctx context.Context, err error) cause {
+	switch {
+	case connectionTimedOut(err):
+		return databaseAway
+	case errors.Is(err, transcode.ErrLockWaitExpired):
+		return lockWaitExpired
+	case ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return requestWaitRanOut
+	}
+	return timedOutStarting
+}
+
+// connectionTimedOut says whether err is a database connection error carrying
+// the deadline. db.IsAway declines every error that wraps a deadline, so the
+// connection shapes it names are looked for again here.
+func connectionTimedOut(err error) bool {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return false // A file's error is never the database's, as in db.IsAway.
+	}
+	var connectErr *pgconn.ConnectError
+	var opErr *net.OpError
+	if errors.As(err, &connectErr) || errors.As(err, &opErr) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return strings.HasPrefix(pgErr.Code, "08") || (strings.HasPrefix(pgErr.Code, "57") && pgErr.Code != "57014")
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		strings.Contains(err.Error(), "conn closed")
 }
 
 func logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {

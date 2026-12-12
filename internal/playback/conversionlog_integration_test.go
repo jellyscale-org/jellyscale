@@ -52,8 +52,9 @@ const (
 // logs queued by the stream replica and active on the worker that holds it. The
 // next playback of the made film logs reuse and queues no job, and the made film
 // never logs falling behind. A conversion that stops making film logs falling
-// behind only on the report that ends it, not on the live reports before it
-// while film is still ahead of the viewer.
+// behind on the first live report it is behind on, no more while film stays
+// buffered ahead of the viewer, once more after a recovery and falling behind
+// afresh, and once more on the report that ends it.
 // No record holds a credential, a link's secret, or who watched.
 func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy := started(t, map[string][]byte{
@@ -126,23 +127,32 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy.worker.Terminate()
 	deploy.reportedLive(behind.ID, 0)
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
-	for position := int64(0); ; position += 15_000 {
-		if position > 120_000 {
-			t.Fatal("the playback never ended though nothing more was made")
-		}
-		got := deploy.report(deploy.credential, behind.ID, position)
-		if got.status == http.StatusGone {
-			break
-		}
-		if got.status != http.StatusNoContent {
-			t.Fatalf("report at %d ms: %d %s", position, got.status, got.body)
-		}
-		if warned := deploy.recordsFor(fallingBehind, behind.ID); len(warned) != 0 {
-			t.Fatalf("%d falling-behind records on a live report at %d ms, want none while film is still ahead: %v", len(warned), position, warned)
+	// The first report more than the slack behind warns while the playback is
+	// still live and buffered; later buffered reports behind warn nothing more.
+	for _, position := range []int64{0, 2_000, 4_000} {
+		deploy.reportedLive(behind.ID, position)
+		if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 1 {
+			t.Fatalf("%d falling-behind records after the live report at %d ms, want the first warning only: %v", len(got), position, got)
 		}
 	}
+	// A spanned report that kept up is a recovery: falling behind afresh while
+	// still buffered warns again, once.
+	deploy.sql(`UPDATE playbacks SET made_ms = 0, made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
+	deploy.reportedLive(behind.ID, 4_000)
 	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 1 {
-		t.Fatalf("%d falling-behind records when the playback ended, want the one on the ending report", len(got))
+		t.Fatalf("%d falling-behind records on the recovering report, want still one", len(got))
+	}
+	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '60 seconds' WHERE id = $1::uuid`, behind.ID)
+	deploy.reportedLive(behind.ID, 4_000)
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
+		t.Fatalf("%d falling-behind records after falling behind afresh, want two", len(got))
+	}
+	// Under the window ahead the next report ends the playback, and warns again.
+	if got := deploy.report(deploy.credential, behind.ID, 6_000); got.status != http.StatusGone {
+		t.Fatalf("report at 6000 ms: %d %s, want the playback ended", got.status, got.body)
+	}
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 3 {
+		t.Fatalf("%d falling-behind records when the playback ended, want the two live warnings and the ending one", len(got))
 	}
 	record := deploy.recordsFor(fallingBehind, behind.ID)[0]
 	if record["job"] == float64(0) || record["item"] == "" || record["spec"] == "" {
