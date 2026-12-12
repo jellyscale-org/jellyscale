@@ -464,7 +464,8 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	}
 	src.Streams = append(reading.Streams(), besideStreams...)
 	for _, stream := range src.Streams {
-		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
+		if stream.Type == "Subtitle" && (key == subtitles.Key(src, stream.Index) || key == subtitles.WebVTTKey(src, stream.Index) ||
+			key == subtitles.SupKey(src, stream.Index) || key == subtitles.ImageKey(src, stream.Index)) {
 			return true, nil
 		}
 	}

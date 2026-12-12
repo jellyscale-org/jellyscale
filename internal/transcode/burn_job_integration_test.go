@@ -49,11 +49,12 @@ func TestWorkerBurnsTheTrackOrFailsTheJob(t *testing.T) {
 	bad := 1
 	r.spec.Subtitle = &bad
 	r.hash = r.spec.Hash()
-	began := time.Now()
+	// fetch bounds the wait itself, so a job that never fails fails here
+	// however slow the runner is, instead of on how fast it failed.
 	_, err = r.fetch(t, j, psid(1), 0)
 	var failed FailedError
-	if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "subtitle track 1") || time.Since(began) > 20*time.Second {
-		t.Fatalf("after %s: %v", time.Since(began), err)
+	if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "subtitle track 1") {
+		t.Fatalf("a track that cannot be read: %v", err)
 	}
 	waitFor(t, "no ffmpeg to be left", 10*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
 

@@ -78,7 +78,7 @@ func TestAJobWrittenWithNoVersionCountsAsVersion4(t *testing.T) {
 		t.Errorf("a helper row with no version: %v", err)
 	}
 
-	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots) VALUES ('w', 2)"); err != nil {
+	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots) VALUES (1099511627776, 1099511627776, 'w', 2)"); err != nil {
 		t.Fatal(err)
 	}
 	w := &Worker{Pool: r.pool, ID: "w"}
@@ -109,7 +109,7 @@ func TestAWorkerNeverClaimsAJobOfAnotherVersion(t *testing.T) {
 			r := newRig(t, nil)
 			id := r.insertQueued(t, anotherVersion, tc.age, tc.helper)
 			// Slots to spare, so that a helper would be claimable.
-			if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots) VALUES ('w', 4)"); err != nil {
+			if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots) VALUES (1099511627776, 1099511627776, 'w', 4)"); err != nil {
 				t.Fatal(err)
 			}
 			w := &Worker{Pool: r.pool, ID: "w"}
@@ -187,7 +187,7 @@ func TestAHelperRecordsTheVersionOfTheJobItHelps(t *testing.T) {
 
 func (r *rig) insertNode(t *testing.T, id string, slots, version int) {
 	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (id, slots, output_version) VALUES ($1, $2, $3)", id, slots, version); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots, output_version) VALUES (1099511627776, 1099511627776, $1, $2, $3)", id, slots, version); err != nil {
 		t.Fatalf("a node of version %d: %v", version, err)
 	}
 }

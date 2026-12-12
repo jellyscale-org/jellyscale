@@ -32,7 +32,7 @@ const sharedCapacity = 2.72
 // addHelperlessNode is a worker whose jobs ask for no helpers.
 func (r *rig) addHelperlessNode(t *testing.T, id string, cores float64) {
 	t.Helper()
-	r.insertNodeRow(t, id, playback.OutputVersion, fmt.Sprintf("INSERT INTO transcode_nodes (id, roles, cores, no_helpers, output_version) VALUES ($1, 'worker', %v, true, $2)", cores))
+	r.insertNodeRow(t, id, playback.OutputVersion, fmt.Sprintf("INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, cores, no_helpers, output_version) VALUES (1099511627776, 1099511627776, $1, 'worker', %v, true, $2)", cores))
 }
 
 func (r *rig) refusal(t *testing.T, spec playback.Spec, device string) (reason, text string) {

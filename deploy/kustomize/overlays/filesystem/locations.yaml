@@ -1,0 +1,24 @@
+# The worker and stream pods mount both volumes at the same paths.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: any
+spec:
+  template:
+    spec:
+      containers:
+        - name: jellyscale
+          volumeMounts:
+            - name: films
+              mountPath: /films
+              readOnly: true
+            - name: made
+              mountPath: /made
+      volumes:
+        - name: films
+          persistentVolumeClaim:
+            claimName: jellyscale-films
+            readOnly: true
+        - name: made
+          persistentVolumeClaim:
+            claimName: jellyscale-made

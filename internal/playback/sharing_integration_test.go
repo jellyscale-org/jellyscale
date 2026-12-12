@@ -15,7 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -433,9 +433,16 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	if cause := deploy.slowCauseOf(); cause != "store" {
 		t.Errorf("spec_generations.slow_cause = %q, want store", cause)
 	}
+	titleID := request["titleId"]
+	versionID := deploy.onlyVersion(deploy.filmID("Store Tide")).ID
+	deploy.wantFix(deploy.wantLogged("a playback ended mid-film", map[string]any{"playback": playing.ID, "title": titleID, "version": versionID,
+		"reason": "conversion-stopped", "position_ms": stoppedPos,
+		"cause": "the conversion fell behind real time: the made location could not keep up"}))
 	// Immediate Play answers cannot-convert-now, NEVER machines-too-slow.
 	wantRefused(t, "Play while made store is slow", deploy.play(deploy.credential, request),
 		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+	deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{"title": titleID, "version": versionID,
+		"reason": "cannot-convert-now", "cause": "the made location could not keep up"}))
 
 	// Once the made store recovers and the store slow window passes, Play admits again.
 	mode.Store(0)
@@ -449,6 +456,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	lastSeg := deploy.segment(again, names[len(names)-1])
 	wantRefused(t, "segment whose made-store PUT was refused", lastSeg, http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "report after refused PUT", deploy.report(deploy.credential, again.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	deploy.wantFix(deploy.wantLogged("a playback ended mid-film", map[string]any{"playback": again.ID, "title": titleID, "reason": "conversion-stopped"}))
 	wantRefused(t, "Play after refused made-store PUT", deploy.play(deploy.credential, request),
 		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 }
@@ -484,7 +492,10 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
 		t.Fatalf("initial report: %d %s", got.status, got.body)
 	}
-	// Stop ffmpeg so no further segments are made while waiting past both silence (3 s) and the 20 s fall-behind window.
+	// Stop ffmpeg so no further segments are made, then age the last report
+	// past the 3 s silence and the made anchor past the 20 s fall-behind
+	// window, so both ends are already reached when the late report is
+	// judged and the absence checks below cannot run before the window.
 	pids := childFFmpegPIDs(deploy.worker.PID())
 	for _, pid := range pids {
 		_ = syscall.Kill(pid, syscall.SIGSTOP)
@@ -494,7 +505,9 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 			_ = syscall.Kill(pid, syscall.SIGCONT)
 		}
 	})
-	time.Sleep(22 * time.Second)
+	deploy.sql(`UPDATE playbacks SET reported_at = now() - interval '1 minute',
+		made_at = now() - interval '1 minute', made_ms = COALESCE(made_ms, 0)
+		WHERE id = $1::uuid`, playing.ID)
 
 	wantRefused(t, "report after silent end", deploy.report(deploy.credential, playing.ID, 0),
 		http.StatusGone, "playback-ended", "play-again")
@@ -549,12 +562,11 @@ func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
 }
 
 // Two 1.65-core workers at 0.60x each keep an HDR film (cost 2.0, share 1.30)
-// up together (1.20x). A newcomer (SDR cost 1.4 <= 1.65) takes room from Film A's
-// helper on W2 without stopping Film A's own job on W1; Film A alone on W1 (0.60x)
-// falls behind at real 10 s report cadence and ends before freeze; while the
-// newcomer holds W2, Play answers machines-busy; once the newcomer leaves, Play
-// resumes Film A at its last place with stored segments intact.
-func TestGiveUpStopsOnlyHelpersAndResumesAtLastPlaceWhenRoomReturns(t *testing.T) {
+// up together (1.20x). Film A alone on W1 (0.60x) would fall behind, so its
+// helper on W2 is what its next 20 s depend on: a newcomer (SDR cost 1.4 <= 1.65)
+// is refused machines-busy rather than given that room, Film A plays on with its
+// helper, and once Film A ends the newcomer plays.
+func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Giveup Film (2004).mp4":   hdr360(t, "navy", 80),
 		"Newcomer Film (2004).mp4": sdr360(t, "olive", 80),
@@ -564,74 +576,89 @@ func TestGiveUpStopsOnlyHelpersAndResumesAtLastPlaceWhenRoomReturns(t *testing.T
 	filmA := deploy.filmID("Giveup Film")
 	filmB := deploy.filmID("Newcomer Film")
 	reqA := map[string]any{"titleId": filmA, "device": mp4Browser()}
+	reqB := map[string]any{"titleId": filmB, "device": mp4Browser()}
 
 	playingA := deploy.playedConverted(reqA)
-	namesA := deploy.segmentNames(playingA)
 	// Build 28 s of contiguous buffer (init + segments 0..6) while both workers share Film A.
-	deploy.waitForSegments(playingA, namesA, 7)
+	deploy.waitForSegments(playingA, deploy.segmentNames(playingA), 7)
 
-	// Newcomer plays Film B (cost 1.4, fits alone on the partner worker): must take helper room only.
 	secondUser := deploy.signInSecondPerson()
-	playingB := deploy.playedConvertedAs(secondUser, map[string]any{"titleId": filmB, "device": mp4Browser()})
-	if got := deploy.segment(playingB, deploy.segmentNames(playingB)[1]); got.status != http.StatusOK {
-		t.Fatalf("newcomer first segment: %d %s", got.status, got.body)
-	}
-	// Film A's own job must not have been cancelled by the newcomer.
-	if cancelledOwn := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT helper AND state = 'cancelled' AND COALESCE(spec->>'ToneMap', '') <> ''`); cancelledOwn != 0 {
-		t.Errorf("newcomer cancelled %d of Film A's own jobs, want 0", cancelledOwn)
+	refused := deploy.play(secondUser, reqB)
+	wantRefused(t, "newcomer while Film A depends on its helper", refused, http.StatusServiceUnavailable, "machines-busy", "retry")
+	if cancelled := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'cancelled'`); cancelled != 0 {
+		t.Errorf("the newcomer's refusal cancelled %d of Film A's jobs, want 0", cancelled)
 	}
 
-	// Keep newcomer alive while driving Film A's real 10 s reports: alone at 0.60x, A falls behind and ends before freeze.
-	var stoppedPos int64
-	var stopped bool
-	for pos := int64(0); pos <= 60000; pos += 10000 {
-		_ = deploy.report(secondUser, playingB.ID, 0)
-		ans := deploy.report(deploy.credential, playingA.ID, pos)
-		if ans.status == http.StatusGone {
-			wantRefused(t, "Film A after losing helper", ans, http.StatusGone, "conversion-stopped", "play-again")
-			stoppedPos = pos
-			stopped = true
-			break
-		}
-		if ans.status != http.StatusNoContent {
-			t.Fatalf("Film A report at %dms: %d %s", pos, ans.status, ans.body)
-		}
-		time.Sleep(10 * time.Second)
+	// Film A plays on with its helper: its report is answered as playing, and both its jobs run.
+	if ans := deploy.report(deploy.credential, playingA.ID, 0); ans.status != http.StatusNoContent {
+		t.Fatalf("Film A report: %d %s", ans.status, ans.body)
 	}
-	if !stopped {
-		t.Fatal("Film A did not end after losing its helper worker")
-	}
-	if madeAtEnd := deploy.madeMsOf(playingA.ID); madeAtEnd <= stoppedPos {
-		t.Errorf("Film A ended at %dms with made_ms=%dms; want made_ms > position", stoppedPos, madeAtEnd)
+	if running := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND COALESCE(spec->>'ToneMap', '') <> ''`); running < 2 {
+		t.Errorf("Film A runs %d jobs after the newcomer's refusal, want its own job and its helper", running)
 	}
 
-	// While newcomer still holds the partner worker, Play for Film A answers machines-busy with Retry-After.
-	busyAns := deploy.play(deploy.credential, reqA)
-	wantRefused(t, "Film A while newcomer holds partner", busyAns, http.StatusServiceUnavailable, "machines-busy", "retry")
-	if retryAfter(busyAns) < 1 {
-		t.Errorf("machines-busy Retry-After = %q, want >= 1", busyAns.header.Get("Retry-After"))
+	// Film A ends: room returns and the newcomer plays.
+	if got := deploy.end(deploy.credential, playingA.ID); got.status != http.StatusNoContent {
+		t.Fatalf("end Film A: %d %s", got.status, got.body)
 	}
-
-	// Snapshot stored segment files before resuming.
-	beforeFiles := storedSegmentNames(t, deploy.madePath())
-
-	// Newcomer ends: room returns and Film A resumes at its last reported place.
-	if got := deploy.end(secondUser, playingB.ID); got.status != http.StatusNoContent {
-		t.Fatalf("end Film B: %d %s", got.status, got.body)
-	}
-	servertest.WaitUntil(t, "Film B job to finish stopping", func() bool {
+	servertest.WaitUntil(t, "Film A's jobs to finish stopping", func() bool {
 		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
 	})
-	resumed := deploy.playedConverted(reqA)
-	if resumed.StartMs != stoppedPos {
-		t.Errorf("resumed Film A startMs = %d, want last reported place %d", resumed.StartMs, stoppedPos)
+	playingB := deploy.playedConvertedAs(secondUser, reqB)
+	if got := deploy.segment(playingB, deploy.segmentNames(playingB)[1]); got.status != http.StatusOK {
+		t.Fatalf("newcomer first segment once Film A ended: %d %s", got.status, got.body)
 	}
-	afterFiles := storedSegmentNames(t, deploy.madePath())
-	for _, f := range beforeFiles {
-		if !containsStr(afterFiles, f) {
-			t.Errorf("stored segment %s disappeared across give-up and resume", f)
+}
+
+// A playback that fell behind and ended (its worker gone, its span aged in its
+// row, as the other fall-behind checks force it) is played again from the last
+// place it reported, and the pieces made before the end are still there.
+func TestPlayResumesAtTheLastPlaceAfterAFallBehindEnd(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Resume Film (2004).mp4": sdr360(t, "teal", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	request := map[string]any{"titleId": deploy.filmID("Resume Film"), "device": mp4Browser()}
+	playing := deploy.playedConverted(request)
+	deploy.waitForSegments(playing, deploy.segmentNames(playing), 2)
+	deploy.worker.Terminate()
+
+	deploy.reportedLive(playing.ID, 0)
+	streamStart := int64(0)
+	if playing.StreamStartMs != nil {
+		streamStart = *playing.StreamStartMs
+	}
+	stoppedPos := streamStart + max(deploy.madeMsOf(playing.ID)-4_000, 0)
+	// The span is aged; the report's own move from 0 records the place, as a player's would.
+	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
+	wantRefused(t, "report of a playback fallen behind", deploy.report(deploy.credential, playing.ID, stoppedPos), http.StatusGone, "conversion-stopped", "play-again")
+	before := storedSegmentNames(t, deploy.madePath())
+
+	deploy.anotherWorker()
+	resumed := deploy.playedConverted(request)
+	if resumed.StartMs != stoppedPos {
+		t.Errorf("played again from %d ms, want the last reported place %d", resumed.StartMs, stoppedPos)
+	}
+	after := storedSegmentNames(t, deploy.madePath())
+	for _, name := range before {
+		if !slices.Contains(after, name) {
+			t.Errorf("stored piece %s disappeared across the end and the replay", name)
 		}
 	}
+}
+
+// storedSegmentNames are the pieces kept under the made location's root, sorted.
+func storedSegmentNames(t *testing.T, root string) []string {
+	t.Helper()
+	var names []string
+	_ = filepath.WalkDir(filepath.Join(root, "segments"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".mp4") {
+			rel, _ := filepath.Rel(root, p)
+			names = append(names, rel)
+		}
+		return nil
+	})
+	slices.Sort(names)
+	return names
 }
 
 func childFFmpegPIDs(parentPID int) []int {
@@ -661,27 +688,4 @@ func childFFmpegPIDs(parentPID int) []int {
 		}
 	}
 	return pids
-}
-
-func storedSegmentNames(t *testing.T, root string) []string {
-	t.Helper()
-	var names []string
-	_ = filepath.WalkDir(filepath.Join(root, "segments"), func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".mp4") {
-			rel, _ := filepath.Rel(root, p)
-			names = append(names, rel)
-		}
-		return nil
-	})
-	sort.Strings(names)
-	return names
-}
-
-func containsStr(list []string, target string) bool {
-	for _, s := range list {
-		if s == target {
-			return true
-		}
-	}
-	return false
 }

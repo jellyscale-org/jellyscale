@@ -339,7 +339,9 @@ func (r *rig) startWorker(t *testing.T, change func(*Worker)) (stop func()) {
 		// D-064: what a worker counts is the lesser of the CPUs it may use and its ceiling, and it learns from its
 		// jobs. The rig's workers have a kernel of their own that shows 64 idle CPUs, so that a test's declared figure is the
 		// figure on any host and no sample moves it; the checks of learning set theirs.
-		Kernel: &fakeKernel{cpus: 64}}
+		Kernel: &fakeKernel{cpus: 64},
+		// Budgets of their own, so that what a check admits is the same on any host, whatever kernel a check sets.
+		MemoryBudget: 64 << 30, ScratchBudget: 1 << 40}
 	// A job costing more cores than the two (a 4K AV1 HDR fallback costs 2.6) is refused by a worker that declares fewer.
 	if r.spec.Item != "" {
 		if cost := r.spec.Cost(); cost > float64(w.Slots) {

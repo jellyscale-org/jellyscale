@@ -1,0 +1,301 @@
+// The operator log the gates read: a conversion's life by its job. The
+// stream replica queues a job ("a conversion job was queued", naming the
+// playback) or joins a playback to one; a worker claims it ("transcode
+// started", naming the worker that holds it and whether it copies or
+// re-encodes); the job ends ("transcode ended", "interrupted", "failed"); and
+// a playback falling behind is warned by name. A worker that dies logs no
+// end: its job's lease lapses and the playback's next request queues a new
+// job, under a new id, that another worker starts. Against a disposable
+// server the log is that server's own output, its lines prefixed with the
+// role's label ("worker-1  | …") and a pid= line per worker; against a
+// deployment it is the log the operator collected. Nothing here is written
+// to a result beyond what the gates' own details count.
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	msgJobQueued  = "a conversion job was queued"
+	msgJobJoined  = "a playback joined a conversion job"
+	msgJobStarted = "transcode started"
+	msgJobFailed  = "transcode failed"
+	msgJobSlow    = "transcode is slower than real time, so playback will stall"
+)
+
+// jobEnds are the records after which a job holds nothing: it finished,
+// was stopped, or failed.
+var jobEnds = map[string]bool{
+	"transcode ended": true, "transcode interrupted": true, msgJobFailed: true,
+	"transcode has nothing left to make": true,
+}
+
+// behindPrefixes begin the playback service's falling-behind warnings, each
+// naming its playback.
+var behindPrefixes = []string{"a conversion is falling behind real time", "a conversion fell behind real time"}
+
+// logRecord is one log line, cut down to the keys the gates read.
+type logRecord struct {
+	Label  string // The devserver role label ("worker-1"), or "".
+	Msg    string
+	Fields map[string]string
+}
+
+var (
+	labelPrefix = regexp.MustCompile(`^(worker(?:-[0-9]+)?|api|stream)\s*\|`)
+	pidLine     = regexp.MustCompile(`^(worker(?:-[0-9]+)?) pid=([0-9]+) start=(\S+)(?: rig-slow-worker: on)?$`)
+	textField   = regexp.MustCompile(`\b(job|worker|playback|helper|spec|copy|fault)=("[^"]*"|\S+)`)
+)
+
+// parseLogText cuts every log line into its record: the devserver label when
+// the line carries one, the message, and the job keys. The server logs JSON
+// records; a collected deployment log may be the text handler's instead, and
+// both cut the same way.
+func parseLogText(text string) []logRecord {
+	var records []logRecord
+	for _, line := range strings.Split(text, "\n") {
+		body := strings.TrimSpace(line)
+		label := ""
+		if match := labelPrefix.FindStringSubmatch(body); match != nil {
+			label = match[1]
+			body = strings.TrimSpace(body[len(match[0]):])
+		}
+		record, ok := parseJSONLine(body)
+		if !ok {
+			record, ok = parseTextLine(body)
+		}
+		if ok {
+			record.Label = label
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
+// parseJSONLine reads one JSON record's keys in their JSON types: job a
+// number, helper and copy booleans, the rest strings.
+func parseJSONLine(body string) (logRecord, bool) {
+	if !strings.HasPrefix(body, "{") {
+		return logRecord{}, false
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		return logRecord{}, false
+	}
+	msg, _ := decoded["msg"].(string)
+	if msg == "" {
+		return logRecord{}, false
+	}
+	record := logRecord{Msg: msg, Fields: map[string]string{}}
+	for key, value := range decoded {
+		switch typed := value.(type) {
+		case string:
+			record.Fields[key] = typed
+		case float64:
+			record.Fields[key] = strconv.FormatInt(int64(typed), 10)
+		case bool:
+			record.Fields[key] = strconv.FormatBool(typed)
+		}
+	}
+	return record, true
+}
+
+// parseTextLine reads one text-handler record. A value the handler quoted
+// is unquoted; the keys read here never hold spaces of their own.
+func parseTextLine(body string) (logRecord, bool) {
+	at := strings.Index(body, "msg=")
+	if at < 0 {
+		return logRecord{}, false
+	}
+	rest := body[at+len("msg="):]
+	msg := ""
+	if strings.HasPrefix(rest, `"`) {
+		if end := strings.Index(rest[1:], `"`); end >= 0 {
+			msg = rest[1 : 1+end]
+		}
+	} else if fields := strings.Fields(rest); len(fields) > 0 {
+		msg = fields[0]
+	}
+	if msg == "" {
+		return logRecord{}, false
+	}
+	record := logRecord{Msg: msg, Fields: map[string]string{}}
+	for _, match := range textField.FindAllStringSubmatch(body, -1) {
+		record.Fields[match[1]] = strings.Trim(match[2], `"`)
+	}
+	return record, true
+}
+
+// readLogs reads every log file the operator named, whole: a gate's log is
+// its own run's, and the files are small beside a run's hours.
+func readLogs(paths []string) (string, error) {
+	var text strings.Builder
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		text.Write(body)
+		text.WriteByte('\n')
+	}
+	return text.String(), nil
+}
+
+// startedProcess is a worker process as devserver started it: its pid and
+// the kernel's start time of that pid, which tells it from a later process
+// the kernel gave the same pid.
+type startedProcess struct {
+	PID   int
+	Start string
+}
+
+// workerPIDs reads the devserver's own pid= lines: each worker's label
+// ("worker-1") against the process devserver last started under it —
+// systemd-run's when the worker is capped, which the killer resolves from
+// there. A respawned worker prints a new line; the latest one stands.
+func workerPIDs(text string) map[string]startedProcess {
+	pids := map[string]startedProcess{}
+	for _, line := range strings.Split(text, "\n") {
+		if match := pidLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+			if pid, err := strconv.Atoi(match[2]); err == nil {
+				pids[match[1]] = startedProcess{PID: pid, Start: match[3]}
+			}
+		}
+	}
+	return pids
+}
+
+// jobHolder is the worker holding one job, as its start record says.
+type jobHolder struct {
+	JobID  string
+	Worker string // The claiming worker's replica id.
+	Label  string // Its devserver label, when the log names it.
+	Spec   string // The spec it makes: the version, picks and settings.
+	Copy   bool   // Whether it copies the picture rather than re-encoding it.
+	Found  bool
+}
+
+// playbackJobs is every job the log ties to playbackID: queued for it or
+// joined by it.
+func playbackJobs(records []logRecord, playbackID string) map[string]bool {
+	jobs := map[string]bool{}
+	for _, record := range records {
+		if (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && record.Fields["playback"] == playbackID {
+			jobs[record.Fields["job"]] = true
+		}
+	}
+	return jobs
+}
+
+// currentHolder is the worker holding playbackID's conversion now: the last
+// host start (never a helper's) of a job of that playback with no end
+// record after it. A seek's newer job, or the same job started again
+// elsewhere, replaces an earlier holder; a job that ended holds nothing.
+func currentHolder(records []logRecord, playbackID string) jobHolder {
+	jobs := playbackJobs(records, playbackID)
+	var holder jobHolder
+	for _, record := range records {
+		job := record.Fields["job"]
+		switch {
+		case !jobs[job]:
+		case record.Msg == msgJobStarted && record.Fields["helper"] != "true":
+			holder = jobHolder{JobID: job, Worker: record.Fields["worker"], Label: record.Label,
+				Spec: record.Fields["spec"], Copy: record.Fields["copy"] == "true", Found: true}
+		case jobEnds[record.Msg] && holder.Found && job == holder.JobID:
+			holder = jobHolder{}
+		}
+	}
+	return holder
+}
+
+// takeover is the host start, among records[from:] (those logged after the
+// kill), of a job of playbackID — the killed one restarted or a new one
+// under a new id — by a worker other than the killed one, making the same
+// spec. A respawn of the killed worker under its devserver label is not
+// spare capacity and is not one.
+func takeover(records []logRecord, from int, playbackID string, killed jobHolder) jobHolder {
+	jobs := playbackJobs(records, playbackID)
+	for _, record := range records[min(from, len(records)):] {
+		if record.Msg != msgJobStarted || record.Fields["helper"] == "true" || !jobs[record.Fields["job"]] {
+			continue
+		}
+		worker := record.Fields["worker"]
+		if worker == "" || worker == killed.Worker || (killed.Label != "" && record.Label == killed.Label) {
+			continue
+		}
+		if killed.Spec != "" && record.Fields["spec"] != killed.Spec {
+			continue
+		}
+		return jobHolder{JobID: record.Fields["job"], Worker: worker, Label: record.Label,
+			Spec: record.Fields["spec"], Copy: record.Fields["copy"] == "true", Found: true}
+	}
+	return jobHolder{}
+}
+
+// filmFailed says whether records[from:] hold a failure of a job of
+// playbackID that the worker blamed on the film: the source could not be
+// made again, which no spare worker mends.
+func filmFailed(records []logRecord, from int, playbackID string) bool {
+	jobs := playbackJobs(records, playbackID)
+	for _, record := range records[min(from, len(records)):] {
+		if record.Msg == msgJobFailed && jobs[record.Fields["job"]] && strings.HasPrefix(record.Fields["fault"], "the film") {
+			return true
+		}
+	}
+	return false
+}
+
+// coldReencode says why playbackID's conversion is not a cold re-encode,
+// or "" when it is: a job was queued for it (not joined: a joined job was
+// someone else's, warm) and its host start re-encodes the picture.
+func coldReencode(records []logRecord, playbackID string) string {
+	queued := map[string]bool{}
+	for _, record := range records {
+		if record.Msg == msgJobQueued && record.Fields["playback"] == playbackID {
+			queued[record.Fields["job"]] = true
+		}
+	}
+	if len(queued) == 0 {
+		return "warm"
+	}
+	for _, record := range records {
+		if record.Msg == msgJobStarted && record.Fields["helper"] != "true" && queued[record.Fields["job"]] {
+			if record.Fields["copy"] == "true" {
+				return "copy"
+			}
+			return ""
+		}
+	}
+	return "never-started"
+}
+
+// behindWarnings counts, among records[from:], the falling-behind warnings
+// of the given playbacks and the slower-than-real-time warnings of their
+// jobs: what the run's own streams were told, and nothing of anyone else's.
+func behindWarnings(records []logRecord, from int, playbacks map[string]bool) int {
+	jobs := map[string]bool{}
+	for playback := range playbacks {
+		for job := range playbackJobs(records, playback) {
+			jobs[job] = true
+		}
+	}
+	count := 0
+	for _, record := range records[min(from, len(records)):] {
+		switch {
+		case record.Msg == msgJobSlow && jobs[record.Fields["job"]]:
+			count++
+		case playbacks[record.Fields["playback"]]:
+			for _, prefix := range behindPrefixes {
+				if strings.HasPrefix(record.Msg, prefix) {
+					count++
+				}
+			}
+		}
+	}
+	return count
+}

@@ -1,0 +1,33 @@
+# Each bucket's key, from secrets you make. The films key: s3:ListBucket and
+# s3:GetObject only. The made key: those, s3:PutObject and s3:DeleteObject — the
+# worker's sweep deletes expired made pieces, and fails without the delete.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: any
+spec:
+  template:
+    spec:
+      containers:
+        - name: jellyscale
+          env:
+            - name: JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-films-key
+                  key: access-key-id
+            - name: JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-films-key
+                  key: secret-access-key
+            - name: JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-made-key
+                  key: access-key-id
+            - name: JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-made-key
+                  key: secret-access-key

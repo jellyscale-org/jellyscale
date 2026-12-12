@@ -13,10 +13,6 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// failureMemory is past the engine's own memory of a failed job, 30 s: a
-// failure of the file must outlive it.
-const failureMemory = 31 * time.Second
-
 // A copy whose job fails for the film's own reason ends its playback, which its
 // report says, and the next Play tries once more. When that fails too, Play
 // refuses the film as one the device can't play, until an hour has passed since

@@ -131,7 +131,9 @@ type liveJob struct {
 	fallback    bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
 	provisional bool // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
 	cost        float64
-	progress    *progress
+	// memory and scratch are what the job holds of the worker's budgets.
+	memory, scratch int64
+	progress        *progress
 }
 
 // track notes that the worker runs the job, from the moment it claims it
@@ -143,21 +145,25 @@ func (w *Worker) track(job claimed) *progress {
 		w.live = map[int64]liveJob{}
 	}
 	p := &progress{now: time.Now, began: time.Now()}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: job.Spec.Cost(), progress: p}
+	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: job.Spec.Cost(),
+		memory: memory, scratch: scratch, progress: p}
 	return p
 }
 
-// holding is the cores and the copies of the jobs the worker runs now.
-func (w *Worker) holding() (cores float64, copies int) {
+// holding is the cores, the copies, the memory and the scratch of the jobs the worker runs now.
+func (w *Worker) holding() (cores float64, copies int, memory, scratch int64) {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
 		cores += job.cost
+		memory += job.memory
+		scratch += job.scratch
 		if job.copied {
 			copies++
 		}
 	}
-	return cores, copies
+	return cores, copies, memory, scratch
 }
 
 func (w *Worker) untrack(id int64) {
@@ -216,7 +222,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(pausedDesc, prometheus.GaugeValue, job.progress.pausedValue(), name)
 	}
 	w.liveMu.Unlock()
-	busy, _ := w.holding()
+	busy, _, _, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}

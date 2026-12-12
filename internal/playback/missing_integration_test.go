@@ -3,11 +3,42 @@
 package playback_test
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/place"
+	"jellyscale/internal/testenv"
 )
+
+// savedPosition reads the viewer's place in the title the way the Place domain
+// does, so the check sees the saved position and not a playback's last report.
+func savedPosition(t *testing.T, database, titleID string) int64 {
+	t.Helper()
+	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ConnConfig.Database = database
+	pool, err := pgxpool.NewWithConfig(context.Background(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var profileID string
+	if err := pool.QueryRow(context.Background(), `SELECT profile_id FROM devices LIMIT 1`).Scan(&profileID); err != nil {
+		t.Fatal(err)
+	}
+	position, err := place.Read(context.Background(), pool, profileID, titleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return position
+}
 
 // Criterion 2. A version whose file is missing but still listed (held: its place
 // lost more than half its films) is never chosen: another version of the title
@@ -23,6 +54,11 @@ func TestPlayNeverChoosesAVersionWhoseFileIsMissing(t *testing.T) {
 	missing := deploy.versionOfHeight(held, 720)
 	there := deploy.versionOfHeight(held, 480)
 	lost := deploy.filmID("Lost Tide")
+
+	// The viewer stops part-way in the title that is about to lose its only file.
+	watching := deploy.played(deploy.credential, map[string]any{"titleId": lost, "device": phone()})
+	deploy.reached(deploy.credential, watching.ID, watching.StartMs+1500)
+	before := savedPosition(t, deploy.db.Name, lost)
 
 	// Two of the three files go, so the scan holds them rather than believe them gone.
 	for _, key := range []string{"Held Tide (2004) - 720p.mkv", "Lost Tide (2004).mkv"} {
@@ -55,4 +91,10 @@ func TestPlayNeverChoosesAVersionWhoseFileIsMissing(t *testing.T) {
 	}
 	wantRefused(t, "a title whose only file is missing", deploy.play(deploy.credential, map[string]any{"titleId": lost, "device": phone()}),
 		http.StatusGone, "film-gone", "reload")
+
+	// Neither the held scan in between nor the film-gone Play removes or moves
+	// the place: before was read before the scan, after once both have happened.
+	if after := savedPosition(t, deploy.db.Name, lost); before == 0 || after != before {
+		t.Fatalf("a held scan or a film-gone Play removed or changed the saved position: before %d, after %d", before, after)
+	}
 }
