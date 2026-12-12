@@ -3,6 +3,7 @@
 package playback_test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +22,18 @@ func detailed(t *testing.T) []byte {
 	return made(t, ".mp4",
 		"-f", "lavfi", "-i", "nullsrc=size=640x360:rate=24:duration=12,geq=lum='random(1)*255':cb=128:cr=128",
 		"-f", "lavfi", "-i", "sine=duration=12", "-ac", "2", "-c:a", "aac",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0")
+}
+
+// mixedMotion is 16 s of 4 s still grey alternating with 3 s of temporal
+// noise, in the requested size: a picture whose re-encode fills x264's
+// two-second rate buffer on the easy parts and spends it on the hard ones. The
+// seed keeps the same film on every runner.
+func mixedMotion(t *testing.T, width, height int) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=gray:s=%dx%d:r=24:d=16,noise=alls=60:allf=t:all_seed=17:enable='gte(mod(t,7),4)'", width, height),
+		"-f", "lavfi", "-i", "sine=duration=16", "-ac", "2", "-c:a", "aac",
 		"-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0")
 }
 
@@ -86,6 +99,56 @@ func TestACappedPlayIsReEncodedUnderTheCap(t *testing.T) {
 	if hashes := deploy.count(`SELECT count(DISTINCT plan->'streams'->'p'->>'hash') FROM playbacks
 		WHERE plan->'streams'->'p'->'spec'->>'Height' = '238'`); hashes != 1 {
 		t.Errorf("the two caps that snap to the 240 box made %d specs, want 1", hashes)
+	}
+}
+
+// The cap holds too for a film that is not encoder-saturating throughout:
+// the still parts refill x264's rate buffer, which the noise then spends. Each
+// box gets the same checks as the saturated film: every segment, and every 4 s
+// of what is delivered, stays under the cap.
+func TestACapHoldsForMixedMotion(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		width, height         int
+		maxBitrate            int64
+		wantWidth, wantHeight int
+	}{
+		{"a cap that just holds the 360 box", 640, 360, 1_968_000, 640, 360},
+		{"a cap that just holds the 1080 box", 1920, 1080, 15_792_000, 1920, 1080},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			film := mixedMotion(t, c.width, c.height)
+			deploy := started(t, map[string][]byte{"Mixed Sea (2004).mp4": film})
+			titleID := deploy.filmID("Mixed Sea")
+			if fileBits := int64(len(film)) * 8 / 16; fileBits <= c.maxBitrate {
+				t.Fatalf("the film is %d bit/s, which a cap of %d would hold as it is; the check needs more", fileBits, c.maxBitrate)
+			}
+			var uncapped struct{ Delivery string }
+			deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()}), http.StatusCreated, &uncapped)
+			if uncapped.Delivery != "file" {
+				t.Fatalf("without a cap the film plays %q, want file", uncapped.Delivery)
+			}
+			var got struct {
+				converted
+				How struct {
+					Picture map[string]any `json:"picture"`
+					Sound   map[string]any `json:"sound"`
+					Why     []string       `json:"why"`
+				} `json:"how"`
+			}
+			deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": c.maxBitrate}), http.StatusCreated, &got)
+			if got.Delivery != "hls" || got.How.Picture["sent"] != "re-encoded" ||
+				got.How.Picture["width"] != float64(c.wantWidth) || got.How.Picture["height"] != float64(c.wantHeight) {
+				t.Fatalf("played %s, picture %v; want hls re-encoded at %dx%d", got.Delivery, got.How.Picture, c.wantWidth, c.wantHeight)
+			}
+			if got.How.Sound["sent"] != "converted" || got.How.Sound["codec"] != "aac" {
+				t.Errorf("sound %v, want converted to AAC", got.How.Sound)
+			}
+			if !slices.Contains(got.How.Why, "data-cap") || slices.Contains(got.How.Why, "sound-not-played") {
+				t.Errorf("why %v, want data-cap and no sound-not-played", got.How.Why)
+			}
+			deploy.wantUnderCap(t, got.converted, c.maxBitrate)
+		})
 	}
 }
 
