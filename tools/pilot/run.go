@@ -226,6 +226,12 @@ func (set runOptions) validate() error {
 			return fmt.Errorf("unknown gate %q: give g1, g2, g3, g4, g5", gate)
 		}
 	}
+	if (set.Saturation || len(set.SaturationTitles) > 0) && !set.wants("g5") {
+		return fmt.Errorf("--saturation and --saturation-titles belong to G5: add g5 to --gates")
+	}
+	if len(set.SaturationTitles) > perDevice {
+		return fmt.Errorf("--saturation-titles names %d films; the probe plays at most %d, one device's playbacks", len(set.SaturationTitles), perDevice)
+	}
 	if set.wants("g5") && set.Saturation {
 		if len(set.Logs) == 0 {
 			return fmt.Errorf("the saturation probe needs the server log with --log: its budget, refusal and job records are the evidence")

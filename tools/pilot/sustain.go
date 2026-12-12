@@ -29,6 +29,11 @@ type sustainConfig struct {
 	StartTimeoutMs int64    `json:"startTimeoutMs"`
 	MaxStreams     int      `json:"maxStreams"`
 	HoldMs         int64    `json:"holdMs"`
+	// Markers, when given, are version ids no title has: the page asks to
+	// play the first title at each before its first stream and after its
+	// hold, before it ends any playback, so the server's own log marks
+	// where the run began and where its hold ended.
+	Markers []string `json:"markers,omitempty"`
 }
 
 // sustainAttempt is one step or one hold: how many streams it ran, when
@@ -71,6 +76,8 @@ type sustainStream struct {
 	Rebuffers  int       `json:"rebuffers"`
 	Fatal      bool      `json:"fatal"`
 	Ended      bool      `json:"ended"`
+	// EndedAtMs is where on the version's clock the stream ended, if it did.
+	EndedAtMs int64 `json:"endedAtMs"`
 }
 
 // sustainStats is the sizing run's timeline: every step and hold, and every
@@ -180,7 +187,10 @@ window.pilotSustain = async function pilotSustain(config) {
     stream.hls.loadSource(playback.link);
     stream.hls.attachMedia(film);
     film.addEventListener("waiting", () => { if (stream.firstFrameAt) { stream.rebuffers++; stream.troubles++; } });
-    film.addEventListener("ended", () => { stream.ended = true; });
+    film.addEventListener("ended", () => {
+      stream.ended = true;
+      stream.endedAtMs = (playback.streamStartMs || 0) + Math.round(film.currentTime * 1000);
+    });
     const firstFrame = new Promise((resolve) => {
       film.requestVideoFrameCallback((now) => { stream.firstFrameAt = performance.timeOrigin + now; resolve(); });
     });
@@ -197,6 +207,15 @@ window.pilotSustain = async function pilotSustain(config) {
     }, 5000);
     return { ok: true, reason: "", stream };
   }
+
+  const mark = async (versionId) => {
+    await fetch("/api/v1/playbacks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + config.tokens[0] },
+      body: JSON.stringify({ titleId: config.titleIds[0], versionId, startMs: 0, device: hlsStatement() }),
+    }).catch(() => {});
+  };
+  if (config.markers) await mark(config.markers[0]);
 
   let refused = "";
   for (let count = 1; count <= config.maxStreams; count++) {
@@ -230,11 +249,13 @@ window.pilotSustain = async function pilotSustain(config) {
     await removeStream(streams[streams.length - 1]);
   }
   window.__pilotSustainState = { phase: "done", count: streams.length };
+  if (config.markers) await mark(config.markers[1]);
 
   for (const each of opened) {
     each.record.rebuffers = each.troubles;
     each.record.fatal = each.fatal;
     each.record.ended = each.ended;
+    each.record.endedAtMs = each.endedAtMs || 0;
   }
   const result = { steps, holds, refused, streams: opened.map((each) => each.record) };
   while (streams.length > 0) await removeStream(streams[0]);

@@ -110,8 +110,8 @@ leaves the same marks and depends on neither.
 | `--baseline-results FILE` | The other worker count's sustain `results.json`, for the ratio. |
 | `--subtitle-cue TEXT` | Text the recovery gate's presented cue must also contain. |
 | `--extra-token-files A,B` | More TV credential files for sustain streams beyond one device's eight playbacks. |
-| `--saturation` | Run the saturation probe, which steps up conversions until one is refused; only on a deployment set up for it. |
-| `--saturation-titles A,B,…` | The probe's two-version films, one per stream (default: the `Caldrevane Ladder` titles). |
+| `--saturation` | Run the saturation probe (G5 only), which steps up conversions until one is refused; only on a deployment set up for it. |
+| `--saturation-titles A,B,…` | The probe's two-version films, one per stream, at most eight (default: the first eight `Caldrevane Ladder` titles). |
 | `--saturation-hold DUR` | How long the probe holds its streams after the refusal (default 1 m). |
 | `--revoke-command CMD` | The operator's account command prefix that signs the pilot's device out; the runner appends its `sign-out`, account and device words. Without it the revocation check is not run. |
 
@@ -321,11 +321,13 @@ each named in the summary:
     `Retry-After`;
   - the operator's `a Play was refused` line names no fix;
   - any job start takes its worker past the memory budget in that worker's
-    `transcode budgets` line, a lighter version's job included (each job is
-    priced as the server prices it, from the film's height in its Play
+    own `transcode budgets` line, a lighter version's job included (each job
+    is priced as the server prices it, from the film's height in its Play
     answer);
-  - a stream rebuffers after its first frame, has its job stopped or failed,
-    or ends mid-film before the hold ends;
+  - a stream rebuffers after its first frame, has its own job stopped or
+    failed (a helper given up for a new viewer is not one), or ends before
+    the hold ends more than 10 s short of its film's end, as a stream the
+    server stopped does;
   - a job starts or is queued that no stream's Play asked for.
 
   The probe prices memory only: a client cannot know a stream's bitrate,
@@ -333,13 +335,20 @@ each named in the summary:
   - no Play was refused;
   - the refusal was for another limit (cores or scratch, say);
   - no stream fell back to a lighter version;
-  - a stream was not a cold re-encode;
-  - the log lacks a budget or a refusal line.
+  - a stream was not a cold re-encode (a copy included), or its film ran
+    out (ended within 10 s of its end: the film was too short, not cut);
+  - the log lacks a budget line from a worker that started a job, a
+    refusal line, or one of the run's markers.
 
-  A deployment log without devserver labels must show one budget for every
-  worker. The log's times and the runner's clock must agree, because the
-  hold's end decides which records fall inside it. The probe loads the
-  deployment, so without the flag it is not run.
+  The run is read on the server's clock alone. Before its first stream and
+  after its hold, before it ends any playback, the page asks to play at a
+  version no title has; the server's `a Play was refused` lines for those two
+  marker Plays bound the run. The page ends its playbacks only once the end
+  marker is answered, so its own teardown falls outside the run by cause. A log collected from several machines needs
+  their clocks to agree. Each worker's lines must carry its label as
+  devserver writes them (`worker-1 | …`), so each job start is matched to
+  its own worker's budget. The probe loads the deployment, so without the
+  flag it is not run.
 
   Against a devserver, `-worker-memory 2700` gives one worker a 1900 MiB
   budget (800 MiB is kept for its slotted jobs). That holds two 1080p

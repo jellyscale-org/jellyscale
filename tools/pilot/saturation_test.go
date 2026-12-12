@@ -14,8 +14,9 @@ type saturationRun struct {
 	stats   sustainStats
 	titles  []string
 	records []logRecord
-	from    int
 }
+
+var saturationMarkers = []string{"pilot-marker-start", "pilot-marker-end"}
 
 var saturationEpoch = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
@@ -65,14 +66,17 @@ func cleanSaturationRun() saturationRun {
 			// The page's own teardown after the hold stops every job: never an interruption.
 			rec("worker-1", "transcode interrupted", 102, "job", "1", "worker", "w1", "reason", "no viewer"),
 			rec("worker-1", "transcode interrupted", 102, "job", "2", "worker", "w1", "reason", "no viewer"),
+			// The page's markers: before its first stream, and after its hold
+			// before it ends any playback. Their place in the slice is no matter.
+			rec("stream", msgRefused, 5, "title", "t1", "version", saturationMarkers[0], "reason", "version-not-found"),
+			rec("stream", msgRefused, 101, "title", "t1", "version", saturationMarkers[1], "reason", "version-not-found"),
 		},
-		from: 1,
 	}
 	return run
 }
 
 func (run saturationRun) judge() check {
-	return judgeSaturation(run.stats, run.titles, run.records, run.from, 60_000)
+	return judgeSaturation(run.stats, run.titles, run.records, saturationMarkers, 60_000)
 }
 
 func TestSaturationCleanRunPasses(t *testing.T) {
@@ -111,6 +115,14 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 		},
 		"a rebuffer while stepping": func(run *saturationRun) {
 			run.stats.Steps[1].OK, run.stats.Steps[1].Reason = false, "rebuffer"
+		},
+		"a held job stopped, the page's clock an hour behind": func(run *saturationRun) {
+			shiftPage(run, -time.Hour)
+			run.records = append(run.records, rec("worker-1", "transcode interrupted", 60, "job", "1", "worker", "w1"))
+		},
+		"a stream that ended mid-film": func(run *saturationRun) {
+			run.stats.Streams[1].Ended, run.stats.Streams[1].EndedAtMs = true, 70_000
+			run.stats.Streams[1].How.LengthMs = 300_000
 		},
 		"a held stream ended": func(run *saturationRun) {
 			run.records = append(run.records, rec("stream", msgEnded, 60, "playback", "p2", "reason", "conversion-stopped"))
@@ -181,18 +193,19 @@ func TestSaturationShortOfTheBudgetIsNotRun(t *testing.T) {
 				run.stats.Streams[index].How.FilmHeight = 480
 			}
 		},
-		"a film of unknown height": func(run *saturationRun) { run.stats.Streams[0].How.FilmHeight = 0 },
-		"no budget line":           func(run *saturationRun) { run.records = run.records[1:]; run.from = 0 },
-		"no refusal line":          func(run *saturationRun) { run.records = append(run.records[:7], run.records[8:]...) },
+		"a film of unknown height":          func(run *saturationRun) { run.stats.Streams[0].How.FilmHeight = 0 },
+		"no budget line":                    func(run *saturationRun) { run.records = run.records[1:] },
+		"another worker's budget line only": func(run *saturationRun) { run.records[0].Label = "worker-2" },
+		"no end marker":                     func(run *saturationRun) { run.records = run.records[:len(run.records)-1] },
+		"no start marker":                   func(run *saturationRun) { run.records = append(run.records[:10], run.records[11:]...) },
+		"no refusal line":                   func(run *saturationRun) { run.records = append(run.records[:7], run.records[8:]...) },
 		"a warm stream": func(run *saturationRun) {
 			run.records[5] = rec("stream", msgJobJoined, 31, "job", "3", "playback", "p3", "spec", "s3")
 		},
-		"unlabelled workers of differing budgets": func(run *saturationRun) {
+		"unlabelled workers": func(run *saturationRun) {
 			for index := range run.records {
 				run.records[index].Label = ""
 			}
-			run.records = append([]logRecord{rec("", msgBudgets, 0, "memory_mib", "4000")}, run.records...)
-			run.from++
 		},
 	}
 	for name, breakIt := range cases {
@@ -204,13 +217,56 @@ func TestSaturationShortOfTheBudgetIsNotRun(t *testing.T) {
 	}
 }
 
-func TestSaturationUnlabelledWorkersShareOneBudget(t *testing.T) {
-	run := cleanSaturationRun()
-	for index := range run.records {
-		run.records[index].Label = ""
+// shiftPage moves every page time, as a runner whose clock is off would see them.
+func shiftPage(run *saturationRun, by time.Duration) {
+	ms := float64(by.Milliseconds())
+	for index := range run.stats.Steps {
+		run.stats.Steps[index].StartAt += ms
+		run.stats.Steps[index].EndAt += ms
 	}
+	for index := range run.stats.Holds {
+		run.stats.Holds[index].StartAt += ms
+		run.stats.Holds[index].EndAt += ms
+	}
+}
+
+func TestSaturationReadsTheServersClockAlone(t *testing.T) {
+	for _, by := range []time.Duration{-time.Hour, time.Hour} {
+		run := cleanSaturationRun()
+		shiftPage(&run, by)
+		if got := run.judge(); got.Status != "pass" {
+			t.Errorf("with the page's clock off by %v, a clean run reads %s: %s", by, got.Status, got.Detail)
+		}
+	}
+}
+
+func TestSaturationPricesEachWorkerAgainstItsOwnBudget(t *testing.T) {
+	run := cleanSaturationRun()
+	// A second, smaller worker holds the lighter job alone: within its 900 MiB.
+	run.records = append(run.records, rec("worker-2", msgBudgets, 2, "memory_mib", "900"))
+	run.records[6].Label = "worker-2"
 	if got := run.judge(); got.Status != "pass" {
-		t.Fatalf("a deployment log of one budget reads %s: %s", got.Status, got.Detail)
+		t.Fatalf("each job within its own worker's budget reads %s: %s", got.Status, got.Detail)
+	}
+	// The second 1080p job there too: 1010 MiB of 900, though the larger worker had room.
+	run.records[4].Label = "worker-2"
+	if got := run.judge(); got.Status != "fail" || !strings.Contains(got.Detail, "1010 MiB held of 900 MiB") {
+		t.Fatalf("a job beyond its own worker's budget reads %s: %s", got.Status, got.Detail)
+	}
+}
+
+func TestSaturationAHelperGivenUpIsNoInterruption(t *testing.T) {
+	run := cleanSaturationRun()
+	// The first stream's job shares a second worker, whose helper is given up
+	// for the next viewer: helpers give way, viewers' jobs never do.
+	run.records = append(run.records,
+		rec("worker-2", msgBudgets, 2, "memory_mib", "1900"),
+		rec("worker-1", msgHelper, 13, "job", "h1", "parent", "1"),
+		rec("worker-2", msgJobStarted, 14, "job", "h1", "worker", "w2", "copy", "false", "helper", "true"),
+		rec("worker-2", "transcode interrupted", 31, "job", "h1", "worker", "w2", "reason", "preempted"),
+	)
+	if got := run.judge(); got.Status != "pass" {
+		t.Fatalf("a helper given up reads %s: %s", got.Status, got.Detail)
 	}
 }
 
@@ -233,5 +289,76 @@ time=2026-01-02T03:04:06Z level=INFO msg="transcode budgets" memory_mib=1900 scr
 	}
 	if budgets["memory_mib"] != "1900" {
 		t.Errorf("the budgets line reads %v", budgets)
+	}
+}
+
+func TestSaturationAFilmThatRanOutIsInsufficient(t *testing.T) {
+	cases := map[string]func(*saturationRun){
+		"in a step": func(run *saturationRun) {
+			run.stats.Steps[2].OK, run.stats.Steps[2].Reason = false, "film-too-short"
+		},
+		"in the hold": func(run *saturationRun) {
+			run.stats.Holds[0].OK, run.stats.Holds[0].Reason = false, "film-too-short"
+		},
+		"at its end": func(run *saturationRun) {
+			run.stats.Streams[1].Ended, run.stats.Streams[1].EndedAtMs = true, 296_000
+			run.stats.Streams[1].How.LengthMs = 300_000
+		},
+	}
+	for name, breakIt := range cases {
+		run := cleanSaturationRun()
+		breakIt(&run)
+		if got := run.judge(); got.Status != "not-run" || !strings.Contains(got.Detail, "film") {
+			t.Errorf("a film that ran out %s reads %s: %s", name, got.Status, got.Detail)
+		}
+	}
+}
+
+func TestSaturationWorkBeforeTheRunIsNotSpeculative(t *testing.T) {
+	run := cleanSaturationRun()
+	// An earlier gate's conversion, queued, started and ended before the start marker.
+	run.records = append(run.records,
+		rec("stream", msgJobQueued, 3, "job", "8", "playback", "earlier", "spec", "s8"),
+		rec("worker-1", msgJobStarted, 3, "job", "8", "worker", "w1", "copy", "false", "helper", "false"),
+		rec("worker-1", "transcode ended", 4, "job", "8", "worker", "w1"),
+	)
+	if got := run.judge(); got.Status != "pass" {
+		t.Fatalf("work before the run reads %s: %s", got.Status, got.Detail)
+	}
+}
+
+func TestSaturationACopyIsOffDesignNotOverBudget(t *testing.T) {
+	run := cleanSaturationRun()
+	// The third stream's 1080p job copies instead of re-encoding: light, and
+	// not what the probe measures.
+	run.stats.Streams[2].How.FilmHeight = 1080
+	run.stats.Streams[0].How.FilmHeight = 2160 // Keep a fallback, so only the copy is wrong.
+	run.records[0].Fields["memory_mib"] = "2900"
+	run.records[6].Fields["copy"] = "true"
+	got := run.judge()
+	if got.Status != "not-run" || !strings.Contains(got.Detail, "not a cold re-encode (copy)") {
+		t.Fatalf("a copy reads %s: %s", got.Status, got.Detail)
+	}
+}
+
+func TestSaturationFlagsNeedG5AndOneDevice(t *testing.T) {
+	base := runOptions{Target: "http://localhost:1", TokenFile: "/nonexistent/tv.token", Out: "/nonexistent/out", Starts: 1, ResumeTrials: 1, Timeout: time.Second, Logs: []string{"log"}}
+	cases := map[string]runOptions{
+		"--saturation without g5":        {Saturation: true, Gates: []string{"g1"}},
+		"--saturation-titles without g5": {SaturationTitles: []string{"a", "b"}, Gates: []string{"g4"}},
+		"nine titles":                    {Saturation: true, Gates: []string{"g5"}, SaturationTitles: strings.Split("a,b,c,d,e,f,g,h,i", ",")},
+	}
+	for name, set := range cases {
+		set.Target, set.TokenFile, set.Out, set.Starts, set.ResumeTrials, set.Timeout, set.Logs = base.Target, base.TokenFile, base.Out, base.Starts, base.ResumeTrials, base.Timeout, base.Logs
+		set.defaults()
+		if err := set.validate(); err == nil {
+			t.Errorf("%s stands, want a refusal", name)
+		}
+	}
+	good := base
+	good.Saturation, good.Gates, good.SaturationTitles = true, []string{"g5"}, strings.Split("a,b,c,d,e,f,g,h", ",")
+	good.defaults()
+	if err := good.validate(); err != nil {
+		t.Errorf("eight titles with g5 is refused: %v", err)
 	}
 }
