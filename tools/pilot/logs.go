@@ -328,7 +328,8 @@ func coldReencode(records []logRecord, playbackID string) string {
 		return "cached-start"
 	}
 	for _, record := range records[:first] {
-		if spec != "" && record.Fields["spec"] == spec && record.Fields["job"] != job {
+		// Only a job's record says film was made; the api names the spec too.
+		if spec != "" && record.Fields["spec"] == spec && record.Fields["job"] != "" && record.Fields["job"] != job {
 			return "made-before"
 		}
 	}

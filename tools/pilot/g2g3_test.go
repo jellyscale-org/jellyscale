@@ -167,12 +167,15 @@ func TestColdReencodeRefusesWarmAndCopy(t *testing.T) {
 	records := parseLogText(recoveryLog + `stream    | {"msg":"a playback joined a conversion job","job":42,"playback":"pb-warm"}
 stream    | {"msg":"a conversion job was queued","job":70,"spec":"s7","playback":"pb-cached","start":12}
 worker-1  | {"msg":"transcode started","job":70,"worker":"w1","spec":"s7","helper":false,"copy":false}
+api       | {"msg":"a playback needs a new conversion","spec":"s8","playback":"pb-new"}
+stream    | {"msg":"a conversion job was queued","job":72,"spec":"s8","playback":"pb-new","start":0}
+worker-1  | {"msg":"transcode started","job":72,"worker":"w1","spec":"s8","helper":false,"copy":false}
 stream    | {"msg":"a conversion job was queued","job":71,"spec":"s1","playback":"pb-again","start":0}
 worker-1  | {"msg":"transcode started","job":71,"worker":"w1","spec":"s1","helper":false,"copy":false}` + "\n")
 	// pb-cached played its start from the store and queued only at segment
 	// 12; pb-again's spec s1 was made by jobs 41 and 42 before it.
 	for playback, want := range map[string]string{"pb-1": "", "pb-other": "copy", "pb-warm": "warm", "pb-none": "warm",
-		"pb-cached": "cached-start", "pb-again": "made-before"} {
+		"pb-cached": "cached-start", "pb-again": "made-before", "pb-new": ""} {
 		if got := coldReencode(records, playback); got != want {
 			t.Errorf("%s: %q, want %q", playback, got, want)
 		}
