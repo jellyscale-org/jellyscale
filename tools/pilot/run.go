@@ -51,6 +51,10 @@ type runOptions struct {
 	HLSPath       string
 	RevokeCommand string
 	AllowNotRun   bool
+	// Saturation asks the saturation probe, which loads the deployment.
+	Saturation       bool
+	SaturationTitles []string
+	SaturationHold   time.Duration
 
 	RecoveryTrials  int
 	RecoveryWait    time.Duration
@@ -114,6 +118,9 @@ func (set *runOptions) defaults() {
 	}
 	if set.MaxStreams == 0 {
 		set.MaxStreams = 8
+	}
+	if set.SaturationHold == 0 {
+		set.SaturationHold = time.Minute
 	}
 	if len(set.Gates) == 0 {
 		set.Gates = []string{"g1", "g4", "g5"}
@@ -219,6 +226,14 @@ func (set runOptions) validate() error {
 			return fmt.Errorf("unknown gate %q: give g1, g2, g3, g4, g5", gate)
 		}
 	}
+	if set.wants("g5") && set.Saturation {
+		if len(set.Logs) == 0 {
+			return fmt.Errorf("the saturation probe needs the server log with --log: its budget, refusal and job records are the evidence")
+		}
+		if set.SaturationHold <= 0 || set.StepWait <= 0 {
+			return fmt.Errorf("--saturation-hold and --step-wait must be positive")
+		}
+	}
 	if set.wants("g2") {
 		if set.Workers < 1 {
 			return fmt.Errorf("the sustain gate needs the deployment's worker count: give --workers 1 or 2")
@@ -312,7 +327,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	ref := &player{
 		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
 	}
-	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") {
+	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") || (set.wants("g5") && set.Saturation) {
 		if err := ref.checkBrowserTools(ctx); err != nil {
 			return err
 		}
@@ -506,7 +521,6 @@ func runGates(ctx context.Context, set runOptions) error {
 		rep.Checks = append(rep.Checks, probeNinthPlayback(ctx, api, token, privacyID))
 		rep.Checks = append(rep.Checks, probeFifthSend(ctx, api, token, privacyID))
 		rep.Checks = append(rep.Checks, probeMalformedCredential(ctx, api, privacyID))
-		rep.Checks = append(rep.Checks, notRunChecks()...)
 		if otherToken != "" {
 			rep.Checks = append(rep.Checks, probeCrossPerson(ctx, api, token, otherToken, privacyID))
 		} else {
@@ -515,6 +529,9 @@ func runGates(ctx context.Context, set runOptions) error {
 				Detail: "no second-person token was given (--other-token-file)",
 			})
 		}
+		saturation, tails := probeSaturation(ctx, ref, set, token, titleIDs, titleNames)
+		scanErrs = append(scanErrs, tails...)
+		rep.Checks = append(rep.Checks, saturation)
 		// Revocation ends the pilot's credential, so it is asked after every
 		// other check that uses it.
 		if set.RevokeCommand != "" {
@@ -716,7 +733,7 @@ func runCmd(ctx context.Context, args []string) error {
 	var gatesText string
 	var coldText string
 	var sustainText string
-	var extraText string
+	var extraText, saturationText string
 	var logs stringList
 	flags.StringVar(&set.Target, "target", "", "the deployment's address, e.g. http://localhost:8420")
 	flags.StringVar(&set.TokenFile, "token-file", "", "the TV credential's file, outside the repository (required)")
@@ -760,6 +777,9 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
+	flags.BoolVar(&set.Saturation, "saturation", false, "run the saturation probe, which steps up conversions until one is refused: only on a deployment set up for it")
+	flags.StringVar(&saturationText, "saturation-titles", "", "the saturation probe's two-version films, comma-separated, one per stream (default: the Caldrevane Ladder titles)")
+	flags.DurationVar(&set.SaturationHold, "saturation-hold", time.Minute, "how long the saturation probe holds its streams after the refusal")
 	flags.StringVar(&set.RevokeCommand, "revoke-command", "", "the operator's account command prefix for signing the pilot's device out, e.g. a devserver's account command or 'jellyscale account --config FILE'; sign-out words are appended; without it the revocation check is not run")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -780,6 +800,9 @@ func runCmd(ctx context.Context, args []string) error {
 	}
 	if extraText != "" {
 		set.ExtraTokenFiles = splitComma(extraText)
+	}
+	if saturationText != "" {
+		set.SaturationTitles = splitComma(saturationText)
 	}
 	return runGates(ctx, set)
 }

@@ -26,14 +26,15 @@ func TestWorkerCPUQuota(t *testing.T) {
 }
 
 func TestOptionsStand(t *testing.T) {
-	valid := options{workers: 2, storage: "s3", workerCPU: "1.5"}
+	valid := options{workers: 2, storage: "s3", workerCPU: "1.5", workerMemory: 2700}
 	if err := valid.validate(); err != nil {
 		t.Fatalf("a standing set of options: %v", err)
 	}
 	for name, set := range map[string]options{
-		"no workers":      {workers: 0, storage: "disk"},
-		"unknown storage": {workers: 1, storage: "tape"},
-		"bad worker cpu":  {workers: 1, storage: "disk", workerCPU: "lots"},
+		"no workers":       {workers: 0, storage: "disk", workerMemory: 8192},
+		"unknown storage":  {workers: 1, storage: "tape", workerMemory: 8192},
+		"bad worker cpu":   {workers: 1, storage: "disk", workerCPU: "lots", workerMemory: 8192},
+		"no worker memory": {workers: 1, storage: "disk"},
 	} {
 		if err := set.validate(); err == nil {
 			t.Errorf("%s stands, want a refusal", name)

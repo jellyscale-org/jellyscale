@@ -41,6 +41,10 @@ type sustainAttempt struct {
 	EndAt   float64 `json:"endAt"`
 	OK      bool    `json:"ok"`
 	Reason  string  `json:"reason"`
+	// Action and RetryAfter are a refused Play's contract action and its
+	// Retry-After header, as the player was answered.
+	Action     string `json:"action,omitempty"`
+	RetryAfter string `json:"retryAfter,omitempty"`
 }
 
 // streamHow is how the server said it sends one stream, from its Play
@@ -143,7 +147,10 @@ window.pilotSustain = async function pilotSustain(config) {
     }
     const playback = await answer.json().catch(() => ({}));
     if (answer.status !== 201) {
-      return { ok: false, reason: "play-refused-" + (playback.reason || ("status-" + answer.status)), stream };
+      return {
+        ok: false, reason: "play-refused-" + (playback.reason || ("status-" + answer.status)), stream,
+        action: playback.action || "", retryAfter: answer.headers.get("Retry-After") || "",
+      };
     }
     stream.playback = playback;
     const how = playback.how || {};
@@ -201,7 +208,7 @@ window.pilotSustain = async function pilotSustain(config) {
       const until = performance.now() + config.stepWaitMs;
       while (!reason && performance.now() < until) { await wait(200); reason = trouble(); }
     }
-    steps.push({ count, startAt, endAt: clock(), ok: !reason, reason });
+    steps.push({ count, startAt, endAt: clock(), ok: !reason, reason, action: added.action || "", retryAfter: added.retryAfter || "" });
     if (reason === "not-a-reencode" || reason === "not-hls") refused = reason;
     if (reason) { await removeStream(added.stream); break; }
   }

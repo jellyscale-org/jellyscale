@@ -28,9 +28,14 @@ type FixtureOptions struct {
 	Out        string
 	CacheDir   string
 	ColdCopies int
-	Duration   string // Seconds for each row, as ffmpeg takes it.
-	Long       string // Seconds for the long film.
-	Size       string
+	// Ladder is how many two-version F3 titles to make for the saturation
+	// probe: each a 1080p version and a 480p one of the same film, so a
+	// Play the larger one's conversion cannot fit may fall back to the
+	// lighter one.
+	Ladder   int
+	Duration string // Seconds for each row, as ffmpeg takes it.
+	Long     string // Seconds for the long film.
+	Size     string
 }
 
 func (set FixtureOptions) withDefaults() FixtureOptions {
@@ -90,6 +95,9 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 	set = set.withDefaults()
 	if set.ColdCopies < 0 {
 		return fmt.Errorf("cold copies cannot be negative: %d", set.ColdCopies)
+	}
+	if set.Ladder < 0 {
+		return fmt.Errorf("ladder titles cannot be negative: %d", set.Ladder)
 	}
 	if set.CacheDir == "" {
 		return fmt.Errorf("no cache directory: set the cache home, or give -cache")
@@ -157,7 +165,45 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 			fmt.Printf("%s %d: cold/%s\n", entry.label, copy, name)
 		}
 	}
+	if err := makeLadder(ctx, set); err != nil {
+		return err
+	}
 	return removeExtraCold(set.Out, set.ColdCopies)
+}
+
+// ladderVersions are a ladder title's two versions, as a title folder
+// holds them: the film at the matrix's size and a lighter 480p one.
+var ladderVersions = []struct{ name, size string }{
+	{"Caldrevane Ladder %02d (2026)/Caldrevane Ladder %02d (2026).mkv", ""},
+	{"Caldrevane Ladder %02d (2026)/Caldrevane Ladder %02d.2026.480p.mkv", "854x480"},
+}
+
+// makeLadder writes the saturation probe's two-version titles under
+// ladder/, each copy's picture varied like a cold copy's so no two titles
+// share a conversion.
+func makeLadder(ctx context.Context, set FixtureOptions) error {
+	hevc := func(m *fixturekit.Maker, name, size string) { m.HEVC(name, size) }
+	for copy := 1; copy <= set.Ladder; copy++ {
+		for _, version := range ladderVersions {
+			name := fmt.Sprintf(version.name, copy, copy)
+			size := version.size
+			if size == "" {
+				size = set.Size
+			}
+			key, err := keyFor(ctx, "F3 ladder", filepath.Base(name), set.Duration, size, copy, hevc)
+			if err != nil {
+				return fmt.Errorf("ladder %d: %w", copy, err)
+			}
+			err = cachedFile(ctx, set.CacheDir, key, ".mkv", filepath.Join(set.Out, "ladder", filepath.FromSlash(name)), func(out string) error {
+				return buildOne(ctx, out, set.Duration, size, copy, hevc)
+			})
+			if err != nil {
+				return fmt.Errorf("ladder %d: %w", copy, err)
+			}
+			fmt.Printf("ladder %d: ladder/%s\n", copy, name)
+		}
+	}
+	return nil
 }
 
 // coldName names the cold copies one maker writes, and the number in each.
