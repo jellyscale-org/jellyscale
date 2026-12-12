@@ -40,18 +40,20 @@ func (deploy *rig) recordsFor(message, playbackID string) []map[string]any {
 }
 
 const (
-	newConversion = "a playback needs a new conversion"
-	reusedMade    = "a playback reuses a delivery already made"
-	fallingBehind = "a conversion is falling behind real time; its playback ends if it stays behind"
-	jobQueued     = "a conversion job was queued"
-	jobActive     = "transcode started"
+	newConversion    = "a playback needs a new conversion"
+	reusedMade       = "a playback reuses a delivery already made"
+	reusedInProgress = "a playback reuses a conversion in progress"
+	fallingBehind    = "a conversion is falling behind real time; its playback ends if it stays behind"
+	jobQueued        = "a conversion job was queued"
+	jobActive        = "transcode started"
 )
 
 // A playback that needs conversion logs why, its version, item and spec; its job
 // logs queued by the stream replica and active on the worker that holds it. The
 // next playback of the made film logs reuse and queues no job, and the made film
 // never logs falling behind. A conversion that stops making film logs falling
-// behind on reports its playback is still live for, before a report ends it.
+// behind only on the report that ends it, not on the live reports before it
+// while film is still ahead of the viewer.
 // No record holds a credential, a link's secret, or who watched.
 func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy := started(t, map[string][]byte{
@@ -73,8 +75,20 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy.waitForSegments(first, names, len(names)-1)
 
 	queued := deploy.recordsFor(jobQueued, first.ID)
-	if len(queued) == 0 || queued[0]["spec"] != cause[0]["spec"] || queued[0]["replica"] == "" {
+	if len(queued) == 0 || queued[0]["spec"] != cause[0]["spec"] {
 		t.Fatalf("queued records %v, want the playback's job on its spec, named by its stream replica", queued)
+	}
+	if got := deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'stream'`); got != 1 {
+		t.Fatalf("%d stream replicas registered, want the one that queued the job", got)
+	}
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var registered string
+	if err := conn.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'stream'`).Scan(&registered); err != nil {
+		t.Fatal(err)
+	}
+	if queued[0]["replica"] != registered {
+		t.Errorf("queued record %v, want its replica to be the registered stream node %q", queued[0], registered)
 	}
 	job := queued[0]["job"]
 	if _, named := queued[0]["worker"]; named {
@@ -112,7 +126,6 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy.worker.Terminate()
 	deploy.reportedLive(behind.ID, 0)
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
-	warned := 0
 	for position := int64(0); ; position += 15_000 {
 		if position > 120_000 {
 			t.Fatal("the playback never ended though nothing more was made")
@@ -124,10 +137,12 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 		if got.status != http.StatusNoContent {
 			t.Fatalf("report at %d ms: %d %s", position, got.status, got.body)
 		}
-		warned = len(deploy.recordsFor(fallingBehind, behind.ID))
+		if warned := deploy.recordsFor(fallingBehind, behind.ID); len(warned) != 0 {
+			t.Fatalf("%d falling-behind records on a live report at %d ms, want none while film is still ahead: %v", len(warned), position, warned)
+		}
 	}
-	if warned == 0 {
-		t.Fatal("the playback ended without a falling-behind record while it was live")
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 1 {
+		t.Fatalf("%d falling-behind records when the playback ended, want the one on the ending report", len(got))
 	}
 	record := deploy.recordsFor(fallingBehind, behind.ID)[0]
 	if record["job"] == float64(0) || record["item"] == "" || record["spec"] == "" {
@@ -135,8 +150,6 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	}
 
 	var profile, device string
-	conn := servertest.Connect(t, deploy.db.Name)
-	defer conn.Close(context.Background())
 	if err := conn.QueryRow(context.Background(), `SELECT profile_id::text, device_id::text FROM playbacks WHERE id = $1::uuid`, behind.ID).Scan(&profile, &device); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +159,36 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 		if strings.Contains(logs, secret) {
 			t.Errorf("the log holds %s", what)
 		}
+	}
+}
+
+// A playback that starts while the first playback's conversion is still in
+// progress logs that it reuses that conversion, naming the work it joins: the
+// first playback's spec and item. The worker is paced at real time, so a film
+// of 120 s cannot be made whole between the first segment and the second Play.
+func TestAPlaybackThatReusesAConversionInProgressLogsIt(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Shared Tide (2004).mp4": sdr360(t, "navy", 120),
+	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, ffmpegRate: "1"}))
+	request := map[string]any{"titleId": deploy.filmID("Shared Tide"), "device": mp4Browser()}
+
+	first := deploy.playedConverted(request)
+	cause := deploy.recordsFor(newConversion, first.ID)
+	if len(cause) != 1 {
+		t.Fatalf("%d new-conversion records of the first playback, want 1", len(cause))
+	}
+	deploy.waitForSegments(first, deploy.segmentNames(first), 1)
+
+	second := deploy.playedConverted(request)
+	got := deploy.recordsFor(reusedInProgress, second.ID)
+	if len(got) != 1 {
+		t.Fatalf("%d reuse-in-progress records of the second playback, want 1", len(got))
+	}
+	if got[0]["delivery"] != "in-progress" || got[0]["spec"] != cause[0]["spec"] || got[0]["item"] != cause[0]["item"] || got[0]["version"] != second.VersionID {
+		t.Errorf("reuse-in-progress record %v, want delivery in-progress on the first playback's spec %v and item %v, version %s", got[0], cause[0]["spec"], cause[0]["item"], second.VersionID)
+	}
+	if again := deploy.recordsFor(newConversion, second.ID); len(again) != 0 {
+		t.Errorf("the second playback logged a new conversion: %v", again)
 	}
 }
 

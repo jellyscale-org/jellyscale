@@ -76,7 +76,7 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 		{"too slow for the film", "", slow, MachinesTooSlow, asked, "machines-too-slow", tooSlow.why, tooSlow.fix, true},
 		{"a slow made location", "", store, CannotConvertNow, asked, "cannot-convert-now", storeSlow.why, storeSlow.fix, true},
 		{"a database that didn't answer", asked, nil, fmt.Errorf("reading copies: %w", &pgconn.PgError{Code: "08006"}), asked, "unavailable", databaseAway.why, databaseAway.fix, true},
-		{"a database past the wait", "", nil, context.DeadlineExceeded, "", "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"a wait past its limit, not the database going away", "", nil, fmt.Errorf("reading copies: %w", context.DeadlineExceeded), "", "unavailable", "reading copies: context deadline exceeded", "", false},
 		{"an unreadable film", "", unreadable, FilmUnreadable, asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
 		{"a device that can't play it", "", cannot, DeviceCannotPlay, asked, "device-cannot-play", "device-cannot-play", "", false},
 	} {

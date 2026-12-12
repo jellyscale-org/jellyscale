@@ -85,12 +85,15 @@ func causeOf(refusal Refusal) cause {
 // logRefused writes the one line of a refused Play: its title, the version
 // refused (the asked one first), the reason the app was given, the cause and
 // the fix. Its time is the record's. A database that didn't answer is named
-// though the app is told only to retry. A viewer who went away is no refusal.
+// though the app is told only to retry; a wait that ran out for another reason
+// keeps that reason as its cause. A viewer who went away is no refusal.
 func logRefused(request Request, all []candidate, err error) {
 	var refusal Refusal
 	if !errors.As(err, &refusal) {
-		if db.IsAway(err) || errors.Is(err, context.DeadlineExceeded) {
+		if db.IsAway(err) {
 			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, databaseAway)
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, cause{why: err.Error()})
 		}
 		return
 	}

@@ -52,7 +52,7 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 // and logged only once it commits, so a rolled-back report leaves no warning for
 // state Postgres never kept. A report that ends the playback collects one too,
 // so a conversion already behind at its first qualifying report is warned
-// before its end lines, as a mid-play stall is on its live reports.
+// before its end lines.
 type behindNotice struct {
 	playback string
 	job      int64
@@ -61,10 +61,11 @@ type behindNotice struct {
 }
 
 // fallingBehind collects the warning for a re-encode that makes film slower
-// than real time, whether this report ends its playback or leaves it live, or
-// nil when this report is not one.
+// than real time once less than the window of film stays ahead of the viewer:
+// reports while at least the window is buffered warn nothing, however far
+// behind making has fallen. Nil when this report is not one.
 func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample) *behindNotice {
-	if !sample.valid || sample.shortfallMs <= madeSlackMs {
+	if !sample.valid || sample.shortfallMs <= madeSlackMs || sample.aheadMs >= fallBehindWindow.Milliseconds() {
 		return nil
 	}
 	job, err := service.Making.WatchedJobIn(ctx, tx, playbackID, sample.hash)
