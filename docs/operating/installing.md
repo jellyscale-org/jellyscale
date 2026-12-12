@@ -8,7 +8,7 @@ How to install jellyscale on Kubernetes by hand, until manifests and a Helm char
 - An identity provider: set it up first ([sign-in.md](sign-in.md)).
 - Where films are kept (a disk mount or an object store), and where made files go (`made.location`).
 - One HTTPS address.
-- A server image built from `main`. The `Dockerfile` builds it with what it needs: `ffmpeg` 9.1 (what CI tests), `fontconfig`, a font and CA certificates, and runs as a non-root user.
+- A server image built from commit `6f02f48f4600e70c24a3520319260d623221a3c3`, the supported pilot image; record its digest with the deployment ([backup-restore-and-removal.md](backup-restore-and-removal.md)). The `Dockerfile` builds it with what it needs: `ffmpeg` 9.1 (what CI tests), `fontconfig`, a font and CA certificates, and runs as a non-root user.
 - An Octave Web image, if you want the web app.
 
 ## Configuration
