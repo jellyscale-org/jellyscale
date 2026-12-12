@@ -160,15 +160,6 @@ func TestAWorkerOfTheReleaseBeforeBudgetsIsGivenNoJob(t *testing.T) {
 	}
 }
 
-// The database refuses every binary of the release before budgets: the migration that adds them raises the minimum
-// revision to its own, which a release without it does not reach (db.Migrate refuses it at start).
-func TestTheBudgetsMigrationRefusesTheReleaseBefore(t *testing.T) {
-	r := newRig(t, nil)
-	if minimum := r.count(t, "SELECT minimum_revision FROM jellyscale_schema"); minimum < 29 {
-		t.Errorf("minimum_revision is %d: a worker of revision 28, which knows no budget, could start and claim", minimum)
-	}
-}
-
 // helperRig is the first viewer's shared play: its own job on worker "own", whose cores it fills, and a helper on
 // worker "w", whose memory a newcomer needs. made is how many segments are made from the segment the viewer asked
 // for last (10).

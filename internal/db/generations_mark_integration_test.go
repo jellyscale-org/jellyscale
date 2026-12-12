@@ -4,9 +4,11 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/url"
-	"strings"
+	"regexp"
+	"strconv"
 	"testing"
 	"testing/fstest"
 
@@ -18,6 +20,19 @@ import (
 // A release from before the transcode store kept pieces in generations would read and write pieces where a removal
 // deletes them, so once the database has them no such release starts against it.
 func TestAReleaseFromBeforeGenerationsIsRefused(t *testing.T) {
+	refusesReleaseBefore(t, "generations_mark", 26)
+}
+
+// A worker from before budgets knows none and would claim jobs past them, so once the database has them no such
+// release starts against it.
+func TestAReleaseFromBeforeBudgetsIsRefused(t *testing.T) {
+	refusesReleaseBefore(t, "budgets_mark", 29)
+}
+
+// refusesReleaseBefore sets up a database named name at this release, then starts a release that has only the
+// migrations before revision, which must be refused for a minimum of at least revision.
+func refusesReleaseBefore(t *testing.T, name string, revision int) {
+	t.Helper()
 	dsn := testenv.DatabaseURL(t)
 	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, dsn)
@@ -25,19 +40,19 @@ func TestAReleaseFromBeforeGenerationsIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admin.Close()
-	if _, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS generations_mark"); err != nil {
+	if _, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, "CREATE DATABASE generations_mark"); err != nil {
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { admin.Exec(context.Background(), "DROP DATABASE IF EXISTS generations_mark WITH (FORCE)") }) //nolint:errcheck
+	t.Cleanup(func() { admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") }) //nolint:errcheck
 	// Its own database: a Config's ConnString is the string it was parsed from, whatever its Database says.
 	address, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	address.Path = "/generations_mark"
+	address.Path = "/" + name
 	pool, err := openDSN(ctx, address.String())
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +67,7 @@ func TestAReleaseFromBeforeGenerationsIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0026" {
+		if entry.Name() >= fmt.Sprintf("%04d", revision) {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
@@ -65,9 +80,13 @@ func TestAReleaseFromBeforeGenerationsIsRefused(t *testing.T) {
 	pool, err = openDSN(ctx, address.String())
 	if err == nil {
 		pool.Close()
-		t.Fatal("a release at revision 25 started against a database with generations")
+		t.Fatalf("a release at revision %d started", revision-1)
 	}
-	if !strings.Contains(err.Error(), "needs schema revision 27 or newer") {
-		t.Errorf("a release at revision 25 was refused with %v, want that the database needs revision 27", err)
+	got := regexp.MustCompile(`needs schema revision (\d+) or newer`).FindStringSubmatch(err.Error())
+	if got == nil {
+		t.Fatalf("a release at revision %d was refused with %v, not for its revision", revision-1, err)
+	}
+	if minimum, _ := strconv.Atoi(got[1]); minimum < revision {
+		t.Errorf("a release at revision %d was refused for revision %d, want %d or newer", revision-1, minimum, revision)
 	}
 }
