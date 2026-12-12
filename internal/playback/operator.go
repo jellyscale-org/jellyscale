@@ -98,13 +98,13 @@ func causeOf(refusal Refusal) cause {
 // though the app is told only to retry; a wait that ran out for another reason
 // is told by a fixed phrase, never by the error's own text. A viewer who went
 // away is no refusal.
-func logRefused(ctx context.Context, request Request, all []candidate, err error) {
+func (service *Service) logRefused(ctx context.Context, request Request, all []candidate, err error) {
 	var refusal Refusal
 	if !errors.As(err, &refusal) {
 		if db.IsAway(err) {
-			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, databaseAway)
+			service.logPlayRefused(request.TitleID, request.VersionID, WaitAgain, databaseAway)
 		} else if errors.Is(err, context.DeadlineExceeded) {
-			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, timeoutCause(ctx, err))
+			service.logPlayRefused(request.TitleID, request.VersionID, WaitAgain, timeoutCause(ctx, err))
 		}
 		return
 	}
@@ -121,7 +121,7 @@ func logRefused(ctx context.Context, request Request, all []candidate, err error
 			why = all[at].cause
 		}
 	}
-	logPlayRefused(request.TitleID, version, refusal, why)
+	service.logPlayRefused(request.TitleID, version, refusal, why)
 }
 
 // timeoutCause is the fixed cause of a wait that ran out, told by what kind
@@ -160,14 +160,16 @@ func connectionTimedOut(err error) bool {
 		strings.Contains(err.Error(), "conn closed")
 }
 
-func logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {
+func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {
 	slog.Info("a Play was refused", "title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix)
+	service.recordFailure("refused", titleID, versionID, refusal, why)
 }
 
 // logEnded writes the one line of a playback that ended mid-film: its title,
 // version and position, the reason its next report is given, the cause and the
 // fix. Its time is the record's.
-func logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause) {
+func (service *Service) logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause) {
 	slog.Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
 		"position_ms", positionMs, "reason", string(reason), "cause", why.why, "fix", why.fix)
+	service.recordFailure("ended", titleID, versionID, reason, why)
 }

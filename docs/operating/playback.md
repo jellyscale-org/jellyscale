@@ -49,7 +49,17 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone.
+A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days.
+
+## Tracing a failed playback
+
+When a viewer reports a film that was refused or stopped, find it by the film's name and the approximate time:
+
+```sh
+jellyscale playback trace --config FILE --title "Film Name" --at 2026-12-12T15:04:05Z
+```
+
+It prints, nearest first (up to five, each with its distance from the given time), the film and year, version, refused or ended, the moment, the viewer's reason and next action, and the cause with what to change. Titles are matched case-insensitively, and films of the same name are searched together with the year shown. A playback before the retained seven days answers `Unavailable:` with the time failures are kept from, rather than a guess. Film titles appear only in this command's output, never in the shared logs.
 
 ## Where viewers were
 

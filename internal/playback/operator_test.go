@@ -91,7 +91,7 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			request := Request{TitleID: title, VersionID: each.askedVersion}
-			lines := logged(t, func() { logRefused(each.ctx, request, each.all, each.err) })
+			lines := logged(t, func() { (&Service{}).logRefused(each.ctx, request, each.all, each.err) })
 			if len(lines) != 1 {
 				t.Fatalf("%d lines, want one: %v", len(lines), lines)
 			}
@@ -122,7 +122,7 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 // refused Play to log.
 func TestAPlayNobodyWaitsForIsNotLoggedAsRefused(t *testing.T) {
 	for _, err := range []error{context.Canceled, fmt.Errorf("a plan that won't marshal")} {
-		if lines := logged(t, func() { logRefused(context.Background(), Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
+		if lines := logged(t, func() { (&Service{}).logRefused(context.Background(), Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
 			t.Errorf("%v: logged %v", err, lines)
 		}
 	}
