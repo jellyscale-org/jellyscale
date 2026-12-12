@@ -104,6 +104,7 @@ func New(deps *Dependencies) (*Server, error) {
 			"version":        version,
 			"operations":     joined.operations,
 			"optionalFields": joined.optionalFields,
+			"minimums":       map[string]map[string]int64{"startPlayback": {"maxBitrate": playback.MaxBitrateFloor}},
 		}},
 	})
 	if err != nil {

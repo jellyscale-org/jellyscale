@@ -39,6 +39,8 @@ const (
 	MachinesTooSlow   Refusal = "machines-too-slow"
 	CannotConvertNow  Refusal = "cannot-convert-now"
 	ConversionStopped Refusal = "conversion-stopped"
+	// DataCapNotMet refuses a capped Play that would play without its cap.
+	DataCapNotMet Refusal = "data-cap-not-met"
 	// NotOffered is a name the playback's plan doesn't hold, and WaitAgain a
 	// wait that will pass: the player asks again.
 	NotOffered Refusal = "not-offered"

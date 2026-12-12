@@ -35,6 +35,10 @@ type Request struct {
 	AudioTrackID, SubtitleTrackID *string
 	StartMs                       *int64
 	Device                        Device
+	// MaxBitrate is the viewer's cap on the media delivered, in bits per
+	// second; 0 for none. Only a re-encode holds a rate ceiling, so a capped
+	// Play is always one, or refused.
+	MaxBitrate int64
 }
 
 // Started is a playback that has begun: how it plays and why.
@@ -177,7 +181,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DataCapNotMet, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind but its line in the operator's log.
@@ -274,13 +278,20 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	var all []candidate
 	for _, version := range request.Versions {
 		each := assess(request, version, copies)
+		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
+			if err := service.capped(ctx, who, request, &each); err != nil {
+				return nil, err
+			}
+			all = append(all, each)
+			continue
+		}
 		if each.refusal == DeviceCannotPlay {
 			converted, err := service.converts(ctx, request.Device, version, each.copy, each.picks)
 			if err != nil {
 				return nil, err
 			}
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks)
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0)
 				if err != nil {
 					return nil, err
 				}
@@ -306,6 +317,51 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		}
 	}
 	return all, nil
+}
+
+// MaxBitrateFloor is the smallest cap Play holds: the smallest box's ceiling,
+// with converted sound and the headroom.
+var MaxBitrateFloor = spec.CapFloor(convertedAudioBitrate)
+
+// capped weighs a version that plays, as it is or otherwise, under the viewer's
+// cap: re-encoded to the largest box the cap holds, with its sound converted to
+// AAC at a known rate, or refused data-cap-not-met with the cap's cause. The
+// film's own bytes are never sent under a cap: their peaks are unknown, and a
+// re-encode's rate ceiling is the only one the server holds. A film this
+// device can't play even without the cap stays device-cannot-play.
+func (service *Service) capped(ctx context.Context, who Who, request Request, each *candidate) error {
+	playsUncapped := each.refusal == ""
+	each.shown, each.webVTT = "", nil
+	width, height, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
+	if !ok {
+		each.refusal, each.cause = DataCapNotMet, capTooLow
+		return nil
+	}
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height)
+	if err != nil {
+		return err
+	}
+	if converted == nil {
+		// A capped re-encode is refused only where an uncapped one is, so
+		// without the cap the film plays only as it is or with its picture copied.
+		if !playsUncapped {
+			copied, err := service.converts(ctx, request.Device, each.version, each.copy, each.picks)
+			if err != nil || copied == nil {
+				each.refusal = DeviceCannotPlay
+				return err
+			}
+		}
+		each.refusal, each.cause = DataCapNotMet, capNotReencoded
+		return nil
+	}
+	each.refusal, each.conversion = "", converted
+	// A cap converts the sound, picked or not, to stereo AAC: a device that
+	// doesn't take it would get a stream it can't play.
+	if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+		each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
+	}
+	each.offerWebVTT()
+	return nil
 }
 
 func assess(request Request, version collection.Version, copies []collection.Copy) candidate {
