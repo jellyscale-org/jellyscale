@@ -525,6 +525,24 @@ func TestBottleneckRestsOnTheFailingStep(t *testing.T) {
 	}
 }
 
+func TestWorkersAndEngineAreWhatTheRunDeclared(t *testing.T) {
+	started := map[string]startedProcess{"worker-1": {PID: 1}, "worker-2": {PID: 2}}
+	if !sameLabels(started, workerLabels(2)) {
+		t.Error("two declared workers, both started, were refused")
+	}
+	extra := map[string]startedProcess{"worker-1": {PID: 1}, "worker-2": {PID: 2}, "worker-3": {PID: 3}}
+	if sameLabels(started, workerLabels(1)) || sameLabels(map[string]startedProcess{"worker-1": {PID: 1}}, workerLabels(2)) || sameLabels(extra, workerLabels(2)) {
+		t.Error("a started set other than the declared one was accepted")
+	}
+	records := parseLogText(recoveryLog + `stream    | {"msg":"a conversion job was queued","job":80,"spec":"s5","playback":"pb-8","start":0,"output_version":8}` + "\n")
+	if got := outputVersions(records, map[string]bool{"pb-1": true, "pb-other": true}); len(got) != 1 || got[0] != "7" {
+		t.Errorf("one engine's jobs read as %v, want [7]", got)
+	}
+	if got := outputVersions(records, map[string]bool{"pb-1": true, "pb-8": true}); len(got) != 2 {
+		t.Errorf("two engines' jobs read as %v, want both", got)
+	}
+}
+
 func TestMediaIsTheFilmsThemselves(t *testing.T) {
 	states := map[string]fileState{
 		"Cold 1 (2026).mkv": {Sum: "aa"}, "Cold 2 (2026).mkv": {Sum: "bb"}, "Cold 2 (2026).fr.srt": {Sum: "cc"},

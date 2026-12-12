@@ -233,12 +233,15 @@ sample is also confirmed:
 
 - The resumed frame's media time is within 1 s of the last frame before the
   stall (`position-drift`).
-- The picked sound is the playback's and the takeover's spec, and the media
-  element's one enabled sound track at the resumed frame is in the picked
-  track's language (`audio-mismatch`); audio decodes after the resume
-  (`audio-not-playing`). The trial picks a sound track whose language no
-  other track of the version shares, and Chromium lists the stream's tracks
-  with the `AudioVideoTracks` feature on.
+- The picked sound is the playback's, and the media element's one enabled
+  sound track at the resumed frame is in the picked track's language
+  (`audio-mismatch`). The stream has one init segment, read at the start,
+  so that shows what the player was sent; the takeover keeps the sound by
+  making the same spec, whose hash covers the sound track (also
+  `audio-mismatch`). Audio decodes after the resume (`audio-not-playing`).
+  The trial picks a sound track whose language no other track of the
+  version shares, and Chromium lists the stream's tracks with the
+  `AudioVideoTracks` feature on.
 - The subtitle as served after the takeover has a cue covering the resumed
   frame's own media time, and it is the cue the subtitle carried before the
   kill for that time (`subtitle-mismatch`).

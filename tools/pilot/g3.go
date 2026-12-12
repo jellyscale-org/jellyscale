@@ -269,11 +269,18 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		default:
 			gate.fail(result.Reason)
 		}
-		resumedMs := int64(-1)
-		if stall := stallAfterKill(out); stall != nil && stall.ResumeAt > 0 {
-			resumedMs = int64(stall.ResumeAt - out.KillAt)
+		stalledMs, resumedMs, takenMs := int64(-1), int64(-1), int64(-1)
+		if stall := stallAfterKill(out); stall != nil {
+			stalledMs = int64(stall.StartAt - out.KillAt)
+			if stall.ResumeAt > 0 {
+				resumedMs = int64(stall.ResumeAt - out.KillAt)
+			}
 		}
-		fmt.Printf("g3 trial %d: kill issued %s, frame resumed %+dms after it\n", trial, killAt.UTC().Format("15:04:05.000"), resumedMs)
+		if facts.Takeover.Found {
+			takenMs = facts.Takeover.Time.Sub(killAt).Milliseconds()
+		}
+		fmt.Printf("g3 trial %d: kill issued %s; after it, stalled %+dms, takeover started %+dms, frame resumed %+dms\n",
+			trial, killAt.UTC().Format("15:04:05.000"), stalledMs, takenMs, resumedMs)
 		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue at the resumed frame %t, matching %t; sound enabled %v, picked %s, decoding %t; takeover job %s, unproven %t)\n",
 			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls),
 			out.CueCovers, out.CueMatches, out.AudioLanguages, audioLanguage, out.AudioMeasured && out.AudioAfter > out.AudioAtStall,
