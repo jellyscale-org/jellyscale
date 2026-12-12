@@ -247,6 +247,9 @@ func Settings(t *testing.T, db Database, listen string) []string {
 		"identity.issuer = " + defaultIssuer,
 		"identity.clientId = " + defaultClientID,
 		"identity.operatorGroup = " + defaultOperatorGroup,
+		// A worker's budgets of its own, so that what a check admits is the same on any host, with a memory limit or none.
+		"worker.memory = 65536",
+		"worker.scratch = 1048576",
 	}
 }
 
