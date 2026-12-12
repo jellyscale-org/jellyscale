@@ -87,10 +87,14 @@ The identity provider is a prerequisite, set up on its own before this install, 
 
 You also provide:
 
-- The [CloudNativePG](https://cloudnative-pg.io) operator, which runs the Postgres instance. Tested with 1.31.0.
+- The [CloudNativePG](https://cloudnative-pg.io) operator, which runs the Postgres instance. Tested with 1.31.0. Install that exact release:
+
+  ```sh
+  kubectl apply --server-side -f https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml
+  ```
 - A host name of jellyscale's own, its TLS certificate, and an ingress controller as the cluster's default class. The controller must not rewrite paths or cache `/api`, and must pass the headers [sign-in.md](sign-in.md#addresses-https-and-reverse-proxies) lists unchanged.
-- For `filesystem`: a PersistentVolume named `jellyscale-films` for your films share, `ReadOnlyMany`, with `persistentVolumeReclaimPolicy: Retain`; and a default storage class that offers `ReadWriteMany`, for made files.
-- For `s3`: a films bucket with a key that may only read and list it, and a made bucket with a key that may read and write it.
+- For `filesystem`: a PersistentVolume named `jellyscale-films` for your films share, `ReadOnlyMany`, with `persistentVolumeReclaimPolicy: Retain`. It must bind to the claim in `overlays/filesystem/volumes.yaml`: its `storageClassName` empty, like the claim's, or the same as the claim's if you change the claim's; its capacity at least the claim's request (1 Gi); and an access mode the claim asks for. The share must be readable by UID 1000, which every role runs as. A root-owned NFS share ignores the pods' `fsGroup`: make the share readable by everyone, or owned by UID 1000, rather than relying on group access. And a default storage class that offers `ReadWriteMany`, for made files.
+- For `s3`: two buckets and a key for each: `films`, read-only — `s3:ListBucket` and `s3:GetObject`, nothing that writes or deletes; and `made`, read-write-delete — `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject`. The delete matters: the worker's sweep removes made pieces nothing has watched for a day, and without it that sweep fails on every delete.
 - The pilot server image, built, pushed where your cluster pulls from and recorded by digest as [The pilot image and its digest](backup-restore-and-removal.md#the-pilot-image-and-its-digest) says.
 
 These manifests don't serve Octave Web. To serve it, run your Octave Web release and add a `/` path for it to the Ingress, as [Routing](#routing) says.
@@ -121,7 +125,18 @@ These manifests don't serve Octave Web. To serve it, run your Octave Web release
    for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
    ```
 
-To upgrade, set the new digest and apply again.
+To upgrade, stop every old pod first, then apply the new image. `Recreate` stops only a Deployment's own old pods, so applying while another role's old pods still run would let a new `api` pod migrate the database under them, and migration 26 makes older releases refuse a database it has upgraded (see [Roles](#roles)):
+
+```sh
+kubectl -n jellyscale scale deployment/jellyscale-api deployment/jellyscale-worker deployment/jellyscale-stream --replicas=0
+kubectl -n jellyscale wait --for=delete pod -l app.kubernetes.io/name=jellyscale --timeout=5m
+sed -i 's/^    digest:.*/    digest: sha256:<new digest>/' deploy/kustomize/overlays/filesystem/kustomization.yaml   # or overlays/s3
+kubectl apply -k deploy/kustomize/overlays/filesystem    # or overlays/s3
+kubectl -n jellyscale wait cluster/jellyscale-db --for=condition=Ready --timeout=10m
+for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
+```
+
+Films playing then stop, and the apps play them again from where the viewer was.
 
 ### Smoke check
 
@@ -144,6 +159,13 @@ Back up first if you may want the instance back ([Back up](backup-restore-and-re
 ```sh
 kubectl delete -k deploy/kustomize/overlays/filesystem    # or overlays/s3: the roles, the Ingress, the database and its volume, the made volume
 kubectl delete namespace jellyscale                       # the secrets
+```
+
+If your storage class keeps volumes after their claims are deleted (`persistentVolumeReclaimPolicy: Retain`), the database and made volumes are left behind, `Released`, when the claims go. Check, and remove those two only — never the `jellyscale-films` volume, which is your own definition for your share:
+
+```sh
+kubectl get pv
+kubectl delete pv <the released database volume> <the released made volume>
 ```
 
 For `s3`, delete the made bucket's objects yourself. Films are never deleted: the `jellyscale-films` volume is kept and was only ever mounted read-only, and the films bucket was read with a key that cannot write. To install again on the same films volume, free it first: `kubectl patch pv jellyscale-films --type json -p '[{"op":"remove","path":"/spec/claimRef"}]'`.

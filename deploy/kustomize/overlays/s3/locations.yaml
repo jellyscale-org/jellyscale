@@ -1,4 +1,6 @@
-# Each bucket's key, from secrets you make. Give the films key read and list only.
+# Each bucket's key, from secrets you make. The films key: s3:ListBucket and
+# s3:GetObject only. The made key: those, s3:PutObject and s3:DeleteObject — the
+# worker's sweep deletes expired made pieces, and fails without the delete.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -1,6 +1,10 @@
 # Films: binds to a PersistentVolume you make for your existing share (NFS, SMB or
 # similar), named jellyscale-films, with persistentVolumeReclaimPolicy: Retain so
-# removing jellyscale never removes the films.
+# removing jellyscale never removes the films. To bind, the volume needs the same
+# storageClassName as this claim (both empty), capacity at least 1Gi, and an
+# access mode this claim asks for. The share must be readable by UID 1000; a
+# root-owned NFS share ignores the pods' fsGroup, so make it readable by everyone
+# or owned by UID 1000.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

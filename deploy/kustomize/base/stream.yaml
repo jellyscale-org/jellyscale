@@ -39,9 +39,19 @@ spec:
                 secretKeyRef:
                   name: jellyscale-db-app
                   key: password
+          # The socket opens before Postgres does, so a TCP probe passes too early.
+          # Until the role is ready, /api answers 503; a ready stream answers 404
+          # there, because /api is the api role's operation. That is the signal
+          # the api role's own probe uses, turned around for this role.
           readinessProbe:
-            tcpSocket:
-              port: http
+            exec:
+              command:
+                - bash
+                - -c
+                - >-
+                  exec 3<>/dev/tcp/127.0.0.1/8420 && printf 'GET /api
+                  HTTP/1.0\r\n\r\n' >&3 && read -r line <&3 && case "$line" in
+                  *" 404"*) exit 0;; *) exit 1;; esac
             periodSeconds: 10
           livenessProbe:
             tcpSocket:
