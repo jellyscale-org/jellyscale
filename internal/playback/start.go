@@ -189,7 +189,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var all []candidate
-	defer func() { logRefused(request, all, err) }()
+	defer func() { logRefused(ctx, request, all, err) }()
 	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
 	if err != nil {
 		return Started{}, err
