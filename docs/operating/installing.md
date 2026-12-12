@@ -70,7 +70,8 @@ On the one address: `/api/stream/` to `stream`, the rest of `/api` to `api`, and
 
 1. Each role's log says `Ready: jellyscale <role>.`, and each location says it answers.
 2. The worker logs `Scan … finished:` with the numbers you expect.
-3. Sign in on Octave Web and open Films and Shows. Check that a person you didn't let in can't.
+3. Play a film that converts. The log carries one conversion's life by its job: queued by the stream replica that made it (`a conversion job was queued`, naming no worker), then active on its worker (`transcode started`), reused instead when its delivery is already made, and falling behind by name before a playback ends for it.
+4. Sign in on Octave Web and open Films and Shows. Check that a person you didn't let in can't.
 
 ## Replacing the earlier server
 

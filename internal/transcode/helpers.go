@@ -192,6 +192,7 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 		return true, false, err
 	}
 	size := w.chunkSize()
+	var helper int64 // The helper queued, if one was.
 	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
 			return err
@@ -224,12 +225,15 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 		}
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
-		_, err = tx.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, generation)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`)`, job.Hash, raw, start, version, job.Spec.Cost())
-		return err
+		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, generation)
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost()).Scan(&helper)
 	})
 	if err == nil && done && !noRoom {
 		Notify(ctx, w.Pool, jobHint)
+	}
+	if err == nil && helper != 0 {
+		w.logger().Info("a helper conversion job was queued", "job", helper, "parent", job.ID, "state", "queued", "replica", w.ID,
+			"spec", job.Hash, "item", job.Spec.Item, "start", start, "output_version", job.outputVersion())
 	}
 	return done, noRoom, err
 }

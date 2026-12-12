@@ -28,6 +28,7 @@ const madeSlackMs = 3 * spec.SegmentSeconds * 1000
 type madeSample struct {
 	valid  bool
 	hash   string
+	item   string
 	write  bool // Starts or rolls the span anchor on the playback row.
 	madeMs int64
 	at     time.Time
@@ -81,7 +82,7 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		}
 		return int64(segment) * spec.SegmentSeconds * 1000
 	}
-	sample := madeSample{valid: true, hash: stream.Hash, madeMs: atMs(end), at: now}
+	sample := madeSample{valid: true, hash: stream.Hash, item: stream.Spec.Item, madeMs: atMs(end), at: now}
 	sample.aheadMs = max(sample.madeMs-position, 0)
 	// A film already made to its last segment can never fall behind.
 	if layout.Count() > 0 && end >= layout.Count() {

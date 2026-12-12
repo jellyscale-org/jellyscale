@@ -235,6 +235,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
 			hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start, chosen.version.LengthMs).Scan(&started.ID)
 	})
+	if err == nil {
+		service.logConversion(ctx, started.ID, request.TitleID, chosen, start)
+	}
 	started.Secret = secret
 	return started, err
 }
