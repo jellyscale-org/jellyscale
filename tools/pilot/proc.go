@@ -6,12 +6,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // procEntry is one process as /proc tells it.
@@ -181,21 +181,28 @@ func cpuTicks(entries []procEntry, pid int) int64 {
 }
 
 // killTree kills pid first, so it can react to nothing, then every process
-// under it in the same snapshot (its ffmpeg), as a deleted pod dies whole. The
-// snapshot is the caller's, read just before; a process already gone is not
-// an error.
+// under it in the same snapshot (its ffmpeg), as a deleted pod dies whole.
+// The snapshot is the caller's, read just before, and each process is killed
+// only while it is still the one the snapshot saw (killExact). The worker
+// itself no longer being that process is an error; a child already gone, or
+// its pid taken since, is not.
 func killTree(entries []procEntry, pid int) error {
+	starts := map[int]string{}
+	for _, entry := range entries {
+		starts[entry.PID] = entry.Start
+	}
 	tree := descendants(entries, pid)
-	order := append([]int{pid}, tree[:len(tree)-1]...)
+	if err := killExact(pid, starts[pid]); err != nil {
+		return fmt.Errorf("killing pid %d: %w", pid, err)
+	}
 	var firstErr error
-	for _, member := range order {
-		if err := syscall.Kill(member, syscall.SIGKILL); err != nil && !isGone(err) && firstErr == nil {
+	for _, member := range tree[:len(tree)-1] {
+		if err := killExact(member, starts[member]); err != nil && !errors.Is(err, errNotThatProcess) && firstErr == nil {
 			firstErr = fmt.Errorf("killing pid %d: %w", member, err)
 		}
 	}
 	return firstErr
 }
 
-func isGone(err error) bool {
-	return err == syscall.ESRCH
-}
+// errNotThatProcess is a pid that no longer names the process expected.
+var errNotThatProcess = errors.New("the pid now names another process")

@@ -74,6 +74,10 @@ type runOptions struct {
 	SubtitleCue     string
 	ExtraTokenFiles []string
 	Rig             bool // The log shows a devserver started with -rig-slow-worker.
+	// NotRig is evidence of the opposite: the log holds devserver worker pid
+	// lines and none carries the rig's marker. A deployment's own log holds
+	// neither, so neither is known there.
+	NotRig bool
 }
 
 func (set *runOptions) defaults() {
@@ -256,6 +260,9 @@ func (set runOptions) validate() error {
 		if len(set.Logs) == 0 {
 			return fmt.Errorf("the sustain gate needs the server log with --log: its job records prove each stream was a cold re-encode")
 		}
+		if set.FilmsDir == "" {
+			return fmt.Errorf("the sustain gate needs --films-dir: two runs compare only when their films are the same files, by content")
+		}
 	}
 	if set.wants("g3") {
 		if set.RecoveryTrials < 1 {
@@ -421,8 +428,12 @@ func runGates(ctx context.Context, set runOptions) error {
 	rep := report{
 		Target: networkClass(set.Target), StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
 	}
-	if text, err := readLogs(set.Logs); err == nil && strings.Contains(text, rigMarker) {
-		set.Rig = true
+	logText, err := readLogs(set.Logs)
+	if err != nil {
+		return fmt.Errorf("reading --log: %w", err)
+	}
+	set.Rig, set.NotRig = rigEvidence(logText)
+	if set.Rig {
 		rep.Rig = rigLabel
 		fmt.Println("The log shows the slow-worker rig: every result is labelled " + rigLabel + ".")
 	}
@@ -472,7 +483,8 @@ func runGates(ctx context.Context, set runOptions) error {
 		set.SustainTitles = sustainNames
 		basis := sustainBasis{
 			Settings: settingsOf(set, time.Duration(startTimeoutMs(set.Timeout))*time.Millisecond),
-			Network:  networkClass(set.Target), WorkerCPU: set.WorkerCPU, ClientCPU: set.ClientCPU,
+			Network:  networkClass(set.Target), Host: hostClass(networkClass(set.Target)),
+			WorkerCPU: set.WorkerCPU, ClientCPU: set.ClientCPU,
 		}
 		baseline, hasBaseline, err := loadBaseline(set.BaselineResults)
 		if err != nil {
@@ -495,11 +507,11 @@ func runGates(ctx context.Context, set runOptions) error {
 		if err := requireTitles(titleIDs, []string{set.RecoveryTitle}, titleNames); err != nil {
 			return err
 		}
-		versionID, audioID, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
+		versionID, audioID, audioLanguage, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
 		if err != nil {
 			return fmt.Errorf("the recovery film %q: %w", set.RecoveryTitle, err)
 		}
-		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], versionID, audioID, subtitleID)
+		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], versionID, audioID, audioLanguage, subtitleID)
 		scanErrs = append(scanErrs, tails...)
 		if err != nil {
 			return err
@@ -582,7 +594,7 @@ func runProblems(rep report, allowNotRun bool) []string {
 		switch gate.Verdict {
 		case "miss", "invalid", "incomparable", "rig-failed":
 			problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
-		case "not-run", "insufficient":
+		case "not-run", "insufficient", unverifiedVerdict:
 			if !allowNotRun {
 				problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
 			}
@@ -599,6 +611,24 @@ func runProblems(rep report, allowNotRun bool) []string {
 		}
 	}
 	return problems
+}
+
+// rigEvidence reads the log for the slow-worker rig: rig when any line
+// carries its marker, notRig when devserver's worker pid lines are there and
+// none does. A deployment's own log holds no pid lines: neither is known.
+func rigEvidence(text string) (rig, notRig bool) {
+	rig = strings.Contains(text, rigMarker)
+	return rig, !rig && len(workerPIDs(text)) > 0
+}
+
+// deploymentVerdict is a gate's measured verdict when the log proves the
+// deployment is not the rig, else unverifiedVerdict with a note that keeps
+// the measured one. A command-mode run against a deployment lands here.
+func deploymentVerdict(set runOptions, measured string) (string, string) {
+	if set.NotRig {
+		return measured, ""
+	}
+	return unverifiedVerdict, "measured " + measured + ", but the log shows no devserver worker without the rig, so nothing proves this deployment is not the slow-worker rig"
 }
 
 func requireTitles(titleIDs map[string]string, names []string, available []string) error {

@@ -22,6 +22,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"jellyscale/internal/library"
 )
 
 const (
@@ -32,33 +34,65 @@ const (
 )
 
 // recoveryPicks chooses the first ready version of the recovery film that
-// holds both picks the trials need: its first sound track and its first
-// text subtitle inside the file.
-func recoveryPicks(ctx context.Context, api *client, token, titleID string) (versionID, audioID, subtitleID string, err error) {
+// holds both picks the trials need: a sound track whose language no other
+// sound track of the version shares, so the player can tell it was the one
+// played, and a text subtitle inside the file. It returns that language too.
+func recoveryPicks(ctx context.Context, api *client, token, titleID string) (versionID, audioID, audioLanguage, subtitleID string, err error) {
 	versions, err := api.titleTracks(ctx, token, titleID)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	for _, version := range versions {
 		if version.State != "" && version.State != "ready" {
 			continue
 		}
-		if audio, subtitle, pickErr := pickTracks(version); pickErr == nil {
-			return version.ID, audio, subtitle, nil
+		audio, subtitle, pickErr := pickTracks(version)
+		if pickErr != nil {
+			continue
+		}
+		if language := uniqueLanguage(version, audio); language != "" {
+			return version.ID, audio, language, subtitle, nil
 		}
 	}
-	return "", "", "", fmt.Errorf("the recovery film has no ready version with both a sound track and a text subtitle inside it to pick")
+	return "", "", "", "", fmt.Errorf("the recovery film has no ready version with a text subtitle inside it and a sound track to pick whose language no other sound track shares")
+}
+
+// uniqueLanguage is the picked sound track's language, normalized, when no
+// other sound track of the version has it; "" otherwise.
+func uniqueLanguage(version titleVersion, audioID string) string {
+	picked := ""
+	for _, track := range version.Tracks {
+		if track.ID == audioID {
+			picked = library.NormalizeLanguage(track.Language)
+		}
+	}
+	for _, track := range version.Tracks {
+		if track.Kind == "audio" && track.ID != audioID && library.NormalizeLanguage(track.Language) == picked {
+			return ""
+		}
+	}
+	return picked
+}
+
+// playsPicked says whether the player's enabled sound, as the media element
+// lists it at the resume, is exactly one track in the picked language.
+func playsPicked(enabled []string, language string) bool {
+	return language != "" && len(enabled) == 1 && library.NormalizeLanguage(enabled[0]) == language
 }
 
 // trialFacts is what the runner knows of one trial beside the page's
 // timeline: the picks, the job it killed and when, and the log after.
 type trialFacts struct {
 	AudioID, SubtitleID string
+	AudioLanguage       string // The picked sound's language, normalized.
 	SubtitleCue         string
 	Workers             int
 	Killed              jobHolder
 	Takeover            jobHolder
-	FilmFailed          bool
+	// TakeoverUnproven is a start after the kill that its own time does not
+	// place between the kill and the resumed frame.
+	TakeoverUnproven bool
+	FilmFailed       bool
 }
 
 // trialResult is where one trial lands: a sample (with its time), a
@@ -90,13 +124,7 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 			return apart("stalled-before-kill")
 		}
 	}
-	var stall *stallSpan
-	for index := range out.Stalls {
-		if out.Stalls[index].StartAt >= out.KillAt {
-			stall = &out.Stalls[index]
-			break
-		}
-	}
+	stall := stallAfterKill(out)
 	switch {
 	case stall == nil:
 		// Played through, or to the end: the buffer covered the kill, and
@@ -108,6 +136,8 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		return apart("source-unreachable")
 	case stall.ResumeAt == 0:
 		return fail("no-resume")
+	case !facts.Takeover.Found && facts.TakeoverUnproven:
+		return fail("takeover-unproven")
 	case !facts.Takeover.Found:
 		// Resumed with no job started after the kill: the player never
 		// needed what the killed job was making, so nothing was recovered.
@@ -119,7 +149,7 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 	switch {
 	case drift > maxDriftMs:
 		return trialResult{Kind: "fail", Reason: "position-drift", DriftMs: drift}
-	case out.SelectedAudio != facts.AudioID || facts.Takeover.Spec != facts.Killed.Spec:
+	case out.SelectedAudio != facts.AudioID || facts.Takeover.Spec != facts.Killed.Spec || !playsPicked(out.AudioLanguages, facts.AudioLanguage):
 		return fail("audio-mismatch")
 	case !out.AudioMeasured || out.AudioAfter <= out.AudioAtStall:
 		return fail("audio-not-playing")
@@ -129,6 +159,21 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		return fail("subtitle-mismatch")
 	}
 	return trialResult{Kind: "sample", Ms: int64(stall.ResumeAt - out.KillAt), DriftMs: drift}
+}
+
+// stallAfterKill is the first stall that began at or after the kill, or nil.
+func stallAfterKill(out recoverOutcome) *stallSpan {
+	for index := range out.Stalls {
+		if out.Stalls[index].StartAt >= out.KillAt {
+			return &out.Stalls[index]
+		}
+	}
+	return nil
+}
+
+// epochTime is a page timestamp (epoch ms, fractional) as a time.
+func epochTime(epochMs float64) time.Time {
+	return time.UnixMicro(int64(epochMs * 1000))
 }
 
 func abs(value float64) float64 {
@@ -168,7 +213,7 @@ func rigVerdict(samples, failures int) string {
 
 // runRecoveryGate runs the trials, each from its own place in the film so
 // each finds film no earlier trial made, and strikes their row.
-func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, titleID, versionID, audioID, subtitleID string) (gateRow, []string, error) {
+func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, titleID, versionID, audioID, audioLanguage, subtitleID string) (gateRow, []string, error) {
 	gate := newGate("g3-recovery", "G3 worker recovery (kill issued to resumed frame)", millis(recoveryGate.Milliseconds()))
 	var scanTexts []string
 	var maxDrift int64
@@ -181,17 +226,12 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			ResumeWaitMs: set.RecoveryWait.Milliseconds(), TimeoutMs: startTimeoutMs(ref.timeout),
 		}
 		var killed jobHolder
+		var killAt time.Time
 		from := 0
-		before, err := readLogs(set.Logs)
-		if err != nil {
-			return gate.row(), scanTexts, err
-		}
-		pidsBefore := workerPIDs(before)
 		kill := func(playbackID string) (time.Time, string) {
-			var at time.Time
 			var reason string
-			killed, from, at, reason = killHolder(ctx, set, playbackID)
-			return at, reason
+			killed, from, killAt, reason = killHolder(ctx, set, playbackID)
+			return killAt, reason
 		}
 		out, tail, killReason, err := ref.recover(ctx, job, kill)
 		scanTexts = append(scanTexts, tail)
@@ -202,17 +242,19 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			// A set-up error, never a failure of the deployment.
 			return gate.row(), scanTexts, fmt.Errorf("the recovery film ends before trial %d's start at %v plus a minute: make it longer (pilot fixtures -long) or lower --recovery-trials, --recovery-start or --recovery-spacing", trial, set.RecoveryStart+time.Duration(trial)*set.RecoverySpacing)
 		}
-		facts := trialFacts{AudioID: audioID, SubtitleID: subtitleID, SubtitleCue: set.SubtitleCue, Workers: set.Workers, Killed: killed}
+		facts := trialFacts{AudioID: audioID, AudioLanguage: audioLanguage, SubtitleID: subtitleID, SubtitleCue: set.SubtitleCue, Workers: set.Workers, Killed: killed}
 		if killed.Found {
 			text, err := readLogs(set.Logs)
 			if err != nil {
 				return gate.row(), scanTexts, fmt.Errorf("reading the log after a kill: %w", err)
 			}
 			records := parseLogText(text)
-			facts.Takeover = takeover(records, from, out.PlaybackID, killed)
+			if stall := stallAfterKill(out); stall != nil && stall.ResumeAt > 0 {
+				facts.Takeover, facts.TakeoverUnproven = takeover(records, from, out.PlaybackID, killed, killAt, epochTime(stall.ResumeAt))
+			}
 			facts.FilmFailed = filmFailed(records, from, out.PlaybackID)
 			if set.KillMode == "devserver" && killReason == "" {
-				if err := awaitRespawn(ctx, set, killed.Label, pidsBefore[killed.Label]); err != nil {
+				if err := awaitRespawn(ctx, set, killed.Label, killed.Proc); err != nil {
 					return gate.row(), scanTexts, err
 				}
 			}
@@ -227,9 +269,22 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		default:
 			gate.fail(result.Reason)
 		}
-		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue presented %t, matching %t; audio decoding %t)\n",
+		stalledMs, resumedMs, takenMs := int64(-1), int64(-1), int64(-1)
+		if stall := stallAfterKill(out); stall != nil {
+			stalledMs = int64(stall.StartAt - out.KillAt)
+			if stall.ResumeAt > 0 {
+				resumedMs = int64(stall.ResumeAt - out.KillAt)
+			}
+		}
+		if facts.Takeover.Found {
+			takenMs = facts.Takeover.Time.Sub(killAt).Milliseconds()
+		}
+		fmt.Printf("g3 trial %d: kill issued %s; after it, stalled %+dms, takeover started %+dms, frame resumed %+dms\n",
+			trial, killAt.UTC().Format("15:04:05.000"), stalledMs, takenMs, resumedMs)
+		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue at the resumed frame %t, matching %t; sound enabled %v, picked %s, decoding %t; takeover job %s, unproven %t)\n",
 			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls),
-			out.CueCovers, out.CueMatches, out.AudioMeasured && out.AudioAfter > out.AudioAtStall)
+			out.CueCovers, out.CueMatches, out.AudioLanguages, audioLanguage, out.AudioMeasured && out.AudioAfter > out.AudioAtStall,
+			facts.Takeover.JobID, facts.TakeoverUnproven)
 	}
 	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; largest drift at resume %d ms; frontier within %v; resume window %v",
 		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, maxDrift, set.Frontier, set.RecoveryWait)
@@ -239,9 +294,15 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		failures += each.Count
 	}
 	row.Verdict = recoveryVerdict(gate.samples, failures)
-	if set.Rig {
+	switch {
+	case set.Rig:
 		row.Evidence = rigLabel
 		row.Verdict = rigVerdict(len(gate.samples), failures)
+	default:
+		var note string
+		if row.Verdict, note = deploymentVerdict(set, row.Verdict); note != "" {
+			row.Detail += "; " + note
+		}
 	}
 	return row, scanTexts, nil
 }
@@ -262,7 +323,7 @@ func killHolder(ctx context.Context, set runOptions, playbackID string) (jobHold
 		}
 		text, records = body, parseLogText(body)
 		holder = currentHolder(records, playbackID)
-		if holder.Found {
+		if holder.Found && (set.KillMode == "command" || liveHolder(text, holder)) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -287,17 +348,13 @@ func killHolder(ctx context.Context, set runOptions, playbackID string) (jobHold
 		return holder, from, at, ""
 	}
 
-	started, named := workerPIDs(text)[holder.Label]
-	if !named || holder.Label == "" {
-		return holder, from, time.Time{}, "holder-not-found"
-	}
 	// Read just before the kill: the worker must still be the process
 	// devserver started under that label, never a later one with its pid.
 	entries, err := readProc()
 	if err != nil {
 		return holder, from, time.Time{}, "kill-failed"
 	}
-	worker := workerProcess(entries, started)
+	worker := workerProcess(entries, holder.Proc)
 	if worker == 0 {
 		return holder, from, time.Time{}, "holder-not-found"
 	}
@@ -306,6 +363,14 @@ func killHolder(ctx context.Context, set runOptions, playbackID string) (jobHold
 		return holder, from, at, "kill-failed"
 	}
 	return holder, from, at, ""
+}
+
+// liveHolder says whether the process that logged the holder's start is
+// still the one devserver last started under its label: a start logged by a
+// worker since respawned names a process that is gone, and its label now
+// names another.
+func liveHolder(text string, holder jobHolder) bool {
+	return holder.Label != "" && holder.Proc.PID != 0 && workerPIDs(text)[holder.Label] == holder.Proc
 }
 
 // awaitRespawn waits for devserver to start the killed worker again and for

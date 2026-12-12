@@ -16,8 +16,10 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -44,22 +46,31 @@ type logRecord struct {
 	Label  string // The devserver role label ("worker-1"), or "".
 	Msg    string
 	Fields map[string]string
+	Time   time.Time // The record's own time; zero when it carried none.
+	// Proc is the process devserver had last started under Label when the
+	// line was printed: the process that logged it.
+	Proc startedProcess
 }
 
 var (
 	labelPrefix = regexp.MustCompile(`^(worker(?:-[0-9]+)?|api|stream)\s*\|`)
 	pidLine     = regexp.MustCompile(`^(worker(?:-[0-9]+)?) pid=([0-9]+) start=(\S+)(?: rig-slow-worker: on)?$`)
-	textField   = regexp.MustCompile(`\b(job|worker|playback|helper|spec|copy|fault|time|reason|cause|fix|title|version|memory_mib|parent)=("[^"]*"|\S+)`)
+	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent)=("[^"]*"|\S+)`)
 )
 
 // parseLogText cuts every log line into its record: the devserver label when
-// the line carries one, the message, and the job keys. The server logs JSON
-// records; a collected deployment log may be the text handler's instead, and
-// both cut the same way.
+// the line carries one, the process that printed it, the message, its time,
+// and the job keys. The server logs JSON records; a collected deployment log
+// may be the text handler's instead, and both cut the same way.
 func parseLogText(text string) []logRecord {
 	var records []logRecord
+	procs := map[string]startedProcess{}
 	for _, line := range strings.Split(text, "\n") {
 		body := strings.TrimSpace(line)
+		if label, started, ok := parsePIDLine(body); ok {
+			procs[label] = started
+			continue
+		}
 		label := ""
 		if match := labelPrefix.FindStringSubmatch(body); match != nil {
 			label = match[1]
@@ -71,6 +82,10 @@ func parseLogText(text string) []logRecord {
 		}
 		if ok {
 			record.Label = label
+			if label != "" {
+				record.Proc = procs[label]
+			}
+			record.Time, _ = time.Parse(time.RFC3339Nano, record.Fields["time"])
 			records = append(records, record)
 		}
 	}
@@ -161,23 +176,40 @@ type startedProcess struct {
 func workerPIDs(text string) map[string]startedProcess {
 	pids := map[string]startedProcess{}
 	for _, line := range strings.Split(text, "\n") {
-		if match := pidLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
-			if pid, err := strconv.Atoi(match[2]); err == nil {
-				pids[match[1]] = startedProcess{PID: pid, Start: match[3]}
-			}
+		if label, started, ok := parsePIDLine(strings.TrimSpace(line)); ok {
+			pids[label] = started
 		}
 	}
 	return pids
 }
 
+func parsePIDLine(line string) (string, startedProcess, bool) {
+	match := pidLine.FindStringSubmatch(line)
+	if match == nil {
+		return "", startedProcess{}, false
+	}
+	pid, err := strconv.Atoi(match[2])
+	if err != nil {
+		return "", startedProcess{}, false
+	}
+	return match[1], startedProcess{PID: pid, Start: match[3]}, true
+}
+
 // jobHolder is the worker holding one job, as its start record says.
 type jobHolder struct {
 	JobID  string
-	Worker string // The claiming worker's replica id.
-	Label  string // Its devserver label, when the log names it.
-	Spec   string // The spec it makes: the version, picks and settings.
-	Copy   bool   // Whether it copies the picture rather than re-encoding it.
+	Worker string         // The claiming worker's replica id.
+	Label  string         // Its devserver label, when the log names it.
+	Spec   string         // The spec it makes: the version, picks and settings.
+	Copy   bool           // Whether it copies the picture rather than re-encoding it.
+	Proc   startedProcess // The devserver process that logged the start, when known.
+	Time   time.Time      // When the start was logged; zero when the record carried no time.
 	Found  bool
+}
+
+func holderOf(record logRecord) jobHolder {
+	return jobHolder{JobID: record.Fields["job"], Worker: record.Fields["worker"], Label: record.Label,
+		Spec: record.Fields["spec"], Copy: record.Fields["copy"] == "true", Proc: record.Proc, Time: record.Time, Found: true}
 }
 
 // playbackJobs is every job the log ties to playbackID: queued for it or
@@ -192,33 +224,49 @@ func playbackJobs(records []logRecord, playbackID string) map[string]bool {
 	return jobs
 }
 
+// currentJob is the job playbackID asked for last: the job of the last
+// record that queued it for the playback or joined the playback to it.
+// Every earlier job is history: a seek or a lapse replaced it.
+func currentJob(records []logRecord, playbackID string) string {
+	job := ""
+	for _, record := range records {
+		if (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && record.Fields["playback"] == playbackID {
+			job = record.Fields["job"]
+		}
+	}
+	return job
+}
+
 // currentHolder is the worker holding playbackID's conversion now: the last
-// host start (never a helper's) of a job of that playback with no end
-// record after it. A seek's newer job, or the same job started again
-// elsewhere, replaces an earlier holder; a job that ended holds nothing.
+// host start (never a helper's) of the playback's current job, with no end
+// record after it. The same job started again elsewhere replaces an earlier
+// holder; a job that ended holds nothing, and no earlier job ever holds.
+// The start is looked for anywhere in the log, not only after the queue
+// record: the worker and the stream replica print side by side.
 func currentHolder(records []logRecord, playbackID string) jobHolder {
-	jobs := playbackJobs(records, playbackID)
+	job := currentJob(records, playbackID)
 	var holder jobHolder
 	for _, record := range records {
-		job := record.Fields["job"]
 		switch {
-		case !jobs[job]:
+		case job == "" || record.Fields["job"] != job:
 		case record.Msg == msgJobStarted && record.Fields["helper"] != "true":
-			holder = jobHolder{JobID: job, Worker: record.Fields["worker"], Label: record.Label,
-				Spec: record.Fields["spec"], Copy: record.Fields["copy"] == "true", Found: true}
-		case jobEnds[record.Msg] && holder.Found && job == holder.JobID:
+			holder = holderOf(record)
+		case jobEnds[record.Msg]:
 			holder = jobHolder{}
 		}
 	}
 	return holder
 }
 
-// takeover is the host start, among records[from:] (those logged after the
+// takeover is the host start, among records[from:] (those read after the
 // kill), of a job of playbackID — the killed one restarted or a new one
 // under a new id — by a worker other than the killed one, making the same
 // spec. A respawn of the killed worker under its devserver label is not
-// spare capacity and is not one.
-func takeover(records []logRecord, from int, playbackID string, killed jobHolder) jobHolder {
+// spare capacity and is not one. The start is evidence only by its own
+// time, strictly after killAt and before resumeAt (the resumed frame): an
+// untimestamped start, or one logged after the frame, comes back as
+// unproven, never as found.
+func takeover(records []logRecord, from int, playbackID string, killed jobHolder, killAt, resumeAt time.Time) (found jobHolder, unproven bool) {
 	jobs := playbackJobs(records, playbackID)
 	for _, record := range records[min(from, len(records)):] {
 		if record.Msg != msgJobStarted || record.Fields["helper"] == "true" || !jobs[record.Fields["job"]] {
@@ -231,10 +279,13 @@ func takeover(records []logRecord, from int, playbackID string, killed jobHolder
 		if killed.Spec != "" && record.Fields["spec"] != killed.Spec {
 			continue
 		}
-		return jobHolder{JobID: record.Fields["job"], Worker: worker, Label: record.Label,
-			Spec: record.Fields["spec"], Copy: record.Fields["copy"] == "true", Found: true}
+		if record.Time.IsZero() || !record.Time.After(killAt) || !record.Time.Before(resumeAt) {
+			unproven = true
+			continue
+		}
+		return holderOf(record), false
 	}
-	return jobHolder{}
+	return jobHolder{}, unproven
 }
 
 // filmFailed says whether records[from:] hold a failure of a job of
@@ -251,20 +302,39 @@ func filmFailed(records []logRecord, from int, playbackID string) bool {
 }
 
 // coldReencode says why playbackID's conversion is not a cold re-encode,
-// or "" when it is: a job was queued for it (not joined: a joined job was
-// someone else's, warm) and its host start re-encodes the picture.
+// or "" when it is. The playback's first job record must queue a job (a
+// joined job was someone else's, warm) at segment 0, where every sustain
+// stream starts: the server asks the store before it queues, so a job
+// queued later than 0 means the store already held the start. No record of
+// the job's spec may come before it under another job (that spec was made
+// before), and its host start must re-encode the picture.
+//
+// shortcut: segments made before the log began, past segment 0, are not
+// seen; the gate asks for fresh copies and a fresh log for that reason.
 func coldReencode(records []logRecord, playbackID string) string {
-	queued := map[string]bool{}
-	for _, record := range records {
-		if record.Msg == msgJobQueued && record.Fields["playback"] == playbackID {
-			queued[record.Fields["job"]] = true
+	first := -1
+	for index, record := range records {
+		if (record.Msg == msgJobQueued || record.Msg == msgJobJoined) && record.Fields["playback"] == playbackID {
+			first = index
+			break
 		}
 	}
-	if len(queued) == 0 {
+	if first < 0 || records[first].Msg != msgJobQueued {
 		return "warm"
 	}
+	queued := records[first]
+	job, spec := queued.Fields["job"], queued.Fields["spec"]
+	if queued.Fields["start"] != "0" {
+		return "cached-start"
+	}
+	for _, record := range records[:first] {
+		// Only a job's record says film was made; the api names the spec too.
+		if spec != "" && record.Fields["spec"] == spec && record.Fields["job"] != "" && record.Fields["job"] != job {
+			return "made-before"
+		}
+	}
 	for _, record := range records {
-		if record.Msg == msgJobStarted && record.Fields["helper"] != "true" && queued[record.Fields["job"]] {
+		if record.Msg == msgJobStarted && record.Fields["helper"] != "true" && record.Fields["job"] == job {
 			if record.Fields["copy"] == "true" {
 				return "copy"
 			}
@@ -272,6 +342,24 @@ func coldReencode(records []logRecord, playbackID string) string {
 		}
 	}
 	return "never-started"
+}
+
+// outputVersions is the distinct engine output versions the given
+// playbacks' queued jobs make, sorted: a run's encodes are like for like
+// only when they are one.
+func outputVersions(records []logRecord, playbacks map[string]bool) []string {
+	seen := map[string]bool{}
+	for _, record := range records {
+		if record.Msg == msgJobQueued && playbacks[record.Fields["playback"]] {
+			seen[record.Fields["output_version"]] = true
+		}
+	}
+	var versions []string
+	for version := range seen {
+		versions = append(versions, version)
+	}
+	sort.Strings(versions)
+	return versions
 }
 
 // behindWarnings counts, among records[from:], the falling-behind warnings

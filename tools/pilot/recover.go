@@ -5,9 +5,10 @@
 // playback id for the kill. The runner stamps the moment it issues the kill
 // and hands it to the page, which keeps a timeline on the same wall clock:
 // every stall after the first frame, the presented frame that ends it and
-// both frames' media times, the decoded audio either side, and the cue the
-// browser's text track presents at the resumed place. The runner, not the
-// page, decides what the timeline means.
+// both frames' media times, the sound tracks the media element has enabled
+// at the resumed frame and the decoded audio either side, and the cue that
+// covers the resumed frame's own media time. The runner, not the page,
+// decides what the timeline means.
 package main
 
 import (
@@ -65,12 +66,16 @@ type recoverOutcome struct {
 	Stalls        []stallSpan `json:"stalls"`
 	Fatal         string      `json:"fatal"`
 	Ended         bool        `json:"ended"`
-	AudioMeasured bool        `json:"audioMeasured"`
-	AudioAtStall  float64     `json:"audioAtStall"`
-	AudioAfter    float64     `json:"audioAfter"`
-	CueText       string      `json:"cueText"`
-	CueCovers     bool        `json:"cueCovers"`
-	CueMatches    bool        `json:"cueMatches"`
+	// AudioLanguages are the languages of the sound tracks the media element
+	// had enabled at the resumed frame (Chromium lists them with the
+	// AudioVideoTracks feature, from the stream's own track headers).
+	AudioLanguages []string `json:"audioLanguages"`
+	AudioMeasured  bool     `json:"audioMeasured"`
+	AudioAtStall   float64  `json:"audioAtStall"`
+	AudioAfter     float64  `json:"audioAfter"`
+	CueText        string   `json:"cueText"`
+	CueCovers      bool     `json:"cueCovers"`
+	CueMatches     bool     `json:"cueMatches"`
 }
 
 // recoverReady is the driver's ready line: the playback the kill must find.
@@ -139,6 +144,7 @@ window.pilotRecover = async function pilotRecover(job) {
     if (playback) await api("/api/v1/playbacks/" + playback.id, "DELETE").catch(() => {});
   };
   const audioBytes = () => (typeof film.webkitAudioDecodedByteCount === "number" ? film.webkitAudioDecodedByteCount : -1);
+  const enabledAudio = () => (film.audioTracks ? Array.from(film.audioTracks).filter((each) => each.enabled).map((each) => each.language || "") : []);
   const fetchCues = async (link, tries) => {
     for (let attempt = 0; attempt < tries; attempt++) {
       try {
@@ -196,6 +202,7 @@ window.pilotRecover = async function pilotRecover(job) {
       if (openStall && meta.mediaTime > openStall.startMedia + 0.001) {
         openStall.resumeAt = clock(now);
         openStall.resumeMedia = meta.mediaTime;
+        openStall.audio = enabledAudio();
         openStall = null;
       }
       lastMedia = Math.max(lastMedia, meta.mediaTime);
@@ -252,29 +259,21 @@ window.pilotRecover = async function pilotRecover(job) {
     const stall = afterKill();
     if (stall && stall.resumeAt) {
       out.audioAtStall = audioBytes();
-      // The presented cue at the resumed place, from the subtitle as the
-      // server sends it after the takeover, through the browser's own track.
+      out.audioLanguages = stall.audio || [];
+      // The cue active at the resumed frame: the one whose span covers that
+      // frame's own media time (not the element's time now, which has moved
+      // on), from the subtitle as the server sends it after the takeover. It
+      // must be the cue the subtitle carried before the kill for that time.
       if (subtitleSent) {
         const cuesAfter = await fetchCues(subtitleSent.link, 8);
-        const track = film.addTextTrack("subtitles", "pilot", "und");
-        track.mode = "hidden";
-        for (const cue of cuesAfter) {
-          const start = (cueVersionMs(cue.startMs) - mediaVersionMs(0)) / 1000;
-          const end = (cueVersionMs(cue.endMs) - mediaVersionMs(0)) / 1000;
-          if (end > start) track.addCue(new VTTCue(start, end, cue.text));
-        }
-        await Promise.race([new Promise((resolve) => track.addEventListener("cuechange", resolve, { once: true })), wait(1500)]);
-        // One reading: the cue the track presents and the time it is
-        // presented at. The cue is judged by its own span, and must be the
-        // cue the subtitle carried before the kill for that same span.
-        const at = film.currentTime;
-        const shown = track.activeCues && track.activeCues.length > 0 ? track.activeCues[0] : null;
+        const at = mediaVersionMs(stall.resumeMedia);
+        const covering = (cues) => cues.find((cue) => cueVersionMs(cue.startMs) <= at && at < cueVersionMs(cue.endMs));
+        const shown = covering(cuesAfter);
         if (shown) {
+          const before = covering(cuesBefore);
           out.cueText = shown.text;
-          out.cueCovers = shown.startTime <= at && at < shown.endTime;
-          const startMs = mediaVersionMs(shown.startTime);
-          const before = cuesBefore.find((cue) => Math.abs(cueVersionMs(cue.startMs) - startMs) < 50);
-          out.cueMatches = Boolean(before && before.text === shown.text);
+          out.cueCovers = true;
+          out.cueMatches = Boolean(before && before.startMs === shown.startMs && before.text === shown.text);
         }
       }
       // Up to 3 s for decoded sound to grow past what it was at the resume.
@@ -304,7 +303,9 @@ import path from "node:path";
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const requireFrom = createRequire(pathToFileURL(path.join(config.browserDir, "package.json")));
 const { chromium } = requireFrom("playwright-core");
-const browser = await chromium.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required"] });
+// AudioVideoTracks makes the media element list the stream's sound tracks
+// with their languages, so the page can name the one that plays.
+const browser = await chromium.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required", "--enable-blink-features=AudioVideoTracks"] });
 let outcome = { id: config.job.id, reason: "timeout" };
 try {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });

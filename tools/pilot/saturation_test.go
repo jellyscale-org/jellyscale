@@ -55,11 +55,11 @@ func cleanSaturationRun() saturationRun {
 		},
 		records: []logRecord{
 			rec("worker-1", msgBudgets, 1, "memory_mib", "1900"),
-			rec("stream", msgJobQueued, 11, "job", "1", "playback", "p1", "spec", "s1"),
+			rec("stream", msgJobQueued, 11, "job", "1", "playback", "p1", "spec", "s1", "start", "0"),
 			rec("worker-1", msgJobStarted, 12, "job", "1", "worker", "w1", "copy", "false", "helper", "false"),
-			rec("stream", msgJobQueued, 21, "job", "2", "playback", "p2", "spec", "s2"),
+			rec("stream", msgJobQueued, 21, "job", "2", "playback", "p2", "spec", "s2", "start", "0"),
 			rec("worker-1", msgJobStarted, 22, "job", "2", "worker", "w1", "copy", "false", "helper", "false"),
-			rec("stream", msgJobQueued, 31, "job", "3", "playback", "p3", "spec", "s3"),
+			rec("stream", msgJobQueued, 31, "job", "3", "playback", "p3", "spec", "s3", "start", "0"),
 			rec("worker-1", msgJobStarted, 32, "job", "3", "worker", "w1", "copy", "false", "helper", "false"),
 			rec("stream", msgRefused, 40, "title", "t4", "reason", "machines-busy",
 				"cause", "every worker's memory budget is taken by the conversions it runs", "fix", "add a worker, or give one a larger memory limit"),
@@ -140,7 +140,7 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 func TestSaturationFailsOnSpeculativeWork(t *testing.T) {
 	cases := map[string]logRecord{
 		"a job no Play queued":           rec("worker-1", msgJobStarted, 50, "job", "9", "worker", "w1", "copy", "false", "helper", "false"),
-		"a job queued for no one's Play": rec("stream", msgJobQueued, 50, "job", "9", "playback", "elsewhere"),
+		"a job queued for no one's Play": rec("stream", msgJobQueued, 50, "job", "9", "playback", "elsewhere", "start", "0"),
 	}
 	for name, record := range cases {
 		run := cleanSaturationRun()
@@ -318,7 +318,7 @@ func TestSaturationWorkBeforeTheRunIsNotSpeculative(t *testing.T) {
 	run := cleanSaturationRun()
 	// An earlier gate's conversion, queued, started and ended before the start marker.
 	run.records = append(run.records,
-		rec("stream", msgJobQueued, 3, "job", "8", "playback", "earlier", "spec", "s8"),
+		rec("stream", msgJobQueued, 3, "job", "8", "playback", "earlier", "spec", "s8", "start", "0"),
 		rec("worker-1", msgJobStarted, 3, "job", "8", "worker", "w1", "copy", "false", "helper", "false"),
 		rec("worker-1", "transcode ended", 4, "job", "8", "worker", "w1"),
 	)

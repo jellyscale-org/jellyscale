@@ -30,6 +30,12 @@ const rigLabel = "rig: forced frontier, not exit evidence"
 // rigMarker is the line devserver prints when that rig is on.
 const rigMarker = "rig-slow-worker: on"
 
+// unverifiedVerdict replaces a gate verdict read from a log that cannot show
+// the deployment is not the slow-worker rig: a collected deployment log
+// carries no devserver pid lines, so the rig's marker being absent from it
+// proves nothing. The measured verdict stays in the row's detail.
+const unverifiedVerdict = "unverified-deployment"
+
 // failureCount is one refusal reason and how often a gate met it.
 type failureCount struct {
 	Reason string `json:"reason"`
@@ -66,8 +72,14 @@ var pilotReasons = map[string]bool{
 	"holder-not-found": true, "kill-failed": true, "no-spare-capacity": true,
 	"source-unreachable": true, "no-resume": true, "position-drift": true,
 	"audio-mismatch": true, "subtitle-mismatch": true, "not-hls": true,
+	"audio-not-playing": true, "takeover-unproven": true, "not-a-reencode": true,
+	"buffer-covered": true, "kill-not-needed": true, "frontier-not-reached": true,
+	"stalled-before-kill": true, "film-too-short": true, "frontier-wait": true,
 	// The sustain gate's own codes.
-	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true,
+	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true, "fatal": true,
+	"warm": true, "copy": true, "never-started": true, "made-before": true, "cached-start": true,
+	"mixed-media-or-quality": true, "rig": true, "worker-cap-not-as-declared": true,
+	"media-unidentified": true, "workers-not-as-declared": true, "mixed-output-versions": true,
 }
 
 // reasonPrefixes are the gates' own namings of whose failure a reason is;

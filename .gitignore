@@ -1,3 +1,9 @@
 .serena/
 /bin/
 /.results/
+# Binaries "go build ./tools/<name>" or "./cmd/<name>" writes at the root; build into bin/ instead.
+/devserver
+/pilot
+/fixturekit
+/jellyscale
+/testreport
