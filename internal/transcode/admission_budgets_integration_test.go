@@ -123,13 +123,13 @@ func TestASecondStartIsAdmittedOnlyWithinEveryBudgetAndNeverStopsTheFirst(t *tes
 	}
 }
 
-// A job no worker's budget holds even with nothing on it is refused as one no machine holds, naming memory.
-func TestAJobPastEveryWorkersMemoryIsRefusedAsNoWorkerHoldsIt(t *testing.T) {
+// A job no worker's memory budget holds even with nothing on it is refused for its memory.
+func TestAJobPastEveryWorkersMemoryIsRefusedForItsMemory(t *testing.T) {
 	r := newRig(t, nil)
 	spec := r.costSpec(t, "sdr4k")
 	r.addBudgetNode(t, "w", 8, memoryOf(t, spec)-1, playback.GiB)
-	if a := r.admission(t, spec); a.Reason != playback.NoWorkerHoldsIt || !strings.Contains(a.Text, "memory is short") {
-		t.Errorf("judged %q (%s), want %s naming memory", a.Reason, a.Text, playback.NoWorkerHoldsIt)
+	if a := r.admission(t, spec); a.Reason != playback.NoWorkerHasTheMemory || !strings.Contains(a.Text, "memory is short") {
+		t.Errorf("judged %q (%s), want %s naming memory", a.Reason, a.Text, playback.NoWorkerHasTheMemory)
 	}
 }
 

@@ -70,6 +70,8 @@ func workerProcess(id string) {
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}, ChapterImages: true, Log: log, Media: media.Open,
 		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"),
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
+		// Budgets of their own, so that what a check admits is the same on any host.
+		MemoryBudget: 64 << 30, ScratchBudget: 1 << 40,
 		Lease: duration("JELLYSCALE_TEST_LEASE", 10*time.Second), Heartbeat: duration("JELLYSCALE_TEST_HEARTBEAT", 3*time.Second),
 		// Zero is production's 30 seconds, and a queue timeout of zero is production's 6.
 		Stall: duration("JELLYSCALE_TEST_STALL", 0), SubtitleStall: duration("JELLYSCALE_TEST_SUBTITLE_STALL", 0), QueueTimeout: duration("JELLYSCALE_TEST_QUEUE_TIMEOUT", 0)}

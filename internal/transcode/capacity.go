@@ -347,8 +347,8 @@ func (l *ledger) pairCouldHold(job capJob) bool {
 }
 
 // why is room's answer with the reason of the refusal beside its words:
-// playback.NoWorkerWithFreeCores, NoWorkerWithFreeMemory, NoWorkerWithFreeScratch, NoWorkerHoldsIt or
-// WorkersAtCopyBound.
+// playback.NoWorkerWithFreeCores, NoWorkerWithFreeMemory, NoWorkerWithFreeScratch, NoWorkerHoldsIt,
+// NoWorkerHasTheMemory, NoWorkerHasTheScratch or WorkersAtCopyBound.
 // Both are empty where the job fits on one worker.
 func (l *ledger) why(job capJob) (reason, text string) {
 	for _, n := range l.nodes {
@@ -378,10 +378,10 @@ func (l *ledger) why(job capJob) (reason, text string) {
 	}
 	switch {
 	case job.Memory > mostMemory:
-		return playback.NoWorkerHoldsIt, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
+		return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
 			job.Memory/playback.MiB, mostMemory/playback.MiB, playback.OutputVersion)
 	case job.Scratch > mostScratch:
-		return playback.NoWorkerHoldsIt, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
+		return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
 			job.Scratch/playback.MiB, mostScratch/playback.MiB, playback.OutputVersion)
 	case coresFit && !memoryFit:
 		return playback.NoWorkerWithFreeMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most free on a worker with the cores is %d MiB (output version %d)",

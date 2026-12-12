@@ -42,6 +42,10 @@ func admissionCause(reason string) cause {
 		return cause{"every worker's memory budget is taken by the conversions it runs", "add a worker, or give one a larger memory limit"}
 	case spec.NoWorkerWithFreeScratch:
 		return cause{"every worker's scratch space is taken by the conversions it runs", "add a worker, or give one more free space in its scratch folder"}
+	case spec.NoWorkerHasTheMemory:
+		return cause{"no worker's memory budget holds the conversion, even with nothing else on it", "give a worker a larger memory limit (a 4K conversion needs 1.9 GiB beside 800 MiB the worker keeps)"}
+	case spec.NoWorkerHasTheScratch:
+		return cause{"no worker's scratch space holds the conversion, even with nothing else on it", "give a worker more free space in its scratch folder"}
 	case spec.JobNotPriced:
 		return cause{"the conversion's memory or scratch can't be priced from what the scan read", "rescan the film"}
 	case spec.StoreCannotKeepUp:

@@ -67,12 +67,16 @@ func TestCoresShortIsStillRefusedForCores(t *testing.T) {
 	}
 }
 
-// A job no worker's budget holds even empty is refused as one no machine holds.
-func TestAJobPastEveryWorkersMemoryIsOneNoWorkerHolds(t *testing.T) {
+// A job no worker's budget holds even empty is refused as such, which waiting does not change.
+func TestAJobPastEveryWorkersBudgetIsRefusedForTheBudget(t *testing.T) {
 	nodes := []capNode{budgetNode("a", playback.GiB, 8*playback.GiB), budgetNode("b", playback.GiB, 8*playback.GiB)}
 	a := judge(nodes, nil, capJob{Cost: 1.6, Memory: fourKJob, Spec: "new"})
-	if a.Reason != playback.NoWorkerHoldsIt || !strings.Contains(a.Text, "memory is short") {
-		t.Errorf("got %s (%s), want %s naming memory", a.Reason, a.Text, playback.NoWorkerHoldsIt)
+	if a.Reason != playback.NoWorkerHasTheMemory || !strings.Contains(a.Text, "memory is short") {
+		t.Errorf("got %s (%s), want %s naming memory", a.Reason, a.Text, playback.NoWorkerHasTheMemory)
+	}
+	nodes = []capNode{budgetNode("a", 8*playback.GiB, playback.MiB)}
+	if a := judge(nodes, nil, capJob{Cost: 0.05, Copy: true, Memory: copyJob, Scratch: 2 * playback.MiB, Spec: "new"}); a.Reason != playback.NoWorkerHasTheScratch {
+		t.Errorf("got %s (%s), want %s", a.Reason, a.Text, playback.NoWorkerHasTheScratch)
 	}
 }
 

@@ -134,7 +134,7 @@ func TestEveryAdmissionRefusalNamesAnOperatorChange(t *testing.T) {
 // A refusal for want of memory or scratch, or of a price, names its own cause and fix, never the generic line.
 func TestABudgetRefusalNamesItsOwnCause(t *testing.T) {
 	generic := admissionCause("SomethingNew")
-	for _, reason := range []string{spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.JobNotPriced} {
+	for _, reason := range []string{spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch, spec.JobNotPriced} {
 		if got := admissionCause(reason); got.fix == generic.fix || got.why == "" {
 			t.Errorf("%s: %+v, the generic line", reason, got)
 		}
