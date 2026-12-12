@@ -37,7 +37,7 @@
       "status": 422,
       "action": "ask-operator",
       "owner": "Playback",
-      "meaning": "This film's file couldn't be read. The operator's scan report says why.",
+      "meaning": "This film's file couldn't be read. The operator's scan report says why; the operator replaces or repairs the file.",
       "example": {
         "service": "jellyscale",
         "reason": "film-unreadable",
@@ -117,7 +117,7 @@
       "status": 503,
       "action": "ask-operator",
       "owner": "Playback",
-      "meaning": "This server can't convert films now: no machine that converts films is running, they are being upgraded, they are set up differently, no machine can keep up with converting it, or the place made films are kept keeps failing or can't keep up. The operator's log says which.",
+      "meaning": "This server can't convert films now: no machine that converts films is running, they are being upgraded, they are set up differently, no machine can keep up with converting it, or the place made films are kept keeps failing or can't keep up. The operator's log says which, and what to change: start or add a machine that converts films, finish their upgrade, set them up alike, add a faster one, or restore the place made films are kept.",
       "example": {
         "service": "jellyscale",
         "reason": "cannot-convert-now",

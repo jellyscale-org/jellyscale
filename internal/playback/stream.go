@@ -168,14 +168,17 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, held bool,
 		return Ended
 	case errors.Is(err, transcode.ErrNoWorker), errors.Is(err, transcode.ErrOtherVersion), errors.Is(err, transcode.ErrBusy):
 		slog.Warn("a conversion stopped: no worker took its job", "error", err)
-		return service.end(ctx, link, ConversionStopped)
+		return service.end(ctx, link, ConversionStopped, noWorkerTook)
 	case errors.As(err, &failed):
 		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
 		why, storeHash := service.whyFailed(ctx, link)
 		if storeHash != "" {
-			return service.endWith(ctx, link, why, func() { service.noteSlowEnd(ctx, storeHash, "store") })
+			return service.endWith(ctx, link, why, storeSlow, func() { service.noteSlowEnd(ctx, storeHash, "store") })
 		}
-		return service.end(ctx, link, why)
+		if why == ConversionStopped {
+			return service.end(ctx, link, why, jobFailed)
+		}
+		return service.end(ctx, link, why, causeOf(why))
 	case transcode.IsStoreError(err):
 		return service.storeFailed(ctx, link)
 	case held:
@@ -224,7 +227,7 @@ func (service *Service) storeFailed(ctx context.Context, link Link) error {
 		return WaitAgain
 	}
 	hash := link.Plan.Streams[pictureStream].Hash
-	return service.endWith(ctx, link, ConversionStopped, func() {
+	return service.endWith(ctx, link, ConversionStopped, storeKeptFailing, func() {
 		slog.Error("a conversion stopped: the made location kept failing")
 		service.noteSlowEnd(ctx, hash, "store")
 	})
@@ -240,13 +243,14 @@ func (service *Service) storeAnswers(ctx context.Context, link Link) {
 	}
 }
 
-// end ends the playback why, and answers its link as an ended one.
-func (service *Service) end(ctx context.Context, link Link, why Refusal) error {
-	return service.endWith(ctx, link, why, nil)
+// end ends the playback why, for the cause the operator's log names, and
+// answers its link as an ended one.
+func (service *Service) end(ctx context.Context, link Link, why Refusal, because cause) error {
+	return service.endWith(ctx, link, why, because, nil)
 }
 
-func (service *Service) endWith(ctx context.Context, link Link, why Refusal, beforeStop func()) error {
-	if _, err := service.endBecause(ctx, link.PlaybackID, why, beforeStop); err != nil {
+func (service *Service) endWith(ctx context.Context, link Link, why Refusal, because cause, beforeStop func()) error {
+	if _, err := service.endBecause(ctx, link.PlaybackID, why, because, beforeStop); err != nil {
 		slog.Warn("a playback whose conversion stopped could not be ended", "error", err)
 		return WaitAgain
 	}
@@ -277,7 +281,7 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 	}
 	if !known {
 		slog.Warn("a conversion stopped: its film's keyframe index changed")
-		return streamCut{}, service.end(ctx, link, ConversionStopped)
+		return streamCut{}, service.end(ctx, link, ConversionStopped, indexChanged)
 	}
 	return cut, nil
 }
