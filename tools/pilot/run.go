@@ -337,6 +337,11 @@ func runGates(ctx context.Context, set runOptions) error {
 		return fmt.Errorf("--client-cpu: %w", err)
 	}
 	api := newClient(set.Target)
+	vocabulary, err := readRefusals(ctx, api)
+	if err != nil {
+		return err
+	}
+	refusalVocabulary = vocabulary
 	ref := &player{
 		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
 	}
