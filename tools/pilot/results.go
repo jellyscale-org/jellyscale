@@ -53,6 +53,13 @@ var refusalVocabulary = map[string]bool{
 var pilotReasons = map[string]bool{
 	"timeout": true, "player-error": true, "player-unavailable": true,
 	"hls-unavailable": true, "not-a-conversion": true,
+	// The recovery gate's own codes: the holder could not be found or
+	// killed, the playback could not continue, or a confirmation missed.
+	"holder-not-found": true, "kill-failed": true, "no-spare-capacity": true,
+	"source-unreachable": true, "no-resume": true, "position-drift": true,
+	"audio-mismatch": true, "subtitle-mismatch": true, "not-hls": true,
+	// The sustain gate's own codes.
+	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true,
 }
 
 // reasonPrefixes are the gates' own namings of whose failure a reason is;
@@ -109,6 +116,12 @@ type gateRow struct {
 	MaxMs       *int64         `json:"maxMs"`
 	Verdict     string         `json:"verdict"`
 	Detail      string         `json:"detail,omitempty"`
+	// The sustain gate's counts, named so a later run can read the other
+	// worker count's number out of this run's file and take the ratio.
+	Sustaining *int     `json:"sustainingStreams,omitempty"`
+	Workers    *int     `json:"workers,omitempty"`
+	CPUCap     string   `json:"cpuCap,omitempty"`
+	Ratio      *float64 `json:"ratioVsBaseline,omitempty"`
 }
 
 // gateAccum gathers one gate's attempts before its row is struck.
@@ -271,6 +284,20 @@ func (rep report) markdown() string {
 	}
 	if !anyFailure {
 		out.WriteString("- none\n")
+	}
+	anyDetail := false
+	for _, gate := range rep.Gates {
+		if gate.Detail != "" {
+			anyDetail = true
+		}
+	}
+	if anyDetail {
+		out.WriteString("\nGate details:\n\n")
+		for _, gate := range rep.Gates {
+			if gate.Detail != "" {
+				fmt.Fprintf(&out, "- %s: %s\n", gate.ID, gate.Detail)
+			}
+		}
 	}
 	out.WriteString("\nChecks:\n\n")
 	for _, each := range rep.Checks {

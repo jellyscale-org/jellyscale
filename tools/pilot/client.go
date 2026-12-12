@@ -224,6 +224,64 @@ func (api *client) films(ctx context.Context, credential string) ([]filmEntry, e
 	}
 }
 
+// trackInfo is one track of one version, as getTitle gives it: only what a
+// pick needs.
+type trackInfo struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Codec  string `json:"codec"`
+	Text   bool   `json:"text"`
+	Beside bool   `json:"beside"`
+}
+
+type titleVersion struct {
+	ID     string      `json:"id"`
+	State  string      `json:"state"`
+	Tracks []trackInfo `json:"tracks"`
+}
+
+type titleDetails struct {
+	Versions []titleVersion `json:"versions"`
+}
+
+// titleTracks lists, for each version of titleID, the tracks a pick may name.
+func (api *client) titleTracks(ctx context.Context, credential, titleID string) ([]titleVersion, error) {
+	got, err := api.send(ctx, http.MethodGet, "/api/v1/titles/"+titleID, credential, nil)
+	if err != nil {
+		return nil, err
+	}
+	if got.status != http.StatusOK {
+		return nil, fmt.Errorf("reading the title: status %d (%s)", got.status, got.reason)
+	}
+	var details titleDetails
+	if err := json.Unmarshal(got.body, &details); err != nil {
+		return nil, fmt.Errorf("reading the title: %w", err)
+	}
+	return details.Versions, nil
+}
+
+// pickTracks chooses the recovery gate's picks on one version: its first
+// sound track, and its first text subtitle inside the file — a beside-file
+// subtitle cannot be picked (the server refuses it rather than substitute),
+// so a version holding only beside subtitles has nothing to pick.
+func pickTracks(version titleVersion) (audioID, subtitleID string, err error) {
+	for _, track := range version.Tracks {
+		if track.Kind == "audio" && audioID == "" {
+			audioID = track.ID
+		}
+		if track.Kind == "subtitle" && track.Text && !track.Beside && subtitleID == "" {
+			subtitleID = track.ID
+		}
+	}
+	if audioID == "" {
+		return "", "", fmt.Errorf("the film has no audio track to pick")
+	}
+	if subtitleID == "" {
+		return "", "", fmt.Errorf("the film has no text subtitle inside it to pick")
+	}
+	return audioID, subtitleID, nil
+}
+
 // deviceStatement is what a player that goes through the pilot says it can
 // play, as a phone-shaped statement with both deliveries.
 func deviceStatement(delivery []string) map[string]any {
@@ -245,23 +303,48 @@ func deviceStatement(delivery []string) map[string]any {
 	}
 }
 
+// sentTrack is one track as a Play answer sent it; its Link, where the
+// delivery is webvtt, is a media link and travels only in memory.
+type sentTrack struct {
+	TrackID  string `json:"trackId"`
+	Delivery string `json:"delivery"`
+	Link     string `json:"link"`
+}
+
 // playback is what the pilot keeps of one Play answer.
 type playback struct {
-	ID        string `json:"id"`
-	Link      string `json:"link"`
-	Delivery  string `json:"delivery"`
-	StartMs   int64  `json:"startMs"`
-	LengthMs  int64  `json:"lengthMs"`
-	FileStart int64  `json:"fileStartMs"`
+	ID               string      `json:"id"`
+	Link             string      `json:"link"`
+	Delivery         string      `json:"delivery"`
+	StartMs          int64       `json:"startMs"`
+	LengthMs         int64       `json:"lengthMs"`
+	FileStart        int64       `json:"fileStartMs"`
+	StreamStart      int64       `json:"streamStartMs"`
+	SelectedAudio    string      `json:"selectedAudioTrackId"`
+	SelectedSubtitle string      `json:"selectedSubtitleTrackId"`
+	Subtitles        []sentTrack `json:"subtitles"`
+	ReportEveryMs    int64       `json:"reportEveryMs"`
 }
 
 // play asks to play titleID, at startMs when given, as a player with the
 // delivery paths named. A refusal comes back as its reason, not an error:
 // the gates count it, they do not stop for it.
 func (api *client) play(ctx context.Context, credential, titleID string, startMs *int64, delivery []string) (playback, string, int, error) {
+	return api.playWithPicks(ctx, credential, titleID, startMs, delivery, "", "")
+}
+
+// playWithPicks is play with the viewer's track picks named: empty strings
+// keep the server's defaults, as play asks.
+func (api *client) playWithPicks(ctx context.Context, credential, titleID string, startMs *int64, delivery []string, audioTrackID, subtitleTrackID string) (playback, string, int, error) {
 	payload := map[string]any{"titleId": titleID, "device": deviceStatement(delivery)}
 	if startMs != nil {
 		payload["startMs"] = *startMs
+	}
+	if audioTrackID != "" {
+		payload["audioTrackId"] = audioTrackID
+	}
+	if subtitleTrackID != "" {
+		payload["subtitleTrackId"] = subtitleTrackID
 	}
 	got, err := api.send(ctx, http.MethodPost, "/api/v1/playbacks", credential, payload)
 	if err != nil {

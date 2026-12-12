@@ -282,14 +282,22 @@ func serve(ctx context.Context, set options) error {
 	defer front.Close()
 	printReady(set, films)
 	// A worker ending does not end the deployment: recovery trials kill
-	// one on purpose, and the rest keeps serving. Any other role ending
-	// still stops everything, as before.
+	// one on purpose, the rest keeps serving, and the dead one is replaced
+	// — as a Deployment replaces its pod — so the next trial has a worker
+	// to kill again. Any other role ending still stops everything, as
+	// before.
 	for {
 		select {
 		case end := <-ended:
 			running--
 			if end.role == "worker" {
-				fmt.Printf("A worker ended (%v); the deployment keeps running without it.\n", end.err)
+				fmt.Printf("A worker ended (%v); starting it again.\n", end.err)
+				// Its ready signal is not needed again: the channel is
+				// buffered, and the pid= line already named the process.
+				if _, err := startRole(roles, binary, end.label, end.role, config, env, set, ended); err != nil {
+					return err
+				}
+				running++
 				continue
 			}
 			return end.err
@@ -408,6 +416,10 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
+	// Named so a recovery trial can find this worker's process by its log
+	// label. With -worker-cpu the pid is systemd-run's; the trial's killer
+	// resolves the worker inside its scope from there.
+	fmt.Printf("%s pid=%d\n", label, command.Process.Pid)
 	ready := make(chan string, 1)
 	go func() {
 		address := ""

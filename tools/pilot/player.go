@@ -218,7 +218,7 @@ func (ref *player) pageHTML() (string, error) {
 	page.WriteString("<!doctype html>\n<meta charset=\"utf-8\">\n<title>Pilot player</title>\n")
 	page.WriteString("<p id=\"status\">pilot</p>\n")
 	page.WriteString("<video id=\"film\" muted playsinline width=\"320\" height=\"180\"></video>\n")
-	fmt.Fprintf(&page, "<script>%s</script>\n<script>%s</script>\n", hls, playPageScript)
+	fmt.Fprintf(&page, "<script>%s</script>\n<script>%s</script>\n<script>%s</script>\n<script>%s</script>\n", hls, playPageScript, recoverPageScript, sustainPageScript)
 	return page.String(), nil
 }
 

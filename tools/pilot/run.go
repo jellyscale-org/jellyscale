@@ -1,4 +1,4 @@
-// The run command: one deployment, three gates, one results folder. It
+// The run command: one deployment, five gates, one results folder. It
 // signs in once per credential it needs (a TV device the operator approves;
 // the credential lives only in its token file, outside the repository),
 // plays in the reference player, and writes results.json and summary.md to
@@ -37,6 +37,8 @@ type runOptions struct {
 	ColdTitles    []string
 	ResumeTitle   string
 	PrivacyTitle  string
+	RecoveryTitle string
+	SustainTitles []string
 	FilmsDir      string
 	Logs          []string
 	Timeout       time.Duration
@@ -44,6 +46,18 @@ type runOptions struct {
 	BrowserDir    string
 	HLSPath       string
 	AllowNotRun   bool
+
+	RecoveryTrials  int
+	RecoveryWait    time.Duration
+	Duration        time.Duration
+	StepWait        time.Duration
+	MaxStreams      int
+	Workers         int
+	WorkerCPU       string
+	KillCommand     string
+	BaselineResults string
+	SubtitleCue     string
+	ExtraTokenFiles []string
 }
 
 func (set *runOptions) defaults() {
@@ -58,6 +72,27 @@ func (set *runOptions) defaults() {
 	}
 	if set.PrivacyTitle == "" {
 		set.PrivacyTitle = set.Direct
+	}
+	if set.RecoveryTitle == "" {
+		set.RecoveryTitle = "Estravell (2026)"
+	}
+	if set.WorkerCPU == "" {
+		set.WorkerCPU = "undeclared"
+	}
+	if set.RecoveryTrials == 0 {
+		set.RecoveryTrials = 10
+	}
+	if set.Duration == 0 {
+		set.Duration = 20 * time.Minute
+	}
+	if set.StepWait == 0 {
+		set.StepWait = 15 * time.Second
+	}
+	if set.RecoveryWait == 0 {
+		set.RecoveryWait = 20 * time.Second
+	}
+	if set.MaxStreams == 0 {
+		set.MaxStreams = 8
 	}
 	if len(set.Gates) == 0 {
 		set.Gates = []string{"g1", "g4", "g5"}
@@ -103,6 +138,43 @@ func (set runOptions) validate() error {
 			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
 		}
 	}
+	for _, extra := range set.ExtraTokenFiles {
+		if repoPath(extra) {
+			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
+		}
+	}
+	for _, gate := range set.Gates {
+		switch gate {
+		case "g1", "g2", "g3", "g4", "g5":
+		default:
+			return fmt.Errorf("unknown gate %q: give g1, g2, g3, g4, g5", gate)
+		}
+	}
+	if set.wants("g2") {
+		if set.Workers < 1 {
+			return fmt.Errorf("the sustain gate needs the deployment's worker count: give --workers 1 or 2")
+		}
+		if set.Duration <= 0 {
+			return fmt.Errorf("--duration is %v, want a positive hold for the sustaining step", set.Duration)
+		}
+		if set.MaxStreams < 1 {
+			return fmt.Errorf("--max-streams is %d, want at least 1", set.MaxStreams)
+		}
+		if set.StepWait <= 0 {
+			return fmt.Errorf("--step-wait is %v, want a positive observation for each step", set.StepWait)
+		}
+	}
+	if set.wants("g3") {
+		if set.RecoveryTrials < 1 {
+			return fmt.Errorf("--recovery-trials is %d, want at least 1", set.RecoveryTrials)
+		}
+		if set.RecoveryWait <= 0 {
+			return fmt.Errorf("--recovery-wait is %v, want a positive observation after the kill", set.RecoveryWait)
+		}
+		if len(set.Logs) == 0 {
+			return fmt.Errorf("the recovery gate needs the server log with --log: the job-claim record in it names the worker to kill")
+		}
+	}
 	return nil
 }
 
@@ -146,7 +218,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	ref := &player{
 		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
 	}
-	if set.wants("g1") || set.wants("g4") {
+	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") {
 		if err := ref.checkBrowserTools(ctx); err != nil {
 			return err
 		}
@@ -172,6 +244,22 @@ func runGates(ctx context.Context, set runOptions) error {
 			return fmt.Errorf("signing in the second device: %w", err)
 		}
 		credentials = append(credentials, tokenB)
+	}
+	// Each stream a sustain run holds is its own device's playback (the
+	// ninth on one device ends its oldest), so the run takes one credential
+	// per eight streams from --extra-token-files, round-robin.
+	sustainTokens := []string{token}
+	if set.wants("g2") {
+		for index, path := range set.ExtraTokenFiles {
+			signInCtx, cancelExtra := context.WithTimeout(ctx, set.SignInWait)
+			extra, err := api.ensureToken(signInCtx, path, set.ApproverFile, fmt.Sprintf("Pilot S%d", index+1))
+			cancelExtra()
+			if err != nil {
+				return fmt.Errorf("signing in sustain device %d: %w", index+1, err)
+			}
+			sustainTokens = append(sustainTokens, extra)
+			credentials = append(credentials, extra)
+		}
 	}
 	var otherToken string
 	if set.wants("g5") && set.OtherToken != "" {
@@ -234,6 +322,56 @@ func runGates(ctx context.Context, set runOptions) error {
 			return err
 		}
 		rep.Gates = append(rep.Gates, rows...)
+	}
+
+	if set.wants("g2") {
+		sustainNames := set.SustainTitles
+		if len(sustainNames) == 0 {
+			// By default the unwatched copies: each stream's conversion
+			// is its own job, as a sustained run must measure.
+			prefix := set.ColdPrefix
+			if prefix == "" {
+				prefix = "Caldrevane Cold"
+			}
+			for _, name := range titleNames {
+				if strings.HasPrefix(name, prefix) {
+					sustainNames = append(sustainNames, name)
+				}
+			}
+		}
+		if len(sustainNames) == 0 {
+			return fmt.Errorf("the sustain gate needs films of its own to convert: give --sustain-titles A,B,… or a --cold-prefix the copies share; the deployment has %s", strings.Join(titleNames, ", "))
+		}
+		if err := requireTitles(titleIDs, sustainNames, titleNames); err != nil {
+			return err
+		}
+		set.SustainTitles = sustainNames
+		baseline, hasBaseline, err := loadBaseline(set.BaselineResults)
+		if err != nil {
+			return err
+		}
+		row, tails, err := runSustainGate(ctx, ref, set, sustainTokens, titleIDs, baseline, hasBaseline)
+		scanErrs = append(scanErrs, tails...)
+		if err != nil {
+			return err
+		}
+		rep.Gates = append(rep.Gates, row)
+	}
+
+	if set.wants("g3") {
+		if err := requireTitles(titleIDs, []string{set.RecoveryTitle}, titleNames); err != nil {
+			return err
+		}
+		audioIDs, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
+		if err != nil {
+			return fmt.Errorf("the recovery film %q: %w", set.RecoveryTitle, err)
+		}
+		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], audioIDs, subtitleID)
+		scanErrs = append(scanErrs, tails...)
+		if err != nil {
+			return err
+		}
+		rep.Gates = append(rep.Gates, row)
 	}
 
 	if set.wants("g4") {
@@ -454,6 +592,8 @@ func runCmd(ctx context.Context, args []string) error {
 	var set runOptions
 	var gatesText string
 	var coldText string
+	var sustainText string
+	var extraText string
 	var logs stringList
 	flags.StringVar(&set.Target, "target", "", "the deployment's address, e.g. http://localhost:8420")
 	flags.StringVar(&set.TokenFile, "token-file", "", "the TV credential's file, outside the repository (required)")
@@ -464,7 +604,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.Out, "out", "", "the folder for results.json and summary.md (required)")
 	flags.IntVar(&set.Starts, "starts", 30, "measured starts per startup path")
 	flags.IntVar(&set.ResumeTrials, "resume-trials", 10, "paired cross-device resume trials")
-	flags.StringVar(&gatesText, "gates", "g1,g4,g5", "the gates to run, comma-separated")
+	flags.StringVar(&gatesText, "gates", "g1,g4,g5", "the gates to run, comma-separated: g1 g2 g3 g4 g5")
 	flags.StringVar(&set.Direct, "direct", "", "the direct-play film's name (default: the fixture matrix's F1)")
 	flags.StringVar(&set.Conversion, "conversion", "", "the warm-conversion film's name (default: the fixture matrix's F2)")
 	flags.StringVar(&coldText, "cold-titles", "", "the cold path's fresh films, comma-separated; each is played once")
@@ -478,6 +618,19 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
 	flags.StringVar(&set.BrowserDir, "browser-dir", "test/browser", "the browser tier's folder, whose node_modules drive the reference player")
 	flags.StringVar(&set.HLSPath, "hls-js", "", "hls.js itself (default: under --browser-dir)")
+	flags.StringVar(&set.RecoveryTitle, "recovery-title", "", "the recovery gate's film, with a sound track and an in-file text subtitle to pick (default: the fixture matrix's F5)")
+	flags.StringVar(&sustainText, "sustain-titles", "", "the sustain gate's films, comma-separated, one conversion job per stream (default: the --cold-prefix copies)")
+	flags.IntVar(&set.RecoveryTrials, "recovery-trials", 10, "worker-kill recovery trials")
+	flags.DurationVar(&set.RecoveryWait, "recovery-wait", 20*time.Second, "how long after a kill to watch for the resumed frame")
+	flags.DurationVar(&set.Duration, "duration", 20*time.Minute, "how long the sustain gate holds its highest sustaining step")
+	flags.DurationVar(&set.StepWait, "step-wait", 15*time.Second, "how long each added stream is watched before the next is added")
+	flags.IntVar(&set.MaxStreams, "max-streams", 8, "the most streams the sustain gate steps up to")
+	flags.IntVar(&set.Workers, "workers", 0, "the deployment's worker count, declared for the sustain and recovery gates")
+	flags.StringVar(&set.WorkerCPU, "worker-cpu", "", "cores each worker may use, published beside every sustain number (default: undeclared)")
+	flags.StringVar(&set.KillCommand, "kill-command", "", "the operator command that kills the named worker in a deployment, with {worker} {job} {playback} filled in; empty kills by pid on this host")
+	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
+	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
+	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return nil
@@ -491,6 +644,12 @@ func runCmd(ctx context.Context, args []string) error {
 	set.Gates = splitComma(gatesText)
 	if coldText != "" {
 		set.ColdTitles = splitComma(coldText)
+	}
+	if sustainText != "" {
+		set.SustainTitles = splitComma(sustainText)
+	}
+	if extraText != "" {
+		set.ExtraTokenFiles = splitComma(extraText)
 	}
 	return runGates(ctx, set)
 }

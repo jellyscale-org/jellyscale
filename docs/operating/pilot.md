@@ -58,7 +58,9 @@ address, then run the above at that address, naming the server's films:
 `--direct`, `--conversion`, and for the cold path either `--cold-titles` (a
 comma-separated list, each title played once) or `--cold-prefix`.
 
-The gates are named with `--gates g1,g4,g5` (all three by default). Each
+The gates are named with `--gates g1,g4,g5` (all three by default; `g2` and
+`g3` run only when named, since one holds streams for `--duration` and the
+other kills workers). Each
 browser timing is **reference-player evidence**: the stand-in player in a
 test browser, wrapping the same first-frame measurement the browser tier
 drives, with hls.js where the server sends HLS, behind a local front that
@@ -90,6 +92,19 @@ leaves the same marks and depends on neither.
 | `--sign-in-wait DUR` | How long to wait for a TV approval. |
 | `--browser-dir DIR` | The browser tier's folder (default `test/browser`). |
 | `--hls-js FILE` | hls.js itself (default under `--browser-dir`). |
+| `--recovery-title NAME` | The recovery gate's film, with a sound track and an in-file text subtitle to pick (default: the fixture matrix's F5). |
+| `--sustain-titles A,B,…` | The sustain gate's films, one conversion job per stream (default: the `--cold-prefix` copies). |
+| `--recovery-trials N` | Worker-kill recovery trials (default 10). |
+| `--recovery-wait DUR` | How long after a kill to watch for the resumed frame (default 20 s). |
+| `--duration DUR` | How long the sustain gate holds its highest sustaining step (default 20 m). |
+| `--step-wait DUR` | How long each added stream is watched before the next is added (default 15 s). |
+| `--max-streams N` | The most streams the sustain gate steps up to (default 8). |
+| `--workers N` | The deployment's worker count, declared for the sustain and recovery gates. |
+| `--worker-cpu TEXT` | Cores each worker may use (`1`, `2.72`, …), published beside every sustain number (default: undeclared). |
+| `--kill-command CMD` | The operator command that kills the named worker in a deployment; empty kills by pid on this host (see G3). |
+| `--baseline-results FILE` | An earlier sustain run's `results.json` at the other worker count, for the ratio. |
+| `--subtitle-cue TEXT` | Text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known. |
+| `--extra-token-files A,B` | More TV credential files for sustain streams beyond one device's eight playbacks. |
 
 ## The gates
 
@@ -102,6 +117,64 @@ server chose, and a cold start the server did not send as a conversion
 fails as not-a-conversion however fast it presented: the cold path is only
 evidence of conversion when the row says so. Cold films may not double as
 the direct or warm-conversion films.
+
+**G2 — one worker against two, sustained.** hls.js players step up one at a
+time in one page — each its own playback of its own film from
+`--sustain-titles`, the same statement and so the same per-stream quality —
+until the first rebuffers: a `waiting` event after its first frame, or
+hls.js reporting `BUFFER_STALLED`. The failed step's player is closed and
+the highest sustaining step is held for `--duration` (20 m by default), its
+players reporting their places and beginning again at a short film's end.
+One invocation measures the deployment as it stands: declare `--workers`
+and `--worker-cpu`, run it once per count with the same media and settings,
+and hand the first run's `results.json` to the second with
+`--baseline-results`; the second run's row then carries both absolute
+counts, the ratio, and its verdict against 1.8×. The detail publishes the
+CPU cap beside the count, the rebuffers seen stepping up and while held,
+the falling-behind warnings the server log recorded meanwhile (counted
+from `--log` files), each side's CPU over the hold — workers by their
+process trees against the cap, the reference player against one core —
+and the bottleneck those numbers name. Against a deployment the workers'
+own CPU is not the runner's to read, and the detail says so; the
+falling-behind count and the client still are. A stream is its own
+device's playback from the ninth on one device the oldest ends, so streams
+past eight take `--extra-token-files` in turn. Against devserver the
+workers' pids are read from the `--log` file devserver's own output was
+teed to (its `pid=` lines), which the CPU sampling needs.
+
+**G3 — worker recovery.** With `--workers 2` declared and a film holding
+both a sound track and an in-file text subtitle (`--recovery-title`, the
+fixture matrix's F5 by default), a playback with both picked plays steadily
+for a few seconds while the runner kills the worker holding its conversion
+job, found in the `--log` through the job's records: the queued record
+names the playback's job, the started record names the worker holding it
+(never a helper). Against a disposable server on this host the kill is by
+pid — the log's label for that worker, the pid devserver printed for it,
+unwrapped from its `systemd-run` scope when capped, the whole process tree
+killed as a deleted pod would die — and devserver replaces the worker, as
+a Deployment replaces its pod, so the next trial has one to kill. Against
+any deployment give `--kill-command CMD`: the runner runs it through the
+shell with `{worker}`, `{job}` and `{playback}` filled in (and the same
+ids as `PILOT_WORKER`, `PILOT_JOB`, `PILOT_PLAYBACK` in its environment;
+`{pod}` also receives the worker id), and finding which pod that worker is
+and deleting it is the operator command's own business — the runner kills
+nothing by any other means. Devserver is a test server: tee its output to
+a file and pass that file as `--log`, which carries both the claim records
+and the `pid=` lines. The measurement is the kill to the next presented
+frame with no reload, against 10 s, confirming the place is within 1 s of
+where uninterrupted playing puts it (`position-drift`), the played sound
+is the picked track (`audio-mismatch`), and the subtitle cue covering the
+resumed place is the cue the same playback's subtitle carried before the
+kill (`subtitle-mismatch`, or `--subtitle-cue` when its text is known).
+Trials rotate through the film's sound tracks, because the first trial's
+conversion makes that pick's delivery and the next trial on it would find
+no job to kill. A trial the player's buffer covers — no stall inside
+`--recovery-wait` — measures its first frame after the kill and the detail
+counts it as no-stall, so a reader can see how much of the row is buffer
+and how much is takeover. A trial nobody retook (`no-spare-capacity`), one
+whose retook job failed (`source-unreachable`), or one that simply never
+resumed (`no-resume`) is counted in its bucket, never as a time; a playback
+the server sent as a file has no worker to kill (`not-hls`).
 
 **G4 — cross-device resume.** Device A plays to a place nobody chose and
 waits for the server to acknowledge the report. Device B, a second
