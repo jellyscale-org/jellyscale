@@ -328,11 +328,18 @@ each named in the summary:
     or ends mid-film before the hold ends;
   - a job starts or is queued that no stream's Play asked for.
 
-  It is not run, with why, when no Play was refused, the refusal was for
-  another limit (cores, say), a stream was not a cold re-encode, or the log
-  lacks a budget or a refusal line. A deployment log without devserver labels
-  must show one budget for every worker. It loads the deployment, so without
-  the flag it is not run.
+  The probe prices memory only: a client cannot know a stream's bitrate,
+  which prices scratch. It is not run, with why, when:
+  - no Play was refused;
+  - the refusal was for another limit (cores or scratch, say);
+  - no stream fell back to a lighter version;
+  - a stream was not a cold re-encode;
+  - the log lacks a budget or a refusal line.
+
+  A deployment log without devserver labels must show one budget for every
+  worker. The log's times and the runner's clock must agree, because the
+  hold's end decides which records fall inside it. The probe loads the
+  deployment, so without the flag it is not run.
 
   Against a devserver, `-worker-memory 2700` gives one worker a 1900 MiB
   budget (800 MiB is kept for its slotted jobs). That holds two 1080p

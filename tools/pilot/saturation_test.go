@@ -109,6 +109,9 @@ func TestSaturationFailsOnAnInterruptedStream(t *testing.T) {
 		"a held job stopped": func(run *saturationRun) {
 			run.records = append(run.records, rec("worker-1", "transcode interrupted", 60, "job", "1", "worker", "w1"))
 		},
+		"a rebuffer while stepping": func(run *saturationRun) {
+			run.stats.Steps[1].OK, run.stats.Steps[1].Reason = false, "rebuffer"
+		},
 		"a held stream ended": func(run *saturationRun) {
 			run.records = append(run.records, rec("stream", msgEnded, 60, "playback", "p2", "reason", "conversion-stopped"))
 		},
@@ -161,7 +164,26 @@ func TestSaturationShortOfTheBudgetIsNotRun(t *testing.T) {
 		"cores ran out first": func(run *saturationRun) {
 			run.records[7].Fields["cause"] = "every worker is busy"
 		},
-		"no refusal line": func(run *saturationRun) { run.records = append(run.records[:7], run.records[8:]...) },
+		"scratch ran out first": func(run *saturationRun) {
+			run.records[7].Fields["cause"] = "every worker's scratch space is taken by the conversions it runs"
+		},
+		"the first Play refused": func(run *saturationRun) {
+			run.stats.Steps = []sustainAttempt{run.stats.Steps[3]}
+			run.stats.Steps[0].Count = 1
+			run.records[7].Fields["title"] = "t1"
+		},
+		"another refusal":           func(run *saturationRun) { run.stats.Steps[3].Reason = "play-refused-machines-too-slow" },
+		"a short hold":              func(run *saturationRun) { run.stats.Holds[0].EndAt = pageAt(60) },
+		"no hold":                   func(run *saturationRun) { run.stats.Holds = nil },
+		"the player never answered": func(run *saturationRun) { run.stats.Reason = "timeout" },
+		"no fallback": func(run *saturationRun) {
+			for index := range run.stats.Streams {
+				run.stats.Streams[index].How.FilmHeight = 480
+			}
+		},
+		"a film of unknown height": func(run *saturationRun) { run.stats.Streams[0].How.FilmHeight = 0 },
+		"no budget line":           func(run *saturationRun) { run.records = run.records[1:]; run.from = 0 },
+		"no refusal line":          func(run *saturationRun) { run.records = append(run.records[:7], run.records[8:]...) },
 		"a warm stream": func(run *saturationRun) {
 			run.records[5] = rec("stream", msgJobJoined, 31, "job", "3", "playback", "p3", "spec", "s3")
 		},
@@ -206,7 +228,7 @@ time=2026-01-02T03:04:06Z level=INFO msg="transcode budgets" memory_mib=1900 scr
 		t.Fatalf("read %d records, want 2", len(records))
 	}
 	refusal, budgets := records[0].Fields, records[1].Fields
-	if refusal["title"] != "t4" || !strings.HasPrefix(refusal["cause"], budgetCauses[0]) || refusal["fix"] != "add a worker" || refusal["time"] != "2026-01-02T03:04:45Z" {
+	if refusal["title"] != "t4" || !strings.HasPrefix(refusal["cause"], memoryCause) || refusal["fix"] != "add a worker" || refusal["time"] != "2026-01-02T03:04:45Z" {
 		t.Errorf("the refusal line reads %v", refusal)
 	}
 	if budgets["memory_mib"] != "1900" {

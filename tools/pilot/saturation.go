@@ -31,12 +31,13 @@ const (
 	perDevice = 8
 )
 
-// budgetCauses begin the operator-log causes of a Play refused because
-// every worker's memory or scratch budget is taken.
+// memoryCause begins the operator-log cause of a Play refused because every
+// worker's memory budget is taken. The probe prices memory only: a client
+// cannot know a stream's bitrate, which prices scratch.
 //
 // shortcut: copied from internal/playback's admission causes, not read from
-// them; refresh them when those causes are reworded.
-var budgetCauses = []string{"every worker's memory budget", "every worker's scratch space"}
+// them; refresh it when that cause is reworded.
+const memoryCause = "every worker's memory budget"
 
 // probeSaturation runs the probe against the deployment, or says why not.
 func probeSaturation(ctx context.Context, ref *player, set runOptions, token string, titleIDs map[string]string, titleNames []string) (check, []string) {
@@ -111,7 +112,9 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 			short = append(short, fmt.Sprintf("step %d could not be watched (%s)", step.Count, sanitizeReason(step.Reason)))
 		}
 	}
-	if len(stats.Holds) > 0 {
+	if len(stats.Holds) == 0 {
+		short = append(short, "no streams were held after the refusal")
+	} else {
 		hold := stats.Holds[0]
 		end = max(end, hold.EndAt)
 		switch {
@@ -173,6 +176,9 @@ func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord,
 			fallbacks++
 		}
 	}
+	if fallbacks == 0 {
+		short = append(short, "no stream fell back to a lighter version: give ladder titles and a budget with room for the lighter one")
+	}
 	switch {
 	case len(fails) > 0:
 		return check{ID: saturationID, Status: "fail", Detail: strings.Join(fails, "; ")}
@@ -192,13 +198,9 @@ func refusalLogged(records []logRecord, from int, end float64, titleID string, f
 		if index < from || record.Msg != msgRefused || record.Fields["title"] != titleID || after(record, end) {
 			continue
 		}
-		budget := false
-		for _, prefix := range budgetCauses {
-			budget = budget || strings.HasPrefix(record.Fields["cause"], prefix)
-		}
 		switch {
-		case !budget:
-			return fails, append(short, "the refusal was not for a budget: another limit, such as cores, was reached first")
+		case !strings.HasPrefix(record.Fields["cause"], memoryCause):
+			return fails, append(short, "the refusal was not for the memory budget: another limit, such as cores or scratch, was reached first")
 		case record.Fields["fix"] == "":
 			return append(fails, "the operator's refusal line names no fix"), short
 		}
