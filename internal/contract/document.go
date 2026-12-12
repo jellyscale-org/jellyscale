@@ -184,6 +184,9 @@ func join(source fs.FS) (*joined, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkPickExamples(document, result.routes); err != nil {
+		return nil, err
+	}
 	result.document, err = json.Marshal(document)
 	if err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,6 +145,14 @@ func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, 
 	body, _, err := jobs.Segments.Open(sending, key, 0, "")
 	if !errors.Is(err, store.ErrNotFound) {
 		return body, err
+	}
+	// A bundle stored without its WebVTT, or whose WebVTT was removed, still holds the text: no film read.
+	track, found, err := subtitles.Read(waiting, jobs.Segments, subtitles.Key(source, index))
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return io.NopCloser(strings.NewReader(track.VTT)), nil
 	}
 	job := subtitleJob{Key: subtitles.PassKey(source), Kind: "track", Item: titleID, Source: source.ID, Index: index}
 	if err := awaitJob(waiting, jobs.Pool, jobs.Hub, job); err != nil {
