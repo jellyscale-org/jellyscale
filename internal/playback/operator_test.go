@@ -1,0 +1,132 @@
+package playback
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/spec"
+)
+
+// logged runs write with the default logger captured, and is its JSON lines.
+func logged(t *testing.T, write func()) []map[string]any {
+	t.Helper()
+	var out bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	write()
+	var lines []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var each map[string]any
+		if err := json.Unmarshal([]byte(line), &each); err != nil {
+			t.Fatalf("a log line that is not JSON: %q", line)
+		}
+		lines = append(lines, each)
+	}
+	return lines
+}
+
+// A refused Play writes one line an operator matches to a viewer's report: the
+// title, the version refused, the reason, the cause and, for a cause only the
+// operator can change, the change. Its time is the record's, and nothing in it
+// names the viewer or their device.
+func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
+	const title, asked, other = "t-1", "v-asked", "v-other"
+	versions := func(ids ...string) []candidate {
+		var all []candidate
+		for _, id := range ids {
+			all = append(all, candidate{version: collection.Version{ID: id}})
+		}
+		return all
+	}
+	busy := versions(other, asked)
+	busy[0].refusal, busy[0].cause = MachinesBusy, admissionCause(spec.NoWorkerWithFreeCores)
+	busy[1].refusal, busy[1].cause = MachinesBusy, admissionCause(spec.NoWorkerWithFreeCores)
+	slow := versions(asked)
+	slow[0].refusal, slow[0].cause = MachinesTooSlow, admissionCause(spec.NoWorkerHoldsIt)
+	store := versions(asked)
+	store[0].refusal, store[0].cause = CannotConvertNow, admissionCause(spec.StoreCannotKeepUp)
+	unreadable := versions(asked)
+	unreadable[0].refusal = FilmUnreadable
+	cannot := versions(asked)
+	cannot[0].refusal = DeviceCannotPlay
+
+	for _, each := range []struct {
+		name           string
+		askedVersion   string
+		all            []candidate
+		err            error
+		version        string
+		reason         string
+		cause, fix     string
+		operatorChange bool
+	}{
+		{"every worker busy, the asked version named", asked, busy, MachinesBusy, asked, "machines-busy", workersBusy.why, workersBusy.fix, true},
+		{"too slow for the film", "", slow, MachinesTooSlow, asked, "machines-too-slow", tooSlow.why, tooSlow.fix, true},
+		{"a slow made location", "", store, CannotConvertNow, asked, "cannot-convert-now", storeSlow.why, storeSlow.fix, true},
+		{"a database that didn't answer", asked, nil, fmt.Errorf("reading copies: %w", &pgconn.PgError{Code: "08006"}), asked, "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"a database past the wait", "", nil, context.DeadlineExceeded, "", "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"an unreadable film", "", unreadable, FilmUnreadable, asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
+		{"a device that can't play it", "", cannot, DeviceCannotPlay, asked, "device-cannot-play", "device-cannot-play", "", false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			request := Request{TitleID: title, VersionID: each.askedVersion}
+			lines := logged(t, func() { logRefused(request, each.all, each.err) })
+			if len(lines) != 1 {
+				t.Fatalf("%d lines, want one: %v", len(lines), lines)
+			}
+			line := lines[0]
+			want := map[string]any{"msg": "a Play was refused", "title": title, "version": each.version,
+				"reason": each.reason, "cause": each.cause, "fix": each.fix}
+			for key, value := range want {
+				if line[key] != value {
+					t.Errorf("%s = %v, want %v", key, line[key], value)
+				}
+			}
+			if each.operatorChange && each.fix == "" {
+				t.Errorf("a cause only the operator can change names no change")
+			}
+			if _, ok := line["time"]; !ok {
+				t.Errorf("the line has no time")
+			}
+			for _, key := range []string{"profile", "device", "playback", "link", "secret"} {
+				if _, ok := line[key]; ok {
+					t.Errorf("the line names %s", key)
+				}
+			}
+		})
+	}
+}
+
+// A viewer who went away, or a failure that is not the database's, is no
+// refused Play to log.
+func TestAPlayNobodyWaitsForIsNotLoggedAsRefused(t *testing.T) {
+	for _, err := range []error{context.Canceled, fmt.Errorf("a plan that won't marshal")} {
+		if lines := logged(t, func() { logRefused(Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
+			t.Errorf("%v: logged %v", err, lines)
+		}
+	}
+}
+
+// Every reason Making gives for refusing a conversion is told to the operator
+// with a change they can make.
+func TestEveryAdmissionRefusalNamesAnOperatorChange(t *testing.T) {
+	for _, reason := range []string{spec.NoWorkerRunning, spec.NoWorkerWithFreeCores, spec.NoWorkerHoldsIt, spec.StoreCannotKeepUp,
+		spec.TranscodeStoreMismatch, spec.RememberedFailure, spec.WorkersAtCopyBound, spec.NoWorkerOfThisOutputVersion,
+		spec.NoTranscodeStore, "SomethingNew"} {
+		if got := admissionCause(reason); got.why == "" || got.fix == "" {
+			t.Errorf("%s: %+v", reason, got)
+		}
+	}
+}

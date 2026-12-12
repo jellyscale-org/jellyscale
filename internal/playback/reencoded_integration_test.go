@@ -435,8 +435,14 @@ func TestADeviceThatFailedOnAReEncodedPictureIsNotSentAnother(t *testing.T) {
 func TestNoMachineFastEnoughAnswersMachinesTooSlow(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Tall Tide (2004).mp4": hdr1080(t, "navy", 2)},
 		withOptions(rigOptions{workerCores: 0.5}))
-	got := deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID("Tall Tide"), "device": mp4Browser()})
+	titleID := deploy.filmID("Tall Tide")
+	got := deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()})
 	wantRefused(t, "no machine holds the job", got, http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+	deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{"title": titleID, "version": deploy.onlyVersion(titleID).ID,
+		"reason": "machines-too-slow", "cause": "no machine, or pair of machines, makes it as fast as it is watched"}))
+	if got := deploy.count("SELECT count(*) FROM playbacks"); got != 0 {
+		t.Errorf("a refused Play left %d playbacks", got)
+	}
 	if logs := deploy.logs(); !strings.Contains(logs, "no machine is fast enough") || !strings.Contains(logs, `"machines"`) {
 		t.Errorf("the operator's line does not give the job and its machines: %s", logs)
 	}

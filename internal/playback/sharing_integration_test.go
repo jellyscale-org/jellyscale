@@ -433,9 +433,16 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	if cause := deploy.slowCauseOf(); cause != "store" {
 		t.Errorf("spec_generations.slow_cause = %q, want store", cause)
 	}
+	titleID := request["titleId"]
+	versionID := deploy.onlyVersion(deploy.filmID("Store Tide")).ID
+	deploy.wantFix(deploy.wantLogged("a playback ended mid-film", map[string]any{"playback": playing.ID, "title": titleID, "version": versionID,
+		"reason": "conversion-stopped", "position_ms": stoppedPos,
+		"cause": "the conversion fell behind real time: the made location could not keep up"}))
 	// Immediate Play answers cannot-convert-now, NEVER machines-too-slow.
 	wantRefused(t, "Play while made store is slow", deploy.play(deploy.credential, request),
 		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+	deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{"title": titleID, "version": versionID,
+		"reason": "cannot-convert-now", "cause": "the made location could not keep up"}))
 
 	// Once the made store recovers and the store slow window passes, Play admits again.
 	mode.Store(0)
@@ -449,6 +456,7 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	lastSeg := deploy.segment(again, names[len(names)-1])
 	wantRefused(t, "segment whose made-store PUT was refused", lastSeg, http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "report after refused PUT", deploy.report(deploy.credential, again.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	deploy.wantFix(deploy.wantLogged("a playback ended mid-film", map[string]any{"playback": again.ID, "title": titleID, "reason": "conversion-stopped"}))
 	wantRefused(t, "Play after refused made-store PUT", deploy.play(deploy.credential, request),
 		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 }
