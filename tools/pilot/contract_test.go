@@ -10,31 +10,33 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"jellyscale/tools/internal/livecontract"
 )
 
 const servedContract = `{
   "x-reasons": {
-    "machines-busy": {"action": "retry"},
-    "not-signed-in": {"action": "sign-in"}
+    "machines-busy": {"status": 429, "action": "retry"},
+    "not-signed-in": {"status": 401, "action": "sign-in"}
   },
   "x-actions": {"retry": "try again", "sign-in": "start sign-in"},
   "paths": {
-    "/api/v1/playbacks": {"post": {"x-refusals": ["machines-busy", "not-signed-in"]}}
+    "/api/v1/playbacks": {"post": {"operationId": "startPlayback", "x-refusals": ["machines-busy", "not-signed-in"]}}
   }
 }`
 
 var changedContract = []byte(`{
   "x-reasons": {
-    "new-reason": {"action": "retry"}
+    "new-reason": {"status": 503, "action": "retry"}
   },
   "x-actions": {"retry": "try again"},
   "paths": {
-    "/api/v1/playbacks": {"post": {"x-refusals": ["new-reason"]}}
+    "/api/v1/playbacks": {"post": {"operationId": "startPlayback", "x-refusals": ["new-reason"]}}
   }
 }`)
 
 // serveContract answers only the contract read with body, and counts reads.
-func serveContract(t *testing.T, body []byte, status int) (*client, *atomic.Int32) {
+func serveContract(t *testing.T, body []byte, status int) (string, *atomic.Int32) {
 	t.Helper()
 	var reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -48,15 +50,15 @@ func serveContract(t *testing.T, body []byte, status int) (*client, *atomic.Int3
 		writer.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return newClient(server.URL), &reads
+	return server.URL, &reads
 }
 
 // withServedRefusals installs the vocabulary from body for one test, so the
 // sanitizers under test read what a target published and nothing copied here.
 func withServedRefusals(t *testing.T, body []byte) {
 	t.Helper()
-	api, _ := serveContract(t, body, http.StatusOK)
-	vocabulary, err := readRefusals(context.Background(), api)
+	target, _ := serveContract(t, body, http.StatusOK)
+	vocabulary, err := readRefusals(context.Background(), target)
 	if err != nil {
 		t.Fatalf("reading the served contract: %v", err)
 	}
@@ -66,8 +68,8 @@ func withServedRefusals(t *testing.T, body []byte) {
 }
 
 func TestRefusalsAreReadFromTheLiveContractOnce(t *testing.T) {
-	api, reads := serveContract(t, []byte(servedContract), http.StatusOK)
-	vocabulary, err := readRefusals(context.Background(), api)
+	target, reads := serveContract(t, []byte(servedContract), http.StatusOK)
+	vocabulary, err := readRefusals(context.Background(), target)
 	if err != nil {
 		t.Fatalf("reading a valid contract: %v", err)
 	}
@@ -104,7 +106,7 @@ func TestChangedContractRefusalsTakeEffect(t *testing.T) {
 
 func TestContractFailuresAreNamed(t *testing.T) {
 	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	apiURL := closed.URL
+	unreachable := closed.URL
 	closed.Close()
 
 	cases := []struct {
@@ -112,21 +114,21 @@ func TestContractFailuresAreNamed(t *testing.T) {
 		body []byte
 		want error
 	}{
-		{"unreachable", nil, errContractUnreachable},
-		{"no reasons", []byte(`{"x-actions":{"retry":"again"},"paths":{}}`), errContractRefusalsMissing},
-		{"no refusals", []byte(`{"x-reasons":{"failed":{"action":"retry"}},"x-actions":{"retry":"again"},"paths":{}}`), errContractRefusalsMissing},
-		{"reasons not an object", []byte(`{"x-reasons":["failed"],"x-actions":{},"paths":{}}`), errContractRefusalsMalformed},
-		{"refusals not a list", []byte(`{"x-reasons":{"failed":{"action":"retry"}},"x-actions":{"retry":"again"},"paths":{"/api":{"get":{"x-refusals":"failed"}}}}`), errContractRefusalsMalformed},
-		{"unpublished refusal", []byte(`{"x-reasons":{"failed":{"action":"retry"}},"x-actions":{"retry":"again"},"paths":{"/api":{"get":{"x-refusals":["less-busy"]}}}}`), errContractRefusalsMalformed},
-		{"unpublished action", []byte(`{"x-reasons":{"failed":{"action":"retry"}},"x-actions":{},"paths":{"/api":{"get":{"x-refusals":["failed"]}}}}`), errContractRefusalsMalformed},
+		{"unreachable", nil, livecontract.ErrUnreachable},
+		{"no reasons", []byte(`{"x-actions":{"retry":"again"},"paths":{}}`), livecontract.ErrMissingRefusals},
+		{"no refusals", []byte(`{"x-reasons":{"failed":{"status":500,"action":"retry"}},"x-actions":{"retry":"again"},"paths":{}}`), livecontract.ErrMissingRefusals},
+		{"reasons not an object", []byte(`{"x-reasons":["failed"],"x-actions":{},"paths":{}}`), livecontract.ErrMalformed},
+		{"refusals not a list", []byte(`{"x-reasons":{"failed":{"status":500,"action":"retry"}},"x-actions":{"retry":"again"},"paths":{"/api":{"get":{"x-refusals":"failed"}}}}`), livecontract.ErrMalformed},
+		{"unpublished refusal", []byte(`{"x-reasons":{"failed":{"status":500,"action":"retry"}},"x-actions":{"retry":"again"},"paths":{"/api":{"get":{"x-refusals":["less-busy"]}}}}`), livecontract.ErrMalformed},
+		{"unpublished action", []byte(`{"x-reasons":{"failed":{"status":500,"action":"retry"}},"x-actions":{},"paths":{"/api":{"get":{"x-refusals":["failed"]}}}}`), livecontract.ErrMalformed},
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
-			api := newClient(apiURL)
+			target := unreachable
 			if item.body != nil {
-				api, _ = serveContract(t, item.body, http.StatusOK)
+				target, _ = serveContract(t, item.body, http.StatusOK)
 			}
-			_, err := readRefusals(context.Background(), api)
+			_, err := readRefusals(context.Background(), target)
 			if !errors.Is(err, item.want) {
 				t.Errorf("reading gave %v, want %v", err, item.want)
 			}
@@ -134,7 +136,7 @@ func TestContractFailuresAreNamed(t *testing.T) {
 	}
 
 	refused, _ := serveContract(t, []byte(`{"service":"jellyscale","reason":"unavailable","action":"retry"}`), http.StatusServiceUnavailable)
-	if _, err := readRefusals(context.Background(), refused); !errors.Is(err, errContractUnreachable) {
-		t.Errorf("a refused contract read gave %v, want %v", err, errContractUnreachable)
+	if _, err := readRefusals(context.Background(), refused); !errors.Is(err, livecontract.ErrUnreachable) {
+		t.Errorf("a refused contract read gave %v, want %v", err, livecontract.ErrUnreachable)
 	}
 }

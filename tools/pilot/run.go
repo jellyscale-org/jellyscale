@@ -337,7 +337,7 @@ func runGates(ctx context.Context, set runOptions) error {
 		return fmt.Errorf("--client-cpu: %w", err)
 	}
 	api := newClient(set.Target)
-	vocabulary, err := readRefusals(ctx, api)
+	vocabulary, err := readRefusals(ctx, set.Target)
 	if err != nil {
 		return err
 	}
