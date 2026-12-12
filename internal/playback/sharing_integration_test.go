@@ -277,8 +277,8 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 	}
 }
 
-// A pair that cannot keep up ends playback via real 10 s reports before the
-// viewer's buffer runs dry, writes one operator warning with cause=machine,
+// A pair that cannot keep up ends playback via reports a report interval apart
+// on the row's clock before the viewer's buffer runs dry, writes one operator warning with cause=machine,
 // cancels the live jobs, ignores a duplicate post-end report, refuses Play with
 // machines-too-slow (and falls back to a playable sibling with chosen.because),
 // and admits again as soon as a third worker joins. When a capable pair has one
@@ -312,10 +312,12 @@ func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoin
 		if ans.status != http.StatusNoContent {
 			t.Fatalf("report at %dms: %d %s", pos, ans.status, ans.body)
 		}
-		time.Sleep(10 * time.Second)
+		// The span is aged a report interval in place of the wait between a
+		// player's reports, so the judgement never waits on the machine's speed.
+		deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
 	}
 	if !stopped {
-		t.Fatal("slow pair never ended playback via real 10 s reports")
+		t.Fatal("slow pair never ended playback via reports a report interval apart")
 	}
 	// Told before freeze: contiguous made segments still reached past the reported position.
 	madeAtEnd := deploy.madeMsOf(playing.ID)
