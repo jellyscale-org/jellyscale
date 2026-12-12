@@ -28,6 +28,69 @@ type failureCount struct {
 	Count  int    `json:"count"`
 }
 
+// refusalVocabulary is every reason the published contract can refuse with
+// (the x-reasons of internal/contract/v1 and the refusals its paths name).
+// A reason reaches the results only through this list: anything else a
+// server or a player said is recorded as unknown, so no answer text — a
+// title, a link, a credential — can travel into a published result.
+//
+// shortcut: the list is copied from the contract, not read from it; refresh
+// it when the contract gains a reason.
+var refusalVocabulary = map[string]bool{
+	"account-off": true, "cannot-approve": true, "cannot-convert-now": true, "cannot-play-yet": true,
+	"code-ended": true, "conversion-stopped": true, "device-cannot-play": true, "failed": true,
+	"film-changed": true, "film-gone": true, "film-unreadable": true, "invalid-range": true,
+	"invalid-request": true, "machines-busy": true, "machines-too-slow": true, "not-offered": true,
+	"not-ready": true, "not-signed-in": true, "playback-ended": true, "proof-other-person": true,
+	"request-timed-out": true, "sign-in-ended": true, "title-not-found": true, "too-busy": true,
+	"too-many-codes": true, "track-not-found": true, "track-unavailable": true, "unavailable": true,
+	"version-not-found": true, "version-not-served": true, "wrong-origin": true,
+}
+
+// pilotReasons are the runner's own failure codes, never the server's: a
+// start past its bound, a player that could not play, and a cold start the
+// server did not convert.
+var pilotReasons = map[string]bool{
+	"timeout": true, "player-error": true, "player-unavailable": true,
+	"hls-unavailable": true, "not-a-conversion": true,
+}
+
+// reasonPrefixes are the gates' own namings of whose failure a reason is;
+// what follows must still be a contract reason or a pilot code.
+var reasonPrefixes = []string{"play-refused-", "a-play-", "a-report-", "b-"}
+
+// sanitizeReason admits a reason into the results only if it is in the
+// contract's vocabulary (behind at most one of the gates' prefixes), is one
+// of the pilot's own codes, or is a bare status code the pilot generated.
+// Everything else becomes unknown.
+func sanitizeReason(reason string) string {
+	if reason == "" {
+		return "unknown"
+	}
+	for _, prefix := range reasonPrefixes {
+		if strings.HasPrefix(reason, prefix) {
+			rest := strings.TrimPrefix(reason, prefix)
+			if refusalVocabulary[rest] || pilotReasons[rest] {
+				return reason
+			}
+			return prefix + "unknown"
+		}
+	}
+	if refusalVocabulary[reason] || pilotReasons[reason] || strings.HasPrefix(reason, "status-") {
+		return reason
+	}
+	return "unknown"
+}
+
+// sanitizeRefusal admits a bare server refusal reason (no gate prefix) into
+// a detail or a result: the vocabulary, or unknown.
+func sanitizeRefusal(reason string) string {
+	if refusalVocabulary[reason] {
+		return reason
+	}
+	return "unknown"
+}
+
 // gateRow is one gate's published account: how often it was tried, how often
 // it succeeded, why it failed when it did, and the percentiles of the
 // successes against the gate's threshold, when there is one.
@@ -36,6 +99,7 @@ type gateRow struct {
 	Label       string         `json:"label"`
 	Evidence    string         `json:"evidence,omitempty"`
 	GateMs      *int64         `json:"gateMs"`
+	Delivery    string         `json:"delivery,omitempty"`
 	Attempts    int            `json:"attempts"`
 	OK          int            `json:"ok"`
 	Failed      []failureCount `json:"failed"`
@@ -49,17 +113,26 @@ type gateRow struct {
 
 // gateAccum gathers one gate's attempts before its row is struck.
 type gateAccum struct {
-	id       string
-	label    string
-	gateMs   *int64
-	detail   string
-	attempts int
-	samples  []time.Duration
-	failures map[string]int
+	id         string
+	label      string
+	gateMs     *int64
+	detail     string
+	attempts   int
+	samples    []time.Duration
+	failures   map[string]int
+	deliveries map[string]bool
 }
 
 func newGate(id, label string, gateMs *int64) *gateAccum {
-	return &gateAccum{id: id, label: label, gateMs: gateMs, failures: map[string]int{}}
+	return &gateAccum{id: id, label: label, gateMs: gateMs, failures: map[string]int{}, deliveries: map[string]bool{}}
+}
+
+// delivered notes how the server sent one attempt: the row publishes it, so
+// a cold row that quietly played as a file cannot pose as a conversion.
+func (gate *gateAccum) delivered(delivery string) {
+	if delivery != "" {
+		gate.deliveries[delivery] = true
+	}
 }
 
 // ok records one success measured at duration. Only these are sampled.
@@ -69,13 +142,11 @@ func (gate *gateAccum) ok(duration time.Duration) {
 }
 
 // fail records one attempt that produced nothing to measure, by its reason:
-// a refusal, a player failure, or a timeout past the start bound.
+// a refusal, a player failure, or a timeout past the start bound. The reason
+// is admitted only through the contract's vocabulary.
 func (gate *gateAccum) fail(reason string) {
 	gate.attempts++
-	if reason == "" {
-		reason = "unknown"
-	}
-	gate.failures[reason]++
+	gate.failures[sanitizeReason(reason)]++
 }
 
 // row strikes the gate's account: percentiles over the successes alone, the
@@ -95,6 +166,14 @@ func (gate *gateAccum) row() gateRow {
 		}
 		return row.Failed[first].Reason < row.Failed[second].Reason
 	})
+	if len(gate.deliveries) > 0 {
+		names := make([]string, 0, len(gate.deliveries))
+		for delivery := range gate.deliveries {
+			names = append(names, delivery)
+		}
+		sort.Strings(names)
+		row.Delivery = strings.Join(names, ",")
+	}
 	if gate.attempts > 0 {
 		row.FailedShare = float64(gate.attempts-len(gate.samples)) / float64(gate.attempts)
 	}
@@ -166,15 +245,19 @@ func (rep report) markdown() string {
 	out.WriteString("# Pilot measurements\n\n")
 	fmt.Fprintf(&out, "Target: %s. Started: %s.\n\n", rep.Target, rep.StartedAt)
 	fmt.Fprintf(&out, "Every browser timing here is %s: measurements from the stand-in player, not a client app.\n\n", evidenceLabel)
-	out.WriteString("| Gate | Gate (ms) | Attempts | Ok | Failed | Failed share | p50 (ms) | p95 (ms) | Max (ms) | Verdict |\n")
-	out.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|:---|\n")
+	out.WriteString("| Gate | Gate (ms) | Delivery | Attempts | Ok | Failed | Failed share | p50 (ms) | p95 (ms) | Max (ms) | Verdict |\n")
+	out.WriteString("|---|---:|:---|---:|---:|---:|---:|---:|:---|---|\n")
 	for _, gate := range rep.Gates {
 		failed := 0
 		for _, each := range gate.Failed {
 			failed += each.Count
 		}
-		fmt.Fprintf(&out, "| %s | %s | %d | %d | %d | %.0f%% | %s | %s | %s | %s |\n",
-			gate.Label, millisecondsOf(gate.GateMs), gate.Attempts, gate.OK, failed,
+		delivery := gate.Delivery
+		if delivery == "" {
+			delivery = "-"
+		}
+		fmt.Fprintf(&out, "| %s | %s | %s | %d | %d | %d | %.0f%% | %s | %s | %s | %s |\n",
+			gate.Label, millisecondsOf(gate.GateMs), delivery, gate.Attempts, gate.OK, failed,
 			gate.FailedShare*100, millisecondsOf(gate.P50Ms), millisecondsOf(gate.P95Ms),
 			millisecondsOf(gate.MaxMs), gate.Verdict)
 	}

@@ -47,6 +47,8 @@ server. A TV credential cannot approve anything.
 go run ./tools/pilot run \
   --target http://localhost:8420 \
   --token-file ~/.config/jellyscale-pilot/tv.token \
+  --token-file-b ~/.config/jellyscale-pilot/tv-b.token \
+  --other-token-file ~/.config/jellyscale-pilot/tv-other.token \
   --out ~/pilot-results
 ```
 
@@ -84,6 +86,7 @@ leaves the same marks and depends on neither.
 | `--films-dir DIR` | The originals' folder, hashed before and after. |
 | `--log FILE` | A server log to scan for leaks; may repeat. |
 | `--timeout DUR` | One start's bound; past it, the start failed. |
+| `--allow-not-run` | Exit zero despite not-run gates or checks (a miss or failure still exits non-zero). |
 | `--sign-in-wait DUR` | How long to wait for a TV approval. |
 | `--browser-dir DIR` | The browser tier's folder (default `test/browser`). |
 | `--hls-js FILE` | hls.js itself (default under `--browser-dir`). |
@@ -94,47 +97,63 @@ leaves the same marks and depends on neither.
 path: direct play of a compatible film, warm, against 2 s; cold conversion —
 a fresh copy of the re-encode film per start, so nothing is ever re-used —
 against 8 s; and warm conversion, reported with no gate. One uncounted
-warm-up start precedes the warm paths.
+warm-up start precedes the warm paths. Every row publishes the delivery the
+server chose, and a cold start the server did not send as a conversion
+fails as not-a-conversion however fast it presented: the cold path is only
+evidence of conversion when the row says so. Cold films may not double as
+the direct or warm-conversion films.
 
 **G4 — cross-device resume.** Device A plays to a place nobody chose and
 waits for the server to acknowledge the report. Device B, a second
 credential of the same person, presses Play with no start of its own and
-lands on its first frame. The distance between B's landing place and A's
-last acknowledged place is the measurement, against 5 s, over paired
-trials.
+lands on its first frame. The stand-in player seeks the way the contract
+tells a client to (a file to `startMs` on its clock; HLS to
+`startMs − streamStartMs`) and its presented place is read off the media
+element and put on the version's clock, so a client that ignored the saved
+place measures far from A's acknowledged place. The distance between B's
+landing place and A's last acknowledged place is the measurement, against
+5 s, over paired trials.
 
 **G5 — privacy, hard limits, originals.** Asked live, each able to fail and
 each named in the summary:
 
 - Every original under `--films-dir` is hashed (SHA-256, size and time)
-  before the run and again after; any change fails. Without `--films-dir`
-  the check says it was not run — a deployment whose originals live in
-  object storage is read the same way from the folder it was made from, or
-  left unasked here and asked by the operator's own means.
-- `--log` files and the errors the run itself captured are scanned for a
-  credential or a media link anywhere (a link is permission, and no log
-  carries one), and for a title in what a viewer could be shown. An
-  operator's refusal line may name its title; that is its purpose.
+  before the run and again after; any change fails, and reading no files at
+  all fails too — an empty snapshot proves nothing. The published detail
+  carries counts and changed files' hashes only, never a file's name: a
+  real run's results may be published, and a name is a title. Without
+  `--films-dir` the check says it was not run.
+- `--log` files, every answer body the run read (refusal bodies included),
+  and the errors the run itself captured are scanned for a credential or a
+  media link anywhere (a link is permission, and no log carries one), and
+  for a title in what a viewer could be shown. An operator's refusal line
+  may name its title; that is its purpose. A refusal reason reaches the
+  results only if it is in the contract's reason vocabulary.
 - The documented hard limits are probed: a ninth Play ending the device's
-  oldest playback, a fifth concurrent send ending the playback's oldest
-  send, and a made-up credential refused as not signed in.
+  oldest playback, and a fifth concurrent send ending the playback's oldest
+  send (a read that finds no answer is inconclusive, never a cut). A
+  malformed, never-issued credential refused as not signed in is probed
+  and labelled as exactly that — testing a malformed credential only.
 - A second person cannot read or move the first person's place: their
   report to the first person's playback is refused, and their Play on the
   same title starts at their own beginning, not at the first person's
   acknowledged place.
 
-A saturation probe — declining a new conversion at the derived-data budget
-with a capacity reason, without evicting active work — needs a deployment
-whose budget and workers can be filled deliberately; run it by hand against
-a disposable server set up for it, and record the refusal beside these
-results. The pilot does not pretend a check it did not ask.
+Two questions the runner cannot yet ask are reported as not run, with their
+reasons, never passed: revoking a real device's credential mid-run and
+asking again, and declining a new conversion at the derived-data budget
+with a capacity reason without evicting active work, which needs a
+deployment set up to saturate. The pilot does not pretend a check it did
+not ask.
 
 ## Reading the results
 
 `results.json` is the record; `summary.md` is its reading order. Each gate
 row carries its attempts, successes and failure reasons, the failed share,
-and p50/p95/max over the successes alone, labelled reference-player
-evidence. Publish the worksheet from these files with the versions,
+the delivery observed, and p50/p95/max over the successes alone, labelled
+reference-player evidence. The process exits non-zero when any gate misses
+or any check fails or was not run; `--allow-not-run` excuses the not-run
+part for a deliberate partial run, and nothing excuses a miss or a failure. Publish the worksheet from these files with the versions,
 topologies and conditions of the run recorded beside them — media fixtures,
 client and browser versions, CPU, storage arrangement and warm or cold
 state are context only a run can honestly supply, so supply them where the

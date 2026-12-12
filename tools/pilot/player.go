@@ -35,7 +35,10 @@ type playJob struct {
 }
 
 // playOutcome is one start's answer. A failure's reason is a code, never a
-// link, a credential or a title, so outcomes are safe to publish.
+// link, a credential or a title, so outcomes are safe to publish. PositionMs
+// is where the media element actually presented its first frame, on the
+// version's clock — measured from the element after seeking the way the
+// contract tells a client to seek, never restated from the Play answer.
 type playOutcome struct {
 	ID         string `json:"id"`
 	OK         bool   `json:"ok"`
@@ -43,6 +46,7 @@ type playOutcome struct {
 	StartMs    int64  `json:"startMs"`
 	PositionMs int64  `json:"positionMs"`
 	Delivery   string `json:"delivery"`
+	How        string `json:"how"`
 	Reason     string `json:"reason"`
 }
 
@@ -124,7 +128,8 @@ window.pilotPlay = async function pilotPlay(job) {
       return { ok: false, reason: "play-refused-" + (playback.reason || ("status-" + answer.status)) };
     }
     started = playback;
-    if (playback.delivery === "hls" || (playback.mimeType || "").includes("mpegurl")) {
+    const isHls = playback.delivery === "hls" || (playback.mimeType || "").includes("mpegurl");
+    if (isHls) {
       if (!window.Hls) return { ok: false, reason: "hls-unavailable" };
       hls = new Hls();
       hls.loadSource(playback.link);
@@ -132,17 +137,36 @@ window.pilotPlay = async function pilotPlay(job) {
     } else {
       film.src = playback.link;
     }
+    // Seek the way the contract tells a client to: a file is sought to
+    // startMs on the file's clock (the version clock starts at fileStartMs);
+    // an HLS stream's player position 0 is streamStartMs on the version
+    // clock, so its seek is at startMs - streamStartMs. A client that
+    // ignored the saved place would present at its clock's beginning here,
+    // and the measurement below would say so.
+    await new Promise((resolve) => film.addEventListener("loadedmetadata", resolve, { once: true }));
+    const seekSeconds = isHls
+      ? Math.max(0, ((playback.startMs || 0) - (playback.streamStartMs || 0)) / 1000)
+      : Math.max(0, ((playback.startMs || 0) - (playback.fileStartMs || 0)) / 1000);
+    if (seekSeconds > 0) {
+      const seeked = new Promise((resolve) => film.addEventListener("seeked", resolve, { once: true }));
+      film.currentTime = seekSeconds;
+      await seeked;
+    }
     const shown = firstPicture();
     await film.play();
     await shown;
     mark("octave:first-frame");
     const ms = Math.round(performance.now() - pressed);
-    const positionMs = Math.round((playback.startMs || 0) + film.currentTime * 1000);
+    // The presented position, read off the element and put on the version's
+    // clock: file delivery counts from fileStartMs; HLS counts from
+    // streamStartMs (version clock = player position + streamStartMs).
+    const playerMs = Math.round(film.currentTime * 1000);
+    const positionMs = isHls ? (playback.streamStartMs || 0) + playerMs : (playback.fileStartMs || 0) + playerMs;
     film.pause();
     if (hls) hls.destroy();
     await api("/api/v1/playbacks/" + playback.id, "DELETE");
     started = null;
-    return { ok: true, ms, startMs: playback.startMs || 0, positionMs, delivery: playback.delivery || "" };
+    return { ok: true, ms, startMs: playback.startMs || 0, positionMs, delivery: playback.delivery || "", how: (playback.how && playback.how.as) || "" };
   } catch (error) {
     if (hls) hls.destroy();
     if (started) await api("/api/v1/playbacks/" + started.id, "DELETE").catch(() => {});

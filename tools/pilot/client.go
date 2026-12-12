@@ -78,11 +78,39 @@ func challengeFor(verifier string) string {
 
 // client talks to one deployment at target with one device's credential at a
 // time: the credential travels in the Authorization header of each call, and
-// nowhere else, least of all in anything the pilot writes down.
+// nowhere else, least of all in anything the pilot writes down. Every JSON
+// answer it reads is kept — the run's leak scan reads them all, refusal
+// bodies included — and no body is ever written out.
 type client struct {
-	target string
-	http   *http.Client
+	target   string
+	http     *http.Client
+	bodies   []string
+	refusals []string
 }
+
+// capture keeps one answer body for the leak scan, bounded so a long run
+// cannot grow it without limit. Refusals are kept apart: they are what a
+// viewer could be shown, so titles are scanned for in them alone.
+func (api *client) capture(body []byte) {
+	if len(body) == 0 || len(api.bodies) >= 1024 {
+		return
+	}
+	text := string(body)
+	if len(text) > 8192 {
+		text = text[:8192]
+	}
+	api.bodies = append(api.bodies, text)
+	var refused refusal
+	if json.Unmarshal(body, &refused) == nil && refused.Reason != "" {
+		api.refusals = append(api.refusals, text)
+	}
+}
+
+// answerBodies is everything the client read, for the leak scan.
+func (api *client) answerBodies() []string { return api.bodies }
+
+// refusalBodies is every refusal body the client read, for the leak scan.
+func (api *client) refusalBodies() []string { return api.refusals }
 
 func newClient(target string) *client {
 	return &client{
@@ -141,8 +169,18 @@ func (api *client) send(ctx context.Context, method, path, credential string, pa
 	}
 	got := answer{status: response.StatusCode, body: body}
 	var refused refusal
-	if json.Unmarshal(body, &refused) == nil {
-		got.reason = refused.Reason
+	if json.Unmarshal(body, &refused) == nil && refused.Reason != "" {
+		// Only a contract reason is admitted anywhere; the raw body is
+		// kept for the leak scan and read by nothing else.
+		got.reason = sanitizeRefusal(refused.Reason)
+	}
+	// Credential-delivery answers are not captured: they carry the new
+	// credential to its owner by design, and scanning them could only ever
+	// find that. Every other JSON answer is kept for the leak scan.
+	deliversCredential := strings.Contains(path, "/tv-sign-ins/finish") ||
+		(method == http.MethodPost && path == "/api/v1/devices")
+	if !deliversCredential && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+		api.capture(body)
 	}
 	return got, nil
 }

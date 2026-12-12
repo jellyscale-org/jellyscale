@@ -6,6 +6,8 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,6 +189,190 @@ func TestTokenFileIsKeptPrivate(t *testing.T) {
 	}
 	if stored != "a-newer-credential" {
 		t.Errorf("replacing the token file left %q, want the newer credential alone", stored)
+	}
+}
+
+func TestOnlyContractReasonsReachTheResults(t *testing.T) {
+	gate := newGate("g1-direct", "direct", millis(2000))
+	gate.fail("play-refused-machines-busy")
+	gate.fail("play-refused-Aldervane (2026) /api/stream/v1/playbacks/secret-value")
+	gate.fail("timeout")
+	row := gate.row()
+	for _, each := range row.Failed {
+		if strings.Contains(each.Reason, "Aldervane") || strings.Contains(each.Reason, "secret") {
+			t.Errorf("a free-text reason reached the results: %q", each.Reason)
+		}
+	}
+	kinds := map[string]int{}
+	for _, each := range row.Failed {
+		kinds[each.Reason] = each.Count
+	}
+	if kinds["play-refused-machines-busy"] != 1 {
+		t.Errorf("a contract reason was not kept as itself: %v", kinds)
+	}
+	if kinds["play-refused-unknown"] != 1 {
+		t.Errorf("a free-text reason was not reduced to unknown: %v", kinds)
+	}
+	if kinds["timeout"] != 1 {
+		t.Errorf("a pilot timeout code was not kept: %v", kinds)
+	}
+	if got := sanitizeRefusal("not-signed-in"); got != "not-signed-in" {
+		t.Errorf("sanitizeRefusal kept %q as %q, want itself", "not-signed-in", got)
+	}
+	if got := sanitizeRefusal("some server's free words"); got != "unknown" {
+		t.Errorf("sanitizeRefusal admitted free text as %q, want unknown", got)
+	}
+}
+
+func TestColdStartMustProveAConversion(t *testing.T) {
+	gate := newGate("g1-cold-conversion", "cold", millis(8000))
+	accountOutcomes(gate, []playOutcome{
+		{ID: "cold-0", OK: true, Ms: 900, Delivery: "hls", How: "converted"},
+		{ID: "cold-1", OK: true, Ms: 100, Delivery: "file", How: "as-it-is"},
+		{ID: "cold-2", OK: true, Ms: 950, Delivery: "hls", How: "converted"},
+	}, "", true)
+	row := gate.row()
+	if row.Attempts != 3 || row.OK != 2 {
+		t.Fatalf("attempts %d ok %d, want 3 and 2: a file delivery must not count as a cold conversion", row.Attempts, row.OK)
+	}
+	if row.FailedShare == 0 {
+		t.Errorf("the non-conversion start vanished from the failed share")
+	}
+	found := false
+	for _, each := range row.Failed {
+		if each.Reason == "not-a-conversion" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("failed is %+v, want not-a-conversion", row.Failed)
+	}
+	if row.Delivery == "" {
+		t.Errorf("the row publishes no delivery")
+	}
+	// Cold titles may not double as the direct or warm-conversion films.
+	set := runOptions{Direct: "Direct Film", Conversion: "Warm Film", Starts: 1}
+	byName := map[string]string{"Direct Film": "id-1", "Warm Film": "id-2", "Cold Film": "id-3"}
+	set.ColdTitles = []string{"Direct Film"}
+	if _, err := resolveColdTitles(byName, []string{"Cold Film"}, set); err == nil {
+		t.Error("a cold title overlapping --direct was accepted")
+	}
+	set.ColdTitles = []string{"Cold Film"}
+	set.Starts = 1
+	if _, err := resolveColdTitles(byName, []string{"Cold Film"}, set); err != nil {
+		t.Errorf("a clean cold title was refused: %v", err)
+	}
+}
+
+func TestBoundedReadTimeoutIsInconclusive(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	defer reader.Close()
+	if _, err := drainBounded(reader, 100*time.Millisecond); !errors.Is(err, errNoAnswer) {
+		t.Errorf("a stalled drain gave %v, want errNoAnswer: a timeout must never read as a cut", err)
+	}
+	if err := readOneByte(reader, 100*time.Millisecond); !errors.Is(err, errNoAnswer) {
+		t.Errorf("a stalled read gave %v, want errNoAnswer", err)
+	}
+}
+
+func TestOriginalsCheckFailsOnZeroAndHidesNames(t *testing.T) {
+	empty := t.TempDir()
+	before, err := snapshotOriginals(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := originalsCheck(empty, before, func() (map[string]fileState, error) { return before, nil })
+	if zero.Status != "fail" {
+		t.Errorf("zero originals read as %s, want fail: nothing read proves nothing", zero.Status)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "A Real Title (1999).mkv")
+	if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err = snapshotOriginals(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("afterwards"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed := originalsCheck(dir, before, func() (map[string]fileState, error) { return snapshotOriginals(dir) })
+	if changed.Status != "fail" {
+		t.Fatalf("a touched original read as %s, want fail", changed.Status)
+	}
+	if strings.Contains(changed.Detail, "A Real Title") {
+		t.Errorf("the check publishes a file's name: %s", changed.Detail)
+	}
+	if !strings.Contains(changed.Detail, "sha256") {
+		t.Errorf("the check publishes no hash beside the count: %s", changed.Detail)
+	}
+}
+
+func TestRunProblemsDriveTheExit(t *testing.T) {
+	rep := report{
+		Gates: []gateRow{
+			{ID: "g1-direct", Verdict: "pass"},
+			{ID: "g4-resume", Verdict: "miss"},
+		},
+		Checks: []check{
+			{ID: "originals-unchanged", Status: "pass"},
+			{ID: "privacy-revoked-credential", Status: "not-run"},
+		},
+	}
+	problems := runProblems(rep, false)
+	if len(problems) != 2 {
+		t.Fatalf("problems are %v, want the miss and the not-run", problems)
+	}
+	allowed := runProblems(rep, true)
+	if len(allowed) != 1 || !strings.Contains(allowed[0], "miss") {
+		t.Fatalf("with not-run allowed, problems are %v, want only the miss", allowed)
+	}
+	clean := report{
+		Gates:  []gateRow{{ID: "g1-direct", Verdict: "pass"}, {ID: "g1-warm-conversion", Verdict: "no-gate"}},
+		Checks: []check{{ID: "originals-unchanged", Status: "pass"}},
+	}
+	if problems := runProblems(clean, false); len(problems) != 0 {
+		t.Errorf("a clean run reads as having problems: %v", problems)
+	}
+}
+
+func TestClientCapturesAnswerAndRefusalBodies(t *testing.T) {
+	api := newClient("http://localhost:1")
+	api.capture([]byte(`{"service":"jellyscale","reason":"machines-busy","action":"retry"}`))
+	api.capture([]byte(`{"films":[],"next":null}`))
+	if got := len(api.answerBodies()); got != 2 {
+		t.Fatalf("captured %d answer bodies, want 2", got)
+	}
+	if got := len(api.refusalBodies()); got != 1 {
+		t.Fatalf("captured %d refusal bodies, want 1", got)
+	}
+}
+
+func TestAnswerBodiesScanCredentialsNotTheirOwnLinks(t *testing.T) {
+	credential := "pilot-credential-value"
+	link := "/api/stream/v1/playbacks/" + strings.Repeat("a", 43) + "/film.mkv"
+	// A Play answer carries its link to its owner: not a leak. The same
+	// link in a log or an error is.
+	found := scanTexts(
+		map[string]string{"body-0": `{"link":"` + link + `"}`},
+		[]string{credential}, nil, "errors-")
+	if len(found) != 0 {
+		t.Errorf("a Play answer's own link read as a leak: %v", found)
+	}
+	found = scanTexts(
+		map[string]string{"body-0": `{"echo":"` + credential + `"}`},
+		[]string{credential}, nil, "errors-")
+	if len(found) != 1 || found[0].Kind != "credential" {
+		t.Errorf("a credential echoed in an answer body was not found: %v", found)
+	}
+	found = scanTexts(
+		map[string]string{"log-0": "served " + link + "\n"},
+		[]string{credential}, nil, "errors-")
+	if len(found) != 1 || found[0].Kind != "link" {
+		t.Errorf("a link in a log was not found: %v", found)
 	}
 }
 

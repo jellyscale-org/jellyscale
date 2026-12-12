@@ -48,7 +48,7 @@ func runStartupGate(ctx context.Context, api *client, ref *player, set runOption
 		return nil, scanTexts, err
 	}
 	scanTexts = append(scanTexts, tail)
-	accountOutcomes(warm, outcomes, "direct-warmup")
+	accountOutcomes(warm, outcomes, "direct-warmup", false)
 	rows = append(rows, warm.row())
 
 	coldIDs := make([]string, 0, set.Starts)
@@ -67,7 +67,7 @@ func runStartupGate(ctx context.Context, api *client, ref *player, set runOption
 		return nil, scanTexts, err
 	}
 	scanTexts = append(scanTexts, tail)
-	accountOutcomes(cold, outcomes, "")
+	accountOutcomes(cold, outcomes, "", true)
 	rows = append(rows, cold.row())
 
 	conversionID := titleIDs[set.Conversion]
@@ -78,7 +78,7 @@ func runStartupGate(ctx context.Context, api *client, ref *player, set runOption
 		return nil, scanTexts, err
 	}
 	scanTexts = append(scanTexts, tail)
-	accountOutcomes(warmed, outcomes, "conversion-warmup")
+	accountOutcomes(warmed, outcomes, "conversion-warmup", false)
 	rows = append(rows, warmed.row())
 
 	return rows, scanTexts, nil
@@ -100,9 +100,11 @@ func makeJobs(prefix string, starts int, warmupID, titleID, token string, timeou
 	return jobs
 }
 
-// accountOutcomes counts outcomes into gate, skipping the warmup start (and
-// any start the caller names to skip) without counting it as an attempt.
-func accountOutcomes(gate *gateAccum, outcomes []playOutcome, skipID string) {
+// accountOutcomes counts outcomes into gate, skipping the warmup start
+// without counting it as an attempt. With mustConvert, a start the server
+// did not send as a conversion (HLS) fails as not-a-conversion however fast
+// it presented: the cold path proves nothing by playing a file.
+func accountOutcomes(gate *gateAccum, outcomes []playOutcome, skipID string, mustConvert bool) {
 	for _, outcome := range outcomes {
 		if skipID != "" && outcome.ID == skipID {
 			continue
@@ -110,11 +112,16 @@ func accountOutcomes(gate *gateAccum, outcomes []playOutcome, skipID string) {
 		if strings.HasSuffix(outcome.ID, "-"+extraWarmup) || outcome.ID == extraWarmup {
 			continue
 		}
-		if outcome.OK {
-			gate.ok(time.Duration(outcome.Ms) * time.Millisecond)
-		} else {
+		gate.delivered(outcome.Delivery)
+		if !outcome.OK {
 			gate.fail(outcome.Reason)
+			continue
 		}
+		if mustConvert && outcome.Delivery != "hls" {
+			gate.fail("not-a-conversion")
+			continue
+		}
+		gate.ok(time.Duration(outcome.Ms) * time.Millisecond)
 	}
 }
 
@@ -180,6 +187,7 @@ func runResumeGate(ctx context.Context, api *client, ref *player, set runOptions
 			continue
 		}
 		outcome := outcomes[0]
+		gate.delivered(outcome.Delivery)
 		if !outcome.OK {
 			gate.fail("b-" + refusalOr(outcome.Reason, 0))
 			continue

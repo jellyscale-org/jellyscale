@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -104,7 +105,10 @@ type finding struct {
 // scanTexts looks for credentials, link secrets and — where the text went to
 // a viewer — titles. Sources named with the errPrefix went to a viewer: an
 // operator log may name a title with a refusal (the log line exists for
-// that), but a credential or a link may appear in no text at all.
+// that), but a credential or a link may appear in no log or error at all.
+// Sources named body- are the server's answers to this client: a Play answer
+// carries its own link to its owner by design, so links are not scanned for
+// there — but a credential in any answer, to anyone, is a leak.
 func scanTexts(texts map[string]string, credentials []string, titles []string, errPrefix string) []finding {
 	var found []finding
 	note := func(kind, source string) { found = append(found, finding{Kind: kind, Source: source}) }
@@ -114,7 +118,7 @@ func scanTexts(texts map[string]string, credentials []string, titles []string, e
 				note("credential", source)
 			}
 		}
-		if linkSecret.MatchString(text) {
+		if !strings.HasPrefix(source, "body-") && linkSecret.MatchString(text) {
 			note("link", source)
 		}
 		if errPrefix != "" && strings.HasPrefix(source, errPrefix) {
@@ -193,7 +197,12 @@ func (api *client) fetchStatus(ctx context.Context, link, rangeHeader string) (i
 		return 0, err
 	}
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, response.Body)
+	if response.StatusCode >= 400 && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 8192))
+		api.capture(body)
+	} else {
+		_, _ = io.Copy(io.Discard, response.Body)
+	}
 	return response.StatusCode, nil
 }
 
@@ -247,6 +256,14 @@ func probeFifthSend(ctx context.Context, api *client, token, titleID string) che
 	}
 	fifthErr := readOneByte(sends[4].Body, 10*time.Second)
 	read, drainErr := drainBounded(sends[0].Body, 30*time.Second)
+	// A bound that runs out proves nothing either way: the oldest send was
+	// neither seen to serve nor seen to be cut. That is inconclusive, and a
+	// stalled send must never pass as a cut one.
+	if errors.Is(fifthErr, errNoAnswer) || errors.Is(drainErr, errNoAnswer) {
+		probe.Status = "not-run"
+		probe.Detail = fmt.Sprintf("inconclusive: with five sends open, a read found no answer within its bound (%v / %v); neither cut nor serving was observed", fifthErr, drainErr)
+		return probe
+	}
 	if fifthErr == nil && drainErr != nil && (sends[0].ContentLength < 0 || read < sends[0].ContentLength) {
 		probe.Status = "pass"
 		probe.Detail = "a fifth open send cut the oldest send short; the fifth itself serves."
@@ -255,6 +272,10 @@ func probeFifthSend(ctx context.Context, api *client, token, titleID string) che
 	probe.Detail = fmt.Sprintf("with five sends open, the fifth read gave %v and draining the oldest read %d bytes before %v: want the oldest cut short and the fifth serving", fifthErr, read, drainErr)
 	return probe
 }
+
+// errNoAnswer is a bounded read that found no answer: inconclusive, never
+// evidence of a cut or of a serving send.
+var errNoAnswer = errors.New("no answer within the bound")
 
 // heldTransport is a transport whose sockets take almost nothing in: a send
 // asked of it stays in flight on the server until the client chooses to
@@ -293,7 +314,7 @@ func readOneByte(body io.Reader, bound time.Duration) error {
 	case got := <-read:
 		return got.err
 	case <-timer.C:
-		return fmt.Errorf("no answer within %v", bound)
+		return errNoAnswer
 	}
 }
 
@@ -315,27 +336,44 @@ func drainBounded(body io.Reader, bound time.Duration) (int64, error) {
 	case got := <-done:
 		return got.read, got.err
 	case <-timer.C:
-		return 0, fmt.Errorf("no answer within %v", bound)
+		return 0, errNoAnswer
 	}
 }
 
-// probeBadCredential asks to play with a credential that is no device's: it
-// must be refused as not signed in, and an ended playback's link must be
-// refused, so a link or a guessed credential opens nothing.
-func probeBadCredential(ctx context.Context, api *client, titleID string) check {
-	probe := check{ID: "hard-limit-bad-credential", Status: "fail"}
+// probeMalformedCredential asks to play with a credential that is well-formed
+// but was never issued to anyone: it must be refused as not signed in. This
+// probes a malformed credential only — that a real credential, once revoked
+// by signing its device out, stops opening media is a separate question the
+// runner reports as not run until it can ask it.
+func probeMalformedCredential(ctx context.Context, api *client, titleID string) check {
+	probe := check{ID: "hard-limit-malformed-credential", Status: "fail"}
 	_, reason, status, err := api.play(ctx, "pilot-invalid-credential", titleID, nil, []string{"file"})
 	if err != nil {
-		probe.Detail = fmt.Sprintf("asking with a made-up credential: %v", err)
+		probe.Detail = fmt.Sprintf("asking with a malformed, never-issued credential: %v", err)
 		return probe
 	}
 	if status == http.StatusUnauthorized && reason == "not-signed-in" {
 		probe.Status = "pass"
-		probe.Detail = "a made-up credential is refused as not-signed-in."
+		probe.Detail = "a malformed, never-issued credential is refused as not-signed-in (a revoked real credential is a separate, not-run check)."
 		return probe
 	}
-	probe.Detail = fmt.Sprintf("a made-up credential answered %d (%s), want 401 not-signed-in", status, reason)
+	probe.Detail = fmt.Sprintf("a malformed, never-issued credential answered %d (%s), want 401 not-signed-in", status, reason)
 	return probe
+}
+
+// notRunChecks are the privacy and saturation questions this runner cannot
+// yet ask, reported as not run with their reasons — never passed.
+func notRunChecks() []check {
+	return []check{
+		{
+			ID: "privacy-revoked-credential", Status: "not-run",
+			Detail: "not probed yet: revoking a real device's credential mid-run and asking again needs a disposable device the runner may sign out",
+		},
+		{
+			ID: "hard-limit-saturation-decline", Status: "not-run",
+			Detail: "not probed yet: filling the derived-data budget and asking for a new conversion without evicting active work needs a deployment set up to saturate",
+		},
+	}
 }
 
 // probeCrossPerson asks whether a second person can read or move the first

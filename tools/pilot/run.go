@@ -43,6 +43,7 @@ type runOptions struct {
 	SignInWait    time.Duration
 	BrowserDir    string
 	HLSPath       string
+	AllowNotRun   bool
 }
 
 func (set *runOptions) defaults() {
@@ -97,7 +98,7 @@ func (set runOptions) validate() error {
 	if set.Timeout <= 0 {
 		return fmt.Errorf("--timeout is %v, want a positive bound for one start", set.Timeout)
 	}
-	for _, extra := range []string{set.TokenFileB, set.OtherToken} {
+	for _, extra := range []string{set.TokenFileB, set.OtherToken, set.ApproverFile, set.OtherApprover} {
 		if extra != "" && repoPath(extra) {
 			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
 		}
@@ -254,7 +255,8 @@ func runGates(ctx context.Context, set runOptions) error {
 		privacyID := titleIDs[set.PrivacyTitle]
 		rep.Checks = append(rep.Checks, probeNinthPlayback(ctx, api, token, privacyID))
 		rep.Checks = append(rep.Checks, probeFifthSend(ctx, api, token, privacyID))
-		rep.Checks = append(rep.Checks, probeBadCredential(ctx, api, privacyID))
+		rep.Checks = append(rep.Checks, probeMalformedCredential(ctx, api, privacyID))
+		rep.Checks = append(rep.Checks, notRunChecks()...)
 		if otherToken != "" {
 			rep.Checks = append(rep.Checks, probeCrossPerson(ctx, api, token, otherToken, privacyID))
 		} else {
@@ -266,7 +268,7 @@ func runGates(ctx context.Context, set runOptions) error {
 		rep.Checks = append(rep.Checks, originalsCheck(set.FilmsDir, before, func() (map[string]fileState, error) {
 			return snapshotOriginals(set.FilmsDir)
 		}))
-		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, credentials, titleNames))
+		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, api.answerBodies(), api.refusalBodies(), credentials, titleNames))
 	}
 
 	if err := rep.write(set.Out); err != nil {
@@ -279,7 +281,40 @@ func runGates(ctx context.Context, set runOptions) error {
 		fmt.Printf("check %s: %s\n", each.ID, each.Status)
 	}
 	fmt.Printf("Wrote %s/results.json and %s/summary.md.\n", set.Out, set.Out)
+	if problems := runProblems(rep, set.AllowNotRun); len(problems) > 0 {
+		return fmt.Errorf("the run measured a miss or a failed or not-run question: %s", strings.Join(problems, "; "))
+	}
 	return nil
+}
+
+// runProblems names everything that makes a finished run not a clean one:
+// a gate that missed its threshold, a check that failed, and — unless the
+// run deliberately allowed partial questions — anything not run at all. The
+// results are already written when this is asked; it only decides the
+// process's exit.
+func runProblems(rep report, allowNotRun bool) []string {
+	var problems []string
+	for _, gate := range rep.Gates {
+		switch gate.Verdict {
+		case "miss":
+			problems = append(problems, "gate "+gate.ID+" miss")
+		case "not-run":
+			if !allowNotRun {
+				problems = append(problems, "gate "+gate.ID+" not-run")
+			}
+		}
+	}
+	for _, each := range rep.Checks {
+		switch each.Status {
+		case "fail":
+			problems = append(problems, "check "+each.ID+" fail")
+		case "not-run":
+			if !allowNotRun {
+				problems = append(problems, "check "+each.ID+" not-run")
+			}
+		}
+	}
+	return problems
 }
 
 func requireTitles(titleIDs map[string]string, names []string, available []string) error {
@@ -311,6 +346,9 @@ func resolveColdTitles(titleIDs map[string]string, names []string, set runOption
 		if _, found := titleIDs[name]; !found {
 			return nil, fmt.Errorf("the deployment has no cold film named %q", name)
 		}
+		if name == set.Direct || name == set.Conversion {
+			return nil, fmt.Errorf("the cold film %q is also the --direct or --conversion film: a cold start must prove a conversion on a film nothing else played warm", name)
+		}
 	}
 	if len(chosen) < set.Starts {
 		return nil, fmt.Errorf("the cold path needs a fresh copy per start: %d starts asked, %d films match (%v)", set.Starts, len(chosen), chosen)
@@ -325,6 +363,12 @@ func originalsCheck(dir string, before map[string]fileState, after func() (map[s
 			Detail: "no --films-dir was given, so the originals could not be read before and after",
 		}
 	}
+	if len(before) == 0 {
+		return check{
+			ID: "originals-unchanged", Status: "fail",
+			Detail: "no originals were read under --films-dir before the run (0 files): an empty answer proves nothing about the originals",
+		}
+	}
 	now, err := after()
 	if err != nil {
 		return check{ID: "originals-unchanged", Status: "fail", Detail: fmt.Sprintf("reading the originals after the run: %v", err)}
@@ -336,20 +380,32 @@ func originalsCheck(dir string, before map[string]fileState, after func() (map[s
 			Detail: fmt.Sprintf("%d originals unchanged in hash, size and time.", len(before)),
 		}
 	}
-	shown := changed
-	if len(shown) > 5 {
-		shown = shown[:5]
+	// Counts and content hashes only: a real run's results may be published,
+	// and an original's name is its title.
+	var hashes []string
+	for _, name := range changed {
+		if len(hashes) >= 5 {
+			break
+		}
+		if state, kept := now[name]; kept {
+			hashes = append(hashes, state.Sum)
+		} else if state, kept := before[name]; kept {
+			hashes = append(hashes, state.Sum)
+		}
 	}
 	return check{
 		ID: "originals-unchanged", Status: "fail",
-		Detail: fmt.Sprintf("%d originals changed: %s", len(changed), strings.Join(shown, ", ")),
+		Detail: fmt.Sprintf("%d of %d originals changed (sha256 of the changed files: %s)", len(changed), len(before), strings.Join(hashes, ", ")),
 	}
 }
 
-// leakCheck scans the given log files and everything the run captured of
-// errors for a credential, a link secret, and — in the captured errors, as
-// they are what a viewer could be shown — a title.
-func leakCheck(set runOptions, captured []string, credentials, titles []string) check {
+// leakCheck scans the given log files, every answer body the client read
+// (refusal bodies included), and everything else the run captured of errors
+// for a credential or a link secret anywhere, and for a title in what a
+// viewer could be shown: refusal bodies and captured errors. Answer bodies
+// that legitimately carry titles (the Films list) are scanned for
+// credentials and links alone.
+func leakCheck(set runOptions, captured, bodies, refusals, credentials, titles []string) check {
 	texts := map[string]string{}
 	for index, path := range set.Logs {
 		body, err := os.ReadFile(path)
@@ -363,11 +419,17 @@ func leakCheck(set runOptions, captured []string, credentials, titles []string) 
 			texts[fmt.Sprintf("errors-%d", index)] = text
 		}
 	}
+	for index, text := range refusals {
+		texts[fmt.Sprintf("errors-refusal-%d", index)] = text
+	}
+	for index, text := range bodies {
+		texts[fmt.Sprintf("body-%d", index)] = text
+	}
 	found := scanTexts(texts, credentials, titles, "errors-")
 	if len(found) == 0 {
 		return check{
 			ID: "no-leaks-in-logs-or-errors", Status: "pass",
-			Detail: fmt.Sprintf("no credential, media link or title found in %d log file(s) or the run's captured errors.", len(set.Logs)),
+			Detail: fmt.Sprintf("no credential, media link or title found in %d log file(s), %d answer bodies or the run's captured errors.", len(set.Logs), len(bodies)),
 		}
 	}
 	kinds := map[string]bool{}
@@ -412,6 +474,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.FilmsDir, "films-dir", "", "the folder holding the originals, hashed before and after the run")
 	flags.Var(&logs, "log", "a server log file to scan for leaks; may be given more than once")
 	flags.DurationVar(&set.Timeout, "timeout", 60*time.Second, "how long one start may take before it counts as failed")
+	flags.BoolVar(&set.AllowNotRun, "allow-not-run", false, "exit zero even when a gate or check was not run, for a deliberate partial run; a miss or a failure still exits non-zero")
 	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
 	flags.StringVar(&set.BrowserDir, "browser-dir", "test/browser", "the browser tier's folder, whose node_modules drive the reference player")
 	flags.StringVar(&set.HLSPath, "hls-js", "", "hls.js itself (default: under --browser-dir)")
