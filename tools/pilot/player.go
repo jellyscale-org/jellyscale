@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -231,6 +232,10 @@ func (ref *player) front(page string) (*httptest.Server, error) {
 		return nil, err
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	// A proxy failure names the request's address. A media link in that line
+	// is permission to fetch the film, so the line is kept useful but its
+	// link is removed before it can reach an operator's log.
+	proxy.ErrorLog = log.New(proxyLog{}, "", 0)
 	director := proxy.Director
 	proxy.Director = func(request *http.Request) {
 		director(request)
@@ -255,6 +260,16 @@ func (ref *player) front(page string) (*httptest.Server, error) {
 	}
 	server.Start()
 	return server, nil
+}
+
+// proxyLog writes the front's proxy failures to stderr with any playback
+// link's secret removed. The rest of the error stays for diagnosis.
+type proxyLog struct{}
+
+func (proxyLog) Write(line []byte) (int, error) {
+	cleaned := linkSecret.ReplaceAll(line, []byte("/api/stream/v1/playbacks/[redacted]/"))
+	_, err := os.Stderr.Write(cleaned)
+	return len(line), err
 }
 
 // play runs jobs one after another in one browser and returns each outcome

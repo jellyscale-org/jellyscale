@@ -5,7 +5,8 @@
 // what must never travel: a credential, a media link, or, in an answer to a
 // viewer, a title. The documented hard limits are probed live: a ninth
 // playback ending its device's oldest, a fifth concurrent send ending its
-// playback's oldest send, and a credential that is not one. And a second
+// playback's oldest send, and a credential that is not one. A live device is
+// signed out by the operator's account command and asked again. And a second
 // person is asked to read, and to move, the first person's place.
 package main
 
@@ -185,16 +186,17 @@ func endPlaybacks(ctx context.Context, api *client, token string, started []play
 }
 
 // fetchStatus asks the target for link with one byte ranged, and says the
-// status. The link needs nothing but itself.
+// status. The link needs nothing but itself, and no error from asking for it
+// may carry its address into a detail.
 func (api *client) fetchStatus(ctx context.Context, link, rangeHeader string) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.target+link, nil)
 	if err != nil {
-		return 0, err
+		return 0, plainRequestError(err)
 	}
 	request.Header.Set("Range", rangeHeader)
 	response, err := api.http.Do(request)
 	if err != nil {
-		return 0, err
+		return 0, plainRequestError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 400 && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
@@ -230,12 +232,12 @@ func probeFifthSend(ctx context.Context, api *client, token, titleID string) che
 	openOne := func() error {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.target+started.Link, nil)
 		if err != nil {
-			return err
+			return plainRequestError(err)
 		}
 		request.Header.Set("Range", "bytes=0-")
 		response, err := held.Do(request)
 		if err != nil {
-			return err
+			return plainRequestError(err)
 		}
 		sends = append(sends, response)
 		return nil
@@ -342,9 +344,8 @@ func drainBounded(body io.Reader, bound time.Duration) (int64, error) {
 
 // probeMalformedCredential asks to play with a credential that is well-formed
 // but was never issued to anyone: it must be refused as not signed in. This
-// probes a malformed credential only — that a real credential, once revoked
-// by signing its device out, stops opening media is a separate question the
-// runner reports as not run until it can ask it.
+// probes a malformed credential only; revoking a real device is asked by
+// probeRevokedDevice.
 func probeMalformedCredential(ctx context.Context, api *client, titleID string) check {
 	probe := check{ID: "hard-limit-malformed-credential", Status: "fail"}
 	_, reason, status, err := api.play(ctx, "pilot-invalid-credential", titleID, nil, []string{"file"})
@@ -354,21 +355,81 @@ func probeMalformedCredential(ctx context.Context, api *client, titleID string) 
 	}
 	if status == http.StatusUnauthorized && reason == "not-signed-in" {
 		probe.Status = "pass"
-		probe.Detail = "a malformed, never-issued credential is refused as not-signed-in (a revoked real credential is a separate, not-run check)."
+		probe.Detail = "a malformed, never-issued credential is refused as not-signed-in."
 		return probe
 	}
 	probe.Detail = fmt.Sprintf("a malformed, never-issued credential answered %d (%s), want 401 not-signed-in", status, reason)
 	return probe
 }
 
-// notRunChecks are the privacy and saturation questions this runner cannot
-// yet ask, reported as not run with their reasons — never passed.
+// probeRevokedDevice plays, proves the link serves, then has the operator sign
+// the device out while the playback is live. Play, its media link and a report
+// must all then be refused: the link is permission that ends with the device.
+// The detail holds only statuses and contract reasons — never a credential, a
+// link or a title.
+func probeRevokedDevice(ctx context.Context, api *client, rev revoker, token, titleID string) check {
+	probe := check{ID: "privacy-revoked-device", Status: "fail"}
+	deviceID, err := api.currentDevice(ctx, token)
+	if err != nil {
+		probe.Detail = fmt.Sprintf("finding the pilot's device: %v", err)
+		return probe
+	}
+	started, reason, _, err := api.play(ctx, token, titleID, nil, []string{"file"})
+	if err != nil {
+		probe.Detail = fmt.Sprintf("asking to play: %v", err)
+		return probe
+	}
+	if reason != "" {
+		probe.Detail = fmt.Sprintf("the play was refused (%s)", reason)
+		return probe
+	}
+	defer api.end(ctx, token, started.ID)
+
+	before, err := api.fetchStatus(ctx, started.Link, "bytes=0-0")
+	if err != nil {
+		probe.Detail = fmt.Sprintf("asking the live link before revocation: %v", err)
+		return probe
+	}
+	if before != http.StatusOK && before != http.StatusPartialContent {
+		probe.Detail = fmt.Sprintf("the live link answered %d before revocation, want a serving link", before)
+		return probe
+	}
+	if err := rev.signOut(ctx, deviceID); err != nil {
+		probe.Detail = fmt.Sprintf("signing the device out: %v", err)
+		return probe
+	}
+
+	_, playReason, playStatus, err := api.play(ctx, token, titleID, nil, []string{"file"})
+	if err != nil {
+		probe.Detail = fmt.Sprintf("asking to play after revocation: %v", err)
+		return probe
+	}
+	mediaStatus, err := api.fetchStatus(ctx, started.Link, "bytes=0-0")
+	if err != nil {
+		probe.Detail = fmt.Sprintf("asking the link after revocation: %v", err)
+		return probe
+	}
+	reportReason, reportStatus, err := api.report(ctx, token, started.ID, 1000, true)
+	if err != nil {
+		probe.Detail = fmt.Sprintf("reporting after revocation: %v", err)
+		return probe
+	}
+	if playStatus == http.StatusUnauthorized && playReason == "not-signed-in" &&
+		mediaStatus == http.StatusGone &&
+		reportStatus == http.StatusUnauthorized && reportReason == "not-signed-in" {
+		probe.Status = "pass"
+		probe.Detail = "after the operator signed the device out, Play and report were refused as not-signed-in and the live link answered playback-ended (410)."
+		return probe
+	}
+	probe.Detail = fmt.Sprintf("after revocation Play answered %d (%s), the live link %d and report %d (%s), want 401 not-signed-in, 410 and 401 not-signed-in",
+		playStatus, playReason, mediaStatus, reportStatus, reportReason)
+	return probe
+}
+
+// notRunChecks are the questions this runner still cannot ask, reported as not
+// run with their reasons — never passed.
 func notRunChecks() []check {
 	return []check{
-		{
-			ID: "privacy-revoked-credential", Status: "not-run",
-			Detail: "not probed yet: revoking a real device's credential mid-run and asking again needs a disposable device the runner may sign out",
-		},
 		{
 			ID: "hard-limit-saturation-decline", Status: "not-run",
 			Detail: "not probed yet: filling the derived-data budget and asking for a new conversion without evicting active work needs a deployment set up to saturate",
