@@ -241,11 +241,12 @@ func (api *client) films(ctx context.Context, credential string) ([]filmEntry, e
 // trackInfo is one track of one version, as getTitle gives it: only what a
 // pick needs.
 type trackInfo struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Codec  string `json:"codec"`
-	Text   bool   `json:"text"`
-	Beside bool   `json:"beside"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Codec    string `json:"codec"`
+	Text     bool   `json:"text"`
+	Beside   bool   `json:"beside"`
+	Language string `json:"language"`
 }
 
 type titleVersion struct {

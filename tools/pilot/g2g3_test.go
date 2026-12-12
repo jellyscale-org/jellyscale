@@ -2,38 +2,66 @@
 // job a playback's holder is and who took it over, how a trial's timeline
 // is classified and the gate judged, which processes may be killed, and
 // when two sustain runs may be compared. Nothing here measures a duration
-// against a bound.
+// against a bound: the judgement tests feed synthetic times (fixed log
+// stamps, epoch-millisecond timelines, sample instants), never the clock.
 package main
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"jellyscale/internal/library"
 )
 
-// recoveryLog is a devserver log shaped as the server writes it: the
-// playback's first job, a seek's newer job (the current holder), a helper,
-// and an unrelated playback's job on the same worker.
+// recoveryLog is a devserver log shaped as the server writes it, its
+// records stamped with synthetic times from 10:00:00: the playback's first
+// job, a seek's newer job (the current holder), a helper, and an unrelated
+// playback's job on the same worker.
 const recoveryLog = `worker-1 pid=4101 start=9001
 worker-2 pid=4102 start=9002
-stream    | {"level":"INFO","msg":"a conversion job was queued","job":41,"spec":"s1","playback":"pb-1","state":"queued","start":0}
-worker-2  | {"level":"INFO","msg":"transcode started","job":41,"worker":"w2","spec":"s1","helper":false,"copy":false}
-stream    | {"level":"INFO","msg":"a conversion job was queued","job":42,"spec":"s1","playback":"pb-1","state":"queued","start":30}
-worker-1  | {"level":"INFO","msg":"transcode started","job":42,"worker":"w1","spec":"s1","helper":false,"copy":false}
-worker-2  | {"level":"INFO","msg":"transcode ended","job":41,"worker":"w2"}
-worker-2  | {"level":"INFO","msg":"transcode started","job":43,"worker":"w2","spec":"s1","helper":true,"copy":false}
-stream    | {"level":"INFO","msg":"a conversion job was queued","job":50,"spec":"s9","playback":"pb-other","state":"queued","start":0}
-worker-2  | {"level":"INFO","msg":"transcode started","job":50,"worker":"w2","spec":"s9","helper":false,"copy":true}
+stream    | {"time":"2026-12-12T10:00:00Z","level":"INFO","msg":"a conversion job was queued","job":41,"spec":"s1","playback":"pb-1","state":"queued","start":0,"output_version":7}
+worker-2  | {"time":"2026-12-12T10:00:01Z","level":"INFO","msg":"transcode started","job":41,"worker":"w2","spec":"s1","helper":false,"copy":false}
+stream    | {"time":"2026-12-12T10:00:02Z","level":"INFO","msg":"a conversion job was queued","job":42,"spec":"s1","playback":"pb-1","state":"queued","start":30,"output_version":7}
+worker-1  | {"time":"2026-12-12T10:00:03Z","level":"INFO","msg":"transcode started","job":42,"worker":"w1","spec":"s1","helper":false,"copy":false}
+worker-2  | {"time":"2026-12-12T10:00:04Z","level":"INFO","msg":"transcode ended","job":41,"worker":"w2"}
+worker-2  | {"time":"2026-12-12T10:00:05Z","level":"INFO","msg":"transcode started","job":43,"worker":"w2","spec":"s1","helper":true,"copy":false}
+stream    | {"time":"2026-12-12T10:00:06Z","level":"INFO","msg":"a conversion job was queued","job":50,"spec":"s9","playback":"pb-other","state":"queued","start":0,"output_version":7}
+worker-2  | {"time":"2026-12-12T10:00:07Z","level":"INFO","msg":"transcode started","job":50,"worker":"w2","spec":"s9","helper":false,"copy":true}
 `
+
+// logAt is a synthetic instant on the recovery log's clock, seconds after 10:00.
+func logAt(seconds float64) time.Time {
+	return time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC).Add(time.Duration(seconds * float64(time.Second)))
+}
 
 func TestCurrentHolderIsTheLatestRunningHostStart(t *testing.T) {
 	records := parseLogText(recoveryLog)
 	holder := currentHolder(records, "pb-1")
 	if !holder.Found || holder.JobID != "42" || holder.Worker != "w1" || holder.Label != "worker-1" || holder.Spec != "s1" || holder.Copy {
 		t.Fatalf("holder is %+v, want the seek's job 42 on w1 (not the first start, not the helper)", holder)
+	}
+	if holder.Proc != (startedProcess{PID: 4101, Start: "9001"}) || !holder.Time.Equal(logAt(3)) {
+		t.Errorf("holder's process and time are %+v %v, want worker-1's pid line and the start's own stamp", holder.Proc, holder.Time)
+	}
+	// A historical job restarted, never ended, is not the holder: the
+	// playback's current job is the seek's 42, and 42 has ended.
+	stale := parseLogText(recoveryLog + `worker-1  | {"msg":"transcode ended","job":42,"worker":"w1"}
+worker-2  | {"msg":"transcode started","job":41,"worker":"w2","spec":"s1","helper":false,"copy":false}` + "\n")
+	if got := currentHolder(stale, "pb-1"); got.Found {
+		t.Errorf("a historical job's start became the holder: %+v", got)
+	}
+	// The current job's start may print before its queue record.
+	early := parseLogText(`worker-1  | {"msg":"transcode started","job":60,"worker":"w1","spec":"s1","helper":false}
+stream    | {"msg":"a conversion job was queued","job":60,"spec":"s1","playback":"pb-2"}` + "\n")
+	if got := currentHolder(early, "pb-2"); got.JobID != "60" {
+		t.Errorf("a start printed before its queue record was missed: %+v", got)
 	}
 	ended := parseLogText(recoveryLog + `worker-1  | {"level":"INFO","msg":"transcode ended","job":42,"worker":"w1"}` + "\n")
 	if got := currentHolder(ended, "pb-1"); got.Found {
@@ -43,10 +71,27 @@ func TestCurrentHolderIsTheLatestRunningHostStart(t *testing.T) {
 		t.Errorf("a playback with no job found a holder: %+v", got)
 	}
 	// A text-handler line (a collected deployment log) cuts the same way.
-	text := parseLogText(`time=x level=INFO msg="a conversion job was queued" job=7 playback=pb-t spec=st` + "\n" +
-		`time=x level=INFO msg="transcode started" job=7 worker=wt spec=st helper=false copy=true` + "\n")
-	if got := currentHolder(text, "pb-t"); !got.Found || got.Worker != "wt" || !got.Copy {
-		t.Errorf("text-format holder is %+v, want wt copying", got)
+	text := parseLogText(`time=2026-12-12T10:00:00Z level=INFO msg="a conversion job was queued" job=7 playback=pb-t spec=st` + "\n" +
+		`time=2026-12-12T10:00:01.5Z level=INFO msg="transcode started" job=7 worker=wt spec=st helper=false copy=true` + "\n")
+	if got := currentHolder(text, "pb-t"); !got.Found || got.Worker != "wt" || !got.Copy || !got.Time.Equal(logAt(1.5)) {
+		t.Errorf("text-format holder is %+v, want wt copying, stamped 10:00:01.5", got)
+	}
+}
+
+func TestHolderLogsFromTheProcessStillUnderItsLabel(t *testing.T) {
+	holder := currentHolder(parseLogText(recoveryLog), "pb-1")
+	if !liveHolder(recoveryLog, holder) {
+		t.Fatalf("worker-1's own start is not live: %+v", holder)
+	}
+	// worker-1 respawned after its start: the start names a process gone,
+	// and the label's new pid must not stand in for it.
+	respawned := recoveryLog + "worker-1 pid=4300 start=9500\n"
+	holder = currentHolder(parseLogText(respawned), "pb-1")
+	if liveHolder(respawned, holder) {
+		t.Errorf("a start logged before worker-1 respawned resolved to the respawn: %+v", holder)
+	}
+	if holder.Proc.PID != 4101 {
+		t.Errorf("the start is tied to pid %d, want the process that printed it, 4101", holder.Proc.PID)
 	}
 }
 
@@ -60,8 +105,8 @@ func TestTakeoverIsAnotherWorkerAfterTheKill(t *testing.T) {
 		want  string
 	}{
 		{"a new job id on the surviving worker", `stream    | {"msg":"a conversion job was queued","job":44,"spec":"s1","playback":"pb-1"}
-worker-2  | {"msg":"transcode started","job":44,"worker":"w2","spec":"s1","helper":false,"copy":false}`, "44"},
-		{"the same job started again elsewhere", `worker-2  | {"msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}`, "42"},
+worker-2  | {"time":"2026-12-12T10:00:12Z","msg":"transcode started","job":44,"worker":"w2","spec":"s1","helper":false,"copy":false}`, "44"},
+		{"the same job started again elsewhere", `worker-2  | {"time":"2026-12-12T10:00:14.9Z","msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}`, "42"},
 		{"the killed worker's respawn under its label", `stream    | {"msg":"a conversion job was queued","job":44,"spec":"s1","playback":"pb-1"}
 worker-1  | {"msg":"transcode started","job":44,"worker":"w1-new","spec":"s1","helper":false}`, ""},
 		{"a helper", `worker-2  | {"msg":"transcode started","job":45,"worker":"w2","spec":"s1","helper":true}`, ""},
@@ -69,16 +114,32 @@ worker-1  | {"msg":"transcode started","job":44,"worker":"w1-new","spec":"s1","h
 		{"a different spec", `stream    | {"msg":"a conversion job was queued","job":44,"spec":"s2","playback":"pb-1"}
 worker-2  | {"msg":"transcode started","job":44,"worker":"w2","spec":"s2","helper":false}`, ""},
 	}
+	// Synthetic times: the kill at 10:00:10, the resumed frame at 10:00:15.
+	killAt, resumeAt := logAt(10), logAt(15)
 	for _, each := range cases {
-		got := takeover(parseLogText(recoveryLog+each.after+"\n"), from, "pb-1", killed)
+		got, _ := takeover(parseLogText(recoveryLog+each.after+"\n"), from, "pb-1", killed, killAt, resumeAt)
 		if got.JobID != each.want {
 			t.Errorf("%s: takeover is %+v, want job %q", each.name, got, each.want)
 		}
 	}
 	// A start logged before the kill is not a takeover of it.
-	early := parseLogText(recoveryLog + `worker-2  | {"msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}` + "\n")
-	if got := takeover(early, len(early), "pb-1", killed); got.Found {
+	early := parseLogText(recoveryLog + `worker-2  | {"time":"2026-12-12T10:00:12Z","msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}` + "\n")
+	if got, _ := takeover(early, len(early), "pb-1", killed, killAt, resumeAt); got.Found {
 		t.Errorf("a start before the kill counted as its takeover: %+v", got)
+	}
+	// Its own time must fall after the kill and before the resumed frame.
+	for name, stamp := range map[string]string{
+		"no time":         ``,
+		"after the frame": `"time":"2026-12-12T10:00:16Z",`,
+		"at the kill":     `"time":"2026-12-12T10:00:10Z",`,
+		"before the kill": `"time":"2026-12-12T10:00:09Z",`,
+		"unreadable time": `"time":"later",`,
+	} {
+		after := `worker-2  | {` + stamp + `"msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}` + "\n"
+		got, unproven := takeover(parseLogText(recoveryLog+after), from, "pb-1", killed, killAt, resumeAt)
+		if got.Found || !unproven {
+			t.Errorf("%s: takeover %+v (unproven %t), want none found and the start unproven", name, got, unproven)
+		}
 	}
 	failed := parseLogText(recoveryLog + `worker-2  | {"msg":"transcode failed","job":42,"worker":"w2","fault":"the film: Play refuses it once this has happened 3 times"}` + "\n")
 	if !filmFailed(failed, from, "pb-1") {
@@ -103,8 +164,15 @@ worker-2  | {"msg":"transcode is slower than real time, so playback will stall",
 }
 
 func TestColdReencodeRefusesWarmAndCopy(t *testing.T) {
-	records := parseLogText(recoveryLog + `stream    | {"msg":"a playback joined a conversion job","job":42,"playback":"pb-warm"}` + "\n")
-	for playback, want := range map[string]string{"pb-1": "", "pb-other": "copy", "pb-warm": "warm", "pb-none": "warm"} {
+	records := parseLogText(recoveryLog + `stream    | {"msg":"a playback joined a conversion job","job":42,"playback":"pb-warm"}
+stream    | {"msg":"a conversion job was queued","job":70,"spec":"s7","playback":"pb-cached","start":12}
+worker-1  | {"msg":"transcode started","job":70,"worker":"w1","spec":"s7","helper":false,"copy":false}
+stream    | {"msg":"a conversion job was queued","job":71,"spec":"s1","playback":"pb-again","start":0}
+worker-1  | {"msg":"transcode started","job":71,"worker":"w1","spec":"s1","helper":false,"copy":false}` + "\n")
+	// pb-cached played its start from the store and queued only at segment
+	// 12; pb-again's spec s1 was made by jobs 41 and 42 before it.
+	for playback, want := range map[string]string{"pb-1": "", "pb-other": "copy", "pb-warm": "warm", "pb-none": "warm",
+		"pb-cached": "cached-start", "pb-again": "made-before"} {
 		if got := coldReencode(records, playback); got != want {
 			t.Errorf("%s: %q, want %q", playback, got, want)
 		}
@@ -137,6 +205,32 @@ func TestWorkerProcessKillsOnlyWhatDevserverStarted(t *testing.T) {
 	}
 }
 
+func TestKillExactKillsOnlyTheProcessItWasGiven(t *testing.T) {
+	child := exec.Command("sleep", "600") // A real process to kill; nothing waits on its time.
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	entry, ok := readProcEntry(child.Process.Pid)
+	if !ok {
+		t.Fatal("the child is not in /proc")
+	}
+	// Another start time is another process under the same pid: refused,
+	// and the child lives on.
+	if err := killExact(entry.PID, entry.Start+"1"); !errors.Is(err, errNotThatProcess) {
+		t.Fatalf("a kill for another process's start time gave %v, want errNotThatProcess", err)
+	}
+	if err := child.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("the child died from a kill meant for another process: %v", err)
+	}
+	if err := killTree([]procEntry{entry}, entry.PID); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Errorf("the child ended with %v, want killed", err)
+	}
+}
+
 func TestKillCommandNamesTheHolder(t *testing.T) {
 	holder := jobHolder{JobID: "42", Worker: "uuid-host", Label: "worker-1", Found: true}
 	text := killCommandText("kill-pod {worker} {job} {playback} {pod}", holder, "pb-1")
@@ -157,15 +251,17 @@ func TestKillCommandNamesTheHolder(t *testing.T) {
 	}
 }
 
-// recovered is a trial that stalled after the kill at 10 000 and presented
-// its next frame at 13 500, its place, sound and cue confirmed.
+// recovered is a trial on a synthetic epoch-millisecond timeline: it
+// stalled after the kill at 10 000 and presented its next frame at 13 500,
+// its place, sound and cue confirmed.
 func recovered() (recoverOutcome, trialFacts) {
 	out := recoverOutcome{
 		PlaybackID: "pb-1", Delivery: "hls", PictureSent: "re-encoded", SelectedAudio: "a0", SelectedSub: "s0",
 		KillAt: 10000, Stalls: []stallSpan{{StartAt: 11000, StartMedia: 40.0, ResumeAt: 13500, ResumeMedia: 40.04}},
-		AudioMeasured: true, AudioAtStall: 100, AudioAfter: 900, CueCovers: true, CueMatches: true, CueText: "inside 20",
+		AudioLanguages: []string{"fre"},
+		AudioMeasured:  true, AudioAtStall: 100, AudioAfter: 900, CueCovers: true, CueMatches: true, CueText: "inside 20",
 	}
-	facts := trialFacts{AudioID: "a0", SubtitleID: "s0", Workers: 2,
+	facts := trialFacts{AudioID: "a0", AudioLanguage: library.NormalizeLanguage("fre"), SubtitleID: "s0", Workers: 2,
 		Killed:   jobHolder{JobID: "42", Worker: "w1", Spec: "s1", Found: true},
 		Takeover: jobHolder{JobID: "44", Worker: "w2", Spec: "s1", Found: true}}
 	return out, facts
@@ -190,6 +286,10 @@ func TestClassifyRecoveryTimesOnlyARealTakeover(t *testing.T) {
 		{"no resume, film failed", func(o *recoverOutcome, f *trialFacts, _ *string) { o.Stalls[0].ResumeAt, f.FilmFailed = 0, true }, "apart", "source-unreachable"},
 		{"no resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeAt = 0 }, "fail", "no-resume"},
 		{"resumed with no takeover in the log", func(_ *recoverOutcome, f *trialFacts, _ *string) { f.Takeover = jobHolder{} }, "apart", "kill-not-needed"},
+		{"a start its time does not place before the frame", func(_ *recoverOutcome, f *trialFacts, _ *string) { f.Takeover, f.TakeoverUnproven = jobHolder{}, true }, "fail", "takeover-unproven"},
+		{"the default sound plays", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioLanguages = []string{"eng"} }, "fail", "audio-mismatch"},
+		{"the player names no sound track", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioLanguages = nil }, "fail", "audio-mismatch"},
+		{"two sound tracks enabled", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioLanguages = []string{"fre", "eng"} }, "fail", "audio-mismatch"},
 		{"a copy, not a re-encode", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.PictureSent = "as-it-is" }, "fail", "not-a-reencode"},
 		{"the kill did not land", func(_ *recoverOutcome, _ *trialFacts, k *string) { *k = "kill-failed" }, "fail", "kill-failed"},
 		{"jumped on resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeMedia = 42.5 }, "fail", "position-drift"},
@@ -284,8 +384,8 @@ func TestInvalidSustainRunsAreRefused(t *testing.T) {
 }
 
 func TestBaselineMustBeLikeForLike(t *testing.T) {
-	basis := sustainBasis{Media: "hevc 1280x720", Quality: "re-encoded h264 1280x720", Settings: "page a; step 15s",
-		Network: "loopback", WorkerCPU: "2.00", ClientCPU: "4.00"}
+	basis := sustainBasis{Media: "films 0a1b: hevc 1280x720", Quality: "re-encoded h264 1280x720", Engine: "output version 7",
+		Settings: "page a; step 15s", Network: "loopback", Host: "cpu class 9f", WorkerCPU: "2.00", ClientCPU: "4.00"}
 	one, three := 1, 3
 	baseline := gateRow{Workers: &one, Sustaining: &three, Basis: &basis, Verdict: "no-gate"}
 	if err := checkBaseline(baseline, 2, basis); err != nil {
@@ -296,6 +396,7 @@ func TestBaselineMustBeLikeForLike(t *testing.T) {
 		"network":    func(b *sustainBasis) { b.Network = "private-address" },
 		"worker cpu": func(b *sustainBasis) { b.WorkerCPU = "1.00" },
 		"client cpu": func(b *sustainBasis) { b.ClientCPU = "uncapped" },
+		"host":       func(b *sustainBasis) { b.Host = "cpu class 10" },
 	} {
 		other := basis
 		change(&other)
@@ -311,9 +412,21 @@ func TestBaselineMustBeLikeForLike(t *testing.T) {
 	if err := checkBaseline(invalid, 2, basis); err == nil {
 		t.Error("an invalid baseline was accepted")
 	}
+	// Fields neither run could establish are not alike, even when equal.
 	for name, change := range map[string]func(*sustainBasis){
-		"media":   func(b *sustainBasis) { b.Media = "hevc 1920x1080" },
+		"host":       func(b *sustainBasis) { b.Host = "unknown" },
+		"worker cpu": func(b *sustainBasis) { b.WorkerCPU = "undeclared" },
+	} {
+		blind := basis
+		change(&blind)
+		if err := checkBaseline(gateRow{Workers: &one, Sustaining: &three, Basis: &blind, Verdict: "no-gate"}, 2, blind); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("two runs with %s unknown: %v, want them refused naming %s", name, err, name)
+		}
+	}
+	for name, change := range map[string]func(*sustainBasis){
+		"media":   func(b *sustainBasis) { b.Media = "films 0a1c: hevc 1280x720" },
 		"quality": func(b *sustainBasis) { b.Quality = "re-encoded h264 640x360" },
+		"engine":  func(b *sustainBasis) { b.Engine = "output version 8" },
 	} {
 		other := basis
 		change(&other)
@@ -338,6 +451,16 @@ func TestSustainVerdictReadsTwoAgainstOne(t *testing.T) {
 	if got, _ := sustainVerdict(9, 5, false, false, 3*time.Minute); got != "insufficient" {
 		t.Errorf("a 3-minute hold at 1.8: %s, want insufficient (the gate holds 20 minutes)", got)
 	}
+	if got, _ := sustainVerdict(9, 5, false, true, sustainHold-time.Second); got != "insufficient" {
+		t.Errorf("a short hold against a floor baseline: %s, want insufficient before anything else", got)
+	}
+	// With no baseline a short hold is insufficient too, not an unjudged count.
+	if got := loneVerdict(sustainHold - time.Second); got != "insufficient" {
+		t.Errorf("a lone hold under 20 minutes: %s, want insufficient", got)
+	}
+	if got := loneVerdict(sustainHold); got != "no-gate" {
+		t.Errorf("a lone 20-minute hold: %s, want no-gate", got)
+	}
 	for _, each := range cases {
 		if got, _ := sustainVerdict(each.two, each.one, each.twoMax, each.oneMax, sustainHold); got != each.want {
 			t.Errorf("%d against %d (max %t/%t): %s, want %s", each.two, each.one, each.twoMax, each.oneMax, got, each.want)
@@ -345,7 +468,9 @@ func TestSustainVerdictReadsTwoAgainstOne(t *testing.T) {
 	}
 }
 
+// The samples here are synthetic instants and tick counts.
 func TestBottleneckRestsOnTheFailingStep(t *testing.T) {
+	two := workerLabels(2)
 	base := time.Unix(1000, 0)
 	samples := []cpuSample{
 		{At: base, WorkerTicks: map[string]int64{"worker-1": 0, "worker-2": 0}, ClientTicks: 0},
@@ -353,15 +478,15 @@ func TestBottleneckRestsOnTheFailingStep(t *testing.T) {
 		{At: base.Add(20 * time.Second), WorkerTicks: map[string]int64{"worker-1": 2000, "worker-2": 1900}, ClientTicks: 600},
 		{At: base.Add(21 * time.Second), WorkerTicks: map[string]int64{"worker-1": 2000, "worker-2": 1900}, ClientTicks: -1},
 	}
-	busy := useBetween(samples, base, base.Add(10*time.Second), 2)
-	if !busy.WorkersMeasured || busy.WorkerCores < 1.84 || busy.WorkerCores > 1.86 {
-		t.Fatalf("use through the failing step is %+v, want 1.85 cores each", busy)
+	busy := useBetween(samples, base, base.Add(10*time.Second), two)
+	if !busy.measured() || busy.Workers["worker-1"] != 1.9 || busy.Workers["worker-2"] != 1.8 {
+		t.Fatalf("use through the failing step is %+v, want worker-1 1.90 and worker-2 1.80 cores, each its own", busy)
 	}
 	rebuffered := sustainAttempt{Count: 3, Reason: "rebuffer"}
 	if got := bottleneckOf(2, 4, busy, rebuffered, true, 3); !strings.HasPrefix(got, "workers:") {
 		t.Errorf("workers at 92%% of cap: %q, want workers", got)
 	}
-	idle := useBetween(samples, base.Add(10*time.Second), base.Add(20*time.Second), 2)
+	idle := useBetween(samples, base.Add(10*time.Second), base.Add(20*time.Second), two)
 	if got := bottleneckOf(2, 4, idle, rebuffered, true, 3); !strings.HasPrefix(got, "unknown:") {
 		t.Errorf("workers at 5%% of cap with warnings: %q, want unknown", got)
 	}
@@ -372,16 +497,116 @@ func TestBottleneckRestsOnTheFailingStep(t *testing.T) {
 		t.Errorf("no failed step: %q, want unknown", got)
 	}
 	// The player gone at the end leaves its use as last measured, not zero.
-	whole := useBetween(samples, base, base.Add(21*time.Second), 2)
+	whole := useBetween(samples, base, base.Add(21*time.Second), two)
 	if whole.ClientCores < 0.29 || whole.ClientCores > 0.31 {
 		t.Errorf("client over the whole run is %.3f cores, want 0.30 from the samples that found it", whole.ClientCores)
 	}
-	oneWorker := useBetween(samples, base, base.Add(10*time.Second), 3)
-	if oneWorker.WorkersMeasured {
+	// Three declared, two observed: the third is unknown, never averaged away.
+	three := useBetween(samples, base, base.Add(10*time.Second), workerLabels(3))
+	if three.measured() {
 		t.Error("workers counted measured with one of three unread")
 	}
-	if got := bottleneckOf(2, 0, oneWorker, rebuffered, true, 5); !strings.HasPrefix(got, "unknown:") {
+	if got := three.workersText(); !strings.Contains(got, "worker-3 unknown") || !strings.Contains(got, "worker-1 1.90 cores") {
+		t.Errorf("per-worker use reads %q, want each measured worker's own cores and worker-3 unknown", got)
+	}
+	if got := bottleneckOf(2, 0, three, rebuffered, true, 5); !strings.HasPrefix(got, "unknown:") {
 		t.Errorf("unmeasured workers: %q, want unknown", got)
+	}
+	// One worker busy and one idle is no worker bottleneck.
+	uneven := cpuUse{Labels: two, Workers: map[string]float64{"worker-1": 1.95, "worker-2": 0.2}, Seconds: 10}
+	if got := bottleneckOf(2, 0, uneven, rebuffered, true, 0); !strings.HasPrefix(got, "unknown:") {
+		t.Errorf("one busy worker of two: %q, want unknown", got)
+	}
+	if got := workerLabels(1); len(got) != 1 || got[0] != "worker" {
+		t.Errorf("one declared worker is labelled %v, want devserver's lone \"worker\"", got)
+	}
+}
+
+func TestMediaIsTheFilmsThemselves(t *testing.T) {
+	states := map[string]fileState{
+		"Cold 1 (2026).mkv": {Sum: "aa"}, "Cold 2 (2026).mkv": {Sum: "bb"}, "Cold 2 (2026).fr.srt": {Sum: "cc"},
+		"Other (2026).mkv": {Sum: "dd"},
+	}
+	first, err := mediaDigest(states, []string{"Cold 2", "Cold 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := mediaDigest(states, []string{"Cold 1", "Cold 2"}); again != first {
+		t.Errorf("the same films in another order digest to %s and %s", first, again)
+	}
+	// The same names over other bytes are other media.
+	changed := map[string]fileState{"Cold 1 (2026).mkv": {Sum: "aa"}, "Cold 2 (2026).mkv": {Sum: "ee"}}
+	if other, _ := mediaDigest(changed, []string{"Cold 1", "Cold 2"}); other == first {
+		t.Error("films of other content digested alike")
+	}
+	if _, err := mediaDigest(states, []string{"Cold 3"}); err == nil {
+		t.Error("a film with no original was given a digest")
+	}
+	twice := map[string]fileState{"Cold 1 (2026).mkv": {Sum: "aa"}, "v2/Cold 1 (2026).mp4": {Sum: "ab"}}
+	if _, err := mediaDigest(twice, []string{"Cold 1"}); err == nil {
+		t.Error("a film with two originals was given a digest")
+	}
+}
+
+func TestWorkerCapsMustBeWhatWasDeclared(t *testing.T) {
+	for _, each := range []struct {
+		caps     map[string]string
+		declared string
+		want     string
+	}{
+		{map[string]string{"worker-1": "2.00", "worker-2": "2.00"}, "2.00", "2.00"},
+		{map[string]string{"worker-1": "2.00", "worker-2": "2.00"}, "undeclared", "2.00"},
+		{map[string]string{"worker-1": "uncapped", "worker-2": "uncapped"}, "2.00", ""},
+		{map[string]string{"worker-1": "2.00", "worker-2": "3.00"}, "2.00", ""},
+		{map[string]string{"worker-1": "2.00", "worker-2": "unknown"}, "2.00", ""},
+	} {
+		if got := capsAsDeclared(each.caps, each.declared); got != each.want {
+			t.Errorf("caps %v declared %s: %q, want %q", each.caps, each.declared, got, each.want)
+		}
+	}
+	// This test's own process: its cap is read from the kernel, whatever it is.
+	if got := cgroupCores(os.Getpid()); got == "unknown" {
+		t.Errorf("this process's cgroup cap could not be read")
+	}
+}
+
+func TestOnlyADevserverLogProvesTheRigOff(t *testing.T) {
+	for name, each := range map[string]struct {
+		log         string
+		rig, notRig bool
+	}{
+		"a deployment's own log": {`{"msg":"transcode started","job":1}`, false, false},
+		"a devserver, rig off":   {recoveryLog, false, true},
+		"a devserver, rig on":    {"worker-1 pid=4 start=9 rig-slow-worker: on\n", true, false},
+	} {
+		rig, notRig := rigEvidence(each.log)
+		if rig != each.rig || notRig != each.notRig {
+			t.Errorf("%s: rig %t, not rig %t; want %t, %t", name, rig, notRig, each.rig, each.notRig)
+		}
+	}
+	if got, note := deploymentVerdict(runOptions{}, "pass"); got != unverifiedVerdict || !strings.Contains(note, "measured pass") {
+		t.Errorf("a pass with no proof the rig is off: %s (%q), want %s keeping the measured verdict", got, note, unverifiedVerdict)
+	}
+	if got, _ := deploymentVerdict(runOptions{NotRig: true}, "miss"); got != "miss" {
+		t.Errorf("a miss on a devserver without the rig: %s, want miss", got)
+	}
+	if problems := runProblems(report{Gates: []gateRow{{ID: "g3-recovery", Verdict: unverifiedVerdict}}}, false); len(problems) != 1 {
+		t.Errorf("an unverified verdict made problems %v, want it to keep the run from exiting clean", problems)
+	}
+}
+
+func TestPickedSoundIsTheOnePlaying(t *testing.T) {
+	version := titleVersion{Tracks: []trackInfo{{ID: "a0", Kind: "audio", Language: "eng"}, {ID: "a1", Kind: "audio", Language: "fre"}}}
+	french := library.NormalizeLanguage("fre")
+	if got := uniqueLanguage(version, "a1"); got != french {
+		t.Errorf("the picked French track's language is %q, want %q", got, french)
+	}
+	same := titleVersion{Tracks: []trackInfo{{ID: "a0", Kind: "audio", Language: "fre"}, {ID: "a1", Kind: "audio", Language: "fr"}}}
+	if got := uniqueLanguage(same, "a1"); got != "" {
+		t.Errorf("a language two tracks share was taken as telling: %q", got)
+	}
+	if !playsPicked([]string{"fre"}, french) || !playsPicked([]string{"fr"}, french) || playsPicked([]string{"eng"}, french) || playsPicked(nil, french) || playsPicked([]string{"fre"}, "") {
+		t.Error("the playing track's language is not compared with the pick's")
 	}
 }
 
@@ -437,10 +662,16 @@ func TestGateValidationForRecoveryAndSustain(t *testing.T) {
 	set.Gates = []string{"g2"}
 	set.defaults()
 	set.Workers = 2
+	set.FilmsDir = t.TempDir()
 	if err := set.validate(); err == nil {
 		t.Error("the sustain gate stands without the log that proves its streams cold")
 	}
 	set.Logs = []string{logFile}
+	noFilms := set
+	noFilms.FilmsDir = ""
+	if err := noFilms.validate(); err == nil {
+		t.Error("the sustain gate stands without the films that identify its media")
+	}
 	if err := set.validate(); err != nil {
 		t.Errorf("a declared sustain run is refused: %v", err)
 	}

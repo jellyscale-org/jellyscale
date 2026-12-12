@@ -5,21 +5,29 @@
 // re-encode (its Play answer and its job's start record both say so) of the
 // same media at the same quality. The second run reads the first's
 // results.json (--baseline-results) and refuses a baseline of other
-// settings, network, caps, media or quality rather than compare it. The
-// bottleneck is read over the whole run: each worker's process tree CPU
-// (ended ffmpeg included) against its cap and the client's against its own,
-// through the step or hold that failed, with the falling-behind warnings of
-// the run's own streams; anything short of that is "unknown".
+// settings, network, host, caps, media files, engine output or quality
+// rather than compare it; a field either run could not establish never
+// matches. The bottleneck is read over the whole run: each declared worker's
+// process tree CPU (ended ffmpeg included) against its cap and the client's
+// against its own, through the step or hold that failed, with the
+// falling-behind warnings of the run's own streams; a worker not measured
+// is "unknown", and so is the bottleneck. A hold shorter than the gate's 20
+// minutes is insufficient, whatever it measured.
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,42 +43,99 @@ const (
 // sustainBasis is everything two runs must share to be compared. Every
 // field is a normalized description, never an address or a title.
 type sustainBasis struct {
-	Media     string `json:"media"`
-	Quality   string `json:"quality"`
+	Media     string `json:"media"`   // The films' content digest, then what they are.
+	Quality   string `json:"quality"` // What the players received.
+	Engine    string `json:"engine"`  // The engine output versions the jobs made.
 	Settings  string `json:"settings"`
 	Network   string `json:"network"`
+	Host      string `json:"host"` // A digest of this host's CPU model and count, or unknown.
 	WorkerCPU string `json:"workerCpu"`
 	ClientCPU string `json:"clientCpu"`
 }
 
 // mismatches names the fields two bases differ in, by name alone, so a
-// baseline file's values never reach this run's result. Before a run only
-// the fields known before it are compared; media and quality come from the
-// streams' Play answers.
+// baseline file's values never reach this run's result. A field either side
+// could not establish (empty, unknown or undeclared) never matches: two
+// unknowns are not the same workload. Before a run only the fields known
+// before it are compared; media, quality and engine come from the run.
 func (basis sustainBasis) mismatches(other sustainBasis, measured bool) []string {
 	var differ []string
 	pairs := [][3]string{
 		{"settings", basis.Settings, other.Settings},
 		{"network", basis.Network, other.Network},
+		{"host", basis.Host, other.Host},
 		{"worker cpu", basis.WorkerCPU, other.WorkerCPU},
 		{"client cpu", basis.ClientCPU, other.ClientCPU},
 	}
 	if measured {
-		pairs = append(pairs, [3]string{"media", basis.Media, other.Media}, [3]string{"quality", basis.Quality, other.Quality})
+		pairs = append(pairs, [3]string{"media", basis.Media, other.Media}, [3]string{"quality", basis.Quality, other.Quality},
+			[3]string{"engine", basis.Engine, other.Engine})
 	}
 	for _, pair := range pairs {
-		if pair[1] != pair[2] {
+		if pair[1] != pair[2] || !established(pair[1]) {
 			differ = append(differ, pair[0])
 		}
 	}
 	return differ
 }
 
+func established(value string) bool {
+	return value != "" && value != "unknown" && value != "undeclared" && !strings.HasPrefix(value, "unknown")
+}
+
+// hostClass is the host the run's workers share with the runner, as a
+// digest of its CPU model and count: comparable, and publishing no hardware.
+// A target off this host is unknown.
+func hostClass(network string) string {
+	if network != "loopback" {
+		return "unknown"
+	}
+	model := "unknown-cpu"
+	if file, err := os.Open("/proc/cpuinfo"); err == nil {
+		defer file.Close()
+		lines := bufio.NewScanner(file)
+		for lines.Scan() {
+			if name, found := strings.CutPrefix(lines.Text(), "model name"); found {
+				model = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), ":"))
+				break
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s x %d", model, runtime.NumCPU())))
+	return "cpu class " + hex.EncodeToString(sum[:6])
+}
+
+// yearSuffix is the " (2026)" a film's file name carries and its name does not.
+var yearSuffix = regexp.MustCompile(` \([0-9]{4}\)$`)
+
+// mediaDigest identifies the films by content: the sha256 of each named
+// film's one original under the folder (its file name, less extension and
+// year, is its name), digested together in name order. A name with no
+// original, or several, is an error: the run's media is then unknown.
+func mediaDigest(states map[string]fileState, names []string) (string, error) {
+	sums := map[string][]string{}
+	for path, state := range states {
+		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		stem = yearSuffix.ReplaceAllString(stem, "")
+		sums[stem] = append(sums[stem], state.Sum)
+	}
+	sorted := append([]string{}, names...)
+	sort.Strings(sorted)
+	whole := sha256.New()
+	for _, name := range sorted {
+		if len(sums[name]) != 1 {
+			return "", fmt.Errorf("%d originals named like one of the films", len(sums[name]))
+		}
+		whole.Write([]byte(sums[name][0] + "\n"))
+	}
+	return hex.EncodeToString(whole.Sum(nil)[:8]), nil
+}
+
 // settingsOf is the run's own settings: the page (its statement and its
 // rules, by hash) and the timings it was given.
 func settingsOf(set runOptions, startTimeout time.Duration) string {
 	page := sha256.Sum256([]byte(recoverPageScript + sustainPageScript))
-	return fmt.Sprintf("page %s; step %v; start bound %v; hold %v", hex.EncodeToString(page[:6]), set.StepWait, startTimeout, set.Duration)
+	return fmt.Sprintf("page %s; step %v; start bound %v; hold %v; up to %d streams", hex.EncodeToString(page[:6]), set.StepWait, startTimeout, set.Duration, set.MaxStreams)
 }
 
 // mediaAndQuality reads the streams' Play answers: the film each was made
@@ -121,8 +186,9 @@ func failedAttempt(stats sustainStats, sustained int) (sustainAttempt, bool) {
 }
 
 // invalidReason says why the run measured no conversion capacity at all,
-// or "": a stream refused as a re-encode, one the log shows was warm or a
-// copy, one that ran out of film, or streams of differing media or quality.
+// or "": a stream refused as a re-encode, one the log shows was warm,
+// started from made film or a copy, one that ran out of film, or streams of
+// differing media or quality.
 func invalidReason(stats sustainStats, records []logRecord, media, quality []string) string {
 	if stats.Refused != "" {
 		return stats.Refused
@@ -145,6 +211,83 @@ func invalidReason(stats sustainStats, records []logRecord, media, quality []str
 		return "mixed-media-or-quality"
 	}
 	return ""
+}
+
+// workerLabels are the devserver labels of a declared worker count, as
+// devserver names them: "worker" alone, else "worker-1" onwards.
+func workerLabels(count int) []string {
+	if count == 1 {
+		return []string{"worker"}
+	}
+	var labels []string
+	for number := 1; number <= count; number++ {
+		labels = append(labels, fmt.Sprintf("worker-%d", number))
+	}
+	return labels
+}
+
+// cgroupCores is the CPU cap the kernel holds pid to: the smallest cpu.max
+// of its cgroup and every ancestor, in cores to two places, "uncapped" when
+// none has one, or "unknown" when it cannot be read.
+func cgroupCores(pid int) string {
+	own, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return "unknown"
+	}
+	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
+	if !ok {
+		return "unknown"
+	}
+	const root = "/sys/fs/cgroup"
+	least := 0.0
+	for dir := filepath.Join(root, path); strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
+		raw, err := os.ReadFile(filepath.Join(dir, "cpu.max"))
+		if fields := strings.Fields(string(raw)); err == nil && len(fields) == 2 && fields[0] != "max" {
+			quota, err1 := strconv.ParseFloat(fields[0], 64)
+			period, err2 := strconv.ParseFloat(fields[1], 64)
+			if err1 == nil && err2 == nil && period > 0 && (least == 0 || quota/period < least) {
+				least = quota / period
+			}
+		}
+		if dir == root {
+			break
+		}
+	}
+	if least == 0 {
+		return "uncapped"
+	}
+	return strconv.FormatFloat(least, 'f', 2, 64)
+}
+
+// workerCaps is each declared worker's cap as its cgroup holds it, or
+// "unknown" for one devserver did not start or that is gone.
+func workerCaps(workers map[string]startedProcess, labels []string) map[string]string {
+	caps := map[string]string{}
+	entries, err := readProc()
+	for _, label := range labels {
+		caps[label] = "unknown"
+		if pid := workerProcess(entries, workers[label]); err == nil && pid != 0 {
+			caps[label] = cgroupCores(pid)
+		}
+	}
+	return caps
+}
+
+// capsAsDeclared is the measured cap every declared worker shares when it
+// is the one declared (or nothing was declared), else "": a run whose
+// workers are not held to what it says compares with nothing.
+func capsAsDeclared(caps map[string]string, declared string) string {
+	shared := ""
+	for _, value := range caps {
+		if shared != "" && value != shared {
+			return ""
+		}
+		shared = value
+	}
+	if !established(shared) || (declared != "undeclared" && shared != declared) {
+		return ""
+	}
+	return shared
 }
 
 // cpuSample is the process trees' CPU accounting at one instant.
@@ -177,20 +320,43 @@ func sampleCPU(workers map[string]startedProcess, clientPID int) (cpuSample, boo
 	return sample, true
 }
 
-// cpuUse is the cores each worker and the client used between two times.
+// cpuUse is the cores each declared worker and the client used between two
+// times. Workers holds only the workers read at both ends.
 type cpuUse struct {
-	WorkerCores     float64 // Each, on average.
-	ClientCores     float64
-	WorkersMeasured bool
-	Seconds         float64
+	Labels      []string
+	Workers     map[string]float64
+	ClientCores float64
+	Seconds     float64
+}
+
+// measured says whether every declared worker was read at both ends.
+func (use cpuUse) measured() bool {
+	for _, label := range use.Labels {
+		if _, read := use.Workers[label]; !read {
+			return false
+		}
+	}
+	return len(use.Labels) > 0
+}
+
+// workersText is each declared worker's cores, or unknown.
+func (use cpuUse) workersText() string {
+	var parts []string
+	for _, label := range use.Labels {
+		if cores, read := use.Workers[label]; read {
+			parts = append(parts, fmt.Sprintf("%s %.2f cores", label, cores))
+		} else {
+			parts = append(parts, label+" unknown")
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 // useBetween reads the samples around [from, to]: the last at or before
-// from and the first at or after to. Workers count only when every one of
-// them was read at both ends.
-func useBetween(samples []cpuSample, from, to time.Time, workers int) cpuUse {
+// from and the first at or after to, for each of the declared workers.
+func useBetween(samples []cpuSample, from, to time.Time, labels []string) cpuUse {
 	if len(samples) < 2 {
-		return cpuUse{}
+		return cpuUse{Labels: labels}
 	}
 	first, last := 0, len(samples)-1
 	for index, sample := range samples {
@@ -206,9 +372,9 @@ func useBetween(samples []cpuSample, from, to time.Time, workers int) cpuUse {
 	start, end := samples[first], samples[last]
 	seconds := end.At.Sub(start.At).Seconds()
 	if seconds <= 0 {
-		return cpuUse{}
+		return cpuUse{Labels: labels}
 	}
-	use := cpuUse{Seconds: seconds}
+	use := cpuUse{Labels: labels, Workers: map[string]float64{}, Seconds: seconds}
 	// The client from the samples inside the window that found it running.
 	clientFrom, clientTo := -1, -1
 	for index := first; index <= last; index++ {
@@ -223,44 +389,41 @@ func useBetween(samples []cpuSample, from, to time.Time, workers int) cpuUse {
 		span := samples[clientTo].At.Sub(samples[clientFrom].At).Seconds()
 		use.ClientCores = float64(samples[clientTo].ClientTicks-samples[clientFrom].ClientTicks) / userHZ / span
 	}
-	var total int64
-	read := 0
-	for label, ticks := range end.WorkerTicks {
-		if before, seen := start.WorkerTicks[label]; seen && ticks >= before {
-			total += ticks - before
-			read++
+	for _, label := range labels {
+		before, seen := start.WorkerTicks[label]
+		after, still := end.WorkerTicks[label]
+		if seen && still && after >= before {
+			use.Workers[label] = float64(after-before) / userHZ / seconds
 		}
-	}
-	if workers > 0 && read == workers {
-		use.WorkerCores = float64(total) / userHZ / seconds / float64(workers)
-		use.WorkersMeasured = true
 	}
 	return use
 }
 
 // bottleneckOf names what stopped the next step, from the CPU through the
-// step or hold that failed: the workers when each ran at busyShare of its
-// cap, the client when it ran at busyShare of its own; otherwise unknown,
-// with what was seen. behind is the falling-behind warnings of the run's
-// own streams.
+// step or hold that failed: the workers when every declared worker was
+// measured at busyShare of its cap, the client when it ran at busyShare of
+// its own; otherwise unknown, with what was seen. behind is the
+// falling-behind warnings of the run's own streams.
 func bottleneckOf(workerCap, clientCap float64, failing cpuUse, failed sustainAttempt, didFail bool, behind int) string {
+	busy := failing.measured() && workerCap > 0
+	for _, cores := range failing.Workers {
+		busy = busy && cores >= busyShare*workerCap
+	}
 	switch {
 	case !didFail:
 		return "unknown: no step failed (the run reached --max-streams)"
 	case strings.HasPrefix(failed.Reason, "play-refused-"):
 		// The server's own answer: it would not admit the next stream.
-		return fmt.Sprintf("admission: the server refused the next stream (%s) with workers at %.2f cores each",
-			strings.TrimPrefix(sanitizeReason(failed.Reason), "play-refused-"), failing.WorkerCores)
-	case failing.WorkersMeasured && workerCap > 0 && failing.WorkerCores >= busyShare*workerCap:
-		return fmt.Sprintf("workers: each at %.0f%% of its %.2f-core cap through the failing step; %d falling-behind warnings for this run's streams",
-			failing.WorkerCores/workerCap*100, workerCap, behind)
+		return fmt.Sprintf("admission: the server refused the next stream (%s) with %s",
+			strings.TrimPrefix(sanitizeReason(failed.Reason), "play-refused-"), failing.workersText())
+	case busy:
+		return fmt.Sprintf("workers: each at %.0f%% or more of its %.2f-core cap through the failing step (%s); %d falling-behind warnings for this run's streams",
+			busyShare*100, workerCap, failing.workersText(), behind)
 	case clientCap > 0 && failing.ClientCores >= busyShare*clientCap:
 		return fmt.Sprintf("client: at %.0f%% of its %.2f-core cap through the failing step", failing.ClientCores/clientCap*100, clientCap)
-	case !failing.WorkersMeasured:
-		return fmt.Sprintf("unknown: workers' cpu not measured; client %.2f cores; %d falling-behind warnings for this run's streams", failing.ClientCores, behind)
 	default:
-		return fmt.Sprintf("unknown: workers %.2f cores each, client %.2f cores through the failing step; %d falling-behind warnings for this run's streams",
-			failing.WorkerCores, failing.ClientCores, behind)
+		return fmt.Sprintf("unknown: %s, client %.2f cores through the failing step; %d falling-behind warnings for this run's streams",
+			failing.workersText(), failing.ClientCores, behind)
 	}
 }
 
@@ -311,18 +474,32 @@ func checkBaseline(baseline gateRow, workers int, basis sustainBasis) error {
 	return nil
 }
 
-// sustainVerdict reads the ratio of two workers' sustained count to one's
-// against the gate, only for a hold of the gate's full 20 minutes. A count that reached --max-streams is a floor: the
-// one-worker floor makes any ratio meaningless, the two-worker floor makes
-// it a floor too, which passes only if it already reaches the gate.
-func sustainVerdict(two, one int, twoHitMax, oneHitMax bool, hold time.Duration) (string, float64) {
-	if one < 1 || oneHitMax {
-		return "incomparable", 0
+// loneVerdict is a run's verdict with no baseline to compare: a count, never
+// judged, unless its hold was shorter than the gate's, which is
+// insufficient.
+func loneVerdict(hold time.Duration) string {
+	if hold < sustainHold {
+		return "insufficient"
 	}
-	ratio := float64(two) / float64(one)
+	return "no-gate"
+}
+
+// sustainVerdict reads the ratio of two workers' sustained count to one's
+// against the gate, only for a hold of the gate's full 20 minutes: a
+// shorter hold is insufficient before anything else is read. A count that
+// reached --max-streams is a floor: the one-worker floor makes any ratio
+// meaningless, the two-worker floor makes it a floor too, which passes only
+// if it already reaches the gate.
+func sustainVerdict(two, one int, twoHitMax, oneHitMax bool, hold time.Duration) (string, float64) {
+	ratio := 0.0
+	if one > 0 {
+		ratio = float64(two) / float64(one)
+	}
 	switch {
 	case hold < sustainHold:
 		return "insufficient", ratio // Held less than the gate's 20 minutes: a ratio, never a verdict.
+	case one < 1 || oneHitMax:
+		return "incomparable", 0
 	case ratio >= sustainGate:
 		return "pass", ratio
 	case twoHitMax:
@@ -344,6 +521,14 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 	}
 	from := len(parseLogText(before))
 	workers := workerPIDs(before)
+	labels := workerLabels(set.Workers)
+	// The caps the kernel holds the declared workers to, read before the run:
+	// what is compared, never only what was declared. A deployment's own log
+	// names no worker process, so its caps stay unknown.
+	measuredCap := "unknown"
+	if len(workers) > 0 {
+		measuredCap = capsAsDeclared(workerCaps(workers, labels), set.WorkerCPU)
+	}
 
 	// Sampled every second over the whole run, from before the first
 	// stream to after the last, so no step's encoders are missed.
@@ -370,7 +555,9 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 			}
 		}()
 	}
-	workerCap, _ := capCores(basis.WorkerCPU)
+	declaredCPU := basis.WorkerCPU
+	basis.WorkerCPU = measuredCap
+	workerCap, _ := capCores(measuredCap)
 	clientCap, _ := capCores(basis.ClientCPU)
 	stats, tail, err := ref.sustain(ctx, sustainConfig{
 		ID: "g2", TitleIDs: ids, Tokens: tokens,
@@ -389,19 +576,29 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 	records := parseLogText(after)
 
 	media, quality := mediaAndQuality(stats.Streams)
-	basis.Media, basis.Quality = strings.Join(media, "; "), strings.Join(quality, "; ")
+	basis.Media, basis.Quality = "unknown", strings.Join(quality, "; ")
+	states, statesErr := snapshotOriginals(set.FilmsDir)
+	digest, digestErr := mediaDigest(states, set.SustainTitles[:min(set.MaxStreams, len(set.SustainTitles))])
+	if statesErr == nil && digestErr == nil {
+		basis.Media = "films " + digest + ": " + strings.Join(media, "; ")
+	}
 	sustained := sustainedCount(stats.Holds, set.Duration.Milliseconds())
 	hitMax := sustained > 0 && sustained == set.MaxStreams
 	playbacks := map[string]bool{}
 	for _, stream := range stats.Streams {
 		playbacks[stream.PlaybackID] = true
 	}
+	versions := outputVersions(records, playbacks)
+	basis.Engine = "unknown"
+	if len(versions) == 1 {
+		basis.Engine = "output version " + versions[0]
+	}
 	behind := behindWarnings(records, from, playbacks)
 	failing, failed := failedAttempt(stats, sustained)
-	use := useBetween(samples, millisTime(failing.StartAt), millisTime(failing.EndAt), len(workers))
-	var whole cpuUse
+	use := useBetween(samples, millisTime(failing.StartAt), millisTime(failing.EndAt), labels)
+	whole := cpuUse{Labels: labels}
 	if len(samples) > 1 {
-		whole = useBetween(samples, samples[0].At, samples[len(samples)-1].At, len(workers))
+		whole = useBetween(samples, samples[0].At, samples[len(samples)-1].At, labels)
 	}
 
 	row := gateRow{
@@ -433,17 +630,28 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		fmt.Sprintf("%s: sustained %d streams for %v", capsText(set.Workers, basis), sustained, set.Duration),
 		"steps " + strings.Join(steps, ", "),
 		"holds " + strings.Join(holds, ", "),
-		"media " + basis.Media, "quality " + basis.Quality,
+		"media " + basis.Media, "quality " + basis.Quality, "engine " + basis.Engine,
+		"worker cap declared " + declaredCPU + ", held by the kernel to " + orUnknown(measuredCap),
 		"bottleneck " + bottleneckOf(workerCap, clientCap, use, failing, failed, behind),
-		fmt.Sprintf("whole run: workers %.2f cores each (measured %t), client %.2f cores over %.0f s; falling-behind warnings for this run's streams %d",
-			whole.WorkerCores, whole.WorkersMeasured, whole.ClientCores, whole.Seconds, behind),
+		fmt.Sprintf("whole run: %s, client %.2f cores over %.0f s; falling-behind warnings for this run's streams %d",
+			whole.workersText(), whole.ClientCores, whole.Seconds, behind),
 	}
 	if hitMax {
 		parts = append(parts, fmt.Sprintf("reached --max-streams %d: the count is a floor", set.MaxStreams))
 	}
 	why := invalidReason(stats, records, media, quality)
-	if set.Rig {
+	switch {
+	case set.Rig:
 		why = "rig" // Workers that misstate their capacity measure no capacity.
+	case why != "":
+	case len(workers) > 0 && !sameLabels(workers, labels):
+		why = "workers-not-as-declared"
+	case len(workers) > 0 && measuredCap == "":
+		why = "worker-cap-not-as-declared"
+	case statesErr != nil || digestErr != nil:
+		why = "media-unidentified"
+	case len(versions) != 1:
+		why = "mixed-output-versions"
 	}
 	switch {
 	case why != "":
@@ -451,6 +659,8 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		zero := 0
 		row.Sustaining = &zero
 		parts = append(parts, "invalid: "+sanitizeReason(why)+" — this run measured no like-for-like conversion capacity")
+	case !hasBaseline:
+		row.Verdict = loneVerdict(set.Duration)
 	case hasBaseline:
 		baseBasis := *baseline.Basis
 		if differ := basis.mismatches(baseBasis, true); len(differ) > 0 {
@@ -470,8 +680,39 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		parts = append(parts, fmt.Sprintf("baseline %s: sustained %d; two workers %d against one worker %d: ratio %.2f against %.1f (%s)",
 			capsText(*baseline.Workers, baseBasis), *baseline.Sustaining, two, one, ratio, sustainGate, verdict))
 	}
+	if set.Duration < sustainHold {
+		parts = append(parts, fmt.Sprintf("held %v, under the gate's %v", set.Duration, sustainHold))
+	}
+	if row.Verdict != "invalid" && !set.Rig {
+		var note string
+		row.Verdict, note = deploymentVerdict(set, row.Verdict)
+		if note != "" {
+			parts = append(parts, note)
+		}
+	}
 	row.Detail = strings.Join(parts, "; ")
 	return row, []string{tail}, nil
+}
+
+// sameLabels says whether the workers devserver started are exactly the
+// declared ones.
+func sameLabels(workers map[string]startedProcess, labels []string) bool {
+	if len(workers) != len(labels) {
+		return false
+	}
+	for _, label := range labels {
+		if _, found := workers[label]; !found {
+			return false
+		}
+	}
+	return true
+}
+
+func orUnknown(value string) string {
+	if value == "" {
+		return "not what was declared, or not one cap"
+	}
+	return value
 }
 
 func attemptText(attempt sustainAttempt) string {

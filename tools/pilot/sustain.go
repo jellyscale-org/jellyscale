@@ -103,13 +103,14 @@ window.pilotSustain = async function pilotSustain(config) {
   const steps = [];
   const holds = [];
   // Any stream at all, not only the newest: a rebuffer after its first
-  // presented frame, hls.js stalling, a fatal error, or the film ending
-  // (a stream that ran out of film is no longer a conversion).
+  // presented frame, hls.js stalling, a stall still open (waiting with no
+  // frame presented since), a fatal error, or the film ending (a stream
+  // that ran out of film is no longer a conversion).
   const trouble = () => {
     for (const each of streams) {
       if (each.fatal) return "fatal";
       if (each.ended) return "film-too-short";
-      if (each.rebuffers > 0 || each.stalledErrors > 0) return "rebuffer";
+      if (each.rebuffers > 0 || each.stalledErrors > 0 || each.stalled) return "rebuffer";
     }
     return "";
   };
@@ -138,7 +139,7 @@ window.pilotSustain = async function pilotSustain(config) {
     document.body.appendChild(film);
     const stream = {
       film, token, hls: null, playback: null, firstFrameAt: 0, rebuffers: 0, stalledErrors: 0,
-      fatal: false, ended: false, reportTimer: null, record: null, troubles: 0,
+      fatal: false, ended: false, reportTimer: null, record: null, troubles: 0, stalled: false,
     };
     streams.push(stream);
     const api = (path, method, body) => fetch(path, {
@@ -186,13 +187,20 @@ window.pilotSustain = async function pilotSustain(config) {
     });
     stream.hls.loadSource(playback.link);
     stream.hls.attachMedia(film);
-    film.addEventListener("waiting", () => { if (stream.firstFrameAt) { stream.rebuffers++; stream.troubles++; } });
+    film.addEventListener("waiting", () => { if (stream.firstFrameAt) { stream.rebuffers++; stream.troubles++; stream.stalled = true; } });
     film.addEventListener("ended", () => {
       stream.ended = true;
       stream.endedAtMs = (playback.streamStartMs || 0) + Math.round(film.currentTime * 1000);
     });
+    // Every presented frame ends an open stall; the first also starts the
+    // stream's watch.
     const firstFrame = new Promise((resolve) => {
-      film.requestVideoFrameCallback((now) => { stream.firstFrameAt = performance.timeOrigin + now; resolve(); });
+      const onFrame = (now) => {
+        if (!stream.firstFrameAt) { stream.firstFrameAt = performance.timeOrigin + now; resolve(); }
+        stream.stalled = false;
+        film.requestVideoFrameCallback(onFrame);
+      };
+      film.requestVideoFrameCallback(onFrame);
     });
     await Promise.race([new Promise((resolve) => film.addEventListener("loadedmetadata", resolve, { once: true })), wait(15000)]);
     await Promise.race([film.play().catch(() => {}), wait(5000)]);
@@ -237,6 +245,11 @@ window.pilotSustain = async function pilotSustain(config) {
   while (!refused && streams.length > 0) {
     for (const dead of streams.filter((each) => each.fatal || each.ended)) await removeStream(dead);
     if (streams.length === 0) break;
+    // The step's counts are spent, but a stall it left open is not: it must
+    // end, within one step's watch, before the hold starts; one still open
+    // then fails the hold at its first look.
+    const settleUntil = performance.now() + config.stepWaitMs;
+    while (streams.some((each) => each.stalled) && performance.now() < settleUntil) await wait(200);
     for (const each of streams) { each.rebuffers = 0; each.stalledErrors = 0; }
     const count = streams.length;
     window.__pilotSustainState = { phase: "hold", count };
