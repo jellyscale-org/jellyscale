@@ -130,7 +130,7 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	// The first report more than the slack behind warns while the playback is
 	// still live and buffered; later buffered reports behind warn nothing more.
 	for _, position := range []int64{0, 2_000, 4_000} {
-		deploy.reportedLive(behind.ID, position)
+		deploy.stillLive(behind.ID, position)
 		if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 1 {
 			t.Fatalf("%d falling-behind records after the live report at %d ms, want the first warning only: %v", len(got), position, got)
 		}
@@ -143,7 +143,7 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 		t.Fatalf("%d falling-behind records on the recovering report, want still one", len(got))
 	}
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '60 seconds' WHERE id = $1::uuid`, behind.ID)
-	deploy.reportedLive(behind.ID, 4_000)
+	deploy.stillLive(behind.ID, 4_000)
 	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
 		t.Fatalf("%d falling-behind records after falling behind afresh, want two", len(got))
 	}
@@ -334,6 +334,15 @@ func (deploy *rig) stoppedWithAhead(playing converted, aheadMs int64) int64 {
 // endsSoon is the end a report's answer gives notice its playback may come to.
 func endsSoon(got answer) string {
 	return got.header.Get("Jellyscale-Ends-Soon")
+}
+
+// stillLive reports the position and fails unless the playback is still live,
+// whether or not its answer gives notice of an end.
+func (deploy *rig) stillLive(playbackID string, positionMs int64) {
+	deploy.t.Helper()
+	if got := deploy.report(deploy.credential, playbackID, positionMs); got.status != http.StatusNoContent {
+		deploy.t.Fatalf("report at %d ms: %d %s", positionMs, got.status, got.body)
+	}
 }
 
 // reportedLive reports the position and fails unless the playback is still
