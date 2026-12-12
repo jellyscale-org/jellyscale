@@ -142,8 +142,7 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 
 // A waiting viewer stops only the fewest, furthest-ahead helpers needed to make room,
 // runs preemption at most once for its queued job, never stops the watching film's own
-// job, and helpers resume on the next beat once the newcomer leaves without remaking
-// already-stored segments.
+// job, and never stops a helper making the next segments of a viewer at the made frontier.
 func TestWaitingViewerStopsFewestFurthestHelpersAndSharingResumes(t *testing.T) {
 	ctx := context.Background()
 
@@ -181,7 +180,7 @@ func TestWaitingViewerStopsFewestFurthestHelpersAndSharingResumes(t *testing.T) 
 		}
 	})
 
-	t.Run("sharing resumes once the newcomer leaves without remaking stored segments", func(t *testing.T) {
+	t.Run("a newcomer does not take the helper making the next segments of a viewer at the made frontier", func(t *testing.T) {
 		slow(t)
 		r := newRig(t, nil)
 		// Two workers of 1 slot each, chunk size 4: main job on worker 0, one helper on worker 1.
@@ -192,27 +191,15 @@ func TestWaitingViewerStopsFewestFurthestHelpersAndSharingResumes(t *testing.T) 
 			return len(running(r.jobsOf(t, r.hash))) == 2 && r.helperRows(t, "running") == 1
 		})
 
-		// A newcomer needs the helper's slot on worker 1, stopping that helper while leaving the own job running.
+		// The viewer waits on the segment the main job makes, and the helper makes the chunk after it, within the
+		// viewer's next 20 s: the newcomer waits its turn and is refused, and nothing of the film is stopped.
 		other, otherHash := r.otherStream(850_000)
-		if _, err := r.firstSegment(j, other, otherHash, psid(11)); err != nil {
-			t.Fatalf("newcomer first segment: %v", err)
+		if _, err := r.firstSegment(j, other, otherHash, psid(11)); !errors.Is(err, ErrBusy) {
+			t.Fatalf("newcomer first segment ended with %v, want %v", err, ErrBusy)
 		}
-		if got := r.helperRows(t, "cancelled"); got < 1 {
-			t.Errorf("expected newcomer to stop the helper on worker 1 (cancelled=%d)", got)
+		if got := r.helperRows(t, "cancelled"); got != 0 {
+			t.Errorf("the newcomer stopped %d helpers the viewer's next segments depend on", got)
 		}
-		resumedBefore := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND helper", r.hash)
-
-		// Newcomer leaves; sharing must resume with a fresh helper on the next beat.
-		if err := j.Stop(ctx, r.user, psid(11), "", ""); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "newcomer job to end", 15*time.Second, func() bool {
-			return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued','running')", otherHash) == 0
-		})
-		waitFor(t, "sharing to resume with a fresh helper", 30*time.Second, func() bool {
-			return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND helper", r.hash) > resumedBefore
-		})
-		// The film's own job was never cancelled.
 		if cancelledOwn := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND NOT helper AND state = 'cancelled'", r.hash); cancelledOwn != 0 {
 			t.Errorf("the watching film's own job was cancelled (%d cancelled own jobs)", cancelledOwn)
 		}

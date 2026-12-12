@@ -199,7 +199,8 @@ func runStress(ctx context.Context, t testing.TB, dsn string, cfg stressConfig) 
 	d.hub = &Hub{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.jobs = &Jobs{Pool: pool, Segments: d.segs, Hub: d.hub, WaitTimeout: 10 * time.Second}
 	for i := range cfg.Specs {
-		d.specs = append(d.specs, playback.Spec{Item: fmt.Sprintf("stress-%d", i)})
+		// A size and bitrate, so that its job is priced (Spec.Price) as a 1080p re-encode at the cost it had.
+		d.specs = append(d.specs, playback.Spec{Item: fmt.Sprintf("stress-%d", i), Height: 1080, VideoBitrate: 4_000_000})
 	}
 
 	d.clean()
