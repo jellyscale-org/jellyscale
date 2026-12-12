@@ -213,6 +213,13 @@ func serve(ctx context.Context, set options) error {
 	if err := writeConfig(config, work, set, database, identity, store); err != nil {
 		return err
 	}
+	// The operator's account commands against this disposable deployment, with
+	// its config and database password already in place. The password stays in
+	// this owner-only file and is never printed.
+	account := filepath.Join(work, "account")
+	if err := writeAccountCommand(account, binary, config, database.password); err != nil {
+		return err
+	}
 	env := append(os.Environ(),
 		"JELLYSCALE_DATABASE_PASSWORD="+database.password,
 		"JELLYSCALE_IDENTITY_CLIENT_SECRET="+identity.clientSecret,
@@ -280,7 +287,7 @@ func serve(ctx context.Context, set options) error {
 	}
 	front := serveFront(listener, addresses["api"], addresses["stream"])
 	defer front.Close()
-	printReady(set, films)
+	printReady(set, films, account)
 	// A worker ending does not end the deployment: recovery trials kill
 	// one on purpose, and the rest keeps serving. Any other role ending
 	// still stops everything, as before.
@@ -431,7 +438,23 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	return ready, nil
 }
 
-func printReady(set options, films string) {
+// writeAccountCommand writes the command an operator runs to change accounts
+// on this disposable server: it passes this deployment's config and the
+// database password to jellyscale's own account command.
+func writeAccountCommand(path, binary, config, password string) error {
+	script := "#!/bin/sh\n" +
+		"set -eu\n" +
+		"export JELLYSCALE_DATABASE_PASSWORD=" + quoteWord(password) + "\n" +
+		"exec " + quoteWord(binary) + " account \"$@\" --config " + quoteWord(config) + "\n"
+	return os.WriteFile(path, []byte(script), 0o700)
+}
+
+// quoteWord keeps a word whole in the shell command, whatever it contains.
+func quoteWord(word string) string {
+	return "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
+}
+
+func printReady(set options, films, account string) {
 	flags := ""
 	if set.port != 8420 {
 		flags = fmt.Sprintf(" -port %d", set.port)
@@ -456,10 +479,11 @@ jellyscale is ready.
   People:             operator, viewer, outsider (not let in)
   Login code:         go run ./tools/devserver%s code viewer
   Sign-in failures:   shut-out viewer, let-in viewer, stop-provider, start-provider
+  Operator account:   %s (jellyscale account commands against this server)
   Films and shows:    kept %s
 Press Ctrl-C to stop and remove everything.
 
-`, set.publicAddress(), set.port, set.providerPort, workers, flags, kept)
+`, set.publicAddress(), set.port, set.providerPort, workers, flags, account, kept)
 }
 
 // report says what could not be removed, and whether it was.

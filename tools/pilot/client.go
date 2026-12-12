@@ -311,6 +311,34 @@ func (api *client) valid(ctx context.Context, credential string) bool {
 	return err == nil && got.status == http.StatusOK
 }
 
+// currentDevice names the device carrying credential, from the signed-in
+// person's own device list: the one marked current. The list is kept for the
+// leak scan like every other answer.
+func (api *client) currentDevice(ctx context.Context, credential string) (string, error) {
+	got, err := api.send(ctx, http.MethodGet, "/api/v1/devices", credential, nil)
+	if err != nil {
+		return "", err
+	}
+	if got.status != http.StatusOK {
+		return "", fmt.Errorf("listing the pilot's devices: status %d (%s)", got.status, got.reason)
+	}
+	var list struct {
+		Devices []struct {
+			ID      string `json:"id"`
+			Current bool   `json:"current"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(got.body, &list); err != nil {
+		return "", err
+	}
+	for _, device := range list.Devices {
+		if device.Current {
+			return device.ID, nil
+		}
+	}
+	return "", fmt.Errorf("the device list did not name the current device")
+}
+
 // ensureToken gives the credential of the token file at path: the one kept
 // there while it still signs in, else a new TV sign-in's, approved by the
 // phone credential of approverPath when that file is given, else by a person

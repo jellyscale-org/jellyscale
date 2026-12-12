@@ -1,0 +1,149 @@
+// The revocation probe is proved without a server: a stand-in deployment
+// refuses (or, when the server path is broken, still serves) after the device
+// is signed out, and the operator's command words are checked exactly.
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+type fakeRevoker struct {
+	revoked  atomic.Bool
+	deviceID string
+}
+
+func (rev *fakeRevoker) signOut(_ context.Context, deviceID string) error {
+	rev.deviceID = deviceID
+	rev.revoked.Store(true)
+	return nil
+}
+
+// probeServer stands in for the three answers asked after revocation: Play,
+// the playback's media link and a report. mediaAfter is what the link answers
+// once the device has been signed out; a serving answer here is the bug.
+func probeServer(revoked *atomic.Bool, mediaAfter int) *httptest.Server {
+	link := "/api/stream/v1/playbacks/" + strings.Repeat("a", 43) + "/film.mkv"
+	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch {
+		case request.URL.Path == "/api/v1/devices":
+			fmt.Fprint(writer, `{"devices":[{"id":"device-1","current":true}]}`)
+		case request.URL.Path == "/api/v1/playbacks" && request.Method == http.MethodPost:
+			if revoked.Load() {
+				writer.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(writer, `{"service":"jellyscale","reason":"not-signed-in","action":"sign-in"}`)
+				return
+			}
+			writer.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(writer, `{"id":"play-1","link":%q,"lengthMs":600000}`, link)
+		case request.URL.Path == link:
+			if revoked.Load() {
+				writer.WriteHeader(mediaAfter)
+				if mediaAfter >= 400 {
+					fmt.Fprint(writer, `{"service":"jellyscale","reason":"playback-ended","action":"play-again"}`)
+				} else {
+					fmt.Fprint(writer, "media")
+				}
+				return
+			}
+			writer.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(writer, "media")
+		case request.URL.Path == "/api/v1/playbacks/play-1/reports":
+			if revoked.Load() {
+				writer.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(writer, `{"service":"jellyscale","reason":"not-signed-in","action":"sign-in"}`)
+				return
+			}
+			writer.WriteHeader(http.StatusNoContent)
+		case request.URL.Path == "/api/v1/playbacks/play-1" && request.Method == http.MethodDelete:
+			writer.WriteHeader(http.StatusNoContent)
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	})
+	return httptest.NewServer(handler)
+}
+
+func TestRevokedDeviceProbeSeesEveryRefusal(t *testing.T) {
+	rev := &fakeRevoker{}
+	server := probeServer(&rev.revoked, http.StatusGone)
+	defer server.Close()
+	api := newClient(server.URL)
+	got := probeRevokedDevice(context.Background(), api, rev, "pilot-token", "title-1")
+	if got.Status != "pass" {
+		t.Fatalf("probe is %s (%s), want pass", got.Status, got.Detail)
+	}
+	if rev.deviceID != "device-1" {
+		t.Errorf("the operator was asked to sign out %q, want the current device", rev.deviceID)
+	}
+	for _, secret := range []string{"pilot-token", strings.Repeat("a", 43), "title-1"} {
+		if strings.Contains(got.Detail, secret) {
+			t.Errorf("the result published %q: %s", secret, got.Detail)
+		}
+	}
+}
+
+func TestRevokedDeviceProbeFailsWhenMediaStillServes(t *testing.T) {
+	rev := &fakeRevoker{}
+	server := probeServer(&rev.revoked, http.StatusPartialContent)
+	defer server.Close()
+	api := newClient(server.URL)
+	got := probeRevokedDevice(context.Background(), api, rev, "pilot-token", "title-1")
+	if got.Status != "fail" {
+		t.Fatalf("a still-serving link read as %s, want fail", got.Status)
+	}
+	if !strings.Contains(got.Detail, "206") {
+		t.Errorf("the detail does not say what the link answered: %s", got.Detail)
+	}
+	for _, secret := range []string{"pilot-token", strings.Repeat("a", 43)} {
+		if strings.Contains(got.Detail, secret) {
+			t.Errorf("the result published %q: %s", secret, got.Detail)
+		}
+	}
+}
+
+func TestCommandRevokerUsesTheOperatorAccountWords(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "words")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> " + shellWord(log) + "\n" +
+		"case \"$1\" in\n" +
+		"  list) printf 'id\\tissuer\\tsubject\\tname\\temail\\tstate\\tisOperator\\tdevices\\tcheck\\nacct-1\\tiss\\tsub\\tName\\tname@example.test\\tactive\\tfalse\\t1\\tok\\n' ;;\n" +
+		"  devices) printf 'id\\tapp\\tname\\tsignedInAt\\tlastUsedAt\\ndevice-1\\tandroid-tv\\tPilot A\\t2026-01-01\\t2026-01-01\\n' ;;\n" +
+		"  sign-out) printf 'Device device-1 is signed out.\\n' ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "account"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var captured []string
+	rev := &commandRevoker{prefix: filepath.Join(dir, "account"), captured: &captured}
+	if err := rev.signOut(context.Background(), "device-1"); err != nil {
+		t.Fatal(err)
+	}
+	words, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(words)), "\n")
+	if len(lines) != 3 || lines[0] != "list" || lines[1] != "devices --account acct-1" ||
+		lines[2] != "sign-out --account acct-1 --device device-1" {
+		t.Fatalf("the account command was asked %q, want list, devices and sign-out with the found account", lines)
+	}
+	if len(captured) != 3 {
+		t.Errorf("%d command outputs were kept for the leak scan, want 3", len(captured))
+	}
+}
+
+func TestShellWordKeepsQuotesWhole(t *testing.T) {
+	if got := shellWord("it's here"); got != `'it'\''s here'` {
+		t.Errorf("shellWord is %s, want the quote escaped", got)
+	}
+}
