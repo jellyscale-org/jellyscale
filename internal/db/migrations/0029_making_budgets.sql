@@ -12,3 +12,8 @@ ALTER TABLE transcode_jobs ADD COLUMN scratch bigint NOT NULL DEFAULT 0;
 -- An older worker knows no budget and would claim jobs past one, so no older
 -- binary starts against the database.
 UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 29);
+
+-- A job queued or running before budgets carries no charge, so no worker may
+-- claim or count it as free: it is ended, and the viewer's next request starts
+-- it again, priced. Under the Recreate strategy no worker runs one now.
+UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running');
