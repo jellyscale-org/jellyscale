@@ -1,5 +1,7 @@
 package spec
 
+import "errors"
+
 // What a job costs a worker, in cores. The figures are the measured table in
 // docs/transcoding.md; a copy remuxes and decodes nothing, so it costs a little
 // and is bounded by a count of its own as well (transcode.copyBound).
@@ -84,4 +86,51 @@ func (s Spec) encodeCost() float64 {
 		return 1.6
 	}
 	return 0.8
+}
+
+// What a job holds of a worker's memory and scratch space beside its cores. The memory classes are the measured peaks
+// (ffmpeg's maxrss on the pinned image, docs/engine/workers.md) with a margin; a helper runs a whole ffmpeg with the
+// full frame and filter state, so it holds a re-encode's memory, not a share of it.
+const (
+	MiB = int64(1) << 20
+	GiB = int64(1) << 30
+	// LightMemory is a copy's, its audio copied or converted, and a subtitle extraction's.
+	LightMemory = 100 * MiB
+	sdMemory    = 160 * MiB
+	hdMemory    = 850 * MiB
+	fourKMemory = 19 * GiB / 10
+	// sdTo is the tallest source priced as SD: PAL's 576 lines. Anything taller, 720p included, is priced as 1080p.
+	sdTo = 576
+	// scratchSeconds is the film a job holds on disk at most: a job pauses at its 60 s lead, and a fragment or
+	// segment is removed once it is joined or stored (copy.go, worker.go); 30 s more covers what ffmpeg writes past
+	// the lead before the next look pauses it. Derived from the code, not measured.
+	scratchSeconds = 90
+	// copyCeiling prices the scratch of a copy whose file does not say its bitrate: 128 Mbit/s, the most a UHD
+	// Blu-ray carries.
+	copyCeiling = 128_000_000
+)
+
+// Price is the memory and the scratch space, in bytes, a job of the spec holds on a worker, or why it cannot be
+// priced: a job whose price is unknown is refused, never admitted on a guess.
+func (s Spec) Price() (memory, scratch int64, err error) {
+	if s.Copy {
+		bitrate := s.VideoBitrate // The whole file's, its sound included.
+		if bitrate <= 0 {
+			bitrate = copyCeiling
+		}
+		return LightMemory, bitrate / 8 * scratchSeconds, nil
+	}
+	if s.VideoBitrate <= 0 {
+		return 0, 0, errors.New("the stream's bitrate is unknown, so the scratch space its job needs cannot be priced")
+	}
+	scratch = (s.VideoBitrate + s.AudioBitrate) / 8 * scratchSeconds
+	switch height := max(s.SourceHeight, s.Height); {
+	case height <= 0:
+		return 0, 0, errors.New("the picture's height is unknown, so the memory its job needs cannot be priced")
+	case height > fourKFrom:
+		return fourKMemory, scratch, nil
+	case height > sdTo:
+		return hdMemory, scratch, nil
+	}
+	return sdMemory, scratch, nil
 }

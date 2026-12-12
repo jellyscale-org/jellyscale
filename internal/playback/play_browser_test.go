@@ -91,7 +91,9 @@ func playStack(t *testing.T, secure bool, content map[string][]byte) *browsertes
 	lines = servertest.WithSetting(t, lines, "identity.issuer", provider.Issuer)
 	lines = servertest.WithSetting(t, lines, "identity.clientId", clientID)
 	lines = append(lines, "location.films.kind = disk", "location.films.path = "+films,
-		"location.made.kind = disk", "location.made.path = "+t.TempDir(), "made.location = made")
+		"location.made.kind = disk", "location.made.path = "+t.TempDir(), "made.location = made",
+		// Worker budgets of their own, so that what a check admits is the same on any host, with a memory limit or none.
+		"worker.memory = 65536", "worker.scratch = 1048576")
 	config := servertest.ConfigFile(t, lines)
 	stack.Config = config
 	stack.Env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", secret)

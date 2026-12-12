@@ -6,7 +6,7 @@ Facts about `internal/subtitles`, the subtitle jobs in `internal/transcode`, and
 
 - **Read out of the file once, by a worker**, whatever the number of requests and replicas. The first request queues one job and waits on the result in the asset store. Only workers run media tools.
 - **An MP4 text track named by a video track's `tref`/`chap` link is a chapter track, not a subtitle.** Reading hides it from the track list and parses its samples as chapters. The same text track without the link remains an ordinary subtitle.
-- **One confined ffmpeg reads every text track of the film.** Each track has a bundled object and a WebVTT object that the stream role sends without decoding the bundle. The keys include the file's revision, so a changed file gets fresh text.
+- **One confined ffmpeg reads every text track of the film.** Each track has a bundled object and a WebVTT object that the stream role sends without decoding the bundle; with the WebVTT object gone, it sends the bundle's WebVTT, reading no film. The keys include the file's revision, so a changed file gets fresh text.
 - **Its own table and slots (4 per worker)**, never the transcode slots: an extraction must proceed while every transcode slot is busy, because a player may fetch a subtitle once and not retry.
 - **A killed worker's extraction is taken over** about a second later, up to three attempts.
 - **A failed read is remembered for 30 s**, so a bad track isn't read again by every request; then the next request tries afresh.

@@ -30,7 +30,7 @@ func TestAReplicaThatMissedTheOutageForgetsNoLiveWorker(t *testing.T) {
 
 	// A worker whose lock connection ended with the old primary and that has not
 	// locked again yet: its row says locked, and Postgres shows no lock.
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ('retaking', 'worker', '', 2, true)`); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, 'retaking', 'worker', '', 2, true)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := j.Unavailable(ctx, playback.Spec{}, "u", "d"); err != nil {

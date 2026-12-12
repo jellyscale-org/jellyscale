@@ -54,7 +54,7 @@ func TestStaleQueuedJobsAreDead(t *testing.T) {
 	if _, _, err := j.ensure(ctx, r.spec, r.hash, psid(0), 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots) VALUES ('gone', 2)"); err != nil {
+	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots) VALUES (1099511627776, 1099511627776, 'gone', 2)"); err != nil {
 		t.Fatal(err)
 	}
 	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
@@ -105,8 +105,8 @@ func TestStoreMismatchIsFoundInTheNodes(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 	j := r.jobs(t)
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, output_version) VALUES
-		('w', 'worker', 'file:///var/segments', 2, $1), ('a', 'api', 's3://bucket/segments', 0, $1)`, playback.OutputVersion); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, output_version, memory_budget, scratch_budget) VALUES
+		('w', 'worker', 'file:///var/segments', 2, $1, 1099511627776, 1099511627776), ('a', 'api', 's3://bucket/segments', 0, $1, 0, 0)`, playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
 	reason, err := j.Unavailable(ctx, r.spec, "", "")
@@ -128,7 +128,7 @@ func TestStoreMismatchIsFoundInTheNodes(t *testing.T) {
 		t.Fatalf("matching stores: %q %v", reason, err)
 	}
 	// A worker with no store only extracts subtitles, and shares no segments.
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots) VALUES ('sub', 'worker', '', 0)`); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots) VALUES (1099511627776, 1099511627776, 'sub', 'worker', '', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	if reason, err := j.Unavailable(ctx, r.spec, "", ""); err != nil || reason != "" {
@@ -388,7 +388,7 @@ func TestWorkerClearsScratchLeftByACrash(t *testing.T) {
 func TestRecentFailureIsNotRestartedByAnotherRequest(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots) VALUES ('w', 2)"); err != nil {
+	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots) VALUES (1099511627776, 1099511627776, 'w', 2)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, error, created_at, ended_at, output_version)
@@ -457,7 +457,7 @@ func TestSweepingADeadWorkersJobDoesNotRefuseTheSpec(t *testing.T) {
 	r := newRig(t, nil)
 	j := r.jobs(t)
 	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, slots, output_version) VALUES ('w', 2, $1)", playback.OutputVersion); err != nil {
+	if _, err := r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, slots, output_version) VALUES (1099511627776, 1099511627776, 'w', 2, $1)", playback.OutputVersion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version)

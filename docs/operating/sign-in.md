@@ -46,7 +46,7 @@ These keys go in the configuration file every role reads.
 Two secrets come from the environment only, never the file:
 
 - `JELLYSCALE_IDENTITY_CLIENT_SECRET`: the client's secret.
-- `JELLYSCALE_IDENTITY_SEAL_KEY`: 32 random bytes as 43 base64url characters, which seal what jellyscale keeps from the provider. Make one with `head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '='`. Keep it apart from your database backups.
+- `JELLYSCALE_IDENTITY_SEAL_KEY`: 32 random bytes as 43 base64url characters, which seal what jellyscale keeps from the provider. Make one with `head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '='`. Keep it apart from your database backups: a restore puts the same key back from separate keeping, and a different key leaves devices signed in but unchecked until each person signs in again ([backup-restore-and-removal.md](backup-restore-and-removal.md)).
 
 Keep `publicAddress` and `identity.issuer` the same: changing either breaks the provider's redirect until both match.
 

@@ -5,6 +5,7 @@ package people_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"jellyscale/internal/testenv/pocketid"
 )
@@ -14,6 +15,9 @@ import (
 // person stays signed in.
 func TestRenewalAnswerLostAfterRotationIsAskedAgain(t *testing.T) {
 	deploy := newDeployment(t)
+	// The retry is asked only within the grace, measured from the first request: the default 300 ms is less than one
+	// slow round trip to the provider on a loaded machine.
+	deploy.answerGrace = 10 * time.Second
 	base, _ := deploy.serve()
 	subject := deploy.viewer("viewer-a")
 	credential, _ := signIn(t, base, deploy.provider.Person(subject))

@@ -194,7 +194,7 @@ func TestALockedWorkerForgetsSeveralDeadWorkersAtOnceAndNoLiveOne(t *testing.T) 
 		id := "dead-" + uuid.NewString()
 		dead = append(dead, id)
 		// A node that took a lock and no longer holds it: the row says locked, no lock is in pg_locks.
-		r.exec(t, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ($1, 'worker', '', 2, true)`, id)
+		r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, $1, 'worker', '', 2, true)`, id)
 		r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version)
 			VALUES ($1, '{}', 'o', 0, 0, 'running', $2, now() + interval '10 seconds', `+strconv.Itoa(playback.OutputVersion)+`)`, "h"+id, id)
 	}

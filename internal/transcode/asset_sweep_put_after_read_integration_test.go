@@ -142,6 +142,11 @@ func (a *assetRace) writers() []raceWriter {
 			a.job("track", a.v1.text[0], func() { a.put(a.v1.text[0]) })
 			return []string{a.v1.text[0]}
 		}, nil},
+		{"the WebVTT a text pass puts", func(a *assetRace) []string {
+			a.revert()
+			a.job("track", a.v1.webVTT, func() { a.put(a.v1.webVTT) })
+			return []string{a.v1.webVTT}
+		}, nil},
 		{"a .sup copy a subtitle job puts", func(a *assetRace) []string {
 			a.revert()
 			a.job("sup", a.v1.sup[0], func() { a.put(a.v1.sup[0]) })

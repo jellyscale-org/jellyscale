@@ -21,6 +21,9 @@ type Config struct {
 	// the one for what the server makes; the others are for films.
 	Locations []Location
 	Made      string
+	// WorkerMemory and WorkerScratch are a worker's memory and scratch space in bytes, from worker.memory and
+	// worker.scratch (whole MiB); 0 where not set.
+	WorkerMemory, WorkerScratch int64
 }
 
 // key is one setting the release knows.
@@ -32,7 +35,21 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes("worker.memory"), mebibytes("worker.scratch")})
+}
+
+// mebibytes is a key set as a whole number of MiB above 0.
+func mebibytes(name string) key {
+	return key{name: name, rule: "a whole number of MiB above 0", valid: func(v string) bool {
+		n, err := strconv.ParseInt(v, 10, 64)
+		return err == nil && n > 0 && n < 1<<40
+	}}
+}
+
+// bytesOf is a mebibytes key's value in bytes, or 0 where it is not set.
+func bytesOf(value string) int64 {
+	n, _ := strconv.ParseInt(value, 10, 64)
+	return n << 20
 }
 
 // secretVariables are the settings that may not be written in the file, and the
@@ -132,6 +149,8 @@ func Read(path string) (Config, error) {
 		Identity:      identityFrom(values),
 		Locations:     locations,
 		Made:          values[madeKey],
+		WorkerMemory:  bytesOf(values["worker.memory"]),
+		WorkerScratch: bytesOf(values["worker.scratch"]),
 		Database: Database{
 			Host:   values["database.host"],
 			Port:   uint16(port),

@@ -1,0 +1,226 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	playbacks "jellyscale/internal/playback"
+	"jellyscale/internal/testenv/servertest"
+)
+
+// recordsOf is every record of the message the in-process roles logged.
+func (deploy *rig) recordsOf(message string) []map[string]any {
+	deploy.t.Helper()
+	var found []map[string]any
+	for _, buf := range deploy.inProcessLogs {
+		for _, line := range strings.Split(buf.String(), "\n") {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == message {
+				found = append(found, record)
+			}
+		}
+	}
+	return found
+}
+
+// recordsFor is recordsOf of one playback.
+func (deploy *rig) recordsFor(message, playbackID string) []map[string]any {
+	var found []map[string]any
+	for _, record := range deploy.recordsOf(message) {
+		if record["playback"] == playbackID {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+const (
+	newConversion = "a playback needs a new conversion"
+	reusedMade    = "a playback reuses a delivery already made"
+	fallingBehind = "a conversion is falling behind real time; its playback ends if it stays behind"
+	jobQueued     = "a conversion job was queued"
+	jobActive     = "transcode started"
+)
+
+// A playback that needs conversion logs why, its version, item and spec; its job
+// logs queued by the stream replica and active on the worker that holds it. The
+// next playback of the made film logs reuse and queues no job, and the made film
+// never logs falling behind. A conversion that stops making film logs falling
+// behind on reports its playback is still live for, before a report ends it.
+// No record holds a credential, a link's secret, or who watched.
+func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Made Tide (2004).mp4":   sdr360(t, "navy", 12),
+		"Behind Tide (2004).mp4": sdr360(t, "teal", 120),
+	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4}))
+	madeTitle := map[string]any{"titleId": deploy.filmID("Made Tide"), "device": mp4Browser()}
+
+	first := deploy.playedConverted(madeTitle)
+	cause := deploy.recordsFor(newConversion, first.ID)
+	if len(cause) != 1 {
+		t.Fatalf("%d new-conversion records of the first playback, want 1", len(cause))
+	}
+	why, _ := cause[0]["cause"].([]any)
+	if len(why) == 0 || cause[0]["version"] != first.VersionID || cause[0]["item"] == "" || cause[0]["spec"] == "" || cause[0]["delivery"] != "new" {
+		t.Errorf("new-conversion record %v, want its cause, version %s, item, spec and delivery new", cause[0], first.VersionID)
+	}
+	names := deploy.segmentNames(first)
+	deploy.waitForSegments(first, names, len(names)-1)
+
+	queued := deploy.recordsFor(jobQueued, first.ID)
+	if len(queued) == 0 || queued[0]["spec"] != cause[0]["spec"] || queued[0]["replica"] == "" {
+		t.Fatalf("queued records %v, want the playback's job on its spec, named by its stream replica", queued)
+	}
+	job := queued[0]["job"]
+	if _, named := queued[0]["worker"]; named {
+		t.Errorf("queued record names a worker: %v", queued[0])
+	}
+	var holder string
+	for _, record := range deploy.recordsOf(jobActive) {
+		if record["job"] == job {
+			holder, _ = record["worker"].(string)
+		}
+	}
+	if holder == "" || deploy.count(`SELECT count(*) FROM transcode_nodes WHERE id = $1`, holder) != 1 {
+		t.Errorf("job %v logged active on worker %q, want the worker replica that is running", job, holder)
+	}
+
+	// The made film is judged over a span past the window: its end is made, so it is never behind.
+	deploy.reportedLive(first.ID, 0)
+	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '1 minute' WHERE id = $1::uuid`, first.ID)
+	deploy.reportedLive(first.ID, 0)
+	if got := deploy.recordsFor(fallingBehind, first.ID); len(got) != 0 {
+		t.Errorf("a made film logged falling behind: %v", got)
+	}
+
+	again := deploy.playedConverted(madeTitle)
+	if got := deploy.recordsFor(reusedMade, again.ID); len(got) != 1 || got[0]["spec"] != cause[0]["spec"] || got[0]["delivery"] != "made" {
+		t.Errorf("reuse records of the second playback %v, want one on the first's spec", got)
+	}
+	if got := deploy.recordsFor(newConversion, again.ID); len(got) != 0 {
+		t.Errorf("the second playback of a made film logged a new conversion: %v", got)
+	}
+
+	// A long film is made to its lead ahead of the viewer, then its worker goes: nothing more is made.
+	behind := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Behind Tide"), "device": mp4Browser()})
+	deploy.waitForSegments(behind, deploy.segmentNames(behind), 6)
+	deploy.worker.Terminate()
+	deploy.reportedLive(behind.ID, 0)
+	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
+	warned := 0
+	for position := int64(0); ; position += 15_000 {
+		if position > 120_000 {
+			t.Fatal("the playback never ended though nothing more was made")
+		}
+		got := deploy.report(deploy.credential, behind.ID, position)
+		if got.status == http.StatusGone {
+			break
+		}
+		if got.status != http.StatusNoContent {
+			t.Fatalf("report at %d ms: %d %s", position, got.status, got.body)
+		}
+		warned = len(deploy.recordsFor(fallingBehind, behind.ID))
+	}
+	if warned == 0 {
+		t.Fatal("the playback ended without a falling-behind record while it was live")
+	}
+	record := deploy.recordsFor(fallingBehind, behind.ID)[0]
+	if record["job"] == float64(0) || record["item"] == "" || record["spec"] == "" {
+		t.Errorf("falling-behind record %v, want its job, item and spec", record)
+	}
+
+	var profile, device string
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	if err := conn.QueryRow(context.Background(), `SELECT profile_id::text, device_id::text FROM playbacks WHERE id = $1::uuid`, behind.ID).Scan(&profile, &device); err != nil {
+		t.Fatal(err)
+	}
+	logs := deploy.logs()
+	for what, secret := range map[string]string{"the credential": deploy.credential, "a link's secret": secretOf(t, behind.Link),
+		"the viewer's profile": profile, "the viewer's device": device} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("the log holds %s", what)
+		}
+	}
+}
+
+// A conversion that is behind when its first span qualifies — the viewer has
+// less than the window made ahead and production is more than the slack
+// behind over that span — is warned on that very report, before the end
+// lines: the warning and the ended line name the same playback, and the end
+// still answers conversion-stopped with play-again. The span is aged in its
+// row and the worker is gone, so the first qualifying report is the ending
+// one and no earlier live report could have warned.
+func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Slow Start (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Start"), "device": mp4Browser()})
+	deploy.waitForSegments(playing, deploy.segmentNames(playing), 1)
+	deploy.worker.Terminate()
+
+	// The anchor report starts the span and warns nothing.
+	deploy.reportedLive(playing.ID, 0)
+	if got := deploy.countLog(fallingBehind); got != 0 {
+		t.Fatalf("the anchor report logged falling behind %d times, want 0", got)
+	}
+	made := deploy.madeMsOf(playing.ID)
+	streamStart := int64(0)
+	if playing.StreamStartMs != nil {
+		streamStart = *playing.StreamStartMs
+	}
+	position := streamStart + max(made-4_000, 0)
+	deploy.sql(`UPDATE playbacks SET position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
+
+	wantRefused(t, "report ending a conversion behind from its first span",
+		deploy.report(deploy.credential, playing.ID, position), http.StatusGone, "conversion-stopped", "play-again")
+
+	if got := deploy.countLog(fallingBehind); got != 1 {
+		t.Errorf("falling-behind warnings = %d, want 1 on the ending report", got)
+	}
+	var warning, ended map[string]any
+	warnedAt, fellAt, endedAt := -1, -1, -1
+	for at, text := range strings.Split(deploy.logs(), "\n") {
+		var line map[string]any
+		if json.Unmarshal([]byte(text), &line) != nil {
+			continue
+		}
+		msg, _ := line["msg"].(string)
+		switch {
+		case msg == fallingBehind && line["playback"] == playing.ID && warnedAt < 0:
+			warnedAt, warning = at, line
+		case strings.HasPrefix(msg, "a conversion fell behind real time") && fellAt < 0:
+			fellAt = at
+		case msg == "a playback ended mid-film" && line["playback"] == playing.ID && endedAt < 0:
+			endedAt, ended = at, line
+		}
+	}
+	if warning == nil || ended == nil {
+		t.Fatalf("warning %v, ended %v, want both naming playback %s", warning, ended, playing.ID)
+	}
+	if !(warnedAt < fellAt && fellAt < endedAt) {
+		t.Errorf("warning at log line %d, fall-behind end at %d, ended at %d, want warning before both end lines", warnedAt, fellAt, endedAt)
+	}
+	if warning["playback"] != playing.ID || ended["playback"] != playing.ID {
+		t.Errorf("warning %v and ended %v do not name the same playback %s", warning, ended, playing.ID)
+	}
+	if warning["job"] == float64(0) || warning["item"] == "" || warning["spec"] == "" {
+		t.Errorf("falling-behind record %v, want its job, item and spec", warning)
+	}
+	if ended["reason"] != "conversion-stopped" {
+		t.Errorf("ended record %v, want reason conversion-stopped", ended)
+	}
+}
+
+// reportedLive reports the position and fails unless the playback is still live.
+func (deploy *rig) reportedLive(playbackID string, positionMs int64) {
+	deploy.t.Helper()
+	if got := deploy.report(deploy.credential, playbackID, positionMs); got.status != http.StatusNoContent {
+		deploy.t.Fatalf("report at %d ms: %d %s", positionMs, got.status, got.body)
+	}
+}
