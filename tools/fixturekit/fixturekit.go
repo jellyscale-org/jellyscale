@@ -325,7 +325,7 @@ func (m *Maker) ConversionSubtitles(name, size string) {
 		"-map", "0:v", "-map", "1:a", "-map", "3:a", "-map", "2:s",
 		"-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p",
 		"-c:a", "ac3", "-ac:a:0", "6", "-ac:a:1", "2", "-c:s", "srt",
-		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fra", "-metadata:s:s:0", "language=eng")
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fre", "-metadata:s:s:0", "language=eng")
 	m.FFmpeg(append(args, m.Path(name))...)
 }
 

@@ -148,11 +148,13 @@ func TestPilotFixturesHaveTheExpectedStreams(t *testing.T) {
 		t.Errorf("F4 audio is %+v, want AAC in eng then fre", audio)
 	}
 
-	// F5: F2 with a subtitle inside and one beside it.
+	// F5: F2 with a second, French sound track, a subtitle inside and one
+	// beside it.
 	f5 := filepath.Join(out, "Estravell (2026).mkv")
 	audio = streamsOf(probe(t, f5), "audio")
-	if len(audio) != 1 || audio[0].CodecName != "ac3" || audio[0].Channels != 6 {
-		t.Errorf("F5 audio is %+v, want one 5.1 AC-3", audio)
+	if len(audio) != 2 || audio[0].CodecName != "ac3" || audio[0].Channels != 6 || audio[1].Channels != 2 ||
+		strings.Join(languages(audio), ",") != "eng,fre" {
+		t.Errorf("F5 audio is %+v, want 5.1 AC-3 in eng then stereo in fre", audio)
 	}
 	subs := streamsOf(probe(t, f5), "subtitle")
 	if len(subs) != 1 || subs[0].CodecName != "subrip" {
