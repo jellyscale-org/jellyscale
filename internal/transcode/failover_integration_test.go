@@ -771,7 +771,7 @@ func TestReapKeepsALiveNodeWhoseHashIsNegative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (id, roles, slots, locked) VALUES ($1, 'worker', 1, true)", id) //nolint:errcheck
+	r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, slots, locked) VALUES (1099511627776, 1099511627776, $1, 'worker', 1, true)", id) //nolint:errcheck
 	if _, _, _, err := Reap(context.Background(), r.pool, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +809,7 @@ func TestAnotherDatabasesLockDoesNotKeepANodeAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer live.Close()
-	r.pool.Exec(ctx, "INSERT INTO transcode_nodes (id, roles, slots, locked) VALUES ('gone', 'worker', 1, true)") //nolint:errcheck
+	r.pool.Exec(ctx, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, slots, locked) VALUES (1099511627776, 1099511627776, 'gone', 'worker', 1, true)") //nolint:errcheck
 	if _, _, _, err := Reap(ctx, r.pool, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1035,7 +1035,7 @@ func TestAWorkerWithoutItsRowRenewsClaimsAndStoresNothing(t *testing.T) {
 		t.Errorf("upload without a row: %v; want it interrupted before the store", err)
 	}
 
-	if _, err := r.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO transcode_nodes (id, roles, store, slots, locked, output_version) VALUES ('worker-x', 'worker', '', 2, true, %d)`, playback.OutputVersion)); err != nil {
+	if _, err := r.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked, output_version) VALUES (1099511627776, 1099511627776, 'worker-x', 'worker', '', 2, true, %d)`, playback.OutputVersion)); err != nil {
 		t.Fatal(err)
 	}
 	if alive, _, err := w.beat(ctx, job); err != nil || !alive {
@@ -1052,7 +1052,7 @@ func TestAWorkerWithoutItsRowRenewsClaimsAndStoresNothing(t *testing.T) {
 func TestReapLeavesADeadWorkersJobsAGraceToEnd(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ('dead-x', 'worker', '', 2, true)`); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, 'dead-x', 'worker', '', 2, true)`); err != nil {
 		t.Fatal(err)
 	}
 	var id int64
@@ -1098,7 +1098,7 @@ func TestAWorkerForgetsAnotherOnlyOnTheConditionsOfALookThatCanBeTrusted(t *test
 	r := newRig(t, nil)
 	ctx := context.Background()
 	for _, id := range []string{"me", "dead-x"} {
-		r.exec(t, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ($1, 'worker', '', 2, true)`, id)
+		r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, $1, 'worker', '', 2, true)`, id)
 	}
 	w := &Worker{ID: "me", Pool: r.pool, Log: r.log}
 	forgotten := func() bool { return r.count(t, "SELECT count(*) FROM transcode_nodes WHERE id = 'dead-x'") == 0 }
@@ -1119,7 +1119,7 @@ func TestAWorkerForgetsAnotherOnlyOnTheConditionsOfALookThatCanBeTrusted(t *test
 	}
 
 	// Its own lock is held, but ended a moment ago.
-	r.exec(t, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ('me', 'worker', '', 2, true)`)
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, 'me', 'worker', '', 2, true)`)
 	live, err := holdLiveness(ctx, r.pool.Config().ConnConfig, "me")
 	if err != nil {
 		t.Fatal(err)

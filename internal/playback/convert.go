@@ -175,7 +175,7 @@ func (service *Service) admit(ctx context.Context, who Who, converted *conversio
 	}
 	why := admissionCause(admission.Reason)
 	switch admission.Reason {
-	case spec.NoWorkerWithFreeCores, spec.WorkersAtCopyBound:
+	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost)
 		return MachinesBusy, why, nil
 	case spec.NoWorkerHoldsIt:

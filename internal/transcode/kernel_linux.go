@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -133,4 +134,54 @@ func trimReadings(readings []schedReading, now time.Time) []schedReading {
 		readings = readings[1:]
 	}
 	return readings
+}
+
+func (k *osKernel) Memory() int64 {
+	if limit, ok := cgroupMemory(); ok {
+		return limit
+	}
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
+			kib, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64)
+			if err != nil {
+				return 0
+			}
+			return kib * 1024
+		}
+	}
+	return 0
+}
+
+// cgroupMemory is the smallest memory.max in the process's cgroup and its ancestors, in bytes.
+func cgroupMemory() (limit int64, found bool) {
+	own, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return 0, false
+	}
+	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
+	if !ok {
+		return 0, false
+	}
+	for dir := filepath.Join(cgroupRoot, path); strings.HasPrefix(dir, cgroupRoot); dir = filepath.Dir(dir) {
+		raw, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+		if bytes, parseErr := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && parseErr == nil && (!found || bytes < limit) {
+			limit, found = bytes, true // "max" is no limit, and does not parse.
+		}
+		if dir == cgroupRoot {
+			break
+		}
+	}
+	return limit, found
+}
+
+func (k *osKernel) FreeSpace(dir string) int64 {
+	var fs syscall.Statfs_t
+	if syscall.Statfs(dir, &fs) != nil {
+		return 0
+	}
+	return int64(fs.Bavail) * fs.Bsize
 }

@@ -14,10 +14,12 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// Capacity is counted in cores. A worker's row says how many it has
-// (transcode_nodes.cores: what it learned), a job costs what playback.Spec.Cost
-// says, and a job fits a worker when the jobs it already holds leave that many
-// free. A queued job that fits on one worker counts on the worker with the most
+// Capacity is counted in cores, memory and scratch space. A worker's row says
+// how many cores it has (transcode_nodes.cores: what it learned) and its static
+// memory and scratch budgets, a job costs what playback.Spec.Cost and Price
+// say, and a job fits a worker when the jobs it already holds leave all three
+// free. A helper needs only a share of its cores, but all of its memory: its
+// ffmpeg holds the whole frame and filter state. A queued job that fits on one worker counts on the worker with the most
 // cores free; a queued shareable job that fits only on a pair reserves its
 // 0.65 share once on each of the two workers it will use.
 const (
@@ -46,6 +48,9 @@ type capNode struct {
 	// NoHelpers: the worker's own jobs ask for no helpers, so it cannot host a
 	// shared play (it may still run helpers for another worker's job).
 	NoHelpers bool
+	// Memory and Scratch are the worker's budgets in bytes. Zero, what a release
+	// before them writes, holds nothing.
+	Memory, Scratch int64
 }
 
 // capJob is a job that holds or waits for cores.
@@ -66,6 +71,11 @@ type capJob struct {
 	Share bool
 	// Watched: a viewer other than the asker is watching the job's spec.
 	Watched bool
+	// Memory and Scratch are what the job holds in bytes (Spec.Price).
+	Memory, Scratch int64
+	// Kept: a helper a live viewer's next fall-behind window depends on, which no
+	// new viewer takes the room of.
+	Kept bool
 }
 
 // need is the cores a worker must have free to take the job.
@@ -107,7 +117,7 @@ func readCapacity(ctx context.Context, q interface {
 	if version == 0 {
 		version = playback.OutputVersion
 	}
-	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers FROM transcode_nodes WHERE output_version = $1
+	rows, err := q.Query(ctx, `SELECT id, `+nodeCores+`, start_cores::float8, no_helpers, memory_budget, scratch_budget FROM transcode_nodes WHERE output_version = $1
 		AND (seen_at > now() - make_interval(secs => $2) OR id = $3) AND (slots > 0 OR cores > 0) AND (`+c.Filter+`) ORDER BY id`,
 		version, liveTiming("counted").Seconds(), c.Self)
 	if err != nil {
@@ -122,7 +132,8 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, CASE WHEN cost IS NULL THEN spec END,
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
-				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6)
+				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
+			memory, scratch
 		FROM transcode_jobs WHERE output_version = $1
 			AND ((state = 'queued' AND created_at > now() - make_interval(secs => $2))
 				OR (state = 'running' AND lease_expires_at > now()))
@@ -136,7 +147,7 @@ func readCapacity(ctx context.Context, q interface {
 		var job capJob
 		var cost *float64
 		var spec []byte
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -148,11 +159,58 @@ func readCapacity(ctx context.Context, q interface {
 		}
 		jobs = append(jobs, job)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
 	// A helper of a play that runs on more than one worker needs only its share free.
 	for i, j := range jobs {
 		jobs[i].Share = j.Helper && sharedSpec(nodes, jobs, j.Spec, j.Cost)
 	}
-	return nodes, jobs, rows.Err()
+	return nodes, jobs, keepHelpers(ctx, q, jobs)
+}
+
+// keptSegments is the fall-behind window (internal/playback's fallBehindWindow,
+// 20 s) in segments: a viewer with less than it made ahead is near its end.
+const keptSegments = 20 / playback.SegmentSeconds
+
+// keepHelpers marks the running helpers no new viewer takes the room of: one
+// whose chunk starts within the next keptSegments of a live viewer of its spec
+// that has less than that made ahead of the segment it asked for last. Helpers
+// give way only while the playback they help stays healthy.
+func keepHelpers(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, jobs []capJob) error {
+	near, read := map[string][]int{}, map[string]bool{}
+	for i, j := range jobs {
+		if !j.Helper || j.Worker == "" {
+			continue
+		}
+		if !read[j.Spec] {
+			read[j.Spec] = true
+			rows, err := q.Query(ctx, `SELECT segment FROM transcode_viewers WHERE spec_hash = $1 AND NOT stopped AND segment >= 0
+				AND last_seen_at > now() - make_interval(secs => $2)`, j.Spec, defaultIdle.Seconds())
+			if err != nil {
+				return err
+			}
+			asked, err := pgx.CollectRows(rows, pgx.RowTo[int])
+			if err != nil {
+				return err
+			}
+			for _, at := range asked {
+				end, _, err := madeRun(ctx, q, j.Spec, at)
+				if err != nil {
+					return err
+				}
+				if end-at < keptSegments {
+					near[j.Spec] = append(near[j.Spec], at)
+				}
+			}
+		}
+		for _, at := range near[j.Spec] {
+			jobs[i].Kept = jobs[i].Kept || j.Start < at+keptSegments
+		}
+	}
+	return nil
 }
 
 // costOf is a job's cost: the one written beside the row, or, for a row queued
@@ -173,13 +231,17 @@ type ledger struct {
 	free      map[string]float64
 	copies    map[string]int
 	noHelpers map[string]bool
+	// memory and scratch are what each worker has free of its budgets.
+	memory, scratch map[string]int64
 }
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, noHelpers: map[string]bool{}}
+	l := &ledger{nodes: nodes, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, noHelpers: map[string]bool{},
+		memory: map[string]int64{}, scratch: map[string]int64{}}
 	for _, n := range nodes {
 		l.cores[n.ID], l.free[n.ID], l.noHelpers[n.ID] = n.Cores, n.Cores, n.NoHelpers
+		l.memory[n.ID], l.scratch[n.ID] = n.Memory, n.Scratch
 	}
 	for _, job := range jobs {
 		if job.Worker != "" && keep(job) {
@@ -191,6 +253,8 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 
 func (l *ledger) take(worker string, job capJob) {
 	l.free[worker] -= job.need()
+	l.memory[worker] -= job.Memory
+	l.scratch[worker] -= job.Scratch
 	if job.Copy {
 		l.copies[worker]++
 	}
@@ -201,7 +265,12 @@ func (l *ledger) fits(worker string, job capJob) bool {
 	if job.Share && !job.Helper && l.noHelpers[worker] {
 		return false
 	}
-	return l.free[worker] >= job.need()-coresSlack && (!job.Copy || l.copies[worker] < copyBound)
+	return l.free[worker] >= job.need()-coresSlack && (!job.Copy || l.copies[worker] < copyBound) && l.budgetsFit(worker, job)
+}
+
+// budgetsFit says whether the worker has the job's memory and scratch free.
+func (l *ledger) budgetsFit(worker string, job capJob) bool {
+	return l.memory[worker] >= job.Memory && l.scratch[worker] >= job.Scratch
 }
 
 // place takes the job on the worker with the most cores free that holds it.
@@ -244,9 +313,10 @@ func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 	}
 }
 
-// viewerJobs are the jobs a viewer's new one waits behind: other viewers' jobs.
-// The asker's own are replaced by it, and helpers give way to a waiting viewer.
-func viewerJobs(job capJob) bool { return !job.Helper && !job.Own }
+// viewerJobs are the jobs a viewer's new one waits behind: other viewers' jobs,
+// and the helpers they depend on. The asker's own are replaced by it, and other
+// helpers give way to a waiting viewer.
+func viewerJobs(job capJob) bool { return job.Kept || !job.Helper && !job.Own }
 
 // room says whether a job of the cost fits on some worker, and if not, why, in
 // the words of a refusal.
@@ -265,7 +335,7 @@ func (l *ledger) pairCouldHold(job capJob) bool {
 	share := job.Cost*shareFraction - coresSlack
 	hosts, partners := 0, 0
 	for _, n := range l.nodes {
-		if n.Cores < share {
+		if n.Cores < share || n.Memory < job.Memory || n.Scratch < job.Scratch {
 			continue
 		}
 		partners++
@@ -277,7 +347,8 @@ func (l *ledger) pairCouldHold(job capJob) bool {
 }
 
 // why is room's answer with the reason of the refusal beside its words:
-// playback.NoWorkerWithFreeCores, NoWorkerHoldsIt or WorkersAtCopyBound.
+// playback.NoWorkerWithFreeCores, NoWorkerWithFreeMemory, NoWorkerWithFreeScratch, NoWorkerHoldsIt or
+// WorkersAtCopyBound.
 // Both are empty where the job fits on one worker.
 func (l *ledger) why(job capJob) (reason, text string) {
 	for _, n := range l.nodes {
@@ -286,14 +357,38 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		}
 	}
 	mostCores, mostFree, atBound := 0.0, 0.0, true
+	var mostMemory, mostScratch, freeMemory, freeScratch int64
+	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
 		mostCores = max(mostCores, n.Cores)
 		mostFree = max(mostFree, l.free[n.ID])
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		caps = append(caps, fmt.Sprintf("%g", n.Cores))
+		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
+		cores := l.free[n.ID] >= job.need()-coresSlack && (!job.Copy || l.copies[n.ID] < copyBound)
+		coresFit = coresFit || cores
+		if cores {
+			freeMemory = max(freeMemory, l.memory[n.ID])
+			memoryFit = memoryFit || l.memory[n.ID] >= job.Memory
+		}
+		if cores && l.memory[n.ID] >= job.Memory {
+			freeScratch = max(freeScratch, l.scratch[n.ID])
+		}
 	}
 	switch {
+	case job.Memory > mostMemory:
+		return playback.NoWorkerHoldsIt, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
+			job.Memory/playback.MiB, mostMemory/playback.MiB, playback.OutputVersion)
+	case job.Scratch > mostScratch:
+		return playback.NoWorkerHoldsIt, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
+			job.Scratch/playback.MiB, mostScratch/playback.MiB, playback.OutputVersion)
+	case coresFit && !memoryFit:
+		return playback.NoWorkerWithFreeMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most free on a worker with the cores is %d MiB (output version %d)",
+			job.Memory/playback.MiB, max(freeMemory, 0)/playback.MiB, playback.OutputVersion)
+	case coresFit:
+		return playback.NoWorkerWithFreeScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most free on a worker with the cores and memory is %d MiB (output version %d)",
+			job.Scratch/playback.MiB, max(freeScratch, 0)/playback.MiB, playback.OutputVersion)
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
 	case job.shareable() && mostCores < job.Cost-coresSlack && !l.pairCouldHold(job):
@@ -313,11 +408,13 @@ func (l *ledger) why(job capJob) (reason, text string) {
 // most capacity any worker had.
 type Admission struct {
 	Reason, Text string
-	How          string // "one_worker" or "shared", of an admitted job; "" of a refused one.
-	Cost         float64
-	Capacities   []float64
-	Workers      []string
-	Most         float64
+	// Memory and Scratch are what the job holds of a worker's budgets, in bytes.
+	Memory, Scratch int64
+	How             string // "one_worker" or "shared", of an admitted job; "" of a refused one.
+	Cost            float64
+	Capacities      []float64
+	Workers         []string
+	Most            float64
 	// Machines are the workers' capacities, each with what it started from, for
 	// a refusal's line: the operator sees whether the machines are small or
 	// have been learned slow.
@@ -339,7 +436,7 @@ const (
 // has its cost free, or, when it is cut into chunks, where two workers each
 // have their share of it free and the one that runs it asks for helpers.
 func (l *ledger) admit(job capJob) Admission {
-	a := Admission{Cost: job.Cost}
+	a := Admission{Cost: job.Cost, Memory: job.Memory, Scratch: job.Scratch}
 	for _, n := range l.nodes {
 		a.Most = max(a.Most, n.Cores)
 		a.Machines = append(a.Machines, Machine{Start: n.Start, Held: n.Cores})
@@ -424,7 +521,8 @@ func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 
 // preemptHelpers cancels the fewest helpers that make a waiting viewer's job
 // fit, furthest ahead first, on the one worker or pair where fewest do. A
-// viewer's own job is never cancelled, nor is a helper of the job's own spec
+// viewer's own job is never cancelled, nor is a helper a live viewer's next
+// fall-behind window depends on (Kept), nor a helper of the job's own spec
 // unless the job is stuck waiting in the queue. Called under the helpers lock.
 func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJob, job capJob, stuck bool) (bool, error) {
 	l := newLedger(nodes, jobs, func(capJob) bool { return true })
@@ -434,7 +532,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	}
 	helpersByWorker := map[string][]capJob{}
 	for _, held := range jobs {
-		if held.Worker != "" && held.Helper && (held.Spec != job.Spec || stuck) {
+		if held.Worker != "" && held.Helper && !held.Kept && (held.Spec != job.Spec || stuck) {
 			helpersByWorker[held.Worker] = append(helpersByWorker[held.Worker], held)
 		}
 	}
@@ -443,13 +541,15 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {
-		free, copies := l.free[n.ID], l.copies[n.ID]
-		fits := func() bool { return free >= target.need()-coresSlack && (!target.Copy || copies < copyBound) }
+		free, copies, memory, scratch := l.free[n.ID], l.copies[n.ID], l.memory[n.ID], l.scratch[n.ID]
+		fits := func() bool {
+			return free >= target.need()-coresSlack && (!target.Copy || copies < copyBound) && memory >= target.Memory && scratch >= target.Scratch
+		}
 		for _, helper := range helpersByWorker[n.ID] {
 			if fits() {
 				break
 			}
-			free, stop = free+helper.need(), append(stop, helper.ID)
+			free, memory, scratch, stop = free+helper.need(), memory+helper.Memory, scratch+helper.Scratch, append(stop, helper.ID)
 		}
 		return stop, fits()
 	}

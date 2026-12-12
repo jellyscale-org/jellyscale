@@ -218,15 +218,19 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 			return nil
 		}
 		version := job.outputVersion()
-		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), job.Hash, job.Spec.Cost(), version)
+		priced, err := capOf(job.Spec)
+		if err != nil {
+			return err
+		}
+		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), priced, version)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
 		}
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
-		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, generation)
-			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, `+currentGeneration("$1")+`) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost()).Scan(&helper)
+		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation)
+			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch).Scan(&helper)
 	})
 	if err == nil && done && !noRoom {
 		Notify(ctx, w.Pool, jobHint)
@@ -254,13 +258,14 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 	return !taken, fromPool(err)
 }
 
-// roomForHelper says whether a helper of the spec and cost fits on a worker that
+// roomForHelper says whether a helper of the spec, cost and price fits on a worker that
 // may claim it, with the queued jobs counted as placed. A worker running a job of
 // the spec that is not a helper never claims its helper (D-052), so it is no room
 // for it, nor for the spec's queued helpers. No room is kept for a viewer who has
 // not asked (D-046): the operator and the autoscaler keep it. Under the helpers
 // lock, so that helpers decided at once do not each see the room the others take.
-func roomForHelper(ctx context.Context, tx pgx.Tx, queue time.Duration, spec string, cost float64, version int) (bool, error) {
+func roomForHelper(ctx context.Context, tx pgx.Tx, queue time.Duration, helper capJob, version int) (bool, error) {
+	spec, cost := helper.Spec, helper.Cost
 	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, OutputVersion: version})
 	if err != nil {
 		return false, err
@@ -282,7 +287,8 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue time.Duration, spec str
 			l.place(j)
 		}
 	}
-	// A play that runs on more than one worker needs only the share of the helper's cost free on its partner.
-	_, placed := l.placeOff(capJob{Cost: cost, Helper: true, Share: sharedSpec(nodes, jobs, spec, cost)}, barred)
+	// A play that runs on more than one worker needs only the share of the helper's cost free on its partner, and all
+	// of its memory and scratch.
+	_, placed := l.placeOff(capJob{Cost: cost, Helper: true, Share: sharedSpec(nodes, jobs, spec, cost), Memory: helper.Memory, Scratch: helper.Scratch}, barred)
 	return placed, nil
 }

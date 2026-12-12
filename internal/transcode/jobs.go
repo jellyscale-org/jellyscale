@@ -288,6 +288,12 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	// only while its lock is held, and writes nothing.
 	queue, hash := orDefault(j.QueueTimeout, queueTimeout), spec.Hash()
 	admission.Cost = spec.Cost()
+	job, err := capOf(spec)
+	admission.Memory, admission.Scratch = job.Memory, job.Scratch
+	if err != nil {
+		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
+		return admission, nil
+	}
 	if err := expireStale(ctx, j.Pool, queue); err != nil {
 		return admission, err
 	}
@@ -337,7 +343,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}
-			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, capOf(spec)))
+			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, job))
 			short = judged.Text
 		}
 		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
@@ -654,8 +660,9 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		var cost *float64
 		var spec []byte
 		var queued bool
-		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, CASE WHEN cost IS NULL THEN spec END
-			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec)
+		var memory, scratch int64
+		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, CASE WHEN cost IS NULL THEN spec END, memory, scratch
+			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec, &memory, &scratch)
 		if err != nil || !queued {
 			return err
 		}
@@ -673,7 +680,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		if err != nil {
 			return err
 		}
-		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash}, true)
+		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Memory: memory, Scratch: scratch}, true)
 		return err
 	})
 	if preempted {
@@ -682,9 +689,10 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 	return err
 }
 
-// capOf is the spec as the ledger counts a job of it.
-func capOf(spec playback.Spec) capJob {
-	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash()}
+// capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
+func capOf(spec playback.Spec) (capJob, error) {
+	memory, scratch, err := spec.Price()
+	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch}, err
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {
@@ -796,13 +804,16 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		}
 		// A waiting viewer takes room from helpers if needed, never from another
 		// viewer's own job.
-		job := capOf(spec)
+		job, err := capOf(spec)
+		if err != nil {
+			return FailedError{"the job cannot be priced: " + err.Error()}
+		}
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
 			return err
 		}
 		// The spec's generation, which a removal moves on only under the lock this holds.
-		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, generation)
-			VALUES ($1, $2, $3, $4, $4, $5, $6, `+currentGeneration("$1")+`) RETURNING id`, hash, raw, owner, start, version, spec.Cost()).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation)
+			VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`) RETURNING id`, hash, raw, owner, start, version, spec.Cost(), job.Memory, job.Scratch).Scan(&id)
 		if err != nil {
 			return err
 		}
