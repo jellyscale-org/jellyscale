@@ -19,7 +19,9 @@ import (
 func TestACopyThatFailsForAReasonNotItsFilmsIsTriedAgain(t *testing.T) {
 	const key = "Loud Tide (2004).mkv"
 	deploy := started(t, map[string][]byte{key: surround(t, ".mkv", "maroon", 6)})
-	request := map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": mp4Browser()}
+	titleID := deploy.filmID("Loud Tide")
+	versionID := deploy.onlyVersion(titleID).ID
+	request := map[string]any{"titleId": titleID, "device": mp4Browser()}
 	playing := deploy.playedConverted(request)
 	film := filepath.Join(deploy.films, key)
 	away := filepath.Join(t.TempDir(), "away.mkv")
@@ -28,7 +30,10 @@ func TestACopyThatFailsForAReasonNotItsFilmsIsTriedAgain(t *testing.T) {
 	}
 	wantRefused(t, "a segment of a film moved away", deploy.segment(playing, "p/init.mp4"), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	deploy.wantFix(deploy.wantLogged("a playback ended mid-film", map[string]any{
+		"playback": playing.ID, "title": titleID, "version": versionID, "reason": "conversion-stopped"}))
 	wantRefused(t, "Play again", deploy.play(deploy.credential, request), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+	deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{"title": titleID, "version": versionID, "reason": "cannot-convert-now"}))
 
 	if err := os.Rename(away, film); err != nil {
 		t.Fatal(err)
@@ -77,6 +82,8 @@ func TestAPlayIsOfferedAConversionOnlyWithRoomForItsOwnStart(t *testing.T) {
 	second := deploy.signInSecondPerson()
 	atTheEnd := deploy.play(second, map[string]any{"titleId": longID, "startMs": 140000, "device": mp4Browser()})
 	wantRefused(t, "the same film far from the running job", atTheEnd, http.StatusServiceUnavailable, "machines-busy", "retry")
+	deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{
+		"title": longID, "version": deploy.onlyVersion(longID).ID, "reason": "machines-busy", "cause": "every worker is busy"}))
 	sameDevice := deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID("Other Tide"), "device": mp4Browser()})
 	wantRefused(t, "another film on the same device", sameDevice, http.StatusServiceUnavailable, "machines-busy", "retry")
 }
@@ -100,6 +107,7 @@ func TestFirefoxIsNeverSentALatePictureAsItIsAndAConversionWithNoReasonSaysNone(
 	const firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
 	wantRefused(t, "a VP9 MP4 whose picture starts late, in Firefox", deploy.playAs(firefox, map[string]any{"titleId": deploy.filmID("Slow Tide"), "device": vp9}),
 		http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+	deploy.wantLogged("a Play was refused", map[string]any{"title": deploy.filmID("Slow Tide"), "reason": "device-cannot-play"})
 
 	// It takes this picture only over HLS, and plays Matroska and AAC.
 	statement := with(phone(), "delivery", []string{"file", "hls"})
