@@ -558,6 +558,7 @@ func TestWorkerCapsMustBeWhatWasDeclared(t *testing.T) {
 		{map[string]string{"worker-1": "2.00", "worker-2": "2.00"}, "undeclared", "2.00"},
 		{map[string]string{"worker-1": "uncapped", "worker-2": "uncapped"}, "2.00", ""},
 		{map[string]string{"worker-1": "2.00", "worker-2": "3.00"}, "2.00", ""},
+		{map[string]string{"worker-1": "2.00", "worker-2": "3.00"}, "undeclared", ""},
 		{map[string]string{"worker-1": "2.00", "worker-2": "unknown"}, "2.00", ""},
 	} {
 		if got := capsAsDeclared(each.caps, each.declared); got != each.want {
