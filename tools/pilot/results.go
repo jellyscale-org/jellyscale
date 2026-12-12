@@ -22,6 +22,14 @@ import (
 // own first frame. Every gate row carries it so no number is read as more.
 const evidenceLabel = "reference-player evidence"
 
+// rigLabel marks everything measured against a devserver started with
+// -rig-slow-worker, whose workers misstate their capacity on purpose: it
+// exercises the runner, and is never exit evidence.
+const rigLabel = "rig: forced frontier, not exit evidence"
+
+// rigMarker is the line devserver prints when that rig is on.
+const rigMarker = "rig-slow-worker: on"
+
 // failureCount is one refusal reason and how often a gate met it.
 type failureCount struct {
 	Reason string `json:"reason"`
@@ -53,6 +61,13 @@ var refusalVocabulary = map[string]bool{
 var pilotReasons = map[string]bool{
 	"timeout": true, "player-error": true, "player-unavailable": true,
 	"hls-unavailable": true, "not-a-conversion": true,
+	// The recovery gate's own codes: the holder could not be found or
+	// killed, the playback could not continue, or a confirmation missed.
+	"holder-not-found": true, "kill-failed": true, "no-spare-capacity": true,
+	"source-unreachable": true, "no-resume": true, "position-drift": true,
+	"audio-mismatch": true, "subtitle-mismatch": true, "not-hls": true,
+	// The sustain gate's own codes.
+	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true,
 }
 
 // reasonPrefixes are the gates' own namings of whose failure a reason is;
@@ -95,20 +110,30 @@ func sanitizeRefusal(reason string) string {
 // it succeeded, why it failed when it did, and the percentiles of the
 // successes against the gate's threshold, when there is one.
 type gateRow struct {
-	ID          string         `json:"id"`
-	Label       string         `json:"label"`
-	Evidence    string         `json:"evidence,omitempty"`
-	GateMs      *int64         `json:"gateMs"`
-	Delivery    string         `json:"delivery,omitempty"`
-	Attempts    int            `json:"attempts"`
-	OK          int            `json:"ok"`
-	Failed      []failureCount `json:"failed"`
+	ID       string         `json:"id"`
+	Label    string         `json:"label"`
+	Evidence string         `json:"evidence,omitempty"`
+	GateMs   *int64         `json:"gateMs"`
+	Delivery string         `json:"delivery,omitempty"`
+	Attempts int            `json:"attempts"`
+	OK       int            `json:"ok"`
+	Failed   []failureCount `json:"failed"`
+	// Apart are attempts that are neither samples nor failures, reported
+	// on their own: a recovery trial the buffer covered, say.
+	Apart       []failureCount `json:"reportedApart,omitempty"`
 	FailedShare float64        `json:"failedShare"`
 	P50Ms       *int64         `json:"p50Ms"`
 	P95Ms       *int64         `json:"p95Ms"`
 	MaxMs       *int64         `json:"maxMs"`
 	Verdict     string         `json:"verdict"`
 	Detail      string         `json:"detail,omitempty"`
+	// The sustain gate's counts, named so a later run can read the other
+	// worker count's number out of this run's file and take the ratio.
+	Sustaining *int          `json:"sustainingStreams,omitempty"`
+	HitMax     bool          `json:"hitMaxStreams,omitempty"`
+	Workers    *int          `json:"workers,omitempty"`
+	Basis      *sustainBasis `json:"basis,omitempty"`
+	Ratio      *float64      `json:"ratioTwoToOne,omitempty"`
 }
 
 // gateAccum gathers one gate's attempts before its row is struck.
@@ -120,11 +145,12 @@ type gateAccum struct {
 	attempts   int
 	samples    []time.Duration
 	failures   map[string]int
+	apartBy    map[string]int
 	deliveries map[string]bool
 }
 
 func newGate(id, label string, gateMs *int64) *gateAccum {
-	return &gateAccum{id: id, label: label, gateMs: gateMs, failures: map[string]int{}, deliveries: map[string]bool{}}
+	return &gateAccum{id: id, label: label, gateMs: gateMs, failures: map[string]int{}, apartBy: map[string]int{}, deliveries: map[string]bool{}}
 }
 
 // delivered notes how the server sent one attempt: the row publishes it, so
@@ -149,23 +175,43 @@ func (gate *gateAccum) fail(reason string) {
 	gate.failures[sanitizeReason(reason)]++
 }
 
+// apart records one attempt that is neither a sample nor a failure, by its
+// reason, reported on its own and never in the failed share.
+func (gate *gateAccum) apart(reason string) {
+	gate.attempts++
+	gate.apartBy[sanitizeReason(reason)]++
+}
+
+// counted turns reason counts into a list, the most frequent first.
+func counted(counts map[string]int) []failureCount {
+	list := []failureCount{}
+	for reason, count := range counts {
+		list = append(list, failureCount{Reason: reason, Count: count})
+	}
+	sort.Slice(list, func(first, second int) bool {
+		if list[first].Count != list[second].Count {
+			return list[first].Count > list[second].Count
+		}
+		return list[first].Reason < list[second].Reason
+	})
+	return list
+}
+
 // row strikes the gate's account: percentiles over the successes alone, the
 // failed share beside them, and the verdict against the gate's threshold. A
 // gate with no threshold is reported, never judged.
 func (gate *gateAccum) row() gateRow {
 	row := gateRow{
 		ID: gate.id, Label: gate.label, Evidence: evidenceLabel, GateMs: gate.gateMs,
-		Attempts: gate.attempts, OK: len(gate.samples), Failed: []failureCount{}, Detail: gate.detail,
+		Attempts: gate.attempts, OK: len(gate.samples), Failed: counted(gate.failures), Detail: gate.detail,
 	}
-	for reason, count := range gate.failures {
-		row.Failed = append(row.Failed, failureCount{Reason: reason, Count: count})
+	if len(gate.apartBy) > 0 {
+		row.Apart = counted(gate.apartBy)
 	}
-	sort.Slice(row.Failed, func(first, second int) bool {
-		if row.Failed[first].Count != row.Failed[second].Count {
-			return row.Failed[first].Count > row.Failed[second].Count
-		}
-		return row.Failed[first].Reason < row.Failed[second].Reason
-	})
+	failed := 0
+	for _, count := range gate.failures {
+		failed += count
+	}
 	if len(gate.deliveries) > 0 {
 		names := make([]string, 0, len(gate.deliveries))
 		for delivery := range gate.deliveries {
@@ -175,7 +221,7 @@ func (gate *gateAccum) row() gateRow {
 		row.Delivery = strings.Join(names, ",")
 	}
 	if gate.attempts > 0 {
-		row.FailedShare = float64(gate.attempts-len(gate.samples)) / float64(gate.attempts)
+		row.FailedShare = float64(failed) / float64(gate.attempts)
 	}
 	if len(gate.samples) > 0 {
 		p50 := stress.Percentile(gate.samples, 50).Milliseconds()
@@ -216,9 +262,10 @@ type check struct {
 // report is everything one run writes: the gates' rows and the checks'
 // answers, and nothing a credential or a link could be read from.
 type report struct {
-	Target    string    `json:"target"`
+	Target    string    `json:"targetNetwork"` // A class (networkClass), never the address.
 	StartedAt string    `json:"startedAt"`
 	Evidence  string    `json:"evidence"`
+	Rig       string    `json:"rig,omitempty"`
 	Gates     []gateRow `json:"gates"`
 	Checks    []check   `json:"checks"`
 }
@@ -243,7 +290,10 @@ func (rep report) write(dir string) error {
 func (rep report) markdown() string {
 	var out strings.Builder
 	out.WriteString("# Pilot measurements\n\n")
-	fmt.Fprintf(&out, "Target: %s. Started: %s.\n\n", rep.Target, rep.StartedAt)
+	fmt.Fprintf(&out, "Target network: %s. Started: %s.\n\n", rep.Target, rep.StartedAt)
+	if rep.Rig != "" {
+		fmt.Fprintf(&out, "**%s.** The workers were set to misstate their capacity; nothing below is a gate measurement.\n\n", rep.Rig)
+	}
 	fmt.Fprintf(&out, "Every browser timing here is %s: measurements from the stand-in player, not a client app.\n\n", evidenceLabel)
 	out.WriteString("| Gate | Gate (ms) | Delivery | Attempts | Ok | Failed | Failed share | p50 (ms) | p95 (ms) | Max (ms) | Verdict |\n")
 	out.WriteString("|---|---:|:---|---:|---:|---:|---:|---:|:---|---|\n")
@@ -271,6 +321,30 @@ func (rep report) markdown() string {
 	}
 	if !anyFailure {
 		out.WriteString("- none\n")
+	}
+	anyApart := false
+	for _, gate := range rep.Gates {
+		for _, each := range gate.Apart {
+			if !anyApart {
+				out.WriteString("\nReported apart (neither samples nor failures):\n\n")
+				anyApart = true
+			}
+			fmt.Fprintf(&out, "- %s: %s x%d\n", gate.ID, each.Reason, each.Count)
+		}
+	}
+	anyDetail := false
+	for _, gate := range rep.Gates {
+		if gate.Detail != "" {
+			anyDetail = true
+		}
+	}
+	if anyDetail {
+		out.WriteString("\nGate details:\n\n")
+		for _, gate := range rep.Gates {
+			if gate.Detail != "" {
+				fmt.Fprintf(&out, "- %s: %s\n", gate.ID, gate.Detail)
+			}
+		}
 	}
 	out.WriteString("\nChecks:\n\n")
 	for _, each := range rep.Checks {

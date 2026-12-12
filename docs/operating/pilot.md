@@ -58,7 +58,9 @@ address, then run the above at that address, naming the server's films:
 `--direct`, `--conversion`, and for the cold path either `--cold-titles` (a
 comma-separated list, each title played once) or `--cold-prefix`.
 
-The gates are named with `--gates g1,g4,g5` (all three by default). Each
+The gates are named with `--gates g1,g4,g5` (all three by default; `g2` and
+`g3` run only when named, since one holds streams for `--duration` and the
+other kills workers). Each
 browser timing is **reference-player evidence**: the stand-in player in a
 test browser, wrapping the same first-frame measurement the browser tier
 drives, with hls.js where the server sends HLS, behind a local front that
@@ -90,6 +92,24 @@ leaves the same marks and depends on neither.
 | `--sign-in-wait DUR` | How long to wait for a TV approval. |
 | `--browser-dir DIR` | The browser tier's folder (default `test/browser`). |
 | `--hls-js FILE` | hls.js itself (default under `--browser-dir`). |
+| `--recovery-title NAME` | The recovery gate's film, with a sound track and an in-file text subtitle to pick (default: the fixture matrix's F5). |
+| `--sustain-titles A,B,…` | The sustain gate's cold films, one per stream (default: the `--cold-prefix` copies). |
+| `--recovery-trials N` | Worker-kill recovery trials (default 10; the gate needs 10 valid ones). |
+| `--recovery-wait DUR` | How long after a kill to watch for the stall and the resumed frame (default 20 s). |
+| `--recovery-start DUR`, `--recovery-spacing DUR` | Where in the film the first trial starts, and how much further each next one does (defaults 30 s and 50 s). |
+| `--frontier DUR` | The most buffer ahead the player may hold when the kill is issued (default 6 s). |
+| `--frontier-wait DUR` | How long a trial plays waiting to get that close (default 60 s). |
+| `--kill-mode MODE` | How the recovery gate kills: `devserver` (by pid, a devserver on this host) or `command` (`--kill-command`). Required for G3. |
+| `--kill-command CMD` | With `--kill-mode command`, the operator command that kills the named worker. |
+| `--duration DUR` | How long the sustain gate holds its highest clean step (default 20 m). |
+| `--step-wait DUR` | How long each step is watched before the next stream is added (default 15 s). |
+| `--max-streams N` | The most streams the sustain gate steps up to (default 8; needs as many cold films). |
+| `--workers N` | The deployment's worker count: 1 or 2 for the sustain gate, 2 for recovery. |
+| `--worker-cpu CORES` | Cores each worker may use (`1`, `2.72`, `uncapped`), published beside every number (default: undeclared). |
+| `--client-cpu CORES` | Cores the sustain gate's reference player may use; a number caps it with `systemd-run` (default: undeclared). |
+| `--baseline-results FILE` | The other worker count's sustain `results.json`, for the ratio. |
+| `--subtitle-cue TEXT` | Text the recovery gate's presented cue must also contain. |
+| `--extra-token-files A,B` | More TV credential files for sustain streams beyond one device's eight playbacks. |
 | `--revoke-command CMD` | The operator's account command prefix that signs the pilot's device out; the runner appends its `sign-out`, account and device words. Without it the revocation check is not run. |
 
 ## The gates
@@ -103,6 +123,145 @@ server chose, and a cold start the server did not send as a conversion
 fails as not-a-conversion however fast it presented: the cold path is only
 evidence of conversion when the row says so. Cold films may not double as
 the direct or warm-conversion films.
+
+**G2 — one worker against two, sustained.** Conversion capacity, like for
+like. hls.js players step up one at a time in one page, each its own
+playback of its own cold copy from `--sustain-titles` (F3, which every
+player must re-encode), with the same statement. A step fails when any
+stream — not only the newest — waits after its first presented frame,
+hls.js reports `BUFFER_STALLED`, a stream fails, or a film runs out. The
+failed step's newest stream is closed and the rest are held for
+`--duration` (20 m); a hold any stream fails is not sustained, so the newest
+stream is closed and the rest held again. The sustained count is the last
+hold that ran its whole length clean, and nothing else.
+
+A run is **invalid** — no count, no ratio — unless every stream's Play
+answer says its picture is re-encoded and the `--log` shows a job queued for
+that playback (not joined, which would be warm) whose start re-encodes.
+Every stream must share one media and one quality, from the Play answers.
+The streams must also outlast stepping plus the hold; make the copies with
+`pilot fixtures -duration` long enough, since a film that ends invalidates
+the run.
+
+Run once per worker count, `--workers 1` and `--workers 2`, against fresh
+deployments (made film is warm), and hand the first run's `results.json` to
+the second with `--baseline-results`. The runner refuses a baseline of other
+settings (the player page, step, start bound and hold), network class,
+worker or client caps before it measures, and calls a run **incomparable**
+when the streams' media or quality differ. The row carries both absolute
+counts and two workers against one as a ratio against 1.8×, with workers
+and caps beside every number. A count that reached `--max-streams` is a
+floor: a one-worker floor makes the ratio incomparable, and a two-worker
+floor below 1.8× is **insufficient**. A hold shorter than the gate's 20
+minutes reports the ratio with the verdict `insufficient`, never `pass` or
+`miss`.
+
+The bottleneck is read over the whole run. Every second the runner reads
+each worker's process tree, counting the time of ffmpeg processes that
+already ended, and the reference player's tree. It names the **workers**
+only when each ran at 85% of its cap through the step or hold that failed,
+and the **client** only when its cap was reached the same way. Falling-behind
+warnings count only for the run's own streams and jobs. Anything else is
+**unknown**, including a run against a deployment whose worker processes
+the runner cannot read. Disposable runs are valid only with capped workers
+(`tools/devserver -worker-cpu`) and a capped client (`--client-cpu`). A
+stream is its own device's playback, and the ninth on one device ends the
+oldest, so streams past eight take `--extra-token-files` in turn.
+
+**G3 — worker recovery.** Two workers (`--workers 2`) and a film holding a
+sound track and an in-file text subtitle (`--recovery-title`, F5 by default,
+whose cues cover the whole film). Each trial plays a forced re-encode: the
+statement names the version's as-it-is picture as one the player cannot
+play. Each trial starts `--recovery-spacing` further into the film, so it
+finds film no earlier trial made. It plays until the player's buffer ahead
+is within `--frontier`, which in practice is at its first frame; whether the
+player was really near what the job had made is shown afterwards, by a
+stall after the kill and the takeover in the log, never assumed. The runner
+then finds the current holder in the `--log`: the last host start
+(never a helper's) of a job queued for or joined by that playback, with no
+ended, interrupted or failed record after it. It must be a re-encode. The
+runner kills that holder and stamps the moment the kill was issued.
+
+- `--kill-mode devserver`: the target must be on loopback. The worker must
+  be the process devserver printed for that label (`pid=… start=…`, the
+  kernel's start time), so a reused pid is never killed. Devserver's
+  `systemd-run` scope is unwrapped, and the worker is killed first, then
+  its ffmpeg. The runner waits for devserver to restart the worker before
+  the next trial; devserver restarts a worker that ended only after a 30 s
+  back-off, so the takeover must come from the spare. Tee devserver's
+  output to the `--log` file. Serve the fixture matrix with
+  `tools/devserver -films DIR`.
+- `--kill-mode command`: the runner kills only by running `--kill-command`
+  through the shell, with `{worker}`, `{job}`, `{playback}` and `{pod}`
+  filled in, and the same ids as `PILOT_WORKER`, `PILOT_JOB` and
+  `PILOT_PLAYBACK` in its environment.
+
+A trial is a **sample** only when all of these hold:
+
+- The player stalled after the kill.
+- The log shows another worker starting that playback's job, usually under
+  a new job id. The killed worker's devserver respawn does not count.
+- The new job makes the same spec as a re-encode.
+- A frame was presented past the stall.
+
+Its time runs from the kill issued to that frame, on one wall clock. Each
+sample is also confirmed:
+
+- The resumed frame's media time is within 1 s of the last frame before the
+  stall (`position-drift`).
+- The picked sound is the playback's and the takeover's spec
+  (`audio-mismatch`), and audio decodes after the resume
+  (`audio-not-playing`).
+- The browser's text track, loaded from the subtitle as served after the
+  takeover, presents the cue that covers the resumed place
+  (`subtitle-mismatch`).
+
+These are **reported apart**, neither samples nor failures:
+
+- `buffer-covered`: no stall, even when the film ended.
+- `kill-not-needed`: the player stalled and resumed, but no job was started
+  after the kill, so it never needed what the killed job was making.
+- `frontier-not-reached`
+- `stalled-before-kill`
+- The cases that cannot recover: `no-spare-capacity` (fewer than two workers
+  declared) and `source-unreachable` (the job failed for the film's own
+  reason).
+
+Anything else is a failure (`no-resume`,
+`not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
+above). The verdict is `pass` only with at least 10 samples, every one
+within 10 s, and no failure. Fewer samples is `insufficient`, and any
+failure or slow sample is a `miss`.
+
+A stall is only possible while the player is near what the job has made. A
+worker faster than real time builds up to its 60 s lead, and from then on a
+kill is covered by buffer. On a fast host most trials are reported apart
+(`frontier-not-reached`, `buffer-covered`). Real G3 samples come only from
+the reference deployment, with real films and loaded workers.
+
+F5 is made at the long length (`pilot fixtures -long`, 25 minutes by
+default), which at the default start and spacing holds about 12 trials: a
+few reported apart can leave fewer than ten samples in one run. A trial
+whose start leaves less than a minute of film stops the run as a set-up
+error.
+
+Devserver flags used by the gates: `-workers N`, `-worker-cpu CORES` (each
+worker in a `systemd-run` scope with that CPUQuota), `-films DIR` (serve a
+folder, such as the fixture matrix, read only, instead of the invented
+films), and `-rig-slow-worker` (below). Devserver restarts a worker that
+ended after a 30 s back-off.
+
+`tools/devserver -rig-slow-worker` is a test rig for the runner, never
+evidence. It pins each worker to one CPU while telling it it has four
+(`GOMAXPROCS=4`), so it deliberately misstates capacity to the server: the
+server admits a re-encode that the worker then makes near real time, and a
+kill stalls the player. It exists to exercise the G3 logic end to end:
+verified takeover, a real stall, and timing from the kill. The runner reads
+the rig's marker, which devserver prints on every worker's `pid=` line,
+from the `--log` and labels the run "rig: forced frontier,
+not exit evidence" in `results.json` and the summary. Under the rig, G3's
+verdict is only `rig-validated` (at least one sample, no failure) or
+`rig-failed`, never `pass` or `miss`, and G2 is `invalid`.
 
 **G4 — cross-device resume.** Device A plays to a place nobody chose and
 waits for the server to acknowledge the report. Device B, a second
@@ -158,8 +317,12 @@ to saturate. The pilot does not pretend a check it did not ask.
 `results.json` is the record; `summary.md` is its reading order. Each gate
 row carries its attempts, successes and failure reasons, the failed share,
 the delivery observed, and p50/p95/max over the successes alone, labelled
-reference-player evidence. The process exits non-zero when any gate misses
-or any check fails or was not run; `--allow-not-run` excuses the not-run
+reference-player evidence. A gate may also list attempts reported apart,
+neither samples nor failures, and its target is published only as a
+network class (`loopback`, `private-address`, `named-host`,
+`public-address`), never as an address. The process exits non-zero when any gate misses,
+is invalid or incomparable, or any check fails or was not run, or a gate has
+too few valid trials (`insufficient`); `--allow-not-run` excuses the not-run
 part for a deliberate partial run, and nothing excuses a miss or a failure. Publish the worksheet from these files with the versions,
 topologies and conditions of the run recorded beside them — media fixtures,
 client and browser versions, CPU, storage arrangement and warm or cold

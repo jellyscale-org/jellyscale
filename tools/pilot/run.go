@@ -1,4 +1,4 @@
-// The run command: one deployment, three gates, one results folder. It
+// The run command: one deployment, five gates, one results folder. It
 // signs in once per credential it needs (a TV device the operator approves;
 // the credential lives only in its token file, outside the repository),
 // plays in the reference player, and writes results.json and summary.md to
@@ -11,9 +11,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +41,8 @@ type runOptions struct {
 	ColdTitles    []string
 	ResumeTitle   string
 	PrivacyTitle  string
+	RecoveryTitle string
+	SustainTitles []string
 	FilmsDir      string
 	Logs          []string
 	Timeout       time.Duration
@@ -45,20 +51,69 @@ type runOptions struct {
 	HLSPath       string
 	RevokeCommand string
 	AllowNotRun   bool
+
+	RecoveryTrials  int
+	RecoveryWait    time.Duration
+	Duration        time.Duration
+	StepWait        time.Duration
+	MaxStreams      int
+	Workers         int
+	WorkerCPU       string // Normalized by validate: cores to two places, "uncapped" or "undeclared".
+	ClientCPU       string // The same, for the reference player.
+	KillMode        string // devserver or command.
+	KillCommand     string
+	RecoveryStart   time.Duration
+	RecoverySpacing time.Duration
+	Frontier        time.Duration
+	FrontierWait    time.Duration
+	BaselineResults string
+	SubtitleCue     string
+	ExtraTokenFiles []string
+	Rig             bool // The log shows a devserver started with -rig-slow-worker.
 }
 
 func (set *runOptions) defaults() {
 	if set.Direct == "" {
-		set.Direct = "Aldervane (2026)"
+		set.Direct = "Aldervane"
 	}
 	if set.Conversion == "" {
-		set.Conversion = "Brellowick (2026)"
+		set.Conversion = "Brellowick"
 	}
 	if set.ResumeTitle == "" {
 		set.ResumeTitle = set.Direct
 	}
 	if set.PrivacyTitle == "" {
 		set.PrivacyTitle = set.Direct
+	}
+	if set.RecoveryTitle == "" {
+		set.RecoveryTitle = "Estravell"
+	}
+	if set.RecoveryTrials == 0 {
+		set.RecoveryTrials = 10
+	}
+	if set.Duration == 0 {
+		set.Duration = 20 * time.Minute
+	}
+	if set.StepWait == 0 {
+		set.StepWait = 15 * time.Second
+	}
+	if set.RecoveryWait == 0 {
+		set.RecoveryWait = 20 * time.Second
+	}
+	if set.RecoveryStart == 0 {
+		set.RecoveryStart = 30 * time.Second
+	}
+	if set.RecoverySpacing == 0 {
+		set.RecoverySpacing = 2 * time.Minute
+	}
+	if set.Frontier == 0 {
+		set.Frontier = 4 * time.Second
+	}
+	if set.FrontierWait == 0 {
+		set.FrontierWait = 20 * time.Second
+	}
+	if set.MaxStreams == 0 {
+		set.MaxStreams = 8
 	}
 	if len(set.Gates) == 0 {
 		set.Gates = []string{"g1", "g4", "g5"}
@@ -75,6 +130,54 @@ func (set runOptions) wants(gate string) bool {
 		}
 	}
 	return false
+}
+
+// normalizeCores is a declared CPU cap as results publish it: a positive
+// number of cores to two places, "uncapped", or "undeclared" when nothing
+// was said. Anything else is refused, so free text never reaches a result.
+func normalizeCores(text string) (string, error) {
+	switch trimmed := strings.TrimSpace(text); trimmed {
+	case "", "undeclared":
+		return "undeclared", nil
+	case "uncapped":
+		return "uncapped", nil
+	default:
+		cores, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || !(cores > 0) || math.IsInf(cores, 0) {
+			return "", fmt.Errorf("%q is not a number of cores: give one such as 1, 2.72 or uncapped", text)
+		}
+		return strconv.FormatFloat(cores, 'f', 2, 64), nil
+	}
+}
+
+// capCores is a normalized cap's cores, and whether it is one.
+func capCores(normalized string) (float64, bool) {
+	cores, err := strconv.ParseFloat(normalized, 64)
+	return cores, err == nil && cores > 0
+}
+
+// networkClass is the target as a result may publish it: the kind of
+// network it was reached over, never its address.
+func networkClass(target string) string {
+	parsed, err := url.Parse(target)
+	if err != nil || parsed.Hostname() == "" {
+		return "unknown"
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return "loopback"
+	}
+	address := net.ParseIP(host)
+	switch {
+	case address == nil:
+		return "named-host"
+	case address.IsLoopback():
+		return "loopback"
+	case address.IsPrivate() || address.IsLinkLocalUnicast():
+		return "private-address"
+	default:
+		return "public-address"
+	}
 }
 
 func (set runOptions) validate() error {
@@ -102,6 +205,61 @@ func (set runOptions) validate() error {
 	for _, extra := range []string{set.TokenFileB, set.OtherToken, set.ApproverFile, set.OtherApprover} {
 		if extra != "" && repoPath(extra) {
 			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
+		}
+	}
+	for _, extra := range set.ExtraTokenFiles {
+		if repoPath(extra) {
+			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
+		}
+	}
+	for _, gate := range set.Gates {
+		switch gate {
+		case "g1", "g2", "g3", "g4", "g5":
+		default:
+			return fmt.Errorf("unknown gate %q: give g1, g2, g3, g4, g5", gate)
+		}
+	}
+	if set.wants("g2") {
+		if set.Workers < 1 {
+			return fmt.Errorf("the sustain gate needs the deployment's worker count: give --workers 1 or 2")
+		}
+		if set.Duration <= 0 {
+			return fmt.Errorf("--duration is %v, want a positive hold for the sustaining step", set.Duration)
+		}
+		if set.MaxStreams < 1 {
+			return fmt.Errorf("--max-streams is %d, want at least 1", set.MaxStreams)
+		}
+		if set.StepWait <= 0 {
+			return fmt.Errorf("--step-wait is %v, want a positive observation for each step", set.StepWait)
+		}
+		if len(set.Logs) == 0 {
+			return fmt.Errorf("the sustain gate needs the server log with --log: its job records prove each stream was a cold re-encode")
+		}
+	}
+	if set.wants("g3") {
+		if set.RecoveryTrials < 1 {
+			return fmt.Errorf("--recovery-trials is %d, want at least 1", set.RecoveryTrials)
+		}
+		if set.RecoveryWait <= 0 {
+			return fmt.Errorf("--recovery-wait is %v, want a positive observation after the kill", set.RecoveryWait)
+		}
+		if len(set.Logs) == 0 {
+			return fmt.Errorf("the recovery gate needs the server log with --log: the job-claim record in it names the worker to kill")
+		}
+		switch set.KillMode {
+		case "devserver":
+			if set.KillCommand != "" {
+				return fmt.Errorf("--kill-mode devserver kills by pid; drop --kill-command, or give --kill-mode command")
+			}
+			if networkClass(set.Target) != "loopback" {
+				return fmt.Errorf("--kill-mode devserver kills processes on this host, but the target is not on loopback")
+			}
+		case "command":
+			if set.KillCommand == "" {
+				return fmt.Errorf("--kill-mode command needs --kill-command CMD, the operator's way of killing a worker")
+			}
+		default:
+			return fmt.Errorf("the recovery gate kills a worker: give --kill-mode devserver (a devserver on this host, by pid) or --kill-mode command with --kill-command")
 		}
 	}
 	return nil
@@ -143,18 +301,26 @@ func runGates(ctx context.Context, set runOptions) error {
 	if err := set.validate(); err != nil {
 		return err
 	}
+	var err error
+	if set.WorkerCPU, err = normalizeCores(set.WorkerCPU); err != nil {
+		return fmt.Errorf("--worker-cpu: %w", err)
+	}
+	if set.ClientCPU, err = normalizeCores(set.ClientCPU); err != nil {
+		return fmt.Errorf("--client-cpu: %w", err)
+	}
 	api := newClient(set.Target)
 	ref := &player{
 		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
 	}
-	if set.wants("g1") || set.wants("g4") {
+	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") {
 		if err := ref.checkBrowserTools(ctx); err != nil {
 			return err
 		}
 	}
 
 	signInCtx, cancelSignIns := context.WithTimeout(ctx, set.SignInWait)
-	token, err := api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
+	var token string
+	token, err = api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
 	cancelSignIns()
 	if err != nil {
 		return fmt.Errorf("signing in: %w", err)
@@ -173,6 +339,22 @@ func runGates(ctx context.Context, set runOptions) error {
 			return fmt.Errorf("signing in the second device: %w", err)
 		}
 		credentials = append(credentials, tokenB)
+	}
+	// Each stream a sustain run holds is its own device's playback (the
+	// ninth on one device ends its oldest), so the run takes one credential
+	// per eight streams from --extra-token-files, round-robin.
+	sustainTokens := []string{token}
+	if set.wants("g2") {
+		for index, path := range set.ExtraTokenFiles {
+			signInCtx, cancelExtra := context.WithTimeout(ctx, set.SignInWait)
+			extra, err := api.ensureToken(signInCtx, path, set.ApproverFile, fmt.Sprintf("Pilot S%d", index+1))
+			cancelExtra()
+			if err != nil {
+				return fmt.Errorf("signing in sustain device %d: %w", index+1, err)
+			}
+			sustainTokens = append(sustainTokens, extra)
+			credentials = append(credentials, extra)
+		}
 	}
 	var otherToken string
 	if set.wants("g5") && set.OtherToken != "" {
@@ -216,7 +398,12 @@ func runGates(ctx context.Context, set runOptions) error {
 	sort.Strings(titleNames)
 
 	rep := report{
-		Target: set.Target, StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
+		Target: networkClass(set.Target), StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
+	}
+	if text, err := readLogs(set.Logs); err == nil && strings.Contains(text, rigMarker) {
+		set.Rig = true
+		rep.Rig = rigLabel
+		fmt.Println("The log shows the slow-worker rig: every result is labelled " + rigLabel + ".")
 	}
 	var scanErrs []string
 
@@ -235,6 +422,68 @@ func runGates(ctx context.Context, set runOptions) error {
 			return err
 		}
 		rep.Gates = append(rep.Gates, rows...)
+	}
+
+	if set.wants("g2") {
+		sustainNames := set.SustainTitles
+		if len(sustainNames) == 0 {
+			// By default the unwatched copies: each stream's conversion
+			// is its own job, as a sustained run must measure.
+			prefix := set.ColdPrefix
+			if prefix == "" {
+				prefix = "Caldrevane Cold"
+			}
+			for _, name := range titleNames {
+				if strings.HasPrefix(name, prefix) {
+					sustainNames = append(sustainNames, name)
+				}
+			}
+		}
+		if len(sustainNames) == 0 {
+			return fmt.Errorf("the sustain gate needs films of its own to convert: give --sustain-titles A,B,… or a --cold-prefix the copies share; the deployment has %s", strings.Join(titleNames, ", "))
+		}
+		if err := requireTitles(titleIDs, sustainNames, titleNames); err != nil {
+			return err
+		}
+		if len(sustainNames) < set.MaxStreams {
+			return fmt.Errorf("the sustain gate plays each stream from its own cold copy: --max-streams %d needs as many films, and %d are named", set.MaxStreams, len(sustainNames))
+		}
+		set.SustainTitles = sustainNames
+		basis := sustainBasis{
+			Settings: settingsOf(set, time.Duration(startTimeoutMs(set.Timeout))*time.Millisecond),
+			Network:  networkClass(set.Target), WorkerCPU: set.WorkerCPU, ClientCPU: set.ClientCPU,
+		}
+		baseline, hasBaseline, err := loadBaseline(set.BaselineResults)
+		if err != nil {
+			return err
+		}
+		if hasBaseline {
+			if err := checkBaseline(baseline, set.Workers, basis); err != nil {
+				return err
+			}
+		}
+		row, tails, err := runSustainGate(ctx, ref, set, sustainTokens, titleIDs, basis, baseline, hasBaseline)
+		scanErrs = append(scanErrs, tails...)
+		if err != nil {
+			return err
+		}
+		rep.Gates = append(rep.Gates, row)
+	}
+
+	if set.wants("g3") {
+		if err := requireTitles(titleIDs, []string{set.RecoveryTitle}, titleNames); err != nil {
+			return err
+		}
+		versionID, audioID, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
+		if err != nil {
+			return fmt.Errorf("the recovery film %q: %w", set.RecoveryTitle, err)
+		}
+		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], versionID, audioID, subtitleID)
+		scanErrs = append(scanErrs, tails...)
+		if err != nil {
+			return err
+		}
+		rep.Gates = append(rep.Gates, row)
 	}
 
 	if set.wants("g4") {
@@ -308,11 +557,11 @@ func runProblems(rep report, allowNotRun bool) []string {
 	var problems []string
 	for _, gate := range rep.Gates {
 		switch gate.Verdict {
-		case "miss":
-			problems = append(problems, "gate "+gate.ID+" miss")
-		case "not-run":
+		case "miss", "invalid", "incomparable", "rig-failed":
+			problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
+		case "not-run", "insufficient":
 			if !allowNotRun {
-				problems = append(problems, "gate "+gate.ID+" not-run")
+				problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
 			}
 		}
 	}
@@ -466,6 +715,8 @@ func runCmd(ctx context.Context, args []string) error {
 	var set runOptions
 	var gatesText string
 	var coldText string
+	var sustainText string
+	var extraText string
 	var logs stringList
 	flags.StringVar(&set.Target, "target", "", "the deployment's address, e.g. http://localhost:8420")
 	flags.StringVar(&set.TokenFile, "token-file", "", "the TV credential's file, outside the repository (required)")
@@ -476,7 +727,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.Out, "out", "", "the folder for results.json and summary.md (required)")
 	flags.IntVar(&set.Starts, "starts", 30, "measured starts per startup path")
 	flags.IntVar(&set.ResumeTrials, "resume-trials", 10, "paired cross-device resume trials")
-	flags.StringVar(&gatesText, "gates", "g1,g4,g5", "the gates to run, comma-separated")
+	flags.StringVar(&gatesText, "gates", "g1,g4,g5", "the gates to run, comma-separated: g1 g2 g3 g4 g5")
 	flags.StringVar(&set.Direct, "direct", "", "the direct-play film's name (default: the fixture matrix's F1)")
 	flags.StringVar(&set.Conversion, "conversion", "", "the warm-conversion film's name (default: the fixture matrix's F2)")
 	flags.StringVar(&coldText, "cold-titles", "", "the cold path's fresh films, comma-separated; each is played once")
@@ -490,6 +741,25 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
 	flags.StringVar(&set.BrowserDir, "browser-dir", "test/browser", "the browser tier's folder, whose node_modules drive the reference player")
 	flags.StringVar(&set.HLSPath, "hls-js", "", "hls.js itself (default: under --browser-dir)")
+	flags.StringVar(&set.RecoveryTitle, "recovery-title", "", "the recovery gate's film, with a sound track and an in-file text subtitle to pick (default: the fixture matrix's F5)")
+	flags.StringVar(&sustainText, "sustain-titles", "", "the sustain gate's films, comma-separated, one conversion job per stream (default: the --cold-prefix copies)")
+	flags.IntVar(&set.RecoveryTrials, "recovery-trials", 10, "worker-kill recovery trials")
+	flags.DurationVar(&set.RecoveryWait, "recovery-wait", 20*time.Second, "how long after a kill to watch for the resumed frame")
+	flags.DurationVar(&set.Duration, "duration", 20*time.Minute, "how long the sustain gate holds its highest sustaining step")
+	flags.DurationVar(&set.StepWait, "step-wait", 15*time.Second, "how long each added stream is watched before the next is added")
+	flags.IntVar(&set.MaxStreams, "max-streams", 8, "the most streams the sustain gate steps up to")
+	flags.IntVar(&set.Workers, "workers", 0, "the deployment's worker count, declared for the sustain and recovery gates")
+	flags.StringVar(&set.WorkerCPU, "worker-cpu", "", "cores each worker may use (1, 2.72, uncapped), published beside every sustain number (default: undeclared)")
+	flags.StringVar(&set.ClientCPU, "client-cpu", "", "cores the sustain gate's reference player may use; a number caps it with systemd-run (default: undeclared)")
+	flags.StringVar(&set.KillMode, "kill-mode", "", "how the recovery gate kills a worker: devserver (by pid, a devserver on this host) or command (--kill-command)")
+	flags.StringVar(&set.KillCommand, "kill-command", "", "with --kill-mode command, the operator command that kills the named worker, with {worker} {job} {playback} filled in")
+	flags.DurationVar(&set.RecoveryStart, "recovery-start", 30*time.Second, "where in the recovery film the first trial starts")
+	flags.DurationVar(&set.RecoverySpacing, "recovery-spacing", 2*time.Minute, "how much further into the film each next trial starts, so it finds film no trial made")
+	flags.DurationVar(&set.Frontier, "frontier", 4*time.Second, "the most buffer ahead the player may hold when the kill is issued")
+	flags.DurationVar(&set.FrontierWait, "frontier-wait", 20*time.Second, "how long a trial plays waiting to get within --frontier of the made film")
+	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
+	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
+	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
 	flags.StringVar(&set.RevokeCommand, "revoke-command", "", "the operator's account command prefix for signing the pilot's device out, e.g. a devserver's account command or 'jellyscale account --config FILE'; sign-out words are appended; without it the revocation check is not run")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -504,6 +774,12 @@ func runCmd(ctx context.Context, args []string) error {
 	set.Gates = splitComma(gatesText)
 	if coldText != "" {
 		set.ColdTitles = splitComma(coldText)
+	}
+	if sustainText != "" {
+		set.SustainTitles = splitComma(sustainText)
+	}
+	if extraText != "" {
+		set.ExtraTokenFiles = splitComma(extraText)
 	}
 	return runGates(ctx, set)
 }

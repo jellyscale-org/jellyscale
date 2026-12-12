@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,8 @@ type options struct {
 	workers      int
 	workerCPU    string // Cores each worker may use, as a plain number; empty for no cap.
 	storage      string // Where the films are kept: disk, or s3.
+	films        string // A folder of films to serve instead of the invented ones.
+	rigSlow      bool   // Test rig: each worker on one CPU, told it has four.
 }
 
 func (set options) publicAddress() string {
@@ -50,8 +53,18 @@ func (set options) validate() error {
 	if _, err := set.quota(); err != nil {
 		return err
 	}
+	if set.rigSlow && set.workerCPU != "" {
+		return fmt.Errorf("-rig-slow-worker sets the workers' CPUs itself: drop -worker-cpu")
+	}
 	return nil
 }
+
+// workerBackOff is how long a worker that ended waits to be started again.
+const workerBackOff = 30 * time.Second
+
+// rigMarker is the line devserver prints when -rig-slow-worker is on. The
+// pilot reads it from the log and labels every result it makes then.
+const rigMarker = "rig-slow-worker: on"
 
 // coresShape is a plain decimal number of cores, as -worker-cpu takes it.
 var coresShape = regexp.MustCompile(`^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$`)
@@ -104,6 +117,8 @@ func main() {
 	flag.IntVar(&set.workers, "workers", 1, "how many worker processes to run")
 	flag.StringVar(&set.workerCPU, "worker-cpu", "", "cores each worker may use, such as 0.5, 1 or 2.72; needs systemd-run --user (a systemd host), and is uncapped without it")
 	flag.StringVar(&set.storage, "storage", "disk", "where the films are kept: disk, or s3 (a disposable SeaweedFS store, as in test/s3-lib.sh)")
+	flag.BoolVar(&set.rigSlow, "rig-slow-worker", false, "test rig, never evidence: pin each worker to one CPU while telling it it has four (GOMAXPROCS=4), so the server admits a re-encode the worker then makes near real time; the pilot's recovery gate needs this to see a stall on a fast host")
+	flag.StringVar(&set.films, "films", "", "a folder of films to serve, read only, instead of the invented ones (the pilot's fixture matrix, say)")
 	flag.Parse()
 	if err := set.validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -176,10 +191,16 @@ func serve(ctx context.Context, set options) error {
 	if _, err := run(ctx, "go", "build", "-o", binary, "jellyscale/cmd/jellyscale"); err != nil {
 		return fmt.Errorf("run this from the top of a jellyscale checkout: %w", err)
 	}
-	fmt.Println("Making the films and shows.")
 	films := filepath.Join(work, "films")
-	if err := makeCollection(ctx, films); err != nil {
-		return err
+	if set.films != "" {
+		if films, err = filepath.Abs(set.films); err != nil {
+			return err
+		}
+	} else {
+		fmt.Println("Making the films and shows.")
+		if err := makeCollection(ctx, films); err != nil {
+			return err
+		}
 	}
 
 	fmt.Println("Starting Postgres and the identity provider.")
@@ -210,7 +231,7 @@ func serve(ctx context.Context, set options) error {
 	}
 
 	config := filepath.Join(work, "jellyscale.conf")
-	if err := writeConfig(config, work, set, database, identity, store); err != nil {
+	if err := writeConfig(config, work, films, set, database, identity, store); err != nil {
 		return err
 	}
 	// The operator's account commands against this disposable deployment, with
@@ -287,16 +308,35 @@ func serve(ctx context.Context, set options) error {
 	}
 	front := serveFront(listener, addresses["api"], addresses["stream"])
 	defer front.Close()
+	if set.rigSlow {
+		fmt.Println(rigMarker + " (each worker on one CPU, told it has four; results made against this server are not evidence)")
+	}
 	printReady(set, films, account)
 	// A worker ending does not end the deployment: recovery trials kill
-	// one on purpose, and the rest keeps serving. Any other role ending
-	// still stops everything, as before.
+	// one on purpose, the rest keeps serving, and the dead one is replaced
+	// — as a Deployment replaces its pod — so the next trial has a worker
+	// to kill again. Any other role ending still stops everything, as
+	// before.
 	for {
 		select {
 		case end := <-ended:
 			running--
 			if end.role == "worker" {
-				fmt.Printf("A worker ended (%v); the deployment keeps running without it.\n", end.err)
+				fmt.Printf("A worker ended (%v); starting it again in %v.\n", end.err, workerBackOff)
+				// After a back-off, as a Deployment restarts a pod: a recovery
+				// trial's takeover must come from the spare worker, not the
+				// dead one's replacement.
+				select {
+				case <-time.After(workerBackOff):
+				case <-ctx.Done():
+					return nil
+				}
+				// Its ready signal is not needed again: the channel is
+				// buffered, and the pid= line already named the process.
+				if _, err := startRole(roles, binary, end.label, end.role, config, env, set, ended); err != nil {
+					return err
+				}
+				running++
 				continue
 			}
 			return end.err
@@ -345,7 +385,7 @@ func checkWorkerCap(ctx context.Context, set options) error {
 	return nil
 }
 
-func writeConfig(path, work string, set options, database postgres, identity provider, films *seaweed) error {
+func writeConfig(path, work, filmsDir string, set options, database postgres, identity provider, films *seaweed) error {
 	made := filepath.Join(work, "made")
 	if err := os.Mkdir(made, 0o755); err != nil {
 		return err
@@ -365,7 +405,7 @@ func writeConfig(path, work string, set options, database postgres, identity pro
 	if films == nil {
 		lines = append(lines,
 			"location.films.kind = disk",
-			"location.films.path = "+filepath.Join(work, "films"),
+			"location.films.path = "+filmsDir,
 		)
 	} else {
 		lines = append(lines,
@@ -410,6 +450,20 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	}
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Env = env
+	if role == "worker" && set.rigSlow {
+		// The rig misstates capacity on purpose: GOMAXPROCS says four CPUs,
+		// the affinity gives one (worker-N on CPU N-1), and ffmpeg inherits it.
+		cpu := 0
+		if number, found := strings.CutPrefix(label, "worker-"); found {
+			parsed, err := strconv.Atoi(number)
+			if err != nil {
+				return nil, fmt.Errorf("worker label %q has no number", label)
+			}
+			cpu = parsed - 1
+		}
+		command = exec.CommandContext(ctx, "taskset", append([]string{"-c", fmt.Sprint(cpu)}, args...)...)
+		command.Env = append(env, "GOMAXPROCS=4")
+	}
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
 	reader, writer := io.Pipe()
@@ -417,6 +471,16 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
+	// Named so a recovery trial can find this worker's process by its log
+	// label, and with the kernel's start time of that pid, so a killer can
+	// tell this process from a later one the kernel gave the same pid. With
+	// -worker-cpu the pid is systemd-run's; the killer resolves the worker
+	// inside its scope from there.
+	rig := ""
+	if role == "worker" && set.rigSlow {
+		rig = " " + rigMarker // On every pid line a kill needs, so no rig run goes unlabelled.
+	}
+	fmt.Printf("%s pid=%d start=%s%s\n", label, command.Process.Pid, procStart(command.Process.Pid), rig)
 	ready := make(chan string, 1)
 	go func() {
 		address := ""
@@ -509,4 +573,20 @@ func secret() string {
 	random := make([]byte, 32)
 	_, _ = rand.Read(random) // Never fails: crypto/rand ends the program instead.
 	return base64.RawURLEncoding.EncodeToString(random)
+}
+
+// procStart is the kernel's start time of pid (field 22 of /proc/pid/stat, in
+// clock ticks since boot), or "unknown" off Linux.
+func procStart(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "unknown"
+	}
+	// comm may hold spaces and parentheses: the fields follow the last ")".
+	text := string(stat)
+	fields := strings.Fields(text[strings.LastIndex(text, ")")+1:])
+	if len(fields) < 20 {
+		return "unknown"
+	}
+	return fields[19]
 }

@@ -22,7 +22,8 @@ import (
 )
 
 // FixtureOptions says what the generator makes. Empty fields take the
-// matrix's own: 1080p films of ten minutes, a long one of twenty-five.
+// matrix's own: 1080p films of ten minutes, and F5 and a long F3 of
+// twenty-five.
 type FixtureOptions struct {
 	Out        string
 	CacheDir   string
@@ -98,12 +99,17 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 	}
 	for _, entry := range rows() {
 		dst := filepath.Join(set.Out, filepath.FromSlash(entry.path))
-		key, err := keyFor(ctx, entry.label, filepath.Base(entry.path), set.Duration, set.Size, 0, entry.make)
+		duration := set.Duration
+		if entry.label == "F5" {
+			// The recovery gate's film: each trial needs film no other made.
+			duration = set.Long
+		}
+		key, err := keyFor(ctx, entry.label, filepath.Base(entry.path), duration, set.Size, 0, entry.make)
 		if err != nil {
 			return fmt.Errorf("%s: %w", entry.label, err)
 		}
 		build := func(out string) error {
-			return buildOne(ctx, out, set.Duration, set.Size, 0, entry.make)
+			return buildOne(ctx, out, duration, set.Size, 0, entry.make)
 		}
 		if err := cachedFile(ctx, set.CacheDir, key, filepath.Ext(dst), dst, build); err != nil {
 			return fmt.Errorf("%s: %w", entry.label, err)
