@@ -38,6 +38,12 @@ func admissionCause(reason string) cause {
 		return workersBusy
 	case spec.NoWorkerHoldsIt:
 		return tooSlow
+	case spec.NoWorkerWithFreeMemory:
+		return cause{"every worker's memory budget is taken by the conversions it runs", "add a worker, or give one a larger memory limit"}
+	case spec.NoWorkerWithFreeScratch:
+		return cause{"every worker's scratch space is taken by the conversions it runs", "add a worker, or give one more free space in its scratch folder"}
+	case spec.JobNotPriced:
+		return cause{"the conversion's memory or scratch can't be priced from what the scan read", "rescan the film"}
 	case spec.StoreCannotKeepUp:
 		return storeSlow
 	case spec.RememberedFailure:
