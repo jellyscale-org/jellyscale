@@ -248,6 +248,7 @@ func (deploy *rig) startAPIInProcess() string {
 		Silence:      silence,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
 		StoreFailing: storeFailing,
+		Log:          log,
 	}
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,
@@ -313,6 +314,7 @@ func (deploy *rig) startStreamInProcess() string {
 	sendProgress := cmp.Or(deploy.opts.sendProgress, 30*time.Second)
 
 	log := deploy.inProcessLogger()
+	replica := "stream-" + uuid.NewString()
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &transcode.Hub{Pool: pool, Log: log}
 	var bg sync.WaitGroup
@@ -323,13 +325,14 @@ func (deploy *rig) startStreamInProcess() string {
 	}()
 	go func() {
 		defer bg.Done()
-		transcode.Register(ctx, pool, log, "stream-"+uuid.NewString(), "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
+		transcode.Register(ctx, pool, log, replica, "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
 	}()
 
 	jobs := &transcode.Jobs{
 		Pool:         pool,
 		Segments:     stores[cfg.Made],
 		SegmentsURI:  cfg.Made,
+		Replica:      replica,
 		Hub:          hub,
 		Log:          log,
 		StoreFailing: storeFailing,
@@ -340,6 +343,7 @@ func (deploy *rig) startStreamInProcess() string {
 		Making:       jobs,
 		Hold:         segmentHold,
 		StoreFailing: storeFailing,
+		Log:          log,
 	}
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,

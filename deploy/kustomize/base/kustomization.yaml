@@ -1,0 +1,16 @@
+# What every topology shares. Apply an overlay, not this: each overlay adds the
+# configuration, where films are kept and where made files go, and the image.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - postgres.yaml
+  - api.yaml
+  - worker.yaml
+  - stream.yaml
+  - ingress.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: jellyscale
+    includeSelectors: true

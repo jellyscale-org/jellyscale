@@ -60,7 +60,9 @@ type Jobs struct {
 	Segments store.Store
 	// SegmentsURI is the name of Segments' location, for an error to name.
 	SegmentsURI string
-	Hub         *Hub
+	// Replica names this process in the log of a job it queues.
+	Replica string
+	Hub     *Hub
 	// QueueTimeout is how long a job may wait for a worker. WaitTimeout bounds
 	// a request. Zero means the defaults, 6 and 90 seconds.
 	QueueTimeout, WaitTimeout time.Duration
@@ -713,7 +715,8 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		return 0, false, false, err
 	}
 	var id int64
-	var failure string
+	var failure, foundState string
+	var watched *int64 // The job the viewer's row named before this request.
 	created, preempted := false, false
 	err = pgx.BeginFunc(ctx, j.Pool, func(tx pgx.Tx) error {
 		// The helpers lock first, as insertHelper takes them, so that free cores
@@ -725,7 +728,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// what this inserts.
 		var stopped bool
 		var userID, deviceID string
-		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID)
+		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id, job_id FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID, &watched)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -735,10 +738,10 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// The init segment (n < 0) comes with any job's first segment. Prefer a
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
-		err = tx.QueryRow(ctx, `SELECT id FROM transcode_jobs WHERE spec_hash = $1
+		err = tx.QueryRow(ctx, `SELECT id, state FROM transcode_jobs WHERE spec_hash = $1
 			AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))
 			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
-			ORDER BY helper ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id)
+			ORDER BY helper ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id, &foundState)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -811,8 +814,13 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 	if preempted {
 		Notify(ctx, j.Pool, preemptHint)
 	}
-	if created {
+	attrs := []any{"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", owner, "output_version", version}
+	switch {
+	case created:
 		Notify(ctx, j.Pool, jobHint)
+		j.log().Info("a conversion job was queued", append(attrs, "state", "queued", "start", start)...)
+	case watched == nil || *watched != id:
+		j.log().Info("a playback joined a conversion job", append(attrs, "state", jobStateWord(foundState))...)
 	}
 	return id, created, preempted, nil
 }

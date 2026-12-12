@@ -469,8 +469,8 @@ func (w *Worker) failUndecodable(ctx context.Context, id int64, cause error) {
 // run runs one job and records how it ended. A job someone else already
 // cancelled or replaced keeps that state.
 func (w *Worker) run(ctx context.Context, job claimed) {
-	log := w.Log.With("job", job.ID, "spec", job.Hash, "item", job.Spec.Item, "source", job.Spec.Source, "start", job.Start)
-	log.Info("transcode started", "copy", job.Spec.Copy)
+	log := w.Log.With("job", job.ID, "worker", w.ID, "spec", job.Hash, "item", job.Spec.Item, "source", job.Spec.Source, "start", job.Start)
+	log.Info("transcode started", "state", "active", "copy", job.Spec.Copy, "helper", job.Helper, "output_version", job.outputVersion())
 	// A helper cancelled for a new viewer (preemptHelper) renews at once, so it
 	// gives its cores back now rather than at its next heartbeat. The first
 	// renewal is at once too, for a cancel that came before the job listened (a
