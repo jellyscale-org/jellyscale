@@ -135,3 +135,39 @@ func TestASmallOutputTakesAnH264LevelBelowThree(t *testing.T) {
 		})
 	}
 }
+
+// A viewer's cap snaps to the largest box whose ceiling, with the sound and a quarter's headroom, fits at or under it.
+func TestAViewersCapSnapsToTheLargestBoxThatFitsWithHeadroom(t *testing.T) {
+	const aac = 192_000
+	for _, c := range []struct {
+		name                  string
+		maxBitrate, audio     int64
+		wantWidth, wantHeight int
+		wantOK                bool
+	}{
+		// (1920×1080×6 + 192000) × 1.25 = 15 792 000.
+		{"exactly the 1080 threshold", 15_792_000, aac, 1920, 1080, true},
+		{"a bit under the 1080 threshold", 15_791_999, aac, 1280, 720, true},
+		{"far above every box", 100_000_000, aac, 1920, 1080, true},
+		// (1280×720×6 + 192000) × 1.25 = 7 152 000.
+		{"exactly the 720 threshold", 7_152_000, aac, 1280, 720, true},
+		{"a bit under the 720 threshold", 7_151_999, aac, 960, 540, true},
+		// (960×540×6 + 192000) × 1.25 = 4 128 000.
+		{"a bit under the 540 threshold", 4_127_999, aac, 640, 360, true},
+		// (640×360×6 + 192000) × 1.25 = 1 968 000.
+		{"a bit under the 360 threshold", 1_967_999, aac, 426, 240, true},
+		// (426×240×6 + 192000) × 1.25 = 1 006 800.
+		{"exactly the 240 threshold", 1_006_800, aac, 426, 240, true},
+		{"under the smallest box", 1_006_799, aac, 0, 0, false},
+		{"under the sound alone", 200_000, aac, 0, 0, false},
+		{"heavier sound costs a box", 7_152_000, 640_000, 960, 540, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			width, height, ok := CapBox(c.maxBitrate, c.audio)
+			if width != c.wantWidth || height != c.wantHeight || ok != c.wantOK {
+				t.Errorf("cap %d with sound %d: got %dx%d %v, want %dx%d %v", c.maxBitrate, c.audio,
+					width, height, ok, c.wantWidth, c.wantHeight, c.wantOK)
+			}
+		})
+	}
+}
