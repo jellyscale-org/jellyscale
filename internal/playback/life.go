@@ -76,10 +76,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var plan []byte
 	var madeBefore *int64
 	var madeAtBefore *time.Time
+	var behindWarned *time.Time
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
-			length_ms, moved_at = started_at, `+liveSQL(3)+`, now(), plan, made_ms, made_at
+			length_ms, moved_at = started_at, `+liveSQL(3)+`, now(), plan, made_ms, made_at, behind_warned_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs()).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &now, &plan, &madeBefore, &madeAtBefore)
+		playbackID, deviceID, service.silenceMs()).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &now, &plan, &madeBefore, &madeAtBefore, &behindWarned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ended, "", nil, nil, nil, nil
 	}
@@ -104,7 +105,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var behind *behindNotice
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, now, madeBefore, madeAtBefore)
-		behind = service.fallingBehind(ctx, tx, playbackID, sample)
+		behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 	}
 
 	var live bool

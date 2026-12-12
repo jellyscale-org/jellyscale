@@ -34,6 +34,7 @@ type madeSample struct {
 	at     time.Time
 
 	aheadMs, acrossMs, shortfallMs int64
+	spanned                        bool // The span reached the window, so across and shortfall were judged.
 }
 
 // fallBehind samples a live re-encode from Postgres alone (no film or store
@@ -98,6 +99,7 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	}
 	sample.acrossMs = sample.madeMs - *before
 	sample.shortfallMs = elapsed.Milliseconds() - sample.acrossMs
+	sample.spanned = true
 	if sample.aheadMs >= fallBehindWindow.Milliseconds() && sample.shortfallMs <= 0 {
 		sample.write = true
 		return sample, false
