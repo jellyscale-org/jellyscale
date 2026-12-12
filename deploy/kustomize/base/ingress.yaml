@@ -1,0 +1,30 @@
+# jellyscale's own host name: /api/stream/ to the stream role, the rest of /api to
+# the api role, with paths unchanged. Uses your cluster's default ingress class.
+# Your proxy must pass the headers docs/operating/sign-in.md lists and not cache /api.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: jellyscale
+spec:
+  tls:
+    - hosts:
+        - jellyscale.example.org
+      secretName: jellyscale-tls
+  rules:
+    - host: jellyscale.example.org
+      http:
+        paths:
+          - path: /api/stream/
+            pathType: Prefix
+            backend:
+              service:
+                name: jellyscale-stream
+                port:
+                  name: http
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: jellyscale-api
+                port:
+                  name: http
