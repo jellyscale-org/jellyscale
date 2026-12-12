@@ -101,6 +101,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var fellBehind bool
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, now, madeBefore, madeAtBefore)
+		service.warnFallingBehind(ctx, tx, playbackID, sample, fellBehind)
 	}
 
 	var live bool
