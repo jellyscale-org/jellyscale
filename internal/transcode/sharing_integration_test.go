@@ -184,8 +184,9 @@ func TestWaitingViewerStopsFewestFurthestHelpersAndSharingResumes(t *testing.T) 
 	t.Run("sharing resumes once a newcomer that took a healthy play's helper leaves", func(t *testing.T) {
 		slow(t)
 		r := newRig(t, nil)
-		// Two workers of 1 slot each, chunk size 4: main job on worker 0, one helper on worker 1.
-		r.workers(t, 2, 1, 4, r.ownStore(t))
+		// Two workers of 1 slot each, chunks of 12 segments: the main job holds worker 0 for its whole first chunk (48 s
+		// at real time) and one helper makes the second on worker 1, so the newcomer's only room is the helper's.
+		r.workers(t, 2, 1, 12, r.ownStore(t))
 		j := r.jobs(t)
 		// The viewer asks for segment 1 and no further, so the film made ahead of it grows past the fall-behind
 		// window: the play is healthy, and its helper may give way.

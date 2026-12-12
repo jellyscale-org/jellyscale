@@ -275,6 +275,7 @@ func TestAWorkerPublishesItsBudgets(t *testing.T) {
 	r := newRig(t, nil)
 	r.worker(t, func(w *Worker) {
 		w.ID = "budgeted"
+		w.MemoryBudget, w.ScratchBudget = 0, 0 // Read from its kernel.
 		w.Kernel = &fakeKernel{cpus: 64, memory: 3 * playback.GiB, free: 5 * playback.GiB}
 	})
 	want := fmt.Sprintf("%d %d", 3*playback.GiB-800*playback.MiB, 5*playback.GiB)
