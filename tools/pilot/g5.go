@@ -186,16 +186,17 @@ func endPlaybacks(ctx context.Context, api *client, token string, started []play
 }
 
 // fetchStatus asks the target for link with one byte ranged, and says the
-// status. The link needs nothing but itself.
+// status. The link needs nothing but itself, and no error from asking for it
+// may carry its address into a detail.
 func (api *client) fetchStatus(ctx context.Context, link, rangeHeader string) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.target+link, nil)
 	if err != nil {
-		return 0, err
+		return 0, plainRequestError(err)
 	}
 	request.Header.Set("Range", rangeHeader)
 	response, err := api.http.Do(request)
 	if err != nil {
-		return 0, err
+		return 0, plainRequestError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 400 && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
@@ -231,12 +232,12 @@ func probeFifthSend(ctx context.Context, api *client, token, titleID string) che
 	openOne := func() error {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.target+started.Link, nil)
 		if err != nil {
-			return err
+			return plainRequestError(err)
 		}
 		request.Header.Set("Range", "bytes=0-")
 		response, err := held.Do(request)
 		if err != nil {
-			return err
+			return plainRequestError(err)
 		}
 		sends = append(sends, response)
 		return nil

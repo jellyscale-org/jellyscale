@@ -5,14 +5,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeRevoker struct {
@@ -107,6 +111,74 @@ func TestRevokedDeviceProbeFailsWhenMediaStillServes(t *testing.T) {
 		if strings.Contains(got.Detail, secret) {
 			t.Errorf("the result published %q: %s", secret, got.Detail)
 		}
+	}
+}
+
+// closedLinkTransport sends only media-link requests to an address with no
+// listener, leaving the rest of the deployment reachable. The real client
+// wraps the dial failure in a *url.Error carrying the link's full address,
+// which is how the leak reaches an unguarded detail.
+type closedLinkTransport struct {
+	base    http.RoundTripper
+	address string
+}
+
+func (transport closedLinkTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if !strings.HasPrefix(request.URL.Path, "/api/stream/v1/playbacks/") {
+		return transport.base.RoundTrip(request)
+	}
+	closed := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, transport.address)
+	}}
+	return closed.RoundTrip(request)
+}
+
+func TestAFailedLinkFetchDoesNotPublishItsSecret(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := listener.Addr().String()
+	listener.Close()
+
+	rev := &fakeRevoker{}
+	server := probeServer(&rev.revoked, http.StatusGone)
+	defer server.Close()
+	api := newClient(server.URL)
+	api.http = &http.Client{
+		Transport:     closedLinkTransport{base: http.DefaultTransport, address: closed},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       5 * time.Second,
+	}
+
+	got := probeRevokedDevice(context.Background(), api, rev, "pilot-token", "title-1")
+	if got.Status != "fail" {
+		t.Fatalf("a link that cannot be fetched read as %s, want fail", got.Status)
+	}
+	secret := strings.Repeat("a", 43)
+	for _, exposed := range []string{secret, "http://"} {
+		if strings.Contains(got.Detail, exposed) {
+			t.Errorf("the published detail holds %q: %s", exposed, got.Detail)
+		}
+	}
+	if !strings.Contains(got.Detail, "asking the live link") {
+		t.Errorf("the detail does not say which ask failed: %s", got.Detail)
+	}
+}
+
+func TestRequestErrorKeepsTheCauseButDropsTheAddress(t *testing.T) {
+	secret := strings.Repeat("a", 43)
+	failed := &url.Error{
+		Op:  "Get",
+		URL: "http://127.0.0.1:1/api/stream/v1/playbacks/" + secret + "/film.mkv",
+		Err: errors.New("connection refused"),
+	}
+	got := plainRequestError(failed).Error()
+	if strings.Contains(got, secret) || strings.Contains(got, "http://") {
+		t.Errorf("the error still holds the link: %s", got)
+	}
+	if !strings.Contains(got, "Get") || !strings.Contains(got, "connection refused") {
+		t.Errorf("the error lost what made it diagnosable: %s", got)
 	}
 }
 

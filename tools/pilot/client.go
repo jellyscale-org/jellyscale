@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -135,6 +136,19 @@ type answer struct {
 	body   []byte
 }
 
+// plainRequestError removes the address from a request error. Go's *url.Error
+// carries the whole URL, and a playback link in a URL is the permission to
+// fetch media: it must never reach a detail, a log or a published result.
+// What remains is the operation and the cause, which is enough to diagnose a
+// refusal without naming what was refused.
+func plainRequestError(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return fmt.Errorf("%s: %s", failed.Op, failed.Err)
+	}
+	return err
+}
+
 // send makes one request at path with credential (empty for none) and an
 // optional JSON body, and reads the whole answer. The body is data for the
 // caller to decode; a refusal's reason is lifted out and its raw text kept
@@ -150,7 +164,7 @@ func (api *client) send(ctx context.Context, method, path, credential string, pa
 	}
 	request, err := http.NewRequestWithContext(ctx, method, api.target+path, reader)
 	if err != nil {
-		return answer{}, err
+		return answer{}, plainRequestError(err)
 	}
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -160,12 +174,12 @@ func (api *client) send(ctx context.Context, method, path, credential string, pa
 	}
 	response, err := api.http.Do(request)
 	if err != nil {
-		return answer{}, err
+		return answer{}, plainRequestError(err)
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return answer{}, err
+		return answer{}, plainRequestError(err)
 	}
 	got := answer{status: response.StatusCode, body: body}
 	var refused refusal
