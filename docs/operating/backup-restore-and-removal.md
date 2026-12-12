@@ -20,9 +20,11 @@ Build the supported image from that commit and record its digest with the deploy
 
 ```sh
 git checkout 6f02f48f4600e70c24a3520319260d623221a3c3
-docker build -t jellyscale:pilot .
-docker image inspect --format '{{.Id}}' jellyscale:pilot   # e.g. sha256:<digest>
-printf '%s\n' "jellyscale@<recorded digest>" > image.txt
+docker build -t <your-registry>/jellyscale:pilot .
+docker push <your-registry>/jellyscale:pilot   # prints the digest it pushed, sha256:...
+docker image inspect --format '{{index .RepoDigests 0}}' <your-registry>/jellyscale:pilot
+# -> <your-registry>/jellyscale@sha256:<digest>; pin deployments by this reference
+printf '%s\n' '<your-registry>/jellyscale@sha256:<digest>' > image.txt
 ```
 
 Record the digest of the image you actually deployed. A later rebuild may digest differently (base images and packages move), so restore with the recorded image, not a fresh guess. Migrations are forward-only: a newer image migrates a restored database forward when it starts, and an older image refuses a database whose minimum revision it cannot read. Restore onto the recorded image first; upgrade afterwards as in [installing.md](installing.md).
@@ -64,14 +66,14 @@ Everything made can be made again from the originals, so this copy can be skippe
 
 ```sh
 cp <config-file> <backup-dir>/config.ini
-printf '%s\n' "jellyscale@<recorded digest>" > <backup-dir>/image.txt
+printf '%s\n' "<your-registry>/jellyscale@sha256:<digest>" > <backup-dir>/image.txt
 (cd <backup-dir> && sha256sum jellyscale-<stamp>.dump config.ini image.txt > SHA256SUMS)
 ```
 
 4. **Copy the backup directory to storage separate from the instance** — not the disk holding Postgres or a disk made location, and not the made bucket. Verify no secret came along: the config file holds none by construction (the server refuses a secret written there), and this must print nothing:
 
 ```sh
-grep -r "$JELLYSCALE_IDENTITY_SEAL_KEY" <backup-dir>
+grep -rF -- "${JELLYSCALE_IDENTITY_SEAL_KEY:?set the seal key first}" <backup-dir>
 ```
 
 The seal key itself is kept apart from backups, in your secret store, labelled with this deployment. Losing it does not lose the dump, but sealed grants in it will not open again (see Restore). Keep the client secret and the other environment secrets with it, on the same terms.
