@@ -49,7 +49,7 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days.
+A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again.
 
 ## Tracing a failed playback
 

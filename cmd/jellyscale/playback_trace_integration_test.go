@@ -69,4 +69,29 @@ func TestPlaybackTraceFindsFailuresByTitleAndApproximateTime(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "Not done:") {
 		t.Errorf("a moment that is not a time exited %d:\n%s", code, out)
 	}
+
+	// A moment older than retention itself is unavailable, never the nearest
+	// retained failure however far away.
+	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "Trace Tide",
+		"--at", time.Now().Add(-9*24*time.Hour).UTC().Format(time.RFC3339))
+	if code != 0 || !strings.Contains(out, "Unavailable:") {
+		t.Errorf("a moment outside retention exited %d without unavailable:\n%s", code, out)
+	}
+
+	// A title that is itself a flag's name parses as the title.
+	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "--at", "--at", at)
+	if code != 0 || !strings.Contains(out, `playback of "--at"`) {
+		t.Errorf("a title of --at exited %d:\n%s", code, out)
+	}
+
+	// The read-only command never migrates: against a database one revision
+	// behind it refuses and leaves the revision where it was.
+	servertest.RunSQL(t, database.Name, "UPDATE jellyscale_schema SET revision = 30")
+	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "Trace Tide", "--at", at)
+	if code == 0 || !strings.Contains(out, "not set up for this release") {
+		t.Errorf("a trace against an older schema exited %d:\n%s", code, out)
+	}
+	if got := servertest.CountRows(t, database.Name, "SELECT revision FROM jellyscale_schema"); got != 30 {
+		t.Errorf("the trace migrated the database to revision %d, want it left at 30", got)
+	}
 }

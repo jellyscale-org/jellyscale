@@ -3,15 +3,18 @@
 package playback_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"jellyscale/internal/db"
 	playbacks "jellyscale/internal/playback"
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -114,6 +117,16 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 		t.Fatalf("at the ended moment the nearest is %+v, want the ended failure", nearest)
 	}
 
+	// A moment nine days back is older than retention itself: unavailable,
+	// never the nearest retained failure however far from the moment.
+	ancient, _, err := playbacks.Trace(ctx, pool, "Trace Tracks", ended.At.Add(-9*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ancient) != 0 {
+		t.Fatalf("a moment outside retention found %d failures: %+v", len(ancient), ancient)
+	}
+
 	// Eight days past, both are outside retention: unavailable, never a guess,
 	// and the deletion that runs hourly takes them with the playback records.
 	servertest.RunSQL(t, deploy.db.Name, `UPDATE playback_failures SET at = now() - interval '8 days' WHERE title_id = $1::uuid`, titleID)
@@ -133,5 +146,101 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 	}
 	if got := deploy.count("SELECT count(*) FROM playback_failures WHERE title_id = $1::uuid", titleID); got != 0 {
 		t.Errorf("%d failure records remained after deletion, want none", got)
+	}
+}
+
+// A version asked for in the device's own words — here, the film's title —
+// reaches no shared log line emitted for the Play and no stored version: the
+// Play is refused for a version that does not exist, and the failure record
+// names none resolved.
+func TestARawRequestedVersionReachesNoSharedLogOrRecord(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Trace Tracks (2004).mkv": subtitled(t)})
+	titleID := deploy.filmID("Trace Tracks")
+	const raw = "Trace Tracks (2004) raw device words"
+	before := deploy.logs()
+
+	wantRefused(t, "a Play asking for a version named in words", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": raw, "device": phone(),
+	}), http.StatusNotFound, "version-not-found", "reload")
+
+	emitted := strings.TrimPrefix(deploy.logs(), before)
+	for _, line := range strings.Split(emitted, "\n") {
+		if strings.Contains(line, raw) || strings.Contains(line, "Trace Tracks") {
+			t.Errorf("a shared log line emitted for the Play carries the raw value or the title: %s", line)
+		}
+	}
+	servertest.WaitUntil(t, "the failure record of the refused Play", func() bool {
+		return deploy.count("SELECT count(*) FROM playback_failures WHERE title_id = $1::uuid", titleID) == 1
+	})
+	if got := deploy.count("SELECT count(*) FROM playback_failures WHERE title_id = $1::uuid AND version_id IS NULL", titleID); got != 1 {
+		t.Errorf("%d failure records name no resolved version, want the one record to name none", got)
+	}
+}
+
+// subtitleOf is a subtitle track id of the title's one version, for asking
+// for it as sound: a refused Play with no database write of its own.
+func (deploy *rig) subtitleOf(titleID string) string {
+	deploy.t.Helper()
+	for _, track := range deploy.onlyVersion(titleID).Tracks {
+		if track.Kind == "subtitle" {
+			return track.ID
+		}
+	}
+	deploy.t.Fatal("the fixture is missing a subtitle track")
+	return ""
+}
+
+// Writing the failure record never delays the answer: with the api's failure
+// write held at the proxy, the refused Play still answers, and the record —
+// carrying the moment of the Play, not of the delayed write — lands when the
+// hold releases.
+func TestAStalledFailureWriteDoesNotDelayARefusedPlay(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Trace Tracks (2004).mkv": subtitled(t)})
+	titleID := deploy.filmID("Trace Tracks")
+	subtitle := deploy.subtitleOf(titleID)
+
+	proxy := testenv.NewDBProxy(deploy.t, testenv.DatabaseURL(deploy.t))
+	deploy.apiThrough(proxy)
+	held := make(chan struct{})
+	var once sync.Once
+	release := proxy.HoldStatements(
+		func(sent []byte) bool { return bytes.Contains(sent, []byte("INSERT INTO playback_failures")) },
+		func() { once.Do(func() { close(held) }) })
+	t.Cleanup(release)
+
+	answers := make(chan answer, 1)
+	go func() {
+		answers <- deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "audioTrackId": subtitle, "device": phone(),
+		})
+	}()
+	<-held
+	select {
+	case got := <-answers:
+		wantRefused(t, "the refused Play while its failure write is held", got,
+			http.StatusNotFound, "track-not-found", "reload")
+	case <-time.After(hangBound):
+		t.Fatal("the refused Play's answer waited on the held failure write")
+	}
+
+	releasedAt := time.Now()
+	release()
+	servertest.WaitUntil(t, "the held failure record to be written", func() bool {
+		return deploy.count("SELECT count(*) FROM playback_failures WHERE title_id = $1::uuid", titleID) == 1
+	})
+	host, port := servertest.PostgresAddress(t)
+	pool, err := db.Open(context.Background(), db.Settings{
+		Host: host, Port: port, Name: deploy.db.Name, User: deploy.db.User, Password: deploy.db.Password, TLS: "disable",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var at time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT at FROM playback_failures WHERE title_id = $1::uuid`, titleID).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if !at.Before(releasedAt) {
+		t.Errorf("the record carries %s, after the write was held until %s: it should carry the Play's moment", at, releasedAt)
 	}
 }

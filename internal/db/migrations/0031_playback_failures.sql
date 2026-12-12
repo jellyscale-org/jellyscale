@@ -3,8 +3,10 @@
 -- operator can find it by film and moment (the jellyscale playback trace
 -- command) instead of by hand. Playback owns this table. It names no
 -- viewer, device or link, and the same hourly deletion that removes
--- playback records removes these after the same seven days. Additive and
--- forward-only.
+-- playback records removes these after the same seven days. Older releases
+-- neither write nor delete these rows, so in a rollback they wait until a
+-- new pod runs again. Additive and forward-only; minimum_revision is not
+-- raised, so older releases keep working against this schema.
 CREATE TABLE playback_failures (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     kind text NOT NULL CHECK (kind IN ('refused', 'ended')),

@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"io"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,23 +18,36 @@ import (
 )
 
 // The operator's playback trace reads Postgres only: it calls no running
-// server, needs no secret but the database password, and signs nobody in.
+// server, needs no secret but the database password, and signs nobody in. It
+// changes no schema: a database this release has not brought up to date is
+// refused, as the scan report refuses it.
 func runPlaybackTrace(args []string) {
 	defer reportCrash()
 	clearPostgresEnv()
 
-	title := flagValue(args, "--title")
-	if title == "" {
+	flags := flag.NewFlagSet("playback trace", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "", "")
+	title := flags.String("title", "", "")
+	atText := flags.String("at", "", "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		fmt.Println("Not done: name the film with --title and the moment with --at, as: jellyscale playback trace --config FILE --title TITLE --at TIME.")
+		os.Exit(1)
+	}
+	if *title == "" {
 		fmt.Println("Not done: name the film with --title.")
 		os.Exit(1)
 	}
-	atText := flagValue(args, "--at")
-	at, err := time.Parse(time.RFC3339, atText)
-	if atText == "" || err != nil {
+	at, err := time.Parse(time.RFC3339, *atText)
+	if *atText == "" || err != nil {
 		fmt.Println("Not done: name the approximate moment with --at as an RFC 3339 time, such as 2026-12-12T15:04:05Z.")
 		os.Exit(1)
 	}
-	cfg, err := config.Read(configFlag(args))
+	if *configPath == "" {
+		fmt.Println("Not started: name the configuration file with --config.")
+		os.Exit(1)
+	}
+	cfg, err := config.Read(*configPath)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -43,20 +57,20 @@ func runPlaybackTrace(args []string) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	pool, err := db.Open(context.Background(), databaseSettings(cfg, password))
+	pool, err := db.OpenMigrated(context.Background(), databaseSettings(cfg, password))
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
 	defer pool.Close()
 
-	found, retainedFrom, err := playback.Trace(context.Background(), pool, title, at)
+	found, retainedFrom, err := playback.Trace(context.Background(), pool, *title, at)
 	if err != nil {
 		notDone(err)
 	}
 	if len(found) == 0 {
 		fmt.Printf("Unavailable: no refused or ended playback of %q is retained. Failures are kept from %s.\n",
-			title, retainedFrom.UTC().Format(time.RFC3339Nano))
+			*title, retainedFrom.UTC().Format(time.RFC3339Nano))
 		return
 	}
 	fmt.Println("title\tyear\tversion\tkind\tat\tdelta\treason\taction\tcause\tfix")
@@ -75,11 +89,4 @@ func runPlaybackTrace(args []string) {
 		}
 		fmt.Println(strings.Join(columns, "\t"))
 	}
-}
-
-func flagValue(args []string, name string) string {
-	if index := slices.Index(args, name); index >= 0 && index+1 < len(args) {
-		return args[index+1]
-	}
-	return ""
 }

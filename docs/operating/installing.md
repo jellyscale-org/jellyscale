@@ -69,7 +69,7 @@ A 4K re-encode needs 1.9 GiB of memory, so the 4 Gi limit above holds one 4K and
 
 Use the `Recreate` strategy: an upgrade that changes the database needs every old pod stopped first. Films playing then stop, and the apps play them again from where the viewer was.
 
-This release runs database migration 31, and the database refuses older releases from then on, so every old pod must stop before a new one starts (the `Recreate` strategy above). The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total`, but no process serves `/metrics` yet, so read it in the worker's log.
+This release adds database migration 31, which only adds the playback failure trace table: no schema is removed or changed, so older releases keep working against a migrated database — but they neither write nor delete failure records, so during a rollback those records wait until a new pod runs again. It needs no stop-first upgrade for the schema's sake, though the `Recreate` strategy above still applies to upgrades that change the database in a later release. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total`, but no process serves `/metrics` yet, so read it in the worker's log.
 
 ## Routing
 
