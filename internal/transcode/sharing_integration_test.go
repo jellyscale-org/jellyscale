@@ -142,7 +142,8 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 
 // A waiting viewer stops only the fewest, furthest-ahead helpers needed to make room,
 // runs preemption at most once for its queued job, never stops the watching film's own
-// job, and never stops a helper making the next segments of a viewer at the made frontier.
+// job, never stops a helper making the next segments of a viewer at the made frontier, and
+// helpers resume on the next beat once a newcomer that took a healthy play's helper leaves.
 func TestWaitingViewerStopsFewestFurthestHelpersAndSharingResumes(t *testing.T) {
 	ctx := context.Background()
 
@@ -178,6 +179,64 @@ func TestWaitingViewerStopsFewestFurthestHelpersAndSharingResumes(t *testing.T) 
 		if got := r.jobState(t, far); got != "cancelled" {
 			t.Errorf("furthest-ahead helper state = %q, want cancelled", got)
 		}
+	})
+
+	t.Run("sharing resumes once a newcomer that took a healthy play's helper leaves", func(t *testing.T) {
+		slow(t)
+		r := newRig(t, nil)
+		// Two workers of 1 slot each, chunk size 4: main job on worker 0, one helper on worker 1.
+		r.workers(t, 2, 1, 4, r.ownStore(t))
+		j := r.jobs(t)
+		// The viewer asks for segment 1 and no further, so the film made ahead of it grows past the fall-behind
+		// window: the play is healthy, and its helper may give way.
+		for n := range 2 {
+			if _, err := r.fetch(t, j, psid(0), n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.keepWatching(t, j, psid(0))
+		waitFor(t, "a helper running and the window made ahead of the viewer", 60*time.Second, func() bool {
+			end, _, err := madeRun(ctx, r.pool, r.hash, 1)
+			return err == nil && end-1 >= keptSegments && r.helperRows(t, "running") == 1
+		})
+
+		// A newcomer needs the helper's slot on worker 1, stopping that helper while leaving the own job running.
+		other, otherHash := r.otherStream(850_000)
+		if _, err := r.firstSegment(j, other, otherHash, psid(11)); err != nil {
+			t.Fatalf("newcomer first segment: %v", err)
+		}
+		if got := r.helperRows(t, "cancelled"); got < 1 {
+			t.Errorf("expected newcomer to stop the helper on worker 1 (cancelled=%d)", got)
+		}
+		resumedBefore := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND helper", r.hash)
+
+		// Newcomer leaves; sharing must resume with a fresh helper on the next beat.
+		if err := j.Stop(ctx, r.user, psid(11), "", ""); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "newcomer job to end", 15*time.Second, func() bool {
+			return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued','running')", otherHash) == 0
+		})
+		if cancelledOwn := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND NOT helper AND state = 'cancelled'", r.hash); cancelledOwn != 0 {
+			t.Errorf("the watching film's own job was cancelled (%d cancelled own jobs)", cancelledOwn)
+		}
+
+		// The viewer plays on past what was made: a job starts at the first missing segment, never remaking the stored
+		// ones, and sharing resumes with a fresh helper on the next beat.
+		made, _, err := madeRun(ctx, r.pool, r.hash, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.fetch(t, j, psid(0), made); err != nil {
+			t.Fatal(err)
+		}
+		if remade := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND NOT helper AND id > (SELECT max(id) FROM transcode_jobs WHERE spec_hash = $2) AND start_segment < $3",
+			r.hash, otherHash, made); remade != 0 {
+			t.Errorf("%d jobs after the newcomer start before segment %d, which was stored", remade, made)
+		}
+		waitFor(t, "sharing to resume with a fresh helper", 30*time.Second, func() bool {
+			return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND helper", r.hash) > resumedBefore
+		})
 	})
 
 	t.Run("a newcomer does not take the helper making the next segments of a viewer at the made frontier", func(t *testing.T) {
