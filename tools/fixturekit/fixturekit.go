@@ -316,14 +316,16 @@ func (m *Maker) Conversion(name, size string) {
 	m.FFmpeg(append(args, m.Path(name))...)
 }
 
-// ConversionSubtitles is the conversion film with an SRT inside it whose cues
-// cover the whole film, so a cue can be checked wherever playing stops.
+// ConversionSubtitles is the conversion film with a second, French sound
+// track (a pick a player must ask for) and an SRT inside it whose cues cover
+// the whole film, so a cue can be checked wherever playing stops.
 func (m *Maker) ConversionSubtitles(name, size string) {
 	args := append(m.Inputs(size), "-i", m.Source("inside.srt", DenseSRT("inside", m.durationSeconds())),
-		"-map", "0:v", "-map", "1:a", "-map", "2:s",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration="+m.duration(),
+		"-map", "0:v", "-map", "1:a", "-map", "3:a", "-map", "2:s",
 		"-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p",
-		"-c:a", "ac3", "-ac:a:0", "6", "-c:s", "srt",
-		"-metadata:s:a:0", "language=eng", "-metadata:s:s:0", "language=eng")
+		"-c:a", "ac3", "-ac:a:0", "6", "-ac:a:1", "2", "-c:s", "srt",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fra", "-metadata:s:s:0", "language=eng")
 	m.FFmpeg(append(args, m.Path(name))...)
 }
 

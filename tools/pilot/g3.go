@@ -196,6 +196,10 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		if err != nil {
 			return gate.row(), scanTexts, err
 		}
+		if out.Reason == "film-too-short" {
+			// A set-up error, never a failure of the deployment.
+			return gate.row(), scanTexts, fmt.Errorf("the recovery film ends before trial %d's start at %v plus a minute: make it longer (pilot fixtures -long) or lower --recovery-trials, --recovery-start or --recovery-spacing", trial, set.RecoveryStart+time.Duration(trial)*set.RecoverySpacing)
+		}
 		facts := trialFacts{AudioID: audioID, SubtitleID: subtitleID, SubtitleCue: set.SubtitleCue, Workers: set.Workers, Killed: killed}
 		if killed.Found {
 			text, err := readLogs(set.Logs)

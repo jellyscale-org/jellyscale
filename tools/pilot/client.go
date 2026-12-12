@@ -280,7 +280,9 @@ func (api *client) titleTracks(ctx context.Context, credential, titleID string) 
 // so a version holding only beside subtitles has nothing to pick.
 func pickTracks(version titleVersion) (audioID, subtitleID string, err error) {
 	for _, track := range version.Tracks {
-		if track.Kind == "audio" && audioID == "" {
+		// The last sound track: with several, not the default one, so a
+		// takeover that lost the pick plays the wrong sound.
+		if track.Kind == "audio" {
 			audioID = track.ID
 		}
 		if track.Kind == "subtitle" && track.Text && !track.Beside && subtitleID == "" {

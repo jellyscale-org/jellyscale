@@ -27,7 +27,8 @@ import (
 
 const (
 	sustainGate = 1.8
-	busyShare   = 0.85 // Of a cap, through the failing step, that names a bottleneck.
+	sustainHold = 20 * time.Minute // The gate's run; a shorter hold is a rehearsal.
+	busyShare   = 0.85             // Of a cap, through the failing step, that names a bottleneck.
 	userHZ      = 100.0
 )
 
@@ -311,15 +312,17 @@ func checkBaseline(baseline gateRow, workers int, basis sustainBasis) error {
 }
 
 // sustainVerdict reads the ratio of two workers' sustained count to one's
-// against the gate. A count that reached --max-streams is a floor: the
+// against the gate, only for a hold of the gate's full 20 minutes. A count that reached --max-streams is a floor: the
 // one-worker floor makes any ratio meaningless, the two-worker floor makes
 // it a floor too, which passes only if it already reaches the gate.
-func sustainVerdict(two, one int, twoHitMax, oneHitMax bool) (string, float64) {
+func sustainVerdict(two, one int, twoHitMax, oneHitMax bool, hold time.Duration) (string, float64) {
 	if one < 1 || oneHitMax {
 		return "incomparable", 0
 	}
 	ratio := float64(two) / float64(one)
 	switch {
+	case hold < sustainHold:
+		return "insufficient", ratio // Held less than the gate's 20 minutes: a ratio, never a verdict.
 	case ratio >= sustainGate:
 		return "pass", ratio
 	case twoHitMax:
@@ -459,7 +462,7 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		if set.Workers == 1 {
 			two, one, twoMax, oneMax = one, two, oneMax, twoMax
 		}
-		verdict, ratio := sustainVerdict(two, one, twoMax, oneMax)
+		verdict, ratio := sustainVerdict(two, one, twoMax, oneMax, set.Duration)
 		row.Verdict = verdict
 		if verdict != "incomparable" {
 			row.Ratio = &ratio

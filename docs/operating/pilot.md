@@ -152,7 +152,9 @@ when the streams' media or quality differ. The row carries both absolute
 counts and two workers against one as a ratio against 1.8×, with workers
 and caps beside every number. A count that reached `--max-streams` is a
 floor: a one-worker floor makes the ratio incomparable, and a two-worker
-floor below 1.8× is **insufficient**.
+floor below 1.8× is **insufficient**. A hold shorter than the gate's 20
+minutes reports the ratio with the verdict `insufficient`, never `pass` or
+`miss`.
 
 The bottleneck is read over the whole run. Every second the runner reads
 each worker's process tree, counting the time of ffmpeg processes that
@@ -172,8 +174,10 @@ whose cues cover the whole film). Each trial plays a forced re-encode: the
 statement names the version's as-it-is picture as one the player cannot
 play. Each trial starts `--recovery-spacing` further into the film, so it
 finds film no earlier trial made. It plays until the player's buffer ahead
-is within `--frontier`, which means it is near what the job has made. The
-runner then finds the current holder in the `--log`: the last host start
+is within `--frontier`, which in practice is at its first frame; whether the
+player was really near what the job had made is shown afterwards, by a
+stall after the kill and the takeover in the log, never assumed. The runner
+then finds the current holder in the `--log`: the last host start
 (never a helper's) of a job queued for or joined by that playback, with no
 ended, interrupted or failed record after it. It must be a re-encode. The
 runner kills that holder and stamps the moment the kill was issued.
@@ -233,13 +237,26 @@ kill is covered by buffer. On a fast host most trials are reported apart
 (`frontier-not-reached`, `buffer-covered`). Real G3 samples come only from
 the reference deployment, with real films and loaded workers.
 
+F5 is made at the long length (`pilot fixtures -long`, 25 minutes by
+default), which at the default start and spacing holds about 12 trials: a
+few reported apart can leave fewer than ten samples in one run. A trial
+whose start leaves less than a minute of film stops the run as a set-up
+error.
+
+Devserver flags used by the gates: `-workers N`, `-worker-cpu CORES` (each
+worker in a `systemd-run` scope with that CPUQuota), `-films DIR` (serve a
+folder, such as the fixture matrix, read only, instead of the invented
+films), and `-rig-slow-worker` (below). Devserver restarts a worker that
+ended after a 30 s back-off.
+
 `tools/devserver -rig-slow-worker` is a test rig for the runner, never
 evidence. It pins each worker to one CPU while telling it it has four
 (`GOMAXPROCS=4`), so it deliberately misstates capacity to the server: the
 server admits a re-encode that the worker then makes near real time, and a
 kill stalls the player. It exists to exercise the G3 logic end to end:
 verified takeover, a real stall, and timing from the kill. The runner reads
-the rig's line from the `--log` and labels the run "rig: forced frontier,
+the rig's marker, which devserver prints on every worker's `pid=` line,
+from the `--log` and labels the run "rig: forced frontier,
 not exit evidence" in `results.json` and the summary. Under the rig, G3's
 verdict is only `rig-validated` (at least one sample, no failure) or
 `rig-failed`, never `pass` or `miss`, and G2 is `invalid`.

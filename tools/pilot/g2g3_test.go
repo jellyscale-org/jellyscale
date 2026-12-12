@@ -127,7 +127,7 @@ func TestWorkerProcessKillsOnlyWhatDevserverStarted(t *testing.T) {
 	if got := workerProcess(entries, startedProcess{PID: 200}); got != 0 {
 		t.Errorf("a pid line with no start time resolved to %d, want none", got)
 	}
-	pids := workerPIDs(recoveryLog + "worker-1 pid=4200 start=9100\n")
+	pids := workerPIDs(recoveryLog + "worker-1 pid=4200 start=9100 rig-slow-worker: on\n")
 	if pids["worker-1"] != (startedProcess{PID: 4200, Start: "9100"}) || pids["worker-2"].PID != 4102 {
 		t.Errorf("pids are %v, want the newest line per label with its start time", pids)
 	}
@@ -335,8 +335,11 @@ func TestSustainVerdictReadsTwoAgainstOne(t *testing.T) {
 		{9, 5, false, true, "incomparable"},
 		{4, 0, false, false, "incomparable"},
 	}
+	if got, _ := sustainVerdict(9, 5, false, false, 3*time.Minute); got != "insufficient" {
+		t.Errorf("a 3-minute hold at 1.8: %s, want insufficient (the gate holds 20 minutes)", got)
+	}
 	for _, each := range cases {
-		if got, _ := sustainVerdict(each.two, each.one, each.twoMax, each.oneMax); got != each.want {
+		if got, _ := sustainVerdict(each.two, each.one, each.twoMax, each.oneMax, sustainHold); got != each.want {
 			t.Errorf("%d against %d (max %t/%t): %s, want %s", each.two, each.one, each.twoMax, each.oneMax, got, each.want)
 		}
 	}
@@ -415,8 +418,8 @@ func TestPickTracksChoosesSoundAndInFileText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if audio != "a0" || subtitle != "s-inside" {
-		t.Errorf("picks are %q/%q, want the first sound and the in-file text", audio, subtitle)
+	if audio != "a1" || subtitle != "s-inside" {
+		t.Errorf("picks are %q/%q, want the last (not the default) sound and the in-file text", audio, subtitle)
 	}
 	besideOnly := titleVersion{Tracks: []trackInfo{{ID: "a0", Kind: "audio"}, {ID: "s-beside", Kind: "subtitle", Text: true, Beside: true}}}
 	if _, _, err := pickTracks(besideOnly); err == nil {

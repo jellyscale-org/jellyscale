@@ -174,6 +174,8 @@ window.pilotRecover = async function pilotRecover(job) {
     out.selectedAudio = playback.selectedAudioTrackId || "";
     out.selectedSubtitle = playback.selectedSubtitleTrackId || "";
     if (out.delivery !== "hls") { out.reason = "not-hls"; await cleanup(); return out; }
+    // A trial needs film after its start: a frontier, a kill, a resume.
+    if (playback.lengthMs && job.startMs + 60000 > playback.lengthMs) { out.reason = "film-too-short"; await cleanup(); return out; }
     if (!window.Hls) { out.reason = "hls-unavailable"; await cleanup(); return out; }
     const subtitleSent = (playback.subtitles || []).find((each) => each.delivery === "webvtt" && each.link);
     const cuesBefore = subtitleSent ? await fetchCues(subtitleSent.link, 8) : [];
@@ -262,13 +264,17 @@ window.pilotRecover = async function pilotRecover(job) {
           if (end > start) track.addCue(new VTTCue(start, end, cue.text));
         }
         await Promise.race([new Promise((resolve) => track.addEventListener("cuechange", resolve, { once: true })), wait(1500)]);
+        // One reading: the cue the track presents and the time it is
+        // presented at. The cue is judged by its own span, and must be the
+        // cue the subtitle carried before the kill for that same span.
+        const at = film.currentTime;
         const shown = track.activeCues && track.activeCues.length > 0 ? track.activeCues[0] : null;
-        const at = mediaVersionMs(film.currentTime);
-        const expected = cuesBefore.find((cue) => cueVersionMs(cue.startMs) <= at && at < cueVersionMs(cue.endMs));
         if (shown) {
-          out.cueCovers = true;
           out.cueText = shown.text;
-          out.cueMatches = Boolean(expected && expected.text === shown.text);
+          out.cueCovers = shown.startTime <= at && at < shown.endTime;
+          const startMs = mediaVersionMs(shown.startTime);
+          const before = cuesBefore.find((cue) => Math.abs(cueVersionMs(cue.startMs) - startMs) < 50);
+          out.cueMatches = Boolean(before && before.text === shown.text);
         }
       }
       await wait(1000);

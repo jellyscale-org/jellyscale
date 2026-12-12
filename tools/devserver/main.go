@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -452,8 +453,11 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 		// the affinity gives one (worker-N on CPU N-1), and ffmpeg inherits it.
 		cpu := 0
 		if number, found := strings.CutPrefix(label, "worker-"); found {
-			fmt.Sscan(number, &cpu)
-			cpu--
+			parsed, err := strconv.Atoi(number)
+			if err != nil {
+				return nil, fmt.Errorf("worker label %q has no number", label)
+			}
+			cpu = parsed - 1
 		}
 		command = exec.CommandContext(ctx, "taskset", append([]string{"-c", fmt.Sprint(cpu)}, args...)...)
 		command.Env = append(env, "GOMAXPROCS=4")
@@ -470,7 +474,11 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	// tell this process from a later one the kernel gave the same pid. With
 	// -worker-cpu the pid is systemd-run's; the killer resolves the worker
 	// inside its scope from there.
-	fmt.Printf("%s pid=%d start=%s\n", label, command.Process.Pid, procStart(command.Process.Pid))
+	rig := ""
+	if role == "worker" && set.rigSlow {
+		rig = " " + rigMarker // On every pid line a kill needs, so no rig run goes unlabelled.
+	}
+	fmt.Printf("%s pid=%d start=%s%s\n", label, command.Process.Pid, procStart(command.Process.Pid), rig)
 	ready := make(chan string, 1)
 	go func() {
 		address := ""
