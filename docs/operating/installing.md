@@ -91,13 +91,13 @@ You also provide:
 - A host name of jellyscale's own, its TLS certificate, and an ingress controller as the cluster's default class. The controller must not rewrite paths or cache `/api`, and must pass the headers [sign-in.md](sign-in.md#addresses-https-and-reverse-proxies) lists unchanged.
 - For `filesystem`: a PersistentVolume named `jellyscale-films` for your films share, `ReadOnlyMany`, with `persistentVolumeReclaimPolicy: Retain`; and a default storage class that offers `ReadWriteMany`, for made files.
 - For `s3`: a films bucket with a key that may only read and list it, and a made bucket with a key that may read and write it.
-- The server image, built with `docker build --target jellyscale` from the commit you install and pushed where your cluster pulls from. Note its digest.
+- The pilot server image, built, pushed where your cluster pulls from and recorded by digest as [The pilot image and its digest](backup-restore-and-removal.md#the-pilot-image-and-its-digest) says.
 
 These manifests don't serve Octave Web. To serve it, run your Octave Web release and add a `/` path for it to the Ingress, as [Routing](#routing) says.
 
 ### Deploy
 
-1. Copy `deploy/kustomize/` from the commit you install, and replace every placeholder (`grep -rn example deploy/kustomize` lists them): the host in `base/ingress.yaml`; in your overlay's `jellyscale.conf`, `publicAddress`, the `identity.` keys and, for `s3`, each location's endpoint, bucket and region; in its `kustomization.yaml`, the image's name and digest.
+1. Copy `deploy/kustomize/`, and replace every placeholder (`grep -rn example deploy/kustomize` lists them): the host in `base/ingress.yaml`; in your overlay's `jellyscale.conf`, `publicAddress`, the `identity.` keys and, for `s3`, each location's endpoint, bucket and region; in its `kustomization.yaml`, the image's name and the digest you recorded.
 2. Make the namespace and the secrets. Keep the seal key in your secret store as well, apart from your backups.
 
    ```sh
@@ -139,7 +139,7 @@ Then sign in on Octave Web, as step 3 says.
 
 ### Remove
 
-Back up first if you may want the instance back ([Back up](backup-restore-and-removal.md#back-up)), then remove it as [Remove an instance](backup-restore-and-removal.md#remove-an-instance) says. With these manifests, steps 1 and 2, and step 3 for `filesystem`, are:
+Back up first if you may want the instance back ([Back up](backup-restore-and-removal.md#back-up)), then remove it as [Remove an instance](backup-restore-and-removal.md#remove-an-instance) says. With these manifests, steps 1, 2 and 4, and step 3 for `filesystem`, are:
 
 ```sh
 kubectl delete -k deploy/kustomize/overlays/filesystem    # or overlays/s3: the roles, the Ingress, the database and its volume, the made volume
