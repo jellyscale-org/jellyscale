@@ -7,15 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"jellyscale/internal/testenv/servertest"
 )
 
 // A copy whose job fails for a reason that is not its film's (here the film
 // was moved away while it played) ends its playback; Play then says the
-// server can't convert now, and once the film is back and a while has passed,
-// tries again. The film is never refused as one the device can't play.
+// server can't convert now, and once the film is back and the failure memory
+// has expired, tries again. The film is never refused as one the device
+// can't play.
 func TestACopyThatFailsForAReasonNotItsFilmsIsTriedAgain(t *testing.T) {
 	const key = "Loud Tide (2004).mkv"
 	deploy := started(t, map[string][]byte{key: surround(t, ".mkv", "maroon", 6)})
@@ -33,7 +33,9 @@ func TestACopyThatFailsForAReasonNotItsFilmsIsTriedAgain(t *testing.T) {
 	if err := os.Rename(away, film); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(failureMemory)
+	// Age the failed job past the engine's 30 s failure memory, so Play
+	// tries again without waiting on the runner's clock.
+	deploy.sql(`UPDATE transcode_jobs SET ended_at = now() - interval '1 minute' WHERE state = 'failed'`)
 	again := deploy.playedConverted(request)
 	if got := deploy.segment(again, "p/init.mp4"); got.status != http.StatusOK {
 		t.Errorf("a segment once the film is back: %d %s", got.status, got.body)

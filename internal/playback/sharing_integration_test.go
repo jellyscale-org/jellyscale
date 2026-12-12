@@ -484,7 +484,10 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 	if got := deploy.report(deploy.credential, playing.ID, 0); got.status != http.StatusNoContent {
 		t.Fatalf("initial report: %d %s", got.status, got.body)
 	}
-	// Stop ffmpeg so no further segments are made while waiting past both silence (3 s) and the 20 s fall-behind window.
+	// Stop ffmpeg so no further segments are made, then age the last report
+	// past the 3 s silence and the made anchor past the 20 s fall-behind
+	// window, so both ends are already reached when the late report is
+	// judged and the absence checks below cannot run before the window.
 	pids := childFFmpegPIDs(deploy.worker.PID())
 	for _, pid := range pids {
 		_ = syscall.Kill(pid, syscall.SIGSTOP)
@@ -494,7 +497,9 @@ func TestReportAfterSilentEndAnswersPlaybackEndedAndWritesNoFallBehindRecord(t *
 			_ = syscall.Kill(pid, syscall.SIGCONT)
 		}
 	})
-	time.Sleep(22 * time.Second)
+	deploy.sql(`UPDATE playbacks SET reported_at = now() - interval '1 minute',
+		made_at = now() - interval '1 minute', made_ms = COALESCE(made_ms, 0)
+		WHERE id = $1::uuid`, playing.ID)
 
 	wantRefused(t, "report after silent end", deploy.report(deploy.credential, playing.ID, 0),
 		http.StatusGone, "playback-ended", "play-again")
