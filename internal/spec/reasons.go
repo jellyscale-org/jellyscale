@@ -19,7 +19,17 @@ const (
 	// NoWorkerHoldsIt: no running worker, and no pair of workers for a
 	// shareable re-encode, could hold the job even with nothing else on them,
 	// so Play says machines-too-slow rather than busy.
-	NoWorkerHoldsIt             = "NoWorkerHoldsIt"
+	NoWorkerHoldsIt = "NoWorkerHoldsIt"
+	// NoWorkerWithFreeMemory and NoWorkerWithFreeScratch: a worker could hold the job empty, but the jobs it holds
+	// leave too little of its memory or scratch budget, so Play says machines-busy.
+	NoWorkerWithFreeMemory  = "NoWorkerWithFreeMemory"
+	NoWorkerWithFreeScratch = "NoWorkerWithFreeScratch"
+	// NoWorkerHasTheMemory and NoWorkerHasTheScratch: no worker's budget holds the job even with nothing on it, which
+	// waiting does not change.
+	NoWorkerHasTheMemory  = "NoWorkerHasTheMemory"
+	NoWorkerHasTheScratch = "NoWorkerHasTheScratch"
+	// JobNotPriced: the job's memory or scratch cannot be priced from its spec, so it is refused, never admitted.
+	JobNotPriced                = "JobNotPriced"
 	StoreCannotKeepUp           = "StoreCannotKeepUp"
 	TranscodeStoreMismatch      = "TranscodeStoreMismatch"
 	RememberedFailure           = "RememberedFailure"
@@ -37,7 +47,7 @@ func Reasons() []string {
 		"SecondaryAudioNotSupported", "VideoProfileNotSupported", "VideoLevelNotSupported", "VideoResolutionNotSupported",
 		"InterlacedVideoNotSupported", "AudioChannelsNotSupported", "ContainerBitrateExceedsLimit", "VideoRangeTypeNotSupported",
 		KeyframeIndexUnusable, BitrateUnknownUnderCap, VideoRangeNotCopyable, VideoRangeUnknown,
-		NoWorkerRunning, NoWorkerWithFreeCores, NoWorkerHoldsIt, StoreCannotKeepUp, TranscodeStoreMismatch, RememberedFailure,
+		NoWorkerRunning, NoWorkerWithFreeCores, NoWorkerHoldsIt, NoWorkerWithFreeMemory, NoWorkerWithFreeScratch, NoWorkerHasTheMemory, NoWorkerHasTheScratch, JobNotPriced, StoreCannotKeepUp, TranscodeStoreMismatch, RememberedFailure,
 		WorkersAtCopyBound, NoWorkerOfThisOutputVersion, NoTranscodeStore, NoProbedDuration,
 	}
 }

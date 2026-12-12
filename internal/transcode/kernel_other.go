@@ -17,3 +17,8 @@ func (k *osKernel) Readable() error { return errNoScheduler }
 func (k *osKernel) Allotment() float64 { return float64(runtime.GOMAXPROCS(0)) }
 
 func (k *osKernel) Demand([]int) (float64, error) { return 0, errNoScheduler }
+
+// Memory and FreeSpace are unread here: the worker's budgets are 0 and it says so, unless they are set.
+func (k *osKernel) Memory() int64 { return 0 }
+
+func (k *osKernel) FreeSpace(string) int64 { return 0 }

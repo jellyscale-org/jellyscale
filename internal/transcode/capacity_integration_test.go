@@ -107,13 +107,13 @@ func fourSecondKeyframes() (ticks []int64) {
 // the test ends: the tests run longer than the 10 seconds a node counts for.
 func (r *rig) addNode(t *testing.T, id string, cores float64, version int) {
 	t.Helper()
-	r.insertNodeRow(t, id, version, "INSERT INTO transcode_nodes (id, roles, cores, output_version) VALUES ($1, 'worker', "+strconv.FormatFloat(cores, 'f', -1, 64)+", $2)")
+	r.insertNodeRow(t, id, version, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, cores, output_version) VALUES (1099511627776, 1099511627776, $1, 'worker', "+strconv.FormatFloat(cores, 'f', -1, 64)+", $2)")
 }
 
 // addOldNode is a worker of the release before: slots, and no cores.
 func (r *rig) addOldNode(t *testing.T, id string, slots, version int) {
 	t.Helper()
-	r.insertNodeRow(t, id, version, "INSERT INTO transcode_nodes (id, roles, slots, output_version) VALUES ($1, 'worker', "+strconv.Itoa(slots)+", $2)")
+	r.insertNodeRow(t, id, version, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, slots, output_version) VALUES (1099511627776, 1099511627776, $1, 'worker', "+strconv.Itoa(slots)+", $2)")
 }
 
 func (r *rig) insertNodeRow(t *testing.T, id string, version int, insert string) {
@@ -140,7 +140,7 @@ func (r *rig) insertNodeRow(t *testing.T, id string, version int, insert string)
 // addDeadNode is a worker that was last seen a minute ago.
 func (r *rig) addDeadNode(t *testing.T, id string, cores float64) {
 	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (id, roles, cores, seen_at) VALUES ($1, 'worker', "+strconv.FormatFloat(cores, 'f', -1, 64)+", now() - interval '1 minute')", id); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, cores, seen_at) VALUES (1099511627776, 1099511627776, $1, 'worker', "+strconv.FormatFloat(cores, 'f', -1, 64)+", now() - interval '1 minute')", id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -716,7 +716,7 @@ func TestAFailingOverJobIsNotStartedOverAWorkersCores(t *testing.T) {
 	r.worker(t, func(w *Worker) { survivor, w.Cores, w.NoHelpers = w, 4, true })
 	r.running(t, "hdr4k", survivor.ID) // Its own 3.2 cores, held.
 	spec := r.costSpec(t, "hdr4k")
-	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (id, roles, cores, locked) VALUES ('dead', 'worker', 4, true)"); err != nil {
+	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, cores, locked) VALUES (1099511627776, 1099511627776, 'dead', 'worker', 4, true)"); err != nil {
 		t.Fatal(err)
 	}
 	failing := r.addJob(t, spec, "running", "dead", false, 0)

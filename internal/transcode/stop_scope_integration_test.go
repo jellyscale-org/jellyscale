@@ -204,8 +204,8 @@ func newRigForRace(t *testing.T) *rig {
 	// Stop can race the move. A real cluster has a worker; this race is only
 	// about what a Stop cancels. Its seen_at is ahead so the row stays counted
 	// for all 200 rounds, as a worker's heartbeat would keep it.
-	r.exec(t, `INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version)
-		VALUES ('race-worker', 'worker', 4, now() + interval '1 hour', $1)`, playback.OutputVersion)
+	r.exec(t, `INSERT INTO transcode_nodes (id, roles, cores, seen_at, output_version, memory_budget, scratch_budget)
+		VALUES ('race-worker', 'worker', 4, now() + interval '1 hour', $1, 1099511627776, 1099511627776)`, playback.OutputVersion)
 	return r
 }
 

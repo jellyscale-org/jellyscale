@@ -173,7 +173,9 @@ func newRig(t *testing.T, options ...rigOption) *rig {
 	deploy.lines = append(deploy.lines,
 		"location.films.kind = disk", "location.films.path = "+deploy.films,
 		"location.made.kind = disk", "location.made.path = "+t.TempDir(),
-		"made.location = made")
+		"made.location = made",
+		// Worker budgets of their own, so that what a check admits is the same on any host, with a memory limit or none.
+		"worker.memory = 65536", "worker.scratch = 1048576")
 	for _, option := range options {
 		option(deploy)
 	}

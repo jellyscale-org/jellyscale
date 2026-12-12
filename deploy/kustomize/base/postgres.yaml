@@ -1,0 +1,22 @@
+# One Postgres instance, run by the CloudNativePG operator (a prerequisite). It is
+# not highly available: while it is down, jellyscale is down.
+# The operator makes the secrets jellyscale-db-app (password) and jellyscale-db-ca (ca.crt).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: jellyscale-db
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.4-minimal-trixie@sha256:2cf8d1c297265331b8a81aefe5b7b397ddbb836e15eaa953543f6190e8dabf98
+  bootstrap:
+    initdb:
+      database: jellyscale
+      owner: jellyscale
+  storage:
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi

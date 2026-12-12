@@ -1,0 +1,27 @@
+# Films in an S3-compatible bucket, read with a read-only key; made files in a
+# bucket of their own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: jellyscale
+
+resources:
+  - ../../base
+
+configMapGenerator:
+  - name: jellyscale-config
+    files:
+      - jellyscale.conf
+
+patches:
+  - path: locations.yaml
+    target:
+      kind: Deployment
+      name: jellyscale-(worker|stream)
+
+# The image the repository's Dockerfile builds, pushed where your cluster pulls from.
+# Pin it by digest.
+images:
+  - name: jellyscale
+    newName: registry.example.org/jellyscale
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

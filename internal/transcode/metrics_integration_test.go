@@ -195,7 +195,7 @@ func TestReapsAreCounted(t *testing.T) {
 	if counterValue(t, workers) != workersBefore || counterValue(t, jobs) != jobsBefore {
 		t.Fatal("a look at a healthy cluster counted a reap")
 	}
-	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ('dead-x', 'worker', '', 2, true)`); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, 'dead-x', 'worker', '', 2, true)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version)
@@ -389,7 +389,7 @@ func TestAWorkerReapedByItsOwnLookIsCounted(t *testing.T) {
 	ctx := context.Background()
 	workers := reaped.WithLabelValues("workers")
 	w := &Worker{ID: "lost-lock", Pool: r.pool, Log: r.log}
-	r.exec(t, `INSERT INTO transcode_nodes (id, roles, store, slots, locked) VALUES ($1, 'worker', '', 2, true)`, w.ID)
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, locked) VALUES (1099511627776, 1099511627776, $1, 'worker', '', 2, true)`, w.ID)
 	before := counterValue(t, workers)
 	// A node is forgotten on a second look, half a grace after the first found it dead.
 	if w.lookForTheDead(ctx) {

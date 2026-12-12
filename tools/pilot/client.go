@@ -1,0 +1,595 @@
+// The pilot's client of a deployment: a signed-in device's credential kept
+// in a file outside the repository, the films and titles it may see, Play,
+// reports and ends, and the one TV sign-in that earns the credential. It is
+// a program of its own: nothing in it is part of the server, and it never
+// prints a credential, a link or a title it was given to measure.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// credentialFileToken is a device credential as the token file keeps it: one
+// line of text, nothing else.
+func loadToken(path string) (string, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(string(body))
+	if token == "" {
+		return "", fmt.Errorf("the token file %s is empty", path)
+	}
+	return token, nil
+}
+
+// storeToken writes token to path alone, readable only by its owner, replaced
+// whole so no earlier credential survives beside it.
+func storeToken(path, token string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".token-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func randomVerifier() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// challengeFor is the PKCE S256 challenge of verifier, as a TV sign-in asks.
+func challengeFor(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// client talks to one deployment at target with one device's credential at a
+// time: the credential travels in the Authorization header of each call, and
+// nowhere else, least of all in anything the pilot writes down. Every JSON
+// answer it reads is kept — the run's leak scan reads them all, refusal
+// bodies included — and no body is ever written out.
+type client struct {
+	target   string
+	http     *http.Client
+	bodies   []string
+	refusals []string
+}
+
+// capture keeps one answer body for the leak scan, bounded so a long run
+// cannot grow it without limit. Refusals are kept apart: they are what a
+// viewer could be shown, so titles are scanned for in them alone.
+func (api *client) capture(body []byte) {
+	if len(body) == 0 || len(api.bodies) >= 1024 {
+		return
+	}
+	text := string(body)
+	if len(text) > 8192 {
+		text = text[:8192]
+	}
+	api.bodies = append(api.bodies, text)
+	var refused refusal
+	if json.Unmarshal(body, &refused) == nil && refused.Reason != "" {
+		api.refusals = append(api.refusals, text)
+	}
+}
+
+// answerBodies is everything the client read, for the leak scan.
+func (api *client) answerBodies() []string { return api.bodies }
+
+// refusalBodies is every refusal body the client read, for the leak scan.
+func (api *client) refusalBodies() []string { return api.refusals }
+
+func newClient(target string) *client {
+	return &client{
+		target: strings.TrimSuffix(target, "/"),
+		http: &http.Client{
+			Timeout:       2 * time.Minute,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
+// refusal is the server's one refusal shape: a reason and what to do.
+type refusal struct {
+	Reason string `json:"reason"`
+	Action string `json:"action"`
+}
+
+// answer is one server reply: its status and its body decoded as asked.
+type answer struct {
+	status int
+	reason string
+	body   []byte
+}
+
+// plainRequestError removes the address from a request error. Go's *url.Error
+// carries the whole URL, and a playback link in a URL is the permission to
+// fetch media: it must never reach a detail, a log or a published result.
+// What remains is the operation and the cause, which is enough to diagnose a
+// refusal without naming what was refused.
+func plainRequestError(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return fmt.Errorf("%s: %s", failed.Op, failed.Err)
+	}
+	return err
+}
+
+// send makes one request at path with credential (empty for none) and an
+// optional JSON body, and reads the whole answer. The body is data for the
+// caller to decode; a refusal's reason is lifted out and its raw text kept
+// only in body, for the leak scan, never printed.
+func (api *client) send(ctx context.Context, method, path, credential string, payload any) (answer, error) {
+	var reader io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return answer{}, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, api.target+path, reader)
+	if err != nil {
+		return answer{}, plainRequestError(err)
+	}
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if credential != "" {
+		request.Header.Set("Authorization", "Bearer "+credential)
+	}
+	response, err := api.http.Do(request)
+	if err != nil {
+		return answer{}, plainRequestError(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return answer{}, plainRequestError(err)
+	}
+	got := answer{status: response.StatusCode, body: body}
+	var refused refusal
+	if json.Unmarshal(body, &refused) == nil && refused.Reason != "" {
+		// Only a contract reason is admitted anywhere; the raw body is
+		// kept for the leak scan and read by nothing else.
+		got.reason = sanitizeRefusal(refused.Reason)
+	}
+	// Credential-delivery answers are not captured: they carry the new
+	// credential to its owner by design, and scanning them could only ever
+	// find that. Every other JSON answer is kept for the leak scan.
+	deliversCredential := strings.Contains(path, "/tv-sign-ins/finish") ||
+		(method == http.MethodPost && path == "/api/v1/devices")
+	if !deliversCredential && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+		api.capture(body)
+	}
+	return got, nil
+}
+
+// filmEntry is one film of the Films list, as the pilot needs it.
+type filmEntry struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type filmPage struct {
+	Films []filmEntry `json:"films"`
+	Next  *string     `json:"next"`
+}
+
+// films lists every film the credential may see, following the list's cursor.
+func (api *client) films(ctx context.Context, credential string) ([]filmEntry, error) {
+	var all []filmEntry
+	cursor := ""
+	for {
+		path := "/api/v1/films?sort=name&limit=200"
+		if cursor != "" {
+			path += "&from=" + url.QueryEscape(cursor)
+		}
+		got, err := api.send(ctx, http.MethodGet, path, credential, nil)
+		if err != nil {
+			return nil, err
+		}
+		if got.status != http.StatusOK {
+			return nil, fmt.Errorf("listing films: status %d (%s)", got.status, got.reason)
+		}
+		var page filmPage
+		if err := json.Unmarshal(got.body, &page); err != nil {
+			return nil, fmt.Errorf("listing films: %w", err)
+		}
+		all = append(all, page.Films...)
+		if page.Next == nil || *page.Next == "" {
+			return all, nil
+		}
+		cursor = *page.Next
+	}
+}
+
+// trackInfo is one track of one version, as getTitle gives it: only what a
+// pick needs.
+type trackInfo struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Codec  string `json:"codec"`
+	Text   bool   `json:"text"`
+	Beside bool   `json:"beside"`
+}
+
+type titleVersion struct {
+	ID     string      `json:"id"`
+	State  string      `json:"state"`
+	Tracks []trackInfo `json:"tracks"`
+}
+
+type titleDetails struct {
+	Versions []titleVersion `json:"versions"`
+}
+
+// titleTracks lists, for each version of titleID, the tracks a pick may name.
+func (api *client) titleTracks(ctx context.Context, credential, titleID string) ([]titleVersion, error) {
+	got, err := api.send(ctx, http.MethodGet, "/api/v1/titles/"+titleID, credential, nil)
+	if err != nil {
+		return nil, err
+	}
+	if got.status != http.StatusOK {
+		return nil, fmt.Errorf("reading the title: status %d (%s)", got.status, got.reason)
+	}
+	var details titleDetails
+	if err := json.Unmarshal(got.body, &details); err != nil {
+		return nil, fmt.Errorf("reading the title: %w", err)
+	}
+	return details.Versions, nil
+}
+
+// pickTracks chooses the recovery gate's picks on one version: its first
+// sound track, and its first text subtitle inside the file — a beside-file
+// subtitle cannot be picked (the server refuses it rather than substitute),
+// so a version holding only beside subtitles has nothing to pick.
+func pickTracks(version titleVersion) (audioID, subtitleID string, err error) {
+	for _, track := range version.Tracks {
+		// The last sound track: with several, not the default one, so a
+		// takeover that lost the pick plays the wrong sound.
+		if track.Kind == "audio" {
+			audioID = track.ID
+		}
+		if track.Kind == "subtitle" && track.Text && !track.Beside && subtitleID == "" {
+			subtitleID = track.ID
+		}
+	}
+	if audioID == "" {
+		return "", "", fmt.Errorf("the film has no audio track to pick")
+	}
+	if subtitleID == "" {
+		return "", "", fmt.Errorf("the film has no text subtitle inside it to pick")
+	}
+	return audioID, subtitleID, nil
+}
+
+// deviceStatement is what a player that goes through the pilot says it can
+// play, as a phone-shaped statement with both deliveries.
+func deviceStatement(delivery []string) map[string]any {
+	return map[string]any{
+		"delivery": delivery,
+		"file": map[string]any{
+			"containers":   []string{"mp4", "mkv", "mov"},
+			"choosesAudio": true,
+			"subtitles":    []string{"subrip", "ass", "hdmv_pgs_subtitle"},
+		},
+		"video": []map[string]any{{
+			"codec": "h264", "profiles": []string{"constrained-baseline", "baseline", "main", "high"}, "maxLevel": 52,
+			"maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false, "ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{},
+		}},
+		"audio": []map[string]any{
+			{"codec": "aac", "maxChannels": 2},
+			{"codec": "ac3", "maxChannels": 6},
+		},
+	}
+}
+
+// sentTrack is one track as a Play answer sent it; its Link, where the
+// delivery is webvtt, is a media link and travels only in memory.
+type sentTrack struct {
+	TrackID  string `json:"trackId"`
+	Delivery string `json:"delivery"`
+	Link     string `json:"link"`
+}
+
+// playback is what the pilot keeps of one Play answer.
+type playback struct {
+	ID               string      `json:"id"`
+	Link             string      `json:"link"`
+	Delivery         string      `json:"delivery"`
+	StartMs          int64       `json:"startMs"`
+	LengthMs         int64       `json:"lengthMs"`
+	FileStart        int64       `json:"fileStartMs"`
+	StreamStart      int64       `json:"streamStartMs"`
+	SelectedAudio    string      `json:"selectedAudioTrackId"`
+	SelectedSubtitle string      `json:"selectedSubtitleTrackId"`
+	Subtitles        []sentTrack `json:"subtitles"`
+	ReportEveryMs    int64       `json:"reportEveryMs"`
+}
+
+// play asks to play titleID, at startMs when given, as a player with the
+// delivery paths named. A refusal comes back as its reason, not an error:
+// the gates count it, they do not stop for it.
+func (api *client) play(ctx context.Context, credential, titleID string, startMs *int64, delivery []string) (playback, string, int, error) {
+	return api.playWithPicks(ctx, credential, titleID, startMs, delivery, "", "")
+}
+
+// playWithPicks is play with the viewer's track picks named: empty strings
+// keep the server's defaults, as play asks.
+func (api *client) playWithPicks(ctx context.Context, credential, titleID string, startMs *int64, delivery []string, audioTrackID, subtitleTrackID string) (playback, string, int, error) {
+	payload := map[string]any{"titleId": titleID, "device": deviceStatement(delivery)}
+	if startMs != nil {
+		payload["startMs"] = *startMs
+	}
+	if audioTrackID != "" {
+		payload["audioTrackId"] = audioTrackID
+	}
+	if subtitleTrackID != "" {
+		payload["subtitleTrackId"] = subtitleTrackID
+	}
+	got, err := api.send(ctx, http.MethodPost, "/api/v1/playbacks", credential, payload)
+	if err != nil {
+		return playback{}, "", 0, err
+	}
+	if got.status != http.StatusCreated {
+		reason := got.reason
+		if reason == "" {
+			reason = fmt.Sprintf("status-%d", got.status)
+		}
+		return playback{}, reason, got.status, nil
+	}
+	var started playback
+	if err := json.Unmarshal(got.body, &started); err != nil {
+		return playback{}, "", got.status, err
+	}
+	return started, "", got.status, nil
+}
+
+// report tells the server where credential's playback reached, and waits for
+// its acknowledgement: 204 keeps the playback live and keeps the place.
+func (api *client) report(ctx context.Context, credential, playbackID string, positionMs int64, paused bool) (string, int, error) {
+	got, err := api.send(ctx, http.MethodPost, "/api/v1/playbacks/"+playbackID+"/reports", credential,
+		map[string]any{"positionMs": positionMs, "paused": paused})
+	if err != nil {
+		return "", 0, err
+	}
+	if got.status == http.StatusNoContent {
+		return "", got.status, nil
+	}
+	return got.reason, got.status, nil
+}
+
+// end ends one playback of credential's. Its answer says little and the
+// pilot asks for nothing more.
+func (api *client) end(ctx context.Context, credential, playbackID string) {
+	got, err := api.send(ctx, http.MethodDelete, "/api/v1/playbacks/"+playbackID, credential, nil)
+	if err == nil && got.status != http.StatusNoContent && got.status != http.StatusOK {
+		// Best effort: an ended playback falls silent and ends anyway.
+		_ = got
+	}
+}
+
+// valid says whether credential is still a signed-in device's.
+func (api *client) valid(ctx context.Context, credential string) bool {
+	got, err := api.send(ctx, http.MethodGet, "/api/v1/me", credential, nil)
+	return err == nil && got.status == http.StatusOK
+}
+
+// currentDevice names the device carrying credential, from the signed-in
+// person's own device list: the one marked current. The list is kept for the
+// leak scan like every other answer.
+func (api *client) currentDevice(ctx context.Context, credential string) (string, error) {
+	got, err := api.send(ctx, http.MethodGet, "/api/v1/devices", credential, nil)
+	if err != nil {
+		return "", err
+	}
+	if got.status != http.StatusOK {
+		return "", fmt.Errorf("listing the pilot's devices: status %d (%s)", got.status, got.reason)
+	}
+	var list struct {
+		Devices []struct {
+			ID      string `json:"id"`
+			Current bool   `json:"current"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(got.body, &list); err != nil {
+		return "", err
+	}
+	for _, device := range list.Devices {
+		if device.Current {
+			return device.ID, nil
+		}
+	}
+	return "", fmt.Errorf("the device list did not name the current device")
+}
+
+// ensureToken gives the credential of the token file at path: the one kept
+// there while it still signs in, else a new TV sign-in's, approved by the
+// phone credential of approverPath when that file is given, else by a person
+// following the printed address. The credential itself is never shown.
+func (api *client) ensureToken(ctx context.Context, path, approverPath, deviceName string) (string, error) {
+	if token, err := loadToken(path); err == nil {
+		if api.valid(ctx, token) {
+			return token, nil
+		}
+		fmt.Printf("The credential in %s no longer signs in; signing in again.\n", path)
+	}
+	var approver string
+	if approverPath != "" {
+		loaded, err := loadToken(approverPath)
+		if err != nil {
+			return "", fmt.Errorf("reading the approver token: %w", err)
+		}
+		approver = loaded
+	}
+	token, err := api.tvSignIn(ctx, approver, deviceName)
+	if err != nil {
+		return "", err
+	}
+	if err := storeToken(path, token); err != nil {
+		return "", fmt.Errorf("keeping the new credential: %w", err)
+	}
+	fmt.Printf("Signed in as a TV device; its credential is only in %s.\n", path)
+	return token, nil
+}
+
+// tvStarted is a TV's code and where a person approves it.
+type tvStarted struct {
+	Code      string `json:"code"`
+	ApproveAt string `json:"approveAt"`
+	PollAfter int    `json:"pollAfter"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+// tvSignIn asks for a code, has it approved, and collects the credential the
+// approval earns. With approver (a phone credential) the pilot approves it
+// itself; without one it prints where a person approves it and polls.
+func (api *client) tvSignIn(ctx context.Context, approver, deviceName string) (string, error) {
+	verifier, err := randomVerifier()
+	if err != nil {
+		return "", err
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		started, err := api.tvStart(ctx, challengeFor(verifier), deviceName)
+		if err != nil {
+			return "", err
+		}
+		if approver != "" {
+			if err := api.tvApprove(ctx, approver, started.Code); err != nil {
+				return "", err
+			}
+		} else {
+			fmt.Printf("Approve the TV code %s at %s?code=%s in Octave Web or a phone app; it waits until %s.\n",
+				started.Code, started.ApproveAt, url.QueryEscape(started.Code), started.ExpiresAt)
+		}
+		token, ended, err := api.tvPoll(ctx, started, verifier)
+		if err != nil {
+			return "", err
+		}
+		if !ended {
+			return token, nil
+		}
+		// The code ended unapproved or uncollected: a TV starts again.
+		verifier, err = randomVerifier()
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("the TV sign-in code ended three times without approval")
+}
+
+func (api *client) tvStart(ctx context.Context, challenge, deviceName string) (tvStarted, error) {
+	got, err := api.send(ctx, http.MethodPost, "/api/v1/tv-sign-ins", "", map[string]any{
+		"app": "android-tv", "challenge": challenge, "name": deviceName,
+	})
+	if err != nil {
+		return tvStarted{}, err
+	}
+	if got.status != http.StatusCreated {
+		return tvStarted{}, fmt.Errorf("starting a TV sign-in: status %d (%s)", got.status, got.reason)
+	}
+	var started tvStarted
+	if err := json.Unmarshal(got.body, &started); err != nil {
+		return started, err
+	}
+	return started, nil
+}
+
+func (api *client) tvApprove(ctx context.Context, approver, code string) error {
+	path := "/api/v1/tv-approvals/" + url.PathEscape(code)
+	found, err := api.send(ctx, http.MethodGet, path, approver, nil)
+	if err != nil {
+		return err
+	}
+	if found.status != http.StatusOK {
+		return fmt.Errorf("finding the TV code to approve: status %d (%s)", found.status, found.reason)
+	}
+	done, err := api.send(ctx, http.MethodPost, path, approver, map[string]any{})
+	if err != nil {
+		return err
+	}
+	if done.status != http.StatusNoContent {
+		return fmt.Errorf("approving the TV sign-in: status %d (%s)", done.status, done.reason)
+	}
+	return nil
+}
+
+// tvPoll collects an approved code's credential, waiting pollAfter between
+// asks. ended says the code is over and a new one must be asked for. The
+// finish call may be held by the server for some seconds, so its client
+// waits longer than the answer ever takes: a timeout here is the pilot
+// giving up, never a measurement.
+func (api *client) tvPoll(ctx context.Context, started tvStarted, verifier string) (string, bool, error) {
+	pollAfter := time.Duration(started.PollAfter) * time.Second
+	if pollAfter <= 0 || pollAfter > 10*time.Second {
+		pollAfter = 5 * time.Second
+	}
+	for {
+		finishCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		got, err := api.send(finishCtx, http.MethodPost, "/api/v1/tv-sign-ins/finish", "", map[string]any{
+			"code": started.Code, "verifier": verifier,
+		})
+		cancel()
+		if err != nil {
+			return "", false, fmt.Errorf("collecting the TV sign-in: %w", err)
+		}
+		switch got.status {
+		case http.StatusCreated:
+			var device struct {
+				Credential string `json:"credential"`
+			}
+			if err := json.Unmarshal(got.body, &device); err != nil {
+				return "", false, err
+			}
+			if device.Credential == "" {
+				return "", false, fmt.Errorf("the approved TV sign-in gave no credential")
+			}
+			return device.Credential, false, nil
+		case http.StatusAccepted:
+			select {
+			case <-ctx.Done():
+				return "", false, ctx.Err()
+			case <-time.After(pollAfter):
+			}
+		case http.StatusUnauthorized:
+			return "", true, nil
+		default:
+			return "", false, fmt.Errorf("collecting the TV sign-in: status %d (%s)", got.status, got.reason)
+		}
+	}
+}

@@ -60,7 +60,9 @@ type Jobs struct {
 	Segments store.Store
 	// SegmentsURI is the name of Segments' location, for an error to name.
 	SegmentsURI string
-	Hub         *Hub
+	// Replica names this process in the log of a job it queues.
+	Replica string
+	Hub     *Hub
 	// QueueTimeout is how long a job may wait for a worker. WaitTimeout bounds
 	// a request. Zero means the defaults, 6 and 90 seconds.
 	QueueTimeout, WaitTimeout time.Duration
@@ -286,6 +288,12 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	// only while its lock is held, and writes nothing.
 	queue, hash := orDefault(j.QueueTimeout, queueTimeout), spec.Hash()
 	admission.Cost = spec.Cost()
+	job, err := capOf(spec)
+	admission.Memory, admission.Scratch = job.Memory, job.Scratch
+	if err != nil {
+		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
+		return admission, nil
+	}
 	if err := expireStale(ctx, j.Pool, queue); err != nil {
 		return admission, err
 	}
@@ -335,7 +343,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}
-			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, capOf(spec)))
+			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, job))
 			short = judged.Text
 		}
 		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
@@ -652,8 +660,9 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		var cost *float64
 		var spec []byte
 		var queued bool
-		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, CASE WHEN cost IS NULL THEN spec END
-			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec)
+		var memory, scratch int64
+		err := tx.QueryRow(ctx, `SELECT state = 'queued' AND NOT helper, cost::float8, CASE WHEN cost IS NULL THEN spec END, memory, scratch
+			FROM transcode_jobs WHERE id = $1`, job).Scan(&queued, &cost, &spec, &memory, &scratch)
 		if err != nil || !queued {
 			return err
 		}
@@ -671,7 +680,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		if err != nil {
 			return err
 		}
-		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash}, true)
+		preempted, err = preemptHelpers(ctx, tx, nodes, jobs, capJob{ID: job, Cost: c, Copy: copied, Whole: whole, Spec: hash, Memory: memory, Scratch: scratch}, true)
 		return err
 	})
 	if preempted {
@@ -680,9 +689,10 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 	return err
 }
 
-// capOf is the spec as the ledger counts a job of it.
-func capOf(spec playback.Spec) capJob {
-	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash()}
+// capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
+func capOf(spec playback.Spec) (capJob, error) {
+	memory, scratch, err := spec.Price()
+	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch}, err
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {
@@ -713,7 +723,8 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		return 0, false, false, err
 	}
 	var id int64
-	var failure string
+	var failure, foundState string
+	var watched *int64 // The job the viewer's row named before this request.
 	created, preempted := false, false
 	err = pgx.BeginFunc(ctx, j.Pool, func(tx pgx.Tx) error {
 		// The helpers lock first, as insertHelper takes them, so that free cores
@@ -725,7 +736,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// what this inserts.
 		var stopped bool
 		var userID, deviceID string
-		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID)
+		err := tx.QueryRow(ctx, "SELECT stopped, user_id::text, device_id, job_id FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2 FOR SHARE", owner, hash).Scan(&stopped, &userID, &deviceID, &watched)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -735,10 +746,10 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// The init segment (n < 0) comes with any job's first segment. Prefer a
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
-		err = tx.QueryRow(ctx, `SELECT id FROM transcode_jobs WHERE spec_hash = $1
+		err = tx.QueryRow(ctx, `SELECT id, state FROM transcode_jobs WHERE spec_hash = $1
 			AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))
 			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
-			ORDER BY helper ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id)
+			ORDER BY helper ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id, &foundState)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -793,13 +804,16 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		}
 		// A waiting viewer takes room from helpers if needed, never from another
 		// viewer's own job.
-		job := capOf(spec)
+		job, err := capOf(spec)
+		if err != nil {
+			return FailedError{"the job cannot be priced: " + err.Error()}
+		}
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
 			return err
 		}
 		// The spec's generation, which a removal moves on only under the lock this holds.
-		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, generation)
-			VALUES ($1, $2, $3, $4, $4, $5, $6, `+currentGeneration("$1")+`) RETURNING id`, hash, raw, owner, start, version, spec.Cost()).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation)
+			VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`) RETURNING id`, hash, raw, owner, start, version, spec.Cost(), job.Memory, job.Scratch).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -811,8 +825,13 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 	if preempted {
 		Notify(ctx, j.Pool, preemptHint)
 	}
-	if created {
+	attrs := []any{"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", owner, "output_version", version}
+	switch {
+	case created:
 		Notify(ctx, j.Pool, jobHint)
+		j.log().Info("a conversion job was queued", append(attrs, "state", "queued", "start", start)...)
+	case watched == nil || *watched != id:
+		j.log().Info("a playback joined a conversion job", append(attrs, "state", jobStateWord(foundState))...)
 	}
 	return id, created, preempted, nil
 }

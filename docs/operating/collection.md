@@ -41,7 +41,7 @@ At most 128 files are used for a video, and 32 languages of an `.idx`; the repor
 
 **Every file is read for what it holds and nothing else.** A file that turns out to be a playlist or a manifest naming other files or addresses is not followed when it is read.
 
-**Every version changing at once,** as after a restore or a re-upload, means no film is ready until it has been checked. A check reads samples of the content and the file's description, which is small for most Matroska files, the whole index of an MP4, and the whole of any fonts a Matroska file carries.
+**Every version changing at once,** as after a restore or a re-upload, means no film is ready until it has been checked. A check reads samples of the content and the file's description, which is small for most Matroska files, the whole index of an MP4, and the whole of any fonts a Matroska file carries. Restoring a database backup does not by itself re-check untouched originals; the procedure is in [backup-restore-and-removal.md](backup-restore-and-removal.md).
 
 These are **estimates for 10,000 films, computed from measurements on synthetic files**, with one worker. "Transfer" assumes a 100 Mbit/s link to your storage. "Waiting on requests" assumes storage 100 ms away. The two run at the same time, so expect at least the longer one before the last film is ready.
 
@@ -153,7 +153,7 @@ A film or show that could be joined with two that name different identifiers is 
 
 A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns.
 
-A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too.
+A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too. A title you can't play still keeps your place in it: while a file is unchecked, Play answers `not-ready` (409, retry); when no file of the title is there, it answers `film-gone` (410, reload); and a media link that can't be checked answers `unavailable` (503, retry). These answers say only that the film cannot play just now. While the source stays away the film stays unplayable, and nothing here promises it will come back. Your place is kept through the scan that held the file and through a refused Play, and is there again if the title becomes playable.
 
 The report groups waiting files by what would end their wait. Files in a location that didn't answer wait for it to answer again, or for you to take it out of the configuration. Files in a folder that couldn't be read, or that couldn't be read themselves, wait for you to fix access. Files behind a skipped link wait for the files to be there without the link, or for you to take the location out of the configuration. Confirming files gone ends none of these waits.
 

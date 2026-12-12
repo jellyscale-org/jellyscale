@@ -169,6 +169,7 @@ type candidate struct {
 	version    collection.Version
 	copy       collection.Copy
 	refusal    Refusal // "" when it plays.
+	cause      cause   // Why it is refused, for the operator, when its reason alone doesn't say.
 	shown      string
 	conversion *conversion
 	picks      trackPicks
@@ -179,15 +180,17 @@ type candidate struct {
 var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
-// plays. A refused Play leaves nothing behind.
-func (service *Service) Start(ctx context.Context, who Who, request Request) (Started, error) {
+// plays. A refused Play leaves nothing behind but its line in the operator's log.
+func (service *Service) Start(ctx context.Context, who Who, request Request) (_ Started, err error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
+	var all []candidate
+	defer func() { logRefused(request, all, err) }()
 	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
 	if err != nil {
 		return Started{}, err
 	}
-	all, err := service.candidates(ctx, who, request, copies, checking)
+	all, err = service.candidates(ctx, who, request, copies, checking)
 	if err != nil {
 		return Started{}, err
 	}
@@ -211,6 +214,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 			return Started{}, err
 		}
 		if !alive {
+			all = []candidate{{version: chosen.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, CannotConvertNow
 		}
 	}
@@ -231,6 +235,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (St
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
 			hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start, chosen.version.LengthMs).Scan(&started.ID)
 	})
+	if err == nil {
+		service.logConversion(ctx, started.ID, request.TitleID, chosen, start)
+	}
 	started.Secret = secret
 	return started, err
 }
@@ -435,8 +442,8 @@ func (service *Service) startable(ctx context.Context, who Who, request Request,
 	if err != nil {
 		return err
 	}
-	refusal, err := service.admit(ctx, who, each.conversion, from)
-	each.refusal = refusal
+	refusal, why, err := service.admit(ctx, who, each.conversion, from)
+	each.refusal, each.cause = refusal, why
 	return err
 }
 
