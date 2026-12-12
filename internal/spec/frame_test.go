@@ -175,3 +175,19 @@ func TestAViewersCapSnapsToTheLargestBoxThatFitsWithHeadroom(t *testing.T) {
 		})
 	}
 }
+
+// The floor is the smallest cap a box holds: one less holds none.
+func TestTheCapFloorIsTheSmallestCapABoxHolds(t *testing.T) {
+	for _, audio := range []int64{192_000, 640_001} {
+		floor := CapFloor(audio)
+		if _, _, ok := CapBox(floor, audio); !ok {
+			t.Errorf("sound %d: the floor %d holds no box", audio, floor)
+		}
+		if _, _, ok := CapBox(floor-1, audio); ok {
+			t.Errorf("sound %d: one under the floor %d holds a box", audio, floor)
+		}
+	}
+	if floor := CapFloor(192_000); floor != 1_006_800 {
+		t.Errorf("the floor with 192 kbit/s AAC is %d, want 1006800", floor)
+	}
+}

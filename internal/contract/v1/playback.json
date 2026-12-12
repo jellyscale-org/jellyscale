@@ -26,10 +26,21 @@
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
-      "meaning": "This device can't play this film as it is, converted, or re-encoded, or not under the data cap Play asked for. A film whose conversion failed for its own file is refused this way until the file changes.",
+      "meaning": "This device can't play this film as it is, converted, or re-encoded. A film whose conversion failed for its own file is refused this way until the file changes.",
       "example": {
         "service": "jellyscale",
         "reason": "device-cannot-play",
+        "action": "choose-another"
+      }
+    },
+    "data-cap-not-met": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, or the film can't be re-encoded for this device, which a cap needs. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "data-cap-not-met",
         "action": "choose-another"
       }
     },
@@ -273,6 +284,7 @@
           "device-cannot-play",
           "machines-busy",
           "machines-too-slow",
+          "data-cap-not-met",
           "cannot-convert-now",
           "film-gone",
           "film-unreadable",
@@ -527,7 +539,7 @@
             }
           },
           "422": {
-            "description": "cannot-play-yet, device-cannot-play, machines-too-slow, film-unreadable, track-unavailable",
+            "description": "cannot-play-yet, device-cannot-play, data-cap-not-met, machines-too-slow, film-unreadable, track-unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -543,6 +555,9 @@
                       "reason": "cannot-play-yet",
                       "action": "choose-another"
                     }
+                  },
+                  "data-cap-not-met": {
+                    "value": { "service": "jellyscale", "reason": "data-cap-not-met", "action": "choose-another" }
                   },
                   "machines-too-slow": {
                     "value": {
@@ -2046,7 +2061,7 @@
             "type": "integer",
             "format": "int64",
             "minimum": 1,
-            "description": "The viewer's cap on the data this playback delivers, in bits per second, for this playback only. It covers all delivered media: picture, sound and container overhead. The cap holds over every segment (its bytes are at most maxBitrate x 4 s / 8) and over every rolling 4 s of the stream. Only a re-encode keeps a rate ceiling, so a capped playback is always re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), even when the device plays the film as it is, with its sound converted to stereo AAC at 192 kbit/s. The picture is the largest of the boxes 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling of 6 bits per pixel per second, with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it. A cap no box holds (under 1006800), or a film that can't be re-encoded for this device, is refused device-cannot-play, and the operator's log says the cause; nothing ever plays over the cap. A value under 1 is invalid-request. Omit for no cap. Send only if identity lists maxBitrate under startPlayback.",
+            "description": "The viewer's cap on the data this playback delivers, in bits per second. It covers all delivered media: picture, sound and container overhead. The cap holds over every segment (its bytes are at most maxBitrate x 4 s / 8) and over every rolling 4 s of the stream. It is for this Play only: the server keeps no cap, so every later Play, a change of version or track included, sends it again. Only a re-encode keeps a rate ceiling, so a capped playback is always re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), even when the device plays the film as it is or the file is already under the cap, with its sound converted to stereo AAC at 192 kbit/s. The picture is the largest of the boxes 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling of 6 bits per pixel per second, with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it. The smallest cap held is identity's minimums.startPlayback.maxBitrate. A cap under it, or one on a film that can't be re-encoded for this device, is refused data-cap-not-met, and the operator's log says the cause; nothing ever plays over the cap. A film this device can't play even without the cap is refused device-cannot-play. A film with sound, on a device that doesn't list stereo AAC (over HLS), is refused track-unavailable, since a cap converts the sound to it, picked or not. A value under 1 is invalid-request. Omit for no cap. Send only if identity lists maxBitrate under startPlayback.",
             "example": 4500000
           },
           "device": {
@@ -2455,7 +2470,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. data-cap: the viewer asked for a data cap, which only a re-encode holds, so the picture is re-encoded under it and the sound converted. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer asked for a data cap, which only a re-encode holds, so the picture is re-encoded under it and the sound converted. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
           }
         }
       },

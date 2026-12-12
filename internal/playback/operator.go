@@ -30,6 +30,7 @@ var (
 	fellBehindStore    = cause{"the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
 	databaseAway       = cause{"the database did not answer within the wait", "restore the database"}
 	capTooLow          = cause{"the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
+	capSoundNotPlayed  = cause{"the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
 	capNotReencoded    = cause{"the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed"}
 )
 

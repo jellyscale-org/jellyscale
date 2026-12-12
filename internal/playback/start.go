@@ -181,7 +181,7 @@ type candidate struct {
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DataCapNotMet, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind but its line in the operator's log.
@@ -319,16 +319,22 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	return all, nil
 }
 
+// MaxBitrateFloor is the smallest cap Play holds: the smallest box's ceiling,
+// with converted sound and the headroom.
+var MaxBitrateFloor = spec.CapFloor(convertedAudioBitrate)
+
 // capped weighs a version that plays, as it is or otherwise, under the viewer's
 // cap: re-encoded to the largest box the cap holds, with its sound converted to
-// AAC at a known rate, or refused device-cannot-play with the cap's cause. The
+// AAC at a known rate, or refused data-cap-not-met with the cap's cause. The
 // film's own bytes are never sent under a cap: their peaks are unknown, and a
-// re-encode's rate ceiling is the only one the server holds.
+// re-encode's rate ceiling is the only one the server holds. A film this
+// device can't play even without the cap stays device-cannot-play.
 func (service *Service) capped(ctx context.Context, who Who, request Request, each *candidate) error {
+	playsUncapped := each.refusal == ""
 	each.shown, each.webVTT = "", nil
 	width, height, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
 	if !ok {
-		each.refusal, each.cause = DeviceCannotPlay, capTooLow
+		each.refusal, each.cause = DataCapNotMet, capTooLow
 		return nil
 	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height)
@@ -336,12 +342,23 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		return err
 	}
 	if converted == nil {
-		each.refusal, each.cause = DeviceCannotPlay, capNotReencoded
+		// A capped re-encode is refused only where an uncapped one is, so
+		// without the cap the film plays only as it is or with its picture copied.
+		if !playsUncapped {
+			copied, err := service.converts(ctx, request.Device, each.version, each.copy, each.picks)
+			if err != nil || copied == nil {
+				each.refusal = DeviceCannotPlay
+				return err
+			}
+		}
+		each.refusal, each.cause = DataCapNotMet, capNotReencoded
 		return nil
 	}
 	each.refusal, each.conversion = "", converted
-	if each.picks.audio.ID != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
-		each.refusal = TrackUnavailable
+	// A cap converts the sound, picked or not, to stereo AAC: a device that
+	// doesn't take it would get a stream it can't play.
+	if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+		each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
 	}
 	each.offerWebVTT()
 	return nil

@@ -26,7 +26,8 @@ func detailed(t *testing.T) []byte {
 
 // A capped Play is re-encoded to the largest box its cap holds, even for a
 // device that plays the film as it is, and every segment and every 4 s of what
-// is delivered stays under the cap.
+// is delivered stays under the cap, from the start or from where it resumes.
+// Two caps that snap to one box share its segments.
 func TestACappedPlayIsReEncodedUnderTheCap(t *testing.T) {
 	film := detailed(t)
 	deploy := started(t, map[string][]byte{"Static Sea (2004).mp4": film})
@@ -42,13 +43,15 @@ func TestACappedPlayIsReEncodedUnderTheCap(t *testing.T) {
 
 	for _, c := range []struct {
 		name                  string
-		maxBitrate            int64
+		maxBitrate, startMs   int64
 		wantWidth, wantHeight int
 	}{
 		// (640×360×6 + 192000) × 1.25 is 1 968 000: the 360 box, the film's own size.
-		{"a cap that just holds the 360 box", 1_968_000, 640, 360},
-		// One under it holds only the 240 box, the film's shape inside it.
-		{"a cap just under the 360 box", 1_967_999, 426, 238},
+		{"a cap that just holds the 360 box", 1_968_000, 0, 640, 360},
+		// A resume starts its job mid-film; the segments before are made after it.
+		{"a lower cap, resumed at 6 s", 1_500_000, 6000, 426, 238},
+		// One under 1 968 000 holds only the 240 box, the film's shape inside it.
+		{"a cap just under the 360 box", 1_967_999, 0, 426, 238},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got struct {
@@ -59,8 +62,14 @@ func TestACappedPlayIsReEncodedUnderTheCap(t *testing.T) {
 					Why     []string       `json:"why"`
 				} `json:"how"`
 			}
-			deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": c.maxBitrate}),
-				http.StatusCreated, &got)
+			request := map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": c.maxBitrate}
+			if c.startMs > 0 {
+				request["startMs"] = c.startMs
+			}
+			deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
+			if got.StartMs != c.startMs {
+				t.Errorf("started at %d, want %d", got.StartMs, c.startMs)
+			}
 			if got.Delivery != "hls" || got.How.Picture["sent"] != "re-encoded" ||
 				got.How.Picture["width"] != float64(c.wantWidth) || got.How.Picture["height"] != float64(c.wantHeight) {
 				t.Fatalf("played %s, picture %v; want hls re-encoded at %dx%d", got.Delivery, got.How.Picture, c.wantWidth, c.wantHeight)
@@ -73,6 +82,10 @@ func TestACappedPlayIsReEncodedUnderTheCap(t *testing.T) {
 			}
 			deploy.wantUnderCap(t, got.converted, c.maxBitrate)
 		})
+	}
+	if hashes := deploy.count(`SELECT count(DISTINCT plan->'streams'->'p'->>'hash') FROM playbacks
+		WHERE plan->'streams'->'p'->'spec'->>'Height' = '238'`); hashes != 1 {
+		t.Errorf("the two caps that snap to the 240 box made %d specs, want 1", hashes)
 	}
 }
 
@@ -165,26 +178,35 @@ func packetsOf(t *testing.T, content []byte) string {
 	return string(out)
 }
 
-// A cap no re-encode holds, and a cap on a device that takes no stream, are
-// refused device-cannot-play, never played over the cap, and the operator's log
-// says why. A cap under 1 is invalid.
+// A cap that can't be held is refused, never played over: data-cap-not-met
+// where the film would play without it, track-unavailable where the device
+// takes no stereo AAC, and device-cannot-play where it can't play the film
+// even without the cap. The operator's log says the cap's cause. A cap under 1
+// is invalid, and identity's smallest cap is the one Play holds.
 func TestACapThatCannotBeHeldIsRefused(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Static Sea (2004).mp4": detailed(t)})
 	titleID := deploy.filmID("Static Sea")
+	noAAC := with(mp4Browser(), "audio", []map[string]any{{"codec": "opus", "maxChannels": 2}})
+	noMP4 := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": true, "subtitles": []string{}})
 	for _, c := range []struct {
 		name       string
 		device     map[string]any
 		maxBitrate int64
-		cause      string
+		reason     string
+		cause      string // "" when no cap is to blame.
 	}{
 		// (426×240×6 + 192000) × 1.25 is 1 006 800.
-		{"under the smallest box", mp4Browser(), 1_006_799, "the viewer's data cap is under the smallest re-encode with its sound and headroom"},
-		{"on a device that takes no stream", phone(), 4_000_000, "the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device"},
+		{"under the smallest box", mp4Browser(), 1_006_799, "data-cap-not-met", "the viewer's data cap is under the smallest re-encode with its sound and headroom"},
+		{"on a device that plays the file but takes no stream", phone(), 4_000_000, "data-cap-not-met", "the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device"},
+		{"on a device that takes no stereo AAC", noAAC, 4_000_000, "track-unavailable", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS"},
+		{"on a device that can't play the film at all", noMP4, 4_000_000, "device-cannot-play", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wantRefused(t, c.name, deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": c.device, "maxBitrate": c.maxBitrate}),
-				http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
-			deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{"title": titleID, "reason": "device-cannot-play", "cause": c.cause}))
+				http.StatusUnprocessableEntity, c.reason, "choose-another")
+			if c.cause != "" {
+				deploy.wantFix(deploy.wantLogged("a Play was refused", map[string]any{"title": titleID, "reason": c.reason, "cause": c.cause}))
+			}
 		})
 	}
 	wantRefused(t, "a cap of 0", deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": 0}),
@@ -194,11 +216,20 @@ func TestACapThatCannotBeHeldIsRefused(t *testing.T) {
 	}
 	var identity struct {
 		Versions []struct {
-			OptionalFields map[string][]string `json:"optionalFields"`
+			OptionalFields map[string][]string         `json:"optionalFields"`
+			Minimums       map[string]map[string]int64 `json:"minimums"`
 		} `json:"versions"`
 	}
 	deploy.decode(fetch(t, deploy.base, "/api", nil), http.StatusOK, &identity)
 	if len(identity.Versions) != 1 || !slices.Contains(identity.Versions[0].OptionalFields["startPlayback"], "maxBitrate") {
-		t.Errorf("identity's optional fields are %+v, want startPlayback to take maxBitrate", identity.Versions)
+		t.Fatalf("identity's optional fields are %+v, want startPlayback to take maxBitrate", identity.Versions)
+	}
+	least := identity.Versions[0].Minimums["startPlayback"]["maxBitrate"]
+	wantRefused(t, "one under identity's smallest cap", deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": least - 1}),
+		http.StatusUnprocessableEntity, "data-cap-not-met", "choose-another")
+	var held struct{ Delivery string }
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser(), "maxBitrate": least}), http.StatusCreated, &held)
+	if held.Delivery != "hls" {
+		t.Errorf("identity's smallest cap %d plays %q, want hls", least, held.Delivery)
 	}
 }

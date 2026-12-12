@@ -144,3 +144,11 @@ func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 	}
 	return 0, 0, false
 }
+
+// CapFloor is the smallest cap CapBox holds, with audioBitrate beside the
+// smallest box.
+func CapFloor(audioBitrate int64) int64 {
+	smallest := outputBoxes[len(outputBoxes)-1]
+	need := (int64(smallest.width)*int64(smallest.height)*6 + audioBitrate) * (100 + capHeadroomPercent)
+	return (need + 99) / 100
+}
