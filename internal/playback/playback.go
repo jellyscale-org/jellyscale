@@ -4,6 +4,7 @@
 package playback
 
 import (
+	"log/slog"
 	"regexp"
 	"strconv"
 	"time"
@@ -81,6 +82,8 @@ type Service struct {
 	Making *transcode.Jobs
 	// Hold and StoreFailing are Hold and StoreFailing, unless a check shortens them.
 	Hold, StoreFailing time.Duration
+	// Log is where the operator reads why a playback converts; slog's default when nil.
+	Log *slog.Logger
 }
 
 // liveSQL is the one condition that says a playback is live: it has no end and
