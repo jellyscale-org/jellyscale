@@ -73,10 +73,10 @@ type runOptions struct {
 
 func (set *runOptions) defaults() {
 	if set.Direct == "" {
-		set.Direct = "Aldervane (2026)"
+		set.Direct = "Aldervane"
 	}
 	if set.Conversion == "" {
-		set.Conversion = "Brellowick (2026)"
+		set.Conversion = "Brellowick"
 	}
 	if set.ResumeTitle == "" {
 		set.ResumeTitle = set.Direct
@@ -85,7 +85,7 @@ func (set *runOptions) defaults() {
 		set.PrivacyTitle = set.Direct
 	}
 	if set.RecoveryTitle == "" {
-		set.RecoveryTitle = "Estravell (2026)"
+		set.RecoveryTitle = "Estravell"
 	}
 	if set.RecoveryTrials == 0 {
 		set.RecoveryTrials = 10

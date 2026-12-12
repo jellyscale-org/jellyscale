@@ -27,7 +27,7 @@ import (
 const (
 	recoveryGate     = 10 * time.Second
 	recoveryRequired = 10 // Valid trials the gate needs.
-	settleMs         = 2000
+	settleMs         = 0  // Judged from the first frame: a job just begun has made least.
 	maxDriftMs       = 1000
 )
 

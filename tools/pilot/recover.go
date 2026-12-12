@@ -152,8 +152,11 @@ window.pilotRecover = async function pilotRecover(job) {
   const cueVersionMs = (ms) => (playback.fileStartMs || 0) + ms;
   const mediaVersionMs = (seconds) => (playback.streamStartMs || 0) + seconds * 1000;
   try {
+    // A 720p player: the matrix's 1080p film must be re-encoded for it, so
+    // its job is real work a dead worker leaves undone.
     const device = hlsStatement();
-    device.cannotPlay = [{ versionId: job.versionId, picture: "as-it-is" }];
+    device.video[0].maxWidth = 1280;
+    device.video[0].maxHeight = 720;
     const answer = await api("/api/v1/playbacks", "POST", {
       titleId: job.titleId, versionId: job.versionId, startMs: job.startMs,
       audioTrackId: job.audioTrackId, subtitleTrackId: job.subtitleTrackId, device,
