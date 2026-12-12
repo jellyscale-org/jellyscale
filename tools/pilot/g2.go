@@ -166,8 +166,12 @@ func sampleCPU(workers map[string]startedProcess, clientPID int) (cpuSample, boo
 			sample.WorkerTicks[label] = cpuTicks(entries, pid)
 		}
 	}
-	if clientPID != 0 {
-		sample.ClientTicks = cpuTicks(entries, clientPID)
+	// -1 once the player is gone: its last samples must not read as zero.
+	sample.ClientTicks = -1
+	for _, entry := range entries {
+		if entry.PID == clientPID {
+			sample.ClientTicks = cpuTicks(entries, clientPID)
+		}
 	}
 	return sample, true
 }
@@ -203,7 +207,21 @@ func useBetween(samples []cpuSample, from, to time.Time, workers int) cpuUse {
 	if seconds <= 0 {
 		return cpuUse{}
 	}
-	use := cpuUse{Seconds: seconds, ClientCores: float64(max(0, end.ClientTicks-start.ClientTicks)) / userHZ / seconds}
+	use := cpuUse{Seconds: seconds}
+	// The client from the samples inside the window that found it running.
+	clientFrom, clientTo := -1, -1
+	for index := first; index <= last; index++ {
+		if samples[index].ClientTicks >= 0 {
+			if clientFrom < 0 {
+				clientFrom = index
+			}
+			clientTo = index
+		}
+	}
+	if clientFrom >= 0 && clientTo > clientFrom {
+		span := samples[clientTo].At.Sub(samples[clientFrom].At).Seconds()
+		use.ClientCores = float64(samples[clientTo].ClientTicks-samples[clientFrom].ClientTicks) / userHZ / span
+	}
 	var total int64
 	read := 0
 	for label, ticks := range end.WorkerTicks {
@@ -224,10 +242,14 @@ func useBetween(samples []cpuSample, from, to time.Time, workers int) cpuUse {
 // cap, the client when it ran at busyShare of its own; otherwise unknown,
 // with what was seen. behind is the falling-behind warnings of the run's
 // own streams.
-func bottleneckOf(workerCap, clientCap float64, failing cpuUse, failed bool, behind int) string {
+func bottleneckOf(workerCap, clientCap float64, failing cpuUse, failed sustainAttempt, didFail bool, behind int) string {
 	switch {
-	case !failed:
+	case !didFail:
 		return "unknown: no step failed (the run reached --max-streams)"
+	case strings.HasPrefix(failed.Reason, "play-refused-"):
+		// The server's own answer: it would not admit the next stream.
+		return fmt.Sprintf("admission: the server refused the next stream (%s) with workers at %.2f cores each",
+			strings.TrimPrefix(sanitizeReason(failed.Reason), "play-refused-"), failing.WorkerCores)
 	case failing.WorkersMeasured && workerCap > 0 && failing.WorkerCores >= busyShare*workerCap:
 		return fmt.Sprintf("workers: each at %.0f%% of its %.2f-core cap through the failing step; %d falling-behind warnings for this run's streams",
 			failing.WorkerCores/workerCap*100, workerCap, behind)
@@ -409,7 +431,7 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		"steps " + strings.Join(steps, ", "),
 		"holds " + strings.Join(holds, ", "),
 		"media " + basis.Media, "quality " + basis.Quality,
-		"bottleneck " + bottleneckOf(workerCap, clientCap, use, failed, behind),
+		"bottleneck " + bottleneckOf(workerCap, clientCap, use, failing, failed, behind),
 		fmt.Sprintf("whole run: workers %.2f cores each (measured %t), client %.2f cores over %.0f s; falling-behind warnings for this run's streams %d",
 			whole.WorkerCores, whole.WorkersMeasured, whole.ClientCores, whole.Seconds, behind),
 	}

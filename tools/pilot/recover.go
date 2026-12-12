@@ -61,6 +61,7 @@ type recoverOutcome struct {
 	SelectedAudio string      `json:"selectedAudio"`
 	SelectedSub   string      `json:"selectedSubtitle"`
 	KillAt        float64     `json:"killAt"`
+	MinAheadMs    float64     `json:"minAheadMs"` // The least buffer ahead seen before the kill.
 	Stalls        []stallSpan `json:"stalls"`
 	Fatal         string      `json:"fatal"`
 	Ended         bool        `json:"ended"`
@@ -217,16 +218,19 @@ window.pilotRecover = async function pilotRecover(job) {
     const frontierDeadline = performance.now() + job.frontierWaitMs;
     const settled = performance.now() + job.settleMs;
     let near = false;
+    out.minAheadMs = Infinity;
     while (!out.fatal && performance.now() < frontierDeadline) {
-      await wait(100);
-      if (performance.now() < settled || openStall || film.paused) continue;
+      if (performance.now() < settled || openStall || film.paused) { await wait(20); continue; }
       const ranges = film.buffered;
       let ahead = 0;
       for (let index = 0; index < ranges.length; index++) {
         if (ranges.start(index) <= film.currentTime && film.currentTime <= ranges.end(index)) ahead = ranges.end(index) - film.currentTime;
       }
+      out.minAheadMs = Math.min(out.minAheadMs, Math.round(ahead * 1000));
       if (ahead * 1000 <= job.frontierMs) { near = true; break; }
+      await wait(20);
     }
+    if (out.minAheadMs === Infinity) out.minAheadMs = -1;
     if (!near) { out.reason = out.fatal ? "player-error" : "frontier-not-reached"; await cleanup(); return out; }
 
     const killed = new Promise((resolve) => { window.__pilotKilled = resolve; });

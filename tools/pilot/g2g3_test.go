@@ -348,26 +348,36 @@ func TestBottleneckRestsOnTheFailingStep(t *testing.T) {
 		{At: base, WorkerTicks: map[string]int64{"worker-1": 0, "worker-2": 0}, ClientTicks: 0},
 		{At: base.Add(10 * time.Second), WorkerTicks: map[string]int64{"worker-1": 1900, "worker-2": 1800}, ClientTicks: 500},
 		{At: base.Add(20 * time.Second), WorkerTicks: map[string]int64{"worker-1": 2000, "worker-2": 1900}, ClientTicks: 600},
+		{At: base.Add(21 * time.Second), WorkerTicks: map[string]int64{"worker-1": 2000, "worker-2": 1900}, ClientTicks: -1},
 	}
 	busy := useBetween(samples, base, base.Add(10*time.Second), 2)
 	if !busy.WorkersMeasured || busy.WorkerCores < 1.84 || busy.WorkerCores > 1.86 {
 		t.Fatalf("use through the failing step is %+v, want 1.85 cores each", busy)
 	}
-	if got := bottleneckOf(2, 4, busy, true, 3); !strings.HasPrefix(got, "workers:") {
+	rebuffered := sustainAttempt{Count: 3, Reason: "rebuffer"}
+	if got := bottleneckOf(2, 4, busy, rebuffered, true, 3); !strings.HasPrefix(got, "workers:") {
 		t.Errorf("workers at 92%% of cap: %q, want workers", got)
 	}
 	idle := useBetween(samples, base.Add(10*time.Second), base.Add(20*time.Second), 2)
-	if got := bottleneckOf(2, 4, idle, true, 3); !strings.HasPrefix(got, "unknown:") {
+	if got := bottleneckOf(2, 4, idle, rebuffered, true, 3); !strings.HasPrefix(got, "unknown:") {
 		t.Errorf("workers at 5%% of cap with warnings: %q, want unknown", got)
 	}
-	if got := bottleneckOf(2, 0, busy, false, 0); !strings.HasPrefix(got, "unknown:") {
+	if got := bottleneckOf(2, 4, idle, sustainAttempt{Count: 3, Reason: "play-refused-machines-busy"}, true, 0); !strings.HasPrefix(got, "admission:") {
+		t.Errorf("the server refused the next stream: %q, want admission", got)
+	}
+	if got := bottleneckOf(2, 0, busy, sustainAttempt{}, false, 0); !strings.HasPrefix(got, "unknown:") {
 		t.Errorf("no failed step: %q, want unknown", got)
+	}
+	// The player gone at the end leaves its use as last measured, not zero.
+	whole := useBetween(samples, base, base.Add(21*time.Second), 2)
+	if whole.ClientCores < 0.29 || whole.ClientCores > 0.31 {
+		t.Errorf("client over the whole run is %.3f cores, want 0.30 from the samples that found it", whole.ClientCores)
 	}
 	oneWorker := useBetween(samples, base, base.Add(10*time.Second), 3)
 	if oneWorker.WorkersMeasured {
 		t.Error("workers counted measured with one of three unread")
 	}
-	if got := bottleneckOf(2, 0, oneWorker, true, 5); !strings.HasPrefix(got, "unknown:") {
+	if got := bottleneckOf(2, 0, oneWorker, rebuffered, true, 5); !strings.HasPrefix(got, "unknown:") {
 		t.Errorf("unmeasured workers: %q, want unknown", got)
 	}
 }

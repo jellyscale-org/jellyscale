@@ -170,6 +170,11 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		}
 		var killed jobHolder
 		from := 0
+		before, err := readLogs(set.Logs)
+		if err != nil {
+			return gate.row(), scanTexts, err
+		}
+		pidsBefore := workerPIDs(before)
 		kill := func(playbackID string) (time.Time, string) {
 			var at time.Time
 			var reason string
@@ -191,7 +196,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			facts.Takeover = takeover(records, from, out.PlaybackID, killed)
 			facts.FilmFailed = filmFailed(records, from, out.PlaybackID)
 			if set.KillMode == "devserver" && killReason == "" {
-				if err := awaitRespawn(ctx, set, killed.Label, text); err != nil {
+				if err := awaitRespawn(ctx, set, killed.Label, pidsBefore[killed.Label]); err != nil {
 					return gate.row(), scanTexts, err
 				}
 			}
@@ -206,7 +211,8 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		default:
 			gate.fail(result.Reason)
 		}
-		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms)\n", trial, result.Kind, result.Reason, result.Ms, result.DriftMs)
+		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d)\n",
+			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls))
 	}
 	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; largest drift at resume %d ms; frontier within %v; resume window %v",
 		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, maxDrift, set.Frontier, set.RecoveryWait)
@@ -283,8 +289,7 @@ func killHolder(ctx context.Context, set runOptions, playbackID string) (jobHold
 
 // awaitRespawn waits for devserver to start the killed worker again and for
 // it to say it is ready, so the next trial has two workers again.
-func awaitRespawn(ctx context.Context, set runOptions, label, before string) error {
-	old := workerPIDs(before)[label]
+func awaitRespawn(ctx context.Context, set runOptions, label string, old startedProcess) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		text, err := readLogs(set.Logs)

@@ -103,13 +103,13 @@ func (set *runOptions) defaults() {
 		set.RecoveryStart = 30 * time.Second
 	}
 	if set.RecoverySpacing == 0 {
-		set.RecoverySpacing = 50 * time.Second
+		set.RecoverySpacing = 2 * time.Minute
 	}
 	if set.Frontier == 0 {
-		set.Frontier = 6 * time.Second
+		set.Frontier = 4 * time.Second
 	}
 	if set.FrontierWait == 0 {
-		set.FrontierWait = 60 * time.Second
+		set.FrontierWait = 20 * time.Second
 	}
 	if set.MaxStreams == 0 {
 		set.MaxStreams = 8
@@ -748,9 +748,9 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.KillMode, "kill-mode", "", "how the recovery gate kills a worker: devserver (by pid, a devserver on this host) or command (--kill-command)")
 	flags.StringVar(&set.KillCommand, "kill-command", "", "with --kill-mode command, the operator command that kills the named worker, with {worker} {job} {playback} filled in")
 	flags.DurationVar(&set.RecoveryStart, "recovery-start", 30*time.Second, "where in the recovery film the first trial starts")
-	flags.DurationVar(&set.RecoverySpacing, "recovery-spacing", 50*time.Second, "how much further into the film each next trial starts, so it finds film no trial made")
-	flags.DurationVar(&set.Frontier, "frontier", 6*time.Second, "the most buffer ahead the player may hold when the kill is issued")
-	flags.DurationVar(&set.FrontierWait, "frontier-wait", 60*time.Second, "how long a trial plays waiting to get within --frontier of the made film")
+	flags.DurationVar(&set.RecoverySpacing, "recovery-spacing", 2*time.Minute, "how much further into the film each next trial starts, so it finds film no trial made")
+	flags.DurationVar(&set.Frontier, "frontier", 4*time.Second, "the most buffer ahead the player may hold when the kill is issued")
+	flags.DurationVar(&set.FrontierWait, "frontier-wait", 20*time.Second, "how long a trial plays waiting to get within --frontier of the made film")
 	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
