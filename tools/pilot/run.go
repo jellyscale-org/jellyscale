@@ -1,0 +1,443 @@
+// The run command: one deployment, three gates, one results folder. It
+// signs in once per credential it needs (a TV device the operator approves;
+// the credential lives only in its token file, outside the repository),
+// plays in the reference player, and writes results.json and summary.md to
+// --out. Gate verdicts are measurements read against thresholds and
+// published with their failed share; the run itself succeeds when it
+// measured and wrote them down.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// runOptions is what one run was asked for. Title names default to the
+// fixture matrix's own; a deployment with other films names its own.
+type runOptions struct {
+	Target        string
+	TokenFile     string
+	TokenFileB    string
+	OtherToken    string
+	ApproverFile  string
+	OtherApprover string
+	Out           string
+	Starts        int
+	ResumeTrials  int
+	Gates         []string
+	Direct        string
+	Conversion    string
+	ColdPrefix    string
+	ColdTitles    []string
+	ResumeTitle   string
+	PrivacyTitle  string
+	FilmsDir      string
+	Logs          []string
+	Timeout       time.Duration
+	SignInWait    time.Duration
+	BrowserDir    string
+	HLSPath       string
+}
+
+func (set *runOptions) defaults() {
+	if set.Direct == "" {
+		set.Direct = "Aldervane (2026)"
+	}
+	if set.Conversion == "" {
+		set.Conversion = "Brellowick (2026)"
+	}
+	if set.ResumeTitle == "" {
+		set.ResumeTitle = set.Direct
+	}
+	if set.PrivacyTitle == "" {
+		set.PrivacyTitle = set.Direct
+	}
+	if len(set.Gates) == 0 {
+		set.Gates = []string{"g1", "g4", "g5"}
+	}
+	if set.HLSPath == "" {
+		set.HLSPath = filepath.Join(set.BrowserDir, "node_modules", "hls.js", "dist", "hls.min.js")
+	}
+}
+
+func (set runOptions) wants(gate string) bool {
+	for _, each := range set.Gates {
+		if each == gate {
+			return true
+		}
+	}
+	return false
+}
+
+func (set runOptions) validate() error {
+	if set.Target == "" {
+		return fmt.Errorf("give --target URL, the deployment to measure")
+	}
+	if set.TokenFile == "" {
+		return fmt.Errorf("give --token-file FILE, outside the repository, for the TV credential")
+	}
+	if repoPath(set.TokenFile) {
+		return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", set.TokenFile)
+	}
+	if set.Out == "" {
+		return fmt.Errorf("give --out DIR for results.json and summary.md")
+	}
+	if set.Starts < 1 {
+		return fmt.Errorf("--starts is %d, want at least 1", set.Starts)
+	}
+	if set.ResumeTrials < 1 {
+		return fmt.Errorf("--resume-trials is %d, want at least 1", set.ResumeTrials)
+	}
+	if set.Timeout <= 0 {
+		return fmt.Errorf("--timeout is %v, want a positive bound for one start", set.Timeout)
+	}
+	for _, extra := range []string{set.TokenFileB, set.OtherToken} {
+		if extra != "" && repoPath(extra) {
+			return fmt.Errorf("the token file %s is inside the repository: keep credentials outside it", extra)
+		}
+	}
+	return nil
+}
+
+// repoPath says whether path resolves inside the working checkout. Token
+// files there would be one careless commit from published.
+func repoPath(path string) bool {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	work, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(work, absolute)
+	if err != nil {
+		return false
+	}
+	return relative != ".." && !strings.HasPrefix(relative, "../")
+}
+
+type stringList []string
+
+func (list *stringList) String() string { return strings.Join(*list, ",") }
+
+func (list *stringList) Set(value string) error {
+	*list = append(*list, value)
+	return nil
+}
+
+// runGates measures the asked gates against the target and writes the
+// results. A gate that cannot be asked at all — a title the deployment does
+// not have, a browser that cannot start — stops the run before anything is
+// measured, and says so.
+func runGates(ctx context.Context, set runOptions) error {
+	set.defaults()
+	if err := set.validate(); err != nil {
+		return err
+	}
+	api := newClient(set.Target)
+	ref := &player{
+		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
+	}
+	if set.wants("g1") || set.wants("g4") {
+		if err := ref.checkBrowserTools(ctx); err != nil {
+			return err
+		}
+	}
+
+	signInCtx, cancelSignIns := context.WithTimeout(ctx, set.SignInWait)
+	token, err := api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
+	cancelSignIns()
+	if err != nil {
+		return fmt.Errorf("signing in: %w", err)
+	}
+	credentials := []string{token}
+
+	var tokenB string
+	if set.wants("g4") {
+		if set.TokenFileB == "" {
+			return fmt.Errorf("the resume gate needs a second device: give --token-file-b FILE")
+		}
+		signInCtx, cancelB := context.WithTimeout(ctx, set.SignInWait)
+		tokenB, err = api.ensureToken(signInCtx, set.TokenFileB, set.ApproverFile, "Pilot B")
+		cancelB()
+		if err != nil {
+			return fmt.Errorf("signing in the second device: %w", err)
+		}
+		credentials = append(credentials, tokenB)
+	}
+	var otherToken string
+	if set.wants("g5") && set.OtherToken != "" {
+		signInCtx, cancelOther := context.WithTimeout(ctx, set.SignInWait)
+		otherToken, err = api.ensureToken(signInCtx, set.OtherToken, set.OtherApprover, "Pilot Other")
+		cancelOther()
+		if err != nil {
+			return fmt.Errorf("signing in the second person: %w", err)
+		}
+		credentials = append(credentials, otherToken)
+	}
+	if set.ApproverFile != "" {
+		if approver, err := loadToken(set.ApproverFile); err == nil {
+			credentials = append(credentials, approver)
+		}
+	}
+	if set.OtherApprover != "" {
+		if approver, err := loadToken(set.OtherApprover); err == nil {
+			credentials = append(credentials, approver)
+		}
+	}
+
+	var before map[string]fileState
+	if set.FilmsDir != "" {
+		before, err = snapshotOriginals(set.FilmsDir)
+		if err != nil {
+			return fmt.Errorf("reading the originals before the run: %w", err)
+		}
+	}
+
+	films, err := api.films(ctx, token)
+	if err != nil {
+		return err
+	}
+	titleIDs := map[string]string{}
+	var titleNames []string
+	for _, film := range films {
+		titleIDs[film.Name] = film.ID
+		titleNames = append(titleNames, film.Name)
+	}
+	sort.Strings(titleNames)
+
+	rep := report{
+		Target: set.Target, StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
+	}
+	var scanErrs []string
+
+	if set.wants("g1") {
+		if err := requireTitles(titleIDs, []string{set.Direct, set.Conversion}, titleNames); err != nil {
+			return err
+		}
+		coldTitles, err := resolveColdTitles(titleIDs, titleNames, set)
+		if err != nil {
+			return err
+		}
+		set.ColdTitles = coldTitles
+		rows, tails, err := runStartupGate(ctx, api, ref, set, token, titleIDs)
+		scanErrs = append(scanErrs, tails...)
+		if err != nil {
+			return err
+		}
+		rep.Gates = append(rep.Gates, rows...)
+	}
+
+	if set.wants("g4") {
+		if err := requireTitles(titleIDs, []string{set.ResumeTitle}, titleNames); err != nil {
+			return err
+		}
+		row, tails, err := runResumeGate(ctx, api, ref, set, token, tokenB, titleIDs)
+		scanErrs = append(scanErrs, tails...)
+		if err != nil {
+			return err
+		}
+		rep.Gates = append(rep.Gates, row)
+	}
+
+	if set.wants("g5") {
+		if err := requireTitles(titleIDs, []string{set.PrivacyTitle}, titleNames); err != nil {
+			return err
+		}
+		privacyID := titleIDs[set.PrivacyTitle]
+		rep.Checks = append(rep.Checks, probeNinthPlayback(ctx, api, token, privacyID))
+		rep.Checks = append(rep.Checks, probeFifthSend(ctx, api, token, privacyID))
+		rep.Checks = append(rep.Checks, probeBadCredential(ctx, api, privacyID))
+		if otherToken != "" {
+			rep.Checks = append(rep.Checks, probeCrossPerson(ctx, api, token, otherToken, privacyID))
+		} else {
+			rep.Checks = append(rep.Checks, check{
+				ID: "privacy-cross-person-place", Status: "not-run",
+				Detail: "no second-person token was given (--other-token-file)",
+			})
+		}
+		rep.Checks = append(rep.Checks, originalsCheck(set.FilmsDir, before, func() (map[string]fileState, error) {
+			return snapshotOriginals(set.FilmsDir)
+		}))
+		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, credentials, titleNames))
+	}
+
+	if err := rep.write(set.Out); err != nil {
+		return err
+	}
+	for _, gate := range rep.Gates {
+		fmt.Printf("%s: %s (%d attempts, %d ok)\n", gate.ID, gate.Verdict, gate.Attempts, gate.OK)
+	}
+	for _, each := range rep.Checks {
+		fmt.Printf("check %s: %s\n", each.ID, each.Status)
+	}
+	fmt.Printf("Wrote %s/results.json and %s/summary.md.\n", set.Out, set.Out)
+	return nil
+}
+
+func requireTitles(titleIDs map[string]string, names []string, available []string) error {
+	for _, name := range names {
+		if _, found := titleIDs[name]; !found {
+			return fmt.Errorf("the deployment has no film named %q: it has %s", name, strings.Join(available, ", "))
+		}
+	}
+	return nil
+}
+
+// resolveColdTitles is the fresh copies the cold path plays: the named ones
+// when given, else every film whose name starts with the prefix, in name
+// order — each played once, so every start converts cold.
+func resolveColdTitles(titleIDs map[string]string, names []string, set runOptions) ([]string, error) {
+	chosen := set.ColdTitles
+	if len(chosen) == 0 {
+		prefix := set.ColdPrefix
+		if prefix == "" {
+			prefix = "Caldrevane Cold"
+		}
+		for _, name := range names {
+			if strings.HasPrefix(name, prefix) {
+				chosen = append(chosen, name)
+			}
+		}
+	}
+	for _, name := range chosen {
+		if _, found := titleIDs[name]; !found {
+			return nil, fmt.Errorf("the deployment has no cold film named %q", name)
+		}
+	}
+	if len(chosen) < set.Starts {
+		return nil, fmt.Errorf("the cold path needs a fresh copy per start: %d starts asked, %d films match (%v)", set.Starts, len(chosen), chosen)
+	}
+	return chosen[:set.Starts], nil
+}
+
+func originalsCheck(dir string, before map[string]fileState, after func() (map[string]fileState, error)) check {
+	if dir == "" {
+		return check{
+			ID: "originals-unchanged", Status: "not-run",
+			Detail: "no --films-dir was given, so the originals could not be read before and after",
+		}
+	}
+	now, err := after()
+	if err != nil {
+		return check{ID: "originals-unchanged", Status: "fail", Detail: fmt.Sprintf("reading the originals after the run: %v", err)}
+	}
+	changed := changedOriginals(before, now)
+	if len(changed) == 0 {
+		return check{
+			ID: "originals-unchanged", Status: "pass",
+			Detail: fmt.Sprintf("%d originals unchanged in hash, size and time.", len(before)),
+		}
+	}
+	shown := changed
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	return check{
+		ID: "originals-unchanged", Status: "fail",
+		Detail: fmt.Sprintf("%d originals changed: %s", len(changed), strings.Join(shown, ", ")),
+	}
+}
+
+// leakCheck scans the given log files and everything the run captured of
+// errors for a credential, a link secret, and — in the captured errors, as
+// they are what a viewer could be shown — a title.
+func leakCheck(set runOptions, captured []string, credentials, titles []string) check {
+	texts := map[string]string{}
+	for index, path := range set.Logs {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return check{ID: "no-leaks-in-logs-or-errors", Status: "fail", Detail: fmt.Sprintf("reading log %s: %v", path, err)}
+		}
+		texts[fmt.Sprintf("log-%d", index)] = string(body)
+	}
+	for index, text := range captured {
+		if text != "" {
+			texts[fmt.Sprintf("errors-%d", index)] = text
+		}
+	}
+	found := scanTexts(texts, credentials, titles, "errors-")
+	if len(found) == 0 {
+		return check{
+			ID: "no-leaks-in-logs-or-errors", Status: "pass",
+			Detail: fmt.Sprintf("no credential, media link or title found in %d log file(s) or the run's captured errors.", len(set.Logs)),
+		}
+	}
+	kinds := map[string]bool{}
+	for _, each := range found {
+		kinds[each.Kind] = true
+	}
+	var explained []string
+	for kind := range kinds {
+		explained = append(explained, kind)
+	}
+	sort.Strings(explained)
+	return check{
+		ID: "no-leaks-in-logs-or-errors", Status: "fail",
+		Detail: fmt.Sprintf("%d leaks (%s) in the run's logs or errors; see the counts, the values are never published", len(found), strings.Join(explained, ", ")),
+	}
+}
+
+// runCmd is the `run` subcommand's flags: the target, the credential files,
+// the results folder, and how many starts each path is measured over.
+func runCmd(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	var set runOptions
+	var gatesText string
+	var coldText string
+	var logs stringList
+	flags.StringVar(&set.Target, "target", "", "the deployment's address, e.g. http://localhost:8420")
+	flags.StringVar(&set.TokenFile, "token-file", "", "the TV credential's file, outside the repository (required)")
+	flags.StringVar(&set.TokenFileB, "token-file-b", "", "a second TV device's credential file, same person, for the resume gate")
+	flags.StringVar(&set.OtherToken, "other-token-file", "", "a second person's TV credential file, for the privacy check")
+	flags.StringVar(&set.ApproverFile, "approver-token-file", "", "a phone credential file that approves the TV codes itself, instead of waiting for a person")
+	flags.StringVar(&set.OtherApprover, "other-approver-token-file", "", "the second person's phone credential file, approving their TV")
+	flags.StringVar(&set.Out, "out", "", "the folder for results.json and summary.md (required)")
+	flags.IntVar(&set.Starts, "starts", 30, "measured starts per startup path")
+	flags.IntVar(&set.ResumeTrials, "resume-trials", 10, "paired cross-device resume trials")
+	flags.StringVar(&gatesText, "gates", "g1,g4,g5", "the gates to run, comma-separated")
+	flags.StringVar(&set.Direct, "direct", "", "the direct-play film's name (default: the fixture matrix's F1)")
+	flags.StringVar(&set.Conversion, "conversion", "", "the warm-conversion film's name (default: the fixture matrix's F2)")
+	flags.StringVar(&coldText, "cold-titles", "", "the cold path's fresh films, comma-separated; each is played once")
+	flags.StringVar(&set.ColdPrefix, "cold-prefix", "", "or the name prefix the fresh cold films share (default: the fixture matrix's F3 copies)")
+	flags.StringVar(&set.ResumeTitle, "resume-title", "", "the resume gate's film (default: --direct)")
+	flags.StringVar(&set.PrivacyTitle, "privacy-title", "", "the privacy and hard-limit probes' film (default: --direct)")
+	flags.StringVar(&set.FilmsDir, "films-dir", "", "the folder holding the originals, hashed before and after the run")
+	flags.Var(&logs, "log", "a server log file to scan for leaks; may be given more than once")
+	flags.DurationVar(&set.Timeout, "timeout", 60*time.Second, "how long one start may take before it counts as failed")
+	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
+	flags.StringVar(&set.BrowserDir, "browser-dir", "test/browser", "the browser tier's folder, whose node_modules drive the reference player")
+	flags.StringVar(&set.HLSPath, "hls-js", "", "hls.js itself (default: under --browser-dir)")
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("run takes no words: %v", flags.Args())
+	}
+	set.Logs = logs
+	set.Gates = splitComma(gatesText)
+	if coldText != "" {
+		set.ColdTitles = splitComma(coldText)
+	}
+	return runGates(ctx, set)
+}
+
+func splitComma(text string) []string {
+	var parts []string
+	for _, part := range strings.Split(text, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return parts
+}
