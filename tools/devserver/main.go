@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,9 @@ type options struct {
 	port         int
 	providerPort int
 	web          string // The address browsers and apps use; empty for the server's own.
+	workers      int
+	workerCPU    string // Cores each worker may use, as a plain number; empty for no cap.
+	storage      string // Where the films are kept: disk, or s3.
 }
 
 func (set options) publicAddress() string {
@@ -35,12 +39,49 @@ func (set options) publicAddress() string {
 	return fmt.Sprintf("http://localhost:%d", set.port)
 }
 
+func (set options) validate() error {
+	if set.workers < 1 {
+		return fmt.Errorf("-workers is %d, want at least 1", set.workers)
+	}
+	if set.storage != "disk" && set.storage != "s3" {
+		return fmt.Errorf("-storage is %q, want disk or s3", set.storage)
+	}
+	if _, err := set.quota(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// quota is the systemd CPUQuota for one worker: -worker-cpu cores as a
+// percentage, or "" when uncapped.
+func (set options) quota() (string, error) {
+	if set.workerCPU == "" {
+		return "", nil
+	}
+	cores, err := strconv.ParseFloat(set.workerCPU, 64)
+	if err != nil || cores <= 0 {
+		return "", fmt.Errorf("-worker-cpu is %q, want a positive number of cores such as 0.5, 1 or 2.72", set.workerCPU)
+	}
+	percent := cores * 100
+	if percent == float64(int64(percent)) {
+		return fmt.Sprintf("%d%%", int64(percent)), nil
+	}
+	return strconv.FormatFloat(percent, 'f', -1, 64) + "%", nil
+}
+
 func main() {
 	var set options
 	flag.IntVar(&set.port, "port", 8420, "the server's port")
 	flag.IntVar(&set.providerPort, "provider-port", 1411, "the identity provider's port")
 	flag.StringVar(&set.web, "web", "", "the address of your web app's development server, which forwards /api to the server")
+	flag.IntVar(&set.workers, "workers", 1, "how many worker processes to run")
+	flag.StringVar(&set.workerCPU, "worker-cpu", "", "cores each worker may use, such as 0.5, 1 or 2.72; needs systemd-run --user (a systemd host), and is uncapped without it")
+	flag.StringVar(&set.storage, "storage", "disk", "where the films are kept: disk, or s3 (a disposable SeaweedFS store, as in test/s3-lib.sh)")
 	flag.Parse()
+	if err := set.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	// A reader that has gone, such as tee at Ctrl-C, must not end the program
 	// before it has removed what it started: writes then just fail.
@@ -75,6 +116,9 @@ func main() {
 // serve starts everything, waits for Ctrl-C or for a part to end, and removes it all.
 func serve(ctx context.Context, set options) error {
 	if err := checkTools(ctx); err != nil {
+		return err
+	}
+	if err := checkWorkerCap(ctx, set); err != nil {
 		return err
 	}
 	// Taken before anything is made, so a port in use is said at once and leaves nothing.
@@ -123,8 +167,23 @@ func serve(ctx context.Context, set options) error {
 		return err
 	}
 
+	var store *seaweed
+	if set.storage == "s3" {
+		fmt.Println("Starting the object store for the films.")
+		started, err := startSeaweed(ctx, work, set)
+		store = &started
+		defer func() { removed = store.remove() && removed }()
+		if err != nil {
+			return err
+		}
+		fmt.Println("Putting the films in the object store.")
+		if err := store.upload(ctx, films); err != nil {
+			return err
+		}
+	}
+
 	config := filepath.Join(work, "jellyscale.conf")
-	if err := writeConfig(config, work, set, database, identity); err != nil {
+	if err := writeConfig(config, work, set, database, identity, store); err != nil {
 		return err
 	}
 	env := append(os.Environ(),
@@ -132,9 +191,27 @@ func serve(ctx context.Context, set options) error {
 		"JELLYSCALE_IDENTITY_CLIENT_SECRET="+identity.clientSecret,
 		"JELLYSCALE_IDENTITY_SEAL_KEY="+secret(),
 	)
+	if store != nil {
+		env = append(env,
+			"JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID="+store.key,
+			"JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY="+store.secret,
+		)
+	}
 	roles, cancel := context.WithCancel(ctx)
-	names := []string{"api", "worker", "stream"}
-	ended := make(chan error, len(names))
+	type process struct {
+		label string
+		role  string
+	}
+	processes := []process{{label: "api", role: "api"}}
+	for number := range set.workers {
+		label := "worker"
+		if set.workers > 1 {
+			label = fmt.Sprintf("worker-%d", number+1)
+		}
+		processes = append(processes, process{label: label, role: "worker"})
+	}
+	processes = append(processes, process{label: "stream", role: "stream"})
+	ended := make(chan error, len(processes))
 	running := 0
 	defer func() {
 		cancel()
@@ -143,18 +220,18 @@ func serve(ctx context.Context, set options) error {
 		}
 	}()
 	ready := map[string]<-chan string{}
-	for _, role := range names {
-		listening, err := startRole(roles, binary, role, config, env, ended)
+	for _, entry := range processes {
+		listening, err := startRole(roles, binary, entry.label, entry.role, config, env, set, ended)
 		if err != nil {
 			return err
 		}
-		ready[role] = listening
+		ready[entry.label] = listening
 		running++
 	}
 	addresses := map[string]string{}
-	for _, role := range names {
+	for _, entry := range processes {
 		select {
-		case addresses[role] = <-ready[role]:
+		case addresses[entry.role] = <-ready[entry.label]:
 		case err := <-ended:
 			running--
 			return err
@@ -193,7 +270,27 @@ func checkTools(ctx context.Context) error {
 	return nil
 }
 
-func writeConfig(path, work string, set options, database postgres, identity provider) error {
+// checkWorkerCap says whether a capped worker can run here: each one runs
+// under systemd-run --user --scope with a CPUQuota, which needs a systemd
+// user session. Uncapped workers need none of it.
+func checkWorkerCap(ctx context.Context, set options) error {
+	quota, err := set.quota()
+	if err != nil {
+		return err
+	}
+	if quota == "" {
+		return nil
+	}
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		return fmt.Errorf("-worker-cpu needs systemd-run --user, which is not on PATH: %w", err)
+	}
+	if _, err := run(ctx, "systemd-run", "--user", "--scope", "-p", "CPUQuota="+quota, "--", "true"); err != nil {
+		return fmt.Errorf("-worker-cpu needs a systemd user session (systemd-run --user --scope): %w", err)
+	}
+	return nil
+}
+
+func writeConfig(path, work string, set options, database postgres, identity provider, films *seaweed) error {
 	made := filepath.Join(work, "made")
 	if err := os.Mkdir(made, 0o755); err != nil {
 		return err
@@ -209,20 +306,45 @@ func writeConfig(path, work string, set options, database postgres, identity pro
 		"identity.issuer = " + identity.address,
 		"identity.clientId = " + identity.clientID,
 		"identity.operatorGroup = " + operatorsGroup,
-		"location.films.kind = disk",
-		"location.films.path = " + filepath.Join(work, "films"),
-		"location.made.kind = disk",
-		"location.made.path = " + made,
-		"made.location = made",
 	}
+	if films == nil {
+		lines = append(lines,
+			"location.films.kind = disk",
+			"location.films.path = "+filepath.Join(work, "films"),
+		)
+	} else {
+		lines = append(lines,
+			"location.films.kind = s3",
+			"location.films.endpoint = "+films.endpoint,
+			"location.films.bucket = "+films.bucket,
+			"location.films.region = "+films.region,
+		)
+	}
+	lines = append(lines,
+		"location.made.kind = disk",
+		"location.made.path = "+made,
+		"made.location = made",
+	)
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
 
-// startRole runs one role of the server and shows what it writes. When the role
+// startRole runs one process of the server and shows what it writes. When it
 // says it is ready, the returned channel gives the address it said it listens
-// on, empty for one that listens on none. ended is told when it exits.
-func startRole(ctx context.Context, binary, role, config string, env []string, ended chan<- error) (<-chan string, error) {
-	command := exec.CommandContext(ctx, binary, role, "--config", config)
+// on, empty for one that listens on none. ended is told when it exits. A
+// worker with -worker-cpu runs under systemd-run --user --scope with that
+// CPUQuota, so N workers cannot borrow each other's cores.
+func startRole(ctx context.Context, binary, label, role, config string, env []string, set options, ended chan<- error) (<-chan string, error) {
+	args := []string{binary, role, "--config", config}
+	if role == "worker" {
+		quota, err := set.quota()
+		if err != nil {
+			return nil, err
+		}
+		if quota != "" {
+			args = append([]string{"systemd-run", "--user", "--scope", "-p", "CPUQuota=" + quota, "--"}, args...)
+		}
+	}
+	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Env = env
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
@@ -236,7 +358,7 @@ func startRole(ctx context.Context, binary, role, config string, env []string, e
 		address := ""
 		lines := bufio.NewScanner(reader)
 		for lines.Scan() {
-			fmt.Printf("%-6s | %s\n", role, lines.Text())
+			fmt.Printf("%-9s | %s\n", label, lines.Text())
 			if listening, found := strings.CutPrefix(lines.Text(), "Listening on "); found {
 				address = strings.TrimSuffix(listening, ".")
 			}
@@ -249,7 +371,7 @@ func startRole(ctx context.Context, binary, role, config string, env []string, e
 	go func() {
 		err := command.Wait()
 		_ = writer.Close()
-		ended <- fmt.Errorf("the %s role ended (%v); its lines are above", role, err)
+		ended <- fmt.Errorf("the %s process ended (%v); its lines are above", label, err)
 	}()
 	return ready, nil
 }
@@ -262,18 +384,27 @@ func printReady(set options, films string) {
 	if set.providerPort != 1411 {
 		flags += fmt.Sprintf(" -provider-port %d", set.providerPort)
 	}
+	workers := fmt.Sprintf("%d worker(s)", set.workers)
+	if quota, _ := set.quota(); quota != "" {
+		workers += ", each capped at " + set.workerCPU + " core(s) (CPUQuota=" + quota + ")"
+	}
+	kept := "on disk in " + films
+	if set.storage == "s3" {
+		kept = "in a disposable SeaweedFS bucket (made from " + films + ")"
+	}
 	fmt.Printf(`
 jellyscale is ready.
   Server's address:   %s
   Server listens on:  http://127.0.0.1:%d
   Identity provider:  http://localhost:%d
+  Workers:            %s
   People:             operator, viewer, outsider (not let in)
   Login code:         go run ./tools/devserver%s code viewer
   Sign-in failures:   shut-out viewer, let-in viewer, stop-provider, start-provider
-  Films and shows:    %s
+  Films and shows:    kept %s
 Press Ctrl-C to stop and remove everything.
 
-`, set.publicAddress(), set.port, set.providerPort, flags, films)
+`, set.publicAddress(), set.port, set.providerPort, workers, flags, kept)
 }
 
 // report says what could not be removed, and whether it was.
