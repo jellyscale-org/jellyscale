@@ -426,17 +426,6 @@ func probeRevokedDevice(ctx context.Context, api *client, rev revoker, token, ti
 	return probe
 }
 
-// notRunChecks are the questions this runner still cannot ask, reported as not
-// run with their reasons — never passed.
-func notRunChecks() []check {
-	return []check{
-		{
-			ID: "hard-limit-saturation-decline", Status: "not-run",
-			Detail: "not probed yet: filling the derived-data budget and asking for a new conversion without evicting active work needs a deployment set up to saturate",
-		},
-	}
-}
-
 // probeCrossPerson asks whether a second person can read or move the first
 // person's place. The first person plays and reports a place the server
 // acknowledges; the second person's Play on the same title must not start

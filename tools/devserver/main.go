@@ -31,6 +31,7 @@ type options struct {
 	web          string // The address browsers and apps use; empty for the server's own.
 	workers      int
 	workerCPU    string // Cores each worker may use, as a plain number; empty for no cap.
+	workerMemory int    // Each worker's worker.memory in MiB, the reserve for its slotted jobs included.
 	storage      string // Where the films are kept: disk, or s3.
 	films        string // A folder of films to serve instead of the invented ones.
 	rigSlow      bool   // Test rig: each worker on one CPU, told it has four.
@@ -46,6 +47,9 @@ func (set options) publicAddress() string {
 func (set options) validate() error {
 	if set.workers < 1 {
 		return fmt.Errorf("-workers is %d, want at least 1", set.workers)
+	}
+	if set.workerMemory < 1 {
+		return fmt.Errorf("-worker-memory is %d, want a positive number of MiB", set.workerMemory)
 	}
 	if set.storage != "disk" && set.storage != "s3" {
 		return fmt.Errorf("-storage is %q, want disk or s3", set.storage)
@@ -116,6 +120,7 @@ func main() {
 	flag.StringVar(&set.web, "web", "", "the address of your web app's development server, which forwards /api to the server")
 	flag.IntVar(&set.workers, "workers", 1, "how many worker processes to run")
 	flag.StringVar(&set.workerCPU, "worker-cpu", "", "cores each worker may use, such as 0.5, 1 or 2.72; needs systemd-run --user (a systemd host), and is uncapped without it")
+	flag.IntVar(&set.workerMemory, "worker-memory", 8192, "each worker's memory in MiB (worker.memory), 800 MiB of it kept for its slotted jobs; small, it saturates the transcode budget in a few streams")
 	flag.StringVar(&set.storage, "storage", "disk", "where the films are kept: disk, or s3 (a disposable SeaweedFS store, as in test/s3-lib.sh)")
 	flag.BoolVar(&set.rigSlow, "rig-slow-worker", false, "test rig, never evidence: pin each worker to one CPU while telling it it has four (GOMAXPROCS=4), so the server admits a re-encode the worker then makes near real time; the pilot's recovery gate needs this to see a stall on a fast host")
 	flag.StringVar(&set.films, "films", "", "a folder of films to serve, read only, instead of the invented ones (the pilot's fixture matrix, say)")
@@ -420,7 +425,7 @@ func writeConfig(path, work, filmsDir string, set options, database postgres, id
 		"location.made.path = "+made,
 		"made.location = made",
 		// A development machine's workers run with no container memory limit, so their budget is set.
-		"worker.memory = 8192",
+		"worker.memory = "+strconv.Itoa(set.workerMemory),
 	)
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }

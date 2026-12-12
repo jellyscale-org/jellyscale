@@ -110,6 +110,9 @@ leaves the same marks and depends on neither.
 | `--baseline-results FILE` | The other worker count's sustain `results.json`, for the ratio. |
 | `--subtitle-cue TEXT` | Text the recovery gate's presented cue must also contain. |
 | `--extra-token-files A,B` | More TV credential files for sustain streams beyond one device's eight playbacks. |
+| `--saturation` | Run the saturation probe (G5 only), which steps up conversions until one is refused; only on a deployment set up for it. |
+| `--saturation-titles A,B,…` | The probe's two-version films, one per stream, at most eight (default: the first eight `Caldrevane Ladder` titles). |
+| `--saturation-hold DUR` | How long the probe holds its streams after the refusal (default 1 m). |
 | `--revoke-command CMD` | The operator's account command prefix that signs the pilot's device out; the runner appends its `sign-out`, account and device words. Without it the revocation check is not run. |
 
 ## The gates
@@ -246,7 +249,8 @@ whose start leaves less than a minute of film stops the run as a set-up
 error.
 
 Devserver flags used by the gates: `-workers N`, `-worker-cpu CORES` (each
-worker in a `systemd-run` scope with that CPUQuota), `-films DIR` (serve a
+worker in a `systemd-run` scope with that CPUQuota), `-worker-memory MIB`
+(each worker's `worker.memory`, default 8192), `-films DIR` (serve a
 folder, such as the fixture matrix, read only, instead of the invented
 films), and `-rig-slow-worker` (below). Devserver restarts a worker that
 ended after a 30 s back-off.
@@ -307,10 +311,57 @@ each named in the summary:
   command, run where the database password is available. Without the flag the
   check is reported as not run, never passed.
 
-One question the runner cannot yet ask is reported as not run, with its reason,
-never passed: declining a new conversion at the derived-data budget with a
-capacity reason without evicting active work, which needs a deployment set up
-to saturate. The pilot does not pretend a check it did not ask.
+- With `--saturation`, the derived-data budget is filled. hls.js players
+  step up one at a time, each a playback of its own ladder title (a 1080p
+  and a 480p version of one film, `pilot fixtures -ladder N`), with
+  `--step-wait` between streams, until a Play is refused. The rest are held
+  for `--saturation-hold`. The probe needs the `--log` from the workers' start,
+  and a fresh deployment where nothing else converts. It fails when:
+  - the refusal is not `machines-busy` with the action `retry` and a
+    `Retry-After`;
+  - the operator's `a Play was refused` line names no fix;
+  - any job start takes its worker past the memory budget in that worker's
+    own `transcode budgets` line, a lighter version's job included (each job
+    is priced as the server prices it, from the film's height in its Play
+    answer);
+  - a stream rebuffers after its first frame, has its own job stopped or
+    failed (a helper given up for a new viewer is not one), or ends before
+    the hold ends more than 10 s short of its film's end, as a stream the
+    server stopped does;
+  - a job starts or is queued that no stream's Play asked for.
+
+  The probe prices memory only: a client cannot know a stream's bitrate,
+  which prices scratch. It is not run, with why, when:
+  - no Play was refused;
+  - the refusal was for another limit (cores or scratch, say);
+  - no stream fell back to a lighter version;
+  - a stream was not a cold re-encode (a copy included), or its film ran
+    out (ended within 10 s of its end: the film was too short, not cut);
+  - the log lacks a budget line from a worker that started a job, a
+    refusal line, or one of the run's markers.
+
+  The run is read on the server's clock alone. Before its first stream and
+  after its hold, before it ends any playback, the page asks to play at a
+  version no title has; the server's `a Play was refused` lines for those two
+  marker Plays bound the run. The page ends its playbacks only once the end
+  marker is answered, so its own teardown falls outside the run by cause. A log collected from several machines needs
+  their clocks to agree. Each worker's lines must carry its label as
+  devserver writes them (`worker-1 | …`), so each job start is matched to
+  its own worker's budget. The probe loads the deployment, so without the
+  flag it is not run.
+
+  Against a devserver, `-worker-memory 2700` gives one worker a 1900 MiB
+  budget (800 MiB is kept for its slotted jobs). That holds two 1080p
+  re-encodes (850 MiB each) and one 480p fallback (160 MiB), so the fourth
+  Play is refused:
+
+  ```sh
+  go run ./tools/pilot fixtures -out pilot-fixtures -ladder 4
+  go run ./tools/devserver -films pilot-fixtures -workers 1 -worker-memory 2700 | tee devserver.log
+  go run ./tools/pilot run … --gates g5 --saturation --log devserver.log
+  ```
+
+The pilot does not pretend a check it did not ask.
 
 ## Reading the results
 

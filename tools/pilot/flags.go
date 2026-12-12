@@ -15,6 +15,7 @@ func fixtures(ctx context.Context, args []string) error {
 	flags.StringVar(&set.Out, "out", "pilot-fixtures", "the folder to write the films and the show in")
 	flags.StringVar(&set.CacheDir, "cache", "", "the folder built films are cached in (default: the user cache, or JELLYSCALE_TEST_FIXTURE_CACHE)")
 	flags.IntVar(&set.ColdCopies, "cold-copies", 35, "cold-start copies of F2 and of F3 to make")
+	flags.IntVar(&set.Ladder, "ladder", 0, "two-version F3 titles (1080p and 480p) to make for the saturation probe")
 	flags.StringVar(&set.Duration, "duration", "600", "each film's length in seconds")
 	flags.StringVar(&set.Long, "long", "1500", "the long film's length in seconds")
 	flags.StringVar(&set.Size, "size", "1920x1080", "the films' picture size")
