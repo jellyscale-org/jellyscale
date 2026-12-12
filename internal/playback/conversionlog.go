@@ -48,19 +48,38 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 	}
 }
 
-// warnFallingBehind says a live re-encode makes film slower than real time while
-// its viewer still has the window ahead, before a later report ends it. A report
-// that ends the playback logs the end instead.
-func (service *Service) warnFallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample, fell bool) {
+// behindNotice is a fall-behind warning collected inside a report's transaction
+// and logged only once it commits, so a rolled-back report leaves no warning for
+// state Postgres never kept. A report that ends the playback collects none: the
+// end warning says it instead.
+type behindNotice struct {
+	playback string
+	job      int64
+	jobErr   error
+	sample   madeSample
+}
+
+// fallingBehind collects the warning for a live re-encode that makes film slower
+// than real time while its viewer still has the window ahead, or nil when this
+// report is not one.
+func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample, fell bool) *behindNotice {
 	if fell || !sample.valid || sample.shortfallMs <= madeSlackMs {
-		return
+		return nil
 	}
 	job, err := service.Making.WatchedJobIn(ctx, tx, playbackID, sample.hash)
-	if err != nil {
-		service.log().Warn("reading a playback's job failed", "playback", playbackID, "spec", sample.hash, "error", err)
+	return &behindNotice{playback: playbackID, job: job, jobErr: err, sample: sample}
+}
+
+// emitBehind logs one collected fall-behind warning after its report committed.
+func (service *Service) emitBehind(notice *behindNotice) {
+	if notice == nil {
+		return
 	}
-	service.log().Warn("a conversion is falling behind real time; its playback ends if it stays behind",
-		"playback", playbackID, "job", job, "spec", sample.hash, "item", sample.item,
-		"film_ahead_s", float64(sample.aheadMs)/1000, "made_s", float64(sample.acrossMs)/1000,
-		"shortfall_s", float64(sample.shortfallMs)/1000)
+	attrs := []any{"playback", notice.playback, "job", notice.job, "spec", notice.sample.hash, "item", notice.sample.item,
+		"film_ahead_s", float64(notice.sample.aheadMs) / 1000, "made_s", float64(notice.sample.acrossMs) / 1000,
+		"shortfall_s", float64(notice.sample.shortfallMs) / 1000}
+	if notice.jobErr != nil {
+		attrs = append(attrs, "job_error", notice.jobErr)
+	}
+	service.log().Warn("a conversion is falling behind real time; its playback ends if it stays behind", attrs...)
 }
