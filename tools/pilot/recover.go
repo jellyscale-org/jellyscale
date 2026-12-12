@@ -4,11 +4,11 @@
 // dead job must be made again before it can go on — and then announces its
 // playback id for the kill. The runner stamps the moment it issues the kill
 // and hands it to the page, which keeps a timeline on the same wall clock:
-// every stall after the first frame, the presented frame that ends it and
-// both frames' media times, the sound tracks the media element has enabled
-// at the resumed frame and the decoded audio either side, and the cue that
-// covers the resumed frame's own media time. The runner, not the page,
-// decides what the timeline means.
+// every stall after the first frame (from waiting to playing), and every
+// frame presented from the announcement on, with its media time, the
+// element's time, the decoded audio and the enabled sound tracks then, and
+// the subtitle's cues before and after the kill. The runner, not the page,
+// decides what the timeline means, including which frame ends a stall.
 package main
 
 import (
@@ -40,13 +40,35 @@ type recoverJob struct {
 }
 
 // stallSpan is one stall after the first frame, on the wall clock (epoch
-// ms): when the player started waiting and the media time of the last frame
-// it presented, and the first presented frame past that media time.
+// ms): when the player started waiting, the media time of the last frame it
+// presented and the end of the buffer then, and when it fired playing. The
+// runner fills ResumeAt and ResumeMedia from the frame that ends the stall
+// (resumeFrame).
 type stallSpan struct {
 	StartAt     float64 `json:"startAt"`
 	StartMedia  float64 `json:"startMedia"`
-	ResumeAt    float64 `json:"resumeAt"`
-	ResumeMedia float64 `json:"resumeMedia"`
+	BufferedEnd float64 `json:"bufferedEnd"`
+	PlayingAt   float64 `json:"playingAt"`
+	ResumeAt    float64 `json:"-"`
+	ResumeMedia float64 `json:"-"`
+}
+
+// frameMark is one presented frame: when (epoch ms), its media time, the
+// element's time, the decoded audio bytes (-1 where the browser does not
+// count them) and the languages of the enabled sound tracks then.
+type frameMark struct {
+	At     float64  `json:"at"`
+	Media  float64  `json:"media"`
+	Time   float64  `json:"time"`
+	Audio  float64  `json:"audio"`
+	Tracks []string `json:"tracks"`
+}
+
+// cueSpan is one subtitle cue on the subtitle's own clock (ms).
+type cueSpan struct {
+	StartMs float64 `json:"startMs"`
+	EndMs   float64 `json:"endMs"`
+	Text    string  `json:"text"`
 }
 
 // recoverOutcome is one trial's timeline. Reason is a page code for a trial
@@ -66,16 +88,25 @@ type recoverOutcome struct {
 	Stalls        []stallSpan `json:"stalls"`
 	Fatal         string      `json:"fatal"`
 	Ended         bool        `json:"ended"`
-	// AudioLanguages are the languages of the sound tracks the media element
+	Frames        []frameMark `json:"frames"`
+	// The subtitle's cues near the recorded frames, before the kill and as
+	// served after it, and the offsets that put cue and media times on the
+	// version's clock.
+	CuesBefore    []cueSpan `json:"cuesBefore"`
+	CuesAfter     []cueSpan `json:"cuesAfter"`
+	FileStartMs   float64   `json:"fileStartMs"`
+	StreamStartMs float64   `json:"streamStartMs"`
+	// The rest the runner fills from the frame that ends the stall after the
+	// kill (readResume). AudioLanguages are the languages of the sound tracks the media element
 	// had enabled at the resumed frame (Chromium lists them with the
 	// AudioVideoTracks feature, from the stream's own track headers).
-	AudioLanguages []string `json:"audioLanguages"`
-	AudioMeasured  bool     `json:"audioMeasured"`
-	AudioAtStall   float64  `json:"audioAtStall"`
-	AudioAfter     float64  `json:"audioAfter"`
-	CueText        string   `json:"cueText"`
-	CueCovers      bool     `json:"cueCovers"`
-	CueMatches     bool     `json:"cueMatches"`
+	AudioLanguages []string `json:"-"`
+	AudioMeasured  bool     `json:"-"`
+	AudioAtStall   float64  `json:"-"`
+	AudioAfter     float64  `json:"-"`
+	CueText        string   `json:"-"`
+	CueCovers      bool     `json:"-"`
+	CueMatches     bool     `json:"-"`
 }
 
 // recoverReady is the driver's ready line: the playback the kill must find.
@@ -132,12 +163,14 @@ window.pilotRecover = async function pilotRecover(job) {
   });
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clock = (at) => performance.timeOrigin + at;
-  const out = { id: job.id, reason: "", stalls: [], fatal: "", ended: false, killAt: 0 };
+  const out = { id: job.id, reason: "", stalls: [], frames: [], fatal: "", ended: false, killAt: 0 };
   let hls = null;
   let playback = null;
   let firstFrameAt = 0;
   let lastMedia = -1;
   let openStall = null;
+  let lastPlayingAt = 0;
+  let recording = false;
   const cleanup = async () => {
     try { film.pause(); } catch (error) { /* already still */ }
     if (hls) hls.destroy();
@@ -190,20 +223,27 @@ window.pilotRecover = async function pilotRecover(job) {
     hls.on(Hls.Events.ERROR, (event, data) => { if (data && data.fatal) out.fatal = data.details || data.type || "fatal"; });
     hls.loadSource(playback.link);
     hls.attachMedia(film);
+    const bufferedEnd = () => {
+      for (let index = 0; index < film.buffered.length; index++) {
+        if (film.buffered.start(index) <= film.currentTime && film.currentTime <= film.buffered.end(index)) return film.buffered.end(index);
+      }
+      return -1;
+    };
     film.addEventListener("waiting", () => {
       if (firstFrameAt && !openStall) {
-        openStall = { startAt: clock(performance.now()), startMedia: lastMedia, resumeAt: 0, resumeMedia: 0 };
+        openStall = { startAt: clock(performance.now()), startMedia: lastMedia, bufferedEnd: bufferedEnd(), playingAt: 0 };
         out.stalls.push(openStall);
       }
+    });
+    film.addEventListener("playing", () => {
+      lastPlayingAt = clock(performance.now());
+      if (openStall) { openStall.playingAt = lastPlayingAt; openStall = null; }
     });
     film.addEventListener("ended", () => { out.ended = true; });
     const onFrame = (now, meta) => {
       if (!firstFrameAt) firstFrameAt = clock(now);
-      if (openStall && meta.mediaTime > openStall.startMedia + 0.001) {
-        openStall.resumeAt = clock(now);
-        openStall.resumeMedia = meta.mediaTime;
-        openStall.audio = enabledAudio();
-        openStall = null;
+      if (recording && out.frames.length < 6000) {
+        out.frames.push({ at: clock(now), media: meta.mediaTime, time: film.currentTime, audio: audioBytes(), tracks: enabledAudio() });
       }
       lastMedia = Math.max(lastMedia, meta.mediaTime);
       film.requestVideoFrameCallback(onFrame);
@@ -243,44 +283,34 @@ window.pilotRecover = async function pilotRecover(job) {
     if (!near) { out.reason = out.fatal ? "player-error" : "frontier-not-reached"; await cleanup(); return out; }
 
     const killed = new Promise((resolve) => { window.__pilotKilled = resolve; });
+    recording = true;
     window.__pilotState = { phase: "ready", playbackId: playback.id };
     out.killAt = await killed;
     if (!out.killAt) { await cleanup(); return out; }
 
-    // Watch from the kill: the first stall after it, and the frame that
-    // ends it, inside the resume window.
+    // Watch from the kill until the resume window ends with the player not
+    // playing, or until it has played 4 s out of every stall after one that
+    // began after the kill: enough frames for the runner to find the frame
+    // that ends the stall, and its 3 s of sound after.
     const until = out.killAt + job.resumeWaitMs;
     const afterKill = () => out.stalls.find((each) => each.startAt >= out.killAt);
-    while (!out.fatal && clock(performance.now()) < until) {
+    while (!out.fatal) {
+      const now = clock(performance.now());
       const stall = afterKill();
-      if (stall && stall.resumeAt) break;
+      const playing = Boolean(stall && stall.playingAt && !openStall);
+      if (playing ? now - lastPlayingAt >= 4000 || now >= until + 4000 : now >= until) break;
       await wait(50);
     }
-    const stall = afterKill();
-    if (stall && stall.resumeAt) {
-      out.audioAtStall = audioBytes();
-      out.audioLanguages = stall.audio || [];
-      // The cue active at the resumed frame: the one whose span covers that
-      // frame's own media time (not the element's time now, which has moved
-      // on), from the subtitle as the server sends it after the takeover. It
-      // must be the cue the subtitle carried before the kill for that time.
-      if (subtitleSent) {
-        const cuesAfter = await fetchCues(subtitleSent.link, 8);
-        const at = mediaVersionMs(stall.resumeMedia);
-        const covering = (cues) => cues.find((cue) => cueVersionMs(cue.startMs) <= at && at < cueVersionMs(cue.endMs));
-        const shown = covering(cuesAfter);
-        if (shown) {
-          const before = covering(cuesBefore);
-          out.cueText = shown.text;
-          out.cueCovers = true;
-          out.cueMatches = Boolean(before && before.startMs === shown.startMs && before.text === shown.text);
-        }
-      }
-      // Up to 3 s for decoded sound to grow past what it was at the resume.
-      for (let waited = 0; waited < 3000 && audioBytes() <= out.audioAtStall; waited += 100) await wait(100);
-      out.audioAfter = audioBytes();
-      out.audioMeasured = out.audioAtStall >= 0;
-    }
+    // The cues near the recorded frames, before the kill and as served
+    // after it: the runner judges the one covering the resumed frame.
+    const media = out.frames.map((each) => each.media);
+    const low = mediaVersionMs(Math.min(...media));
+    const high = mediaVersionMs(Math.max(...media));
+    const nearFrames = (cues) => cues.filter((cue) => cueVersionMs(cue.startMs) <= high && cueVersionMs(cue.endMs) > low);
+    out.fileStartMs = playback.fileStartMs || 0;
+    out.streamStartMs = playback.streamStartMs || 0;
+    out.cuesBefore = nearFrames(cuesBefore);
+    out.cuesAfter = afterKill() && subtitleSent ? nearFrames(await fetchCues(subtitleSent.link, 8)) : [];
     await cleanup();
     return out;
   } catch (error) {
@@ -402,7 +432,7 @@ func (ref *player) recover(ctx context.Context, job recoverJob, kill func(playba
 	answered := false
 	outcome := recoverOutcome{ID: job.ID, Reason: "timeout"}
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024) // The frames make a long line.
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var ready recoverReady

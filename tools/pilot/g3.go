@@ -120,7 +120,7 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		return fail(killReason)
 	}
 	for _, stall := range out.Stalls {
-		if stall.StartAt < out.KillAt && (stall.ResumeAt == 0 || stall.ResumeAt > out.KillAt) {
+		if stall.StartAt < out.KillAt && (stall.PlayingAt == 0 || stall.PlayingAt > out.KillAt) {
 			return apart("stalled-before-kill")
 		}
 	}
@@ -159,6 +159,82 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		return fail("subtitle-mismatch")
 	}
 	return trialResult{Kind: "sample", Ms: int64(stall.ResumeAt - out.KillAt), DriftMs: drift}
+}
+
+// The pace a resumed frame must be followed at: resumeRun frames, each
+// presented no more than resumeSlackMs after its media advance.
+const (
+	resumeRun     = 3
+	resumeSlackMs = 250.0
+)
+
+// resumeFrame is the index of the frame that ends the stall, or -1: the
+// first frame presented after the stall began whose media time is past the
+// stalled position and that resumeRun more frames follow at playback pace,
+// each later in media time, with the element's time advancing. The player
+// presents the buffer's last frame a few ms after waiting; the stall comes
+// after it, not more frames, so it is never the resume.
+func resumeFrame(stall stallSpan, frames []frameMark) int {
+	for index, frame := range frames {
+		if frame.At >= stall.StartAt && frame.Media > stall.StartMedia+0.001 && paced(frames[index:]) {
+			return index
+		}
+	}
+	return -1
+}
+
+// paced says whether run's first frame is followed by resumeRun frames at
+// playback pace.
+func paced(run []frameMark) bool {
+	if len(run) <= resumeRun {
+		return false
+	}
+	for index := 1; index <= resumeRun; index++ {
+		before, frame := run[index-1], run[index]
+		if frame.Media <= before.Media || frame.At-before.At > (frame.Media-before.Media)*1000+resumeSlackMs {
+			return false
+		}
+	}
+	return run[resumeRun].Time > run[0].Time
+}
+
+// readResume fills the stall after the kill from the frame that ends it:
+// its time and media time, the sound tracks enabled and the audio decoded
+// then and up to 3 s later, and the cue covering its media time after the
+// takeover, matched against the cue before the kill.
+func readResume(out *recoverOutcome) {
+	stall := stallAfterKill(*out)
+	if stall == nil {
+		return
+	}
+	index := resumeFrame(*stall, out.Frames)
+	if index < 0 {
+		return
+	}
+	resumed := out.Frames[index]
+	stall.ResumeAt, stall.ResumeMedia = resumed.At, resumed.Media
+	out.AudioLanguages = resumed.Tracks
+	out.AudioAtStall, out.AudioAfter = resumed.Audio, resumed.Audio
+	out.AudioMeasured = resumed.Audio >= 0
+	for _, frame := range out.Frames[index:] {
+		if frame.At <= resumed.At+3000 {
+			out.AudioAfter = max(out.AudioAfter, frame.Audio)
+		}
+	}
+	at := out.StreamStartMs + resumed.Media*1000
+	covering := func(cues []cueSpan) *cueSpan {
+		for index := range cues {
+			if out.FileStartMs+cues[index].StartMs <= at && at < out.FileStartMs+cues[index].EndMs {
+				return &cues[index]
+			}
+		}
+		return nil
+	}
+	if shown := covering(out.CuesAfter); shown != nil {
+		before := covering(out.CuesBefore)
+		out.CueText, out.CueCovers = shown.Text, true
+		out.CueMatches = before != nil && before.StartMs == shown.StartMs && before.Text == shown.Text
+	}
 }
 
 // stallAfterKill is the first stall that began at or after the kill, or nil.
@@ -238,6 +314,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		if err != nil {
 			return gate.row(), scanTexts, err
 		}
+		readResume(&out)
 		if out.Reason == "film-too-short" {
 			// A set-up error, never a failure of the deployment.
 			return gate.row(), scanTexts, fmt.Errorf("the recovery film ends before trial %d's start at %v plus a minute: make it longer (pilot fixtures -long) or lower --recovery-trials, --recovery-start or --recovery-spacing", trial, set.RecoveryStart+time.Duration(trial)*set.RecoverySpacing)
@@ -270,11 +347,18 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			gate.fail(result.Reason)
 		}
 		stalledMs, resumedMs, takenMs := int64(-1), int64(-1), int64(-1)
+		var passed []string // Frames past the stalled position that did not end the stall, ms after waiting.
 		if stall := stallAfterKill(out); stall != nil {
 			stalledMs = int64(stall.StartAt - out.KillAt)
 			if stall.ResumeAt > 0 {
 				resumedMs = int64(stall.ResumeAt - out.KillAt)
 			}
+			for _, frame := range out.Frames {
+				if frame.At >= stall.StartAt && frame.Media > stall.StartMedia+0.001 && (stall.ResumeAt == 0 || frame.At < stall.ResumeAt) {
+					passed = append(passed, fmt.Sprintf("+%.0fms at %.3fs", frame.At-stall.StartAt, frame.Media))
+				}
+			}
+			fmt.Printf("g3 trial %d: stalled at media %.3fs, buffer to %.3fs; frames not counted as the resume %v\n", trial, stall.StartMedia, stall.BufferedEnd, passed)
 		}
 		if facts.Takeover.Found {
 			takenMs = facts.Takeover.Time.Sub(killAt).Milliseconds()

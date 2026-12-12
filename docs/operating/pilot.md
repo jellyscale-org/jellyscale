@@ -226,7 +226,13 @@ A trial is a **sample** only when all of these hold:
   and a start with no time, or one logged after the frame, is a failure
   (`takeover-unproven`).
 - The new job makes the same spec as a re-encode.
-- A frame was presented past the stall.
+- New film played after the stall: a frame whose media time is past the
+  last frame before the stall, followed by three more frames at playback
+  pace (each later in media time and presented no more than 250 ms after
+  its media advance from the one before) while the element's time
+  advances. The buffer's last frame, which the player presents a few ms
+  after it starts waiting, is followed by the stall, never by playback, so
+  it never ends one.
 
 Its time runs from the kill issued to that frame, on one wall clock. Each
 sample is also confirmed:
