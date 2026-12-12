@@ -63,6 +63,8 @@ type capJob struct {
 	Own    bool // The asking viewer's.
 	Spec   string
 	Start  int
+	// Next is the segment the job makes next.
+	Next int
 	// Whole: the job is not cut into chunks (an HEVC or AV1 fallback), so no
 	// helper can take a part of it.
 	Whole bool
@@ -127,7 +129,7 @@ func readCapacity(ctx context.Context, q interface {
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err = q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, spec_hash,
+	rows, err = q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
 			owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, CASE WHEN cost IS NULL THEN spec END,
 			COALESCE(spec->>'Recode', '') <> '',
@@ -147,7 +149,7 @@ func readCapacity(ctx context.Context, q interface {
 		var job capJob
 		var cost *float64
 		var spec []byte
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -174,16 +176,18 @@ func readCapacity(ctx context.Context, q interface {
 const keptSegments = 20 / playback.SegmentSeconds
 
 // keepHelpers marks the running helpers no new viewer takes the room of: one
-// whose chunk starts within the next keptSegments from the segment a live
-// viewer of its spec asked for last, when less than that is made ahead of it.
-// A chunk behind the viewer (a seek's leftover) or past the window (beyond what
-// a paused viewer needs on resume) is not kept. A viewer is live while it asks
+// whose next segment is within the next keptSegments from the segment a live
+// viewer of its spec asked for last, and at or past the end of the film made
+// from there, when that is less than keptSegments ahead. A helper behind the
+// viewer or the made film (a seek's leftover) or past the window (beyond what a
+// paused viewer needs on resume) is not kept. A viewer is live while it asks
 // within defaultIdle, so a paused one stops keeping anything after that.
 // Helpers give way only while the playback they help stays healthy.
 func keepHelpers(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, jobs []capJob) error {
-	near, read := map[string][]int{}, map[string]bool{}
+	type need struct{ at, end int } // From the segment asked for last to the end of the film made from it.
+	near, read := map[string][]need{}, map[string]bool{}
 	for i, j := range jobs {
 		if !j.Helper || j.Worker == "" {
 			continue
@@ -205,12 +209,12 @@ func keepHelpers(ctx context.Context, q interface {
 					return err
 				}
 				if end-at < keptSegments {
-					near[j.Spec] = append(near[j.Spec], at)
+					near[j.Spec] = append(near[j.Spec], need{at, end})
 				}
 			}
 		}
-		for _, at := range near[j.Spec] {
-			jobs[i].Kept = jobs[i].Kept || at <= j.Start && j.Start < at+keptSegments
+		for _, n := range near[j.Spec] {
+			jobs[i].Kept = jobs[i].Kept || n.end <= j.Next && j.Next < n.at+keptSegments
 		}
 	}
 	return nil

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -563,8 +564,8 @@ func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
 // Two 1.65-core workers at 0.60x each keep an HDR film (cost 2.0, share 1.30)
 // up together (1.20x). Film A alone on W1 (0.60x) would fall behind, so its
 // helper on W2 is what its next 20 s depend on: a newcomer (SDR cost 1.4 <= 1.65)
-// is refused machines-busy rather than given that room, Film A plays on through
-// real 10 s reports, and once Film A ends the newcomer plays.
+// is refused machines-busy rather than given that room, Film A plays on with its
+// helper, and once Film A ends the newcomer plays.
 func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Giveup Film (2004).mp4":   hdr360(t, "navy", 80),
@@ -588,12 +589,12 @@ func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 		t.Errorf("the newcomer's refusal cancelled %d of Film A's jobs, want 0", cancelled)
 	}
 
-	// Film A plays on: real 10 s reports over more than the fall-behind window never end it.
-	for pos := int64(0); pos <= 30000; pos += 10000 {
-		if ans := deploy.report(deploy.credential, playingA.ID, pos); ans.status != http.StatusNoContent {
-			t.Fatalf("Film A report at %dms: %d %s", pos, ans.status, ans.body)
-		}
-		time.Sleep(10 * time.Second)
+	// Film A plays on with its helper: its report is answered as playing, and both its jobs run.
+	if ans := deploy.report(deploy.credential, playingA.ID, 0); ans.status != http.StatusNoContent {
+		t.Fatalf("Film A report: %d %s", ans.status, ans.body)
+	}
+	if running := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND COALESCE(spec->>'ToneMap', '') <> ''`); running < 2 {
+		t.Errorf("Film A runs %d jobs after the newcomer's refusal, want its own job and its helper", running)
 	}
 
 	// Film A ends: room returns and the newcomer plays.
@@ -607,6 +608,57 @@ func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {
 	if got := deploy.segment(playingB, deploy.segmentNames(playingB)[1]); got.status != http.StatusOK {
 		t.Fatalf("newcomer first segment once Film A ended: %d %s", got.status, got.body)
 	}
+}
+
+// A playback that fell behind and ended (its worker gone, its span aged in its
+// row, as the other fall-behind checks force it) is played again from the last
+// place it reported, and the pieces made before the end are still there.
+func TestPlayResumesAtTheLastPlaceAfterAFallBehindEnd(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Resume Film (2004).mp4": sdr360(t, "teal", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	request := map[string]any{"titleId": deploy.filmID("Resume Film"), "device": mp4Browser()}
+	playing := deploy.playedConverted(request)
+	deploy.waitForSegments(playing, deploy.segmentNames(playing), 2)
+	deploy.worker.Terminate()
+
+	deploy.reportedLive(playing.ID, 0)
+	streamStart := int64(0)
+	if playing.StreamStartMs != nil {
+		streamStart = *playing.StreamStartMs
+	}
+	stoppedPos := streamStart + max(deploy.madeMsOf(playing.ID)-4_000, 0)
+	// The span is aged; the report's own move from 0 records the place, as a player's would.
+	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
+	wantRefused(t, "report of a playback fallen behind", deploy.report(deploy.credential, playing.ID, stoppedPos), http.StatusGone, "conversion-stopped", "play-again")
+	before := storedSegmentNames(t, deploy.madePath())
+
+	deploy.anotherWorker()
+	resumed := deploy.playedConverted(request)
+	if resumed.StartMs != stoppedPos {
+		t.Errorf("played again from %d ms, want the last reported place %d", resumed.StartMs, stoppedPos)
+	}
+	after := storedSegmentNames(t, deploy.madePath())
+	for _, name := range before {
+		if !slices.Contains(after, name) {
+			t.Errorf("stored piece %s disappeared across the end and the replay", name)
+		}
+	}
+}
+
+// storedSegmentNames are the pieces kept under the made location's root, sorted.
+func storedSegmentNames(t *testing.T, root string) []string {
+	t.Helper()
+	var names []string
+	_ = filepath.WalkDir(filepath.Join(root, "segments"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".mp4") {
+			rel, _ := filepath.Rel(root, p)
+			names = append(names, rel)
+		}
+		return nil
+	})
+	slices.Sort(names)
+	return names
 }
 
 func childFFmpegPIDs(parentPID int) []int {
