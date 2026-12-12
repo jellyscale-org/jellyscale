@@ -12,12 +12,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -52,21 +53,47 @@ func (set options) validate() error {
 	return nil
 }
 
+// coresShape is a plain decimal number of cores, as -worker-cpu takes it.
+var coresShape = regexp.MustCompile(`^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$`)
+
 // quota is the systemd CPUQuota for one worker: -worker-cpu cores as a
-// percentage, or "" when uncapped.
+// percentage, or "" when uncapped. The cores are read as an exact decimal
+// fraction, so 0.29 cores is CPUQuota=29%, never a float's rounding of it.
 func (set options) quota() (string, error) {
 	if set.workerCPU == "" {
 		return "", nil
 	}
-	cores, err := strconv.ParseFloat(set.workerCPU, 64)
-	if err != nil || cores <= 0 {
+	refuse := func() (string, error) {
 		return "", fmt.Errorf("-worker-cpu is %q, want a positive number of cores such as 0.5, 1 or 2.72", set.workerCPU)
 	}
-	percent := cores * 100
-	if percent == float64(int64(percent)) {
-		return fmt.Sprintf("%d%%", int64(percent)), nil
+	if !coresShape.MatchString(set.workerCPU) {
+		return refuse()
 	}
-	return strconv.FormatFloat(percent, 'f', -1, 64) + "%", nil
+	cores, ok := new(big.Rat).SetString(set.workerCPU)
+	if !ok || cores.Sign() <= 0 {
+		return refuse()
+	}
+	percent := new(big.Rat).Mul(cores, big.NewRat(100, 1))
+	return formatPercent(percent), nil
+}
+
+// formatPercent writes a percentage as the exact decimal it is: percent
+// times a power of ten is a whole number, for every terminating decimal.
+func formatPercent(percent *big.Rat) string {
+	scaled := new(big.Rat).Set(percent)
+	digits := 0
+	for !scaled.IsInt() && digits < 30 {
+		scaled.Mul(scaled, big.NewRat(10, 1))
+		digits++
+	}
+	text := scaled.Num().String()
+	if digits == 0 {
+		return text + "%"
+	}
+	for len(text) <= digits {
+		text = "0" + text
+	}
+	return text[:len(text)-digits] + "." + text[len(text)-digits:] + "%"
 }
 
 func main() {
@@ -211,7 +238,7 @@ func serve(ctx context.Context, set options) error {
 		processes = append(processes, process{label: label, role: "worker"})
 	}
 	processes = append(processes, process{label: "stream", role: "stream"})
-	ended := make(chan error, len(processes))
+	ended := make(chan processEnd, len(processes))
 	running := 0
 	defer func() {
 		cancel()
@@ -229,25 +256,46 @@ func serve(ctx context.Context, set options) error {
 		running++
 	}
 	addresses := map[string]string{}
+	dead := map[string]bool{}
 	for _, entry := range processes {
-		select {
-		case addresses[entry.role] = <-ready[entry.label]:
-		case err := <-ended:
-			running--
-			return err
-		case <-ctx.Done():
-			return nil
+		if dead[entry.label] {
+			continue
+		}
+		started := false
+		for !started && !dead[entry.label] {
+			select {
+			case addresses[entry.role] = <-ready[entry.label]:
+				started = true
+			case end := <-ended:
+				running--
+				dead[end.label] = true
+				if end.role != "worker" {
+					return end.err
+				}
+				fmt.Printf("A worker ended while the deployment was starting (%v); continuing without it.\n", end.err)
+			case <-ctx.Done():
+				return nil
+			}
 		}
 	}
 	front := serveFront(listener, addresses["api"], addresses["stream"])
 	defer front.Close()
 	printReady(set, films)
-	select {
-	case err := <-ended:
-		running--
-		return err
-	case <-ctx.Done():
-		return nil
+	// A worker ending does not end the deployment: recovery trials kill
+	// one on purpose, and the rest keeps serving. Any other role ending
+	// still stops everything, as before.
+	for {
+		select {
+		case end := <-ended:
+			running--
+			if end.role == "worker" {
+				fmt.Printf("A worker ended (%v); the deployment keeps running without it.\n", end.err)
+				continue
+			}
+			return end.err
+		case <-ctx.Done():
+			return nil
+		}
 	}
 }
 
@@ -333,7 +381,14 @@ func writeConfig(path, work string, set options, database postgres, identity pro
 // on, empty for one that listens on none. ended is told when it exits. A
 // worker with -worker-cpu runs under systemd-run --user --scope with that
 // CPUQuota, so N workers cannot borrow each other's cores.
-func startRole(ctx context.Context, binary, label, role, config string, env []string, set options, ended chan<- error) (<-chan string, error) {
+// processEnd is one started process leaving, told by its ending goroutine.
+type processEnd struct {
+	label string
+	role  string
+	err   error
+}
+
+func startRole(ctx context.Context, binary, label, role, config string, env []string, set options, ended chan<- processEnd) (<-chan string, error) {
 	args := []string{binary, role, "--config", config}
 	if role == "worker" {
 		quota, err := set.quota()
@@ -371,7 +426,7 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	go func() {
 		err := command.Wait()
 		_ = writer.Close()
-		ended <- fmt.Errorf("the %s process ended (%v); its lines are above", label, err)
+		ended <- processEnd{label: label, role: role, err: fmt.Errorf("the %s process ended (%v); its lines are above", label, err)}
 	}()
 	return ready, nil
 }

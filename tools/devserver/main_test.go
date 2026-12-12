@@ -3,7 +3,12 @@ package main
 import "testing"
 
 func TestWorkerCPUQuota(t *testing.T) {
-	for cores, want := range map[string]string{"": "", "1": "100%", "0.5": "50%", "2.72": "272%", "1.5": "150%"} {
+	for cores, want := range map[string]string{
+		"": "", "1": "100%", "0.5": "50%", "2.72": "272%", "1.5": "150%",
+		// Exact decimals: a float's 0.29*100 is 28.999999999999996, which
+		// must never reach systemd as anything but 29%.
+		"0.29": "29%", "2.725": "272.5%", ".5": "50%", "0.005": "0.5%", "1e-2": "1%",
+	} {
 		got, err := options{workerCPU: cores}.quota()
 		if err != nil {
 			t.Fatalf("quota(%q): %v", cores, err)
@@ -12,7 +17,7 @@ func TestWorkerCPUQuota(t *testing.T) {
 			t.Errorf("quota(%q) is %q, want %q", cores, got, want)
 		}
 	}
-	for _, cores := range []string{"0", "-1", "fast"} {
+	for _, cores := range []string{"0", "-1", "fast", "3/2", "1.5x"} {
 		set := options{workerCPU: cores}
 		if _, err := set.quota(); err == nil {
 			t.Errorf("quota(%q) stands, want a refusal", cores)

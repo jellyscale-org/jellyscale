@@ -8,11 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"jellyscale/tools/fixturekit"
 )
 
 type probedStream struct {
@@ -96,7 +99,7 @@ func TestPilotFixturesHaveTheExpectedStreams(t *testing.T) {
 	ctx := context.Background()
 	set := FixtureOptions{
 		Out: filepath.Join(t.TempDir(), "out"), CacheDir: filepath.Join(t.TempDir(), "cache"),
-		ColdCopies: 2, Duration: "3", Long: "3", Size: "640x360",
+		ColdCopies: 2, Duration: "3", Long: "4", Size: "640x360",
 	}
 	if err := Generate(ctx, set); err != nil {
 		t.Fatal(err)
@@ -173,27 +176,35 @@ func TestPilotFixturesHaveTheExpectedStreams(t *testing.T) {
 	}
 	assertBeside(t, episode("Fennorquill - S01E03 - Third Pilot.fr.srt"))
 
-	// The long film lasts as long as it was asked for, within what a
-	// container's rounding does to that length.
+	// The long film lasts as long as it was asked for: 4s, not the rows'
+	// 3s, so using the wrong setting for it fails here. Half a second of
+	// container rounding either way is allowed, no more.
 	longPath := filepath.Join(out, "Caldrevane Long (2026).mkv")
 	var seconds float64
 	if _, err := fmt.Sscanf(probe(t, longPath).Format.Duration, "%f", &seconds); err != nil {
 		t.Fatalf("long film duration: %v", err)
 	}
-	if seconds < 2 || seconds > 6 {
-		t.Errorf("long film is %.1fs at a 3s setting, want about 3s (the setting was ignored)", seconds)
+	if math.Abs(seconds-4) > 0.5 {
+		t.Errorf("long film is %.2fs, want 4s within half a second", seconds)
 	}
 
-	// Each cold copy is its own film, for F2 and for F3 alike.
-	seen := map[string]string{
-		"F2": hashFile(t, f2), "F3": hashFile(t, f3),
-		"F2 cold 1": hashFile(t, filepath.Join(out, "cold", "Brellowick Cold 01 (2026).mkv")),
-		"F3 cold 1": hashFile(t, filepath.Join(out, "cold", "Caldrevane Cold 01 (2026).mkv")),
+	// Every cold copy is its own film: no two of the rows and copies
+	// share a hash.
+	films := map[string]string{
+		"F2": f2, "F3": f3,
+		"F2 cold 1": filepath.Join(out, "cold", "Brellowick Cold 01 (2026).mkv"),
+		"F2 cold 2": filepath.Join(out, "cold", "Brellowick Cold 02 (2026).mkv"),
+		"F3 cold 1": filepath.Join(out, "cold", "Caldrevane Cold 01 (2026).mkv"),
+		"F3 cold 2": filepath.Join(out, "cold", "Caldrevane Cold 02 (2026).mkv"),
 	}
-	for _, name := range []string{"F2 cold 1", "F3 cold 1"} {
-		for other, sum := range seen {
-			if other != name && other[:2] == name[:2] && seen[name] == sum {
-				t.Errorf("%s is a copy of %s, want a film of its own", name, other)
+	hashes := map[string]string{}
+	for name, path := range films {
+		hashes[name] = hashFile(t, path)
+	}
+	for first, firstHash := range hashes {
+		for second, secondHash := range hashes {
+			if first < second && firstHash == secondHash {
+				t.Errorf("%s and %s are the same film, want a film of its own each", first, second)
 			}
 		}
 	}
@@ -216,6 +227,65 @@ func TestPilotFixturesHaveTheExpectedStreams(t *testing.T) {
 	}
 	if hashFile(t, filepath.Join(set.Out, "Brellowick (2026).mkv")) != hashFile(t, f2) {
 		t.Errorf("the cached F2 differs between runs")
+	}
+
+	// A changed argument misses the cache: asking for a different length
+	// makes new films rather than reusing the cached ones, and asking
+	// for fewer cold copies takes the extra copies back out.
+	set.Duration = "5"
+	set.ColdCopies = 1
+	if err := Generate(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	if grown := cacheState(t, set.CacheDir); len(grown) <= len(before) {
+		t.Errorf("a changed duration reused the cache: %d films cached before and after", len(before))
+	}
+	if hashFile(t, filepath.Join(set.Out, "Brellowick (2026).mkv")) == hashFile(t, f2) {
+		t.Errorf("F2 at a changed duration is the cached film, want a newly made one")
+	}
+	assertGone(t, filepath.Join(set.Out, "cold", "Brellowick Cold 02 (2026).mkv"))
+	assertGone(t, filepath.Join(set.Out, "cold", "Caldrevane Cold 02 (2026).mkv"))
+	if _, err := os.Stat(filepath.Join(set.Out, "cold", "Brellowick Cold 01 (2026).mkv")); err != nil {
+		t.Errorf("the one asked-for cold copy is gone: %v", err)
+	}
+}
+
+func assertGone(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("%s is still there (%v), want it removed", path, err)
+	}
+}
+
+// TestMakerArgumentsNameTheFilm checks the cache key's maker's-arguments
+// part: the same maker asks the same, a different maker asks differently,
+// so editing a maker's encoding cannot reuse the old film.
+func TestMakerArgumentsNameTheFilm(t *testing.T) {
+	ctx := context.Background()
+	direct, err := makerArguments(ctx, "out.mkv", "3", "640x360", 0, func(m *fixturekit.Maker, name, size string) { m.DirectPlay(name, size) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeat, err := makerArguments(ctx, "out.mkv", "3", "640x360", 0, func(m *fixturekit.Maker, name, size string) { m.DirectPlay(name, size) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(repeat) != fmt.Sprint(direct) {
+		t.Errorf("the same maker asked differently:\n%v\n%v", direct, repeat)
+	}
+	conversion, err := makerArguments(ctx, "out.mkv", "3", "640x360", 0, func(m *fixturekit.Maker, name, size string) { m.Conversion(name, size) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(conversion) == fmt.Sprint(direct) {
+		t.Errorf("a different maker asked the same:\n%v", direct)
+	}
+	longer, err := makerArguments(ctx, "out.mkv", "4", "640x360", 0, func(m *fixturekit.Maker, name, size string) { m.DirectPlay(name, size) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(longer) == fmt.Sprint(direct) {
+		t.Errorf("a different length asked the same:\n%v", direct)
 	}
 }
 

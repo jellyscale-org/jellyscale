@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"jellyscale/tools/fixturekit"
 )
@@ -96,10 +98,14 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 	}
 	for _, entry := range rows() {
 		dst := filepath.Join(set.Out, filepath.FromSlash(entry.path))
+		key, err := keyFor(ctx, entry.label, filepath.Base(entry.path), set.Duration, set.Size, 0, entry.make)
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry.label, err)
+		}
 		build := func(out string) error {
 			return buildOne(ctx, out, set.Duration, set.Size, 0, entry.make)
 		}
-		if err := cachedFile(set.CacheDir, []string{"pilot-fixtures-v1", entry.label, set.Duration, set.Size, "0"}, filepath.Ext(dst), dst, build); err != nil {
+		if err := cachedFile(ctx, set.CacheDir, key, filepath.Ext(dst), dst, build); err != nil {
 			return fmt.Errorf("%s: %w", entry.label, err)
 		}
 		if err := writeBeside(set.Out, entry); err != nil {
@@ -110,7 +116,11 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 
 	// A long F3, for a run that holds streams for a while.
 	long := row{label: "F3 long", path: "Caldrevane Long (2026).mkv", make: func(m *fixturekit.Maker, name, size string) { m.HEVC(name, size) }}
-	if err := cachedFile(set.CacheDir, []string{"pilot-fixtures-v1", "F3-long", set.Long, set.Size, "0"}, ".mkv",
+	longKey, err := keyFor(ctx, "F3-long", filepath.Base(long.path), set.Long, set.Size, 0, long.make)
+	if err != nil {
+		return fmt.Errorf("%s: %w", long.label, err)
+	}
+	if err := cachedFile(ctx, set.CacheDir, longKey, ".mkv",
 		filepath.Join(set.Out, long.path), func(out string) error {
 			return buildOne(ctx, out, set.Long, set.Size, 0, long.make)
 		}); err != nil {
@@ -128,8 +138,11 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 	for copy := 1; copy <= set.ColdCopies; copy++ {
 		for _, entry := range cold {
 			name := fmt.Sprintf(entry.path, copy)
-			key := []string{"pilot-fixtures-v1", entry.label, set.Duration, set.Size, strconv.Itoa(copy)}
-			err := cachedFile(set.CacheDir, key, filepath.Ext(name), filepath.Join(set.Out, "cold", name), func(out string) error {
+			key, err := keyFor(ctx, entry.label, name, set.Duration, set.Size, copy, entry.make)
+			if err != nil {
+				return fmt.Errorf("%s %d: %w", entry.label, copy, err)
+			}
+			err = cachedFile(ctx, set.CacheDir, key, filepath.Ext(name), filepath.Join(set.Out, "cold", name), func(out string) error {
 				return buildOne(ctx, out, set.Duration, set.Size, copy, entry.make)
 			})
 			if err != nil {
@@ -138,7 +151,96 @@ func Generate(ctx context.Context, set FixtureOptions) error {
 			fmt.Printf("%s %d: cold/%s\n", entry.label, copy, name)
 		}
 	}
+	return removeExtraCold(set.Out, set.ColdCopies)
+}
+
+// coldName names the cold copies one maker writes, and the number in each.
+var coldName = regexp.MustCompile(`^(Brellowick|Caldrevane) Cold ([0-9]+) \(2026\)\.mkv$`)
+
+// removeExtraCold takes out cold copies beyond keep, left by an earlier
+// run that asked for more, so the folder holds what this run asked for.
+func removeExtraCold(out string, keep int) error {
+	dir := filepath.Join(out, "cold")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		match := coldName.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		number, _ := strconv.Atoi(match[2])
+		if number > keep {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// keyFor is what a cached film is named by: its row and the options asked
+// for, with the maker's full ffmpeg arguments and the contents of the
+// input files those arguments read, so an edited maker or a changed
+// ffmpeg cannot reuse last version's media under this name.
+func keyFor(ctx context.Context, label, name, duration, size string, variant int, makeFilm func(*fixturekit.Maker, string, string)) ([]string, error) {
+	parts, err := makerArguments(ctx, name, duration, size, variant, makeFilm)
+	if err != nil {
+		return nil, err
+	}
+	key := []string{"pilot-fixtures-v2", label, duration, size, strconv.Itoa(variant)}
+	return append(key, parts...), nil
+}
+
+// makerArguments runs a maker that only records, and returns each ffmpeg
+// call's arguments with the working folders named as $film and $inputs,
+// then a hash of each input file the calls read.
+func makerArguments(ctx context.Context, name, duration, size string, variant int, makeFilm func(*fixturekit.Maker, string, string)) ([]string, error) {
+	root, err := os.MkdirTemp("", "jellyscale-pilot-dry-film-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(root)
+	scratch, err := os.MkdirTemp("", "jellyscale-pilot-dry-inputs-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(scratch)
+	maker := fixturekit.NewMaker(ctx, root, scratch, variant)
+	maker.Duration = duration
+	maker.RecordOnly = true
+	makeFilm(maker, name, size)
+	if err := maker.Err(); err != nil {
+		return nil, err
+	}
+	var parts []string
+	for _, call := range maker.Calls {
+		for _, arg := range call {
+			arg = strings.ReplaceAll(arg, scratch, "$inputs")
+			arg = strings.ReplaceAll(arg, root, "$film")
+			parts = append(parts, arg)
+		}
+	}
+	inputs, err := os.ReadDir(scratch)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range inputs {
+		if entry.IsDir() {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(scratch, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(body)
+		parts = append(parts, "input:"+entry.Name()+":"+hex.EncodeToString(sum[:]))
+	}
+	return parts, nil
 }
 
 func writeBeside(out string, entry row) error {
@@ -167,17 +269,22 @@ func buildOne(ctx context.Context, out, duration, size string, variant int, make
 }
 
 // cachedFile puts the file build makes for keyParts at target, building it
-// once under cacheDir the way the test fixtures cache theirs:
+// once under cacheDir the way the test fixtures cache theirs, named also
+// by ffmpeg's own version line so an in-place upgrade misses:
 // JELLYSCALE_TEST_FIXTURE_CACHE, when set, is that directory instead.
-func cachedFile(cacheDir string, keyParts []string, extension, target string, build func(string) error) error {
+func cachedFile(ctx context.Context, cacheDir string, keyParts []string, extension, target string, build func(string) error) error {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return fmt.Errorf("this needs ffmpeg on PATH: %w", err)
 	}
+	version, err := ffmpegVersion(ctx)
+	if err != nil {
+		return err
+	}
 	if dir := os.Getenv("JELLYSCALE_TEST_FIXTURE_CACHE"); dir != "" {
 		cacheDir = dir
 	}
-	parts := append([]string{"file-v1", ffmpegPath, extension}, keyParts...)
+	parts := append([]string{"file-v2", ffmpegPath, version, extension}, keyParts...)
 	final := filepath.Join(cacheDir, cacheKey(parts)+extension)
 	if _, err := os.Stat(final); err != nil {
 		if err := buildCached(cacheDir, final, build); err != nil {
@@ -215,6 +322,16 @@ func buildCached(cacheDir, final string, build func(string) error) error {
 		}
 	}
 	return nil
+}
+
+// ffmpegVersion is the first line of ffmpeg's own version answer.
+func ffmpegVersion(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "ffmpeg", "-version").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("ffmpeg -version: %w\n%s", err, out)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	return strings.TrimSpace(line), nil
 }
 
 func cacheKey(parts []string) string {

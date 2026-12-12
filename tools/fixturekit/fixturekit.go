@@ -24,8 +24,14 @@ type Maker struct {
 	Scratch  string
 	Duration string // An ffmpeg duration for each film; 30 seconds when empty.
 	Variant  int    // Offsets each picture and tone, so copies differ from the first.
-	made     int
-	err      error
+	// RecordOnly keeps each ffmpeg call's arguments in Calls instead of
+	// running it, so a caller can name what a film would be made from
+	// without making it. It covers calls through FFmpeg, which is every
+	// maker here but HDR.
+	RecordOnly bool
+	Calls      [][]string
+	made       int
+	err        error
 }
 
 func NewMaker(ctx context.Context, root, scratch string, variant int) *Maker {
@@ -70,9 +76,15 @@ func (m *Maker) Source(name, text string) string {
 }
 
 func (m *Maker) FFmpeg(args ...string) {
-	if m.err == nil {
-		_, m.err = Run(m.ctx, "ffmpeg", append([]string{"-nostdin", "-v", "error", "-y"}, args...)...)
+	if m.err != nil {
+		return
 	}
+	full := append([]string{"-nostdin", "-v", "error", "-y"}, args...)
+	if m.RecordOnly {
+		m.Calls = append(m.Calls, full)
+		return
+	}
+	_, m.err = Run(m.ctx, "ffmpeg", full...)
 }
 
 // Run runs a command to its end and returns what it wrote.
