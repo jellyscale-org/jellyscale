@@ -32,7 +32,7 @@ func TestARenewalInsideTheLeaseKeepsEveryKindOfJobAndOneAfterItLapsesKeepsNone(t
 			r := newRig(t, nil)
 			ctx := context.Background()
 			w := &Worker{ID: "renewing", Pool: r.pool, Log: r.log, Lease: 10 * time.Second}
-			r.exec(t, "INSERT INTO transcode_nodes (id, roles) VALUES ($1, 'worker')", w.ID)
+			r.exec(t, "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles) VALUES (1099511627776, 1099511627776, $1, 'worker')", w.ID)
 			var transcodeJob int64
 			if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version)
 				VALUES ('h', '{}', 'o', 0, 0, 'running', $1, `+c.lease+`, `+strconv.Itoa(playback.OutputVersion)+`) RETURNING id`, w.ID).Scan(&transcodeJob); err != nil {

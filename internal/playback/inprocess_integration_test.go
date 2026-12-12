@@ -419,17 +419,20 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 	log := deploy.inProcessLogger()
 	hub := &transcode.Hub{Pool: pool, Log: log}
 	w := &transcode.Worker{
-		ID:           node.ID,
-		Pool:         pool,
-		Sources:      &library.Sources{Pool: pool, Made: cfg.Made},
-		Segments:     stores[cfg.Made],
-		SegmentsURI:  cfg.Made,
-		Hub:          hub,
-		Log:          log,
-		Scratch:      scratch,
-		Cores:        opts.cores,
-		Locations:    node.Films,
-		NoAssetSweep: true,
+		ID:          node.ID,
+		Pool:        pool,
+		Sources:     &library.Sources{Pool: pool, Made: cfg.Made},
+		Segments:    stores[cfg.Made],
+		SegmentsURI: cfg.Made,
+		Hub:         hub,
+		Log:         log,
+		Scratch:     scratch,
+		Cores:       opts.cores,
+		// Budgets of their own, so that what a check admits is the same on any host.
+		MemoryBudget:  64 << 30,
+		ScratchBudget: 1 << 40,
+		Locations:     node.Films,
+		NoAssetSweep:  true,
 		Media: func(name string) (store.Store, error) {
 			files, ok := stores[name]
 			if !ok {
