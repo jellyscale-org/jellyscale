@@ -69,6 +69,7 @@ type runOptions struct {
 	BaselineResults string
 	SubtitleCue     string
 	ExtraTokenFiles []string
+	Rig             bool // The log shows a devserver started with -rig-slow-worker.
 }
 
 func (set *runOptions) defaults() {
@@ -399,6 +400,11 @@ func runGates(ctx context.Context, set runOptions) error {
 	rep := report{
 		Target: networkClass(set.Target), StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
 	}
+	if text, err := readLogs(set.Logs); err == nil && strings.Contains(text, rigMarker) {
+		set.Rig = true
+		rep.Rig = rigLabel
+		fmt.Println("The log shows the slow-worker rig: every result is labelled " + rigLabel + ".")
+	}
 	var scanErrs []string
 
 	if set.wants("g1") {
@@ -551,7 +557,7 @@ func runProblems(rep report, allowNotRun bool) []string {
 	var problems []string
 	for _, gate := range rep.Gates {
 		switch gate.Verdict {
-		case "miss", "invalid", "incomparable":
+		case "miss", "invalid", "incomparable", "rig-failed":
 			problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
 		case "not-run", "insufficient":
 			if !allowNotRun {

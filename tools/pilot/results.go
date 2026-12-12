@@ -22,6 +22,14 @@ import (
 // own first frame. Every gate row carries it so no number is read as more.
 const evidenceLabel = "reference-player evidence"
 
+// rigLabel marks everything measured against a devserver started with
+// -rig-slow-worker, whose workers misstate their capacity on purpose: it
+// exercises the runner, and is never exit evidence.
+const rigLabel = "rig: forced frontier, not exit evidence"
+
+// rigMarker is the line devserver prints when that rig is on.
+const rigMarker = "rig-slow-worker: on"
+
 // failureCount is one refusal reason and how often a gate met it.
 type failureCount struct {
 	Reason string `json:"reason"`
@@ -257,6 +265,7 @@ type report struct {
 	Target    string    `json:"targetNetwork"` // A class (networkClass), never the address.
 	StartedAt string    `json:"startedAt"`
 	Evidence  string    `json:"evidence"`
+	Rig       string    `json:"rig,omitempty"`
 	Gates     []gateRow `json:"gates"`
 	Checks    []check   `json:"checks"`
 }
@@ -282,6 +291,9 @@ func (rep report) markdown() string {
 	var out strings.Builder
 	out.WriteString("# Pilot measurements\n\n")
 	fmt.Fprintf(&out, "Target network: %s. Started: %s.\n\n", rep.Target, rep.StartedAt)
+	if rep.Rig != "" {
+		fmt.Fprintf(&out, "**%s.** The workers were set to misstate their capacity; nothing below is a gate measurement.\n\n", rep.Rig)
+	}
 	fmt.Fprintf(&out, "Every browser timing here is %s: measurements from the stand-in player, not a client app.\n\n", evidenceLabel)
 	out.WriteString("| Gate | Gate (ms) | Delivery | Attempts | Ok | Failed | Failed share | p50 (ms) | p95 (ms) | Max (ms) | Verdict |\n")
 	out.WriteString("|---|---:|:---|---:|---:|---:|---:|---:|:---|---|\n")

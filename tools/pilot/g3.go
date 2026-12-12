@@ -154,6 +154,16 @@ func recoveryVerdict(samples []time.Duration, failures int) string {
 	}
 }
 
+// rigVerdict judges the runner, not the deployment, under the slow-worker
+// rig: validated when it timed at least one real takeover and nothing
+// failed, and never pass or miss.
+func rigVerdict(samples, failures int) string {
+	if samples > 0 && failures == 0 {
+		return "rig-validated"
+	}
+	return "rig-failed"
+}
+
 // runRecoveryGate runs the trials, each from its own place in the film so
 // each finds film no earlier trial made, and strikes their row.
 func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, titleID, versionID, audioID, subtitleID string) (gateRow, []string, error) {
@@ -211,8 +221,9 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		default:
 			gate.fail(result.Reason)
 		}
-		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d)\n",
-			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls))
+		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue presented %t, matching %t; audio decoding %t)\n",
+			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls),
+			out.CueCovers, out.CueMatches, out.AudioMeasured && out.AudioAfter > out.AudioAtStall)
 	}
 	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; largest drift at resume %d ms; frontier within %v; resume window %v",
 		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, maxDrift, set.Frontier, set.RecoveryWait)
@@ -222,6 +233,10 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		failures += each.Count
 	}
 	row.Verdict = recoveryVerdict(gate.samples, failures)
+	if set.Rig {
+		row.Evidence = rigLabel
+		row.Verdict = rigVerdict(len(gate.samples), failures)
+	}
 	return row, scanTexts, nil
 }
 

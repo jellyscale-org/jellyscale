@@ -438,7 +438,11 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 	if hitMax {
 		parts = append(parts, fmt.Sprintf("reached --max-streams %d: the count is a floor", set.MaxStreams))
 	}
-	switch why := invalidReason(stats, records, media, quality); {
+	why := invalidReason(stats, records, media, quality)
+	if set.Rig {
+		why = "rig" // Workers that misstate their capacity measure no capacity.
+	}
+	switch {
 	case why != "":
 		row.Verdict = "invalid"
 		zero := 0

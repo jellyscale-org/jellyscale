@@ -466,3 +466,14 @@ func TestGateValidationForRecoveryAndSustain(t *testing.T) {
 		t.Errorf("a command recovery run is refused: %v", err)
 	}
 }
+
+func TestRigVerdictIsNeverAGateVerdict(t *testing.T) {
+	for _, each := range []struct {
+		samples, failures int
+		want              string
+	}{{3, 0, "rig-validated"}, {10, 0, "rig-validated"}, {3, 1, "rig-failed"}, {0, 0, "rig-failed"}} {
+		if got := rigVerdict(each.samples, each.failures); got != each.want {
+			t.Errorf("%d samples, %d failures: %s, want %s", each.samples, each.failures, got, each.want)
+		}
+	}
+}

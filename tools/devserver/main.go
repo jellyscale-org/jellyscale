@@ -32,6 +32,7 @@ type options struct {
 	workerCPU    string // Cores each worker may use, as a plain number; empty for no cap.
 	storage      string // Where the films are kept: disk, or s3.
 	films        string // A folder of films to serve instead of the invented ones.
+	rigSlow      bool   // Test rig: each worker on one CPU, told it has four.
 }
 
 func (set options) publicAddress() string {
@@ -51,8 +52,18 @@ func (set options) validate() error {
 	if _, err := set.quota(); err != nil {
 		return err
 	}
+	if set.rigSlow && set.workerCPU != "" {
+		return fmt.Errorf("-rig-slow-worker sets the workers' CPUs itself: drop -worker-cpu")
+	}
 	return nil
 }
+
+// workerBackOff is how long a worker that ended waits to be started again.
+const workerBackOff = 30 * time.Second
+
+// rigMarker is the line devserver prints when -rig-slow-worker is on. The
+// pilot reads it from the log and labels every result it makes then.
+const rigMarker = "rig-slow-worker: on"
 
 // coresShape is a plain decimal number of cores, as -worker-cpu takes it.
 var coresShape = regexp.MustCompile(`^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$`)
@@ -105,6 +116,7 @@ func main() {
 	flag.IntVar(&set.workers, "workers", 1, "how many worker processes to run")
 	flag.StringVar(&set.workerCPU, "worker-cpu", "", "cores each worker may use, such as 0.5, 1 or 2.72; needs systemd-run --user (a systemd host), and is uncapped without it")
 	flag.StringVar(&set.storage, "storage", "disk", "where the films are kept: disk, or s3 (a disposable SeaweedFS store, as in test/s3-lib.sh)")
+	flag.BoolVar(&set.rigSlow, "rig-slow-worker", false, "test rig, never evidence: pin each worker to one CPU while telling it it has four (GOMAXPROCS=4), so the server admits a re-encode the worker then makes near real time; the pilot's recovery gate needs this to see a stall on a fast host")
 	flag.StringVar(&set.films, "films", "", "a folder of films to serve, read only, instead of the invented ones (the pilot's fixture matrix, say)")
 	flag.Parse()
 	if err := set.validate(); err != nil {
@@ -295,6 +307,9 @@ func serve(ctx context.Context, set options) error {
 	}
 	front := serveFront(listener, addresses["api"], addresses["stream"])
 	defer front.Close()
+	if set.rigSlow {
+		fmt.Println(rigMarker + " (each worker on one CPU, told it has four; results made against this server are not evidence)")
+	}
 	printReady(set, films, account)
 	// A worker ending does not end the deployment: recovery trials kill
 	// one on purpose, the rest keeps serving, and the dead one is replaced
@@ -306,7 +321,15 @@ func serve(ctx context.Context, set options) error {
 		case end := <-ended:
 			running--
 			if end.role == "worker" {
-				fmt.Printf("A worker ended (%v); starting it again.\n", end.err)
+				fmt.Printf("A worker ended (%v); starting it again in %v.\n", end.err, workerBackOff)
+				// After a back-off, as a Deployment restarts a pod: a recovery
+				// trial's takeover must come from the spare worker, not the
+				// dead one's replacement.
+				select {
+				case <-time.After(workerBackOff):
+				case <-ctx.Done():
+					return nil
+				}
 				// Its ready signal is not needed again: the channel is
 				// buffered, and the pid= line already named the process.
 				if _, err := startRole(roles, binary, end.label, end.role, config, env, set, ended); err != nil {
@@ -424,6 +447,17 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 	}
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Env = env
+	if role == "worker" && set.rigSlow {
+		// The rig misstates capacity on purpose: GOMAXPROCS says four CPUs,
+		// the affinity gives one (worker-N on CPU N-1), and ffmpeg inherits it.
+		cpu := 0
+		if number, found := strings.CutPrefix(label, "worker-"); found {
+			fmt.Sscan(number, &cpu)
+			cpu--
+		}
+		command = exec.CommandContext(ctx, "taskset", append([]string{"-c", fmt.Sprint(cpu)}, args...)...)
+		command.Env = append(env, "GOMAXPROCS=4")
+	}
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
 	reader, writer := io.Pipe()

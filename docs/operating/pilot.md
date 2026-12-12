@@ -183,8 +183,10 @@ runner kills that holder and stamps the moment the kill was issued.
   kernel's start time), so a reused pid is never killed. Devserver's
   `systemd-run` scope is unwrapped, and the worker is killed first, then
   its ffmpeg. The runner waits for devserver to restart the worker before
-  the next trial. Tee devserver's output to the `--log` file. Serve the
-  fixture matrix with `tools/devserver -films DIR`.
+  the next trial; devserver restarts a worker that ended only after a 30 s
+  back-off, so the takeover must come from the spare. Tee devserver's
+  output to the `--log` file. Serve the fixture matrix with
+  `tools/devserver -films DIR`.
 - `--kill-mode command`: the runner kills only by running `--kill-command`
   through the shell, with `{worker}`, `{job}`, `{playback}` and `{pod}`
   filled in, and the same ids as `PILOT_WORKER`, `PILOT_JOB` and
@@ -223,9 +225,24 @@ Anything else is a failure (`no-resume`, `takeover-not-in-log`,
 `not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
 above). The verdict is `pass` only with at least 10 samples, every one
 within 10 s, and no failure. Fewer samples is `insufficient`, and any
-failure or slow sample is a `miss`. A worker must make the re-encode near
-real time for a stall to be possible at all; cap it with
-`tools/devserver -worker-cpu` and calibrate.
+failure or slow sample is a `miss`.
+
+A stall is only possible while the player is near what the job has made. A
+worker faster than real time builds up to its 60 s lead, and from then on a
+kill is covered by buffer. On a fast host most trials are reported apart
+(`frontier-not-reached`, `buffer-covered`). Real G3 samples come only from
+the reference deployment, with real films and loaded workers.
+
+`tools/devserver -rig-slow-worker` is a test rig for the runner, never
+evidence. It pins each worker to one CPU while telling it it has four
+(`GOMAXPROCS=4`), so it deliberately misstates capacity to the server: the
+server admits a re-encode that the worker then makes near real time, and a
+kill stalls the player. It exists to exercise the G3 logic end to end:
+verified takeover, a real stall, and timing from the kill. The runner reads
+the rig's line from the `--log` and labels the run "rig: forced frontier,
+not exit evidence" in `results.json` and the summary. Under the rig, G3's
+verdict is only `rig-validated` (at least one sample, no failure) or
+`rig-failed`, never `pass` or `miss`, and G2 is `invalid`.
 
 **G4 — cross-device resume.** Device A plays to a place nobody chose and
 waits for the server to acknowledge the report. Device B, a second
