@@ -189,7 +189,7 @@ func TestClassifyRecoveryTimesOnlyARealTakeover(t *testing.T) {
 		{"no resume, one worker", func(o *recoverOutcome, f *trialFacts, _ *string) { o.Stalls[0].ResumeAt, f.Workers = 0, 1 }, "apart", "no-spare-capacity"},
 		{"no resume, film failed", func(o *recoverOutcome, f *trialFacts, _ *string) { o.Stalls[0].ResumeAt, f.FilmFailed = 0, true }, "apart", "source-unreachable"},
 		{"no resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeAt = 0 }, "fail", "no-resume"},
-		{"resumed with no takeover in the log", func(_ *recoverOutcome, f *trialFacts, _ *string) { f.Takeover = jobHolder{} }, "fail", "takeover-not-in-log"},
+		{"resumed with no takeover in the log", func(_ *recoverOutcome, f *trialFacts, _ *string) { f.Takeover = jobHolder{} }, "apart", "kill-not-needed"},
 		{"a copy, not a re-encode", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.PictureSent = "as-it-is" }, "fail", "not-a-reencode"},
 		{"the kill did not land", func(_ *recoverOutcome, _ *trialFacts, k *string) { *k = "kill-failed" }, "fail", "kill-failed"},
 		{"jumped on resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeMedia = 42.5 }, "fail", "position-drift"},

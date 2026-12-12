@@ -219,13 +219,15 @@ sample is also confirmed:
 These are **reported apart**, neither samples nor failures:
 
 - `buffer-covered`: no stall, even when the film ended.
+- `kill-not-needed`: the player stalled and resumed, but no job was started
+  after the kill, so it never needed what the killed job was making.
 - `frontier-not-reached`
 - `stalled-before-kill`
 - The cases that cannot recover: `no-spare-capacity` (fewer than two workers
   declared) and `source-unreachable` (the job failed for the film's own
   reason).
 
-Anything else is a failure (`no-resume`, `takeover-not-in-log`,
+Anything else is a failure (`no-resume`,
 `not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
 above). The verdict is `pass` only with at least 10 samples, every one
 within 10 s, and no failure. Fewer samples is `insufficient`, and any

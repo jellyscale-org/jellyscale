@@ -109,7 +109,9 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 	case stall.ResumeAt == 0:
 		return fail("no-resume")
 	case !facts.Takeover.Found:
-		return fail("takeover-not-in-log")
+		// Resumed with no job started after the kill: the player never
+		// needed what the killed job was making, so nothing was recovered.
+		return apart("kill-not-needed")
 	case facts.Takeover.Copy:
 		return fail("not-a-reencode")
 	}

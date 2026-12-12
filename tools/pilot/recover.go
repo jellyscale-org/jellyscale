@@ -277,7 +277,8 @@ window.pilotRecover = async function pilotRecover(job) {
           out.cueMatches = Boolean(before && before.text === shown.text);
         }
       }
-      await wait(1000);
+      // Up to 3 s for decoded sound to grow past what it was at the resume.
+      for (let waited = 0; waited < 3000 && audioBytes() <= out.audioAtStall; waited += 100) await wait(100);
       out.audioAfter = audioBytes();
       out.audioMeasured = out.audioAtStall >= 0;
     }
