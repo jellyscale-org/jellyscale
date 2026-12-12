@@ -45,6 +45,8 @@ Every test must produce the same result on a 2-core CI runner and a 16-core work
 - Force concurrency interleavings explicitly rather than hoping loops hit a race, and cache synthetic media fixtures once per test binary.
 - Test application behavior only (never docs, static assets, CI YAML, or source shape). Every test must be able to fail; show a bug's test catches the bug.
 - Fail clearly on missing dependencies—never skip—and never mask failures with retries or longer timeouts.
+- Real ffmpeg, real elapsed time and full matrices are only for questions nothing else can answer. Prove a default value or a decision with a unit test.
+- A test that takes more than 60 s runs nightly on `main` and when the code it covers changes. A pull request's checks aim to finish in 10 minutes.
 - Run affected packages whole before merging, and isolate all containers, processes, goroutines, and DB state per test with cleanup in `t.Cleanup`.
 
 ## How work lands
