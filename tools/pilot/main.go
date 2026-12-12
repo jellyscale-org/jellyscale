@@ -16,8 +16,15 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] != "fixtures" {
-		return fmt.Errorf("give a command: fixtures -out DIR [-cold-copies N] [-cache DIR]")
+	if len(args) == 0 {
+		return fmt.Errorf("give a command: fixtures -out DIR [-cold-copies N] [-cache DIR], or run --target URL --token-file FILE --out DIR")
 	}
-	return fixtures(ctx, args[1:])
+	switch args[0] {
+	case "fixtures":
+		return fixtures(ctx, args[1:])
+	case "run":
+		return runCmd(ctx, args[1:])
+	default:
+		return fmt.Errorf("give a command: fixtures -out DIR [-cold-copies N] [-cache DIR], or run --target URL --token-file FILE --out DIR")
+	}
 }
