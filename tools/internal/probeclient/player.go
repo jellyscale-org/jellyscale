@@ -6,7 +6,7 @@
 // page for that one play; the credential is never written to a result, a log
 // or a reason. Where Octave Web later marks its own Play press and first
 // frame, the page leaves the same two marks and reads nothing from them.
-package main
+package probeclient
 
 import (
 	"bufio"
@@ -22,17 +22,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
 
 // playJob is one measured start: the title, the device credential to play
 // with, and how long the start may take before it counts as failed.
-type playJob struct {
+type PlayJob struct {
 	ID        string `json:"id"`
 	TitleID   string `json:"titleId"`
 	Token     string `json:"token"`
 	TimeoutMs int64  `json:"timeoutMs"`
+	// Delivery, when set, is the only delivery the player offers the
+	// server (["hls"] asks to be sent HLS); empty offers file and hls.
+	Delivery []string `json:"delivery,omitempty"`
 }
 
 // playOutcome is one start's answer. A failure's reason is a code, never a
@@ -40,7 +44,7 @@ type playJob struct {
 // is where the media element actually presented its first frame, on the
 // version's clock — measured from the element after seeking the way the
 // contract tells a client to seek, never restated from the Play answer.
-type playOutcome struct {
+type PlayOutcome struct {
 	ID         string `json:"id"`
 	OK         bool   `json:"ok"`
 	Ms         int64  `json:"ms"`
@@ -52,24 +56,28 @@ type playOutcome struct {
 }
 
 // player runs measured starts in a browser against one target.
-type player struct {
-	target     string
-	browserDir string // test/browser in a checkout: its node_modules hold playwright-core and hls.js.
-	hlsPath    string
-	timeout    time.Duration
+type Player struct {
+	Target     string
+	BrowserDir string // test/browser in a checkout: its node_modules hold playwright-core and hls.js.
+	HLSPath    string
+	Timeout    time.Duration
 }
+
+// LinkSecret is a media link's secret in a path, as no log or error may
+// carry it.
+var LinkSecret = regexp.MustCompile(`/api/stream/v1/playbacks/[A-Za-z0-9_-]{43}/`)
 
 // checkBrowserTools says early, before any sign-in waits on a person, whether
 // the browser tier's tools are here to drive the reference player.
-func (ref *player) checkBrowserTools(ctx context.Context) error {
+func (ref *Player) CheckBrowserTools(ctx context.Context) error {
 	if _, err := exec.LookPath("node"); err != nil {
 		return fmt.Errorf("this needs node on PATH (the browser tier's driver runs in it): %w", err)
 	}
-	if _, err := os.Stat(filepath.Join(ref.browserDir, "node_modules", "playwright-core")); err != nil {
-		return fmt.Errorf("the browser tools are not installed in %s: run `npm ci` there, then `npx playwright-core install chromium-headless-shell` (see docs/operating/pilot.md)", ref.browserDir)
+	if _, err := os.Stat(filepath.Join(ref.BrowserDir, "node_modules", "playwright-core")); err != nil {
+		return fmt.Errorf("the browser tools are not installed in %s: run `npm ci` there, then `npx playwright-core install chromium-headless-shell` (see docs/operating/pilot.md)", ref.BrowserDir)
 	}
-	if _, err := os.Stat(ref.hlsPath); err != nil {
-		return fmt.Errorf("hls.js is not at %s: run `npm ci` in %s (see docs/operating/pilot.md)", ref.hlsPath, ref.browserDir)
+	if _, err := os.Stat(ref.HLSPath); err != nil {
+		return fmt.Errorf("hls.js is not at %s: run `npm ci` in %s (see docs/operating/pilot.md)", ref.HLSPath, ref.BrowserDir)
 	}
 	return nil
 }
@@ -80,14 +88,14 @@ func (ref *player) checkBrowserTools(ctx context.Context) error {
 const playPageScript = `
 const film = document.getElementById("film");
 
-function statement() {
+function statement(job) {
   const containers = [["mp4", "video/mp4"], ["webm", "video/webm"], ["mov", "video/quicktime"]]
     .filter(([, type]) => film.canPlayType(type) !== "").map(([name]) => name);
   const plays = (codecs) => film.canPlayType('video/mp4; codecs="' + codecs + '"') === "probably";
   const picture = (codec, profiles, maxLevel) => ({ codec, profiles, maxLevel, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60,
     interlaced: false, ranges: ["sdr"], dolbyVisionProfiles: [] });
   return {
-    delivery: ["file", "hls"],
+    delivery: (job && job.delivery) || ["file", "hls"],
     file: { containers, choosesAudio: false, subtitles: [] },
     video: [plays("avc1.640028") && picture("h264", ["constrained-baseline", "baseline", "main", "high"], 52)].filter(Boolean),
     audio: [plays("mp4a.40.2") && { codec: "aac", maxChannels: 2 }].filter(Boolean),
@@ -123,7 +131,7 @@ window.pilotPlay = async function pilotPlay(job) {
   try {
     mark("octave:play-pressed");
     const pressed = performance.now();
-    const answer = await api("/api/v1/playbacks", "POST", { titleId: job.titleId, device: statement() });
+    const answer = await api("/api/v1/playbacks", "POST", { titleId: job.titleId, device: statement(job) });
     const playback = await answer.json();
     if (answer.status !== 201) {
       return { ok: false, reason: "play-refused-" + (playback.reason || ("status-" + answer.status)) };
@@ -210,24 +218,27 @@ await browser.close();
 `
 
 // pageHTML is what the front serves at /: hls.js, then the stand-in player.
-func (ref *player) pageHTML() (string, error) {
-	hls, err := os.ReadFile(ref.hlsPath)
+func (ref *Player) PageHTML(extraScripts ...string) (string, error) {
+	hls, err := os.ReadFile(ref.HLSPath)
 	if err != nil {
-		return "", fmt.Errorf("reading hls.js at %s: %w", ref.hlsPath, err)
+		return "", fmt.Errorf("reading hls.js at %s: %w", ref.HLSPath, err)
 	}
 	var page strings.Builder
 	page.WriteString("<!doctype html>\n<meta charset=\"utf-8\">\n<title>Pilot player</title>\n")
 	page.WriteString("<p id=\"status\">pilot</p>\n")
 	page.WriteString("<video id=\"film\" muted playsinline width=\"320\" height=\"180\"></video>\n")
-	fmt.Fprintf(&page, "<script>%s</script>\n<script>%s</script>\n<script>%s</script>\n<script>%s</script>\n", hls, playPageScript, recoverPageScript, sustainPageScript)
+	fmt.Fprintf(&page, "<script>%s</script>\n<script>%s</script>\n", hls, playPageScript)
+	for _, extra := range extraScripts {
+		fmt.Fprintf(&page, "<script>%s</script>\n", extra)
+	}
 	return page.String(), nil
 }
 
 // front is the local address a browser plays at: the page at /, and every
 // /api request forwarded to the target with the target's own host, as an
 // operator's proxy passes it.
-func (ref *player) front(page string) (*httptest.Server, error) {
-	target, err := url.Parse(ref.target)
+func (ref *Player) Front(page string) (*httptest.Server, error) {
+	target, err := url.Parse(ref.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +278,7 @@ func (ref *player) front(page string) (*httptest.Server, error) {
 type proxyLog struct{}
 
 func (proxyLog) Write(line []byte) (int, error) {
-	cleaned := linkSecret.ReplaceAll(line, []byte("/api/stream/v1/playbacks/[redacted]/"))
+	cleaned := LinkSecret.ReplaceAll(line, []byte("/api/stream/v1/playbacks/[redacted]/"))
 	_, err := os.Stderr.Write(cleaned)
 	return len(line), err
 }
@@ -275,15 +286,15 @@ func (proxyLog) Write(line []byte) (int, error) {
 // play runs jobs one after another in one browser and returns each outcome
 // in job order. A job the browser never answered for — past the run's bound
 // or a driver that stopped — is a failed attempt by timeout, never a time.
-func (ref *player) play(ctx context.Context, jobs []playJob) ([]playOutcome, string, error) {
+func (ref *Player) Play(ctx context.Context, jobs []PlayJob) ([]PlayOutcome, string, error) {
 	if len(jobs) == 0 {
 		return nil, "", nil
 	}
-	page, err := ref.pageHTML()
+	page, err := ref.PageHTML()
 	if err != nil {
 		return nil, "", err
 	}
-	front, err := ref.front(page)
+	front, err := ref.Front(page)
 	if err != nil {
 		return nil, "", err
 	}
@@ -295,12 +306,12 @@ func (ref *player) play(ctx context.Context, jobs []playJob) ([]playOutcome, str
 	}
 	defer os.RemoveAll(dir)
 
-	bound := time.Duration(len(jobs))*(ref.timeout+30*time.Second) + time.Minute
+	bound := time.Duration(len(jobs))*(ref.Timeout+30*time.Second) + time.Minute
 	runCtx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
 	configBody, err := json.Marshal(map[string]any{
-		"front": front.URL, "browserDir": ref.browserDir, "jobs": jobs,
+		"front": front.URL, "browserDir": ref.BrowserDir, "jobs": jobs,
 	})
 	if err != nil {
 		return nil, "", err
@@ -320,27 +331,27 @@ func (ref *player) play(ctx context.Context, jobs []playJob) ([]playOutcome, str
 		return nil, "", err
 	}
 	var stderrTail strings.Builder
-	command.Stderr = &tailWriter{destination: &stderrTail, keep: 8192}
+	command.Stderr = &TailWriter{Destination: &stderrTail, Keep: 8192}
 	if err := command.Start(); err != nil {
 		return jobFailures(jobs, "player-error"), stderrTail.String(), nil
 	}
-	byID := map[string]playOutcome{}
+	byID := map[string]PlayOutcome{}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		var outcome playOutcome
+		var outcome PlayOutcome
 		if err := json.Unmarshal(scanner.Bytes(), &outcome); err != nil {
 			continue
 		}
 		byID[outcome.ID] = outcome
 	}
 	_ = command.Wait()
-	outcomes := make([]playOutcome, 0, len(jobs))
+	outcomes := make([]PlayOutcome, 0, len(jobs))
 	for _, job := range jobs {
 		if outcome, answered := byID[job.ID]; answered {
 			outcomes = append(outcomes, outcome)
 		} else {
-			outcomes = append(outcomes, playOutcome{ID: job.ID, Reason: "timeout"})
+			outcomes = append(outcomes, PlayOutcome{ID: job.ID, Reason: "timeout"})
 		}
 	}
 	return outcomes, stderrTail.String(), nil
@@ -348,27 +359,27 @@ func (ref *player) play(ctx context.Context, jobs []playJob) ([]playOutcome, str
 
 // jobFailures is every job failed with one reason, for a browser that never
 // started.
-func jobFailures(jobs []playJob, reason string) []playOutcome {
-	outcomes := make([]playOutcome, 0, len(jobs))
+func jobFailures(jobs []PlayJob, reason string) []PlayOutcome {
+	outcomes := make([]PlayOutcome, 0, len(jobs))
 	for _, job := range jobs {
-		outcomes = append(outcomes, playOutcome{ID: job.ID, Reason: reason})
+		outcomes = append(outcomes, PlayOutcome{ID: job.ID, Reason: reason})
 	}
 	return outcomes
 }
 
 // tailWriter keeps only the last keep bytes written to it, so a browser's
 // complaints can be scanned for leaks without holding its whole output.
-type tailWriter struct {
-	destination *strings.Builder
-	keep        int
+type TailWriter struct {
+	Destination *strings.Builder
+	Keep        int
 }
 
-func (writer *tailWriter) Write(body []byte) (int, error) {
-	writer.destination.Write(body)
-	if overflow := writer.destination.Len() - writer.keep; overflow > 0 {
-		trimmed := writer.destination.String()[overflow:]
-		writer.destination.Reset()
-		writer.destination.WriteString(trimmed)
+func (writer *TailWriter) Write(body []byte) (int, error) {
+	writer.Destination.Write(body)
+	if overflow := writer.Destination.Len() - writer.Keep; overflow > 0 {
+		trimmed := writer.Destination.String()[overflow:]
+		writer.Destination.Reset()
+		writer.Destination.WriteString(trimmed)
 	}
 	return len(body), nil
 }

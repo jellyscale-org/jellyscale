@@ -344,12 +344,12 @@ func TestRunProblemsDriveTheExit(t *testing.T) {
 
 func TestClientCapturesAnswerAndRefusalBodies(t *testing.T) {
 	api := newClient("http://localhost:1")
-	api.capture([]byte(`{"service":"jellyscale","reason":"machines-busy","action":"retry"}`))
-	api.capture([]byte(`{"films":[],"next":null}`))
-	if got := len(api.answerBodies()); got != 2 {
+	api.Capture([]byte(`{"service":"jellyscale","reason":"machines-busy","action":"retry"}`))
+	api.Capture([]byte(`{"films":[],"next":null}`))
+	if got := len(api.AnswerBodies()); got != 2 {
 		t.Fatalf("captured %d answer bodies, want 2", got)
 	}
-	if got := len(api.refusalBodies()); got != 1 {
+	if got := len(api.RefusalBodies()); got != 1 {
 		t.Fatalf("captured %d refusal bodies, want 1", got)
 	}
 }

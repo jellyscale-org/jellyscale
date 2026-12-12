@@ -405,12 +405,12 @@ await browser.close();
 // timeline. kill returns when it issued the kill and "" when the holder
 // died, else a pilot reason; the page is answered either way, so a failed
 // kill never leaves a playback hanging.
-func (ref *player) recover(ctx context.Context, job recoverJob, kill func(playbackID string) (time.Time, string)) (recoverOutcome, string, string, error) {
-	page, err := ref.pageHTML()
+func recoverPlayback(ref *player, ctx context.Context, job recoverJob, kill func(playbackID string) (time.Time, string)) (recoverOutcome, string, string, error) {
+	page, err := pageHTML(ref)
 	if err != nil {
 		return recoverOutcome{}, "", "", err
 	}
-	front, err := ref.front(page)
+	front, err := ref.Front(page)
 	if err != nil {
 		return recoverOutcome{}, "", "", err
 	}
@@ -428,7 +428,7 @@ func (ref *player) recover(ctx context.Context, job recoverJob, kill func(playba
 	defer cancel()
 
 	configBody, err := json.Marshal(map[string]any{
-		"front": front.URL, "browserDir": ref.browserDir, "job": job, "signalFile": signalPath, "boundMs": bound.Milliseconds(),
+		"front": front.URL, "browserDir": ref.BrowserDir, "job": job, "signalFile": signalPath, "boundMs": bound.Milliseconds(),
 	})
 	if err != nil {
 		return recoverOutcome{}, "", "", err
@@ -448,7 +448,7 @@ func (ref *player) recover(ctx context.Context, job recoverJob, kill func(playba
 		return recoverOutcome{}, "", "", err
 	}
 	var stderrTail strings.Builder
-	command.Stderr = &tailWriter{destination: &stderrTail, keep: 8192}
+	command.Stderr = &tailWriter{Destination: &stderrTail, Keep: 8192}
 	if err := command.Start(); err != nil {
 		return recoverOutcome{ID: job.ID, Reason: "player-error"}, stderrTail.String(), "", nil
 	}
