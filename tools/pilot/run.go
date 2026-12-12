@@ -45,6 +45,7 @@ type runOptions struct {
 	SignInWait    time.Duration
 	BrowserDir    string
 	HLSPath       string
+	RevokeCommand string
 	AllowNotRun   bool
 
 	RecoveryTrials  int
@@ -403,6 +404,17 @@ func runGates(ctx context.Context, set runOptions) error {
 				Detail: "no second-person token was given (--other-token-file)",
 			})
 		}
+		// Revocation ends the pilot's credential, so it is asked after every
+		// other check that uses it.
+		if set.RevokeCommand != "" {
+			rev := &commandRevoker{prefix: set.RevokeCommand, captured: &scanErrs}
+			rep.Checks = append(rep.Checks, probeRevokedDevice(ctx, api, rev, token, privacyID))
+		} else {
+			rep.Checks = append(rep.Checks, check{
+				ID: "privacy-revoked-device", Status: "not-run",
+				Detail: "no operator account command was given (--revoke-command) to sign the pilot's device out",
+			})
+		}
 		rep.Checks = append(rep.Checks, originalsCheck(set.FilmsDir, before, func() (map[string]fileState, error) {
 			return snapshotOriginals(set.FilmsDir)
 		}))
@@ -631,6 +643,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
+	flags.StringVar(&set.RevokeCommand, "revoke-command", "", "the operator's account command prefix for signing the pilot's device out, e.g. a devserver's account command or 'jellyscale account --config FILE'; sign-out words are appended; without it the revocation check is not run")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return nil

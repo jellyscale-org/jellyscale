@@ -319,7 +319,7 @@ func TestRunProblemsDriveTheExit(t *testing.T) {
 		},
 		Checks: []check{
 			{ID: "originals-unchanged", Status: "pass"},
-			{ID: "privacy-revoked-credential", Status: "not-run"},
+			{ID: "hard-limit-saturation-decline", Status: "not-run"},
 		},
 	}
 	problems := runProblems(rep, false)

@@ -2261,7 +2261,7 @@
           },
           "delivery": {
             "type": "string",
-            "description": "file: link is the whole file, with byte ranges. hls: link is an HLS multivariant playlist; load it in the HLS player. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "file: link is the whole file, with byte ranges. hls: link is an HLS multivariant playlist; load it in the HLS player. Only a value the device listed in device.delivery; a client that cannot load the answer ends the playback."
           },
           "link": {
             "type": "string",

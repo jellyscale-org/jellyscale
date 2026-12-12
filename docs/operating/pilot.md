@@ -105,6 +105,7 @@ leaves the same marks and depends on neither.
 | `--baseline-results FILE` | An earlier sustain run's `results.json` at the other worker count, for the ratio. |
 | `--subtitle-cue TEXT` | Text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known. |
 | `--extra-token-files A,B` | More TV credential files for sustain streams beyond one device's eight playbacks. |
+| `--revoke-command CMD` | The operator's account command prefix that signs the pilot's device out; the runner appends its `sign-out`, account and device words. Without it the revocation check is not run. |
 
 ## The gates
 
@@ -211,13 +212,19 @@ each named in the summary:
   report to the first person's playback is refused, and their Play on the
   same title starts at their own beginning, not at the first person's
   acknowledged place.
+- With `--revoke-command`, a live device is signed out through the operator's
+  own account commands while its playback serves, then Play, that playback's
+  media link and a report are asked again: all three must be refused. The
+  devserver prints its operator account command path when it starts; pass
+  that path as the prefix to measure that disposable deployment. On any
+  deployment the prefix is an operator's `jellyscale account ... --config FILE`
+  command, run where the database password is available. Without the flag the
+  check is reported as not run, never passed.
 
-Two questions the runner cannot yet ask are reported as not run, with their
-reasons, never passed: revoking a real device's credential mid-run and
-asking again, and declining a new conversion at the derived-data budget
-with a capacity reason without evicting active work, which needs a
-deployment set up to saturate. The pilot does not pretend a check it did
-not ask.
+One question the runner cannot yet ask is reported as not run, with its reason,
+never passed: declining a new conversion at the derived-data budget with a
+capacity reason without evicting active work, which needs a deployment set up
+to saturate. The pilot does not pretend a check it did not ask.
 
 ## Reading the results
 
