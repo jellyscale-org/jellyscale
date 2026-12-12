@@ -174,9 +174,12 @@ func readCapacity(ctx context.Context, q interface {
 const keptSegments = 20 / playback.SegmentSeconds
 
 // keepHelpers marks the running helpers no new viewer takes the room of: one
-// whose chunk starts within the next keptSegments of a live viewer of its spec
-// that has less than that made ahead of the segment it asked for last. Helpers
-// give way only while the playback they help stays healthy.
+// whose chunk starts within the next keptSegments from the segment a live
+// viewer of its spec asked for last, when less than that is made ahead of it.
+// A chunk behind the viewer (a seek's leftover) or past the window (beyond what
+// a paused viewer needs on resume) is not kept. A viewer is live while it asks
+// within defaultIdle, so a paused one stops keeping anything after that.
+// Helpers give way only while the playback they help stays healthy.
 func keepHelpers(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, jobs []capJob) error {
@@ -207,7 +210,7 @@ func keepHelpers(ctx context.Context, q interface {
 			}
 		}
 		for _, at := range near[j.Spec] {
-			jobs[i].Kept = jobs[i].Kept || j.Start < at+keptSegments
+			jobs[i].Kept = jobs[i].Kept || at <= j.Start && j.Start < at+keptSegments
 		}
 	}
 	return nil

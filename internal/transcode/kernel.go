@@ -11,8 +11,7 @@ type Kernel interface {
 	// Demand is the CPU-seconds per second the processes wanted over about the last ten seconds: time on a CPU plus time
 	// waiting on a run queue. The wait is what shows a CPU that others take or a cgroup throttles.
 	Demand(pids []int) (float64, error)
-	// Memory is the bytes the worker may use: the smallest memory.max of its cgroups, else the machine's MemTotal; 0
-	// when neither can be read.
+	// Memory is the bytes the worker may use: the smallest memory.max of its cgroups; 0 when it has none.
 	Memory() int64
 	// FreeSpace is the bytes free for the worker on the filesystem of dir; 0 when it cannot be read.
 	FreeSpace(dir string) int64

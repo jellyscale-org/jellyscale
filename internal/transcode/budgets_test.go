@@ -117,20 +117,24 @@ func TestOnlyAHelperNoViewerDependsOnGivesWay(t *testing.T) {
 	}
 }
 
-// A worker's budgets are what it is given, else the memory it may use less the reserve for its slotted jobs and the
-// space free in its scratch folder; a budget it cannot find is 0, which holds nothing, and it says so as an error.
-func TestAWorkersBudgetsComeFromItsMachineLessTheSlotReserve(t *testing.T) {
+// A worker's budgets are what it is configured with, else its cgroup memory limit and the space free in its scratch
+// folder, its memory less the reserve for its slotted jobs whatever the source. With neither a setting nor a limit its
+// memory budget is 0, never the machine's whole memory: it takes nothing and says so as an error.
+func TestAWorkersBudgetsComeFromItsSettingOrLimitLessTheSlotReserve(t *testing.T) {
 	for _, c := range []struct {
 		name                    string
 		w                       *Worker
 		wantMemory, wantScratch int64
 		wantError               bool
 	}{
-		{"read from the machine", &Worker{Kernel: &fakeKernel{memory: 4 * playback.GiB, free: 3 * playback.GiB}},
+		{"its cgroup limit and free space", &Worker{Kernel: &fakeKernel{memory: 4 * playback.GiB, free: 3 * playback.GiB}},
 			4*playback.GiB - 800*playback.MiB, 3 * playback.GiB, false},
-		{"given", &Worker{MemoryBudget: playback.GiB, ScratchBudget: 2 * playback.GiB, Kernel: &fakeKernel{memory: 64 * playback.GiB}},
-			playback.GiB, 2 * playback.GiB, false},
-		{"memory under the reserve", &Worker{Kernel: &fakeKernel{memory: 512 * playback.MiB}}, 0, 1 << 40, true},
+		{"configured, over a larger limit", &Worker{MemoryBudget: 2 * playback.GiB, ScratchBudget: 2 * playback.GiB, Kernel: &fakeKernel{memory: 64 * playback.GiB}},
+			2*playback.GiB - 800*playback.MiB, 2 * playback.GiB, false},
+		{"configured, with no limit", &Worker{MemoryBudget: 2 * playback.GiB, Kernel: &fakeKernel{memory: -1}},
+			2*playback.GiB - 800*playback.MiB, 1 << 40, false},
+		{"neither configured nor limited", &Worker{Kernel: &fakeKernel{memory: -1}}, 0, 1 << 40, true},
+		{"a limit under the reserve", &Worker{Kernel: &fakeKernel{memory: 512 * playback.MiB}}, 0, 1 << 40, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logged strings.Builder

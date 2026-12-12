@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/config"
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
@@ -79,7 +80,7 @@ func runWorker(args []string) {
 	making := make(chan struct{})
 	go func() {
 		defer close(making)
-		runMaking(ctx, pool, cfg.Made, node, opened)
+		runMaking(ctx, pool, cfg, node, opened)
 	}()
 	scanner.Run(ctx)
 	<-reading
@@ -94,7 +95,8 @@ func runWorker(args []string) {
 
 // runMaking makes what playbacks convert until ctx ends: it keeps the worker's
 // place among the workers, and claims and runs jobs while it holds it.
-func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transcode.WorkerNode, opened map[string]answering) {
+func runMaking(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, node transcode.WorkerNode, opened map[string]answering) {
+	made := cfg.Made
 	// Shared by the workers of a host, so that one reclaims the folder of another that was killed.
 	scratch := filepath.Join(os.TempDir(), "jellyscale-scratch")
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
@@ -103,6 +105,7 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, made string, node transc
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: made},
 		Segments: opened[made], SegmentsURI: made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
+		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {

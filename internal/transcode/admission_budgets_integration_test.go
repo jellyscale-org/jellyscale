@@ -300,3 +300,45 @@ func TestAWorkerClaimsOnlyWithinItsMemoryBudget(t *testing.T) {
 		t.Error("a worker with the job's memory did not claim it")
 	}
 }
+
+// After a seek past the made film, a helper of a chunk behind the viewer's new place serves nothing it still needs:
+// it gives way to a newcomer, though nothing is made ahead of the new place.
+func TestAHelperBehindAViewerWhoSoughtGivesWay(t *testing.T) {
+	r, first, own, helper := helperRig(t, 2)
+	r.exec(t, "UPDATE transcode_viewers SET segment = 30 WHERE play_session_id = $1 AND spec_hash = $2", psid(1), first.Hash())
+	newcomer := r.costSpec(t, "sdr1080")
+	if a := r.admission(t, newcomer); a.Reason != "" {
+		t.Fatalf("refused (%s: %s) though the helper is behind the viewer", a.Reason, a.Text)
+	}
+	if _, _, err := r.jobs(t).ensure(context.Background(), newcomer, newcomer.Hash(), psid(2), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.state(t, helper); got != "cancelled" {
+		t.Errorf("the helper behind the viewer is %s, want cancelled", got)
+	}
+	if got := r.state(t, own); got != "running" {
+		t.Errorf("the viewer's own job is %s, want running", got)
+	}
+}
+
+// A viewer near the threshold, as a paused one waiting to resume is, keeps only the helper of the window it needs on
+// resume (12, five segments from its place at 10), not one past it (20): the newcomer takes the room of the far one.
+func TestAViewerKeepsOnlyTheHelpersOfItsNextWindow(t *testing.T) {
+	r := newRig(t, nil)
+	first, newcomer := r.costSpec(t, "sdr4k"), r.costSpec(t, "sdr1080")
+	r.addBudgetNode(t, "own", first.Cost(), 8*playback.GiB, 8*playback.GiB)
+	r.addBudgetNode(t, "w", 8, 2*memoryOf(t, first)+memoryOf(t, newcomer)-1, 8*playback.GiB)
+	own := r.addPricedJob(t, first, "own", psid(1), false, 10, 12)
+	near := r.addPricedJob(t, first, "w", "helper", true, 12, 12)
+	far := r.addPricedJob(t, first, "w", "helper", true, 20, 20)
+	r.viewing(t, first, psid(1), own, 10)
+	if _, _, err := r.jobs(t).ensure(context.Background(), newcomer, newcomer.Hash(), psid(2), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.state(t, far); got != "cancelled" {
+		t.Errorf("the helper past the viewer's window is %s, want cancelled", got)
+	}
+	if got := r.state(t, near); got != "running" {
+		t.Errorf("the helper of the viewer's next window is %s, want running", got)
+	}
+}

@@ -15,13 +15,17 @@ type fakeKernel struct {
 	demand float64
 	err    error
 	asked  []time.Time // When each Demand was asked: the worker's sampler, by mechanism.
-	// memory and free are the machine's memory and free scratch; zero shows plenty of both, as cpus shows 64.
+	// memory and free are the cgroup memory limit and the free scratch; zero shows plenty of both, as cpus shows 64,
+	// and a negative memory shows no limit.
 	memory, free int64
 }
 
 func (k *fakeKernel) Memory() int64 {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.memory < 0 {
+		return 0
+	}
 	return orPlenty(k.memory)
 }
 
