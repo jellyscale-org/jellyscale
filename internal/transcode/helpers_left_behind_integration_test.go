@@ -777,8 +777,12 @@ func TestAPreemptedHelperIsNotCountedAsLeftBehind(t *testing.T) {
 	c := r.cluster(t, clusterOpts{n: 3, lead: 20 * time.Second})
 	sc := r.forwardScene(t, c, "paused")
 	before := endedCounts(t, c.ws[c.ids[0]])
-	// Three more viewers of three more streams: the third finds no slot but the helper's.
+	// More viewers of more streams, until one finds no slot but the helper's. Once it is stopped, the next would find
+	// only helpers that the new viewers' own plays depend on, which give way to nobody.
 	for i, bitrate := range []int64{800_000, 900_000, 1_000_000} {
+		if r.rowOf(t, sc.helper.ID).State == "cancelled" {
+			break
+		}
 		s := r.streamOf(bitrate)
 		if _, err := r.firstSegment(c.j, s.spec, s.hash, psid(10+i)); err != nil {
 			t.Fatalf("new viewer %d: %v", i, err)

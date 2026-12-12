@@ -55,6 +55,11 @@ type Worker struct {
 	// Slots, if set instead, stands for as many cores.
 	Cores float64
 	Slots int
+	// MemoryBudget and ScratchBudget are the bytes of memory and scratch space the worker's transcodes may hold; zero
+	// reads them from the machine (budgets.go).
+	MemoryBudget, ScratchBudget int64
+	budgetOnce                  sync.Once
+	memory, scratch             int64
 	// Kernel is what the worker reads of the machine's CPU; nil is the kernel's own.
 	Kernel Kernel
 	// Idle is how long a spec may go without a request before its jobs stop.
@@ -375,9 +380,17 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies := w.holding()
+	local, copies, memory, scratch := w.holding()
 	mine.free[w.ID] = min(mine.free[w.ID], mine.cores[w.ID]-local)
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
+	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
+	for _, n := range nodes {
+		if n.ID == w.ID {
+			budgetMemory, budgetScratch = n.Memory, n.Scratch
+		}
+	}
+	mine.memory[w.ID] = min(mine.memory[w.ID], budgetMemory-memory)
+	mine.scratch[w.ID] = min(mine.scratch[w.ID], budgetScratch-scratch)
 	// A helper goes to a worker that has no job of its spec, or after a second
 	// to one that has only helpers of it, if none took it (a dead helper's
 	// replacement, with the other workers busy); never to one running a job of
@@ -401,8 +414,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 				-- whatever this worker read earlier. A queued job that this worker is too small for holds nothing back here.
 				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.created_at > now() - make_interval(secs => $4)
-					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction).
+					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))
+					AND q.memory <= $8 AND q.scratch <= $9))
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction,
+			budgetMemory, budgetScratch).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.

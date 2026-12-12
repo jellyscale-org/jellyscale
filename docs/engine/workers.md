@@ -60,7 +60,18 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | A copy, its audio copied or re-encoded | 0.05 |
 
 - A provisional price is a guess for a source nobody measured. It is high on purpose, and a sample from its job teaches a worker nothing (below).
-- **Memory.** A 4K HDR re-encode, tone mapped to 1080 lines, peaked at about 1.5 GiB in ffmpeg on a 16-thread host (measured 2026-12-07, `-benchmark`'s `maxrss`: 1,538,152 KiB). A worker that runs one needs that much free memory beside the other work it holds.
+- **Memory.** A 4K re-encode's ffmpeg peaked at a median 1.56 GiB (`maxrss` on the pinned image, 45 runs), and a 4K helper's at 1.65 GiB. A job is priced for memory by its type and source (`Spec.Price`), at the measured peaks with a margin:
+
+| Job | Memory |
+|---|---|
+| Re-encode or helper chunk of a source of 576 lines or fewer | 160 MiB |
+| Re-encode or helper chunk of a source up to 1088 lines (720p is priced here, unmeasured) | 850 MiB |
+| Re-encode or helper chunk of a taller source, fallbacks of a copy included | 1.9 GiB |
+| A copy, its audio copied or converted; a subtitle extraction | 100 MiB |
+
+- **A helper holds its whole re-encode's memory.** Its ffmpeg holds the full frame and filter state, so it is charged the full figure, never the 0.65 share it takes of cores.
+- **Scratch.** A job is priced 90 s of its stream on disk: its bitrate (a copy's, the whole file's; one whose file does not say, 128 Mbit/s) times the 60 s lead and a 30 s margin. Derived from the code, not measured: a copy removes each fragment once joined (`copy.go`, `gatherer.segment`), every job removes each segment once stored (`Worker.upload`), and a job pauses at its lead, looked at every 100 ms, so it holds the lead and what ffmpeg writes before the next look. The bytes a copy writes in all are its whole output, which is not what it holds at once.
+- Real films, other codecs, image, font and chapter jobs, and several jobs at once on one worker are unmeasured for memory.
 
 - Where a 4K HDR re-encode's CPU goes, per second of film on the reference machine: decode 1.19, scale 0.12, tone mapping 0.66, drawing a subtitle 0.00, encode 0.47.
 - The AV1 fallback is priced from single-process SVT-AV1 4.3.0 on ffmpeg 9.1 (measured 0.66, 0.99, 1.00 and 1.63 CPU-seconds per second for 1080p/4K SDR and 1080p/4K HDR on 16 threads, priced with headroom at 1.2, 1.6, 1.8 and 2.6).
@@ -70,7 +81,10 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 ## Admission
 
-- **A job fits a worker** when the costs of the jobs it holds, paused ones included, and this one add up to no more than its capacity.
+- **A job fits a worker** when the costs of the jobs it holds, paused ones included, and this one add up to no more than its capacity, and their memory and scratch to no more than its budgets.
+- **Budgets are static.** A worker reads them once at its start and logs them (`transcode budgets`): memory is `worker.memory`, else the smallest `memory.max` of its cgroups, less 800 MiB kept for its slotted jobs (four subtitle, two image-track and two chapter-picture jobs at 100 MiB each) whatever the source; with neither it is 0, never the machine's whole memory, which the worker shares with what else runs there. Scratch is `worker.scratch`, else the space free in its scratch folder. A budget of 0 holds nothing, never everything, and the worker logs it as an error. A worker row of a release before budgets has 0, and the migration that adds them raises `minimum_revision`, so no such worker starts against the database. The same migration ends every job queued or running before it, which carries no charge; the viewer's next request starts it again, priced.
+- **A start that does not fit is refused at once, and nothing running is stopped for it.** Memory or scratch short with a worker that would hold the job empty is `NoWorkerWithFreeMemory` or `NoWorkerWithFreeScratch` (Play: `machines-busy`); no worker's budget holding it even empty is `NoWorkerHasTheMemory` or `NoWorkerHasTheScratch` (Play: `cannot-convert-now`); a spec whose job cannot be priced is `JobNotPriced`, and no job of it starts.
+- **Helpers give way only while the play they help stays healthy.** A new viewer's job takes the room of helpers, but never of one a live viewer near its end still needs: the viewer has less than 20 s (the fall-behind window, five segments) made from the segment it asked for last, and the helper's next segment is at or past the end of that made film and within those 20 s. A helper behind the viewer or the made film, as after a seek, or past the window, as for a paused viewer, gives way; a viewer that asks nothing for the idle time keeps nothing. Admission counts such a helper as held, so the start is refused rather than left to wait.
 - **A play that no worker can hold is refused at once**, with the job's cost and the most any worker has free. Before this rule a job was admitted on a worker too slow for it and stalled at about 0.85 times real time.
 - **A play is refused at once when no worker of this build's output version runs** (`NoWorkerOfThisOutputVersion`), where it was offered and its job left to wait 6 s for one and fail.
 - **A job carries the output version its playback was planned on** (`Jobs.PlanSegment`), not the asking replica's, so only a worker making that output takes it; with none, its request ends as "no worker of the job's output version".

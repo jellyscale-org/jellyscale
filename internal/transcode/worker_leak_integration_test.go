@@ -35,7 +35,7 @@ func leakingWorker(t *testing.T, r *rig, id string) {
 		t.Fatal(err)
 	}
 	var media storetest.Cache
-	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
+	w := &Worker{MemoryBudget: 64 << 30, ScratchBudget: 1 << 40, ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: r.sources.Made}, Segments: r.segments, Log: r.log, Media: media.Open,
 		Scratch: r.scratch, Slots: 2, Idle: 60 * time.Second, Lease: 3 * time.Second, Heartbeat: 200 * time.Millisecond}
 	w.Hub = &Hub{Pool: pool, Log: r.log}
 	ctx := context.Background()

@@ -419,6 +419,8 @@ func writeConfig(path, work, filmsDir string, set options, database postgres, id
 		"location.made.kind = disk",
 		"location.made.path = "+made,
 		"made.location = made",
+		// A development machine's workers run with no container memory limit, so their budget is set.
+		"worker.memory = 8192",
 	)
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }

@@ -175,15 +175,16 @@ func (service *Service) admit(ctx context.Context, who Who, converted *conversio
 	}
 	why := admissionCause(admission.Reason)
 	switch admission.Reason {
-	case spec.NoWorkerWithFreeCores, spec.WorkersAtCopyBound:
-		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost)
+	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
+		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
+			"memory", admission.Memory, "scratch", admission.Scratch)
 		return MachinesBusy, why, nil
 	case spec.NoWorkerHoldsIt:
 		// No worker could hold it alone, and no pair together for a shareable
 		// re-encode, even with nothing else on them: waiting for room would not
 		// help.
 		slog.Warn("a conversion was refused: no machine is fast enough to make it as fast as it is watched",
-			"reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines)
+			"reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines, "memory", admission.Memory, "scratch", admission.Scratch, "why", admission.Text)
 		return MachinesTooSlow, why, nil
 	case spec.StoreCannotKeepUp:
 		slog.Warn("a conversion was refused: the made location could not keep up with its last playback",
