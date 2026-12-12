@@ -149,6 +149,74 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	}
 }
 
+// A conversion that is behind when its first span qualifies — the viewer has
+// less than the window made ahead and production is more than the slack
+// behind over that span — is warned on that very report, before the end
+// lines: the warning and the ended line name the same playback, and the end
+// still answers conversion-stopped with play-again. The span is aged in its
+// row and the worker is gone, so the first qualifying report is the ending
+// one and no earlier live report could have warned.
+func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Slow Start (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Start"), "device": mp4Browser()})
+	deploy.waitForSegments(playing, deploy.segmentNames(playing), 1)
+	deploy.worker.Terminate()
+
+	// The anchor report starts the span and warns nothing.
+	deploy.reportedLive(playing.ID, 0)
+	if got := deploy.countLog(fallingBehind); got != 0 {
+		t.Fatalf("the anchor report logged falling behind %d times, want 0", got)
+	}
+	made := deploy.madeMsOf(playing.ID)
+	streamStart := int64(0)
+	if playing.StreamStartMs != nil {
+		streamStart = *playing.StreamStartMs
+	}
+	position := streamStart + max(made-4_000, 0)
+	deploy.sql(`UPDATE playbacks SET position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
+
+	wantRefused(t, "report ending a conversion behind from its first span",
+		deploy.report(deploy.credential, playing.ID, position), http.StatusGone, "conversion-stopped", "play-again")
+
+	if got := deploy.countLog(fallingBehind); got != 1 {
+		t.Errorf("falling-behind warnings = %d, want 1 on the ending report", got)
+	}
+	var warning, ended map[string]any
+	warnedAt, fellAt, endedAt := -1, -1, -1
+	for at, text := range strings.Split(deploy.logs(), "\n") {
+		var line map[string]any
+		if json.Unmarshal([]byte(text), &line) != nil {
+			continue
+		}
+		msg, _ := line["msg"].(string)
+		switch {
+		case msg == fallingBehind && line["playback"] == playing.ID && warnedAt < 0:
+			warnedAt, warning = at, line
+		case strings.HasPrefix(msg, "a conversion fell behind real time") && fellAt < 0:
+			fellAt = at
+		case msg == "a playback ended mid-film" && line["playback"] == playing.ID && endedAt < 0:
+			endedAt, ended = at, line
+		}
+	}
+	if warning == nil || ended == nil {
+		t.Fatalf("warning %v, ended %v, want both naming playback %s", warning, ended, playing.ID)
+	}
+	if !(warnedAt < fellAt && fellAt < endedAt) {
+		t.Errorf("warning at log line %d, fall-behind end at %d, ended at %d, want warning before both end lines", warnedAt, fellAt, endedAt)
+	}
+	if warning["playback"] != playing.ID || ended["playback"] != playing.ID {
+		t.Errorf("warning %v and ended %v do not name the same playback %s", warning, ended, playing.ID)
+	}
+	if warning["job"] == float64(0) || warning["item"] == "" || warning["spec"] == "" {
+		t.Errorf("falling-behind record %v, want its job, item and spec", warning)
+	}
+	if ended["reason"] != "conversion-stopped" {
+		t.Errorf("ended record %v, want reason conversion-stopped", ended)
+	}
+}
+
 // reportedLive reports the position and fails unless the playback is still live.
 func (deploy *rig) reportedLive(playbackID string, positionMs int64) {
 	deploy.t.Helper()

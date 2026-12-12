@@ -50,8 +50,9 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 
 // behindNotice is a fall-behind warning collected inside a report's transaction
 // and logged only once it commits, so a rolled-back report leaves no warning for
-// state Postgres never kept. A report that ends the playback collects none: the
-// end warning says it instead.
+// state Postgres never kept. A report that ends the playback collects one too,
+// so a conversion already behind at its first qualifying report is warned
+// before its end lines, as a mid-play stall is on its live reports.
 type behindNotice struct {
 	playback string
 	job      int64
@@ -59,11 +60,11 @@ type behindNotice struct {
 	sample   madeSample
 }
 
-// fallingBehind collects the warning for a live re-encode that makes film slower
-// than real time while its viewer still has the window ahead, or nil when this
-// report is not one.
-func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample, fell bool) *behindNotice {
-	if fell || !sample.valid || sample.shortfallMs <= madeSlackMs {
+// fallingBehind collects the warning for a re-encode that makes film slower
+// than real time, whether this report ends its playback or leaves it live, or
+// nil when this report is not one.
+func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample) *behindNotice {
+	if !sample.valid || sample.shortfallMs <= madeSlackMs {
 		return nil
 	}
 	job, err := service.Making.WatchedJobIn(ctx, tx, playbackID, sample.hash)
