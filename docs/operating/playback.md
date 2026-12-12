@@ -53,4 +53,4 @@ A playback's record is deleted seven days after it ended, or fell silent. Every 
 
 ## Where viewers were
 
-The position an app reports is kept in Postgres as the person's place, one for each person and title, so a database backup holds it. Whether they have played the title is kept beside it, in the same backup. Both are kept apart from the record of the playback that reported them.
+The position an app reports is kept in Postgres as the person's place, one for each person and title, so a database backup holds it. Whether they have played the title is kept beside it, in the same backup. Both are kept apart from the record of the playback that reported them. The backup and restore procedure is in [backup-restore-and-removal.md](backup-restore-and-removal.md): the database backup holds places and played marks, while made bytes and the seal key are kept outside it.

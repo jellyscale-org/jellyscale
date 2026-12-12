@@ -31,18 +31,23 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	defer cancel()
 	var refusal Refusal
 	var profileID string
-	var endedNow bool
+	var ended *fellBehindEnd
 	var notice *fallBehindNotice
 	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var err error
-		refusal, profileID, endedNow, notice, err = service.report(ctx, tx, deviceID, playbackID, positionMs, paused)
+		refusal, profileID, ended, notice, err = service.report(ctx, tx, deviceID, playbackID, positionMs, paused)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if endedNow {
+	if ended != nil {
 		service.emitFallBehind(notice)
+		why := fellBehindMachines
+		if notice != nil && notice.cause == "store" {
+			why = fellBehindStore
+		}
+		logEnded(playbackID, ended.titleID, ended.versionID, ended.positionMs, ConversionStopped, why)
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
 		service.stopWork(ctx, playbackID, profileID, deviceID)
@@ -59,8 +64,9 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, bool, *fallBehindNotice, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, *fellBehindEnd, *fallBehindNotice, error) {
 	var move place.Move
+	var versionID string
 	var fileStart, lastPosition int64
 	var length *int64
 	var neverMoved, wasLive bool
@@ -68,18 +74,18 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var plan []byte
 	var madeBefore *int64
 	var madeAtBefore *time.Time
-	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
+	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
 			length_ms, moved_at = started_at, `+liveSQL(3)+`, now(), plan, made_ms, made_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs()).Scan(&move.ProfileID, &move.TitleID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &now, &plan, &madeBefore, &madeAtBefore)
+		playbackID, deviceID, service.silenceMs()).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &now, &plan, &madeBefore, &madeAtBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Ended, "", false, nil, nil
+		return Ended, "", nil, nil, nil
 	}
 	if err != nil {
-		return "", "", false, nil, err
+		return "", "", nil, nil, err
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
-		return Invalid, "", false, nil, nil
+		return Invalid, "", nil, nil, nil
 	}
 	// A player counting from zero reports a film whose clock starts before zero
 	// as before its first moment; that is its beginning.
@@ -115,11 +121,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
 		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs()).Scan(&live, &because, &move.At)
 	if err != nil {
-		return "", "", false, nil, err
+		return "", "", nil, nil, err
 	}
 	if moved {
 		if err := place.Record(ctx, tx, move); err != nil {
-			return "", "", false, nil, err
+			return "", "", nil, nil, err
 		}
 	}
 	endedNow := wasLive && fellBehind && !live
@@ -128,9 +134,19 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		notice = service.recordFallBehind(ctx, tx, sample, madeAtBefore)
 	}
 	if live {
-		return "", "", false, nil, nil
+		return "", "", nil, nil, nil
 	}
-	return endedBecause(because), move.ProfileID, endedNow, notice, nil
+	var ended *fellBehindEnd
+	if endedNow {
+		ended = &fellBehindEnd{titleID: move.TitleID, versionID: versionID, positionMs: positionMs}
+	}
+	return endedBecause(because), move.ProfileID, ended, notice, nil
+}
+
+// fellBehindEnd is the playback a report ended as fallen behind, for the operator's log.
+type fellBehindEnd struct {
+	titleID, versionID string
+	positionMs         int64
 }
 
 // finishesNow says that a report in the last 5 % finishes the title though it
@@ -237,24 +253,33 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 // EndBecause ends a live playback for what its link found: FilmChanged,
 // FilmGone or ConversionStopped.
 func (service *Service) EndBecause(ctx context.Context, playbackID string, reason Refusal) error {
-	_, err := service.endBecause(ctx, playbackID, reason, nil)
+	_, err := service.endBecause(ctx, playbackID, reason, causeOf(reason), nil)
 	return err
 }
 
-// endBecause is EndBecause with an optional hook called once, before stopWork
-// cancels the jobs, only when this call ended a live playback.
-func (service *Service) endBecause(ctx context.Context, playbackID string, reason Refusal, beforeStop func()) (bool, error) {
+// endBecause is EndBecause with the cause the operator's log names, and an
+// optional hook called once, before stopWork cancels the jobs, only when this
+// call ended a live playback.
+func (service *Service) endBecause(ctx context.Context, playbackID string, reason Refusal, why cause, beforeStop func()) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
-		WHERE id = $1::uuid AND `+liveSQL(3)+` RETURNING profile_id::text, device_id::text`, playbackID, string(reason), service.silenceMs())
+		WHERE id = $1::uuid AND `+liveSQL(3)+`
+		RETURNING profile_id::text, device_id::text, title_id::text, version_id::text, COALESCE(position_ms, file_start_ms)`,
+		playbackID, string(reason), service.silenceMs())
 	if err != nil {
 		return false, err
 	}
-	type ended struct{ ProfileID, DeviceID string }
+	type ended struct {
+		ProfileID, DeviceID, TitleID, VersionID string
+		PositionMs                              int64
+	}
 	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ended])
 	if err != nil {
 		return false, err
+	}
+	for _, each := range found {
+		logEnded(playbackID, each.TitleID, each.VersionID, each.PositionMs, reason, why)
 	}
 	if len(found) > 0 && beforeStop != nil {
 		beforeStop()
