@@ -1,0 +1,31 @@
+# Each bucket's key, from secrets you make. Give the films key read and list only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: any
+spec:
+  template:
+    spec:
+      containers:
+        - name: jellyscale
+          env:
+            - name: JELLYSCALE_LOCATION_FILMS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-films-key
+                  key: access-key-id
+            - name: JELLYSCALE_LOCATION_FILMS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-films-key
+                  key: secret-access-key
+            - name: JELLYSCALE_LOCATION_MADE_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-made-key
+                  key: access-key-id
+            - name: JELLYSCALE_LOCATION_MADE_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jellyscale-made-key
+                  key: secret-access-key

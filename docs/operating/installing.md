@@ -1,6 +1,6 @@
 # Installing on Kubernetes
 
-How to install jellyscale on Kubernetes by hand, until manifests and a Helm chart exist.
+How to install jellyscale on Kubernetes: with the [reference install](#reference-install) in `deploy/kustomize/`, or by hand from what this page describes.
 
 ## What you provide
 
@@ -71,6 +71,82 @@ On the one address: `/api/stream/` to `stream`, the rest of `/api` to `api`, and
 1. Each role's log says `Ready: jellyscale <role>.`, and each location says it answers.
 2. The worker logs `Scan … finished:` with the numbers you expect.
 3. Sign in on Octave Web and open Films and Shows. Check that a person you didn't let in can't.
+
+## Reference install
+
+`deploy/kustomize/` installs one pilot instance with Kustomize: `base/` holds the three roles (one `api`, two workers, one `stream`, all `Recreate`), one Postgres instance and the Ingress, and each overlay adds a storage topology:
+
+- `overlays/filesystem`: films on a share you already have, mounted read-only at `/films`; made files on a volume every worker and stream pod writes, at `/made`.
+- `overlays/s3`: films in an S3-compatible bucket read with a read-only key; made files in a bucket of their own.
+
+Nothing in it is highly available: not the database, the storage or the identity provider.
+
+### Before you install
+
+The identity provider is a prerequisite, set up on its own before this install, which neither deploys nor manages it ([sign-in.md](sign-in.md)). Tested with PocketID 2.19.3; supported: PocketID 2.19.3 or later, version 2 only. It must be on its own `https://` address, and its client's redirect address is `https://<your host>/api/v1/sign-in/return`.
+
+You also provide:
+
+- The [CloudNativePG](https://cloudnative-pg.io) operator, which runs the Postgres instance. Tested with 1.31.0.
+- A host name of jellyscale's own, its TLS certificate, and an ingress controller as the cluster's default class. The controller must not rewrite paths or cache `/api`, and must pass the headers [sign-in.md](sign-in.md#addresses-https-and-reverse-proxies) lists unchanged.
+- For `filesystem`: a PersistentVolume named `jellyscale-films` for your films share, `ReadOnlyMany`, with `persistentVolumeReclaimPolicy: Retain`; and a default storage class that offers `ReadWriteMany`, for made files.
+- For `s3`: a films bucket with a key that may only read and list it, and a made bucket with a key that may read and write it.
+- The server image, built with `docker build --target jellyscale` from the commit you install and pushed where your cluster pulls from. Note its digest.
+
+These manifests don't serve Octave Web. To serve it, run your Octave Web release and add a `/` path for it to the Ingress, as [Routing](#routing) says.
+
+### Deploy
+
+1. Copy `deploy/kustomize/` from the commit you install, and replace every placeholder (`grep -rn example deploy/kustomize` lists them): the host in `base/ingress.yaml`; in your overlay's `jellyscale.conf`, `publicAddress`, the `identity.` keys and, for `s3`, each location's endpoint, bucket and region; in its `kustomization.yaml`, the image's name and digest.
+2. Make the namespace and the secrets. Keep the seal key in your secret store as well, apart from your backups.
+
+   ```sh
+   kubectl create namespace jellyscale
+   kubectl -n jellyscale create secret generic jellyscale-identity \
+     --from-literal=client-secret=<the client's secret> \
+     --from-literal=seal-key="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+   kubectl -n jellyscale create secret tls jellyscale-tls --cert=<certificate file> --key=<key file>
+   # s3 only:
+   kubectl -n jellyscale create secret generic jellyscale-films-key \
+     --from-literal=access-key-id=<id> --from-literal=secret-access-key=<secret>
+   kubectl -n jellyscale create secret generic jellyscale-made-key \
+     --from-literal=access-key-id=<id> --from-literal=secret-access-key=<secret>
+   ```
+
+3. Apply your overlay and wait for it. On the first apply the roles restart, saying `Not started: cannot reach Postgres`, until Postgres is ready.
+
+   ```sh
+   kubectl apply -k deploy/kustomize/overlays/filesystem    # or overlays/s3
+   kubectl -n jellyscale wait cluster/jellyscale-db --for=condition=Ready --timeout=10m
+   for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
+   ```
+
+To upgrade, set the new digest and apply again.
+
+### Smoke check
+
+The steps of [Check it](#check-it), with these manifests:
+
+```sh
+kubectl -n jellyscale logs deploy/jellyscale-api        # Ready: jellyscale api, …
+kubectl -n jellyscale logs deploy/jellyscale-stream     # Location films answers. … Ready: jellyscale stream.
+kubectl -n jellyscale logs -l app.kubernetes.io/component=worker --prefix   # each worker: Location films answers. … Scan … finished:
+kubectl -n jellyscale exec deploy/jellyscale-worker -- jellyscale scan report --config /etc/jellyscale/jellyscale.conf
+curl -fsS https://<your host>/api                       # 200, with "service":"jellyscale"
+```
+
+Then sign in on Octave Web, as step 3 says.
+
+### Remove
+
+Back up first if you may want the instance back ([Back up](backup-restore-and-removal.md#back-up)), then remove it as [Remove an instance](backup-restore-and-removal.md#remove-an-instance) says. With these manifests, steps 1 and 2, and step 3 for `filesystem`, are:
+
+```sh
+kubectl delete -k deploy/kustomize/overlays/filesystem    # or overlays/s3: the roles, the Ingress, the database and its volume, the made volume
+kubectl delete namespace jellyscale                       # the secrets
+```
+
+For `s3`, delete the made bucket's objects yourself. Films are never deleted: the `jellyscale-films` volume is kept and was only ever mounted read-only, and the films bucket was read with a key that cannot write. To install again on the same films volume, free it first: `kubectl patch pv jellyscale-films --type json -p '[{"op":"remove","path":"/spec/claimRef"}]'`.
 
 ## Replacing the earlier server
 

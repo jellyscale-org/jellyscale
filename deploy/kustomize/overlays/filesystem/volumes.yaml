@@ -1,0 +1,25 @@
+# Films: binds to a PersistentVolume you make for your existing share (NFS, SMB or
+# similar), named jellyscale-films, with persistentVolumeReclaimPolicy: Retain so
+# removing jellyscale never removes the films.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jellyscale-films
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: jellyscale-films
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Made files: from a storage class that every node can write at once.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jellyscale-made
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 100Gi
