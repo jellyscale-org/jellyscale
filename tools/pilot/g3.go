@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,6 +131,11 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		// Played through, or to the end: the buffer covered the kill, and
 		// no takeover was timed.
 		return apart("buffer-covered")
+	case stall.Unmeasured:
+		// No buffer end or frame step to tell new film from held film by.
+		return apart("stall-unmeasured")
+	case stall.Jumped:
+		return fail("seek-or-jump")
 	case stall.ResumeAt == 0 && facts.Workers < 2:
 		return apart("no-spare-capacity")
 	case stall.ResumeAt == 0 && facts.FilmFailed:
@@ -161,63 +167,97 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 	return trialResult{Kind: "sample", Ms: int64(stall.ResumeAt - out.KillAt), DriftMs: drift}
 }
 
-// The pace a resumed frame must be followed at: resumeRun frames, each
-// presented no more than resumeSlackMs after its media advance.
+// The pace a resumed frame must be followed at, and the most one frame may
+// move the media time.
 const (
-	resumeRun     = 3
-	resumeSlackMs = 250.0
+	resumeRun = 3 // Frames that must follow the resumed one.
+	// minPace is the least media advance per unit of wall time over the
+	// resumed frame and the resumeRun after it, judged as one window so one
+	// slow callback as playback restarts does not reject a real recovery,
+	// while a stall a frame or two after it does.
+	minPace = 0.25
+	// maxStepMultiple is the most media time, in frame steps, one frame may
+	// move it by either way: farther is a seek or a jump, not playback.
+	maxStepMultiple = 4
 )
 
-// resumeFrame is the index of the frame that ends the stall, or -1: the
-// first frame presented after the stall began that is new film — its media
-// time past the stalled position and past what the player had buffered when
-// it started waiting — and that resumeRun more frames follow at playback
-// pace, each later in media time, with the element's time advancing. The
-// buffer's last frame, whether presented a few ms after waiting or held
-// until playback restarts, is never the resume.
-func resumeFrame(stall stallSpan, frames []frameMark) int {
+// frameStep is the median media advance between the frames presented
+// before at (epoch ms): the film's frame step as the player played it before
+// the stall. 0 when fewer than two frames were recorded before it.
+func frameStep(frames []frameMark, at float64) float64 {
+	var steps []float64
+	for index := 1; index < len(frames) && frames[index].At < at; index++ {
+		if advance := frames[index].Media - frames[index-1].Media; advance > 0 {
+			steps = append(steps, advance)
+		}
+	}
+	if len(steps) == 0 {
+		return 0
+	}
+	slices.Sort(steps)
+	return steps[len(steps)/2]
+}
+
+// resumeFrame is the index of the frame that ends the stall, or -1, and
+// whether the media time jumped. The resume is the first frame presented
+// after the stall began, by deadline (epoch ms), that is new film — at or
+// past the buffer's end when the player started waiting, never a frame of
+// what it held — and that resumeRun frames follow at playback pace
+// (paced). A frame moving the media time more than maxStepMultiple frame
+// steps either way, from the frame before the candidate on, is a seek or a
+// jump and ends the search. The caller rules out an unknown buffer end or
+// frame step first.
+func resumeFrame(stall stallSpan, frames []frameMark, deadline float64) (int, bool) {
+	step := frameStep(frames, stall.StartAt)
 	for index, frame := range frames {
-		if frame.At >= stall.StartAt && frame.Media > stall.StartMedia+0.001 && paced(frames[index:]) && newFilm(stall, frames[index:]) {
-			return index
+		if frame.At < stall.StartAt || frame.Media < stall.BufferedEnd {
+			continue
+		}
+		if frame.At > deadline || index == 0 || index+resumeRun >= len(frames) {
+			return -1, false
+		}
+		for each := index; each <= index+resumeRun; each++ {
+			if abs(frames[each].Media-frames[each-1].Media) > maxStepMultiple*step {
+				return -1, true
+			}
+		}
+		if paced(frames[index : index+resumeRun+1]) {
+			return index, false
 		}
 	}
-	return -1
+	return -1, false
 }
 
-// newFilm says whether run's first frame starts past the buffer the player
-// held when it started waiting. The first new frame sits at the buffer's end
-// give or take a few ms, the buffer's last frame a whole frame before it, so
-// half a frame step tells them apart. An unknown buffer end (-1) passes every
-// frame, leaving only the stalled position to go by.
-func newFilm(stall stallSpan, run []frameMark) bool {
-	return run[0].Media > stall.BufferedEnd-(run[1].Media-run[0].Media)/2
-}
-
-// paced says whether run's first frame is followed by resumeRun frames at
-// playback pace.
+// paced says whether run, a candidate and the resumeRun frames after it, is
+// playback: the element's time advancing, and the media advancing at
+// minPace of the wall time or more across the window as a whole, so one
+// repeated frame or slow callback inside it does not reject it.
 func paced(run []frameMark) bool {
-	if len(run) <= resumeRun {
-		return false
-	}
-	for index := 1; index <= resumeRun; index++ {
-		before, frame := run[index-1], run[index]
-		if frame.Media <= before.Media || frame.At-before.At > (frame.Media-before.Media)*1000+resumeSlackMs {
-			return false
-		}
-	}
-	return run[resumeRun].Time > run[0].Time
+	first, last := run[0], run[len(run)-1]
+	wall := last.At - first.At
+	return last.Time > first.Time && (wall <= 0 || (last.Media-first.Media)*1000 >= minPace*wall)
 }
 
 // readResume fills the stall after the kill from the frame that ends it:
 // its time and media time, the sound tracks enabled and the audio decoded
 // then and up to 3 s later, and the cue covering its media time after the
 // takeover, matched against the cue before the kill.
-func readResume(out *recoverOutcome) {
+//
+// A stall with no buffer end or no frame step before it cannot tell new
+// film from held film, so it is marked unmeasured and never resumes; a
+// seek or a jump after it is marked too. window is the resume window: a
+// frame presented after the kill plus window never ends the stall.
+func readResume(out *recoverOutcome, window time.Duration) {
 	stall := stallAfterKill(*out)
 	if stall == nil {
 		return
 	}
-	index := resumeFrame(*stall, out.Frames)
+	if stall.BufferedEnd < 0 || frameStep(out.Frames, stall.StartAt) == 0 {
+		stall.Unmeasured = true
+		return
+	}
+	index, jumped := resumeFrame(*stall, out.Frames, out.KillAt+float64(window.Milliseconds()))
+	stall.Jumped = jumped
 	if index < 0 {
 		return
 	}
@@ -324,7 +364,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		if err != nil {
 			return gate.row(), scanTexts, err
 		}
-		readResume(&out)
+		readResume(&out, set.RecoveryWait)
 		if out.Reason == "film-too-short" {
 			// A set-up error, never a failure of the deployment.
 			return gate.row(), scanTexts, fmt.Errorf("the recovery film ends before trial %d's start at %v plus a minute: make it longer (pilot fixtures -long) or lower --recovery-trials, --recovery-start or --recovery-spacing", trial, set.RecoveryStart+time.Duration(trial)*set.RecoverySpacing)

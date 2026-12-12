@@ -315,22 +315,22 @@ func TestClassifyRecoveryTimesOnlyARealTakeover(t *testing.T) {
 }
 
 // stalledTimeline is a trial on a synthetic epoch-millisecond timeline at
-// 25 frames a second: killed at 10 000, waiting at 11 000 after the frame
-// at 40.00 s with the buffer ending at 40.084 s, the buffer's last frame
-// (40.04 s) presented 12 ms into the stall, and new film from 12 900 on. Decoded sound stays at 100 bytes
-// through the stall and grows only once new film plays.
+// 25 frames a second: killed at 10 000, playing 39.80–40.00 s before
+// waiting at 11 000 with the buffer ending at 40.08 s, the buffer's last
+// frame (40.04 s) presented 12 ms into the stall, and new film from 40.08 s
+// at 12 900 on. Decoded sound stays at 100 bytes through the stall and
+// grows only once new film plays.
 func stalledTimeline() recoverOutcome {
 	out, _ := recovered()
-	out.Stalls = []stallSpan{{StartAt: 11000, StartMedia: 40.0, BufferedEnd: 40.084, PlayingAt: 12890}}
+	out.Stalls = []stallSpan{{StartAt: 11000, StartMedia: 40.0, BufferedEnd: 40.08, PlayingAt: 12890}}
 	out.AudioLanguages, out.AudioMeasured, out.AudioAtStall, out.AudioAfter = nil, false, 0, 0
 	out.CueText, out.CueCovers, out.CueMatches = "", false, false
-	frame := func(at, media, audio float64) frameMark {
-		return frameMark{At: at, Media: media, Time: media, Audio: audio, Tracks: []string{"fre"}}
+	out.Frames = nil
+	for index := range 6 {
+		out.Frames = append(out.Frames, frameAt(10760+40*float64(index), 39.80+0.04*float64(index), 100))
 	}
-	out.Frames = []frameMark{frame(10960, 40.00, 100), frame(11012, 40.04, 100)}
-	for index := range 100 {
-		out.Frames = append(out.Frames, frame(12900+40*float64(index), 40.08+0.04*float64(index), 200+10*float64(index)))
-	}
+	out.Frames = append(out.Frames, frameAt(11012, 40.04, 100))
+	out.Frames = append(out.Frames, newFilm(12900, 40.08, 100)...)
 	// The cue covering 40.08 s on the version's clock, the same before the
 	// kill and after it.
 	out.StreamStartMs, out.FileStartMs = 0, 0
@@ -339,74 +339,135 @@ func stalledTimeline() recoverOutcome {
 	return out
 }
 
-func TestResumeFrameIsNewFilmPlayingOnNotTheBuffersLastFrame(t *testing.T) {
-	out := stalledTimeline()
-	if got := resumeFrame(out.Stalls[0], out.Frames); got != 2 {
-		t.Fatalf("the resume is frame %d, want 2 (40.08 s at 12 900): the buffer's last frame, 12 ms after waiting, is not new film", got)
+func frameAt(at, media, audio float64) frameMark {
+	return frameMark{At: at, Media: media, Time: media, Audio: audio, Tracks: []string{"fre"}}
+}
+
+// newFilm is count frames played from media at at, one every 40 ms, the
+// decoded sound growing from audio.
+func newFilm(at, media float64, count int) []frameMark {
+	var frames []frameMark
+	for index := range count {
+		frames = append(frames, frameAt(at+40*float64(index), media+0.04*float64(index), 200+10*float64(index)))
+	}
+	return frames
+}
+
+// window is a resume window that ends long after every timeline here.
+const window = time.Minute
+
+// resumedAt reads a timeline and gives the resumed frame's media time (-1
+// for none) and the stall it filled.
+func resumedAt(out recoverOutcome, wait time.Duration) (float64, stallSpan) {
+	readResume(&out, wait)
+	stall := out.Stalls[0]
+	if stall.ResumeAt == 0 {
+		return -1, stall
+	}
+	return stall.ResumeMedia, stall
+}
+
+func TestResumeIsNewFilmPastTheBufferNeverAFrameItHeld(t *testing.T) {
+	if got, _ := resumedAt(stalledTimeline(), window); got != 40.08 {
+		t.Fatalf("resumed at %v, want 40.08 s, the first frame at the buffer's end", got)
 	}
 	for _, late := range []float64{10, 16} {
-		frames := append([]frameMark{}, out.Frames...)
-		frames[1].At = 11000 + late
-		if got := resumeFrame(out.Stalls[0], frames); got != 2 {
-			t.Errorf("the buffer's last frame %v ms after waiting: resume %d, want 2", late, got)
+		out := stalledTimeline()
+		out.Frames[6].At = 11000 + late
+		if got, _ := resumedAt(out, window); got != 40.08 {
+			t.Errorf("the buffer's last frame %v ms after waiting: resumed at %v, want 40.08 s", late, got)
 		}
 	}
-	if got := resumeFrame(out.Stalls[0], out.Frames[:2]); got != -1 {
-		t.Errorf("only the buffer's last frame after waiting: resume %d, want none", got)
+	held := stalledTimeline()
+	held.Frames[6].At = 12860
+	if got, _ := resumedAt(held, window); got != 40.08 {
+		t.Errorf("the buffer's last frame held until playback restarts: resumed at %v, want 40.08 s", got)
+	}
+	// A buffered frame just under the buffer's end, the next frame seen
+	// three steps on, is still a frame the player held.
+	boundary := stalledTimeline()
+	boundary.Stalls[0].BufferedEnd = 40.084
+	boundary.Frames = append(boundary.Frames[:6], frameAt(12860, 40.04, 100))
+	boundary.Frames = append(boundary.Frames, newFilm(12900, 40.16, 100)...)
+	if got, _ := resumedAt(boundary, window); got != 40.16 {
+		t.Errorf("40.04 s against a buffer ending at 40.084 s, then 40.16 s: resumed at %v, want 40.16 s", got)
+	}
+	only := stalledTimeline()
+	only.Frames = only.Frames[:7]
+	if got, _ := resumedAt(only, window); got != -1 {
+		t.Errorf("only the buffer's last frame after waiting: resumed at %v, want none", got)
+	}
+}
+
+func TestResumeIsPlaybackJudgedOverItsWindow(t *testing.T) {
+	// One slow callback as playback restarts is still a recovery.
+	slow := stalledTimeline()
+	for index := 8; index < len(slow.Frames); index++ {
+		slow.Frames[index].At += 260
+	}
+	if got, _ := resumedAt(slow, window); got != 40.08 {
+		t.Errorf("300 ms to the second new frame: resumed at %v, want 40.08 s", got)
 	}
 	// New film that stalls again after two frames is not playing on.
-	restall := append([]frameMark{}, out.Frames...)
-	for index := 4; index < len(restall); index++ {
-		restall[index].At += 1500
+	restall := stalledTimeline()
+	for index := 9; index < len(restall.Frames); index++ {
+		restall.Frames[index].At += 1500
 	}
-	if got := resumeFrame(out.Stalls[0], restall); got != 4 {
-		t.Errorf("new film that stalled again after two frames: resume %d, want 4, where it plays on", got)
+	if got, _ := resumedAt(restall, window); got != 40.16 {
+		t.Errorf("new film that stalled again after two frames: resumed at %v, want 40.16 s, where it plays on", got)
 	}
-	// The buffer's last frame held through the stall and presented as
-	// playback restarts, a frame ahead of new film, is not new film.
-	held := append([]frameMark{}, out.Frames...)
-	held[1].At = 12860
-	if got := resumeFrame(out.Stalls[0], held); got != 2 {
-		t.Errorf("the buffer's last frame held until playback restarts: resume %d, want 2 (40.08 s, past the buffer)", got)
+	frozen := stalledTimeline()
+	for index := range frozen.Frames {
+		frozen.Frames[index].Time = 40
 	}
-	unknown := out.Stalls[0]
-	unknown.BufferedEnd = -1
-	if got := resumeFrame(unknown, held); got != 1 {
-		t.Errorf("with the buffer end unknown: resume %d, want 1, the first frame past the stalled position", got)
+	if got, _ := resumedAt(frozen, window); got != -1 {
+		t.Errorf("frames with the element's time standing still: resumed at %v, want none", got)
 	}
-	// One frame presented over and over is not playback.
-	repeated := append([]frameMark{}, out.Frames...)
-	for index := 2; index < len(repeated); index++ {
-		repeated[index].Media = 40.1
+	repeated := stalledTimeline()
+	for index := 7; index < len(repeated.Frames); index++ {
+		repeated.Frames[index].Media = 40.1
 	}
-	if got := resumeFrame(out.Stalls[0], repeated); got != -1 {
-		t.Errorf("the same frame presented again and again: resume %d, want none", got)
+	if got, _ := resumedAt(repeated, window); got != -1 {
+		t.Errorf("the same frame presented again and again: resumed at %v, want none", got)
 	}
-	// Film from before the stalled position, played on pace, is not new film.
-	replayed := append([]frameMark{}, out.Frames...)
-	for index := 2; index < len(replayed); index++ {
-		replayed[index].Media -= 2
-		replayed[index].Time -= 2
+}
+
+func TestResumeRefusesASeekAnUnknownBufferAndALateFrame(t *testing.T) {
+	_, facts := recovered()
+	judge := func(out recoverOutcome, wait time.Duration) trialResult {
+		readResume(&out, wait)
+		return classifyRecovery(out, "", facts)
 	}
-	if got := resumeFrame(out.Stalls[0], replayed); got != 52 {
-		t.Errorf("film replayed from 38.08 s: resume %d, want 52 (40.08 s), the first frame past the buffer", got)
+	seek := stalledTimeline()
+	for index := 9; index < len(seek.Frames); index++ {
+		seek.Frames[index].Media += 5
+		seek.Frames[index].Time += 5
 	}
-	if got := resumeFrame(unknown, replayed); got != 51 {
-		t.Errorf("film replayed from 38.08 s, the buffer end unknown: resume %d, want 51 (40.04 s), the first frame past 40.00 s", got)
+	if got := judge(seek, window); got.Kind != "fail" || got.Reason != "seek-or-jump" {
+		t.Errorf("a forward seek two frames after the resume: %+v, want fail seek-or-jump", got)
 	}
-	// Frames whose element time does not move are not playback.
-	frozen := append([]frameMark{}, out.Frames...)
-	for index := range frozen {
-		frozen[index].Time = 40
+	unknown := stalledTimeline()
+	unknown.Stalls[0].BufferedEnd = -1
+	if got := judge(unknown, window); got.Kind != "apart" || got.Reason != "stall-unmeasured" {
+		t.Errorf("no buffer end at waiting: %+v, want apart stall-unmeasured, never a sample", got)
 	}
-	if got := resumeFrame(out.Stalls[0], frozen); got != -1 {
-		t.Errorf("frames with the element's time standing still: resume %d, want none", got)
+	noStep := stalledTimeline()
+	noStep.Frames = noStep.Frames[5:]
+	if got := judge(noStep, window); got.Kind != "apart" || got.Reason != "stall-unmeasured" {
+		t.Errorf("one frame before the stall: %+v, want apart stall-unmeasured", got)
+	}
+	// The window ends 2 899 ms after the kill: new film at 2 900 ms is late.
+	if got := judge(stalledTimeline(), 2899*time.Millisecond); got.Kind != "fail" || got.Reason != "no-resume" {
+		t.Errorf("new film past the resume window: %+v, want fail no-resume", got)
+	}
+	if got := judge(stalledTimeline(), 2900*time.Millisecond); got.Kind != "sample" || got.Ms != 2900 {
+		t.Errorf("new film at the window's end: %+v, want a sample of 2900 ms", got)
 	}
 }
 
 func TestReadResumeTimesAndConfirmsFromTheResumedFrame(t *testing.T) {
 	out := stalledTimeline()
-	readResume(&out)
+	readResume(&out, window)
 	_, facts := recovered()
 	got := classifyRecovery(out, "", facts)
 	if got.Kind != "sample" || got.Ms != 2900 {
@@ -417,12 +478,6 @@ func TestReadResumeTimesAndConfirmsFromTheResumedFrame(t *testing.T) {
 	}
 	if out.CueText != "inside 20" || !out.CueMatches {
 		t.Errorf("cue at the resume %q, matching %t: want the cue covering 40.08 s", out.CueText, out.CueMatches)
-	}
-	never := stalledTimeline()
-	never.Frames = never.Frames[:2]
-	readResume(&never)
-	if got := classifyRecovery(never, "", facts); got.Kind != "fail" || got.Reason != "no-resume" {
-		t.Errorf("a stall whose only frame is the buffer's last: %+v, want fail no-resume", got)
 	}
 }
 

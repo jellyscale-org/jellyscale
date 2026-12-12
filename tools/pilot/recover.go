@@ -51,6 +51,8 @@ type stallSpan struct {
 	PlayingAt   float64 `json:"playingAt"`
 	ResumeAt    float64 `json:"-"`
 	ResumeMedia float64 `json:"-"`
+	Unmeasured  bool    `json:"-"` // No buffer end or frame step to judge new film by.
+	Jumped      bool    `json:"-"` // The media time jumped or seeked after it.
 }
 
 // frameMark is one presented frame: when (epoch ms), its media time, the
@@ -171,6 +173,7 @@ window.pilotRecover = async function pilotRecover(job) {
   let openStall = null;
   let lastPlayingAt = 0;
   let recording = false;
+  let onFatal = () => {};
   const cleanup = async () => {
     try { film.pause(); } catch (error) { /* already still */ }
     if (hls) hls.destroy();
@@ -220,7 +223,7 @@ window.pilotRecover = async function pilotRecover(job) {
     const cuesBefore = subtitleSent ? await fetchCues(subtitleSent.link, 8) : [];
 
     hls = new Hls();
-    hls.on(Hls.Events.ERROR, (event, data) => { if (data && data.fatal) out.fatal = data.details || data.type || "fatal"; });
+    hls.on(Hls.Events.ERROR, (event, data) => { if (data && data.fatal) { out.fatal = data.details || data.type || "fatal"; onFatal(); } });
     hls.loadSource(playback.link);
     hls.attachMedia(film);
     const bufferedEnd = () => {
@@ -288,19 +291,41 @@ window.pilotRecover = async function pilotRecover(job) {
     out.killAt = await killed;
     if (!out.killAt) { await cleanup(); return out; }
 
-    // Watch from the kill until the resume window ends with the player not
-    // playing, or until it has played 4 s out of every stall after one that
-    // began after the kill: enough frames for the runner to find the frame
-    // that ends the stall, and its 3 s of sound after.
+    // Watch from the kill on the player's own events, not by polling:
+    // stop 4 s after it plays out of a stall that began after the kill with
+    // no stall since (enough frames for the runner to find the frame that
+    // ends the stall, and its 3 s of sound after), at the resume window's
+    // end when it is not playing then, at a fatal error, and never later
+    // than 4 s past the window. Capture stops there, before the cues are
+    // fetched, so no later frame is recorded.
     const until = out.killAt + job.resumeWaitMs;
     const afterKill = () => out.stalls.find((each) => each.startAt >= out.killAt);
-    while (!out.fatal) {
-      const now = clock(performance.now());
-      const stall = afterKill();
-      const playing = Boolean(stall && stall.playingAt && !openStall);
-      if (playing ? now - lastPlayingAt >= 4000 || now >= until + 4000 : now >= until) break;
-      await wait(50);
-    }
+    await new Promise((resolve) => {
+      let playingFor = null;
+      const timers = [];
+      const done = () => {
+        recording = false;
+        clearTimeout(playingFor);
+        timers.forEach(clearTimeout);
+        film.removeEventListener("playing", onPlaying);
+        film.removeEventListener("waiting", onWaiting);
+        onFatal = () => {};
+        resolve();
+      };
+      const onPlaying = () => {
+        if (!afterKill()) return;
+        clearTimeout(playingFor);
+        playingFor = setTimeout(done, 4000);
+      };
+      const onWaiting = () => { clearTimeout(playingFor); playingFor = null; };
+      film.addEventListener("playing", onPlaying);
+      film.addEventListener("waiting", onWaiting);
+      onFatal = done;
+      const left = Math.max(0, until - clock(performance.now()));
+      timers.push(setTimeout(() => { if (!playingFor) done(); }, left));
+      timers.push(setTimeout(done, left + 4000));
+      if (out.fatal) done();
+    });
     // The cues near the recorded frames, before the kill and as served
     // after it: the runner judges the one covering the resumed frame.
     const media = out.frames.map((each) => each.media);

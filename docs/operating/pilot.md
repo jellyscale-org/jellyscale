@@ -226,14 +226,15 @@ A trial is a **sample** only when all of these hold:
   and a start with no time, or one logged after the frame, is a failure
   (`takeover-unproven`).
 - The new job makes the same spec as a re-encode.
-- New film played after the stall: a frame whose media time is past the
-  last frame before the stall and past what the player had buffered when it
-  started waiting (within half a frame of the buffer's end), followed by
-  three more frames at playback pace (each later in media time and
-  presented no more than 250 ms after its media advance from the one
-  before) while the element's time advances. The buffer's last frame never
-  ends a stall, whether the player presents it a few ms after it starts
-  waiting or holds it until playback restarts.
+- New film played after the stall, within `--recovery-wait` of the kill: a
+  frame at or past the end of what the player had buffered when it started
+  waiting, never a frame it held, followed by three more frames at
+  playback pace. Pace is judged over those four frames as a whole: the
+  element's time advances, and the media time advances by at least a
+  quarter of the wall time they took, so one slow callback as playback
+  restarts does not reject a recovery while a second stall does. The
+  buffer's last frame never ends a stall, whether the player presents it a
+  few ms after it starts waiting or holds it until playback restarts.
 
 Its time runs from the kill issued to that frame, on one wall clock. Each
 sample is also confirmed:
@@ -260,12 +261,16 @@ These are **reported apart**, neither samples nor failures:
   after the kill, so it never needed what the killed job was making.
 - `frontier-not-reached`
 - `stalled-before-kill`
+- `stall-unmeasured`: the player gave no buffer end when it started
+  waiting, or fewer than two frames before it, so new film cannot be told
+  from film it held.
 - The cases that cannot recover: `no-spare-capacity` (fewer than two workers
   declared) and `source-unreachable` (the job failed for the film's own
   reason).
 
-Anything else is a failure (`no-resume`,
-`not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
+Anything else is a failure (`no-resume`, `seek-or-jump` (a frame from the
+one before the resume on moves the media time more than four of the film's
+frame steps either way, measured before the stall), `not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
 above). The verdict is `pass` only with at least 10 samples, every one
 within 10 s, and no failure. Fewer samples is `insufficient`, and any
 failure or slow sample is a `miss`.
