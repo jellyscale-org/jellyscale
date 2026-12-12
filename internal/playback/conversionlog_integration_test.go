@@ -270,10 +270,77 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	}
 }
 
-// reportedLive reports the position and fails unless the playback is still live.
+// A conversion that stops with more than the window made ahead is noticed a
+// report interval before its end: the report with 25 s made ahead answers 204
+// with Jellyscale-Ends-Soon: conversion-stopped, as does one 5 s further on, and
+// the report 10 s on from the first notice, with 15 s ahead, ends it with
+// conversion-stopped and play-again. The span is aged in its row and the
+// worker is gone, so nothing more is made.
+func TestAConversionFallingBehindIsNoticedAReportIntervalBeforeItEnds(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Slow Notice (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Notice"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 25_000)
+
+	for _, at := range []int64{position, position + 5_000} {
+		if got := deploy.report(deploy.credential, playing.ID, at); got.status != http.StatusNoContent || endsSoon(got) != "conversion-stopped" {
+			t.Fatalf("report %d ms after the first notice: %d %q %s, want 204 with Jellyscale-Ends-Soon: conversion-stopped",
+				at-position, got.status, endsSoon(got), got.body)
+		}
+	}
+	wantRefused(t, "report a report interval after the first notice",
+		deploy.report(deploy.credential, playing.ID, position+playbacks.ReportEvery.Milliseconds()), http.StatusGone, "conversion-stopped", "play-again")
+}
+
+// A conversion that catches up after a notice is noticed no more: the next
+// report carries no Jellyscale-Ends-Soon and does not end the playback.
+// Catching up is the span's made frontier moved back in its row, as if a
+// minute of film had been made over it.
+func TestARecoveredConversionClearsTheNoticeAndDoesNotEnd(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Caught Up (2004).mp4": sdr360(t, "olive", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Caught Up"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 25_000)
+	if got := deploy.report(deploy.credential, playing.ID, position); endsSoon(got) != "conversion-stopped" {
+		t.Fatalf("report behind: %d %q %s, want a notice", got.status, endsSoon(got), got.body)
+	}
+
+	deploy.sql(`UPDATE playbacks SET made_ms = made_ms - 60000 WHERE id = $1::uuid`, playing.ID)
+	deploy.reportedLive(playing.ID, position)
+}
+
+// stoppedWithAhead makes the playback's film to more than the window and an
+// interval ahead, stops its conversion, starts its span with a report at 0 and
+// ages the span a minute, and returns a position with aheadMs made ahead of it.
+func (deploy *rig) stoppedWithAhead(playing converted, aheadMs int64) int64 {
+	deploy.t.Helper()
+	deploy.waitForSegments(playing, deploy.segmentNames(playing), 8)
+	deploy.worker.Terminate()
+	deploy.reportedLive(playing.ID, 0)
+	streamStart := int64(0)
+	if playing.StreamStartMs != nil {
+		streamStart = *playing.StreamStartMs
+	}
+	position := streamStart + deploy.madeMsOf(playing.ID) - aheadMs
+	if position < streamStart {
+		deploy.t.Fatalf("made %d ms, want at least %d ms ahead of the start", deploy.madeMsOf(playing.ID), aheadMs)
+	}
+	deploy.sql(`UPDATE playbacks SET position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
+	return position
+}
+
+// endsSoon is the end a report's answer gives notice its playback may come to.
+func endsSoon(got answer) string {
+	return got.header.Get("Jellyscale-Ends-Soon")
+}
+
+// reportedLive reports the position and fails unless the playback is still
+// live and its answer gives no notice of an end.
 func (deploy *rig) reportedLive(playbackID string, positionMs int64) {
 	deploy.t.Helper()
-	if got := deploy.report(deploy.credential, playbackID, positionMs); got.status != http.StatusNoContent {
-		deploy.t.Fatalf("report at %d ms: %d %s", positionMs, got.status, got.body)
+	if got := deploy.report(deploy.credential, playbackID, positionMs); got.status != http.StatusNoContent || endsSoon(got) != "" {
+		deploy.t.Fatalf("report at %d ms: %d %q %s", positionMs, got.status, endsSoon(got), got.body)
 	}
 }

@@ -218,10 +218,13 @@ func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.R
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
+	endsSoon, err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
 	if err != nil {
 		server.refusePlayback(writer, "reportPlayback", err)
 		return
+	}
+	if endsSoon != "" {
+		writer.Header().Set("Jellyscale-Ends-Soon", string(endsSoon))
 	}
 	writer.WriteHeader(http.StatusNoContent)
 }
