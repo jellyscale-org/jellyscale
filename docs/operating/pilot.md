@@ -227,12 +227,13 @@ A trial is a **sample** only when all of these hold:
   (`takeover-unproven`).
 - The new job makes the same spec as a re-encode.
 - New film played after the stall: a frame whose media time is past the
-  last frame before the stall, followed by three more frames at playback
-  pace (each later in media time and presented no more than 250 ms after
-  its media advance from the one before) while the element's time
-  advances. The buffer's last frame, which the player presents a few ms
-  after it starts waiting, is followed by the stall, never by playback, so
-  it never ends one.
+  last frame before the stall and past what the player had buffered when it
+  started waiting (within half a frame of the buffer's end), followed by
+  three more frames at playback pace (each later in media time and
+  presented no more than 250 ms after its media advance from the one
+  before) while the element's time advances. The buffer's last frame never
+  ends a stall, whether the player presents it a few ms after it starts
+  waiting or holds it until playback restarts.
 
 Its time runs from the kill issued to that frame, on one wall clock. Each
 sample is also confirmed:

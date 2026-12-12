@@ -169,18 +169,28 @@ const (
 )
 
 // resumeFrame is the index of the frame that ends the stall, or -1: the
-// first frame presented after the stall began whose media time is past the
-// stalled position and that resumeRun more frames follow at playback pace,
-// each later in media time, with the element's time advancing. The player
-// presents the buffer's last frame a few ms after waiting; the stall comes
-// after it, not more frames, so it is never the resume.
+// first frame presented after the stall began that is new film — its media
+// time past the stalled position and past what the player had buffered when
+// it started waiting — and that resumeRun more frames follow at playback
+// pace, each later in media time, with the element's time advancing. The
+// buffer's last frame, whether presented a few ms after waiting or held
+// until playback restarts, is never the resume.
 func resumeFrame(stall stallSpan, frames []frameMark) int {
 	for index, frame := range frames {
-		if frame.At >= stall.StartAt && frame.Media > stall.StartMedia+0.001 && paced(frames[index:]) {
+		if frame.At >= stall.StartAt && frame.Media > stall.StartMedia+0.001 && paced(frames[index:]) && newFilm(stall, frames[index:]) {
 			return index
 		}
 	}
 	return -1
+}
+
+// newFilm says whether run's first frame starts past the buffer the player
+// held when it started waiting. The first new frame sits at the buffer's end
+// give or take a few ms, the buffer's last frame a whole frame before it, so
+// half a frame step tells them apart. An unknown buffer end (-1) passes every
+// frame, leaving only the stalled position to go by.
+func newFilm(stall stallSpan, run []frameMark) bool {
+	return run[0].Media > stall.BufferedEnd-(run[1].Media-run[0].Media)/2
 }
 
 // paced says whether run's first frame is followed by resumeRun frames at
@@ -358,7 +368,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 					passed = append(passed, fmt.Sprintf("+%.0fms at %.3fs", frame.At-stall.StartAt, frame.Media))
 				}
 			}
-			fmt.Printf("g3 trial %d: stalled at media %.3fs, buffer to %.3fs; frames not counted as the resume %v\n", trial, stall.StartMedia, stall.BufferedEnd, passed)
+			fmt.Printf("g3 trial %d: stalled at media %.3fs, buffer to %.3fs, resumed at media %.3fs; frames not counted as the resume %v\n", trial, stall.StartMedia, stall.BufferedEnd, stall.ResumeMedia, passed)
 		}
 		if facts.Takeover.Found {
 			takenMs = facts.Takeover.Time.Sub(killAt).Milliseconds()
