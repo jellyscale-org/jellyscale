@@ -1,6 +1,9 @@
 package spec
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // A re-encode fits the film's displayed shape into the largest engine box inside the device's, and never enlarges it.
 func TestTheReencodedPictureFitsTheFilmsShapeIntoTheDevicesBox(t *testing.T) {
@@ -149,6 +152,7 @@ func TestAViewersCapSnapsToTheLargestBoxThatFitsWithHeadroom(t *testing.T) {
 		{"exactly the 1080 threshold", 15_792_000, aac, 1920, 1080, true},
 		{"a bit under the 1080 threshold", 15_791_999, aac, 1280, 720, true},
 		{"far above every box", 100_000_000, aac, 1920, 1080, true},
+		{"the largest value a client can send", math.MaxInt64, aac, 1920, 1080, true},
 		// (1280×720×6 + 192000) × 1.25 = 7 152 000.
 		{"exactly the 720 threshold", 7_152_000, aac, 1280, 720, true},
 		{"a bit under the 720 threshold", 7_151_999, aac, 960, 540, true},

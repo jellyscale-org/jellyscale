@@ -139,7 +139,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
 	if made.AudioCopy == "" {
 		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
-		if !playsSound {
+		if capWidth == 0 || !playsSound {
 			converted.why = append(converted.why, "sound-not-played")
 		}
 	}

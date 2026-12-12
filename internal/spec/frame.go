@@ -132,8 +132,10 @@ const capHeadroomPercent = 25
 // per pixel per second), with audioBitrate beside it and the headroom above
 // both, fits under maxBitrate, in bits per second. ok is false when even the
 // smallest box doesn't. Snapping to a box keeps a cap from adding specs: a
-// capped playback shares segments with a device whose own limit is that box.
+// capped playback shares segments with a device whose own limit is that box
+// and whose sound is converted too.
 func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
+	maxBitrate = min(maxBitrate, Unlimited) // Keeps the sum below from overflowing.
 	for _, box := range outputBoxes {
 		ceiling := int64(box.width) * int64(box.height) * 6
 		if (ceiling+audioBitrate)*(100+capHeadroomPercent) <= maxBitrate*100 {
