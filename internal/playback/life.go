@@ -23,9 +23,13 @@ var secretShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 // place unless another playback has moved it since. One that fell silent has
 // ended: the same statement records its end, so no later report revives it. A
 // position no film reaches is refused and changes nothing.
-func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) error {
+//
+// endsSoon is the reason a live playback is forecast to end with
+// (ConversionStopped while a conversion is heading to fall behind within a
+// report interval), or "" when none. It never holds back an end.
+func (service *Service) Report(ctx context.Context, deviceID, playbackID string, positionMs int64, paused bool) (endsSoon Refusal, err error) {
 	if !idShape.MatchString(playbackID) {
-		return Ended
+		return "", Ended
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
@@ -34,13 +38,13 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	var ended *fellBehindEnd
 	var notice *fallBehindNotice
 	var behind *behindNotice
-	err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var err error
-		refusal, profileID, ended, notice, behind, err = service.report(ctx, tx, deviceID, playbackID, positionMs, paused)
+		refusal, profileID, ended, notice, behind, endsSoon, err = service.report(ctx, tx, deviceID, playbackID, positionMs, paused)
 		return err
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	service.emitBehind(behind)
 	if ended != nil {
@@ -55,9 +59,9 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 		service.stopWork(ctx, playbackID, profileID, deviceID)
 	}
 	if refusal != "" {
-		return refusal
+		return "", refusal
 	}
-	return nil
+	return endsSoon, nil
 }
 
 // report is Report's one transaction. The playback's row is held from the
@@ -66,7 +70,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, *fellBehindEnd, *fallBehindNotice, *behindNotice, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, *fellBehindEnd, *fallBehindNotice, *behindNotice, Refusal, error) {
 	var move place.Move
 	var versionID string
 	var fileStart, lastPosition int64
@@ -82,13 +86,13 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
 		playbackID, deviceID, service.silenceMs()).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &now, &plan, &madeBefore, &madeAtBefore, &behindWarned)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Ended, "", nil, nil, nil, nil
+		return Ended, "", nil, nil, nil, "", nil
 	}
 	if err != nil {
-		return "", "", nil, nil, nil, err
+		return "", "", nil, nil, nil, "", err
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
-		return Invalid, "", nil, nil, nil, nil
+		return Invalid, "", nil, nil, nil, "", nil
 	}
 	// A player counting from zero reports a film whose clock starts before zero
 	// as before its first moment; that is its beginning.
@@ -101,11 +105,12 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	moved := far || finishesNow(move, lastPosition-fileStart, neverMoved)
 
 	var sample madeSample
-	var fellBehind bool
+	var nearing, fellBehind bool
 	var behind *behindNotice
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, now, madeBefore, madeAtBefore)
 		behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
+		nearing = sample.endsSoon()
 	}
 
 	var live bool
@@ -126,11 +131,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
 		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs()).Scan(&live, &because, &move.At)
 	if err != nil {
-		return "", "", nil, nil, nil, err
+		return "", "", nil, nil, nil, "", err
 	}
 	if moved {
 		if err := place.Record(ctx, tx, move); err != nil {
-			return "", "", nil, nil, nil, err
+			return "", "", nil, nil, nil, "", err
 		}
 	}
 	endedNow := wasLive && fellBehind && !live
@@ -139,13 +144,17 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		notice = service.recordFallBehind(ctx, tx, sample, madeAtBefore)
 	}
 	if live {
-		return "", "", nil, nil, behind, nil
+		var endsSoon Refusal
+		if nearing {
+			endsSoon = ConversionStopped
+		}
+		return "", "", nil, nil, behind, endsSoon, nil
 	}
 	var ended *fellBehindEnd
 	if endedNow {
 		ended = &fellBehindEnd{titleID: move.TitleID, versionID: versionID, positionMs: positionMs}
 	}
-	return endedBecause(because), move.ProfileID, ended, notice, behind, nil
+	return endedBecause(because), move.ProfileID, ended, notice, behind, "", nil
 }
 
 // fellBehindEnd is the playback a report ended as fallen behind, for the operator's log.

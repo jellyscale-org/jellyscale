@@ -104,12 +104,35 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		sample.write = true
 		return sample, false
 	}
-	fell := sample.aheadMs < fallBehindWindow.Milliseconds() && sample.shortfallMs > madeSlackMs
+	fell := sample.fell()
 	if fell {
 		// Record the final made frontier on the ended playback row.
 		sample.write = true
 	}
 	return sample, fell
+}
+
+// fell says a judged sample ends its playback: less than the window made ahead
+// and production more than the slack behind real time over the span.
+func (sample madeSample) fell() bool {
+	return sample.aheadMs < fallBehindWindow.Milliseconds() && sample.shortfallMs > madeSlackMs
+}
+
+// endsSoon says a judged sample is heading for a fall-behind end: projected one
+// report interval ahead, at the rate the film was made over the span the end
+// decision measures and with the viewer playing on, it meets the end's own
+// threshold. It is a forecast, not a precondition: a report that meets the
+// threshold ends the playback whether or not one came before. The rate is
+// clamped to [0, 1], so a fast span never projects an improvement, and a film
+// keeping up projects onto itself.
+func (sample madeSample) endsSoon() bool {
+	elapsedMs := float64(sample.acrossMs + sample.shortfallMs)
+	if elapsedMs <= 0 {
+		return false // Not judged this report.
+	}
+	rate := min(max(float64(sample.acrossMs)/elapsedMs, 0), 1)
+	lostMs := float64(ReportEvery.Milliseconds()) * (1 - rate)
+	return float64(sample.aheadMs)-lostMs < float64(fallBehindWindow.Milliseconds()) && float64(sample.shortfallMs)+lostMs > madeSlackMs
 }
 
 type fallBehindNotice struct {
