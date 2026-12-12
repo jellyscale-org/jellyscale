@@ -21,6 +21,9 @@ type procEntry struct {
 	Cmdline  []string
 	Utime    int64 // Clock ticks (USER_HZ): the kernel's own accounting.
 	Stime    int64
+	Cutime   int64 // Children it has reaped: an ended ffmpeg's CPU lands here.
+	Cstime   int64
+	Start    string // Clock ticks after boot when it started: with the pid, its identity.
 	children []int
 }
 
@@ -73,14 +76,17 @@ func readProcEntry(pid int) (procEntry, bool) {
 		return procEntry{}, false
 	}
 	fields := strings.Fields(text[closeAt+1:])
-	// After comm: state(0) ppid(1) … utime(11) stime(12) of the remainder.
-	if len(fields) < 13 {
+	// After comm: state(0) ppid(1) … utime(11) stime(12) cutime(13)
+	// cstime(14) … starttime(19) of the remainder.
+	if len(fields) < 20 {
 		return procEntry{}, false
 	}
 	ppid, err1 := strconv.Atoi(fields[1])
 	utime, err2 := strconv.ParseInt(fields[11], 10, 64)
 	stime, err3 := strconv.ParseInt(fields[12], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil {
+	cutime, err4 := strconv.ParseInt(fields[13], 10, 64)
+	cstime, err5 := strconv.ParseInt(fields[14], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
 		return procEntry{}, false
 	}
 	cmdlineBody, _ := os.ReadFile(filepath.Join(base, "cmdline"))
@@ -90,7 +96,8 @@ func readProcEntry(pid int) (procEntry, bool) {
 			cmdline = append(cmdline, part)
 		}
 	}
-	return procEntry{PID: pid, PPID: ppid, Cmdline: cmdline, Utime: utime, Stime: stime}, true
+	return procEntry{PID: pid, PPID: ppid, Cmdline: cmdline, Utime: utime, Stime: stime,
+		Cutime: cutime, Cstime: cstime, Start: fields[19]}, true
 }
 
 // descendants is pid and every process under it, deepest first, so a kill
@@ -116,18 +123,27 @@ func descendants(entries []procEntry, pid int) []int {
 	return order
 }
 
-// workerProcess resolves a started pid to the worker process itself: the
-// pid when it already is one (its command is the server binary running the
-// worker role), else the child under it that is — the worker inside its
-// systemd-run scope. Zero when neither is found.
-func workerProcess(entries []procEntry, pid int) int {
-	for _, entry := range entries {
-		if entry.PID == pid && isWorkerCommand(entry.Cmdline) {
-			return pid
+// workerProcess resolves a process devserver started to the worker process
+// itself: the started pid when it already is one (its command is the server
+// binary running the worker role), else its child that is — the worker
+// inside its systemd-run scope. Zero when the started pid is gone, or is
+// now some other process (its start time differs: the kernel reused the
+// pid), or runs no worker.
+func workerProcess(entries []procEntry, started startedProcess) int {
+	var parent *procEntry
+	for index := range entries {
+		if entries[index].PID == started.PID {
+			parent = &entries[index]
 		}
 	}
+	if parent == nil || started.Start == "" || parent.Start != started.Start {
+		return 0
+	}
+	if isWorkerCommand(parent.Cmdline) {
+		return parent.PID
+	}
 	for _, entry := range entries {
-		if entry.PPID == pid && isWorkerCommand(entry.Cmdline) {
+		if entry.PPID == started.PID && isWorkerCommand(entry.Cmdline) {
 			return entry.PID
 		}
 	}
@@ -147,7 +163,9 @@ func isWorkerCommand(cmdline []string) bool {
 }
 
 // cpuTicks is a process tree's kernel CPU accounting, pid included: a
-// worker's percent is its own plus the ffmpeg it drives.
+// worker's own, the ffmpeg it drives, and every ffmpeg that already ended
+// (the kernel adds a reaped child's time to its parent's cutime and cstime),
+// so the count only grows while the tree lives.
 func cpuTicks(entries []procEntry, pid int) int64 {
 	var ticks int64
 	tree := map[int]bool{}
@@ -156,17 +174,21 @@ func cpuTicks(entries []procEntry, pid int) int64 {
 	}
 	for _, entry := range entries {
 		if tree[entry.PID] {
-			ticks += entry.Utime + entry.Stime
+			ticks += entry.Utime + entry.Stime + entry.Cutime + entry.Cstime
 		}
 	}
 	return ticks
 }
 
-// killTree kills pid and every process under it, children first. A process
-// already gone is not an error: the kill still did its work.
+// killTree kills pid first, so it can react to nothing, then every process
+// under it in the same snapshot (its ffmpeg), as a deleted pod dies whole. The
+// snapshot is the caller's, read just before; a process already gone is not
+// an error.
 func killTree(entries []procEntry, pid int) error {
+	tree := descendants(entries, pid)
+	order := append([]int{pid}, tree[:len(tree)-1]...)
 	var firstErr error
-	for _, member := range descendants(entries, pid) {
+	for _, member := range order {
 		if err := syscall.Kill(member, syscall.SIGKILL); err != nil && !isGone(err) && firstErr == nil {
 			firstErr = fmt.Errorf("killing pid %d: %w", member, err)
 		}

@@ -129,6 +129,17 @@ func SRT(word string) string {
 	return "1\n00:00:01,000 --> 00:00:08,000\n" + word + " one\n\n2\n00:00:10,000 --> 00:00:20,000\n" + word + " two\n"
 }
 
+// DenseSRT is cues back to back for seconds of film, two seconds each, the
+// n-th (from 0) saying "word n": a cue's text names where it belongs.
+func DenseSRT(word string, seconds int) string {
+	var out strings.Builder
+	for n := 0; n*2 < seconds; n++ {
+		stamp := func(at int) string { return fmt.Sprintf("%02d:%02d:%02d,000", at/3600, at/60%60, at%60) }
+		fmt.Fprintf(&out, "%d\n%s --> %s\n%s %d\n\n", n+1, stamp(n*2), stamp(n*2+2), word, n)
+	}
+	return out.String()
+}
+
 const ass = `[Script Info]
 ScriptType: v4.00+
 
@@ -305,9 +316,10 @@ func (m *Maker) Conversion(name, size string) {
 	m.FFmpeg(append(args, m.Path(name))...)
 }
 
-// ConversionSubtitles is the conversion film with an SRT inside it.
+// ConversionSubtitles is the conversion film with an SRT inside it whose cues
+// cover the whole film, so a cue can be checked wherever playing stops.
 func (m *Maker) ConversionSubtitles(name, size string) {
-	args := append(m.Inputs(size), "-i", m.Source("inside.srt", SRT("inside")),
+	args := append(m.Inputs(size), "-i", m.Source("inside.srt", DenseSRT("inside", m.durationSeconds())),
 		"-map", "0:v", "-map", "1:a", "-map", "2:s",
 		"-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p",
 		"-c:a", "ac3", "-ac:a:0", "6", "-c:s", "srt",

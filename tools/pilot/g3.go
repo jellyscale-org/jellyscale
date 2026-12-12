@@ -1,15 +1,18 @@
-// The recovery gate: a playback whose sound and subtitle are picked plays
-// while the runner kills the worker holding its conversion job — by pid
-// against a disposable server on this host (the label in the started
-// record, the pid devserver printed for it), or by the operator's own
-// --kill-command against a deployment, given the worker the log's started
-// record names. What is measured is the kill to the next presented frame
-// without a reload, against 10 s, with the place, the picked sound and the
-// picked subtitle's cue confirmed after. A trial the buffer covered — no
-// stall inside the observation window — measures its first frame after
-// the kill and says so in the detail; a trial with no spare worker to take
-// the job, or whose job then fails, is counted in its own bucket and never
-// as a time.
+// The recovery gate: a forced re-encode, its sound and subtitle picked,
+// plays until the player is near what its job has made; then the runner
+// kills the worker holding that job — by pid against a devserver on this
+// host (--kill-mode devserver), or by the operator's --kill-command against
+// a deployment (--kill-mode command) — and reads the outcome against the
+// log. A trial is a recovery sample only when the log shows the killed
+// worker held the playback's running re-encode, the player stalled after
+// the kill, another worker started the playback's job (often under a new
+// job id) for the same spec, and a frame was presented past the stall; its
+// time is from the moment the kill was issued to that frame. A trial the
+// buffer covered, one that never got near the frontier, and the cases that
+// cannot recover — no spare worker, a source no worker can make — are
+// reported apart, never as samples and never as failures. Everything else
+// that went wrong is a failure, and any failure, any sample over 10 s or
+// fewer than ten samples keeps the gate from passing.
 package main
 
 import (
@@ -21,192 +24,288 @@ import (
 	"time"
 )
 
-// settleMs is how long a trial's playback plays steadily before the kill:
-// long enough that its job is claimed and its buffer built, short enough
-// that a short film is still playing when the worker holding it dies.
-const settleMs = 3000
+const (
+	recoveryGate     = 10 * time.Second
+	recoveryRequired = 10 // Valid trials the gate needs.
+	settleMs         = 2000
+	maxDriftMs       = 1000
+)
 
 // recoveryPicks chooses the first ready version of the recovery film that
-// holds both picks the trials need: every sound track it holds and its
-// first text subtitle inside the file. Trials rotate through the sound
-// tracks, because the first trial's conversion makes that picked sound's
-// delivery: the next trial on the same pick would find no job to kill,
-// where another sound's conversion is still to make.
-func recoveryPicks(ctx context.Context, api *client, token, titleID string) (audioIDs []string, subtitleID string, err error) {
+// holds both picks the trials need: its first sound track and its first
+// text subtitle inside the file.
+func recoveryPicks(ctx context.Context, api *client, token, titleID string) (versionID, audioID, subtitleID string, err error) {
 	versions, err := api.titleTracks(ctx, token, titleID)
 	if err != nil {
-		return nil, "", err
+		return "", "", "", err
 	}
 	for _, version := range versions {
 		if version.State != "" && version.State != "ready" {
 			continue
 		}
-		if _, subtitle, pickErr := pickTracks(version); pickErr == nil {
-			for _, track := range version.Tracks {
-				if track.Kind == "audio" {
-					audioIDs = append(audioIDs, track.ID)
-				}
-			}
-			return audioIDs, subtitle, nil
+		if audio, subtitle, pickErr := pickTracks(version); pickErr == nil {
+			return version.ID, audio, subtitle, nil
 		}
 	}
-	return nil, "", fmt.Errorf("the recovery film has no ready version with both a sound track and a text subtitle inside it to pick")
+	return "", "", "", fmt.Errorf("the recovery film has no ready version with both a sound track and a text subtitle inside it to pick")
 }
 
-// runRecoveryGate runs the trials and strikes their row. Each trial picks
-// the next of the film's sound tracks in turn (see recoveryPicks).
-func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, titleID string, audioIDs []string, subtitleID string) (gateRow, []string, error) {
-	gate := newGate("g3-recovery", "G3 worker recovery (kill to resumed frame)", millis(10000))
-	var scanTexts []string
-	noStall := 0
-	mode := "pid"
-	if set.KillCommand != "" {
-		mode = "kill-command"
+// trialFacts is what the runner knows of one trial beside the page's
+// timeline: the picks, the job it killed and when, and the log after.
+type trialFacts struct {
+	AudioID, SubtitleID string
+	SubtitleCue         string
+	Workers             int
+	Killed              jobHolder
+	Takeover            jobHolder
+	FilmFailed          bool
+}
+
+// trialResult is where one trial lands: a sample (with its time), a
+// failure, or a case reported apart, each with its reason.
+type trialResult struct {
+	Kind    string // "sample", "fail" or "apart".
+	Reason  string
+	Ms      int64
+	DriftMs int64
+}
+
+// classifyRecovery reads one trial. killReason is the runner's own reason
+// when it killed nothing.
+func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) trialResult {
+	fail := func(reason string) trialResult { return trialResult{Kind: "fail", Reason: reason} }
+	apart := func(reason string) trialResult { return trialResult{Kind: "apart", Reason: reason} }
+	switch {
+	case out.Reason == "frontier-not-reached":
+		return apart("frontier-not-reached")
+	case out.Reason != "":
+		return fail(out.Reason)
+	case out.PictureSent != "re-encoded":
+		return fail("not-a-reencode")
+	case killReason != "":
+		return fail(killReason)
 	}
+	for _, stall := range out.Stalls {
+		if stall.StartAt < out.KillAt && (stall.ResumeAt == 0 || stall.ResumeAt > out.KillAt) {
+			return apart("stalled-before-kill")
+		}
+	}
+	var stall *stallSpan
+	for index := range out.Stalls {
+		if out.Stalls[index].StartAt >= out.KillAt {
+			stall = &out.Stalls[index]
+			break
+		}
+	}
+	switch {
+	case stall == nil:
+		// Played through, or to the end: the buffer covered the kill, and
+		// no takeover was timed.
+		return apart("buffer-covered")
+	case stall.ResumeAt == 0 && facts.Workers < 2:
+		return apart("no-spare-capacity")
+	case stall.ResumeAt == 0 && facts.FilmFailed:
+		return apart("source-unreachable")
+	case stall.ResumeAt == 0:
+		return fail("no-resume")
+	case !facts.Takeover.Found:
+		return fail("takeover-not-in-log")
+	case facts.Takeover.Copy:
+		return fail("not-a-reencode")
+	}
+	drift := int64(abs((stall.ResumeMedia - stall.StartMedia) * 1000))
+	switch {
+	case drift > maxDriftMs:
+		return trialResult{Kind: "fail", Reason: "position-drift", DriftMs: drift}
+	case out.SelectedAudio != facts.AudioID || facts.Takeover.Spec != facts.Killed.Spec:
+		return fail("audio-mismatch")
+	case !out.AudioMeasured || out.AudioAfter <= out.AudioAtStall:
+		return fail("audio-not-playing")
+	case out.SelectedSub != facts.SubtitleID || !out.CueCovers || !out.CueMatches:
+		return fail("subtitle-mismatch")
+	case facts.SubtitleCue != "" && !strings.Contains(out.CueText, facts.SubtitleCue):
+		return fail("subtitle-mismatch")
+	}
+	return trialResult{Kind: "sample", Ms: int64(stall.ResumeAt - out.KillAt), DriftMs: drift}
+}
+
+func abs(value float64) float64 {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
+// recoveryVerdict is the gate's own rule, not a percentile: every failure
+// counts against it, every sample must be within the gate, and it needs
+// recoveryRequired samples. One fast trial hides nothing.
+func recoveryVerdict(samples []time.Duration, failures int) string {
+	slow := false
+	for _, sample := range samples {
+		slow = slow || sample > recoveryGate
+	}
+	switch {
+	case failures > 0 || slow:
+		return "miss"
+	case len(samples) < recoveryRequired:
+		return "insufficient"
+	default:
+		return "pass"
+	}
+}
+
+// runRecoveryGate runs the trials, each from its own place in the film so
+// each finds film no earlier trial made, and strikes their row.
+func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, titleID, versionID, audioID, subtitleID string) (gateRow, []string, error) {
+	gate := newGate("g3-recovery", "G3 worker recovery (kill issued to resumed frame)", millis(recoveryGate.Milliseconds()))
+	var scanTexts []string
+	var maxDrift int64
 	for trial := 0; trial < set.RecoveryTrials; trial++ {
-		audioID := audioIDs[trial%len(audioIDs)]
-		var holder jobHolder
 		job := recoverJob{
-			ID: fmt.Sprintf("g3-%d", trial), TitleID: titleID, Token: token,
-			AudioTrackID: audioID, SubtitleTrackID: subtitleID, StartMs: 0,
-			SettleMs: settleMs, ResumeWaitMs: set.RecoveryWait.Milliseconds(),
-			TimeoutMs: startTimeoutMs(ref.timeout),
+			ID: fmt.Sprintf("g3-%d", trial), TitleID: titleID, VersionID: versionID, Token: token,
+			AudioTrackID: audioID, SubtitleTrackID: subtitleID,
+			StartMs:  (set.RecoveryStart + time.Duration(trial)*set.RecoverySpacing).Milliseconds(),
+			SettleMs: settleMs, FrontierMs: set.Frontier.Milliseconds(), FrontierWaitMs: set.FrontierWait.Milliseconds(),
+			ResumeWaitMs: set.RecoveryWait.Milliseconds(), TimeoutMs: startTimeoutMs(ref.timeout),
 		}
-		kill := func(playbackID string) string {
-			found, reason := killHolder(ctx, set, playbackID)
-			holder = found
-			return reason
+		var killed jobHolder
+		from := 0
+		kill := func(playbackID string) (time.Time, string) {
+			var at time.Time
+			var reason string
+			killed, from, at, reason = killHolder(ctx, set, playbackID)
+			return at, reason
 		}
-		outcome, tail, killReason, err := ref.recover(ctx, job, kill)
+		out, tail, killReason, err := ref.recover(ctx, job, kill)
 		scanTexts = append(scanTexts, tail)
 		if err != nil {
 			return gate.row(), scanTexts, err
 		}
-		if killReason != "" {
-			gate.fail(killReason)
-			continue
-		}
-		reason, recovered, stalledFree := classifyRecovery(set, outcome, holder, audioID, subtitleID)
-		if reason != "" {
-			gate.fail(reason)
-			continue
-		}
-		if stalledFree {
-			noStall++
-		}
-		gate.ok(time.Duration(recovered) * time.Millisecond)
-	}
-	gate.detail = fmt.Sprintf("mode %s; workers declared %d; cpu per worker %s; no-stall %d of %d ok (buffer covered the kill inside the %v observation window); settle %v",
-		mode, set.Workers, set.WorkerCPU, noStall, len(gate.samples), set.RecoveryWait, time.Duration(settleMs)*time.Millisecond)
-	return gate.row(), scanTexts, nil
-}
-
-// classifyRecovery reads one finished trial: "" with its recovered time
-// when the playback resumed with its place, sound and subtitle confirmed,
-// else the bucket it belongs in. A playback that never resumed is read
-// against the log: no other worker took its job (no spare capacity), the
-// job then failed (the source could not be made again), or it simply did
-// not resume inside the window.
-func classifyRecovery(set runOptions, outcome recoverOutcome, holder jobHolder, audioID, subtitleID string) (string, int64, bool) {
-	if outcome.Reason == "not-hls" || outcome.Delivery == "file" {
-		return "not-hls", 0, false
-	}
-	if strings.HasPrefix(outcome.Reason, "play-refused-") {
-		return outcome.Reason, 0, false
-	}
-	if !outcome.Resumed {
-		if holder.JobID == 0 {
-			// The trial never reached a queued job (no kill happened):
-			// its own reason stands, in no bucket above.
-			if outcome.Reason == "" {
-				return "player-error", 0, false
+		facts := trialFacts{AudioID: audioID, SubtitleID: subtitleID, SubtitleCue: set.SubtitleCue, Workers: set.Workers, Killed: killed}
+		if killed.Found {
+			text, err := readLogs(set.Logs)
+			if err != nil {
+				return gate.row(), scanTexts, fmt.Errorf("reading the log after a kill: %w", err)
 			}
-			return outcome.Reason, 0, false
+			records := parseLogText(text)
+			facts.Takeover = takeover(records, from, out.PlaybackID, killed)
+			facts.FilmFailed = filmFailed(records, from, out.PlaybackID)
+			if set.KillMode == "devserver" && killReason == "" {
+				if err := awaitRespawn(ctx, set, killed.Label, text); err != nil {
+					return gate.row(), scanTexts, err
+				}
+			}
 		}
-		text, err := readLogs(set.Logs)
-		if err != nil {
-			return "holder-not-found", 0, false
+		result := classifyRecovery(out, killReason, facts)
+		maxDrift = max(maxDrift, result.DriftMs)
+		switch result.Kind {
+		case "sample":
+			gate.ok(time.Duration(result.Ms) * time.Millisecond)
+		case "apart":
+			gate.apart(result.Reason)
+		default:
+			gate.fail(result.Reason)
 		}
-		records := parseLogText(text)
-		if takeoverWorker(records, holder.JobID, holder.Worker) == "" {
-			return "no-spare-capacity", 0, false
-		}
-		if jobFailedInLog(records, holder.JobID) {
-			return "source-unreachable", 0, false
-		}
-		return "no-resume", 0, false
+		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms)\n", trial, result.Kind, result.Reason, result.Ms, result.DriftMs)
 	}
-	if outcome.Delivery != "" && outcome.Delivery != "hls" {
-		return "not-hls", 0, false
+	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; largest drift at resume %d ms; frontier within %v; resume window %v",
+		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, maxDrift, set.Frontier, set.RecoveryWait)
+	row := gate.row()
+	failures := 0
+	for _, each := range row.Failed {
+		failures += each.Count
 	}
-	if outcome.DriftMs > 1000 {
-		return "position-drift", 0, false
-	}
-	if outcome.SelectedAudio != audioID {
-		return "audio-mismatch", 0, false
-	}
-	if outcome.SelectedSub != subtitleID {
-		return "subtitle-mismatch", 0, false
-	}
-	if set.SubtitleCue != "" && !strings.Contains(outcome.CueText, set.SubtitleCue) {
-		return "subtitle-mismatch", 0, false
-	}
-	if !outcome.CueCovers || !outcome.CueMatches {
-		return "subtitle-mismatch", 0, false
-	}
-	return "", outcome.RecoveredMs, outcome.NoStall
+	row.Verdict = recoveryVerdict(gate.samples, failures)
+	return row, scanTexts, nil
 }
 
-// killHolder finds the worker holding playbackID's job in the operator log
-// and kills it: by pid in disposable mode, by the operator's command in a
-// deployment. "" means the holder died; anything else is a pilot reason.
-func killHolder(ctx context.Context, set runOptions, playbackID string) (jobHolder, string) {
+// killHolder finds the worker holding playbackID's running job in the log
+// and kills it: the devserver process by pid, or through the operator's
+// command. It returns the holder, how many log records preceded the kill,
+// the moment the kill was issued, and "" when it was, else a pilot reason.
+func killHolder(ctx context.Context, set runOptions, playbackID string) (jobHolder, int, time.Time, string) {
 	var holder jobHolder
 	var text string
+	var records []logRecord
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		body, err := readLogs(set.Logs)
 		if err != nil {
-			return holder, "holder-not-found"
+			return holder, 0, time.Time{}, "holder-not-found"
 		}
-		text = body
-		holder = holderForPlayback(parseLogText(text), playbackID)
+		text, records = body, parseLogText(body)
+		holder = currentHolder(records, playbackID)
 		if holder.Found {
 			break
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return holder, "holder-not-found"
+		if time.Now().After(deadline) {
+			return holder, 0, time.Time{}, "holder-not-found"
 		}
 		select {
 		case <-ctx.Done():
-			return holder, "holder-not-found"
+			return holder, 0, time.Time{}, "holder-not-found"
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+	if holder.Copy {
+		return holder, 0, time.Time{}, "not-a-reencode"
+	}
+	from := len(records)
 
-	if set.KillCommand != "" {
+	if set.KillMode == "command" {
+		at := time.Now()
 		if err := runKillCommand(ctx, set.KillCommand, holder, playbackID); err != nil {
-			return holder, "kill-failed"
+			return holder, from, at, "kill-failed"
 		}
-		return holder, ""
+		return holder, from, at, ""
 	}
 
-	startedPID, named := workerPIDs(text)[holder.Label]
+	started, named := workerPIDs(text)[holder.Label]
 	if !named || holder.Label == "" {
-		return holder, "holder-not-found"
+		return holder, from, time.Time{}, "holder-not-found"
 	}
+	// Read just before the kill: the worker must still be the process
+	// devserver started under that label, never a later one with its pid.
 	entries, err := readProc()
 	if err != nil {
-		return holder, "kill-failed"
+		return holder, from, time.Time{}, "kill-failed"
 	}
-	workerPID := workerProcess(entries, startedPID)
-	if workerPID == 0 {
-		return holder, "holder-not-found"
+	worker := workerProcess(entries, started)
+	if worker == 0 {
+		return holder, from, time.Time{}, "holder-not-found"
 	}
-	if err := killTree(entries, workerPID); err != nil {
-		return holder, "kill-failed"
+	at := time.Now()
+	if err := killTree(entries, worker); err != nil {
+		return holder, from, at, "kill-failed"
 	}
-	return holder, ""
+	return holder, from, at, ""
+}
+
+// awaitRespawn waits for devserver to start the killed worker again and for
+// it to say it is ready, so the next trial has two workers again.
+func awaitRespawn(ctx context.Context, set runOptions, label, before string) error {
+	old := workerPIDs(before)[label]
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		text, err := readLogs(set.Logs)
+		if err != nil {
+			return err
+		}
+		if now, found := workerPIDs(text)[label]; found && now != old {
+			at := strings.LastIndex(text, fmt.Sprintf("%s pid=%d", label, now.PID))
+			for _, line := range strings.Split(text[at:], "\n") {
+				if strings.HasPrefix(line, label+" ") && strings.Contains(line, "| Ready: ") {
+					return nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("devserver did not start %s again within 2 minutes of the kill", label)
 }
 
 // killCommandText fills the operator command's placeholders. {pod} receives
@@ -216,7 +315,7 @@ func killCommandText(command string, holder jobHolder, playbackID string) string
 	replacer := strings.NewReplacer(
 		"{worker}", holder.Worker,
 		"{pod}", holder.Worker,
-		"{job}", fmt.Sprint(holder.JobID),
+		"{job}", holder.JobID,
 		"{playback}", playbackID,
 	)
 	return replacer.Replace(command)
@@ -232,10 +331,8 @@ func runKillCommand(ctx context.Context, command string, holder jobHolder, playb
 	run := exec.CommandContext(bounded, "sh", "-c", killCommandText(command, holder, playbackID))
 	run.Env = append(os.Environ(),
 		"PILOT_WORKER="+holder.Worker, "WORKER="+holder.Worker,
-		"PILOT_JOB="+fmt.Sprint(holder.JobID),
+		"PILOT_JOB="+holder.JobID,
 		"PILOT_PLAYBACK="+playbackID, "PLAYBACK="+playbackID,
 	)
-	run.Stdout = nil
-	run.Stderr = nil
 	return run.Run()
 }

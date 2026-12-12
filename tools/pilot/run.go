@@ -11,9 +11,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -54,8 +58,14 @@ type runOptions struct {
 	StepWait        time.Duration
 	MaxStreams      int
 	Workers         int
-	WorkerCPU       string
+	WorkerCPU       string // Normalized by validate: cores to two places, "uncapped" or "undeclared".
+	ClientCPU       string // The same, for the reference player.
+	KillMode        string // devserver or command.
 	KillCommand     string
+	RecoveryStart   time.Duration
+	RecoverySpacing time.Duration
+	Frontier        time.Duration
+	FrontierWait    time.Duration
 	BaselineResults string
 	SubtitleCue     string
 	ExtraTokenFiles []string
@@ -77,9 +87,6 @@ func (set *runOptions) defaults() {
 	if set.RecoveryTitle == "" {
 		set.RecoveryTitle = "Estravell (2026)"
 	}
-	if set.WorkerCPU == "" {
-		set.WorkerCPU = "undeclared"
-	}
 	if set.RecoveryTrials == 0 {
 		set.RecoveryTrials = 10
 	}
@@ -91,6 +98,18 @@ func (set *runOptions) defaults() {
 	}
 	if set.RecoveryWait == 0 {
 		set.RecoveryWait = 20 * time.Second
+	}
+	if set.RecoveryStart == 0 {
+		set.RecoveryStart = 30 * time.Second
+	}
+	if set.RecoverySpacing == 0 {
+		set.RecoverySpacing = 50 * time.Second
+	}
+	if set.Frontier == 0 {
+		set.Frontier = 6 * time.Second
+	}
+	if set.FrontierWait == 0 {
+		set.FrontierWait = 60 * time.Second
 	}
 	if set.MaxStreams == 0 {
 		set.MaxStreams = 8
@@ -110,6 +129,54 @@ func (set runOptions) wants(gate string) bool {
 		}
 	}
 	return false
+}
+
+// normalizeCores is a declared CPU cap as results publish it: a positive
+// number of cores to two places, "uncapped", or "undeclared" when nothing
+// was said. Anything else is refused, so free text never reaches a result.
+func normalizeCores(text string) (string, error) {
+	switch trimmed := strings.TrimSpace(text); trimmed {
+	case "", "undeclared":
+		return "undeclared", nil
+	case "uncapped":
+		return "uncapped", nil
+	default:
+		cores, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || !(cores > 0) || math.IsInf(cores, 0) {
+			return "", fmt.Errorf("%q is not a number of cores: give one such as 1, 2.72 or uncapped", text)
+		}
+		return strconv.FormatFloat(cores, 'f', 2, 64), nil
+	}
+}
+
+// capCores is a normalized cap's cores, and whether it is one.
+func capCores(normalized string) (float64, bool) {
+	cores, err := strconv.ParseFloat(normalized, 64)
+	return cores, err == nil && cores > 0
+}
+
+// networkClass is the target as a result may publish it: the kind of
+// network it was reached over, never its address.
+func networkClass(target string) string {
+	parsed, err := url.Parse(target)
+	if err != nil || parsed.Hostname() == "" {
+		return "unknown"
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return "loopback"
+	}
+	address := net.ParseIP(host)
+	switch {
+	case address == nil:
+		return "named-host"
+	case address.IsLoopback():
+		return "loopback"
+	case address.IsPrivate() || address.IsLinkLocalUnicast():
+		return "private-address"
+	default:
+		return "public-address"
+	}
 }
 
 func (set runOptions) validate() error {
@@ -164,6 +231,9 @@ func (set runOptions) validate() error {
 		if set.StepWait <= 0 {
 			return fmt.Errorf("--step-wait is %v, want a positive observation for each step", set.StepWait)
 		}
+		if len(set.Logs) == 0 {
+			return fmt.Errorf("the sustain gate needs the server log with --log: its job records prove each stream was a cold re-encode")
+		}
 	}
 	if set.wants("g3") {
 		if set.RecoveryTrials < 1 {
@@ -174,6 +244,21 @@ func (set runOptions) validate() error {
 		}
 		if len(set.Logs) == 0 {
 			return fmt.Errorf("the recovery gate needs the server log with --log: the job-claim record in it names the worker to kill")
+		}
+		switch set.KillMode {
+		case "devserver":
+			if set.KillCommand != "" {
+				return fmt.Errorf("--kill-mode devserver kills by pid; drop --kill-command, or give --kill-mode command")
+			}
+			if networkClass(set.Target) != "loopback" {
+				return fmt.Errorf("--kill-mode devserver kills processes on this host, but the target is not on loopback")
+			}
+		case "command":
+			if set.KillCommand == "" {
+				return fmt.Errorf("--kill-mode command needs --kill-command CMD, the operator's way of killing a worker")
+			}
+		default:
+			return fmt.Errorf("the recovery gate kills a worker: give --kill-mode devserver (a devserver on this host, by pid) or --kill-mode command with --kill-command")
 		}
 	}
 	return nil
@@ -215,6 +300,13 @@ func runGates(ctx context.Context, set runOptions) error {
 	if err := set.validate(); err != nil {
 		return err
 	}
+	var err error
+	if set.WorkerCPU, err = normalizeCores(set.WorkerCPU); err != nil {
+		return fmt.Errorf("--worker-cpu: %w", err)
+	}
+	if set.ClientCPU, err = normalizeCores(set.ClientCPU); err != nil {
+		return fmt.Errorf("--client-cpu: %w", err)
+	}
 	api := newClient(set.Target)
 	ref := &player{
 		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
@@ -226,7 +318,8 @@ func runGates(ctx context.Context, set runOptions) error {
 	}
 
 	signInCtx, cancelSignIns := context.WithTimeout(ctx, set.SignInWait)
-	token, err := api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
+	var token string
+	token, err = api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
 	cancelSignIns()
 	if err != nil {
 		return fmt.Errorf("signing in: %w", err)
@@ -304,7 +397,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	sort.Strings(titleNames)
 
 	rep := report{
-		Target: set.Target, StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
+		Target: networkClass(set.Target), StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
 	}
 	var scanErrs []string
 
@@ -346,12 +439,24 @@ func runGates(ctx context.Context, set runOptions) error {
 		if err := requireTitles(titleIDs, sustainNames, titleNames); err != nil {
 			return err
 		}
+		if len(sustainNames) < set.MaxStreams {
+			return fmt.Errorf("the sustain gate plays each stream from its own cold copy: --max-streams %d needs as many films, and %d are named", set.MaxStreams, len(sustainNames))
+		}
 		set.SustainTitles = sustainNames
+		basis := sustainBasis{
+			Settings: settingsOf(set, time.Duration(startTimeoutMs(set.Timeout))*time.Millisecond),
+			Network:  networkClass(set.Target), WorkerCPU: set.WorkerCPU, ClientCPU: set.ClientCPU,
+		}
 		baseline, hasBaseline, err := loadBaseline(set.BaselineResults)
 		if err != nil {
 			return err
 		}
-		row, tails, err := runSustainGate(ctx, ref, set, sustainTokens, titleIDs, baseline, hasBaseline)
+		if hasBaseline {
+			if err := checkBaseline(baseline, set.Workers, basis); err != nil {
+				return err
+			}
+		}
+		row, tails, err := runSustainGate(ctx, ref, set, sustainTokens, titleIDs, basis, baseline, hasBaseline)
 		scanErrs = append(scanErrs, tails...)
 		if err != nil {
 			return err
@@ -363,11 +468,11 @@ func runGates(ctx context.Context, set runOptions) error {
 		if err := requireTitles(titleIDs, []string{set.RecoveryTitle}, titleNames); err != nil {
 			return err
 		}
-		audioIDs, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
+		versionID, audioID, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
 		if err != nil {
 			return fmt.Errorf("the recovery film %q: %w", set.RecoveryTitle, err)
 		}
-		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], audioIDs, subtitleID)
+		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], versionID, audioID, subtitleID)
 		scanErrs = append(scanErrs, tails...)
 		if err != nil {
 			return err
@@ -446,11 +551,11 @@ func runProblems(rep report, allowNotRun bool) []string {
 	var problems []string
 	for _, gate := range rep.Gates {
 		switch gate.Verdict {
-		case "miss":
-			problems = append(problems, "gate "+gate.ID+" miss")
-		case "not-run":
+		case "miss", "invalid", "incomparable":
+			problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
+		case "not-run", "insufficient":
 			if !allowNotRun {
-				problems = append(problems, "gate "+gate.ID+" not-run")
+				problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
 			}
 		}
 	}
@@ -638,8 +743,14 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.DurationVar(&set.StepWait, "step-wait", 15*time.Second, "how long each added stream is watched before the next is added")
 	flags.IntVar(&set.MaxStreams, "max-streams", 8, "the most streams the sustain gate steps up to")
 	flags.IntVar(&set.Workers, "workers", 0, "the deployment's worker count, declared for the sustain and recovery gates")
-	flags.StringVar(&set.WorkerCPU, "worker-cpu", "", "cores each worker may use, published beside every sustain number (default: undeclared)")
-	flags.StringVar(&set.KillCommand, "kill-command", "", "the operator command that kills the named worker in a deployment, with {worker} {job} {playback} filled in; empty kills by pid on this host")
+	flags.StringVar(&set.WorkerCPU, "worker-cpu", "", "cores each worker may use (1, 2.72, uncapped), published beside every sustain number (default: undeclared)")
+	flags.StringVar(&set.ClientCPU, "client-cpu", "", "cores the sustain gate's reference player may use; a number caps it with systemd-run (default: undeclared)")
+	flags.StringVar(&set.KillMode, "kill-mode", "", "how the recovery gate kills a worker: devserver (by pid, a devserver on this host) or command (--kill-command)")
+	flags.StringVar(&set.KillCommand, "kill-command", "", "with --kill-mode command, the operator command that kills the named worker, with {worker} {job} {playback} filled in")
+	flags.DurationVar(&set.RecoveryStart, "recovery-start", 30*time.Second, "where in the recovery film the first trial starts")
+	flags.DurationVar(&set.RecoverySpacing, "recovery-spacing", 50*time.Second, "how much further into the film each next trial starts, so it finds film no trial made")
+	flags.DurationVar(&set.Frontier, "frontier", 6*time.Second, "the most buffer ahead the player may hold when the kill is issued")
+	flags.DurationVar(&set.FrontierWait, "frontier-wait", 60*time.Second, "how long a trial plays waiting to get within --frontier of the made film")
 	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")

@@ -31,6 +31,7 @@ type options struct {
 	workers      int
 	workerCPU    string // Cores each worker may use, as a plain number; empty for no cap.
 	storage      string // Where the films are kept: disk, or s3.
+	films        string // A folder of films to serve instead of the invented ones.
 }
 
 func (set options) publicAddress() string {
@@ -104,6 +105,7 @@ func main() {
 	flag.IntVar(&set.workers, "workers", 1, "how many worker processes to run")
 	flag.StringVar(&set.workerCPU, "worker-cpu", "", "cores each worker may use, such as 0.5, 1 or 2.72; needs systemd-run --user (a systemd host), and is uncapped without it")
 	flag.StringVar(&set.storage, "storage", "disk", "where the films are kept: disk, or s3 (a disposable SeaweedFS store, as in test/s3-lib.sh)")
+	flag.StringVar(&set.films, "films", "", "a folder of films to serve, read only, instead of the invented ones (the pilot's fixture matrix, say)")
 	flag.Parse()
 	if err := set.validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -176,10 +178,16 @@ func serve(ctx context.Context, set options) error {
 	if _, err := run(ctx, "go", "build", "-o", binary, "jellyscale/cmd/jellyscale"); err != nil {
 		return fmt.Errorf("run this from the top of a jellyscale checkout: %w", err)
 	}
-	fmt.Println("Making the films and shows.")
 	films := filepath.Join(work, "films")
-	if err := makeCollection(ctx, films); err != nil {
-		return err
+	if set.films != "" {
+		if films, err = filepath.Abs(set.films); err != nil {
+			return err
+		}
+	} else {
+		fmt.Println("Making the films and shows.")
+		if err := makeCollection(ctx, films); err != nil {
+			return err
+		}
 	}
 
 	fmt.Println("Starting Postgres and the identity provider.")
@@ -210,7 +218,7 @@ func serve(ctx context.Context, set options) error {
 	}
 
 	config := filepath.Join(work, "jellyscale.conf")
-	if err := writeConfig(config, work, set, database, identity, store); err != nil {
+	if err := writeConfig(config, work, films, set, database, identity, store); err != nil {
 		return err
 	}
 	// The operator's account commands against this disposable deployment, with
@@ -353,7 +361,7 @@ func checkWorkerCap(ctx context.Context, set options) error {
 	return nil
 }
 
-func writeConfig(path, work string, set options, database postgres, identity provider, films *seaweed) error {
+func writeConfig(path, work, filmsDir string, set options, database postgres, identity provider, films *seaweed) error {
 	made := filepath.Join(work, "made")
 	if err := os.Mkdir(made, 0o755); err != nil {
 		return err
@@ -373,7 +381,7 @@ func writeConfig(path, work string, set options, database postgres, identity pro
 	if films == nil {
 		lines = append(lines,
 			"location.films.kind = disk",
-			"location.films.path = "+filepath.Join(work, "films"),
+			"location.films.path = "+filmsDir,
 		)
 	} else {
 		lines = append(lines,
@@ -424,9 +432,11 @@ func startRole(ctx context.Context, binary, label, role, config string, env []st
 		return nil, err
 	}
 	// Named so a recovery trial can find this worker's process by its log
-	// label. With -worker-cpu the pid is systemd-run's; the trial's killer
-	// resolves the worker inside its scope from there.
-	fmt.Printf("%s pid=%d\n", label, command.Process.Pid)
+	// label, and with the kernel's start time of that pid, so a killer can
+	// tell this process from a later one the kernel gave the same pid. With
+	// -worker-cpu the pid is systemd-run's; the killer resolves the worker
+	// inside its scope from there.
+	fmt.Printf("%s pid=%d start=%s\n", label, command.Process.Pid, procStart(command.Process.Pid))
 	ready := make(chan string, 1)
 	go func() {
 		address := ""
@@ -519,4 +529,20 @@ func secret() string {
 	random := make([]byte, 32)
 	_, _ = rand.Read(random) // Never fails: crypto/rand ends the program instead.
 	return base64.RawURLEncoding.EncodeToString(random)
+}
+
+// procStart is the kernel's start time of pid (field 22 of /proc/pid/stat, in
+// clock ticks since boot), or "unknown" off Linux.
+func procStart(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "unknown"
+	}
+	// comm may hold spaces and parentheses: the fields follow the last ")".
+	text := string(stat)
+	fields := strings.Fields(text[strings.LastIndex(text, ")")+1:])
+	if len(fields) < 20 {
+		return "unknown"
+	}
+	return fields[19]
 }

@@ -1,13 +1,12 @@
-// The recovery and sustain gates' own arithmetic, proved without a
-// deployment: the log's job-claim records naming the holder, the pid a
-// capped worker runs under, the buckets a trial falls in, and the ratio
-// two sustain runs are read against. Nothing here measures a duration
+// The recovery and sustain gates' rules, proved without a deployment: which
+// job a playback's holder is and who took it over, how a trial's timeline
+// is classified and the gate judged, which processes may be killed, and
+// when two sustain runs may be compared. Nothing here measures a duration
 // against a bound.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,113 +14,131 @@ import (
 	"time"
 )
 
-const holderLog = `
-worker-2 pid=4101
-worker-1 pid=4102
-worker-2  | {"time":"2026-12-12T00:00:01Z","level":"INFO","msg":"a conversion job was queued","job":42,"replica":"stream-abc","spec":"deadbeef","playback":"pb-1","state":"queued","start":0}
-worker-1  | {"time":"2026-12-12T00:00:03Z","level":"INFO","msg":"transcode started","job":42,"worker":"uuid-host","spec":"deadbeef","helper":false,"state":"active"}
-worker-2  | {"time":"2026-12-12T00:00:04Z","level":"INFO","msg":"transcode started","job":42,"worker":"uuid-helper","spec":"deadbeef","helper":true,"state":"active"}
-stream    | {"time":"2026-12-12T00:00:20Z","level":"WARN","msg":"a conversion is falling behind real time; its playback ends if it stays behind","playback":"pb-1","job":42}
-api       | {"time":"2026-12-12T00:00:30Z","level":"WARN","msg":"a conversion fell behind real time and its playback ended","playback":"pb-1","job":42}
-time=2026-12-12T00:00:40Z level=INFO msg="transcode started" job=99 worker=uuid-text helper=false state=active
+// recoveryLog is a devserver log shaped as the server writes it: the
+// playback's first job, a seek's newer job (the current holder), a helper,
+// and an unrelated playback's job on the same worker.
+const recoveryLog = `worker-1 pid=4101 start=9001
+worker-2 pid=4102 start=9002
+stream    | {"level":"INFO","msg":"a conversion job was queued","job":41,"spec":"s1","playback":"pb-1","state":"queued","start":0}
+worker-2  | {"level":"INFO","msg":"transcode started","job":41,"worker":"w2","spec":"s1","helper":false,"copy":false}
+stream    | {"level":"INFO","msg":"a conversion job was queued","job":42,"spec":"s1","playback":"pb-1","state":"queued","start":30}
+worker-1  | {"level":"INFO","msg":"transcode started","job":42,"worker":"w1","spec":"s1","helper":false,"copy":false}
+worker-2  | {"level":"INFO","msg":"transcode ended","job":41,"worker":"w2"}
+worker-2  | {"level":"INFO","msg":"transcode started","job":43,"worker":"w2","spec":"s1","helper":true,"copy":false}
+stream    | {"level":"INFO","msg":"a conversion job was queued","job":50,"spec":"s9","playback":"pb-other","state":"queued","start":0}
+worker-2  | {"level":"INFO","msg":"transcode started","job":50,"worker":"w2","spec":"s9","helper":false,"copy":true}
 `
 
-func TestLogRecordsNameTheHolderAndItsTakeover(t *testing.T) {
-	records := parseLogText(holderLog)
-	holder := holderForPlayback(records, "pb-1")
-	if !holder.Found || holder.JobID != 42 || holder.Worker != "uuid-host" || holder.Label != "worker-1" {
-		t.Fatalf("holder is %+v, want job 42 on uuid-host at worker-1 (never the helper)", holder)
+func TestCurrentHolderIsTheLatestRunningHostStart(t *testing.T) {
+	records := parseLogText(recoveryLog)
+	holder := currentHolder(records, "pb-1")
+	if !holder.Found || holder.JobID != "42" || holder.Worker != "w1" || holder.Label != "worker-1" || holder.Spec != "s1" || holder.Copy {
+		t.Fatalf("holder is %+v, want the seek's job 42 on w1 (not the first start, not the helper)", holder)
 	}
-	if got := holderForPlayback(records, "pb-other"); got.Found {
-		t.Errorf("an unqueued playback found a holder: %+v", got)
+	ended := parseLogText(recoveryLog + `worker-1  | {"level":"INFO","msg":"transcode ended","job":42,"worker":"w1"}` + "\n")
+	if got := currentHolder(ended, "pb-1"); got.Found {
+		t.Errorf("a finished job is still the holder: %+v", got)
 	}
-	if got := takeoverWorker(records, 42, "uuid-host"); got != "" {
-		t.Errorf("takeover before any second host start is %q, want none (the helper start is not one)", got)
-	}
-	withTakeover := holderLog + `worker-2  | {"time":"2026-12-12T00:01:00Z","level":"INFO","msg":"transcode started","job":42,"worker":"uuid-survivor","helper":false,"state":"active"}` + "\n"
-	if got := takeoverWorker(parseLogText(withTakeover), 42, "uuid-host"); got != "uuid-survivor" {
-		t.Errorf("takeover is %q, want the surviving host", got)
-	}
-	withFailure := withTakeover + `worker-2  | {"time":"2026-12-12T00:01:10Z","level":"ERROR","msg":"transcode failed","job":42,"worker":"uuid-survivor"}` + "\n"
-	if !jobFailedInLog(parseLogText(withFailure), 42) {
-		t.Error("the job's failure record was not found")
-	}
-	if got := countFallingBehind(holderLog); got != 2 {
-		t.Errorf("falling-behind warnings counted %d, want both wordings", got)
-	}
-	pids := workerPIDs(holderLog)
-	if pids["worker-1"] != 4102 || pids["worker-2"] != 4101 {
-		t.Errorf("pids are %v, want the devserver pid= lines by label", pids)
+	if got := currentHolder(records, "pb-none"); got.Found {
+		t.Errorf("a playback with no job found a holder: %+v", got)
 	}
 	// A text-handler line (a collected deployment log) cuts the same way.
-	foundText := false
-	for _, record := range records {
-		if record.Msg == msgJobStarted && record.Fields["job"] == "99" && record.Fields["worker"] == "uuid-text" {
-			foundText = true
+	text := parseLogText(`time=x level=INFO msg="a conversion job was queued" job=7 playback=pb-t spec=st` + "\n" +
+		`time=x level=INFO msg="transcode started" job=7 worker=wt spec=st helper=false copy=true` + "\n")
+	if got := currentHolder(text, "pb-t"); !got.Found || got.Worker != "wt" || !got.Copy {
+		t.Errorf("text-format holder is %+v, want wt copying", got)
+	}
+}
+
+func TestTakeoverIsAnotherWorkerAfterTheKill(t *testing.T) {
+	records := parseLogText(recoveryLog)
+	from := len(records)
+	killed := currentHolder(records, "pb-1")
+	cases := []struct {
+		name  string
+		after string
+		want  string
+	}{
+		{"a new job id on the surviving worker", `stream    | {"msg":"a conversion job was queued","job":44,"spec":"s1","playback":"pb-1"}
+worker-2  | {"msg":"transcode started","job":44,"worker":"w2","spec":"s1","helper":false,"copy":false}`, "44"},
+		{"the same job started again elsewhere", `worker-2  | {"msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}`, "42"},
+		{"the killed worker's respawn under its label", `stream    | {"msg":"a conversion job was queued","job":44,"spec":"s1","playback":"pb-1"}
+worker-1  | {"msg":"transcode started","job":44,"worker":"w1-new","spec":"s1","helper":false}`, ""},
+		{"a helper", `worker-2  | {"msg":"transcode started","job":45,"worker":"w2","spec":"s1","helper":true}`, ""},
+		{"another playback's job", `worker-2  | {"msg":"transcode started","job":50,"worker":"w2","spec":"s9","helper":false}`, ""},
+		{"a different spec", `stream    | {"msg":"a conversion job was queued","job":44,"spec":"s2","playback":"pb-1"}
+worker-2  | {"msg":"transcode started","job":44,"worker":"w2","spec":"s2","helper":false}`, ""},
+	}
+	for _, each := range cases {
+		got := takeover(parseLogText(recoveryLog+each.after+"\n"), from, "pb-1", killed)
+		if got.JobID != each.want {
+			t.Errorf("%s: takeover is %+v, want job %q", each.name, got, each.want)
 		}
 	}
-	if !foundText {
-		t.Error("a text-format started record was not read")
+	// A start logged before the kill is not a takeover of it.
+	early := parseLogText(recoveryLog + `worker-2  | {"msg":"transcode started","job":42,"worker":"w2","spec":"s1","helper":false}` + "\n")
+	if got := takeover(early, len(early), "pb-1", killed); got.Found {
+		t.Errorf("a start before the kill counted as its takeover: %+v", got)
 	}
-	// A respawned worker prints a second pid= line; the latest is its pid.
-	respawned := holderLog + "worker-1 pid=4200\n"
-	if got := workerPIDs(respawned)["worker-1"]; got != 4200 {
-		t.Errorf("pid after a respawn is %d, want the newest line's", got)
-	}
-}
-
-func TestPickTracksChoosesSoundAndInFileText(t *testing.T) {
-	version := titleVersion{Tracks: []trackInfo{
-		{ID: "a0", Kind: "audio"},
-		{ID: "a1", Kind: "audio"},
-		{ID: "s-beside", Kind: "subtitle", Text: true, Beside: true},
-		{ID: "s-inside", Kind: "subtitle", Text: true},
-		{ID: "s-image", Kind: "subtitle"},
-	}}
-	audio, subtitle, err := pickTracks(version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if audio != "a0" || subtitle != "s-inside" {
-		t.Errorf("picks are %q/%q, want the first sound and the in-file text (a beside subtitle cannot be picked)", audio, subtitle)
-	}
-	besideOnly := titleVersion{Tracks: []trackInfo{
-		{ID: "a0", Kind: "audio"},
-		{ID: "s-beside", Kind: "subtitle", Text: true, Beside: true},
-	}}
-	if _, _, err := pickTracks(besideOnly); err == nil {
-		t.Error("a film with only a beside subtitle was accepted for picking")
+	failed := parseLogText(recoveryLog + `worker-2  | {"msg":"transcode failed","job":42,"worker":"w2","fault":"the film: Play refuses it once this has happened 3 times"}` + "\n")
+	if !filmFailed(failed, from, "pb-1") {
+		t.Error("a failure the worker blamed on the film was not read as one")
 	}
 }
 
-func TestWorkerProcessUnwrapsItsScope(t *testing.T) {
+func TestBehindWarningsCountOnlyTheRunsOwnStreams(t *testing.T) {
+	log := recoveryLog + `stream    | {"msg":"a conversion is falling behind real time; its playback ends if it stays behind","playback":"pb-1","job":42}
+stream    | {"msg":"a conversion is falling behind real time; its playback ends if it stays behind","playback":"pb-other","job":50}
+api       | {"msg":"a conversion fell behind real time and its playback ended","playback":"pb-1","job":42}
+worker-1  | {"msg":"transcode is slower than real time, so playback will stall","job":42,"worker":"w1"}
+worker-2  | {"msg":"transcode is slower than real time, so playback will stall","job":50,"worker":"w2"}
+`
+	records := parseLogText(log)
+	if got := behindWarnings(records, 0, map[string]bool{"pb-1": true}); got != 3 {
+		t.Errorf("warnings for pb-1 are %d, want its two playback warnings and its job's one", got)
+	}
+	if got := behindWarnings(records, len(parseLogText(recoveryLog)), map[string]bool{"pb-none": true}); got != 0 {
+		t.Errorf("warnings for a stranger playback are %d, want none", got)
+	}
+}
+
+func TestColdReencodeRefusesWarmAndCopy(t *testing.T) {
+	records := parseLogText(recoveryLog + `stream    | {"msg":"a playback joined a conversion job","job":42,"playback":"pb-warm"}` + "\n")
+	for playback, want := range map[string]string{"pb-1": "", "pb-other": "copy", "pb-warm": "warm", "pb-none": "warm"} {
+		if got := coldReencode(records, playback); got != want {
+			t.Errorf("%s: %q, want %q", playback, got, want)
+		}
+	}
+}
+
+func TestWorkerProcessKillsOnlyWhatDevserverStarted(t *testing.T) {
 	entries := []procEntry{
-		{PID: 100, PPID: 1, Cmdline: []string{"systemd-run", "--user", "--scope", "-p", "CPUQuota=100%", "--", "/tmp/jellyscale", "worker", "--config", "c"}, children: []int{101}},
-		{PID: 101, PPID: 100, Cmdline: []string{"/tmp/jellyscale", "worker", "--config", "c"}, Utime: 300, Stime: 100, children: []int{102}},
-		{PID: 102, PPID: 101, Cmdline: []string{"ffmpeg", "-i", "film.mkv"}, Utime: 500, Stime: 100},
-		{PID: 200, PPID: 1, Cmdline: []string{"/tmp/jellyscale", "api"}, children: []int{201}},
-		{PID: 201, PPID: 200, Cmdline: []string{"worker"}, Utime: 9, Stime: 9},
+		{PID: 100, PPID: 1, Start: "9001", Cmdline: []string{"systemd-run", "--user", "--scope", "--", "/w/jellyscale", "worker"}, children: []int{101}},
+		{PID: 101, PPID: 100, Start: "9003", Cmdline: []string{"/w/jellyscale", "worker", "--config", "c"}, Utime: 300, Stime: 100, Cutime: 4000, Cstime: 500, children: []int{102}},
+		{PID: 102, PPID: 101, Start: "9004", Cmdline: []string{"ffmpeg", "-i", "film.mkv"}, Utime: 500, Stime: 100},
+		{PID: 200, PPID: 1, Start: "7000", Cmdline: []string{"/w/jellyscale", "worker"}},
 	}
-	if got := workerProcess(entries, 100); got != 101 {
-		t.Errorf("the scope client's worker is %d, want its jellyscale child 101", got)
+	if got := workerProcess(entries, startedProcess{PID: 100, Start: "9001"}); got != 101 {
+		t.Errorf("the scope's worker is %d, want its jellyscale child 101", got)
 	}
-	if got := workerProcess(entries, 101); got != 101 {
-		t.Errorf("an uncapped worker resolves to itself, got %d", got)
+	if got := workerProcess(entries, startedProcess{PID: 200, Start: "9999"}); got != 0 {
+		t.Errorf("a pid now held by a later process resolved to %d, want none (the kernel reused it)", got)
 	}
-	if got := workerProcess(entries, 200); got != 0 {
-		t.Errorf("the api resolved to worker %d, want none", got)
+	if got := workerProcess(entries, startedProcess{PID: 200}); got != 0 {
+		t.Errorf("a pid line with no start time resolved to %d, want none", got)
 	}
-	tree := descendants(entries, 101)
-	if len(tree) != 2 || tree[0] != 102 || tree[1] != 101 {
-		t.Errorf("descendants are %v, want ffmpeg before its worker", tree)
+	pids := workerPIDs(recoveryLog + "worker-1 pid=4200 start=9100\n")
+	if pids["worker-1"] != (startedProcess{PID: 4200, Start: "9100"}) || pids["worker-2"].PID != 4102 {
+		t.Errorf("pids are %v, want the newest line per label with its start time", pids)
 	}
-	if got := cpuTicks(entries, 101); got != 1000 {
-		t.Errorf("tree cpu is %d ticks, want the worker's and its ffmpeg's", got)
+	// Reaped encoders' time stays in the tree's count.
+	if got := cpuTicks(entries, 101); got != 300+100+4000+500+500+100 {
+		t.Errorf("tree cpu is %d ticks, want live and reaped children included", got)
 	}
 }
 
 func TestKillCommandNamesTheHolder(t *testing.T) {
-	holder := jobHolder{JobID: 42, Worker: "uuid-host", Label: "worker-1", Found: true}
+	holder := jobHolder{JobID: "42", Worker: "uuid-host", Label: "worker-1", Found: true}
 	text := killCommandText("kill-pod {worker} {job} {playback} {pod}", holder, "pb-1")
 	if text != "kill-pod uuid-host 42 pb-1 uuid-host" {
 		t.Errorf("command is %q, want every placeholder filled from the claim record", text)
@@ -140,176 +157,302 @@ func TestKillCommandNamesTheHolder(t *testing.T) {
 	}
 }
 
-func TestClassifyRecoverySortsItsBuckets(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "server.log")
-	writeLog := func(text string) runOptions {
-		if err := os.WriteFile(logPath, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return runOptions{Logs: []string{logPath}}
+// recovered is a trial that stalled after the kill at 10 000 and presented
+// its next frame at 13 500, its place, sound and cue confirmed.
+func recovered() (recoverOutcome, trialFacts) {
+	out := recoverOutcome{
+		PlaybackID: "pb-1", Delivery: "hls", PictureSent: "re-encoded", SelectedAudio: "a0", SelectedSub: "s0",
+		KillAt: 10000, Stalls: []stallSpan{{StartAt: 11000, StartMedia: 40.0, ResumeAt: 13500, ResumeMedia: 40.04}},
+		AudioMeasured: true, AudioAtStall: 100, AudioAfter: 900, CueCovers: true, CueMatches: true, CueText: "inside 20",
 	}
-	holder := jobHolder{JobID: 42, Worker: "uuid-host", Found: true}
-	ok := recoverOutcome{Resumed: true, RecoveredMs: 1200, SelectedAudio: "a0", SelectedSub: "s0",
-		Delivery: "hls", DriftMs: 300, CueCovers: true, CueMatches: true}
-	if reason, recovered, _ := classifyRecovery(runOptions{}, ok, holder, "a0", "s0"); reason != "" || recovered != 1200 {
-		t.Errorf("a confirmed resume classified %q/%d, want clean at 1200", reason, recovered)
-	}
-	drifted := ok
-	drifted.DriftMs = 1001
-	if reason, _, _ := classifyRecovery(runOptions{}, drifted, holder, "a0", "s0"); reason != "position-drift" {
-		t.Errorf("a drifted place classified %q, want position-drift", reason)
-	}
-	silent := ok
-	silent.SelectedAudio = "a1"
-	if reason, _, _ := classifyRecovery(runOptions{}, silent, holder, "a0", "s0"); reason != "audio-mismatch" {
-		t.Errorf("a substituted sound classified %q, want audio-mismatch", reason)
-	}
-	noCue := ok
-	noCue.CueMatches = false
-	if reason, _, _ := classifyRecovery(runOptions{}, noCue, holder, "a0", "s0"); reason != "subtitle-mismatch" {
-		t.Errorf("a mismatched cue classified %q, want subtitle-mismatch", reason)
-	}
-	if reason, _, _ := classifyRecovery(runOptions{}, recoverOutcome{Resumed: false, Reason: "player-error", Delivery: "hls"}, jobHolder{}, "a0", "s0"); reason != "player-error" {
-		t.Errorf("a trial that never queued classified %q, want its own player-error, not a capacity bucket", reason)
-	}
-	stalled := recoverOutcome{Resumed: false, Reason: "no-resume", Delivery: "hls"}
-	alone := writeLog(holderLog)
-	if reason, _, _ := classifyRecovery(alone, stalled, holder, "a0", "s0"); reason != "no-spare-capacity" {
-		t.Errorf("a job nobody retook classified %q, want no-spare-capacity", reason)
-	}
-	tookOver := writeLog(holderLog + `worker-2  | {"time":"2026-12-12T00:01:00Z","level":"INFO","msg":"transcode started","job":42,"worker":"uuid-survivor","helper":false}` + "\n")
-	if reason, _, _ := classifyRecovery(tookOver, stalled, holder, "a0", "s0"); reason != "no-resume" {
-		t.Errorf("a retook job that never resumed classified %q, want no-resume", reason)
-	}
-	failed := writeLog(holderLog +
-		`worker-2  | {"time":"2026-12-12T00:01:00Z","level":"INFO","msg":"transcode started","job":42,"worker":"uuid-survivor","helper":false}` + "\n" +
-		`worker-2  | {"time":"2026-12-12T00:01:10Z","level":"ERROR","msg":"transcode failed","job":42,"worker":"uuid-survivor"}` + "\n")
-	if reason, _, _ := classifyRecovery(failed, stalled, holder, "a0", "s0"); reason != "source-unreachable" {
-		t.Errorf("a retook job that failed classified %q, want source-unreachable", reason)
-	}
-	file := ok
-	file.Delivery = "file"
-	if reason, _, _ := classifyRecovery(runOptions{}, file, holder, "a0", "s0"); reason != "not-hls" {
-		t.Errorf("a file delivery classified %q, want not-hls: it has no worker to kill", reason)
-	}
+	facts := trialFacts{AudioID: "a0", SubtitleID: "s0", Workers: 2,
+		Killed:   jobHolder{JobID: "42", Worker: "w1", Spec: "s1", Found: true},
+		Takeover: jobHolder{JobID: "44", Worker: "w2", Spec: "s1", Found: true}}
+	return out, facts
 }
 
-func TestBottleneckDecisionReadsItsSignals(t *testing.T) {
-	pct := func(value float64) *float64 { return &value }
+func TestClassifyRecoveryTimesOnlyARealTakeover(t *testing.T) {
+	out, facts := recovered()
+	if got := classifyRecovery(out, "", facts); got.Kind != "sample" || got.Ms != 3500 {
+		t.Fatalf("a takeover is %+v, want a sample of 3500 ms from the kill issued to the frame", got)
+	}
 	cases := []struct {
-		name string
-		got  string
-		want string
+		name   string
+		change func(*recoverOutcome, *trialFacts, *string)
+		kind   string
+		reason string
 	}{
-		{"saturated and behind", bottleneckDecision(pct(92), 0.92, 0.4, 3), "cpu-bound"},
-		{"behind only", bottleneckDecision(pct(40), 0.4, 0.4, 2), "falling behind"},
-		{"client only", bottleneckDecision(pct(30), 0.3, 2.5, 0), "client-bound"},
-		{"quiet", bottleneckDecision(pct(30), 0.3, 0.3, 0), "undetermined: workers at"},
-		{"unmeasured", bottleneckDecision(nil, 0, 0.2, 0), "unmeasured"},
+		{"no stall after the kill", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls = nil }, "apart", "buffer-covered"},
+		{"the film ended unstalled", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls, o.Ended = nil, true }, "apart", "buffer-covered"},
+		{"stalled before the kill", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].StartAt = 9000 }, "apart", "stalled-before-kill"},
+		{"never near the frontier", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Reason = "frontier-not-reached" }, "apart", "frontier-not-reached"},
+		{"no resume, one worker", func(o *recoverOutcome, f *trialFacts, _ *string) { o.Stalls[0].ResumeAt, f.Workers = 0, 1 }, "apart", "no-spare-capacity"},
+		{"no resume, film failed", func(o *recoverOutcome, f *trialFacts, _ *string) { o.Stalls[0].ResumeAt, f.FilmFailed = 0, true }, "apart", "source-unreachable"},
+		{"no resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeAt = 0 }, "fail", "no-resume"},
+		{"resumed with no takeover in the log", func(_ *recoverOutcome, f *trialFacts, _ *string) { f.Takeover = jobHolder{} }, "fail", "takeover-not-in-log"},
+		{"a copy, not a re-encode", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.PictureSent = "as-it-is" }, "fail", "not-a-reencode"},
+		{"the kill did not land", func(_ *recoverOutcome, _ *trialFacts, k *string) { *k = "kill-failed" }, "fail", "kill-failed"},
+		{"jumped on resume", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.Stalls[0].ResumeMedia = 42.5 }, "fail", "position-drift"},
+		{"other sound", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.SelectedAudio = "a1" }, "fail", "audio-mismatch"},
+		{"takeover made another spec", func(_ *recoverOutcome, f *trialFacts, _ *string) { f.Takeover.Spec = "s2" }, "fail", "audio-mismatch"},
+		{"no sound decoded after", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.AudioAfter = 100 }, "fail", "audio-not-playing"},
+		{"no cue presented", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.CueCovers = false }, "fail", "subtitle-mismatch"},
+		{"another cue presented", func(o *recoverOutcome, _ *trialFacts, _ *string) { o.CueMatches = false }, "fail", "subtitle-mismatch"},
 	}
 	for _, each := range cases {
-		if !strings.Contains(each.got, each.want) {
-			t.Errorf("%s: %q, want it to contain %q", each.name, each.got, each.want)
+		o, f := recovered()
+		o.Stalls = append([]stallSpan{}, o.Stalls...)
+		kill := ""
+		each.change(&o, &f, &kill)
+		got := classifyRecovery(o, kill, f)
+		if got.Kind != each.kind || got.Reason != each.reason {
+			t.Errorf("%s: %+v, want %s %s", each.name, got, each.kind, each.reason)
 		}
-	}
-	if cores, ok := parseCapCores("2.72"); !ok || cores != 2.72 {
-		t.Errorf("cap 2.72 read as %v/%v", cores, ok)
-	}
-	if _, ok := parseCapCores("undeclared"); ok {
-		t.Error("an undeclared cap read as a number")
 	}
 }
 
-func TestSustainRowCountsAndRatios(t *testing.T) {
-	set := runOptions{Workers: 2, WorkerCPU: "1", MaxStreams: 16}
-	stats := sustainStats{Sustaining: 9, Attempted: 10, FailKind: "rebuffer", StepRebuffers: 2}
-	baseline := gateRow{ID: "g2-sustain"}
-	five := 5
-	one := 1
-	baseline.Sustaining, baseline.Workers = &five, &one
+func TestRecoveryVerdictNeedsTenValidTrialsAllWithinTheGate(t *testing.T) {
+	ten := func(each time.Duration) []time.Duration {
+		var samples []time.Duration
+		for range recoveryRequired {
+			samples = append(samples, each)
+		}
+		return samples
+	}
+	if got := recoveryVerdict(ten(4*time.Second), 0); got != "pass" {
+		t.Errorf("ten trials within 10 s: %s, want pass", got)
+	}
+	if got := recoveryVerdict(ten(4*time.Second), 1); got != "miss" {
+		t.Errorf("ten good trials and one failure: %s, want miss", got)
+	}
+	slow := append(ten(time.Second), 11*time.Second)
+	if got := recoveryVerdict(slow, 0); got != "miss" {
+		t.Errorf("one trial over 10 s behind fast ones: %s, want miss", got)
+	}
+	if got := recoveryVerdict(ten(time.Second)[:3], 0); got != "insufficient" {
+		t.Errorf("three valid trials: %s, want insufficient", got)
+	}
+}
 
-	row := buildSustainRow(set, stats, baseline, true, "cpu workers 90.0% of cap", 3, 4, 1)
-	if row.Attempts != 10 || row.OK != 9 {
-		t.Errorf("attempts/ok are %d/%d, want the ten tried streams and nine sustained", row.Attempts, row.OK)
+func TestSustainedCountsOnlyACleanWholeHold(t *testing.T) {
+	const hold = 60000
+	clean := sustainAttempt{Count: 3, StartAt: 0, EndAt: hold, OK: true}
+	if got := sustainedCount([]sustainAttempt{clean}, hold); got != 3 {
+		t.Errorf("a clean hold sustained %d, want 3", got)
 	}
-	if len(row.Failed) != 1 || row.Failed[0].Reason != "rebuffer" || row.Failed[0].Count != 1 {
-		t.Errorf("failed is %+v, want the rebuffering step once", row.Failed)
+	failed := sustainAttempt{Count: 4, StartAt: 0, EndAt: 2000, Reason: "rebuffer"}
+	if got := sustainedCount([]sustainAttempt{failed}, hold); got != 0 {
+		t.Errorf("a rebuffered hold sustained %d, want 0", got)
 	}
-	if row.Verdict != "pass" || row.Ratio == nil || *row.Ratio < 1.79 || *row.Ratio > 1.81 {
-		t.Errorf("9 against 5 reads %s/%v, want pass at the 1.8 line", row.Verdict, row.Ratio)
+	if got := sustainedCount([]sustainAttempt{failed, clean}, hold); got != 3 {
+		t.Errorf("the step-down's clean hold sustained %d, want 3", got)
 	}
-	stats.Sustaining = 8
-	if row := buildSustainRow(set, stats, baseline, true, "", 0, 1, 1); row.Verdict != "miss" {
-		t.Errorf("8 against 5 reads %s, want miss below 1.8", row.Verdict)
+	short := sustainAttempt{Count: 3, StartAt: 0, EndAt: hold - 1, OK: true}
+	if got := sustainedCount([]sustainAttempt{short}, hold); got != 0 {
+		t.Errorf("a hold cut short sustained %d, want 0", got)
 	}
-	if row := buildSustainRow(set, stats, gateRow{}, false, "", 0, 1, 1); row.Verdict != "no-gate" || row.Ratio != nil {
-		t.Errorf("without a baseline the row reads %s/%v, want no-gate and no ratio", row.Verdict, row.Ratio)
+	stats := sustainStats{Steps: []sustainAttempt{{Count: 1, OK: true}, {Count: 2, OK: true}}, Holds: []sustainAttempt{failed, clean}}
+	stats.Holds[0].Count = 3
+	stats.Holds[1].Count = 2
+	if got, ok := failedAttempt(stats, 2); !ok || got.Reason != "rebuffer" || got.Count != 3 {
+		t.Errorf("the failing attempt is %+v (%t), want the hold of 3 that rebuffered", got, ok)
 	}
-	held := stats
-	held.HoldRebuffers = 1
-	row = buildSustainRow(set, held, baseline, true, "", 0, 1, 1)
-	foundHold := false
-	for _, each := range row.Failed {
-		if each.Reason == "rebuffer-during-hold" {
-			foundHold = true
+}
+
+func TestInvalidSustainRunsAreRefused(t *testing.T) {
+	cold := streamHow{PictureSent: "re-encoded", Codec: "h264", Width: 1280, Height: 720, FilmCodec: "hevc"}
+	records := parseLogText(recoveryLog + `stream    | {"msg":"a playback joined a conversion job","job":42,"playback":"pb-warm"}` + "\n")
+	cases := map[string]sustainStats{
+		"":               {Streams: []sustainStream{{PlaybackID: "pb-1", How: cold}}},
+		"not-a-reencode": {Refused: "not-a-reencode"},
+		"warm":           {Streams: []sustainStream{{PlaybackID: "pb-warm", How: cold}}},
+		"copy":           {Streams: []sustainStream{{PlaybackID: "pb-other", How: cold}}},
+		"film-too-short": {Streams: []sustainStream{{PlaybackID: "pb-1", How: cold, Ended: true}}},
+		"timeout":        {Reason: "timeout"},
+	}
+	for want, stats := range cases {
+		media, quality := mediaAndQuality(stats.Streams)
+		if got := invalidReason(stats, records, media, quality); got != want {
+			t.Errorf("%+v: %q, want %q", stats, got, want)
 		}
 	}
-	if !foundHold {
-		t.Errorf("a hold rebuffer was not counted beside the sustained streams: %+v", row.Failed)
+	mixed := []sustainStream{{PlaybackID: "pb-1", How: cold}, {PlaybackID: "pb-1", How: streamHow{PictureSent: "re-encoded", Codec: "h264", Width: 640, Height: 360}}}
+	media, quality := mediaAndQuality(mixed)
+	if got := invalidReason(sustainStats{Streams: mixed}, records, media, quality); got != "mixed-media-or-quality" {
+		t.Errorf("streams of two qualities: %q, want mixed-media-or-quality", got)
 	}
+}
 
-	// The baseline is read back out of an earlier run's file.
-	path := filepath.Join(t.TempDir(), "results.json")
-	encoded, err := json.Marshal(report{Gates: []gateRow{baseline}})
+func TestBaselineMustBeLikeForLike(t *testing.T) {
+	basis := sustainBasis{Media: "hevc 1280x720", Quality: "re-encoded h264 1280x720", Settings: "page a; step 15s",
+		Network: "loopback", WorkerCPU: "2.00", ClientCPU: "4.00"}
+	one, three := 1, 3
+	baseline := gateRow{Workers: &one, Sustaining: &three, Basis: &basis, Verdict: "no-gate"}
+	if err := checkBaseline(baseline, 2, basis); err != nil {
+		t.Fatalf("a like-for-like baseline was refused: %v", err)
+	}
+	for name, change := range map[string]func(*sustainBasis){
+		"settings":   func(b *sustainBasis) { b.Settings = "page a; step 10s" },
+		"network":    func(b *sustainBasis) { b.Network = "private-address" },
+		"worker cpu": func(b *sustainBasis) { b.WorkerCPU = "1.00" },
+		"client cpu": func(b *sustainBasis) { b.ClientCPU = "uncapped" },
+	} {
+		other := basis
+		change(&other)
+		if err := checkBaseline(baseline, 2, other); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("a baseline of other %s: %v, want it refused naming %s", name, err, name)
+		}
+	}
+	if err := checkBaseline(baseline, 1, basis); err == nil {
+		t.Error("a baseline of the same worker count was accepted")
+	}
+	invalid := baseline
+	invalid.Verdict = "invalid"
+	if err := checkBaseline(invalid, 2, basis); err == nil {
+		t.Error("an invalid baseline was accepted")
+	}
+	for name, change := range map[string]func(*sustainBasis){
+		"media":   func(b *sustainBasis) { b.Media = "hevc 1920x1080" },
+		"quality": func(b *sustainBasis) { b.Quality = "re-encoded h264 640x360" },
+	} {
+		other := basis
+		change(&other)
+		if differ := other.mismatches(basis, true); len(differ) != 1 || !strings.HasPrefix(differ[0], name) {
+			t.Errorf("measured %s differing: %v, want it named", name, differ)
+		}
+	}
+}
+
+func TestSustainVerdictReadsTwoAgainstOne(t *testing.T) {
+	cases := []struct {
+		two, one       int
+		twoMax, oneMax bool
+		want           string
+	}{
+		{9, 5, false, false, "pass"},
+		{8, 5, false, false, "miss"},
+		{8, 5, true, false, "insufficient"},
+		{9, 5, false, true, "incomparable"},
+		{4, 0, false, false, "incomparable"},
+	}
+	for _, each := range cases {
+		if got, _ := sustainVerdict(each.two, each.one, each.twoMax, each.oneMax); got != each.want {
+			t.Errorf("%d against %d (max %t/%t): %s, want %s", each.two, each.one, each.twoMax, each.oneMax, got, each.want)
+		}
+	}
+}
+
+func TestBottleneckRestsOnTheFailingStep(t *testing.T) {
+	base := time.Unix(1000, 0)
+	samples := []cpuSample{
+		{At: base, WorkerTicks: map[string]int64{"worker-1": 0, "worker-2": 0}, ClientTicks: 0},
+		{At: base.Add(10 * time.Second), WorkerTicks: map[string]int64{"worker-1": 1900, "worker-2": 1800}, ClientTicks: 500},
+		{At: base.Add(20 * time.Second), WorkerTicks: map[string]int64{"worker-1": 2000, "worker-2": 1900}, ClientTicks: 600},
+	}
+	busy := useBetween(samples, base, base.Add(10*time.Second), 2)
+	if !busy.WorkersMeasured || busy.WorkerCores < 1.84 || busy.WorkerCores > 1.86 {
+		t.Fatalf("use through the failing step is %+v, want 1.85 cores each", busy)
+	}
+	if got := bottleneckOf(2, 4, busy, true, 3); !strings.HasPrefix(got, "workers:") {
+		t.Errorf("workers at 92%% of cap: %q, want workers", got)
+	}
+	idle := useBetween(samples, base.Add(10*time.Second), base.Add(20*time.Second), 2)
+	if got := bottleneckOf(2, 4, idle, true, 3); !strings.HasPrefix(got, "unknown:") {
+		t.Errorf("workers at 5%% of cap with warnings: %q, want unknown", got)
+	}
+	if got := bottleneckOf(2, 0, busy, false, 0); !strings.HasPrefix(got, "unknown:") {
+		t.Errorf("no failed step: %q, want unknown", got)
+	}
+	oneWorker := useBetween(samples, base, base.Add(10*time.Second), 3)
+	if oneWorker.WorkersMeasured {
+		t.Error("workers counted measured with one of three unread")
+	}
+	if got := bottleneckOf(2, 0, oneWorker, true, 5); !strings.HasPrefix(got, "unknown:") {
+		t.Errorf("unmeasured workers: %q, want unknown", got)
+	}
+}
+
+func TestPublishedValuesAreNormalized(t *testing.T) {
+	for target, want := range map[string]string{
+		"http://localhost:8420": "loopback", "http://127.0.0.1:8420": "loopback", "http://[::1]:1": "loopback",
+		"https://10.1.2.3": "private-address", "https://films.example.test": "named-host", "https://8.8.8.8": "public-address",
+	} {
+		if got := networkClass(target); got != want {
+			t.Errorf("%s: %q, want %q", target, got, want)
+		}
+	}
+	for text, want := range map[string]string{"": "undeclared", "2.72": "2.72", "1": "1.00", " 0.5 ": "0.50", "uncapped": "uncapped"} {
+		if got, err := normalizeCores(text); err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"2 cores on films-host", "-1", "0", "NaN", "Inf"} {
+		if got, err := normalizeCores(text); err == nil {
+			t.Errorf("%q was published as %q, want it refused", text, got)
+		}
+	}
+}
+
+func TestPickTracksChoosesSoundAndInFileText(t *testing.T) {
+	version := titleVersion{Tracks: []trackInfo{
+		{ID: "a0", Kind: "audio"},
+		{ID: "a1", Kind: "audio"},
+		{ID: "s-beside", Kind: "subtitle", Text: true, Beside: true},
+		{ID: "s-inside", Kind: "subtitle", Text: true},
+		{ID: "s-image", Kind: "subtitle"},
+	}}
+	audio, subtitle, err := pickTracks(version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, encoded, 0o644); err != nil {
-		t.Fatal(err)
+	if audio != "a0" || subtitle != "s-inside" {
+		t.Errorf("picks are %q/%q, want the first sound and the in-file text", audio, subtitle)
 	}
-	loaded, found, err := loadBaseline(path)
-	if err != nil || !found || loaded.Sustaining == nil || *loaded.Sustaining != 5 {
-		t.Errorf("baseline loaded as %+v found=%v err=%v, want the stored count", loaded, found, err)
-	}
-	noGatePath := filepath.Join(t.TempDir(), "other.json")
-	encoded, _ = json.Marshal(report{Gates: []gateRow{{ID: "g1-direct"}}})
-	if err := os.WriteFile(noGatePath, encoded, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := loadBaseline(noGatePath); err == nil {
-		t.Error("a baseline file with no sustain count was accepted")
+	besideOnly := titleVersion{Tracks: []trackInfo{{ID: "a0", Kind: "audio"}, {ID: "s-beside", Kind: "subtitle", Text: true, Beside: true}}}
+	if _, _, err := pickTracks(besideOnly); err == nil {
+		t.Error("a film with only a beside subtitle was accepted for picking")
 	}
 }
 
 func TestGateValidationForRecoveryAndSustain(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "server.log")
 	base := runOptions{
 		Target: "http://localhost:8420", TokenFile: filepath.Join(t.TempDir(), "tv.token"),
 		Out: filepath.Join(t.TempDir(), "out"), Starts: 1, ResumeTrials: 1, Timeout: time.Minute,
 	}
 	set := base
-	set.Gates = []string{"g9"}
-	set.defaults()
-	if err := set.validate(); err == nil {
-		t.Error("an unknown gate name stands")
-	}
-	set = base
 	set.Gates = []string{"g2"}
 	set.defaults()
-	if err := set.validate(); err == nil {
-		t.Error("the sustain gate stands without a declared worker count")
-	}
 	set.Workers = 2
+	if err := set.validate(); err == nil {
+		t.Error("the sustain gate stands without the log that proves its streams cold")
+	}
+	set.Logs = []string{logFile}
 	if err := set.validate(); err != nil {
 		t.Errorf("a declared sustain run is refused: %v", err)
 	}
 	set = base
 	set.Gates = []string{"g3"}
+	set.Logs = []string{logFile}
 	set.defaults()
 	if err := set.validate(); err == nil {
-		t.Error("the recovery gate stands without the log that names the holder")
+		t.Error("the recovery gate stands without a kill mode: an empty flag must never kill by pid")
 	}
-	set.Logs = []string{filepath.Join(t.TempDir(), "server.log")}
+	set.KillMode = "devserver"
 	if err := set.validate(); err != nil {
-		t.Errorf("a recovery run with its log is refused: %v", err)
+		t.Errorf("a devserver recovery run is refused: %v", err)
+	}
+	remote := set
+	remote.Target = "https://films.example.test"
+	if err := remote.validate(); err == nil {
+		t.Error("devserver kills were allowed against a target off this host")
+	}
+	set.KillMode = "command"
+	if err := set.validate(); err == nil {
+		t.Error("command mode stands without --kill-command")
+	}
+	set.KillCommand = "kubectl delete pod {pod}"
+	if err := set.validate(); err != nil {
+		t.Errorf("a command recovery run is refused: %v", err)
 	}
 }
