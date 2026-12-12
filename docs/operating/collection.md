@@ -153,7 +153,7 @@ A film or show that could be joined with two that name different identifiers is 
 
 A missing film leaves every list at the scan that finds it gone, and comes back with its history if it returns.
 
-A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too.
+A location that doesn't answer changes nothing. One that answers but lost more than half of its films, found nowhere else, hides none of them: they are **held**, listed but not playable. A mostly blank file is held too. A title you can't play still keeps your place in it: while a file is unchecked, Play answers `not-ready` (409, retry); when no file of the title is there, it answers `film-gone` (410, reload); and a media link that can't be checked answers `unavailable` (503, retry). These answers say only that the film cannot play just now. While the source stays away the film stays unplayable, and nothing here promises it will come back. Your place is kept through the scan that held the file and through a refused Play, and is there again if the title becomes playable.
 
 The report groups waiting files by what would end their wait. Files in a location that didn't answer wait for it to answer again, or for you to take it out of the configuration. Files in a folder that couldn't be read, or that couldn't be read themselves, wait for you to fix access. Files behind a skipped link wait for the files to be there without the link, or for you to take the location out of the configuration. Confirming files gone ends none of these waits.
 
