@@ -2,7 +2,7 @@ package playback
 
 import (
 	"context"
-	"log/slog"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +18,21 @@ const failureQueueSize = 64
 
 // failWriteWait bounds one background write of a failure record.
 const failWriteWait = 15 * time.Second
+
+// failureBackoff is how long the failure writer waits after a failed write
+// before it tries the next record: an outage says so in a few lines, not one
+// per record.
+const failureBackoff = 5 * time.Second
+
+// failurePeriodicAfter is how many backoff waits pass before the one periodic
+// line sent while recording stays unavailable.
+const failurePeriodicAfter = 3
+
+const (
+	traceUnavailableLine = "trace recording is unavailable; records may not be saved"
+	traceStillPrefix     = "trace recording is still unavailable;"
+	traceRecoveredPrefix = "trace recording recovered;"
+)
 
 // failureRecord is a failure handed to the writer, with the event's own
 // moment: captured here, so a delayed write still carries the time the thing
@@ -69,14 +84,14 @@ func (service *Service) recordFailure(kind, titleID, versionID string, reason Re
 	service.enqueueFailure(record)
 }
 
-// enqueueFailure queues record for the writer without waiting, dropping and
-// counting it when the queue is full. False when dropped.
+// enqueueFailure queues record for the writer without waiting, counting it as
+// possibly unsaved when the queue is full. False when not queued.
 func (service *Service) enqueueFailure(record failureRecord) bool {
 	select {
 	case service.failCh <- record:
 		return true
 	default:
-		service.failDropped.Add(1)
+		service.failUnsaved.Add(1)
 		return false
 	}
 }
@@ -91,39 +106,110 @@ func (service *Service) startFailureWriter() {
 
 // drainFailures writes queued failure records in the order they were handed
 // over, each with its event's moment, on a connection of its own — never one
-// of the request pool's, so a stalled write holds nothing a request needs. A
-// write the database does not answer within failWriteWait is lost, the
-// connection is remade, and the queue moves on either way.
+// of the request pool's. That connection has no outage tracer: a failure here
+// must not reset a request connection that can still reach Postgres. After a
+// failed write it backs off before the next record. It says once when recording
+// goes unavailable, sends at most one periodic line while it stays that way,
+// and says it recovered only when an insert actually succeeds. Every summary
+// counts records that may not have been saved since the last summary, whatever
+// the reason: a full queue, a failed insert or a commit whose outcome is unknown.
 func (service *Service) drainFailures() {
+	writeWait := service.FailureWriteWait
+	if writeWait <= 0 {
+		writeWait = failWriteWait
+	}
 	var conn *pgx.Conn
 	defer func() {
 		if conn != nil {
 			_ = conn.Close(context.Background())
 		}
 	}()
-	for record := range service.failCh {
+	connect := func() error {
+		config := service.Pool.Config().ConnConfig.Copy()
+		// The request pool's tracer would mark it away and reset its
+		// connections when this connection fails. Tracing is not a request.
+		config.Tracer = nil
+		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+		defer cancel()
+		var err error
+		conn, err = pgx.ConnectConfig(ctx, config)
+		return err
+	}
+	write := func(record failureRecord) error {
 		if conn == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), failWriteWait)
-			var err error
-			conn, err = pgx.ConnectConfig(ctx, service.Pool.Config().ConnConfig.Copy())
-			cancel()
-			if err != nil {
-				slog.Warn("a playback failure record could not be written for tracing; it is skipped")
-				continue
+			if err := connect(); err != nil {
+				return err
 			}
 		}
 		var version any
 		if record.versionID != "" {
 			version = record.versionID
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), failWriteWait)
+		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
 		_, err := conn.Exec(ctx, `INSERT INTO playback_failures (kind, title_id, version_id, reason, cause, fix, at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, record.kind, record.titleID, version, string(record.reason), record.why.why, record.why.fix, record.at)
 		cancel()
 		if err != nil {
-			slog.Warn("a playback failure record could not be written for tracing; it is skipped")
 			_ = conn.Close(context.Background())
 			conn = nil
+		}
+		return err
+	}
+	since := time.Now()
+	summary := func(recovered bool) {
+		state := "is still unavailable"
+		if recovered {
+			state = "recovered"
+		}
+		message := fmt.Sprintf("trace recording %s; %d trace records may not have been saved since %s",
+			state, service.failUnsaved.Swap(0), since.UTC().Format(time.RFC3339Nano))
+		if recovered {
+			service.log().Info(message)
+		} else {
+			service.log().Warn(message)
+		}
+		since = time.Now()
+	}
+	down, waiting, waits, periodic := false, false, 0, false
+	for {
+		if waiting {
+			retry := service.FailureRetry
+			var timer *time.Timer
+			if retry == nil {
+				timer = time.NewTimer(failureBackoff)
+				retry = timer.C
+			}
+			<-retry
+			if timer != nil {
+				timer.Stop()
+			}
+			waiting = false
+			if down {
+				waits++
+				if waits == failurePeriodicAfter && !periodic {
+					periodic = true
+					summary(false)
+				}
+			}
+		}
+		select {
+		case record, ok := <-service.failCh:
+			if !ok {
+				return
+			}
+			if err := write(record); err == nil {
+				if down {
+					summary(true)
+					down, waits, periodic = false, 0, false
+				}
+				continue
+			}
+			if !down {
+				down, since = true, time.Now()
+				service.log().Warn(traceUnavailableLine)
+			}
+			service.failUnsaved.Add(1)
+			waiting = true
 		}
 	}
 }
