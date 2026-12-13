@@ -277,8 +277,27 @@ func TestCommittedDocsMatchTheJoinedContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	if generated != string(committed) {
-		t.Error("docs/client-contract.md differs from what generation produces from the live contract: regenerate it with `go run ./tools/conformance docs -target URL`")
+		t.Errorf("docs/client-contract.md differs from what generation produces from the live contract: regenerate it with `go run ./tools/conformance docs -target URL` (generated %d bytes, committed %d; first difference: %s)",
+			len(generated), len(committed), firstDifference(generated, string(committed)))
 	}
+}
+
+// firstDifference describes where two generated documents first part,
+// for a failure a reader can act on without regenerating by hand.
+func firstDifference(generated, committed string) string {
+	gl, cl := strings.Split(generated, "\n"), strings.Split(committed, "\n")
+	for index := range gl {
+		if index >= len(cl) {
+			return fmt.Sprintf("generated line %d %q after the committed page ends", index+1, gl[index])
+		}
+		if gl[index] != cl[index] {
+			return fmt.Sprintf("line %d: generated %q, committed %q", index+1, gl[index], cl[index])
+		}
+	}
+	if len(cl) > len(gl) {
+		return fmt.Sprintf("committed line %d %q after the generated page ends", len(gl)+1, cl[len(gl)])
+	}
+	return "only the final newline differs"
 }
 
 // TestMalformedContractStillReports guards the nil-document path: a
