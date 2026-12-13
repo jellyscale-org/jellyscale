@@ -150,7 +150,7 @@ func TestFailureRecordsDropWhenTheQueueIsFull(t *testing.T) {
 	if service.enqueueFailure(failureRecord{kind: "ended"}) {
 		t.Error("a record was queued with the queue full")
 	}
-	if got := service.failDropped.Load(); got != 1 {
+	if got := service.failUnsaved.Load(); got != 1 {
 		t.Errorf("%d records dropped, want one counted", got)
 	}
 }
