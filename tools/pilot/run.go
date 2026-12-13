@@ -230,6 +230,17 @@ func (set runOptions) validate() error {
 			return fmt.Errorf("unknown gate %q: give g1, g2, g3, g4, g5", gate)
 		}
 	}
+	labeledLogs := map[string]bool{}
+	for _, spec := range set.Logs {
+		label, path := logFileOf(spec)
+		if path == "" {
+			return fmt.Errorf("--log %q names worker %q but no file", spec, label)
+		}
+		if label != "" && labeledLogs[label] {
+			return fmt.Errorf("--log names worker %q twice: give each worker's log file once", label)
+		}
+		labeledLogs[label] = true
+	}
 	if (set.Saturation || len(set.SaturationTitles) > 0) && !set.wants("g5") {
 		return fmt.Errorf("--saturation and --saturation-titles belong to G5: add g5 to --gates")
 	}
@@ -726,7 +737,8 @@ func originalsCheck(dir string, before map[string]fileState, after func() (map[s
 // credentials and links alone.
 func leakCheck(set runOptions, captured, bodies, refusals, credentials, titles []string) check {
 	texts := map[string]string{}
-	for index, path := range set.Logs {
+	for index, spec := range set.Logs {
+		_, path := logFileOf(spec)
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return check{ID: "no-leaks-in-logs-or-errors", Status: "fail", Detail: fmt.Sprintf("reading log %s: %v", path, err)}
@@ -793,7 +805,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.ResumeTitle, "resume-title", "", "the resume gate's film (default: --direct)")
 	flags.StringVar(&set.PrivacyTitle, "privacy-title", "", "the privacy and hard-limit probes' film (default: --direct)")
 	flags.StringVar(&set.FilmsDir, "films-dir", "", "the folder holding the originals, hashed before and after the run")
-	flags.Var(&logs, "log", "a server log file to scan for leaks; may be given more than once")
+	flags.Var(&logs, "log", "a server log file; may be given more than once. Give a deployment worker's file as worker-a=FILE (one file per worker pod) so its lines are credited to that worker")
 	flags.DurationVar(&set.Timeout, "timeout", 60*time.Second, "how long one start may take before it counts as failed")
 	flags.BoolVar(&set.AllowNotRun, "allow-not-run", false, "exit zero even when a gate or check was not run, for a deliberate partial run; a miss or a failure still exits non-zero")
 	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
@@ -815,7 +827,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.DurationVar(&set.RecoverySpacing, "recovery-spacing", 2*time.Minute, "how much further into the film each next trial starts, so it finds film no trial made")
 	flags.DurationVar(&set.Frontier, "frontier", 4*time.Second, "the most buffer ahead the player may hold when the kill is issued")
 	flags.DurationVar(&set.FrontierWait, "frontier-wait", 20*time.Second, "how long a trial plays waiting to get within --frontier of the made film")
-	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
+	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio (a deployment baseline is compared on settings, network, films, quality and engine; what it cannot establish is reported as not compared)")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
 	flags.BoolVar(&set.Saturation, "saturation", false, "run the saturation probe, which steps up conversions until one is refused: only on a deployment set up for it")
