@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// osKernel reads cgroup v2's cpu.max and each thread's scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a
+// osKernel reads cgroup v2's cpu.max and cpuset.cpus.effective and each thread's scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a
 // CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
 // (docs/transcoding.md, the capacity measurement), so cpu.stat's throttled time is not added to it.
 type osKernel struct {
@@ -76,7 +76,7 @@ func (k *osKernel) allotment() (cpus float64, bound string) {
 func allotmentOf(processors, limit float64, found bool, cpuset, machine int) (cpus float64, bound string) {
 	cpus, bound = processors, boundNone
 	if cpuset > 0 && cpuset < machine {
-		cpus, bound = float64(cpuset), boundCPUSet
+		cpus, bound = min(float64(cpuset), processors), boundCPUSet
 	}
 	if found && limit <= cpus {
 		cpus, bound = limit, boundQuota

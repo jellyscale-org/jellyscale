@@ -49,6 +49,7 @@ func TestTheSmallerOfAQuotaAndARestrictedCPUSetBoundsTheWorker(t *testing.T) {
 		{"a set below a limit", 3, 3.5, 3, true, 3, 12, boundCPUSet},
 		{"a limit equal to a set", 3, 3, 3, true, 3, 12, boundQuota},
 		{"an unread machine", 3, 0, 3, false, 3, 0, boundNone},
+		{"a set above the processors", 2, 0, 2, false, 3, 12, boundCPUSet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if cpus, bound := allotmentOf(tc.processors, tc.limit, tc.found, tc.cpuset, tc.machine); cpus != tc.want || bound != tc.bound {

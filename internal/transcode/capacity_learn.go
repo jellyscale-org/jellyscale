@@ -79,8 +79,8 @@ const (
 )
 
 // startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else the whole of a
-// CPU quota, else half the CPUs it may use. A quota is what the operator gave the worker, and a job that wants more than
-// it is throttled into demand at the quota, which lowers the figure in seven samples. Without one, half is honest where
+// CPU quota or restricted CPU set, else half the CPUs it may use. A quota or set is what the operator gave the worker, and a
+// job that wants more than it is throttled, or queued, into demand at it, which lowers the figure in seven samples. Without one, half is honest where
 // each processor counted at the reference speed is not: a fresh 4-core older worker would otherwise admit a 4K HDR
 // re-encode that costs 3.2 reference cores and fall behind real time. The worker learns up from its own jobs, to at most
 // the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
@@ -214,7 +214,7 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 		price += job.Price
 		held += job.Price * job.Speed / admissionBound
 	}
-	// Without a CPU quota the allotment is every processor, which a worker's ffmpeg may never want 0.9 of, so a slow job
+	// Without a CPU quota or restricted set the allotment is every processor, which a worker's ffmpeg may never want 0.9 of, so a slow job
 	// counts too when each slow job's own busiest thread was runnable for most of the window: a job that waits on its input
 	// or store is blocked, not runnable, whatever its neighbours do. A worker with a quota keeps the demand alone.
 	starved := slow && !cpuBound && !s.Limited && slowJobsStarved(jobs)

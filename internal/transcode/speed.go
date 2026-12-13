@@ -7,8 +7,8 @@ import (
 )
 
 // D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/transcoding.md),
-// and each worker advertises its capacity in those units. It starts from its CPU quota, each CPU at the reference speed,
-// half its processors when it has no quota, or transcodeCores if that is fewer, and learns what it holds from the jobs it runs (capacity_learn.go,
+// and each worker advertises its capacity in those units. It starts from its CPU quota or restricted CPU set, each CPU at the
+// reference speed, half its processors when it has neither, or transcodeCores if that is fewer, and learns what it holds from the jobs it runs (capacity_learn.go,
 // capacity_sampler.go). It measures nothing of its own: a benchmark at the start moved with the host's load and delayed the
 // row a rolling restart's replacement is waited for by.
 
