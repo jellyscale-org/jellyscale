@@ -89,7 +89,7 @@ func TestChecksPassAgainstACompleteContract(t *testing.T) {
 	}
 	for name, problems := range map[string][]string{
 		"operations":   checkOperations(doc, "v1"),
-		"consistency":  checkConsistency(doc),
+		"completeness": checkCompleteness(doc),
 		"requestShape": checkRequestShape(doc),
 	} {
 		if len(problems) > 0 {
@@ -154,7 +154,7 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reading the changed contract: %v", err)
 			}
-			problems := append(checkOperations(doc, "v1"), checkConsistency(doc)...)
+			problems := append(checkOperations(doc, "v1"), checkCompleteness(doc)...)
 			if len(problems) == 0 {
 				t.Fatalf("the changed contract passed every check: %s", name)
 			}
@@ -177,7 +177,7 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if problems := append(checkOperations(doc, "v1"), checkConsistency(doc)...); len(problems) > 0 {
+		if problems := append(checkOperations(doc, "v1"), checkCompleteness(doc)...); len(problems) > 0 {
 			t.Errorf("the unchanged contract failed: %v", problems)
 		}
 	})
@@ -424,4 +424,140 @@ func TestResumeWithOneDeviceFails(t *testing.T) {
 	if flow.Result != "fail" || !strings.Contains(flow.Detail, "same device") {
 		t.Errorf("resume with one device gave %+v, want fail naming the same device", flow)
 	}
+}
+
+// TestSkippedFlowsSaySo: a flow the run never attempted is written
+// exercised=false with result not-exercised — and still fails the run.
+func TestSkippedFlowsSaySo(t *testing.T) {
+	run := newSuite(runOptions{Target: "http://localhost:1"})
+	if _, _, flow := run.flowBrowse(context.Background(), ""); flow.Exercised || flow.Result != "not-exercised" {
+		t.Errorf("browse with no credential gave %+v, want not-exercised", flow)
+	}
+	resume := run.flowResume(context.Background(), "token-a", "title-1", probeclient.Playback{LengthMs: 30000})
+	if resume.Exercised || resume.Result != "not-exercised" {
+		t.Errorf("resume without --token-file-b gave %+v, want not-exercised", resume)
+	}
+	rep := &report{Flows: []flowResult{resume}}
+	if problems := rep.failedProblems(); len(problems) != 1 {
+		t.Errorf("a not-exercised flow gave problems %v, want the run to fail by name", problems)
+	}
+}
+
+// TestTargetUserinfoNeverPrinted: a credential in the --target URL is
+// stripped from everything the suite prints or writes.
+func TestTargetUserinfoNeverPrinted(t *testing.T) {
+	const secret = "s3cr3t-value"
+	target := "http://operator:" + secret + "@localhost:8420"
+	if got := stripUserinfo(target); strings.Contains(got, secret) || strings.Contains(got, "operator") {
+		t.Errorf("stripUserinfo gave %q, want no userinfo", got)
+	}
+	rep := newReport(target)
+	encoded, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), secret) || strings.Contains(rep.markdown(), secret) {
+		t.Error("the target's credential reached the report")
+	}
+}
+
+// TestMeaningDriftFailsByName: a reason whose meaning was emptied (or
+// duplicated onto another reason) fails the completeness check naming
+// it — drift the reader's own validation cannot see.
+func TestMeaningDriftFailsByName(t *testing.T) {
+	document := fakeContract(t)
+	document["x-reasons"].(map[string]any)["not-ready"].(map[string]any)["meaning"] = ""
+	doc, err := livecontract.Parse(encoded(t, document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problems := checkCompleteness(doc); !contains(problems, "not-ready") || !contains(problems, "no meaning") {
+		t.Errorf("an emptied meaning gave %v, want a named failure", problems)
+	}
+
+	document = fakeContract(t)
+	document["x-reasons"].(map[string]any)["not-signed-in"].(map[string]any)["meaning"] = "Not ready yet."
+	doc, err = livecontract.Parse(encoded(t, document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problems := checkCompleteness(doc); !contains(problems, "same meaning") {
+		t.Errorf("a duplicated meaning gave %v, want a named failure", problems)
+	}
+}
+
+// TestDeviceTypeDriftFailsByName: a device schema whose field type
+// changed under the suite fails the request-shape check naming the
+// field, where a presence-only check would still pass.
+func TestDeviceTypeDriftFailsByName(t *testing.T) {
+	document := fakeContract(t)
+	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
+	device := schemas["DeviceStatement"].(map[string]any)
+	device["properties"].(map[string]any)["delivery"] = map[string]any{"type": "string"}
+	doc, err := livecontract.Parse(encoded(t, document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems := checkRequestShape(doc)
+	if !contains(problems, "delivery") || !contains(problems, "string") {
+		t.Errorf("a changed device field type gave %v, want drift naming delivery", problems)
+	}
+}
+
+// TestNoConsistencyCheckRow: the old contract-consistency row is gone —
+// it duplicated the shared reader's own validation and could never fail
+// on a document the reader had accepted. Inconsistency is refused at
+// read time instead (see livecontract's tests), and the run attempts
+// below show a malformed contract failing by name, not passing quietly.
+func TestNoConsistencyCheckRow(t *testing.T) {
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := newSuite(runOptions{Target: "http://localhost:1"})
+	run.doc = doc
+	for _, row := range run.contractChecks(nil) {
+		if row.ID == "contract-consistency" {
+			t.Error("the dropped contract-consistency check is still reported")
+		}
+	}
+}
+
+// TestRunwideDeadlineStillReports: with the whole run's deadline already
+// spent, every flow fails fast and the report is still written.
+func TestRunwideDeadlineStillReports(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/api":
+			_, _ = writer.Write([]byte(`{"service":"jellyscale","versions":[{"version":"v1"}]}`))
+		case "/api/v1/contract":
+			_, _ = writer.Write(encoded(t, fakeContract(t)))
+		default:
+			writer.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = writer.Write([]byte(`{"reason":"unavailable","action":"retry"}`))
+		}
+	}))
+	defer server.Close()
+
+	out := t.TempDir()
+	err := runSuite(context.Background(), runOptions{
+		Target: server.URL, TokenFile: filepath.Join(t.TempDir(), "tv.token"),
+		Out: out, Timeout: time.Minute, SignInWait: time.Minute, RunTimeout: time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("a run past its deadline succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(out, "report.json")); err != nil {
+		t.Errorf("no report was written under the deadline: %v", err)
+	}
+}
+
+func contains(problems []string, text string) bool {
+	for _, problem := range problems {
+		if strings.Contains(problem, text) {
+			return true
+		}
+	}
+	return false
 }

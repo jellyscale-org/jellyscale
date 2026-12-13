@@ -31,6 +31,7 @@ type runOptions struct {
 	SignInWait   time.Duration
 	BrowserDir   string
 	HLSPath      string
+	RunTimeout   time.Duration
 }
 
 // repoPath says whether path resolves inside the working checkout. Token
@@ -72,6 +73,9 @@ func (set runOptions) validate() error {
 	}
 	if set.Timeout <= 0 {
 		return fmt.Errorf("--timeout is %v, want a positive bound for one start", set.Timeout)
+	}
+	if set.RunTimeout < 0 {
+		return fmt.Errorf("--run-timeout is %v, want zero (no deadline) or a positive whole-run bound", set.RunTimeout)
 	}
 	return nil
 }
@@ -168,10 +172,23 @@ func failFlow(id, detail string) flowResult {
 	return flowResult{ID: id, Exercised: true, Result: "fail", Detail: detail}
 }
 
+// notExercisedFlow is a flow the run never attempted — a prerequisite
+// flow failed, or a flag it needs was not given. It is written
+// exercised=false and never reads as passed; the run still exits
+// non-zero (see report.failedProblems), naming it as not exercised.
+func notExercisedFlow(id, detail string) flowResult {
+	return flowResult{ID: id, Exercised: false, Result: "not-exercised", Detail: detail}
+}
+
 func runSuite(ctx context.Context, set runOptions) error {
 	set.defaults()
 	if err := set.validate(); err != nil {
 		return err
+	}
+	if set.RunTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, set.RunTimeout)
+		defer cancel()
 	}
 	run := newSuite(set)
 	rep := newReport(set.Target)
@@ -241,7 +258,7 @@ func (run *suite) flowSignIn(ctx context.Context) (string, flowResult) {
 // when given, else the first film the server lists.
 func (run *suite) flowBrowse(ctx context.Context, token string) (string, int, flowResult) {
 	if token == "" {
-		return "", 0, failFlow("browse", "not reached: no credential from bearer-tv-sign-in")
+		return "", 0, notExercisedFlow("browse", "not reached: no credential from bearer-tv-sign-in")
 	}
 	films, err := run.api.Films(ctx, token)
 	if err != nil {
@@ -280,18 +297,18 @@ func (run *suite) flowBrowse(ctx context.Context, token string) (string, int, fl
 // flow's lengths; it is ended here regardless.
 func (run *suite) flowPlayAndReport(ctx context.Context, token, titleID string) (probeclient.Playback, flowResult, flowResult) {
 	if titleID == "" {
-		return probeclient.Playback{}, failFlow("play", "not reached: browse chose no title"), failFlow("reports", "not reached: Play never started")
+		return probeclient.Playback{}, notExercisedFlow("play", "not reached: browse chose no title"), notExercisedFlow("reports", "not reached: Play never started")
 	}
 	started, reasonName, _, err := run.api.Play(ctx, token, titleID, nil, []string{"file", "hls"})
 	if err != nil {
-		return started, failFlow("play", "Play did not answer"), failFlow("reports", "not reached: Play never started")
+		return started, failFlow("play", "Play did not answer"), notExercisedFlow("reports", "not reached: Play never started")
 	}
 	if reasonName != "" {
 		run.noteLastRefusal("startPlayback")
-		return started, failFlow("play", run.refusalDetail(reasonName)), failFlow("reports", "not reached: Play was refused")
+		return started, failFlow("play", run.refusalDetail(reasonName)), notExercisedFlow("reports", "not reached: Play was refused")
 	}
 	if started.ID == "" || started.Link == "" || started.Delivery == "" || started.LengthMs <= 0 {
-		return started, failFlow("play", "Play answered without the link, delivery and length the contract's answer carries"), failFlow("reports", "not reached: Play's answer was incomplete")
+		return started, failFlow("play", "Play answered without the link, delivery and length the contract's answer carries"), notExercisedFlow("reports", "not reached: Play's answer was incomplete")
 	}
 	playRow := passFlow("play", fmt.Sprintf("answered 201, delivery %s", started.Delivery))
 
@@ -331,10 +348,10 @@ func (run *suite) flowPlayAndReport(ctx context.Context, token, titleID string) 
 // server chose is HLS.
 func (run *suite) flowHLS(ctx context.Context, token, titleID string) flowResult {
 	if titleID == "" {
-		return failFlow("hls-first-frame", "not reached: browse chose no title")
+		return notExercisedFlow("hls-first-frame", "not reached: browse chose no title")
 	}
 	if err := run.ref.CheckBrowserTools(ctx); err != nil {
-		return failFlow("hls-first-frame", "the browser tools to run the reference player are not available")
+		return notExercisedFlow("hls-first-frame", "the browser tools to run the reference player are not available")
 	}
 	outcomes, _, err := run.ref.Play(ctx, []probeclient.PlayJob{{
 		ID: "hls-first-frame", TitleID: titleID, Token: token,
@@ -364,10 +381,10 @@ func (run *suite) flowHLS(ctx context.Context, token, titleID string) flowResult
 // delta is always reported.
 func (run *suite) flowResume(ctx context.Context, token, titleID string, played probeclient.Playback) flowResult {
 	if run.set.TokenFileB == "" {
-		return failFlow("cross-device-resume", "not exercised: give --token-file-b FILE for a second TV device of the same person")
+		return notExercisedFlow("cross-device-resume", "give --token-file-b FILE for a second TV device of the same person")
 	}
 	if titleID == "" || played.LengthMs <= 0 {
-		return failFlow("cross-device-resume", "not reached: Play gave no length to report against")
+		return notExercisedFlow("cross-device-resume", "not reached: Play gave no length to report against")
 	}
 	tokenB, err := run.signIn(ctx, run.set.TokenFileB, run.set.ApproverFile, "Conformance B")
 	if err != nil {
@@ -401,7 +418,7 @@ func (run *suite) flowResume(ctx context.Context, token, titleID string, played 
 	}
 	if err := run.ref.CheckBrowserTools(ctx); err != nil {
 		run.api.End(ctx, token, started.ID)
-		return failFlow("cross-device-resume", "the browser tools to run the reference player are not available")
+		return notExercisedFlow("cross-device-resume", "the browser tools to run the reference player are not available")
 	}
 	outcomes, _, err := run.ref.Play(ctx, []probeclient.PlayJob{{
 		ID: "cross-device-resume", TitleID: titleID, Token: tokenB,
@@ -438,7 +455,7 @@ func (run *suite) contractChecks(contractErr error) []checkResult {
 	if run.doc == nil {
 		return []checkResult{
 			{ID: "contract-operations", Result: "fail", Detail: "the live contract could not be read: " + contractErr.Error()},
-			{ID: "contract-consistency", Result: "fail", Detail: "not checked: no contract was read"},
+			{ID: "contract-completeness", Result: "fail", Detail: "not checked: no contract was read"},
 			{ID: "contract-request-shapes", Result: "fail", Detail: "not checked: no contract was read"},
 			{ID: "contract-refusals-observed", Result: "fail", Detail: "not checked: no contract was read"},
 		}
@@ -458,7 +475,7 @@ func (run *suite) contractChecks(contractErr error) []checkResult {
 	}
 	return []checkResult{
 		row("contract-operations", checkOperations(run.doc, run.version)),
-		row("contract-consistency", checkConsistency(run.doc)),
+		row("contract-completeness", checkCompleteness(run.doc)),
 		row("contract-request-shapes", checkRequestShape(run.doc)),
 		row("contract-refusals-observed", observed),
 	}
@@ -486,6 +503,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.Title, "title", "", "the film to play, by name (default: the first film the server lists)")
 	flags.DurationVar(&set.Timeout, "timeout", 60*time.Second, "how long one start may take before the flow fails")
 	flags.DurationVar(&set.SignInWait, "sign-in-wait", 10*time.Minute, "how long to wait for a TV code to be approved")
+	flags.DurationVar(&set.RunTimeout, "run-timeout", 30*time.Minute, "one deadline for the whole run, under every flow's context (0 means none)")
 	flags.StringVar(&set.BrowserDir, "browser-dir", "test/browser", "the browser tier's folder, whose node_modules drive the reference player")
 	flags.StringVar(&set.HLSPath, "hls-js", "", "hls.js itself (default: under --browser-dir)")
 	if err := flags.Parse(args); err != nil {

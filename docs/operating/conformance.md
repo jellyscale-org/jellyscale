@@ -17,7 +17,7 @@ go run ./tools/conformance run \
 
 Against `tools/devserver`, name one of its films with `--title` (for example `Mubbrelin`, which plays as it is). The browser tier's tools must be installed for the two player flows (`npm ci` in `test/browser`, then `npx playwright-core install chromium-headless-shell`); without them those flows fail plainly, naming what is missing.
 
-The report is `report.json` and `report.md` in `--out`: each flow with whether it was exercised and its result, each contract check, and the flows that are documented only. The run exits non-zero when any exercised flow fails or any contract check finds drift. No credential, media link or film title reaches the report.
+The report is `report.json` and `report.md` in `--out`: each flow with whether it was exercised and its result, each contract check, and the flows that are documented only. A flow the run never attempted (a prerequisite flow failed, or `--token-file-b` was not given) is written `exercised=false` with result `not-exercised` — never as passed. The run exits non-zero when any exercised flow fails, any flow was not exercised, or any contract check finds drift. No credential, media link, film title or server free text reaches the report: an unpublished refusal reason is reported by its length only, and any userinfo in `--target` is stripped before the target is printed anywhere.
 
 ## The flows
 
@@ -40,8 +40,8 @@ Two flows are listed in every report as **documented only** — described, never
 Each run also checks the target's live contract against what the suite calls:
 
 - `contract-operations`: every operation the suite calls is published, with the method and path the call goes to.
-- `contract-consistency`: every reason's action is a published action, and every operation's refusals are published reasons.
-- `contract-request-shapes`: the fields the suite's Play sends — and its device statement's fields — are properties of the live schemas, and every required field is sent.
+- `contract-completeness`: every reason publishes a meaning, an owner and a sane status, no two reasons share a meaning, and every action publishes its meaning. (Whether actions and refusals resolve at all is refused by the shared reader at read time, so it is not checked twice.)
+- `contract-request-shapes`: the fields the suite's Play sends — and its device statement's fields and their types — match the live schemas, and every required field is sent.
 - `contract-refusals-observed`: every refusal the server actually sent during the run carries a published reason (and, where the suite could read it, the published status, action and per-operation refusal).
 
 A server whose contract drifted from what the suite calls — a renamed operation, a moved path, a refusal outside the published list — fails these checks by name. That is the point: an assertion copied from a snapshot would pass a drifted server.
@@ -68,5 +68,6 @@ For a run nobody attends, `--approver-token-file` holds a phone credential (kept
 | `--title NAME` | The film to play, by name (default: the first film the server lists). |
 | `--timeout DUR` | How long one start may take before its flow fails (default 60s). |
 | `--sign-in-wait DUR` | How long to wait for a TV code to be approved (default 10m). |
+| `--run-timeout DUR` | One deadline for the whole run, under every flow's context (default 30m; 0 means none). |
 | `--browser-dir DIR` | The browser tier's folder, whose node_modules drive the reference player (default `test/browser`). |
 | `--hls-js FILE` | hls.js itself (default: under `--browser-dir`). |

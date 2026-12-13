@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ const disclaimer = "This suite is an oracle for comparing a client by hand, not 
 type flowResult struct {
 	ID        string `json:"id"`
 	Exercised bool   `json:"exercised"`
-	Result    string `json:"result"` // pass, fail, or documented-only.
+	Result    string `json:"result"` // pass, fail, not-exercised, or documented-only.
 	Detail    string `json:"detail,omitempty"`
 }
 
@@ -59,9 +60,24 @@ var documentedOnly = []flowResult{
 
 func newReport(target string) *report {
 	return &report{
-		Target: target, StartedAt: time.Now().Format(time.RFC3339), Disclaimer: disclaimer,
+		Target: stripUserinfo(target), StartedAt: time.Now().Format(time.RFC3339), Disclaimer: disclaimer,
 		DocumentedOnly: documentedOnly,
 	}
+}
+
+// stripUserinfo removes any userinfo (a credential in the target URL)
+// before a target is printed anywhere: reports, docs output, stdout.
+// The client still calls the target as given; only the echo is cleaned.
+func stripUserinfo(target string) string {
+	parsed, err := url.Parse(target)
+	if err != nil || parsed.User == nil {
+		if err != nil {
+			return "<unparseable target>"
+		}
+		return target
+	}
+	parsed.User = nil
+	return parsed.String()
 }
 
 // failedProblems names everything that makes a finished run not clean:
@@ -70,8 +86,11 @@ func newReport(target string) *report {
 func (rep *report) failedProblems() []string {
 	var problems []string
 	for _, flow := range rep.Flows {
-		if flow.Result == "fail" {
+		switch flow.Result {
+		case "fail":
 			problems = append(problems, "flow "+flow.ID+" fail")
+		case "not-exercised":
+			problems = append(problems, "flow "+flow.ID+" not-exercised")
 		}
 	}
 	for _, check := range rep.ContractChecks {

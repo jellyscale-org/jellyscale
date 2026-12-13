@@ -64,6 +64,6 @@ func docsCmd(ctx context.Context, args []string) error {
 	if err := os.WriteFile(out, []byte(generated), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("Wrote %s from %s's live contract (%s).\n", out, target, version)
+	fmt.Printf("Wrote %s from %s's live contract (%s).\n", out, stripUserinfo(target), version)
 	return nil
 }

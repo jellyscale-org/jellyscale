@@ -176,8 +176,8 @@ func Parse(body []byte) (*Document, error) {
 	return &Document{Reasons: raw.Reasons, Actions: raw.Actions, Operations: operations, schemas: raw.Comps.Schemas}, nil
 }
 
-// resolve follows a schema $ref to its definition; any other schema is itself.
-func (doc *Document) resolve(schema any) map[string]any {
+// Resolve follows a schema $ref to its definition; any other schema is itself.
+func (doc *Document) Resolve(schema any) map[string]any {
 	table, _ := schema.(map[string]any)
 	if ref, ok := table["$ref"].(string); ok {
 		if named, found := doc.schemas[strings.TrimPrefix(ref, "#/components/schemas/")]; found {
@@ -197,7 +197,7 @@ func (doc *Document) RequestFields(opID string) (properties, required map[string
 	if op.requestSchema == nil {
 		return nil, nil, fmt.Errorf("operation %s publishes no request schema", opID)
 	}
-	schema := doc.resolve(op.requestSchema)
+	schema := doc.Resolve(op.requestSchema)
 	properties, required = map[string]bool{}, map[string]bool{}
 	for name := range schemaProps(schema) {
 		properties[name] = true
@@ -215,11 +215,11 @@ func (doc *Document) FieldSchema(opID, field string) (map[string]any, error) {
 	if !found {
 		return nil, fmt.Errorf("the contract has no operation %s", opID)
 	}
-	prop, found := schemaProps(doc.resolve(op.requestSchema))[field]
+	prop, found := schemaProps(doc.Resolve(op.requestSchema))[field]
 	if !found {
 		return nil, fmt.Errorf("operation %s has no request field %s", opID, field)
 	}
-	return doc.resolve(prop), nil
+	return doc.Resolve(prop), nil
 }
 
 func schemaProps(schema map[string]any) map[string]any {

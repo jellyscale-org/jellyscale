@@ -7,6 +7,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -48,24 +49,36 @@ func checkOperations(doc *livecontract.Document, version string) []string {
 	return problems
 }
 
-// checkConsistency is drift check two: the live contract agrees with
-// itself — every reason's action is published, and every operation's
-// refusals are published reasons. (The reader checks the same while
-// parsing; the suite reports it as a named check of the run.)
-func checkConsistency(doc *livecontract.Document) []string {
+// checkCompleteness is drift check two: every published reason and
+// action carries the text a client reads — a meaning, an owner, a sane
+// status — and no two reasons share one meaning. (The reader already
+// refuses a document whose actions or refusals do not resolve, so that
+// is not checked twice; an empty or duplicated meaning passes the
+// reader and fails here, by name.) The old contract-consistency check
+// duplicated the reader's own refusal validation and could never fail
+// on a document the reader had accepted; this replaces it.
+func checkCompleteness(doc *livecontract.Document) []string {
 	var problems []string
+	meanings := map[string]string{}
 	for _, name := range sortedKeys(doc.Reasons) {
-		action := doc.Reasons[name].Action
-		if _, found := doc.Actions[action]; !found {
-			problems = append(problems, fmt.Sprintf("reason %s publishes action %s, which the contract does not define", name, action))
+		found := doc.Reasons[name]
+		if strings.TrimSpace(found.Meaning) == "" {
+			problems = append(problems, fmt.Sprintf("reason %s publishes no meaning", name))
+		} else if other, dup := meanings[found.Meaning]; dup {
+			problems = append(problems, fmt.Sprintf("reasons %s and %s publish the same meaning", other, name))
+		} else {
+			meanings[found.Meaning] = name
+		}
+		if strings.TrimSpace(found.Owner) == "" {
+			problems = append(problems, fmt.Sprintf("reason %s publishes no owner", name))
+		}
+		if found.Status < 100 || found.Status > 599 {
+			problems = append(problems, fmt.Sprintf("reason %s publishes status %d, outside 100-599", name, found.Status))
 		}
 	}
-	for index := range doc.Operations {
-		op := &doc.Operations[index]
-		for _, name := range op.Refusals {
-			if _, found := doc.Reasons[name]; !found {
-				problems = append(problems, fmt.Sprintf("operation %s refuses with %s, which the contract does not define as a reason", op.ID, name))
-			}
+	for _, name := range sortedKeys(doc.Actions) {
+		if strings.TrimSpace(doc.Actions[name]) == "" {
+			problems = append(problems, fmt.Sprintf("action %s publishes no meaning", name))
 		}
 	}
 	return problems
@@ -102,12 +115,109 @@ func checkRequestShape(doc *livecontract.Document) []string {
 		return problems
 	}
 	deviceProps, _ := device["properties"].(map[string]any)
-	for field := range probeclient.DeviceStatement([]string{"file", "hls"}) {
+	statement := probeclient.DeviceStatement([]string{"file", "hls"})
+	for field := range statement {
 		if _, found := deviceProps[field]; !found {
 			problems = append(problems, fmt.Sprintf("the suite's device statement sends field %s, which the live device schema does not have", field))
 		}
 	}
+	// Types too: a schema that changed a field's type under the suite
+	// (delivery as a string, choosesAudio as a list) is drift the
+	// presence check above cannot see.
+	problems = append(problems, checkValueTypes(doc, "device", statement, device)...)
 	return problems
+}
+
+// checkValueTypes walks one value the suite sends against its live
+// schema, naming every place the value's JSON type is not the type the
+// schema publishes. The value is round-tripped through JSON first, so
+// Go types (a []string, an int) read as the wire types they are.
+func checkValueTypes(doc *livecontract.Document, name string, value any, schema map[string]any) []string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", name, err)}
+	}
+	var decoded any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		return []string{fmt.Sprintf("%s: %v", name, err)}
+	}
+	return checkDecodedTypes(doc, name, decoded, schema)
+}
+
+func checkDecodedTypes(doc *livecontract.Document, name string, value any, schema map[string]any) []string {
+	schema = doc.Resolve(schema)
+	kind, _ := schema["type"].(string)
+	var problems []string
+	mismatch := func(want string) []string {
+		return []string{fmt.Sprintf("%s is sent as %s, the live schema publishes %s", name, jsonKind(value), want)}
+	}
+	if kind == "" {
+		if _, hasProps := schema["properties"]; hasProps {
+			kind = "object"
+		}
+	}
+	switch kind {
+	case "object":
+		table, ok := value.(map[string]any)
+		if !ok {
+			return mismatch("object")
+		}
+		props, _ := schema["properties"].(map[string]any)
+		for field, sub := range table {
+			if prop, found := props[field]; found {
+				if propTable, ok := prop.(map[string]any); ok {
+					problems = append(problems, checkDecodedTypes(doc, name+"."+field, sub, propTable)...)
+				}
+			}
+		}
+	case "array":
+		list, ok := value.([]any)
+		if !ok {
+			return mismatch("array")
+		}
+		if items, ok := schema["items"].(map[string]any); ok {
+			for _, item := range list {
+				problems = append(problems, checkDecodedTypes(doc, name+"[]", item, items)...)
+			}
+		}
+	case "string":
+		if _, ok := value.(string); !ok {
+			return mismatch("string")
+		}
+	case "boolean":
+		if _, ok := value.(bool); !ok {
+			return mismatch("boolean")
+		}
+	case "integer":
+		number, ok := value.(float64)
+		if !ok || number != float64(int64(number)) {
+			return mismatch("integer")
+		}
+	case "number":
+		if _, ok := value.(float64); !ok {
+			return mismatch("number")
+		}
+	}
+	return problems
+}
+
+func jsonKind(value any) string {
+	switch value.(type) {
+	case map[string]any:
+		return "object"
+	case []any:
+		return "array"
+	case string:
+		return "string"
+	case bool:
+		return "boolean"
+	case float64:
+		return "number"
+	case nil:
+		return "null"
+	default:
+		return fmt.Sprintf("%T", value)
+	}
 }
 
 // checkRefusal reads one refusal the server actually sent against the
