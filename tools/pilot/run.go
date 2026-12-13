@@ -815,7 +815,7 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.DurationVar(&set.RecoverySpacing, "recovery-spacing", 2*time.Minute, "how much further into the film each next trial starts, so it finds film no trial made")
 	flags.DurationVar(&set.Frontier, "frontier", 4*time.Second, "the most buffer ahead the player may hold when the kill is issued")
 	flags.DurationVar(&set.FrontierWait, "frontier-wait", 20*time.Second, "how long a trial plays waiting to get within --frontier of the made film")
-	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
+	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio (a deployment baseline is compared on settings, network, films, quality and engine; what it cannot establish is reported as not compared)")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
 	flags.BoolVar(&set.Saturation, "saturation", false, "run the saturation probe, which steps up conversions until one is refused: only on a deployment set up for it")

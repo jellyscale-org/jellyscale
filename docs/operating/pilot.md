@@ -158,11 +158,20 @@ the run.
 Run once per worker count, `--workers 1` and `--workers 2`, against fresh
 deployments (made film is warm), and hand the first run's `results.json` to
 the second with `--baseline-results`. The runner refuses a baseline of other
-settings (the player page, step, start bound, hold and `--max-streams`),
-network class, host (a digest of its CPU model and count), worker or client
-caps before it measures, and calls a run **incomparable** when the films'
-content, the streams' quality or the engine output version differ. A field
-either run could not establish (unknown or undeclared) never matches. The
+settings (the player page, step, start bound, hold and `--max-streams`) or
+network class before it measures, and calls a run **incomparable** when the
+streams' quality or the engine output version differ. Two loopback runs must
+also share the host (a digest of its CPU model and count), the worker and
+client caps and the films' content digest, and a field either run could not
+establish (unknown or undeclared) never matches. Two runs against the same
+kind of deployment target instead compare settings, network class, the
+films' description, quality and engine output, and report the rest — host,
+worker caps, an undeclared client cap and the content digest of fresh cold
+copies — as not compared, so a deployment ratio is taken with its limits
+stated; the network is a class, never the address, so its being the same
+deployment is the operator's to give. A comparison bounded by admission (the
+server refusing a stream) is **incomparable** as cpu scaling, ratio still
+published. The
 row carries both absolute
 counts and two workers against one as a ratio against 1.8×, with workers
 and caps beside every number. A count that reached `--max-streams` is a

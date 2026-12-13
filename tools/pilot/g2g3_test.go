@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -603,6 +604,114 @@ func TestBaselineMustBeLikeForLike(t *testing.T) {
 		if differ := other.mismatches(basis, true); len(differ) != 1 || !strings.HasPrefix(differ[0], name) {
 			t.Errorf("measured %s differing: %v, want it named", name, differ)
 		}
+	}
+}
+
+// A deployment baseline: its host and worker caps are unknown (the workers
+// are not on this host), its client cap undeclared, and its films are fresh
+// cold copies, so their digest differs from this run's while their
+// description (codec, size, sound, length from the Play answers) does not.
+func TestDeploymentBaselineComparesWithReportedLimits(t *testing.T) {
+	deploy := sustainBasis{Media: "films 0123456789abcdef: hevc 1280x720, aac 2ch, 600s", Quality: "re-encoded h264 1280x720, aac 2ch", Engine: "output version 7",
+		Settings: "page a; step 15s; start bound 1m0s; hold 20m0s; up to 8 streams", Network: "private-address", Host: "unknown", WorkerCPU: "unknown", ClientCPU: "undeclared"}
+	baselineBasis := deploy
+	baselineBasis.Media = "films fedcba9876543210: hevc 1280x720, aac 2ch, 600s"
+	one, three := 1, 3
+	baseline := gateRow{Workers: &one, Sustaining: &three, Basis: &baselineBasis, Verdict: "unverified-deployment",
+		Detail: "3 worker(s) sustained; bottleneck unknown: worker unknown"}
+	// Before measuring, the only fields known are settings, network and the
+	// declared caps: an undeclared worker cap on a deployment refuses nothing.
+	preRun := sustainBasis{Settings: deploy.Settings, Network: "private-address", Host: "unknown", WorkerCPU: "undeclared", ClientCPU: "undeclared"}
+	if err := checkBaseline(baseline, 2, preRun); err != nil {
+		t.Fatalf("a deployment baseline was refused before measuring: %v", err)
+	}
+	hard, soft, compared := compareBases(deploy, baselineBasis, true)
+	if len(hard) != 0 {
+		t.Fatalf("a deployment comparison differs hard in %v", hard)
+	}
+	for _, name := range []string{"host", "worker cpu", "client cpu", "media digest"} {
+		if !slices.Contains(soft, name) {
+			t.Errorf("not compared missing %q in %v", name, soft)
+		}
+	}
+	for _, name := range []string{"settings", "network", "film description", "quality", "engine"} {
+		if !slices.Contains(compared, name) {
+			t.Errorf("compared missing %q in %v", name, compared)
+		}
+	}
+	text := comparabilityText(compared, soft, false)
+	for _, want := range []string{"compared settings, network", "not compared: host, worker cpu, client cpu, media digest", "not proven cpu scaling"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("comparability %q missing %q", text, want)
+		}
+	}
+	// The same copies in both runs: nothing is left uncompared in the media.
+	if _, soft, _ := compareBases(deploy, deploy, true); slices.Contains(soft, "media digest") {
+		t.Errorf("identical media left %v not compared", soft)
+	}
+}
+
+func TestDeploymentBaselineStillRefusesWhatMustMatch(t *testing.T) {
+	deploy := sustainBasis{Media: "films 0123456789abcdef: hevc 1280x720, aac 2ch, 600s", Quality: "re-encoded h264 1280x720, aac 2ch", Engine: "output version 7",
+		Settings: "page a; step 15s", Network: "private-address", Host: "unknown", WorkerCPU: "unknown", ClientCPU: "undeclared"}
+	one, three := 1, 3
+	baseline := gateRow{Workers: &one, Sustaining: &three, Basis: &deploy, Verdict: "unverified-deployment"}
+	for name, mutate := range map[string]func(*sustainBasis){
+		"settings": func(basis *sustainBasis) { basis.Settings = "page a; step 10s" },
+		"network":  func(basis *sustainBasis) { basis.Network = "named-host" },
+		"media":    func(basis *sustainBasis) { basis.Media = "films 0123456789abcdef: hevc 1920x1080, aac 2ch, 600s" },
+		"quality":  func(basis *sustainBasis) { basis.Quality = "re-encoded h264 640x360, aac 2ch" },
+		"engine":   func(basis *sustainBasis) { basis.Engine = "output version 8" },
+	} {
+		other := deploy
+		mutate(&other)
+		if hard, _, _ := compareBases(other, deploy, true); !slices.Contains(hard, name) {
+			t.Errorf("a deployment of other %s: hard %v, want it to name %s", name, hard, name)
+		}
+	}
+	// Settings and network are refused before measuring, as before, saving the run.
+	for name, mutate := range map[string]func(*sustainBasis){
+		"settings": func(basis *sustainBasis) { basis.Settings = "page b; step 15s" },
+		"network":  func(basis *sustainBasis) { basis.Network = "loopback" },
+	} {
+		preRun := sustainBasis{Settings: deploy.Settings, Network: "private-address", Host: "unknown", WorkerCPU: "undeclared", ClientCPU: "undeclared"}
+		mutate(&preRun)
+		if err := checkBaseline(baseline, 2, preRun); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("a pre-run baseline of other %s: %v, want it refused naming %s", name, err, name)
+		}
+	}
+}
+
+func TestAdmissionBoundRatioIsNotCpuScaling(t *testing.T) {
+	if !admissionBound("admission: the server refused the next stream (machines-busy) with worker unknown", "") {
+		t.Error("this run's admission bottleneck was not read as admission bound")
+	}
+	if !admissionBound("unknown: worker unknown", "sustained 3; bottleneck admission: the server refused; whole run") {
+		t.Error("a baseline whose detail records admission was not read as admission bound")
+	}
+	if admissionBound("workers: each at 90% of its cap", "bottleneck unknown: worker unknown") {
+		t.Error("a worker-busy run was read as admission bound")
+	}
+	for _, each := range []struct {
+		measured  string
+		ratio     float64
+		admission bool
+		want      string
+		publish   bool
+	}{
+		{"pass", 2.0, true, "incomparable", true},
+		{"miss", 1.2, true, "incomparable", true},
+		{"pass", 2.0, false, "pass", true},
+		{"insufficient", 2.0, true, "insufficient", true},
+		{"incomparable", 0, false, "incomparable", false},
+	} {
+		if got, publish := ratioVerdict(each.measured, each.ratio, each.admission); got != each.want || publish != each.publish {
+			t.Errorf("%s at %.1f (admission %t): %s, publish %t; want %s, publish %t", each.measured, each.ratio, each.admission, got, publish, each.want, each.publish)
+		}
+	}
+	text := comparabilityText([]string{"settings", "network"}, []string{"host", "worker cpu"}, true)
+	if !strings.Contains(text, "bounded by admission, not proven cpu scaling") {
+		t.Errorf("admission comparability %q does not state its limit", text)
 	}
 }
 

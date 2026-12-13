@@ -7,7 +7,12 @@
 // results.json (--baseline-results) and refuses a baseline of other
 // settings, network, host, caps, media files, engine output or quality
 // rather than compare it; a field either run could not establish never
-// matches. The bottleneck is read over the whole run: each declared worker's
+// matches. On a deployment (a target off this host) the runner cannot
+// establish the host, the workers' caps or the films' content digest —
+// each run converts fresh cold copies — so those are reported as not
+// compared instead of refusing the ratio, while settings, network, the
+// films' description, quality and engine output must still match. The
+// bottleneck is read over the whole run: each declared worker's
 // process tree CPU (ended ffmpeg included) against its cap and the client's
 // against its own, through the step or hold that failed, with the
 // falling-behind warnings of the run's own streams; a worker not measured
@@ -26,6 +31,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,30 +59,120 @@ type sustainBasis struct {
 	ClientCPU string `json:"clientCpu"`
 }
 
-// mismatches names the fields two bases differ in, by name alone, so a
-// baseline file's values never reach this run's result. A field either side
-// could not establish (empty, unknown or undeclared) never matches: two
-// unknowns are not the same workload. Before a run only the fields known
-// before it are compared; media, quality and engine come from the run.
+// mismatches names the fields two bases differ in so seriously that the
+// runs cannot be compared (see compareBases), by name alone, so a baseline
+// file's values never reach this run's result.
 func (basis sustainBasis) mismatches(other sustainBasis, measured bool) []string {
-	var differ []string
-	pairs := [][3]string{
-		{"settings", basis.Settings, other.Settings},
-		{"network", basis.Network, other.Network},
-		{"host", basis.Host, other.Host},
-		{"worker cpu", basis.WorkerCPU, other.WorkerCPU},
-		{"client cpu", basis.ClientCPU, other.ClientCPU},
-	}
-	if measured {
-		pairs = append(pairs, [3]string{"media", basis.Media, other.Media}, [3]string{"quality", basis.Quality, other.Quality},
-			[3]string{"engine", basis.Engine, other.Engine})
-	}
-	for _, pair := range pairs {
-		if pair[1] != pair[2] || !established(pair[1]) {
-			differ = append(differ, pair[0])
+	hard, _, _ := compareBases(basis, other, measured)
+	return hard
+}
+
+// compareBases divides what two runs share into what was compared, what was
+// not compared, and what differs so far that no ratio may be taken. A field
+// either side could not establish (empty, unknown or undeclared) never
+// counts as compared: two unknowns are not the same workload. Before a run
+// only the fields known before it are compared; media, quality and engine
+// come from the run.
+//
+// Two loopback runs are compared on everything. Two runs against the same
+// kind of deployment target are compared on settings, network, quality and
+// engine, and on the films' description — but the host is unknown (the
+// workers are not on this host), the workers' caps stay unknown, the client
+// cap may be undeclared, and each run converts fresh cold copies, so their
+// content digests differ: those are not compared, and the result says so,
+// rather than refusing a deployment ratio altogether. The network is only
+// ever a class, so two runs against different deployments of the same class
+// are compared as if one; that limit stands in the report too.
+func compareBases(basis, other sustainBasis, measured bool) (hard, soft, compared []string) {
+	deployment := established(basis.Network) && basis.Network == other.Network && basis.Network != "loopback"
+	// check records one field: compared when both sides established the same
+	// value, hard when mustMatch (or a loopback run) and they did not, soft
+	// otherwise (a deployment field this comparison could not establish).
+	check := func(name, mine, theirs string, mustMatch bool) {
+		switch {
+		case mine == theirs && established(mine):
+			compared = append(compared, name)
+		case mustMatch || !deployment:
+			hard = append(hard, name)
+		default:
+			soft = append(soft, name)
 		}
 	}
-	return differ
+	check("settings", basis.Settings, other.Settings, true)
+	check("network", basis.Network, other.Network, true)
+	check("host", basis.Host, other.Host, false)
+	check("worker cpu", basis.WorkerCPU, other.WorkerCPU, false)
+	check("client cpu", basis.ClientCPU, other.ClientCPU, false)
+	if measured {
+		if deployment {
+			digest, description, mineOK := mediaParts(basis.Media)
+			otherDigest, otherDescription, otherOK := mediaParts(other.Media)
+			if mineOK && otherOK {
+				// Fresh cold copies: the films' description must match, the
+				// digest of their bytes need not, and the difference is reported.
+				if description == otherDescription && established(description) {
+					compared = append(compared, "film description")
+				} else {
+					hard = append(hard, "media")
+				}
+				if digest != otherDigest {
+					soft = append(soft, "media digest")
+				}
+			} else {
+				check("media", basis.Media, other.Media, true)
+			}
+		} else {
+			check("media", basis.Media, other.Media, true)
+		}
+		check("quality", basis.Quality, other.Quality, true)
+		check("engine", basis.Engine, other.Engine, true)
+	}
+	return hard, soft, compared
+}
+
+// mediaParts splits a measured media basis ("films <digest>: <description>")
+// into its content digest and the films' description from their Play answers.
+func mediaParts(media string) (digest, description string, ok bool) {
+	rest, found := strings.CutPrefix(media, "films ")
+	if !found {
+		return "", "", false
+	}
+	digest, description, found = strings.Cut(rest, ": ")
+	return digest, description, found && digest != ""
+}
+
+// admissionBound says whether a comparison's failing step was bounded by the
+// server refusing a stream — this run's bottleneck, or the baseline's as its
+// published detail records it — rather than by conversion capacity.
+func admissionBound(bottleneck, baselineDetail string) bool {
+	return strings.HasPrefix(bottleneck, "admission:") || strings.Contains(baselineDetail, "bottleneck admission:")
+}
+
+// ratioVerdict judges a measured ratio verdict, publishing the ratio
+// alongside it. A pass or miss bounded by admission is incomparable as cpu
+// scaling — the ratio still publishes, so the deployment's numbers stand —
+// and a ratio sustainVerdict already called meaningless (zero) never does.
+func ratioVerdict(measured string, ratio float64, admission bool) (string, bool) {
+	if admission && (measured == "pass" || measured == "miss") {
+		measured = "incomparable"
+	}
+	return measured, measured != "incomparable" || ratio > 0
+}
+
+// comparabilityText states what a ratio was compared on and what was not.
+func comparabilityText(compared, soft []string, admission bool) string {
+	text := "compared " + strings.Join(compared, ", ")
+	if len(soft) > 0 {
+		text += "; not compared: " + strings.Join(soft, ", ") + " (not established on a deployment run)"
+		text += "; the network compared is its class, not the address, so the same deployment is the operator's to give"
+	}
+	switch {
+	case admission:
+		text += "; admission refused a stream in a run compared here, so the ratio is bounded by admission, not proven cpu scaling"
+	case slices.Contains(soft, "worker cpu"):
+		text += "; worker cpu was not measured and placement is unknown, so the ratio compares the deployment's sustained streams as placed, not proven cpu scaling"
+	}
+	return text
 }
 
 func established(value string) bool {
@@ -455,8 +551,11 @@ func loadBaseline(path string) (gateRow, bool, error) {
 
 // checkBaseline refuses a baseline this run cannot be compared with: not a
 // valid sustained count, the same worker count (the gate is two against
-// one), or any setting, network or cap that differs. Media and quality are
-// compared once the streams have answered.
+// one), or — on a loopback run — any setting, network, host or cap that
+// differs or was not established. A deployment baseline is refused only
+// for other settings or another network class before measuring; what a
+// deployment run cannot establish is reported as not compared instead.
+// Media and quality are compared once the streams have answered.
 func checkBaseline(baseline gateRow, workers int, basis sustainBasis) error {
 	switch {
 	case baseline.Basis == nil || baseline.Workers == nil || baseline.Sustaining == nil:
@@ -626,13 +725,14 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 	for _, attempt := range stats.Holds {
 		holds = append(holds, attemptText(attempt))
 	}
+	bottleneck := bottleneckOf(workerCap, clientCap, use, failing, failed, behind)
 	parts := []string{
 		fmt.Sprintf("%s: sustained %d streams for %v", capsText(set.Workers, basis), sustained, set.Duration),
 		"steps " + strings.Join(steps, ", "),
 		"holds " + strings.Join(holds, ", "),
 		"media " + basis.Media, "quality " + basis.Quality, "engine " + basis.Engine,
 		"worker cap declared " + declaredCPU + ", held by the kernel to " + orUnknown(measuredCap),
-		"bottleneck " + bottleneckOf(workerCap, clientCap, use, failing, failed, behind),
+		"bottleneck " + bottleneck,
 		fmt.Sprintf("whole run: %s, client %.2f cores over %.0f s; falling-behind warnings for this run's streams %d",
 			whole.workersText(), whole.ClientCores, whole.Seconds, behind),
 	}
@@ -663,9 +763,10 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		row.Verdict = loneVerdict(set.Duration)
 	case hasBaseline:
 		baseBasis := *baseline.Basis
-		if differ := basis.mismatches(baseBasis, true); len(differ) > 0 {
+		hard, soft, compared := compareBases(basis, baseBasis, true)
+		if len(hard) > 0 {
 			row.Verdict = "incomparable"
-			parts = append(parts, "baseline refused: it differs in "+strings.Join(differ, ", "))
+			parts = append(parts, "baseline refused: it differs in "+strings.Join(hard, ", "))
 			break
 		}
 		two, one, twoMax, oneMax := sustained, *baseline.Sustaining, hitMax, baseline.HitMax
@@ -673,12 +774,15 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 			two, one, twoMax, oneMax = one, two, oneMax, twoMax
 		}
 		verdict, ratio := sustainVerdict(two, one, twoMax, oneMax, set.Duration)
+		admission := admissionBound(bottleneck, baseline.Detail)
+		verdict, publishRatio := ratioVerdict(verdict, ratio, admission)
 		row.Verdict = verdict
-		if verdict != "incomparable" {
+		if publishRatio {
 			row.Ratio = &ratio
 		}
 		parts = append(parts, fmt.Sprintf("baseline %s: sustained %d; two workers %d against one worker %d: ratio %.2f against %.1f (%s)",
 			capsText(*baseline.Workers, baseBasis), *baseline.Sustaining, two, one, ratio, sustainGate, verdict))
+		parts = append(parts, comparabilityText(compared, soft, admission))
 	}
 	if set.Duration < sustainHold {
 		parts = append(parts, fmt.Sprintf("held %v, under the gate's %v", set.Duration, sustainHold))
