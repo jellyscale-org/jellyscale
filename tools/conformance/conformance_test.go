@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	servercontract "jellyscale/internal/contract"
+	"jellyscale/tools/internal/livecontract"
 	"jellyscale/tools/internal/probeclient"
 )
 
@@ -73,7 +74,7 @@ func encoded(t *testing.T, document map[string]any) []byte {
 }
 
 func TestChecksPassAgainstACompleteContract(t *testing.T) {
-	doc, err := parseContract(encoded(t, fakeContract(t)))
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestChecksPassAgainstACompleteContract(t *testing.T) {
 // must turn a passing check into a named failure. A suite checking a
 // copied snapshot instead of the served document would pass them all.
 func TestChangedContractChangesTheVerdict(t *testing.T) {
-	serve := func(t *testing.T, document map[string]any) *contract {
+	serve := func(t *testing.T, document map[string]any) (*livecontract.Document, error) {
 		t.Helper()
 		body := encoded(t, document)
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -112,14 +113,14 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 			}
 		}))
 		t.Cleanup(server.Close)
-		doc, version, _, err := fetchContract(context.Background(), probeclient.NewClient(server.URL))
+		doc, version, err := fetchContract(context.Background(), probeclient.NewClient(server.URL))
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		if version != "v1" {
 			t.Fatalf("version %q, want v1", version)
 		}
-		return doc
+		return doc, nil
 	}
 	dropOperation := func(document map[string]any) {
 		paths := document["paths"].(map[string]any)
@@ -136,11 +137,14 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 		reasons := document["x-reasons"].(map[string]any)
 		reasons["not-ready"].(map[string]any)["action"] = "no-such-action"
 	}
-	for name, mutate := range map[string]func(map[string]any){"dropped operation": dropOperation, "moved path": moveOperation, "unpublished action": breakAction} {
+	for name, mutate := range map[string]func(map[string]any){"dropped operation": dropOperation, "moved path": moveOperation} {
 		t.Run(name, func(t *testing.T) {
 			document := fakeContract(t)
 			mutate(document)
-			doc := serve(t, document)
+			doc, err := serve(t, document)
+			if err != nil {
+				t.Fatalf("reading the changed contract: %v", err)
+			}
 			problems := append(checkOperations(doc, "v1"), checkConsistency(doc)...)
 			if len(problems) == 0 {
 				t.Fatalf("the changed contract passed every check: %s", name)
@@ -148,8 +152,22 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 			t.Logf("drift reported as: %s", strings.Join(problems, "; "))
 		})
 	}
+	// A reason naming an unpublished action is refused at read time by the
+	// shared reader: drift reported, never a usable document.
+	t.Run("unpublished action", func(t *testing.T) {
+		document := fakeContract(t)
+		breakAction(document)
+		if _, err := serve(t, document); err == nil || !strings.Contains(err.Error(), "no-such-action") {
+			t.Fatalf("the changed contract was read without complaint: %v", err)
+		} else {
+			t.Logf("drift reported as: %s", err)
+		}
+	})
 	t.Run("unchanged", func(t *testing.T) {
-		doc := serve(t, fakeContract(t))
+		doc, err := serve(t, fakeContract(t))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if problems := append(checkOperations(doc, "v1"), checkConsistency(doc)...); len(problems) > 0 {
 			t.Errorf("the unchanged contract failed: %v", problems)
 		}
@@ -161,7 +179,7 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 // reason the operation does not publish are each drift; the published
 // combination is not.
 func TestRefusalDriftIsCaught(t *testing.T) {
-	doc, err := parseContract(encoded(t, fakeContract(t)))
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,10 +221,11 @@ func TestRefusalDriftIsCaught(t *testing.T) {
 // the page.
 func TestDocsFollowTheContract(t *testing.T) {
 	document := fakeContract(t)
-	first, err := generateDocs(encoded(t, document))
+	parsed, err := livecontract.Parse(encoded(t, document))
 	if err != nil {
 		t.Fatal(err)
 	}
+	first := generateDocs(parsed)
 	if !strings.Contains(first, "This device cannot play it.") {
 		t.Error("the generated docs do not carry the contract's reason meaning")
 	}
@@ -214,10 +233,11 @@ func TestDocsFollowTheContract(t *testing.T) {
 		t.Error("the generated docs do not carry the operation's refusals")
 	}
 	document["x-reasons"].(map[string]any)["device-cannot-play"].(map[string]any)["meaning"] = "Changed words."
-	second, err := generateDocs(encoded(t, document))
+	parsed, err = livecontract.Parse(encoded(t, document))
 	if err != nil {
 		t.Fatal(err)
 	}
+	second := generateDocs(parsed)
 	if first == second || !strings.Contains(second, "Changed words.") {
 		t.Error("changing the contract did not change the generated docs")
 	}
@@ -238,10 +258,11 @@ func TestCommittedDocsMatchTheJoinedContract(t *testing.T) {
 	if result.Code != http.StatusOK {
 		t.Fatalf("the contract operation answered %d", result.Code)
 	}
-	generated, err := generateDocs(result.Body.Bytes())
+	joined, err := livecontract.Parse(result.Body.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
+	generated := generateDocs(joined)
 	committed, err := os.ReadFile("../../docs/client-contract.md")
 	if err != nil {
 		t.Fatal(err)

@@ -56,14 +56,11 @@ func docsCmd(ctx context.Context, args []string) error {
 		return fmt.Errorf("give --target URL, the server whose live contract to document")
 	}
 	api := probeclient.NewClient(target)
-	_, version, body, err := fetchContract(ctx, api)
+	doc, version, err := fetchContract(ctx, api)
 	if err != nil {
 		return err
 	}
-	generated, err := generateDocs(body)
-	if err != nil {
-		return err
-	}
+	generated := generateDocs(doc)
 	if err := os.WriteFile(out, []byte(generated), 0o644); err != nil {
 		return err
 	}

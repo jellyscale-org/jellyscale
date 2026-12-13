@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"jellyscale/tools/internal/livecontract"
 	"jellyscale/tools/internal/probeclient"
 )
 
@@ -98,7 +99,7 @@ func (rec *refusalRecorder) admit(reason string) string {
 type suite struct {
 	set      runOptions
 	api      *probeclient.Client
-	doc      *contract
+	doc      *livecontract.Document
 	version  string
 	recorder *refusalRecorder
 	refusali []string // drift problems from refusals already checked per operation.
@@ -154,7 +155,7 @@ func runSuite(ctx context.Context, set runOptions) error {
 	run := newSuite(set)
 	rep := newReport(set.Target)
 
-	doc, version, _, err := fetchContract(ctx, run.api)
+	doc, version, err := fetchContract(ctx, run.api)
 	if doc != nil {
 		run.doc, run.version = doc, version
 		rep.Contract = version
@@ -417,7 +418,7 @@ func (run *suite) contractChecks(contractErr error) []checkResult {
 	}
 }
 
-func countOutside(doc *contract, reasons []string) int {
+func countOutside(doc *livecontract.Document, reasons []string) int {
 	count := 0
 	for _, reasonName := range reasons {
 		if _, found := doc.Reasons[reasonName]; !found {
