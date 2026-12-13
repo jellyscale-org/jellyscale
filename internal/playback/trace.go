@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,9 +20,13 @@ const failureQueueSize = 64
 const failWriteWait = 15 * time.Second
 
 // failureBackoff is how long the failure writer waits after a failed write
-// before it tries again: an outage loses one record per wait, and says so in
-// two lines rather than one per record.
+// before it probes again: an outage says so in two lines, not one per record.
 const failureBackoff = 5 * time.Second
+
+const (
+	traceAwayLine      = "playback failure records cannot be written while the database is away; tracing is unavailable"
+	traceRecoveredLine = "playback failure tracing recovered after the database came back"
+)
 
 // failureRecord is a failure handed to the writer, with the event's own
 // moment: captured here, so a delayed write still carries the time the thing
@@ -73,6 +78,15 @@ func (service *Service) recordFailure(kind, titleID, versionID string, reason Re
 	service.enqueueFailure(record)
 }
 
+// dropped counts one record lost while the queue was full or a write failed.
+// The outage counter is incremented here, at the moment of the drop, so a
+// recovery line cannot miss records that overflowed before the writer noticed
+// the failure.
+func (service *Service) dropped() {
+	service.failDropped.Add(1)
+	service.failOutageDropped.Add(1)
+}
+
 // enqueueFailure queues record for the writer without waiting, dropping and
 // counting it when the queue is full. False when dropped.
 func (service *Service) enqueueFailure(record failureRecord) bool {
@@ -80,7 +94,7 @@ func (service *Service) enqueueFailure(record failureRecord) bool {
 	case service.failCh <- record:
 		return true
 	default:
-		service.failDropped.Add(1)
+		service.dropped()
 		return false
 	}
 }
@@ -95,67 +109,112 @@ func (service *Service) startFailureWriter() {
 
 // drainFailures writes queued failure records in the order they were handed
 // over, each with its event's moment, on a connection of its own — never one
-// of the request pool's, so a stalled write holds nothing a request needs. A
-// write the database does not answer within failWriteWait is lost, the
-// connection is remade, and the queue moves on after a backoff. An outage
-// says so once when it starts and once when it recovers, with the count of
-// records lost meanwhile; it never logs one line per record.
+// of the request pool's. That connection has no outage tracer: a failure here
+// must not reset a request connection that can still reach Postgres. After a
+// failed write it backs off and probes before trying again, so a recovery line
+// is sent even when nothing is queued. An outage says so once when it starts
+// and once when it recovers, with records dropped counted when they are dropped
+// and replies lost after a write counted apart, since those rows may be stored.
 func (service *Service) drainFailures() {
+	writeWait := service.FailureWriteWait
+	if writeWait <= 0 {
+		writeWait = failWriteWait
+	}
 	var conn *pgx.Conn
 	defer func() {
 		if conn != nil {
 			_ = conn.Close(context.Background())
 		}
 	}()
-	write := func(record failureRecord) error {
+	connect := func() error {
+		config := service.Pool.Config().ConnConfig.Copy()
+		// The request pool's tracer would mark it away and reset its
+		// connections when this connection fails. Tracing is not a request.
+		config.Tracer = nil
+		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+		defer cancel()
+		var err error
+		conn, err = pgx.ConnectConfig(ctx, config)
+		return err
+	}
+	// lostReply says the insert may have been stored: only a deadline or a
+	// cancellation after it was sent leaves that doubt. A connection that never
+	// opened wrote nothing and is always a drop.
+	write := func(record failureRecord) (err error, lostReply bool) {
 		if conn == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), failWriteWait)
-			var err error
-			conn, err = pgx.ConnectConfig(ctx, service.Pool.Config().ConnConfig.Copy())
-			cancel()
-			if err != nil {
-				return err
+			if err := connect(); err != nil {
+				return err, false
 			}
 		}
 		var version any
 		if record.versionID != "" {
 			version = record.versionID
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), failWriteWait)
-		_, err := conn.Exec(ctx, `INSERT INTO playback_failures (kind, title_id, version_id, reason, cause, fix, at)
+		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+		_, err = conn.Exec(ctx, `INSERT INTO playback_failures (kind, title_id, version_id, reason, cause, fix, at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, record.kind, record.titleID, version, string(record.reason), record.why.why, record.why.fix, record.at)
 		cancel()
+		lostReply = errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 		if err != nil {
 			_ = conn.Close(context.Background())
 			conn = nil
 		}
-		return err
+		return err, lostReply
 	}
-	wait := func() {
-		if service.FailureRetry != nil {
-			<-service.FailureRetry
-			return
-		}
-		timer := time.NewTimer(failureBackoff)
-		defer timer.Stop()
-		<-timer.C
+	recovered := func() {
+		service.log().Info(traceRecoveredLine,
+			"dropped", service.failOutageDropped.Swap(0),
+			"unconfirmed", service.failUnconfirmed.Swap(0))
 	}
-	down, droppedAtStart := false, uint64(0)
-	for record := range service.failCh {
-		if err := write(record); err == nil {
+	down, waiting := false, false
+	for {
+		if waiting {
+			retry := service.FailureRetry
+			var timer *time.Timer
+			if retry == nil {
+				timer = time.NewTimer(failureBackoff)
+				retry = timer.C
+			}
+			<-retry
+			if timer != nil {
+				timer.Stop()
+			}
+			waiting = false
 			if down {
-				service.log().Info("playback failure tracing recovered after the database came back",
-					"dropped", service.failDropped.Load()-droppedAtStart)
+				// The queue may have drained; probing is how recovery is
+				// still reported when no record is left to write.
+				if err := connect(); err != nil {
+					waiting = true
+					continue
+				}
+				recovered()
 				down = false
 			}
-			continue
 		}
-		if !down {
-			down, droppedAtStart = true, service.failDropped.Load()
-			service.log().Warn("playback failure records cannot be written while the database is away; tracing is unavailable")
+		select {
+		case record, ok := <-service.failCh:
+			if !ok {
+				return
+			}
+			err, lostReply := write(record)
+			if err == nil {
+				if down {
+					recovered()
+					down = false
+				}
+				continue
+			}
+			if !down {
+				down = true
+				service.log().Warn(traceAwayLine)
+			}
+			if lostReply {
+				service.failUnconfirmed.Add(1)
+			} else {
+				service.dropped()
+			}
+			waiting = true
 		}
-		service.failDropped.Add(1)
-		wait()
 	}
 }
 

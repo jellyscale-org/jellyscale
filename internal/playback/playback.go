@@ -89,15 +89,23 @@ type Service struct {
 	// Log is where the operator reads why a playback converts; slog's default when nil.
 	Log *slog.Logger
 	// failCh and failOnce are the failure-record writer's queue, started on the
-	// first failure this process records. failDropped counts the records it
-	// dropped with the queue full or with the database away.
-	failOnce    sync.Once
-	failCh      chan failureRecord
-	failDropped atomic.Uint64
+	// first failure this process records. failDropped counts every record it
+	// dropped with the queue full or with the database away. failOutageDropped
+	// counts the drops since the writer last confirmed a write, so a recovery
+	// line reports what was lost while it was failing. failUnconfirmed holds
+	// writes whose reply was lost, which may have been stored and so are never
+	// called dropped.
+	failOnce          sync.Once
+	failCh            chan failureRecord
+	failDropped       atomic.Uint64
+	failOutageDropped atomic.Uint64
+	failUnconfirmed   atomic.Uint64
 	// FailureRetry replaces the failure writer's backoff timer: after a failed
 	// write it waits for one value from this channel before trying again. Nil
-	// uses failureBackoff.
-	FailureRetry <-chan time.Time
+	// uses failureBackoff. FailureWriteWait bounds one write; zero uses
+	// failWriteWait.
+	FailureRetry     <-chan time.Time
+	FailureWriteWait time.Duration
 }
 
 // liveSQL is the one condition that says a playback is live: it has no end and
