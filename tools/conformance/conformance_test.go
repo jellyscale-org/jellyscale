@@ -146,7 +146,11 @@ func TestChangedContractChangesTheVerdict(t *testing.T) {
 		reasons := document["x-reasons"].(map[string]any)
 		reasons["not-ready"].(map[string]any)["action"] = "no-such-action"
 	}
-	for name, mutate := range map[string]func(map[string]any){"dropped operation": dropOperation, "moved path": moveOperation} {
+	dropDevices := func(document map[string]any) {
+		paths := document["paths"].(map[string]any)
+		delete(paths, "/api/{version}/devices")
+	}
+	for name, mutate := range map[string]func(map[string]any){"dropped operation": dropOperation, "moved path": moveOperation, "dropped devices": dropDevices} {
 		t.Run(name, func(t *testing.T) {
 			document := fakeContract(t)
 			mutate(document)
@@ -560,4 +564,38 @@ func contains(problems []string, text string) bool {
 		}
 	}
 	return false
+}
+
+// TestResumeFailsWhenDevicesCannotBeListed: when the current-device
+// lookup fails, the guard fails the flow rather than skipping the check
+// and resuming a credential into itself unproven.
+func TestResumeFailsWhenDevicesCannotBeListed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch {
+		case request.URL.Path == "/api/v1/me":
+			_, _ = writer.Write([]byte(`{"id":"person-1"}`))
+		case request.URL.Path == "/api/v1/devices":
+			writer.WriteHeader(http.StatusInternalServerError)
+			_, _ = writer.Write([]byte(`{"reason":"failed","action":"retry"}`))
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	tokenBPath := filepath.Join(t.TempDir(), "tv-b.token")
+	if err := os.WriteFile(tokenBPath, []byte("token-b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := newSuite(runOptions{Target: server.URL, TokenFileB: tokenBPath, SignInWait: time.Minute})
+	run.doc = doc
+	flow := run.flowResume(context.Background(), "token-a", "title-1", probeclient.Playback{LengthMs: 30000})
+	if flow.Result != "fail" || !strings.Contains(flow.Detail, "could not confirm") {
+		t.Errorf("resume with an unlistable device gave %+v, want fail naming the unconfirmed guard", flow)
+	}
 }

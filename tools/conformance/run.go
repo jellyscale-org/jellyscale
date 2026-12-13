@@ -395,7 +395,10 @@ func (run *suite) flowResume(ctx context.Context, token, titleID string, played 
 	}
 	deviceA, errA := run.api.CurrentDevice(ctx, token)
 	deviceB, errB := run.api.CurrentDevice(ctx, tokenB)
-	if errA == nil && errB == nil && deviceA == deviceB {
+	if errA != nil || errB != nil {
+		return failFlow("cross-device-resume", "could not confirm the two credentials are different devices (listing a credential's devices failed): resume across devices was not exercised")
+	}
+	if deviceA == deviceB {
 		return failFlow("cross-device-resume", "both token files are the same device: resume across devices was not exercised")
 	}
 	started, reasonName, _, err := run.api.Play(ctx, token, titleID, nil, []string{"file", "hls"})

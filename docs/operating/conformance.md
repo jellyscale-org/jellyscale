@@ -1,6 +1,6 @@
 # Conformance suite
 
-One command a client developer points at a jellyscale server. It reads the server's live contract (`GET /api/v1/contract`) at run time — reasons, actions, per-operation refusals, optional fields and operation shapes all come from that document, never from a copied list — then exercises six flows and writes a report.
+One command a client developer points at a jellyscale server. It reads the server's live contract at the version the target's identity publishes (`GET /api/{version}/contract`) at run time — reasons, actions, per-operation refusals, optional fields and operation shapes all come from that document, never from a copied list — then exercises six flows and writes a report.
 
 **This suite is an oracle for comparing a client by hand, not a certificate.** It says what a server did when the suite's own client walked the flows; it certifies no client, and it runs no client driver. Point your client at the same server, walk the same steps, and compare.
 
@@ -23,7 +23,7 @@ The report is `report.json` and `report.md` in `--out`: each flow with whether i
 
 | Flow | What it does |
 |---|---|
-| `bearer-tv-sign-in` | Earns (or reuses, while it still signs in) a TV device credential. With `--approver-token-file` the suite approves its own TV code with that phone credential; without one it prints the `approveAt` address and polls until `--sign-in-wait`, the attended path. |
+| `bearer-tv-sign-in` | Earns a fresh TV device credential every run. With `--approver-token-file` the suite approves its own TV code with that phone credential; without one it prints the `approveAt` address and polls until `--sign-in-wait`, the attended path. |
 | `browse` | Lists the films to the end of the list and reads the chosen title's versions. |
 | `play` | Asks to play, offering file and HLS delivery, and checks the answer carries a link, a delivery and a length. |
 | `reports` | Reports a paused position on the live playback and expects the 204 acknowledgement, then ends it. |

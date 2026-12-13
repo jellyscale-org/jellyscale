@@ -22,7 +22,7 @@ import (
 // truth — a path changed in either place alone is drift.
 var usedOperationIDs = []string{
 	"identity", "contract", "startTvSignIn", "finishTvSignIn",
-	"findTvApproval", "approveTvSignIn", "listFilms", "getTitle",
+	"findTvApproval", "approveTvSignIn", "listFilms", "listDevices", "getTitle",
 	"startPlayback", "reportPlayback", "endPlayback", "me",
 }
 

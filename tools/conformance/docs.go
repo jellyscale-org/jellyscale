@@ -17,7 +17,7 @@ import (
 // states what it is, in the docs as in its reports.
 const docsHeader = "# Client contract reference\n" +
 	"\n" +
-	"<!-- Generated from a server's live contract (GET /api/v1/contract) by tools/conformance. Do not edit by hand: regenerate with `go run ./tools/conformance docs -target URL` against a server. -->\n" +
+	"<!-- Generated from a server's live contract, read at the version the target's identity publishes, by tools/conformance. Do not edit by hand: regenerate with `go run ./tools/conformance docs -target URL` against a server. -->\n" +
 	"\n" +
 	"Generated documentation of the published contract: every reason, action and operation a client can meet, exactly as the server states them. The conformance suite that generates this is an oracle for comparing a client by hand, not a certificate.\n"
 
@@ -54,7 +54,7 @@ func generateDocs(doc *livecontract.Document) string {
 		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s | %s |\n",
 			op.ID, strings.ToUpper(op.Method), op.Path, op.WhoMayCall, refusals, optional)
 	}
-	out.WriteString("\nThe full document, schemas included, is the server's contract at `GET /api/v1/contract`; this page is its reasons, actions and operations, generated so the two cannot drift apart unnoticed.\n")
+	out.WriteString("\nThe full document, schemas included, is the server's contract at `GET /api/{version}/contract` (at the version its identity publishes); this page is its reasons, actions and operations, generated so the two cannot drift apart unnoticed.\n")
 	return out.String()
 }
 
