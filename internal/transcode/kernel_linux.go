@@ -19,6 +19,7 @@ import (
 type osKernel struct {
 	mu      sync.Mutex
 	history map[string][]schedReading
+	busiest map[int]float64 // Of the last Demand, by process.
 }
 
 const cgroupRoot = "/sys/fs/cgroup"
@@ -103,6 +104,7 @@ func (k *osKernel) Demand(pids []int) (float64, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	seen := map[string][]schedReading{}
+	threads := map[int][][]schedReading{}
 	var readErr error
 	for _, pid := range pids {
 		tasks, err := filepath.Glob("/proc/" + strconv.Itoa(pid) + "/task/*/schedstat")
@@ -115,17 +117,45 @@ func (k *osKernel) Demand(pids []int) (float64, error) {
 				continue // The thread ended between the listing and the read.
 			}
 			seen[file] = trimReadings(append(k.history[file], schedReading{now, nanos}), now)
+			threads[pid] = append(threads[pid], seen[file])
 		}
 	}
 	k.history = seen
 	demand := 0.0
-	for _, readings := range seen {
-		first, last := readings[0], readings[len(readings)-1]
-		if span := last.at.Sub(first.at).Seconds(); span > 0 {
-			demand += float64(last.nanos-first.nanos) / 1e9 / span
+	k.busiest = map[int]float64{}
+	for pid, readings := range threads {
+		sum, busiest, ok := runnable(readings)
+		demand += sum
+		if ok {
+			k.busiest[pid] = busiest
 		}
 	}
 	return demand, readErr
+}
+
+// runnable is what a process's threads, each a run of schedstat readings, were runnable over their window: the CPUs they
+// wanted in all, and the share of the window of the busiest one. ok is false while no thread has two readings.
+func runnable(threads [][]schedReading) (sum, busiest float64, ok bool) {
+	for _, readings := range threads {
+		first, last := readings[0], readings[len(readings)-1]
+		if span := last.at.Sub(first.at).Seconds(); span > 0 {
+			share := float64(last.nanos-first.nanos) / 1e9 / span
+			sum, busiest, ok = sum+share, max(busiest, share), true
+		}
+	}
+	return sum, busiest, ok
+}
+
+func (k *osKernel) Limited() bool {
+	_, found := cgroupLimit()
+	return found
+}
+
+func (k *osKernel) Busiest(pid int) (float64, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	share, ok := k.busiest[pid]
+	return share, ok
 }
 
 // trimReadings keeps the newest reading that is at least a window old, and every one after it.
