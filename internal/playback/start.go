@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -257,18 +258,24 @@ func (service *Service) startFrom(ctx context.Context, who Who, request Request,
 	return fileStart + reached, err
 }
 
-// makeRoom ends the device's live playbacks but its newest perDevice-1, so the
-// one about to start is at most its perDevice-th. The lock on the device keeps
-// two Plays from one device from both counting the same playbacks.
+// makeRoom ends the device's live playbacks but its perDevice-1 most recently
+// reported, so the one about to start is at most its perDevice-th. reported_at
+// begins at started_at, so a playback with no report yet counts by its start.
+// The device lock keeps a report from refreshing one between the count and the
+// end, and two Plays on the device from counting the same playbacks.
 func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string) error {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('playbacks of device ' || $1::uuid::text, 0))`, deviceID); err != nil {
+	if err := lockDevice(ctx, tx, deviceID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = 'replaced'
+	var clock time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = $4::timestamptz, ended_because = 'replaced'
 		WHERE id IN (
-			SELECT id FROM playbacks WHERE device_id = $1::uuid AND `+liveSQL(3)+`
-			ORDER BY started_at DESC, id DESC OFFSET $2)`,
-		deviceID, perDevice-1, service.silenceMs())
+			SELECT id FROM playbacks WHERE device_id = $1::uuid AND `+liveAtSQL(4, 3)+`
+			ORDER BY reported_at DESC, id DESC OFFSET $2)`,
+		deviceID, perDevice-1, service.silenceMs(), clock)
 	return err
 }
 
