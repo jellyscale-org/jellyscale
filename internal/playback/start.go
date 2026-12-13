@@ -184,12 +184,13 @@ type candidate struct {
 var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DataCapNotMet, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
-// plays. A refused Play leaves nothing behind but its line in the operator's log.
+// plays. A refused Play leaves nothing behind but its line in the operator's log
+// and its traceable failure record.
 func (service *Service) Start(ctx context.Context, who Who, request Request) (_ Started, err error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var all []candidate
-	defer func() { logRefused(ctx, request, all, err) }()
+	defer func() { service.logRefused(ctx, request, all, err) }()
 	copies, checking, err := collection.Copies(ctx, service.Pool, request.TitleID)
 	if err != nil {
 		return Started{}, err

@@ -98,13 +98,13 @@ func causeOf(refusal Refusal) cause {
 // though the app is told only to retry; a wait that ran out for another reason
 // is told by a fixed phrase, never by the error's own text. A viewer who went
 // away is no refusal.
-func logRefused(ctx context.Context, request Request, all []candidate, err error) {
+func (service *Service) logRefused(ctx context.Context, request Request, all []candidate, err error) {
 	var refusal Refusal
 	if !errors.As(err, &refusal) {
 		if db.IsAway(err) {
-			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, databaseAway)
+			service.logPlayRefused(request.TitleID, "", WaitAgain, databaseAway)
 		} else if errors.Is(err, context.DeadlineExceeded) {
-			logPlayRefused(request.TitleID, request.VersionID, WaitAgain, timeoutCause(ctx, err))
+			service.logPlayRefused(request.TitleID, "", WaitAgain, timeoutCause(ctx, err))
 		}
 		return
 	}
@@ -114,14 +114,17 @@ func logRefused(ctx context.Context, request Request, all []candidate, err error
 	if at < 0 {
 		at = slices.IndexFunc(all, func(each candidate) bool { return each.refusal == refusal })
 	}
-	version, why := request.VersionID, causeOf(refusal)
+	// Only a version the server resolved is ever named: the asked-for id is
+	// the device's own words, and a Play refused before any candidate was
+	// resolved names none.
+	version, why := "", causeOf(refusal)
 	if at >= 0 {
 		version = all[at].version.ID
 		if all[at].cause.why != "" {
 			why = all[at].cause
 		}
 	}
-	logPlayRefused(request.TitleID, version, refusal, why)
+	service.logPlayRefused(request.TitleID, version, refusal, why)
 }
 
 // timeoutCause is the fixed cause of a wait that ran out, told by what kind
@@ -160,14 +163,30 @@ func connectionTimedOut(err error) bool {
 		strings.Contains(err.Error(), "conn closed")
 }
 
-func logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {
+func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {
+	titleID, versionID = resolvedIDs(titleID, versionID)
 	slog.Info("a Play was refused", "title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix)
+	service.recordFailure("refused", titleID, versionID, refusal, why)
+}
+
+// resolvedIDs blanks any id that is not an id the server issued, so no raw
+// request value reaches a shared log line or a failure record.
+func resolvedIDs(titleID, versionID string) (string, string) {
+	if !idShape.MatchString(titleID) {
+		titleID = ""
+	}
+	if !idShape.MatchString(versionID) {
+		versionID = ""
+	}
+	return titleID, versionID
 }
 
 // logEnded writes the one line of a playback that ended mid-film: its title,
 // version and position, the reason its next report is given, the cause and the
 // fix. Its time is the record's.
-func logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause) {
+func (service *Service) logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause) {
+	titleID, versionID = resolvedIDs(titleID, versionID)
 	slog.Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
 		"position_ms", positionMs, "reason", string(reason), "cause", why.why, "fix", why.fix)
+	service.recordFailure("ended", titleID, versionID, reason, why)
 }
