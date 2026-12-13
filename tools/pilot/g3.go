@@ -39,7 +39,7 @@ const (
 // sound track of the version shares, so the player can tell it was the one
 // played, and a text subtitle inside the file. It returns that language too.
 func recoveryPicks(ctx context.Context, api *client, token, titleID string) (versionID, audioID, audioLanguage, subtitleID string, err error) {
-	versions, err := api.titleTracks(ctx, token, titleID)
+	versions, err := api.TitleTracks(ctx, token, titleID)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -349,7 +349,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			AudioTrackID: audioID, SubtitleTrackID: subtitleID,
 			StartMs:  (set.RecoveryStart + time.Duration(trial)*set.RecoverySpacing).Milliseconds(),
 			SettleMs: settleMs, FrontierMs: set.Frontier.Milliseconds(), FrontierWaitMs: set.FrontierWait.Milliseconds(),
-			ResumeWaitMs: set.RecoveryWait.Milliseconds(), TimeoutMs: startTimeoutMs(ref.timeout),
+			ResumeWaitMs: set.RecoveryWait.Milliseconds(), TimeoutMs: startTimeoutMs(ref.Timeout),
 		}
 		var killed jobHolder
 		var killAt time.Time
@@ -359,7 +359,7 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 			killed, from, killAt, reason = killHolder(ctx, set, playbackID)
 			return killAt, reason
 		}
-		out, tail, killReason, err := ref.recover(ctx, job, kill)
+		out, tail, killReason, err := recoverPlayback(ref, ctx, job, kill)
 		scanTexts = append(scanTexts, tail)
 		if err != nil {
 			return gate.row(), scanTexts, err

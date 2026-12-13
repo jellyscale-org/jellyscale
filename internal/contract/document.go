@@ -25,6 +25,16 @@ const version = "v1"
 // streamPrefix is where every operation the stream role serves is, and no other.
 const streamPrefix = "/api/stream/"
 
+// ReasonAction is the action the published contract names for a reason, or ""
+// when it names none. The operator's playback trace answers with it.
+func ReasonAction(name string) string {
+	document, err := join(fragments)
+	if err != nil {
+		return ""
+	}
+	return document.reasons[name].Action
+}
+
 type reason struct {
 	Status  int    `json:"status"`
 	Action  string `json:"action"`

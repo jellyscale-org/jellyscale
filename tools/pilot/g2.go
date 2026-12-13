@@ -559,9 +559,9 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 	basis.WorkerCPU = measuredCap
 	workerCap, _ := capCores(measuredCap)
 	clientCap, _ := capCores(basis.ClientCPU)
-	stats, tail, err := ref.sustain(ctx, sustainConfig{
+	stats, tail, err := sustainPlayback(ref, ctx, sustainConfig{
 		ID: "g2", TitleIDs: ids, Tokens: tokens,
-		StepWaitMs: set.StepWait.Milliseconds(), StartTimeoutMs: startTimeoutMs(ref.timeout),
+		StepWaitMs: set.StepWait.Milliseconds(), StartTimeoutMs: startTimeoutMs(ref.Timeout),
 		MaxStreams: set.MaxStreams, HoldMs: set.Duration.Milliseconds(),
 	}, clientCap, onStart)
 	close(stop)

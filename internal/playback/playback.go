@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,6 +91,12 @@ type Service struct {
 	Hold, StoreFailing time.Duration
 	// Log is where the operator reads why a playback converts; slog's default when nil.
 	Log *slog.Logger
+	// failCh and failOnce are the failure-record writer's queue, started on the
+	// first failure this process records. failDropped counts the records it
+	// dropped with the queue full.
+	failOnce    sync.Once
+	failCh      chan failureRecord
+	failDropped atomic.Uint64
 }
 
 // liveSQL is the one condition that says a playback is live: it has no end and
