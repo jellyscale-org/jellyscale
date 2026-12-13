@@ -2,7 +2,6 @@ package playback
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +17,11 @@ const failureQueueSize = 64
 
 // failWriteWait bounds one background write of a failure record.
 const failWriteWait = 15 * time.Second
+
+// failureBackoff is how long the failure writer waits after a failed write
+// before it tries again: an outage loses one record per wait, and says so in
+// two lines rather than one per record.
+const failureBackoff = 5 * time.Second
 
 // failureRecord is a failure handed to the writer, with the event's own
 // moment: captured here, so a delayed write still carries the time the thing
@@ -93,7 +97,9 @@ func (service *Service) startFailureWriter() {
 // over, each with its event's moment, on a connection of its own — never one
 // of the request pool's, so a stalled write holds nothing a request needs. A
 // write the database does not answer within failWriteWait is lost, the
-// connection is remade, and the queue moves on either way.
+// connection is remade, and the queue moves on after a backoff. An outage
+// says so once when it starts and once when it recovers, with the count of
+// records lost meanwhile; it never logs one line per record.
 func (service *Service) drainFailures() {
 	var conn *pgx.Conn
 	defer func() {
@@ -101,15 +107,14 @@ func (service *Service) drainFailures() {
 			_ = conn.Close(context.Background())
 		}
 	}()
-	for record := range service.failCh {
+	write := func(record failureRecord) error {
 		if conn == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), failWriteWait)
 			var err error
 			conn, err = pgx.ConnectConfig(ctx, service.Pool.Config().ConnConfig.Copy())
 			cancel()
 			if err != nil {
-				slog.Warn("a playback failure record could not be written for tracing; it is skipped")
-				continue
+				return err
 			}
 		}
 		var version any
@@ -121,10 +126,36 @@ func (service *Service) drainFailures() {
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, record.kind, record.titleID, version, string(record.reason), record.why.why, record.why.fix, record.at)
 		cancel()
 		if err != nil {
-			slog.Warn("a playback failure record could not be written for tracing; it is skipped")
 			_ = conn.Close(context.Background())
 			conn = nil
 		}
+		return err
+	}
+	wait := func() {
+		if service.FailureRetry != nil {
+			<-service.FailureRetry
+			return
+		}
+		timer := time.NewTimer(failureBackoff)
+		defer timer.Stop()
+		<-timer.C
+	}
+	down, droppedAtStart := false, uint64(0)
+	for record := range service.failCh {
+		if err := write(record); err == nil {
+			if down {
+				service.log().Info("playback failure tracing recovered after the database came back",
+					"dropped", service.failDropped.Load()-droppedAtStart)
+				down = false
+			}
+			continue
+		}
+		if !down {
+			down, droppedAtStart = true, service.failDropped.Load()
+			service.log().Warn("playback failure records cannot be written while the database is away; tracing is unavailable")
+		}
+		service.failDropped.Add(1)
+		wait()
 	}
 }
 
