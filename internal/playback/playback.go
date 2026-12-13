@@ -54,7 +54,8 @@ const (
 	Silence = 2 * time.Minute
 	// Recheck is how often a running send asks again whether its playback lives.
 	Recheck = 5 * time.Second
-	// perDevice is how many live playbacks a device holds; another Play ends its oldest.
+	// perDevice is how many live playbacks a device holds; another Play ends its
+	// least recently reported.
 	perDevice    = 8
 	databaseWait = 5 * time.Second
 	// furthest is past the film's first moment by more than any film lasts: a

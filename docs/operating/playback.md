@@ -25,7 +25,7 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 - It is checked against the database on every request, and while a film is being sent at least every five seconds. When the playback ends, falls silent for two minutes, or its device is signed out, every replica stops sending it within seconds.
 - While the database can't be reached, a link is refused as `unavailable` and a film being sent stops.
 - A film is never cut off for taking long to send; a player that stops reading for 30 seconds is.
-- A device holds at most eight playbacks: a ninth Play ends its oldest.
+- A device holds at most eight playbacks: a ninth Play ends the one whose last report is oldest, counting an unreported one by its start.
 - One playback has at most four requests being sent at once on a replica; another ends its oldest.
 - A replica looks up at most eight links it hasn't accepted yet at once. Others wait up to ten seconds and are then refused as `too-busy`, and the replica logs how many were in each minute. Links it has accepted are never held up by them.
 - No log carries a link. A proxy that logs paths writes links that work only while their playback lives.
