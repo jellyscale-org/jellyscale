@@ -27,38 +27,55 @@ func TestRunnableIsTheSumAndTheBusiestThreadOverTheWindow(t *testing.T) {
 	}
 }
 
-// A cpu.max at or below the processors is the allotment and a quota; one above them, or none, leaves the processors and no
-// quota, so that worker starts at half and its jobs' threads may lower it.
-func TestACPUMaxAboveTheProcessorsIsNoQuota(t *testing.T) {
+// A CPU set smaller than the machine bounds the worker as a quota does; a cpu.max at or below it, or the processors, bounds
+// it instead, the quota on a tie. A cpu.max above the processors, a set of every CPU, or neither leaves the processors and
+// no bound, so that worker starts at half and its jobs' threads may lower it.
+func TestTheSmallerOfAQuotaAndARestrictedCPUSetBoundsTheWorker(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		processors, limit, want float64
-		found, limited          bool
+		found                   bool
+		cpuset, machine         int
+		bound                   string
 	}{
-		{"a limit below the processors", 4, 3, 3, true, true},
-		{"a fractional limit", 4, 3.5, 3.5, true, true},
-		{"a limit equal to the processors", 4, 4, 4, true, true},
-		{"a limit above the processors", 4, 64, 4, true, false},
-		{"no limit", 4, 0, 4, false, false},
+		{"a limit below the processors", 4, 3, 3, true, 0, 4, boundQuota},
+		{"a fractional limit", 4, 3.5, 3.5, true, 0, 4, boundQuota},
+		{"a limit equal to the processors", 4, 4, 4, true, 0, 4, boundQuota},
+		{"a limit above the processors", 4, 64, 4, true, 0, 4, boundNone},
+		{"no limit", 4, 0, 4, false, 0, 4, boundNone},
+		{"a set smaller than the machine", 3, 0, 3, false, 3, 12, boundCPUSet},
+		{"a set of every CPU", 12, 0, 12, false, 12, 12, boundNone},
+		{"a limit below a set", 3, 1.5, 1.5, true, 3, 12, boundQuota},
+		{"a set below a limit", 3, 3.5, 3, true, 3, 12, boundCPUSet},
+		{"a limit equal to a set", 3, 3, 3, true, 3, 12, boundQuota},
+		{"an unread machine", 3, 0, 3, false, 3, 0, boundNone},
+		{"a set above the processors", 2, 0, 2, false, 3, 12, boundCPUSet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if cpus, limited := allotmentOf(tc.processors, tc.limit, tc.found); cpus != tc.want || limited != tc.limited {
-				t.Errorf("allotmentOf(%v, %v, %v) = %v, %v; want %v, %v", tc.processors, tc.limit, tc.found, cpus, limited, tc.want, tc.limited)
+			if cpus, bound := allotmentOf(tc.processors, tc.limit, tc.found, tc.cpuset, tc.machine); cpus != tc.want || bound != tc.bound {
+				t.Errorf("allotmentOf(%v, %v, %v, %v, %v) = %v, %q; want %v, %q", tc.processors, tc.limit, tc.found, tc.cpuset, tc.machine, cpus, bound, tc.want, tc.bound)
 			}
 		})
 	}
 }
 
-// The kernel reads a cpu.max from the process's cgroup and its ancestors: one at or below the processors bounds the worker,
-// one above them (1000 CPUs, more than any host this runs on) does not.
-func TestTheKernelCountsOnlyACPUMaxThatBoundsTheWorkerAsAQuota(t *testing.T) {
+// The kernel reads a cgroup tree for a cpu.max of the process's cgroup and its ancestors, and counts its CPU affinity
+// against the machine's online CPUs. A static CPU manager's pod may have a set of whole CPUs and cpu.max "max"; that set
+// bounds it, as does taskset or a cgroup v1 cpuset, which narrow the affinity the same way.
+func TestTheKernelCountsAQuotaOrARestrictedCPUSetAsTheWorkersBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, cpuMax string
-		limited      bool
+		affinity     int
+		cpus         float64
+		bound        string
 	}{
-		{"half a CPU", "50000 100000", true},
-		{"a thousand CPUs", "100000000 100000", false},
-		{"no limit", "max 100000", false},
+		{"a restricted set only", "max 100000", 3, 3, boundCPUSet},
+		{"a quota only", "250000 100000", 12, 2.5, boundQuota},
+		{"a quota below a restricted set", "150000 100000", 3, 1.5, boundQuota},
+		{"a restricted set below a quota", "350000 100000", 3, 3, boundCPUSet},
+		{"neither: an affinity of every CPU", "max 100000", 12, 12, boundNone},
+		{"half a CPU", "50000 100000", 12, 0.5, boundQuota},
+		{"a thousand CPUs", "100000000 100000", 12, 12, boundNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -67,17 +84,15 @@ func TestTheKernelCountsOnlyACPUMaxThatBoundsTheWorkerAsAQuota(t *testing.T) {
 			if err := os.MkdirAll(group, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			for file, text := range map[string]string{own: "0::/worker\n", filepath.Join(group, "cpu.max"): tc.cpuMax + "\n"} {
+			files := map[string]string{own: "0::/worker\n", filepath.Join(group, "cpu.max"): tc.cpuMax + "\n", filepath.Join(dir, "online"): "0,1-5,6-11\n"}
+			for file, text := range files {
 				if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			k := &osKernel{cgroupFile: own, cgroupDir: filepath.Join(dir, "fs")}
-			if got := k.Limited(); got != tc.limited {
-				t.Errorf("Limited() = %v, want %v", got, tc.limited)
-			}
-			if tc.limited && k.Allotment() != 0.5 {
-				t.Errorf("Allotment() = %v, want 0.5", k.Allotment())
+			k := &osKernel{cgroupFile: own, cgroupDir: filepath.Join(dir, "fs"), onlineFile: filepath.Join(dir, "online"), processors: 12, affinity: tc.affinity}
+			if cpus, bound := k.Allotment(), k.Bound(); cpus != tc.cpus || bound != tc.bound {
+				t.Errorf("Allotment(), Bound() = %v, %q; want %v, %q", cpus, bound, tc.cpus, tc.bound)
 			}
 		})
 	}

@@ -182,7 +182,7 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 		return learnSample{}, false
 	}
 	kernel := w.kernel()
-	sample := learnSample{At: now, Allotment: kernel.Allotment(), Limited: kernel.Limited(), Jobs: jobs, JobEnded: ended,
+	sample := learnSample{At: now, Allotment: kernel.Allotment(), Quota: kernel.Bound() == boundQuota, Jobs: jobs, JobEnded: ended,
 		Extraction: mediatool.Extracting(speedWindow * time.Second), Unreadable: w.capacity.unreadable}
 	if !sample.Unreadable {
 		var err error

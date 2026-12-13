@@ -14,8 +14,8 @@ type fakeKernel struct {
 	cpus   float64
 	demand float64
 	err    error
-	// limited is a CPU quota; busiest is the runnable share of every job's busiest thread, none when 0.
-	limited bool
+	// bound is what bounds cpus (Kernel.Bound); busiest is the runnable share of every job's busiest thread, none when 0.
+	bound   string
 	busiest float64
 	asked   []time.Time // When each Demand was asked: the worker's sampler, by mechanism.
 	// memory and free are the cgroup memory limit and the free scratch; zero shows plenty of both, as cpus shows 64,
@@ -64,10 +64,10 @@ func (k *fakeKernel) Demand([]int) (float64, error) {
 	return k.demand, k.err
 }
 
-func (k *fakeKernel) Limited() bool {
+func (k *fakeKernel) Bound() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.limited
+	return k.bound
 }
 
 func (k *fakeKernel) Busiest(int) (float64, bool) {

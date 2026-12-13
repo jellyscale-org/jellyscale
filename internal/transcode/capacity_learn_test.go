@@ -144,7 +144,7 @@ func TestALimitedWorkerStartedAtItsWholeQuotaLowersWhenItsJobIsTooSlow(t *testin
 	start, source := startFigure(8, 0, true)
 	tl := &sampleRun{e: newCapacityEstimator(start, source, defaultLease, learnEpoch), now: learnEpoch}
 	throttled := func(at time.Time) learnSample {
-		return learnSample{At: at, Allotment: 8, Limited: true, Demand: 8, Jobs: []learnJob{jobAt(3.2, i5)}}
+		return learnSample{At: at, Allotment: 8, Quota: true, Demand: 8, Jobs: []learnJob{jobAt(3.2, i5)}}
 	}
 	tl.feed(6, throttled)
 	if got := tl.e.Figure(); got != 8 {
@@ -160,11 +160,11 @@ func TestALimitedWorkerStartedAtItsWholeQuotaLowersWhenItsJobIsTooSlow(t *testin
 // A worker that starts at its whole quota learns down as far as one that starts at half: a quota of 16 whose 4K HDR
 // re-encode runs at the i5's 0.88x lowers to 2.35, below the dearest row, not to a quarter of 16 (4.0).
 func TestAWholeQuotaStartLearnsBelowTheDearestRow(t *testing.T) {
-	w := &Worker{Kernel: &fakeKernel{cpus: 16, limited: true}}
+	w := &Worker{Kernel: &fakeKernel{cpus: 16, bound: boundQuota}}
 	w.initCapacity()
 	tl := &sampleRun{e: w.capacity.estimator, now: learnEpoch}
 	tl.feed(samplesToLower, func(at time.Time) learnSample {
-		return learnSample{At: at, Allotment: 16, Limited: true, Demand: 16, Jobs: []learnJob{jobAt(3.2, i5)}}
+		return learnSample{At: at, Allotment: 16, Quota: true, Demand: 16, Jobs: []learnJob{jobAt(3.2, i5)}}
 	})
 	if got := tl.e.Figure(); got >= dearestRow {
 		t.Fatalf("figure %v, want under the dearest row %v", got, dearestRow)

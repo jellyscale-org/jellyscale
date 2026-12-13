@@ -13,13 +13,17 @@ import (
 	"time"
 )
 
-// osKernel reads cgroup v2's cpu.max and each thread's scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a
-// CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
+// osKernel reads cgroup v2's cpu.max, the process's CPU affinity against the machine's online CPUs, and each thread's
+// scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
 // (docs/transcoding.md, the capacity measurement), so cpu.stat's throttled time is not added to it.
 type osKernel struct {
 	// cgroupFile and cgroupDir are where the process's cgroup is named and mounted: /proc/self/cgroup and /sys/fs/cgroup
-	// when empty.
-	cgroupFile, cgroupDir string
+	// when empty. onlineFile lists the machine's CPUs, /sys/devices/system/cpu/online when empty: sysfs shows the host's
+	// CPUs inside a container too. processors is the CPUs Go may run on, GOMAXPROCS when 0; affinity is the CPUs the
+	// process may run on, runtime.NumCPU when 0.
+	cgroupFile, cgroupDir, onlineFile string
+	processors                        float64
+	affinity                          int
 
 	mu      sync.Mutex
 	history map[string][]schedReading
@@ -42,27 +46,45 @@ func (k *osKernel) Readable() error {
 }
 
 func (k *osKernel) Allotment() float64 {
-	cpus, _ := k.quota()
+	cpus, _ := k.allotment()
 	return cpus
 }
 
-// quota is the CPUs the worker may use and whether a CPU quota is what bounds it.
-func (k *osKernel) quota() (cpus float64, limited bool) {
-	file, root := k.cgroupFile, k.cgroupDir
+// allotment is the CPUs the worker may use and what bounds them: a CPU quota, a CPU set smaller than the machine, or
+// neither ("").
+func (k *osKernel) allotment() (cpus float64, bound string) {
+	file, root, online, processors, affinity := k.cgroupFile, k.cgroupDir, k.onlineFile, k.processors, k.affinity
 	if file == "" {
 		file, root = "/proc/self/cgroup", cgroupRoot
 	}
+	if online == "" {
+		online = "/sys/devices/system/cpu/online"
+	}
+	if processors == 0 {
+		processors = float64(runtime.GOMAXPROCS(0))
+	}
+	if affinity == 0 {
+		// Go reads it from sched_getaffinity at start, which a cgroup's cpuset (v1 or v2), the static CPU manager and
+		// taskset all narrow.
+		affinity = runtime.NumCPU()
+	}
 	limit, found := cgroupLimit(file, root)
-	return allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
+	return allotmentOf(processors, limit, found, affinity, cpuCount(online))
 }
 
-// allotmentOf is the CPUs a worker may use and whether a CPU quota is what bounds it: a cpu.max above the processors
-// bounds nothing, so that worker counts as one without a quota (half start, and its jobs' threads may lower it).
-func allotmentOf(processors, limit float64, found bool) (cpus float64, limited bool) {
-	if found && limit <= processors {
-		return limit, true
+// allotmentOf is the CPUs a worker may use and what bounds them. A CPU set (the process's affinity) smaller than the
+// machine bounds it, as Kubernetes' static CPU manager gives a pod whole CPUs and may set no cpu.max. A cpu.max at or
+// below that, or the processors, bounds it instead; the smaller wins, the quota on a tie. A cpu.max above the processors bounds nothing, so that worker
+// counts as one without a bound (half start, and its jobs' threads may lower it).
+func allotmentOf(processors, limit float64, found bool, affinity, machine int) (cpus float64, bound string) {
+	cpus, bound = processors, boundNone
+	if affinity > 0 && affinity < machine {
+		cpus, bound = min(float64(affinity), processors), boundCPUSet
 	}
-	return processors, false
+	if found && limit <= cpus {
+		cpus, bound = limit, boundQuota
+	}
+	return cpus, bound
 }
 
 // cgroupLimit is the smallest cpu.max in the cgroup that file names, under root, and its ancestors, in CPUs.
@@ -84,6 +106,28 @@ func cgroupLimit(file, root string) (limit float64, found bool) {
 		}
 	}
 	return limit, found
+}
+
+// cpuCount is how many CPUs a kernel CPU list ("0,4-5,9-11") in file names; 0 when it cannot be read.
+func cpuCount(file string) int {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, span := range strings.Split(strings.TrimSpace(string(raw)), ",") {
+		first, last, isRange := strings.Cut(span, "-")
+		if !isRange {
+			last = first
+		}
+		low, lowErr := strconv.Atoi(first)
+		high, highErr := strconv.Atoi(last)
+		if lowErr != nil || highErr != nil || high < low {
+			return 0
+		}
+		count += high - low + 1
+	}
+	return count
 }
 
 // readCPUMax reads "<quota> <period>", or "max <period>" for no limit.
@@ -166,9 +210,9 @@ func runnable(threads [][]schedReading) (sum, busiest float64, ok bool) {
 	return sum, busiest, ok
 }
 
-func (k *osKernel) Limited() bool {
-	_, limited := k.quota()
-	return limited
+func (k *osKernel) Bound() string {
+	_, bound := k.allotment()
+	return bound
 }
 
 func (k *osKernel) Busiest(pid int) (float64, bool) {
