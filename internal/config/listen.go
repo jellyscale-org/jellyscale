@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 )
 
 func listenKeys() []key {
@@ -39,9 +40,12 @@ func listenProblems(path string, seen map[string]int, values map[string]string) 
 }
 
 // sameAddress says whether two host:port addresses would bind the same socket:
-// the same port (0 excepted, it takes a free one each) on the same host, where
-// an empty or unspecified host binds every interface. Hostnames are not
-// resolved.
+// the same port (0 excepted, it takes a free one each) on an address the other
+// covers. An empty or unspecified host covers every address, and a hostname
+// covers every address it resolves to, so aliases of one address (localhost
+// is 127.0.0.1 and ::1, 127.1 is 127.0.0.1) count as the same address. A host
+// that does not resolve is compared as written, and only the same host counts
+// then.
 func sameAddress(first, second string) bool {
 	firstHost, firstPort, firstErr := net.SplitHostPort(first)
 	secondHost, secondPort, secondErr := net.SplitHostPort(second)
@@ -54,12 +58,42 @@ func sameAddress(first, second string) bool {
 	if firstErr != nil || secondErr != nil || firstNumber != secondNumber || firstNumber == 0 {
 		return false
 	}
-	if firstHost == secondHost || firstHost == "" || secondHost == "" {
+	if firstHost == "" || secondHost == "" {
 		return true
 	}
-	firstIP, secondIP := net.ParseIP(firstHost), net.ParseIP(secondHost)
-	if firstIP == nil || secondIP == nil {
-		return false
+	firstIPs, firstKnown := resolvedIPs(firstHost)
+	secondIPs, secondKnown := resolvedIPs(secondHost)
+	if !firstKnown || !secondKnown {
+		return strings.EqualFold(firstHost, secondHost)
 	}
-	return firstIP.Equal(secondIP) || firstIP.IsUnspecified() || secondIP.IsUnspecified()
+	for _, firstIP := range firstIPs {
+		for _, secondIP := range secondIPs {
+			if firstIP.IsUnspecified() || secondIP.IsUnspecified() || firstIP.Equal(secondIP) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolvedIPs is every address host names: itself where host is an IP, or
+// every address it resolves to where it is a name. The second result is false
+// where host resolves to no address the resolver can name.
+func resolvedIPs(host string) ([]net.IP, bool) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IP{ip}, true
+	}
+	names, err := net.LookupHost(host)
+	if err != nil {
+		return nil, false
+	}
+	ips := make([]net.IP, 0, len(names))
+	for _, name := range names {
+		// A result may carry its zone (fe80::1%eth0); the address is compared.
+		address, _, _ := strings.Cut(name, "%")
+		if ip := net.ParseIP(address); ip != nil {
+			ips = append(ips, ip)
+		}
+	}
+	return ips, len(ips) > 0
 }
