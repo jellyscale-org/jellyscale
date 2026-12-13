@@ -11,7 +11,13 @@
 // establish the host, the workers' caps or the films' content digest —
 // each run converts fresh cold copies — so those are reported as not
 // compared instead of refusing the ratio, while settings, network, the
-// films' description, quality and engine output must still match. The
+// films' description, quality and engine output must still match. A count
+// bounded by a machines-busy refusal is cpu scaling only when every worker's
+// logged capacity reflected its full allotment (a learned figure, or cores
+// at or above its processors): an assumed half start or a ceiling below the
+// processors bounds the count by an admission estimate, and missing
+// evidence bounds it by nothing provable — either way the ratio publishes
+// and the verdict says incomparable, with the reason. The
 // bottleneck is read over the whole run: each declared worker's
 // process tree CPU (ended ffmpeg included) against its cap and the client's
 // against its own, through the step or hold that failed, with the
@@ -87,7 +93,8 @@ func compareBases(basis, other sustainBasis, measured bool) (hard, soft, compare
 	deployment := established(basis.Network) && basis.Network == other.Network && basis.Network != "loopback"
 	// check records one field: compared when both sides established the same
 	// value, hard when mustMatch (or a loopback run) and they did not, soft
-	// otherwise (a deployment field this comparison could not establish).
+	// otherwise (a deployment field this comparison could not establish),
+	// naming the actual reason it was not compared.
 	check := func(name, mine, theirs string, mustMatch bool) {
 		switch {
 		case mine == theirs && established(mine):
@@ -95,7 +102,7 @@ func compareBases(basis, other sustainBasis, measured bool) (hard, soft, compare
 		case mustMatch || !deployment:
 			hard = append(hard, name)
 		default:
-			soft = append(soft, name)
+			soft = append(soft, softPhrase(name, mine, theirs))
 		}
 	}
 	check("settings", basis.Settings, other.Settings, true)
@@ -108,15 +115,19 @@ func compareBases(basis, other sustainBasis, measured bool) (hard, soft, compare
 			digest, description, mineOK := mediaParts(basis.Media)
 			otherDigest, otherDescription, otherOK := mediaParts(other.Media)
 			if mineOK && otherOK {
-				// Fresh cold copies: the films' description must match, the
-				// digest of their bytes need not, and the difference is reported.
-				if description == otherDescription && established(description) {
+				// The collection both runs played from, not the films their
+				// steps happened to reach: streams open in title order, so one
+				// run's reached descriptions may be a subset of the other's
+				// (a valid run's films are uniform, one description). The
+				// digest of fresh cold copies' bytes need not match, and the
+				// difference is reported for what it is.
+				if descriptionsReach(description, otherDescription) {
 					compared = append(compared, "film description")
 				} else {
 					hard = append(hard, "media")
 				}
 				if digest != otherDigest {
-					soft = append(soft, "media digest")
+					soft = append(soft, "media digest (the films' bytes differ between the runs)")
 				}
 			} else {
 				check("media", basis.Media, other.Media, true)
@@ -130,6 +141,56 @@ func compareBases(basis, other sustainBasis, measured bool) (hard, soft, compare
 	return hard, soft, compared
 }
 
+// softPhrase states why one field was not compared on a deployment run: the
+// values' actual relation, never a blanket reason.
+func softPhrase(name, mine, theirs string) string {
+	switch {
+	case mine == theirs && !established(mine):
+		if mine == "undeclared" {
+			return name + " (undeclared in both runs)"
+		}
+		switch name {
+		case "host":
+			return name + " (unknown in both runs: the workers are not on this host)"
+		case "worker cpu":
+			return name + " (unknown in both runs: deployment workers are not read from this host)"
+		default:
+			return name + " (unknown in both runs)"
+		}
+	case !established(mine) || !established(theirs):
+		if mine == "undeclared" || theirs == "undeclared" {
+			return name + " (undeclared in a run)"
+		}
+		return name + " (not established in a run)"
+	case name == "worker cpu" || name == "client cpu":
+		return fmt.Sprintf("%s (this run %s, the baseline %s)", name, mine, theirs)
+	default:
+		return name + " (differs between the runs)"
+	}
+}
+
+// descriptionsReach says whether the films one run's steps reached are among
+// the films the other's reached, descriptions joined by "; ".
+func descriptionsReach(mine, theirs string) bool {
+	if !established(mine) || !established(theirs) {
+		return false
+	}
+	return descriptionSubset(mine, theirs) || descriptionSubset(theirs, mine)
+}
+
+func descriptionSubset(sub, super string) bool {
+	have := map[string]bool{}
+	for _, each := range strings.Split(super, "; ") {
+		have[each] = true
+	}
+	for _, each := range strings.Split(sub, "; ") {
+		if !have[each] {
+			return false
+		}
+	}
+	return true
+}
+
 // mediaParts splits a measured media basis ("films <digest>: <description>")
 // into its content digest and the films' description from their Play answers.
 func mediaParts(media string) (digest, description string, ok bool) {
@@ -141,35 +202,220 @@ func mediaParts(media string) (digest, description string, ok bool) {
 	return digest, description, found && digest != ""
 }
 
-// admissionBound says whether a comparison's failing step was bounded by the
-// server refusing a stream — this run's bottleneck, or the baseline's as its
-// published detail records it — rather than by conversion capacity.
-func admissionBound(bottleneck, baselineDetail string) bool {
-	return strings.HasPrefix(bottleneck, "admission:") || strings.Contains(baselineDetail, "bottleneck admission:")
-}
+const (
+	msgCapacity      = "transcode capacity"
+	msgCapacityMoved = "transcode capacity moved"
+)
 
-// ratioVerdict judges a measured ratio verdict, publishing the ratio
-// alongside it. A pass or miss bounded by admission is incomparable as cpu
-// scaling — the ratio still publishes, so the deployment's numbers stand —
-// and a ratio sustainVerdict already called meaningless (zero) never does.
-func ratioVerdict(measured string, ratio float64, admission bool) (string, bool) {
-	if admission && (measured == "pass" || measured == "miss") {
-		measured = "incomparable"
+// bottleneckKind is a bottleneckOf sentence's kind: the word before its colon.
+func bottleneckKind(bottleneck string) string {
+	kind, _, found := strings.Cut(bottleneck, ":")
+	if !found {
+		return "unknown"
 	}
-	return measured, measured != "incomparable" || ratio > 0
+	switch kind {
+	case "workers", "client", "admission":
+		return kind
+	default:
+		return "unknown"
+	}
 }
 
-// comparabilityText states what a ratio was compared on and what was not.
-func comparabilityText(compared, soft []string, admission bool) string {
+// workerCapacities is each worker's capacity as the log's own records state
+// it: the start line's figure, source and processors, revised by any later
+// moved line (its after figure and source, processors kept). A worker is
+// keyed by its log label, else its worker field, else one shared bucket.
+// shortcut: unlabeled deployment lines merge into one figure, upgrade when
+// deployment logs name the worker each line came from.
+func workerCapacities(records []logRecord) []workerCapacity {
+	var capacities []workerCapacity
+	index := map[string]int{}
+	entry := func(record logRecord) *workerCapacity {
+		key := record.Label
+		if key == "" {
+			key = record.Fields["worker"]
+		}
+		if at, found := index[key]; found {
+			return &capacities[at]
+		}
+		capacities = append(capacities, workerCapacity{Worker: key})
+		index[key] = len(capacities) - 1
+		return &capacities[len(capacities)-1]
+	}
+	for _, record := range records {
+		switch record.Msg {
+		case msgCapacity:
+			capacity := entry(record)
+			capacity.Cores = floatField(record, "cores")
+			capacity.Source = capacitySource(record.Fields["source"])
+			capacity.Processors = floatField(record, "processors")
+		case msgCapacityMoved:
+			capacity := entry(record)
+			capacity.Cores = floatField(record, "after")
+			capacity.Source = capacitySource(record.Fields["source"])
+		}
+	}
+	return capacities
+}
+
+func floatField(record logRecord, key string) float64 {
+	value, _ := strconv.ParseFloat(record.Fields[key], 64)
+	return value
+}
+
+// capacitySource admits a logged source word that names no one and nothing
+// beyond a source: letters and dashes only, else unknown.
+func capacitySource(source string) string {
+	for _, r := range source {
+		if (r < 'a' || r > 'z') && r != '-' {
+			return "unknown"
+		}
+	}
+	if source == "" {
+		return "unknown"
+	}
+	return source
+}
+
+// capacityFull says whether a worker's capacity reflected its full CPU
+// allotment: learned from its jobs, or a figure at or above the processors
+// it may use (a full-quota start; a ceiling at or above them is not counted
+// below them). An assumed half start and a ceiling below the processors are
+// admission estimates below the real cpu, not the cpu itself.
+func capacityFull(capacity workerCapacity) bool {
+	if capacity.Source == "learned" {
+		return true
+	}
+	return capacity.Processors > 0 && capacity.Cores >= capacity.Processors
+}
+
+// refusalEvidence is the machines-busy refusal bounding this run, from the
+// log records after the run began naming its titles: the contract reason and
+// the cause's kind (cores, memory, scratch or unknown), the most limiting
+// cause when several refusals were logged.
+func refusalEvidence(records []logRecord, from int, titles map[string]bool) (reason, cause string) {
+	for _, record := range records[min(from, len(records)):] {
+		if record.Msg != msgRefused || record.Fields["reason"] != "machines-busy" {
+			continue
+		}
+		if len(titles) > 0 && !titles[record.Fields["title"]] {
+			continue
+		}
+		kind := refusalCauseKind(record.Fields["cause"])
+		switch {
+		case reason == "":
+			reason, cause = "machines-busy", kind
+		case cause == "cores" && kind != "cores":
+			cause = kind
+		}
+	}
+	return reason, cause
+}
+
+func refusalCauseKind(cause string) string {
+	switch {
+	case strings.HasPrefix(cause, "every worker is busy"):
+		return "cores"
+	case strings.HasPrefix(cause, memoryCause):
+		return "memory"
+	case strings.HasPrefix(cause, "every worker's scratch space"):
+		return "scratch"
+	default:
+		return "unknown"
+	}
+}
+
+// cpuScalingLimit says why a comparison is incomparable as cpu scaling, or
+// "" when neither run's count was bounded by anything but cpu. A run counts
+// bounded by a refusal only when the refusal was for cores and every worker
+// it declares logged a capacity reflecting its full allotment; missing
+// evidence is a limit with its reason, never a pass. The baseline's evidence
+// is read back from its row's structured fields by name.
+func cpuScalingLimit(this, baseline gateRow) string {
+	if baseline.Bottleneck == "" && baseline.Refused == "" && len(baseline.WorkerCapacity) == 0 {
+		return "the baseline carries no bottleneck or capacity evidence: it was written before the runner recorded it"
+	}
+	if why := sideLimit("this run", this); why != "" {
+		return why
+	}
+	return sideLimit("the baseline", baseline)
+}
+
+func sideLimit(label string, row gateRow) string {
+	if row.Refused == "" {
+		if row.Bottleneck == "admission" {
+			return label + " was refused by admission with no recorded reason"
+		}
+		return ""
+	}
+	if row.Refused != "machines-busy" {
+		return fmt.Sprintf("%s was refused (%s), not a cores bound", label, row.Refused)
+	}
+	if row.RefusedCause != "cores" {
+		cause := row.RefusedCause
+		if cause == "" {
+			cause = "unknown"
+		}
+		return fmt.Sprintf("%s's machines-busy refusal was for %s, not cores", label, cause)
+	}
+	if len(row.WorkerCapacity) == 0 {
+		return label + " carries no worker capacity evidence in its log"
+	}
+	declared := 0
+	if row.Workers != nil {
+		declared = *row.Workers
+	}
+	labeled := false
+	for _, capacity := range row.WorkerCapacity {
+		labeled = labeled || capacity.Worker != ""
+	}
+	// shortcut: unlabeled lines merge into one figure (see workerCapacities),
+	// so the count of workers is only checked where the log names them.
+	if labeled && declared > 0 && len(row.WorkerCapacity) != declared {
+		return fmt.Sprintf("%s's log names capacity for %d of its %d workers", label, len(row.WorkerCapacity), declared)
+	}
+	for _, capacity := range row.WorkerCapacity {
+		if capacityFull(capacity) {
+			continue
+		}
+		worker := "a worker"
+		if capacity.Worker != "" {
+			worker = capacity.Worker
+		}
+		return fmt.Sprintf("%s's %s capacity was %s at %g of %g processors, below its full allotment, so admission, not cpu, bounded the count",
+			label, worker, capacity.Source, capacity.Cores, capacity.Processors)
+	}
+	return ""
+}
+
+// capacitiesText is each worker's logged capacity beside the bottleneck.
+func capacitiesText(capacities []workerCapacity) string {
+	if len(capacities) == 0 {
+		return "worker capacities unknown (no transcode capacity line in the log)"
+	}
+	var parts []string
+	for _, capacity := range capacities {
+		worker := capacity.Worker
+		if worker == "" {
+			worker = "worker"
+		}
+		parts = append(parts, fmt.Sprintf("%s %s %.2f of %g processors", worker, capacity.Source, capacity.Cores, capacity.Processors))
+	}
+	return "worker capacities: " + strings.Join(parts, ", ")
+}
+
+// comparabilityText states what a ratio was compared on, what was not, and —
+// when limit names why — that it is not proven cpu scaling.
+func comparabilityText(compared, soft []string, limit string) string {
 	text := "compared " + strings.Join(compared, ", ")
 	if len(soft) > 0 {
-		text += "; not compared: " + strings.Join(soft, ", ") + " (not established on a deployment run)"
+		text += "; not compared: " + strings.Join(soft, ", ")
 		text += "; the network compared is its class, not the address, so the same deployment is the operator's to give"
 	}
 	switch {
-	case admission:
-		text += "; admission refused a stream in a run compared here, so the ratio is bounded by admission, not proven cpu scaling"
-	case slices.Contains(soft, "worker cpu"):
+	case limit != "":
+		text += "; not proven cpu scaling: " + limit
+	case slices.ContainsFunc(soft, func(phrase string) bool { return strings.HasPrefix(phrase, "worker cpu") }):
 		text += "; worker cpu was not measured and placement is unknown, so the ratio compares the deployment's sustained streams as placed, not proven cpu scaling"
 	}
 	return text
@@ -556,12 +802,29 @@ func loadBaseline(path string) (gateRow, bool, error) {
 // for other settings or another network class before measuring; what a
 // deployment run cannot establish is reported as not compared instead.
 // Media and quality are compared once the streams have answered.
+var publishedWorkers = regexp.MustCompile(`([0-9]+) worker\(s\)`)
+
+// publishedWorkerCount is the worker count a baseline's own label and detail
+// publish, or 0 when neither names one: evidence the workers field must agree with.
+func publishedWorkerCount(row gateRow) int {
+	for _, text := range []string{row.Label, row.Detail} {
+		if match := publishedWorkers.FindStringSubmatch(text); match != nil {
+			count, _ := strconv.Atoi(match[1])
+			return count
+		}
+	}
+	return 0
+}
+
 func checkBaseline(baseline gateRow, workers int, basis sustainBasis) error {
+	published := publishedWorkerCount(baseline)
 	switch {
 	case baseline.Basis == nil || baseline.Workers == nil || baseline.Sustaining == nil:
 		return fmt.Errorf("the baseline holds no sustained count with its basis: rerun it with this runner")
 	case baseline.Verdict == "invalid":
 		return fmt.Errorf("the baseline run was invalid (%s): rerun it", baseline.Detail)
+	case published != 0 && published != *baseline.Workers:
+		return fmt.Errorf("the baseline publishes %d workers in its label and detail but its workers field says %d: rerun it", published, *baseline.Workers)
 	case *baseline.Sustaining < 1:
 		return fmt.Errorf("the baseline sustained no stream: there is nothing to compare against")
 	case !(*baseline.Workers == 1 && workers == 2) && !(*baseline.Workers == 2 && workers == 1):
@@ -726,6 +989,24 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		holds = append(holds, attemptText(attempt))
 	}
 	bottleneck := bottleneckOf(workerCap, clientCap, use, failing, failed, behind)
+	// The structured limit evidence a later run reads back by name: the
+	// bottleneck kind, this run's logged refusal and cause, and each
+	// worker's logged capacity across the whole log.
+	row.Bottleneck = bottleneckKind(bottleneck)
+	row.WorkerCapacity = workerCapacities(records)
+	titlesInRun := map[string]bool{}
+	for _, id := range ids {
+		titlesInRun[id] = true
+	}
+	row.Refused, row.RefusedCause = refusalEvidence(records, from, titlesInRun)
+	if row.Refused == "" {
+		for _, attempt := range append(append([]sustainAttempt{}, stats.Steps...), stats.Holds...) {
+			if reason, refusedPlay := strings.CutPrefix(attempt.Reason, "play-refused-"); refusedPlay && !attempt.OK {
+				row.Refused, row.RefusedCause = sanitizeRefusal(reason), "unknown"
+				break
+			}
+		}
+	}
 	parts := []string{
 		fmt.Sprintf("%s: sustained %d streams for %v", capsText(set.Workers, basis), sustained, set.Duration),
 		"steps " + strings.Join(steps, ", "),
@@ -733,6 +1014,7 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 		"media " + basis.Media, "quality " + basis.Quality, "engine " + basis.Engine,
 		"worker cap declared " + declaredCPU + ", held by the kernel to " + orUnknown(measuredCap),
 		"bottleneck " + bottleneck,
+		capacitiesText(row.WorkerCapacity),
 		fmt.Sprintf("whole run: %s, client %.2f cores over %.0f s; falling-behind warnings for this run's streams %d",
 			whole.workersText(), whole.ClientCores, whole.Seconds, behind),
 	}
@@ -774,15 +1056,19 @@ func runSustainGate(ctx context.Context, ref *player, set runOptions, tokens []s
 			two, one, twoMax, oneMax = one, two, oneMax, twoMax
 		}
 		verdict, ratio := sustainVerdict(two, one, twoMax, oneMax, set.Duration)
-		admission := admissionBound(bottleneck, baseline.Detail)
-		verdict, publishRatio := ratioVerdict(verdict, ratio, admission)
+		// The ratio always publishes; a cpu-scaling verdict only when neither
+		// count was bounded by an admission estimate below the real cpu.
+		limit := cpuScalingLimit(row, baseline)
+		if limit != "" && (verdict == "pass" || verdict == "miss") {
+			verdict = "incomparable"
+		}
 		row.Verdict = verdict
-		if publishRatio {
+		if verdict != "incomparable" || ratio > 0 {
 			row.Ratio = &ratio
 		}
 		parts = append(parts, fmt.Sprintf("baseline %s: sustained %d; two workers %d against one worker %d: ratio %.2f against %.1f (%s)",
 			capsText(*baseline.Workers, baseBasis), *baseline.Sustaining, two, one, ratio, sustainGate, verdict))
-		parts = append(parts, comparabilityText(compared, soft, admission))
+		parts = append(parts, comparabilityText(compared, soft, limit))
 	}
 	if set.Duration < sustainHold {
 		parts = append(parts, fmt.Sprintf("held %v, under the gate's %v", set.Duration, sustainHold))

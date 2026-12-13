@@ -168,10 +168,22 @@ kind of deployment target instead compare settings, network class, the
 films' description, quality and engine output, and report the rest — host,
 worker caps, an undeclared client cap and the content digest of fresh cold
 copies — as not compared, so a deployment ratio is taken with its limits
-stated; the network is a class, never the address, so its being the same
-deployment is the operator's to give. A comparison bounded by admission (the
-server refusing a stream) is **incomparable** as cpu scaling, ratio still
-published. The
+stated, each with its reason; the network is a class, never the address, so
+its being the same deployment is the operator's to give. The films played
+must still be uniform — one description across every stream, or the run is
+invalid — so a one-worker run that reached fewer films than a two-worker run
+from the same collection compares on that description; deployments need
+uniform films, as the pilot fixtures are. A count bounded by a machines-busy
+refusal is cpu scaling only when the refusal was for cores and every
+worker's logged capacity reflected its full allotment (a learned figure, or
+cores at or above its processors): an assumed half start or a transcodeCores
+ceiling below the processors, a memory or scratch refusal, or missing
+capacity evidence in either run makes the comparison **incomparable** as cpu
+scaling — the ratio still publishes, with the reason stated. The row carries
+the bottleneck kind, the refusal and its cause, and each worker's capacity
+and source as structured fields a later run reads back; a baseline written
+before they were recorded is incomparable as cpu scaling for that reason
+alone. The
 row carries both absolute
 counts and two workers against one as a ratio against 1.8×, with workers
 and caps beside every number. A count that reached `--max-streams` is a

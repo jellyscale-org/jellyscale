@@ -55,7 +55,7 @@ type logRecord struct {
 var (
 	labelPrefix = regexp.MustCompile(`^(worker(?:-[0-9]+)?|api|stream)\s*\|`)
 	pidLine     = regexp.MustCompile(`^(worker(?:-[0-9]+)?) pid=([0-9]+) start=(\S+)(?: rig-slow-worker: on)?$`)
-	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent)=("[^"]*"|\S+)`)
+	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent|cores|processors|before|after|source|evidence)=("[^"]*"|\S+)`)
 )
 
 // parseLogText cuts every log line into its record: the devserver label when
@@ -112,7 +112,7 @@ func parseJSONLine(body string) (logRecord, bool) {
 		case string:
 			record.Fields[key] = typed
 		case float64:
-			record.Fields[key] = strconv.FormatInt(int64(typed), 10)
+			record.Fields[key] = strconv.FormatFloat(typed, 'f', -1, 64)
 		case bool:
 			record.Fields[key] = strconv.FormatBool(typed)
 		}
