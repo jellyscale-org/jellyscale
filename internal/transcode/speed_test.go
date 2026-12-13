@@ -26,15 +26,21 @@ func TestAnUndeclaredWorkerStartsAtHalfItsProcessors(t *testing.T) {
 	}
 }
 
-// A worker with a CPU quota starts at the whole of it, fractions too, and transcodeCores below the quota still holds it.
+// A worker with a CPU quota or a restricted CPU set starts at the whole of it, fractions too, and transcodeCores below it
+// still holds it. Its floor is a quarter of half that start, as for a worker without one.
 func TestALimitedWorkerStartsAtItsWholeQuota(t *testing.T) {
-	for _, quota := range []float64{8, 4.5} {
-		kernel := &fakeKernel{cpus: quota, limited: true}
-		if got, source := (&Worker{Kernel: kernel}).start(); got != quota || source != sourceAssumed {
-			t.Errorf("quota %v: start %v, %q; want %v, assumed", quota, got, source, quota)
-		}
-		if got, source := (&Worker{Cores: 2, Kernel: kernel}).start(); got != 2 || source != sourceCeiling {
-			t.Errorf("quota %v, transcodeCores 2: start %v, %q; want 2, ceiling", quota, got, source)
+	for _, bound := range []string{boundQuota, boundCPUSet} {
+		for _, quota := range []float64{8, 4.5} {
+			kernel := &fakeKernel{cpus: quota, bound: bound}
+			if got, source := (&Worker{Kernel: kernel}).start(); got != quota || source != sourceAssumed {
+				t.Errorf("%s %v: start %v, %q; want %v, assumed", bound, quota, got, source, quota)
+			}
+			if got := (&Worker{Kernel: kernel}).least(); got != quota/8 {
+				t.Errorf("%s %v: floor %v, want %v", bound, quota, got, quota/8)
+			}
+			if got, source := (&Worker{Cores: 2, Kernel: kernel}).start(); got != 2 || source != sourceCeiling {
+				t.Errorf("%s %v, transcodeCores 2: start %v, %q; want 2, ceiling", bound, quota, got, source)
+			}
 		}
 	}
 }
