@@ -53,7 +53,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 		if notice != nil && notice.cause == "store" {
 			why = fellBehindStore
 		}
-		logEnded(playbackID, ended.titleID, ended.versionID, ended.positionMs, ConversionStopped, why)
+		service.logEnded(playbackID, ended.titleID, ended.versionID, ended.positionMs, ConversionStopped, why)
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
 		service.stopWork(ctx, playbackID, profileID, deviceID)
@@ -293,7 +293,7 @@ func (service *Service) endBecause(ctx context.Context, playbackID string, reaso
 		return false, err
 	}
 	for _, each := range found {
-		logEnded(playbackID, each.TitleID, each.VersionID, each.PositionMs, reason, why)
+		service.logEnded(playbackID, each.TitleID, each.VersionID, each.PositionMs, reason, why)
 	}
 	if len(found) > 0 && beforeStop != nil {
 		beforeStop()
@@ -317,13 +317,18 @@ func endedBecause(because string) Refusal {
 const Keep = 7 * 24 * time.Hour
 
 // DeleteOld deletes the records of playbacks that ended, or fell silent, over
-// Keep ago. A live playback is never deleted, and a deleted one's link and
-// reports are refused as any ended one's are.
+// Keep ago, and the failure traces of that age. A live playback is never
+// deleted, and a deleted one's link and reports are refused as any ended
+// one's are.
 func (service *Service) DeleteOld(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	_, err := service.Pool.Exec(ctx, `DELETE FROM playbacks
+	if _, err := service.Pool.Exec(ctx, `DELETE FROM playbacks
 		WHERE COALESCE(ended_at, `+silentEndSQL(1)+`) < now() - $2::bigint * interval '1 millisecond'`,
-		service.silenceMs(), Keep.Milliseconds())
+		service.silenceMs(), Keep.Milliseconds()); err != nil {
+		return err
+	}
+	_, err := service.Pool.Exec(ctx, `DELETE FROM playback_failures
+		WHERE at < now() - $1::bigint * interval '1 millisecond'`, Keep.Milliseconds())
 	return err
 }
