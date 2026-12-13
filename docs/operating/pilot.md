@@ -86,7 +86,7 @@ leaves the same marks and depends on neither.
 | `--resume-title NAME` | The resume gate's film (default: `--direct`). |
 | `--privacy-title NAME` | The probes' film (default: `--direct`). |
 | `--films-dir DIR` | The originals' folder, hashed before and after; G2 identifies its films by it. |
-| `--log FILE` | A server log to scan for leaks; may repeat. |
+| `--log FILE` | A server log; may repeat. On a deployment give each worker pod's file as `worker-a=FILE` so its lines are credited to that worker. |
 | `--timeout DUR` | One start's bound; past it, the start failed. |
 | `--allow-not-run` | Exit zero despite not-run gates or checks (a miss or failure still exits non-zero). |
 | `--sign-in-wait DUR` | How long to wait for a TV approval. |
@@ -183,7 +183,11 @@ scaling — the ratio still publishes, with the reason stated. The row carries
 the bottleneck kind, the refusal and its cause, and each worker's capacity
 and source as structured fields a later run reads back — a capacity line
 naming no worker (no log label, worker or pod) is missing evidence, since
-which worker it came from cannot be told apart; a baseline written
+which worker it came from cannot be told apart. Collect a deployment's logs
+one file per worker pod (`kubectl logs <pod>` per pod) and give each as
+`--log worker-a=FILE`, `--log worker-b=FILE`, so each pod's capacity lines
+are credited to its worker; a single unlabeled file cannot prove any
+worker's allotment. A baseline written
 before they were recorded is incomparable as cpu scaling for that reason
 alone. The
 row carries both absolute

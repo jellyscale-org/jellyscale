@@ -905,6 +905,67 @@ func TestCapacityEvidenceMustNameEveryWorker(t *testing.T) {
 	}
 }
 
+// One log file per deployment worker pod, labeled with its worker: each
+// file's capacity lines credit that worker, so one full-allotment worker
+// cannot cover an assumed-half one; the same files unlabeled credit nobody.
+func TestLabeledLogFilesCreditCapacityToTheirWorker(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	full := write("a.log", `{"msg":"transcode capacity","cores":8,"source":"assumed","processors":8}`+"\n")
+	half := write("b.log", `{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}`+"\n")
+	learnedB := write("b2.log", `{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity moved","before":4,"after":6,"source":"learned"}
+`)
+	two := 2
+	rowFor := func(caps []workerCapacity) gateRow {
+		return gateRow{Workers: &two, Bottleneck: "admission", Refused: "machines-busy", RefusedCause: "cores", WorkerCapacity: caps}
+	}
+	capsOf := func(specs ...string) []workerCapacity {
+		text, err := readLogs(specs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workerCapacities(parseLogText(text))
+	}
+	caps := capsOf("worker-a="+full, "worker-b="+half)
+	if len(caps) != 2 || caps[0].Worker != "worker-a" || caps[0].Cores != 8 || caps[1].Worker != "worker-b" || caps[1].Cores != 4 {
+		t.Fatalf("labeled capacities are %+v, want worker-a full at 8 and worker-b assumed at 4", caps)
+	}
+	if why := sideLimit("this run", rowFor(caps)); !strings.Contains(why, "this run's worker-b capacity was assumed at 4 of 8 processors, below its full allotment") {
+		t.Errorf("one full and one half worker: %q, want incomparable for worker-b", why)
+	}
+	if why := sideLimit("this run", rowFor(capsOf("worker-a="+full, "worker-b="+learnedB))); why != "" {
+		t.Errorf("both workers at full allotment: %q, want a cpu-scaling verdict", why)
+	}
+	if why := sideLimit("this run", rowFor(capsOf(full, half))); !strings.Contains(why, "naming no worker") {
+		t.Errorf("the same files unlabeled: %q, want missing-evidence incomparable", why)
+	}
+	// The label syntax: plain paths name no worker, a repeated label is refused.
+	if label, path := logFileOf("worker-a=/x/a.log"); label != "worker-a" || path != "/x/a.log" {
+		t.Errorf("logFileOf labeled is %q/%q, want worker-a and /x/a.log", label, path)
+	}
+	if label, path := logFileOf("/x/a.log"); label != "" || path != "/x/a.log" {
+		t.Errorf("logFileOf plain is %q/%q, want no label and the path", label, path)
+	}
+	set := runOptions{Target: "http://localhost:8420", TokenFile: filepath.Join(dir, "tv.token"), Out: filepath.Join(dir, "out"),
+		Starts: 1, ResumeTrials: 1, Timeout: time.Minute, Gates: []string{"g2"}, Workers: 2, FilmsDir: dir,
+		Logs: []string{"worker-a=" + full, "worker-a=" + half}}
+	set.defaults()
+	if err := set.validate(); err == nil || !strings.Contains(err.Error(), "worker-a\" twice") {
+		t.Errorf("one worker labeled twice: %v, want it refused", err)
+	}
+	set.Logs = []string{"worker-a="}
+	if err := set.validate(); err == nil || !strings.Contains(err.Error(), "no file") {
+		t.Errorf("a label with no file: %v, want it refused", err)
+	}
+}
+
 func TestSustainVerdictReadsTwoAgainstOne(t *testing.T) {
 	cases := []struct {
 		two, one       int
