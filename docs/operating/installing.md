@@ -17,6 +17,7 @@ One file, read by every role with `--config FILE`:
 
 ```ini
 listen = 0.0.0.0:8420
+metricsListen = 0.0.0.0:9091
 publicAddress = https://films.example.org
 
 database.host = postgres.example.svc
@@ -53,7 +54,7 @@ Each is a Deployment of the same image.
 | Role | Command | Needs | Memory limit used |
 |---|---|---|---|
 | `api` | `jellyscale api` | Postgres, identity secrets. Reads no films. Ready when `GET /api` answers 200. | 512 Mi |
-| `worker` | `jellyscale worker` | Postgres, every location, the films mounted read-only, writable `/tmp` (4 Gi). Serves no port. | 4 Gi |
+| `worker` | `jellyscale worker` | Postgres, every location, the films mounted read-only, writable `/tmp` (4 Gi). Serves no client port. | 4 Gi |
 | `stream` | `jellyscale stream` | Postgres, every location, the same film mounts at the same paths. At least 4,096 open files. | 512 Mi |
 
 All run with a read-only root filesystem, `HOME=/tmp` and a writable `/tmp`. On bare metal, give each worker its own scratch folder: workers sharing a `/tmp` share its space.
@@ -67,13 +68,81 @@ A worker takes transcodes up to two budgets it reads at its start and logs as `t
 
 A 4K re-encode needs 1.9 GiB of memory, so the 4 Gi limit above holds one 4K and one 1080p re-encode at once. A budget of 0 holds nothing: the worker takes no transcode and logs an error, so a worker with no memory limit (on bare metal, say) needs `worker.memory`. Workers that share one filesystem each count its whole free space, so each must set `worker.scratch` to its share.
 
-An operator reads the worker's transcode capacity in its log. At start the `transcode capacity` line gives `cores`, `source` (`assumed` from the CPU limit, or half the processors without one, `ceiling` when `transcodeCores` or `transcodeSlots` holds it below them, or `learned` from its jobs), `processors`, `quota`, the CPU limit counted whole (0 when none bounds the worker and it started from half its processors), and `bound`, what that limit is: `quota` (a `cpu.max`), `cpuset` (CPUs the process may run on, fewer than the machine's) or `none`. A quota is read only from cgroup v2: on a cgroup v1 host the worker sees no quota, so set `transcodeCores` there unless a CPU set bounds it. A later change logs `transcode capacity moved` with `before`, `after` and `source`. No process serves `/metrics` yet, so the log is where these figures are read.
+<An operator reads the worker's transcode capacity in its log. At start the `transcode capacity` line gives `cores`, `source` (`assumed` from the CPU limit, or half the processors without one, `ceiling` when `transcodeCores` or `transcodeSlots` holds it below them, or `learned` from its jobs), `processors`, `quota`, the CPU limit counted whole (0 when none bounds the worker and it started from half its processors), and `bound`, what that limit is: `quota` (a `cpu.max`), `cpuset` (CPUs the process may run on, fewer than the machine's) or `none`. A quota is read only from cgroup v2: on a cgroup v1 host the worker sees no quota, so set `transcodeCores` there unless a CPU set bounds it. A later change logs `transcode capacity moved` with `before`, `after` and `source`. Where `metricsListen` is set (see [Metrics](#metrics)), the same figures are served as `jellyscale_transcode_cores`, `jellyscale_transcode_capacity_assumed`, `jellyscale_transcode_capacity_source`, `jellyscale_transcode_capacity_quota_cores`, `jellyscale_transcode_capacity_unreadable` and `jellyscale_transcode_capacity_below_dearest_row`.
 
 To give workers cores of their own on Kubernetes, run each worker's node with the kubelet's static CPU manager: `cpu-manager-policy=static` and a CPU reservation (`reserved-cpus`, or `kube-reserved` or `system-reserved`). Changing the policy needs the node drained and the kubelet's `/var/lib/kubelet/cpu_manager_state` removed before the kubelet starts again. Make the worker pod Guaranteed, with every container's CPU and memory requests equal to its limits and the worker's CPU in whole cores. Its container then runs on that many CPUs no other pod uses, and its start line gives `quota` that many CPUs. The [feature gate](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) `DisableCPUQuotaWithExclusiveCPUs` (beta and on by default since Kubernetes 1.33) stops the kubelet enforcing a CPU quota for Guaranteed pods: there the line reads `bound=cpuset`. With the gate off, or on an older kubelet, the container also has a quota of the same CPUs, and the line reads `bound=quota` with the same figures. A worker on the shared pool counts the whole pool and lowers from its jobs when busy neighbours slow them ([workers.md](../engine/workers.md)); give it cores of its own or set `transcodeCores`.
 
 Use the `Recreate` strategy: an upgrade that changes the database needs every old pod stopped first. Films playing then stop, and the apps play them again from where the viewer was.
 
-This release adds database migration 31, which only adds the playback failure trace table: no schema is removed or changed, so older releases keep working against a migrated database — but they neither write nor delete failure records, so during a rollback those records wait until a new pod runs again. It needs no stop-first upgrade for the schema's sake, though the `Recreate` strategy above still applies to upgrades that change the database in a later release. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total`, but no process serves `/metrics` yet, so read it in the worker's log.
+This release adds database migration 31, which only adds the playback failure trace table: no schema is removed or changed, so older releases keep working against a migrated database — but they neither write nor delete failure records, so during a rollback those records wait until a new pod runs again. It needs no stop-first upgrade for the schema's sake, though the `Recreate` strategy above still applies to upgrades that change the database in a later release. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
+
+## Metrics
+
+Set `metricsListen` (a host and port, as `listen`) and every role serves Prometheus text exposition at `/metrics` on that address, on a listener of its own: the client port never has `/metrics`, so the ingress cannot reach it. Left out, nothing listens. An address refused at start stops every role: one that is no host and port, one already taken, or one equal to `listen` in any form — `/metrics` never shares the client address.
+
+**The listener has no authentication.** Bind it only to an address your operator network reaches, and nothing in it carries a title or a file path. The reference install sets `metricsListen = 0.0.0.0:9091`, declares the `metrics` container port on each role and annotates each pod `prometheus.io/scrape: "true"`, `prometheus.io/path: /metrics`, `prometheus.io/port: metrics`, for a Prometheus that scrapes pods by those annotations; no Service or Ingress exposes the port. Off the reference install, set the key and declare the port and annotations the same way where you want a scrape.
+
+To read one pod without a Prometheus server, forward the pod's port (not the Deployment's, which would land on an arbitrary pod):
+
+```sh
+kubectl -n jellyscale port-forward pod/<pod> 9091:9091 &
+curl -s localhost:9091/metrics | grep ^jellyscale_
+```
+
+Each process serves only itself: a job's speed and paused state exist only on the worker running it, and the queue figures are read from Postgres at scrape time, so every worker reports the same cluster-wide number — take one worker's, don't sum them. Counters count from the process's start; a labelled series appears once it is first counted, only on the role that did the work, so an uncounted counter reads 0 or is absent.
+
+Every role, where `metricsListen` is set, also serves the Go runtime (`go_*`) and process (`process_*`) metrics.
+
+The Postgres pool, every role:
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_db_pool_connections{state}` | Pool connections `acquired`, `idle` and `total`. |
+| `jellyscale_db_pool_max_connections` | The pool's size limit. |
+| `jellyscale_db_pool_acquires_total` | Connections acquired from the pool. |
+| `jellyscale_db_pool_acquire_wait_seconds_total` | Time spent waiting to acquire a connection. |
+
+The transcode counters, every role (each process counts the events it handles):
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_transcode_jobs_started_total` | Transcode jobs a worker began. |
+| `jellyscale_transcode_jobs_ended_total{result}` | Transcode jobs that ended: `done`, `failed`, `interrupted` (cut short, not failed) or `helper_left_behind`. |
+| `jellyscale_transcode_reaped_total{what}` | Workers forgotten (`workers`) and jobs cut short (`jobs`) because a worker's liveness lock was gone. |
+| `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions and chapter-picture jobs running. |
+| `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled`, `error`. |
+| `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
+| `jellyscale_segment_requests_refused_total{reason}` | Requests refused: `stopped`, `no_worker`, `other_version`, `busy`. |
+| `jellyscale_copy_fallbacks_total` | Streams sent with their picture as it is that went on as an encode of the same codec, one per stream. |
+| `jellyscale_conversion_stalls_total{counted}` | Re-encodes that made no segment for the stall limit while their worker lived. |
+| `jellyscale_transcode_check_opens_total{location,result}` | Made-store checks by a chunk check (`ok`, `not_found`, `failed`). |
+| `jellyscale_playback_fall_behind_total{cause}` | Converted playbacks ended because the film fell behind real time, by `machine` or `store`. |
+
+Store traffic, `stream` and `worker`:
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_store_requests_total{location,operation,result}` | Calls to a store location by operation (`get`, `put`, `stat`, `list`, `delete`) and result (`ok`, `not_found`, `failed`). |
+| `jellyscale_store_bytes_total{location,operation}` | Bytes read by `get` and written by `put` on a store location. |
+
+The worker's own gauges, `worker` only:
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_transcode_jobs_running{kind}` | Jobs this worker runs, paused ones included, by `reencode` or `copy`. |
+| `jellyscale_transcode_job_speed_ratio{job,kind}` | Seconds of film a running job encodes per second of its own running time, over its last 10 seconds; absent until the job has run a second, gone when it ends. |
+| `jellyscale_transcode_job_paused{job}` | 1 while a job's ffmpeg is paused at its lead limit. |
+| `jellyscale_transcode_cores` | This worker's capacity, exactly as admission counts it. |
+| `jellyscale_transcode_capacity_assumed` | 1 while capacity is its start and nothing has moved it. |
+| `jellyscale_transcode_capacity_source{source}` | 1 for where capacity comes from: `assumed`, `ceiling` or `learned`. |
+| `jellyscale_transcode_capacity_quota_cores` | The CPUs that bound this worker: its CPU quota (cgroup v2 `cpu.max`) or its CPU set when that is smaller, whichever is less; 0 when neither bounds it. The start line's `bound` says which. |
+| `jellyscale_transcode_capacity_unreadable` | 1 when the kernel's scheduler figures cannot be read and capacity stays at its start. |
+| `jellyscale_transcode_capacity_below_dearest_row` | 1 when capacity is below the dearest row of the price table (4.0 cores). |
+| `jellyscale_transcode_unhelped_jobs_total{reason,capacity}` | Re-encodes under 1.2 times real time that got no helper, by reason and capacity source. |
+| `jellyscale_transcode_cores_busy` | Cores the jobs this worker runs cost, paused jobs included. |
+| `jellyscale_transcode_queue_cores` | Cores the queued jobs cost in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on. |
+| `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
+| `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |
 
 ## Routing
 

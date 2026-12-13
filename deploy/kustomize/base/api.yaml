@@ -15,6 +15,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: metrics
     spec:
       securityContext:
         runAsNonRoot: true
@@ -30,6 +34,8 @@ spec:
           ports:
             - name: http
               containerPort: 8420
+            - name: metrics
+              containerPort: 9091
           env:
             - name: HOME
               value: /tmp

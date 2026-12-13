@@ -13,7 +13,10 @@ import (
 
 // Config is what the file sets. Values have passed their shape checks.
 type Config struct {
-	Listen        string
+	Listen string
+	// MetricsListen is where /metrics is served, on a listener of its own;
+	// off (nothing is served) where the file does not set it.
+	MetricsListen string
 	PublicAddress string // Where apps and browsers reach the server.
 	Database      Database
 	Identity      Identity
@@ -132,6 +135,7 @@ func Read(path string) (Config, error) {
 		}
 	}
 	problems = append(problems, identityProblems(seen)...)
+	problems = append(problems, listenProblems(path, seen, values)...)
 	locations, locationProblems := readLocations(path, locationNames, seen, values)
 	problems = append(problems, locationProblems...)
 	if len(problems) > 0 {
@@ -145,6 +149,7 @@ func Read(path string) (Config, error) {
 	}
 	return Config{
 		Listen:        values["listen"],
+		MetricsListen: values["metricsListen"],
 		PublicAddress: values["publicAddress"],
 		Identity:      identityFrom(values),
 		Locations:     locations,
