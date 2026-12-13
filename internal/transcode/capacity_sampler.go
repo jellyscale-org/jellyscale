@@ -19,6 +19,11 @@ const reasonOwnExtraction = "own_extraction"
 // writeEvery is the least time between two writes of a moved figure to the worker's row.
 const writeEvery = 15 * time.Second
 
+// voidLogEvery is the least time between two lines saying why capacity samples are ignored, and voidSummaryEvery how
+// long one reason may go unspoken again once its samples have been counted into a line.
+const voidLogEvery = time.Minute
+const voidSummaryEvery = 5 * time.Minute
+
 // capacityLearning is the worker's capacity. estimator is the sampler's alone; the rest is read by the row, /metrics and the
 // log, and is what the worker holds: the figure its row has, which is what admission counts.
 type capacityLearning struct {
@@ -30,6 +35,11 @@ type capacityLearning struct {
 	source  string
 	wroteAt time.Time
 	logged  float64
+	// voidReason is the last void reason sampled, voidCount the samples of it taken since the log last spoke of
+	// ignored samples, and voidAt when it last did.
+	voidReason string
+	voidCount  int
+	voidAt     time.Time
 }
 
 // initCapacity sets the start figure, once, as the worker's ID is set.
@@ -91,7 +101,7 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 	estimator := w.capacity.estimator
 	before := estimator.Figure()
 	if sample, ok := w.sample(now); ok {
-		estimator.Observe(sample)
+		w.noteVoid(estimator.Observe(sample), now)
 	}
 	estimator.Tick(now)
 	if refuted, failed := estimator.TakeFailedRise(); failed {
@@ -102,6 +112,55 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 		w.Log.Warn("transcode capacity timed rise failed", attrs...)
 	}
 	w.publishCapacity(ctx, now)
+}
+
+// noteVoid says in the log why capacity samples are being ignored, without a line a sample: one line when the reason
+// changes, one every voidSummaryEvery while it lasts with how many samples went unspoken since the last line, and a
+// closing line when samples count again. Lines are at least voidLogEvery apart, so a reason that flaps sample to
+// sample stays bounded; samples a flapping reason loses that way are not counted anywhere (shortcut: only the current
+// reason's samples are tallied, which is exact while a reason lasts).
+func (w *Worker) noteVoid(void string, now time.Time) {
+	type ignored struct {
+		reason string
+		count  int
+	}
+	w.capacity.mu.Lock()
+	prevReason, prevCount, lastLog := w.capacity.voidReason, w.capacity.voidCount, w.capacity.voidAt
+	var spoke []ignored
+	speak := func(reason string, count int) {
+		spoke = append(spoke, ignored{reason, count})
+		w.capacity.voidAt = now
+	}
+	switch {
+	case void == "":
+		if prevReason != "" && prevCount > 0 && now.Sub(lastLog) >= voidLogEvery {
+			speak(prevReason, prevCount)
+		}
+		w.capacity.voidReason, w.capacity.voidCount = "", 0
+	case void != prevReason:
+		if prevReason != "" && prevCount > 0 && now.Sub(lastLog) >= voidLogEvery {
+			speak(prevReason, prevCount)
+		}
+		w.capacity.voidReason, w.capacity.voidCount = void, 0
+		if now.Sub(lastLog) >= voidLogEvery {
+			speak(void, 1)
+		} else {
+			w.capacity.voidCount = 1
+		}
+	default:
+		w.capacity.voidCount++
+		if now.Sub(lastLog) >= voidSummaryEvery {
+			speak(void, w.capacity.voidCount)
+			w.capacity.voidCount = 0
+		}
+	}
+	w.capacity.mu.Unlock()
+	if w.Log == nil {
+		return
+	}
+	for _, line := range spoke {
+		w.Log.Info("transcode capacity samples ignored", "reason", line.reason, "samples", line.count)
+	}
 }
 
 // sample is what the worker's running jobs show now, if any run.

@@ -75,6 +75,7 @@ const (
 	voidMixedLoad   = "mixed_load"
 	voidUnreadable  = "unreadable"
 	voidProvisional = "provisional_price"
+	voidWarmup      = "warm_up"
 )
 
 // startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else the whole of a
@@ -293,7 +294,9 @@ func voidOf(jobs []learnJob, ended bool) string {
 		case job.Provisional:
 			// The price is a guess: the speed it implies is no evidence of what the worker holds.
 			return voidProvisional
-		case job.Fallback || job.Age < jobMatures:
+		case job.Age < jobMatures:
+			void = voidWarmup
+		case job.Fallback:
 			void = voidMixedLoad
 		}
 	}

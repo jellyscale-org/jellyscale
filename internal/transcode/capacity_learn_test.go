@@ -33,7 +33,7 @@ import (
 //	}
 //	func startFigure(allotment, ceiling float64, limited bool) (figure float64, source string) // ceiling 0 is none
 //	func newCapacityEstimator(start float64, source string, lease time.Duration, at time.Time) *capacityEstimator
-//	func (e *capacityEstimator) Observe(s learnSample) (void string) // "", "not_cpu_bound", "paused", "mixed_load" or "unreadable"
+//	func (e *capacityEstimator) Observe(s learnSample) (void string) // "", "not_cpu_bound", "paused", "mixed_load", "unreadable", "provisional_price" or "warm_up"
 //	func (e *capacityEstimator) Tick(at time.Time) (rose bool)       // a timed rise, if one is due
 //	func (e *capacityEstimator) Figure() float64
 //	func (e *capacityEstimator) Source() string // "assumed", "ceiling" or, once a sample has moved it, "learned"
@@ -271,7 +271,7 @@ func TestASampleIsVoidForAPausedJobAYoungOrEndedJobAndAFallback(t *testing.T) {
 			young := jobAt(3.2, i5)
 			young.Age = 14 * time.Second
 			return starvedSample(at, young)
-		}, "mixed_load"},
+		}, "warm_up"},
 		{"a job that ended in the window", func(at time.Time) learnSample {
 			s := starvedSample(at, jobAt(3.2, i5))
 			s.JobEnded = true
