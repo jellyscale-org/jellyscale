@@ -32,7 +32,7 @@ Generated documentation of the published contract: every reason, action and oper
 | not-signed-in | 401 | sign-in | No credential, or it has ended: signed out, shut out at the provider, or for a browser missing or mismatched cookie or page key or ended by time. |
 | permission-left-out | 302 | sign-in | A permission jellyscale needs was unticked. Sign in again and leave Groups ticked. |
 | picture-not-found | 404 | reload | This title has no picture with that version. Read the title again for its pictures. |
-| playback-ended | 410 | play-again | This playback has ended: it was stopped, its app stopped reporting, or its device was signed out. Playing again starts where the app asks. Every refused media link answers this, so a link reveals nothing; the app learns why from its report. |
+| playback-ended | 410 | play-again | This playback has ended: it was stopped, its app stopped reporting, its device was signed out, or a ninth Play on its device replaced it. Playing again starts where the app asks. Every refused media link answers this, so a link reveals nothing; the app learns why from its report. |
 | proof-other-person | 403 | sign-in | The person who proved who they are at the provider isn't the one signed in here. Nothing is approved. Prove it as yourself, or sign in here as that person. |
 | provider-cannot-renew | 302 | ask-operator | The provider gave no refresh token, so it can't keep a sign-in. The operator allows offline_access. |
 | provider-did-not-ask | 302 | ask-operator | The provider let the person in without asking them to prove who they are just then, or didn't say when it asked. Nothing is signed in. The operator's provider must ask again when jellyscale asks it to. |
