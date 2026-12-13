@@ -1,0 +1,33 @@
+# Example only, applied by nobody by default: the reference install in
+# deploy/kustomize/ does not reference this file. Copy it, adapt it, and apply
+# it yourself where your cluster enforces NetworkPolicy.
+#
+# It lets a Prometheus in the namespace named "monitoring" scrape the
+# unauthenticated metrics port and nothing else. Change the namespace name
+# below to yours, and the port to match your metricsListen setting.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jellyscale-metrics
+  namespace: jellyscale
+  labels:
+    app.kubernetes.io/name: jellyscale
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - api
+          - stream
+          - worker
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9091
