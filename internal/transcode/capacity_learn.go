@@ -60,7 +60,7 @@ type learnJob struct {
 type learnSample struct {
 	At         time.Time
 	Allotment  float64 // CPUs the worker may use.
-	Limited    bool    // A CPU quota bounds the worker; without one, the allotment is every processor.
+	Limited    bool    // A CPU quota or CPU set bounds the worker; without one, the allotment is every processor.
 	Demand     float64 // CPU-seconds per second its transcode ffmpeg processes wanted: on a CPU plus on a run queue.
 	Jobs       []learnJob
 	JobEnded   bool // A job ended in the window.

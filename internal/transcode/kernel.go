@@ -5,15 +5,16 @@ package transcode
 type Kernel interface {
 	// Readable is nil when the scheduler's figures can be read. Asked once, at the worker's start.
 	Readable() error
-	// Allotment is the CPUs the worker may use: a container's cpu.max as written, which may be fractional, else the
-	// processors the process may use, and never more than those.
+	// Allotment is the CPUs the worker may use: a container's cpu.max as written, which may be fractional, or its CPU set
+	// when that is smaller than the machine, whichever is less, else the processors the process may use, and never more
+	// than those.
 	Allotment() float64
 	// Demand is the CPU-seconds per second the processes wanted over about the last ten seconds: time on a CPU plus time
 	// waiting on a run queue. The wait is what shows a CPU that others take or a cgroup throttles.
 	Demand(pids []int) (float64, error)
-	// Limited says whether a CPU quota (a cpu.max at or below the processors) bounds the worker. Without one, its allotment
-	// is every processor.
-	Limited() bool
+	// Bound is what bounds the allotment: boundQuota (a cpu.max at or below the processors), boundCPUSet (a CPU set smaller
+	// than the machine's CPUs, and below any cpu.max) or boundNone, when the allotment is every processor.
+	Bound() string
 	// Busiest is the share of the window of the last Demand that the busiest thread of pid was runnable: on a CPU plus on a
 	// run queue. ok is false when the kernel has no window for pid, as for a process the last Demand did not read twice.
 	Busiest(pid int) (share float64, ok bool)
@@ -22,6 +23,13 @@ type Kernel interface {
 	// FreeSpace is the bytes free for the worker on the filesystem of dir; 0 when it cannot be read.
 	FreeSpace(dir string) int64
 }
+
+// What bounds a worker's allotment (Kernel.Bound). A bounded worker starts at its whole allotment.
+const (
+	boundNone   = ""
+	boundQuota  = "quota"
+	boundCPUSet = "cpuset"
+)
 
 // systemKernel is the kernel of a worker that is given none. It is shared, as the machine is.
 var systemKernel Kernel = &osKernel{}

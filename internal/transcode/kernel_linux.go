@@ -18,8 +18,10 @@ import (
 // (docs/transcoding.md, the capacity measurement), so cpu.stat's throttled time is not added to it.
 type osKernel struct {
 	// cgroupFile and cgroupDir are where the process's cgroup is named and mounted: /proc/self/cgroup and /sys/fs/cgroup
-	// when empty.
-	cgroupFile, cgroupDir string
+	// when empty. onlineFile lists the machine's CPUs, /sys/devices/system/cpu/online when empty: sysfs shows the host's
+	// CPUs inside a container too. processors is the CPUs Go may run on, GOMAXPROCS when 0.
+	cgroupFile, cgroupDir, onlineFile string
+	processors                        float64
 
 	mu      sync.Mutex
 	history map[string][]schedReading
@@ -42,40 +44,63 @@ func (k *osKernel) Readable() error {
 }
 
 func (k *osKernel) Allotment() float64 {
-	cpus, _ := k.quota()
+	cpus, _ := k.allotment()
 	return cpus
 }
 
-// quota is the CPUs the worker may use and whether a CPU quota is what bounds it.
-func (k *osKernel) quota() (cpus float64, limited bool) {
-	file, root := k.cgroupFile, k.cgroupDir
+// allotment is the CPUs the worker may use and what bounds them: a CPU quota, a CPU set smaller than the machine, or
+// neither ("").
+func (k *osKernel) allotment() (cpus float64, bound string) {
+	file, root, online, processors := k.cgroupFile, k.cgroupDir, k.onlineFile, k.processors
 	if file == "" {
 		file, root = "/proc/self/cgroup", cgroupRoot
 	}
+	if online == "" {
+		online = "/sys/devices/system/cpu/online"
+	}
+	if processors == 0 {
+		processors = float64(runtime.GOMAXPROCS(0))
+	}
 	limit, found := cgroupLimit(file, root)
-	return allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
+	cpuset := 0
+	if dir, ok := ownCgroup(file, root); ok {
+		cpuset = cpuCount(filepath.Join(dir, "cpuset.cpus.effective")) // Effective already holds the ancestors' sets.
+	}
+	return allotmentOf(processors, limit, found, cpuset, cpuCount(online))
 }
 
-// allotmentOf is the CPUs a worker may use and whether a CPU quota is what bounds it: a cpu.max above the processors
-// bounds nothing, so that worker counts as one without a quota (half start, and its jobs' threads may lower it).
-func allotmentOf(processors, limit float64, found bool) (cpus float64, limited bool) {
-	if found && limit <= processors {
-		return limit, true
+// allotmentOf is the CPUs a worker may use and what bounds them. A CPU set smaller than the machine bounds it, as the
+// kernel's static CPU manager gives a pod whole CPUs and no cpu.max. A cpu.max at or below that, or the processors,
+// bounds it instead; the smaller wins, the quota on a tie. A cpu.max above the processors bounds nothing, so that worker
+// counts as one without a bound (half start, and its jobs' threads may lower it).
+func allotmentOf(processors, limit float64, found bool, cpuset, machine int) (cpus float64, bound string) {
+	cpus, bound = processors, boundNone
+	if cpuset > 0 && cpuset < machine {
+		cpus, bound = float64(cpuset), boundCPUSet
 	}
-	return processors, false
+	if found && limit <= cpus {
+		cpus, bound = limit, boundQuota
+	}
+	return cpus, bound
+}
+
+// ownCgroup is the directory, under root, of the cgroup that file names.
+func ownCgroup(file, root string) (string, bool) {
+	own, err := os.ReadFile(file)
+	if err != nil {
+		return "", false
+	}
+	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
+	return filepath.Join(root, path), ok
 }
 
 // cgroupLimit is the smallest cpu.max in the cgroup that file names, under root, and its ancestors, in CPUs.
 func cgroupLimit(file, root string) (limit float64, found bool) {
-	own, err := os.ReadFile(file)
-	if err != nil {
-		return 0, false
-	}
-	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
+	own, ok := ownCgroup(file, root)
 	if !ok {
 		return 0, false
 	}
-	for dir := filepath.Join(root, path); strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
+	for dir := own; strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
 		if cpus, ok := readCPUMax(filepath.Join(dir, "cpu.max")); ok && (!found || cpus < limit) {
 			limit, found = cpus, true
 		}
@@ -84,6 +109,28 @@ func cgroupLimit(file, root string) (limit float64, found bool) {
 		}
 	}
 	return limit, found
+}
+
+// cpuCount is how many CPUs a kernel CPU list ("0,4-5,9-11") in file names; 0 when it cannot be read.
+func cpuCount(file string) int {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, span := range strings.Split(strings.TrimSpace(string(raw)), ",") {
+		first, last, isRange := strings.Cut(span, "-")
+		if !isRange {
+			last = first
+		}
+		low, lowErr := strconv.Atoi(first)
+		high, highErr := strconv.Atoi(last)
+		if lowErr != nil || highErr != nil || high < low {
+			return 0
+		}
+		count += high - low + 1
+	}
+	return count
 }
 
 // readCPUMax reads "<quota> <period>", or "max <period>" for no limit.
@@ -166,9 +213,9 @@ func runnable(threads [][]schedReading) (sum, busiest float64, ok bool) {
 	return sum, busiest, ok
 }
 
-func (k *osKernel) Limited() bool {
-	_, limited := k.quota()
-	return limited
+func (k *osKernel) Bound() string {
+	_, bound := k.allotment()
+	return bound
 }
 
 func (k *osKernel) Busiest(pid int) (float64, bool) {

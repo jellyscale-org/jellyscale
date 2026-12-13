@@ -54,22 +54,25 @@ func TestASlowJobStaysCountedUnderTheSourceItHadWhenCounted(t *testing.T) {
 
 // An operator who set transcodeCores at or above the processors is told it is not counted, not asked to set it.
 func TestTheNoteOfAnAssumedStartDoesNotAskForTheCeilingTheOperatorSet(t *testing.T) {
-	for _, limited := range []bool{false, true} {
-		if note := assumedNote(8, limited); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
-			t.Errorf("a ceiling at or above the CPUs, limited %v: %q", limited, note)
+	for _, bound := range []string{boundNone, boundQuota, boundCPUSet} {
+		if note := assumedNote(8, bound); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
+			t.Errorf("a ceiling at or above the CPUs, bound %q: %q", bound, note)
 		}
-		if note := assumedNote(0, limited); !strings.Contains(note, "set transcodeCores") {
-			t.Errorf("no ceiling, limited %v: %q", limited, note)
+		if note := assumedNote(0, bound); !strings.Contains(note, "set transcodeCores") {
+			t.Errorf("no ceiling, bound %q: %q", bound, note)
 		}
 	}
 }
 
-// An assumed start's note says which start it is: a CPU limit counted whole, or half the processors without one.
+// An assumed start's note says which start it is: a CPU limit or CPU set counted whole, or half the processors without one.
 func TestTheNoteOfAnAssumedStartSaysWhichStartItIs(t *testing.T) {
-	if note := assumedNote(0, true); !strings.Contains(note, "CPU limit is counted whole") {
+	if note := assumedNote(0, boundQuota); !strings.Contains(note, "CPU limit is counted whole") {
 		t.Errorf("a quota: %q", note)
 	}
-	if note := assumedNote(0, false); !strings.Contains(note, "half the processors") || strings.Contains(note, "nothing limits it") {
+	if note := assumedNote(0, boundCPUSet); !strings.Contains(note, "CPU set is counted whole") {
+		t.Errorf("a CPU set: %q", note)
+	}
+	if note := assumedNote(0, boundNone); !strings.Contains(note, "half the processors") || strings.Contains(note, "nothing limits it") {
 		t.Errorf("no quota: %q", note)
 	}
 }
@@ -95,13 +98,14 @@ func TestTheStartLineSaysSlotsAboveTheProcessorsCountAsWritten(t *testing.T) {
 	}
 }
 
-// /metrics tells a whole-quota start from a half one: the quota gauge is the quota that bounds the worker, 0 without one,
-// while both read cores 8 and source assumed.
+// /metrics tells a whole start from a half one: the quota gauge is the quota or CPU set that bounds the worker, 0 without
+// one, while all read cores 8 and source assumed; its label says which bounds it.
 func TestTheQuotaGaugeTellsAWholeQuotaStartFromAHalfStart(t *testing.T) {
 	for _, tc := range []struct {
 		kernel *fakeKernel
 		quota  float64
-	}{{&fakeKernel{cpus: 8, limited: true}, 8}, {&fakeKernel{cpus: 16}, 0}} {
+		bound  string
+	}{{&fakeKernel{cpus: 8, bound: boundQuota}, 8, "quota"}, {&fakeKernel{cpus: 8, bound: boundCPUSet}, 8, "cpuset"}, {&fakeKernel{cpus: 16}, 0, "none"}} {
 		ch := make(chan prometheus.Metric, 64)
 		(&Worker{Kernel: tc.kernel}).collectCapacity(ch)
 		close(ch)
@@ -115,8 +119,8 @@ func TestTheQuotaGaugeTellsAWholeQuotaStartFromAHalfStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			found = true
-			if got := out.Gauge.GetValue(); got != tc.quota {
-				t.Errorf("%v CPUs, limited %v: quota gauge %v, want %v", tc.kernel.cpus, tc.kernel.limited, got, tc.quota)
+			if got, bound := out.Gauge.GetValue(), out.GetLabel()[0].GetValue(); got != tc.quota || bound != tc.bound {
+				t.Errorf("%v CPUs, bound %q: quota gauge %v, bound %q; want %v, %q", tc.kernel.cpus, tc.kernel.bound, got, bound, tc.quota, tc.bound)
 			}
 		}
 		if !found {

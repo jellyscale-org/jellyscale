@@ -160,7 +160,7 @@ func TestALimitedWorkerStartedAtItsWholeQuotaLowersWhenItsJobIsTooSlow(t *testin
 // A worker that starts at its whole quota learns down as far as one that starts at half: a quota of 16 whose 4K HDR
 // re-encode runs at the i5's 0.88x lowers to 2.35, below the dearest row, not to a quarter of 16 (4.0).
 func TestAWholeQuotaStartLearnsBelowTheDearestRow(t *testing.T) {
-	w := &Worker{Kernel: &fakeKernel{cpus: 16, limited: true}}
+	w := &Worker{Kernel: &fakeKernel{cpus: 16, bound: boundQuota}}
 	w.initCapacity()
 	tl := &sampleRun{e: w.capacity.estimator, now: learnEpoch}
 	tl.feed(samplesToLower, func(at time.Time) learnSample {

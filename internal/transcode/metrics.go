@@ -180,7 +180,7 @@ var (
 	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's capacity, in the reference machine's cores the jobs' prices are in, exactly as admission counts it (the figure its row holds): what it learned from its jobs, starting from its CPU limit (half its processors without one) or transcodeCores, whichever is less.", nil, nil)
 	assumedDesc      = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is its start, its CPU limit or half its processors without one, each CPU at the reference speed (which overstates a slower CPU or SMT threads), and nothing has moved it, 0 when it is held by transcodeCores or learned.", nil, nil)
 	sourceDesc       = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: assumed (its CPU limit, or half its processors without one), ceiling (transcodeCores holds it below them, or transcodeSlots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
-	quotaDesc        = prometheus.NewDesc("jellyscale_transcode_capacity_quota_cores", "The CPU quota (cgroup v2 cpu.max) that bounds this worker, which an assumed start counts whole; 0 when none bounds it, and an assumed start is then half its processors.", nil, nil)
+	quotaDesc        = prometheus.NewDesc("jellyscale_transcode_capacity_quota_cores", "The CPUs that bound this worker, which an assumed start counts whole: its CPU quota (cgroup v2 cpu.max, bound quota) or its CPU set when that is smaller than the machine's CPUs (bound cpuset), whichever is less; 0 with bound none, and an assumed start is then half its processors.", []string{"bound"}, nil)
 	unreadableDesc   = prometheus.NewDesc("jellyscale_transcode_capacity_unreadable", "1 when this worker cannot read the kernel's scheduler figures and so learns nothing: its capacity stays what it started as.", nil, nil)
 	belowDearestDesc = prometheus.NewDesc("jellyscale_transcode_capacity_below_dearest_row", "1 when this worker's capacity is below the dearest row of the price table (4.0 cores), 0 when not.", nil, nil)
 	unhelpedDesc     = prometheus.NewDesc("jellyscale_transcode_unhelped_jobs_total", "Re-encodes of this worker that ran under 1.2 times real time and got no helper, counted once for each job and reason: lone_worker, helpers_off, no_room (no worker has the helper's cost free) or not_chunked (an HEVC or AV1 fallback, which is not cut into chunks); own_extraction counts a re-encode under real time beside the worker's own extraction, whether or not it got a helper. The capacity label is the source of the worker's capacity: assumed, ceiling or learned.", []string{"reason", "capacity"}, nil)
@@ -202,7 +202,7 @@ func (w *Worker) collectCapacity(ch chan<- prometheus.Metric) {
 	for _, name := range []string{sourceAssumed, sourceCeiling, sourceLearned} {
 		ch <- prometheus.MustNewConstMetric(sourceDesc, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[source == name], name)
 	}
-	ch <- prometheus.MustNewConstMetric(quotaDesc, prometheus.GaugeValue, w.quota())
+	ch <- prometheus.MustNewConstMetric(quotaDesc, prometheus.GaugeValue, w.quota(), w.bound())
 	ch <- prometheus.MustNewConstMetric(unreadableDesc, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[w.cannotLearn()])
 	ch <- prometheus.MustNewConstMetric(belowDearestDesc, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[w.belowDearest()])
 	for key, n := range w.unhelpedCounts() {

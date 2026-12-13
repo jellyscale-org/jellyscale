@@ -31,9 +31,9 @@ import (
 //
 //	type Kernel interface {
 //		Readable() error                    // nil when the scheduler's figures can be read; asked once, at the worker's start
-//		Allotment() float64                 // the CPUs the worker may use: cpu.max (fractional) when there is one, else GOMAXPROCS(0) (Go already folds the affinity into it), and never more than GOMAXPROCS(0)
+//		Allotment() float64                 // the CPUs the worker may use: cpu.max (fractional) or a CPU set smaller than the machine, whichever is less, else GOMAXPROCS(0), and never more than GOMAXPROCS(0)
 //		Demand(pids []int) (float64, error) // CPU-seconds per second those processes wanted over the last 10 s: on a CPU plus on a run queue
-//		Limited() bool                      // a cpu.max bounds the worker
+//		Bound() string                      // what bounds the allotment: quota (a cpu.max), cpuset (a CPU set smaller than the machine) or none
 //		Busiest(pid int) (float64, bool)    // the share of the last Demand's window the busiest thread of pid was runnable
 //	}
 //	Worker.Kernel Kernel                    // nil is the kernel's own figures; a test sets its own (fakeKernel, capacity_kernel_fake_test.go,
