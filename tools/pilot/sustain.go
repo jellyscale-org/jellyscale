@@ -308,12 +308,12 @@ await browser.close();
 // sustain runs one sizing run in one browser page, under clientCap cores
 // (a systemd-run scope's CPUQuota) when one is given. onStart is told the
 // driver's pid, so the caller can sample the client's CPU meanwhile.
-func (ref *player) sustain(ctx context.Context, cfg sustainConfig, clientCap float64, onStart func(pid int)) (sustainStats, string, error) {
-	page, err := ref.pageHTML()
+func sustainPlayback(ref *player, ctx context.Context, cfg sustainConfig, clientCap float64, onStart func(pid int)) (sustainStats, string, error) {
+	page, err := pageHTML(ref)
 	if err != nil {
 		return sustainStats{}, "", err
 	}
-	front, err := ref.front(page)
+	front, err := ref.Front(page)
 	if err != nil {
 		return sustainStats{}, "", err
 	}
@@ -330,7 +330,7 @@ func (ref *player) sustain(ctx context.Context, cfg sustainConfig, clientCap flo
 	runCtx, cancel := context.WithTimeout(ctx, steps+holds+2*time.Minute)
 	defer cancel()
 
-	configBody, err := json.Marshal(map[string]any{"front": front.URL, "browserDir": ref.browserDir, "sustain": cfg})
+	configBody, err := json.Marshal(map[string]any{"front": front.URL, "browserDir": ref.BrowserDir, "sustain": cfg})
 	if err != nil {
 		return sustainStats{}, "", err
 	}
@@ -351,7 +351,7 @@ func (ref *player) sustain(ctx context.Context, cfg sustainConfig, clientCap flo
 	command := exec.CommandContext(runCtx, args[0], args[1:]...)
 	var stdout, stderrTail strings.Builder
 	command.Stdout = &stdout
-	command.Stderr = &tailWriter{destination: &stderrTail, keep: 8192}
+	command.Stderr = &tailWriter{Destination: &stderrTail, Keep: 8192}
 	if err := command.Start(); err != nil {
 		return sustainStats{}, stderrTail.String(), fmt.Errorf("starting the reference player: %w", err)
 	}

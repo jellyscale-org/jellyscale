@@ -70,9 +70,9 @@ func probeSaturation(ctx context.Context, ref *player, set runOptions, token str
 	// More found by prefix than one device's playbacks: the first eight play.
 	ids = ids[:min(len(ids), perDevice)]
 	markers := []string{markerID(), markerID()}
-	stats, tail, err := ref.sustain(ctx, sustainConfig{
+	stats, tail, err := sustainPlayback(ref, ctx, sustainConfig{
 		ID: "saturation", TitleIDs: ids, Tokens: []string{token},
-		StepWaitMs: set.StepWait.Milliseconds(), StartTimeoutMs: startTimeoutMs(ref.timeout),
+		StepWaitMs: set.StepWait.Milliseconds(), StartTimeoutMs: startTimeoutMs(ref.Timeout),
 		MaxStreams: len(ids), HoldMs: set.SaturationHold.Milliseconds(), Markers: markers,
 	}, 0, func(int) {})
 	if err != nil {
