@@ -54,11 +54,13 @@ func TestASlowJobStaysCountedUnderTheSourceItHadWhenCounted(t *testing.T) {
 
 // An operator who set transcodeCores at or above the processors is told it is not counted, not asked to set it.
 func TestTheNoteOfAnAssumedStartDoesNotAskForTheCeilingTheOperatorSet(t *testing.T) {
-	if note := assumedNote(8); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
-		t.Errorf("a ceiling at or above the processors: %q", note)
-	}
-	if note := assumedNote(0); !strings.Contains(note, "set transcodeCores") {
-		t.Errorf("no ceiling: %q", note)
+	for _, limited := range []bool{false, true} {
+		if note := assumedNote(8, limited); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
+			t.Errorf("a ceiling at or above the CPUs, limited %v: %q", limited, note)
+		}
+		if note := assumedNote(0, limited); !strings.Contains(note, "set transcodeCores") {
+			t.Errorf("no ceiling, limited %v: %q", limited, note)
+		}
 	}
 }
 

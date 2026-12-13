@@ -38,11 +38,18 @@ func (k *osKernel) Readable() error {
 }
 
 func (k *osKernel) Allotment() float64 {
-	processors := float64(runtime.GOMAXPROCS(0))
-	if limit, ok := cgroupLimit(); ok {
-		return min(limit, processors)
+	limit, found := cgroupLimit()
+	cpus, _ := allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
+	return cpus
+}
+
+// allotmentOf is the CPUs a worker may use and whether a CPU quota is what bounds it: a cpu.max above the processors
+// bounds nothing, so that worker counts as one without a quota (half start, and its jobs' threads may lower it).
+func allotmentOf(processors, limit float64, found bool) (cpus float64, limited bool) {
+	if found && limit <= processors {
+		return limit, true
 	}
-	return processors
+	return processors, false
 }
 
 // cgroupLimit is the smallest cpu.max in the process's cgroup and its ancestors, in CPUs.
@@ -147,8 +154,9 @@ func runnable(threads [][]schedReading) (sum, busiest float64, ok bool) {
 }
 
 func (k *osKernel) Limited() bool {
-	_, found := cgroupLimit()
-	return found
+	limit, found := cgroupLimit()
+	_, limited := allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
+	return limited
 }
 
 func (k *osKernel) Busiest(pid int) (float64, bool) {

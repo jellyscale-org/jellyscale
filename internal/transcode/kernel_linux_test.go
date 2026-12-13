@@ -24,3 +24,25 @@ func TestRunnableIsTheSumAndTheBusiestThreadOverTheWindow(t *testing.T) {
 		t.Error("a process whose threads were read once has a window")
 	}
 }
+
+// A cpu.max at or below the processors is the allotment and a quota; one above them, or none, leaves the processors and no
+// quota, so that worker starts at half and its jobs' threads may lower it.
+func TestACPUMaxAboveTheProcessorsIsNoQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		processors, limit, want float64
+		found, limited          bool
+	}{
+		{"a limit below the processors", 4, 3, 3, true, true},
+		{"a fractional limit", 4, 3.5, 3.5, true, true},
+		{"a limit equal to the processors", 4, 4, 4, true, true},
+		{"a limit above the processors", 4, 64, 4, true, false},
+		{"no limit", 4, 0, 4, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if cpus, limited := allotmentOf(tc.processors, tc.limit, tc.found); cpus != tc.want || limited != tc.limited {
+				t.Errorf("allotmentOf(%v, %v, %v) = %v, %v; want %v, %v", tc.processors, tc.limit, tc.found, cpus, limited, tc.want, tc.limited)
+			}
+		})
+	}
+}

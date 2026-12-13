@@ -7,8 +7,8 @@ import (
 )
 
 // D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/transcoding.md),
-// and each worker advertises its capacity in those units. It starts from the CPUs it may use, each at the reference speed,
-// or from transcodeCores if that is fewer, and learns what it holds from the jobs it runs (capacity_learn.go,
+// and each worker advertises its capacity in those units. It starts from its CPU quota, each CPU at the reference speed,
+// half its processors when it has no quota, or transcodeCores if that is fewer, and learns what it holds from the jobs it runs (capacity_learn.go,
 // capacity_sampler.go). It measures nothing of its own: a benchmark at the start moved with the host's load and delayed the
 // row a rolling restart's replacement is waited for by.
 
@@ -23,12 +23,13 @@ const (
 )
 
 // start is the figure the worker begins from and where it comes from: transcodeCores when it is below the CPUs it may
-// use, else half of them (startFigure). transcodeSlots, which capacity learning leaves as it was, is that many cores.
+// use, else its whole CPU quota, else half its processors (startFigure). transcodeSlots, which capacity learning leaves as it was, is that many cores.
 func (w *Worker) start() (float64, string) {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots), sourceCeiling
 	}
-	return startFigure(w.kernel().Allotment(), w.Cores)
+	kernel := w.kernel()
+	return startFigure(kernel.Allotment(), w.Cores, kernel.Limited())
 }
 
 // most is the highest figure the worker may learn up to: the CPUs it may use, or an operator's ceiling below them.
@@ -74,7 +75,7 @@ func (w *Worker) SayCapacity() {
 	allotment := w.kernel().Allotment()
 	note := slotsNote(w.Cores, w.Slots, allotment)
 	if source == sourceAssumed {
-		note = assumedNote(w.Cores)
+		note = assumedNote(w.Cores, w.kernel().Limited())
 	}
 	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment))}
 	if note != "" {
@@ -89,11 +90,16 @@ func (w *Worker) SayCapacity() {
 
 // assumedNote is what the start line tells the operator of an assumed capacity. A transcodeCores that is set, and so at or
 // above the CPUs (below them it would hold the figure, source ceiling), is said not to be counted, rather than suggested.
-func assumedNote(ceiling float64) string {
-	if ceiling > 0 {
-		return "transcodeCores is at or above the processors, so it is not counted as written: the worker starts from its processors, each at the reference speed, and learns what it holds from its jobs"
+func assumedNote(ceiling float64, limited bool) string {
+	switch {
+	case ceiling > 0 && limited:
+		return "transcodeCores is at or above the CPU limit, so it is not counted as written: the worker starts from its CPU limit, each CPU at the reference speed, and learns what it holds from its jobs"
+	case ceiling > 0:
+		return "transcodeCores is at or above the processors, so it is not counted as written: the worker starts from half its processors, each at the reference speed, and learns what it holds from its jobs"
+	case limited:
+		return "the CPU limit is counted whole, each CPU at the reference speed, which overstates a slower CPU or SMT threads, until the worker's jobs show what it holds; set transcodeCores to cap it"
 	}
-	return "nothing limits it: each processor is counted at the reference speed, which overstates a slower CPU or SMT threads, until the worker's jobs show what it holds; set transcodeCores to cap it"
+	return "nothing limits it: half the processors are counted, each at the reference speed, until the worker's jobs show what it holds; set transcodeCores to cap it"
 }
 
 // slotsNote is what the start line tells the operator whose figure comes from transcodeSlots (which counts when transcodeCores

@@ -76,15 +76,20 @@ const (
 	voidProvisional = "provisional_price"
 )
 
-// startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else half the
-// CPUs it may use. Half is honest where each processor counted at the reference speed is not: a fresh 4-core older
-// worker would otherwise admit a 4K HDR re-encode that costs 3.2 reference cores and fall behind real time. The
-// worker learns up from its own jobs, to at most the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
-func startFigure(allotment, ceiling float64) (figure float64, source string) {
-	if ceiling > 0 && ceiling < allotment {
-		return ceiling, "ceiling"
+// startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else the whole of a
+// CPU quota, else half the CPUs it may use. A quota is what the operator gave the worker, and a job that wants more than
+// it is throttled into demand at the quota, which lowers the figure in seven samples. Without one, half is honest where
+// each processor counted at the reference speed is not: a fresh 4-core older worker would otherwise admit a 4K HDR
+// re-encode that costs 3.2 reference cores and fall behind real time. The worker learns up from its own jobs, to at most
+// the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
+func startFigure(allotment, ceiling float64, limited bool) (figure float64, source string) {
+	switch {
+	case ceiling > 0 && ceiling < allotment:
+		return ceiling, sourceCeiling
+	case limited:
+		return allotment, sourceAssumed
 	}
-	return allotment / 2, "assumed"
+	return allotment / 2, sourceAssumed
 }
 
 // streak is a run of consecutive samples that point the same way.
