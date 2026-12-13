@@ -122,10 +122,12 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 
 	var live bool
 	var because string
+	// moved_at is taken at the row write, after the row lock: a move that
+	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
 			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
 			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
-			moved_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN GREATEST($9::timestamptz, moved_at) ELSE moved_at END,
+			moved_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
 			made_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $4 ELSE made_ms END,
 			made_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $5 ELSE made_at END,
 			ended_because = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN '`+string(ConversionStopped)+`'
