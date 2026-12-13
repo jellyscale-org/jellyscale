@@ -483,6 +483,78 @@ func TestReadResumeTimesAndConfirmsFromTheResumedFrame(t *testing.T) {
 	}
 }
 
+// A cold extraction can outlast the runner's old collection window. With no
+// before-kill cues there is nothing to compare against, so the trial is
+// reported apart with the reason, never as a subtitle mismatch.
+func TestEmptyBeforeBaselineIsNotMeasured(t *testing.T) {
+	_, facts := recovered()
+	cases := []struct {
+		name, reported, want string
+	}{
+		{"the chosen track was never served", "not-served", "subtitle-baseline-not-served"},
+		{"Play offered no webvtt link", "no-subtitle-link", "subtitle-baseline-no-subtitle-link"},
+		{"the link served no cues", "", "subtitle-baseline-empty"},
+	}
+	for _, each := range cases {
+		out := stalledTimeline()
+		out.CuesBefore = nil
+		out.CueBaselineReason = each.reported
+		readResume(&out, window)
+		if out.CueUnmeasured != each.want {
+			t.Errorf("%s: unmeasured reason %q, want %q", each.name, out.CueUnmeasured, each.want)
+		}
+		got := classifyRecovery(out, "", facts)
+		if got.Kind != "apart" || got.Reason != each.want {
+			t.Errorf("%s: %+v, want apart %s, never a subtitle mismatch", each.name, got, each.want)
+		}
+	}
+}
+
+// The after-kill comparison is unchanged: once a baseline exists, a different
+// cue — or no cue covering the resumed frame — still fails as a mismatch.
+func TestRealMismatchAfterAValidBaselineStillFails(t *testing.T) {
+	_, facts := recovered()
+	cases := []struct {
+		name   string
+		change func(*recoverOutcome, *trialFacts)
+	}{
+		{"the after cue changed", func(out *recoverOutcome, _ *trialFacts) {
+			out.CuesAfter = []cueSpan{{StartMs: 40060, EndMs: 42000, Text: "different"}}
+		}},
+		{"the before set has no cue covering the frame", func(out *recoverOutcome, _ *trialFacts) {
+			out.CuesBefore = []cueSpan{{StartMs: 0, EndMs: 1000, Text: "elsewhere"}}
+		}},
+		{"the configured cue is absent", func(_ *recoverOutcome, facts *trialFacts) {
+			facts.SubtitleCue = "not in any cue"
+		}},
+	}
+	for _, each := range cases {
+		out := stalledTimeline()
+		facts := facts
+		each.change(&out, &facts)
+		readResume(&out, window)
+		if out.CueUnmeasured != "" {
+			t.Errorf("%s: a valid baseline read as unmeasured: %q", each.name, out.CueUnmeasured)
+		}
+		got := classifyRecovery(out, "", facts)
+		if got.Kind != "fail" || got.Reason != "subtitle-mismatch" {
+			t.Errorf("%s: %+v, want fail subtitle-mismatch", each.name, got)
+		}
+	}
+}
+
+// An unmeasured baseline must reach the published result by name, not become
+// "unknown" in the gate's sanitizer.
+func TestSubtitleBaselineReasonsReachTheResults(t *testing.T) {
+	for _, reason := range []string{
+		"subtitle-baseline-not-served", "subtitle-baseline-no-subtitle-link", "subtitle-baseline-empty",
+	} {
+		if got := sanitizeReason(reason); got != reason {
+			t.Errorf("reason %q published as %q, want itself", reason, got)
+		}
+	}
+}
+
 func TestRecoveryVerdictNeedsTenValidTrialsAllWithinTheGate(t *testing.T) {
 	ten := func(each time.Duration) []time.Duration {
 		var samples []time.Duration
