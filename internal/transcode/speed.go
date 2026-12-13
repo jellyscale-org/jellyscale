@@ -71,13 +71,16 @@ func (w *Worker) SayCapacity() {
 		return // No transcode store: no transcode, and no capacity.
 	}
 	cores, source := w.heldCapacity()
+	allotment := w.kernel().Allotment()
+	note := slotsNote(w.Cores, w.Slots, allotment)
 	if source == sourceAssumed {
-		w.Log.Info("transcode capacity", "cores", cores, "source", source, "processors", int(math.Ceil(cores)), "note", assumedNote(w.Cores))
-	} else if note := slotsNote(w.Cores, w.Slots, w.kernel().Allotment()); note != "" {
-		w.Log.Info("transcode capacity", "cores", cores, "source", source, "note", note)
-	} else {
-		w.Log.Info("transcode capacity", "cores", cores, "source", source)
+		note = assumedNote(w.Cores)
 	}
+	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment))}
+	if note != "" {
+		attrs = append(attrs, "note", note)
+	}
+	w.Log.Info("transcode capacity", attrs...)
 	if w.belowDearest() {
 		w.Log.Warn("transcode capacity below the dearest row", "cost", dearestRow, "cores", cores,
 			"note", "plays that cost more than its cores are refused or shared with a second worker")
