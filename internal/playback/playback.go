@@ -4,11 +4,13 @@
 package playback
 
 import (
+	"context"
 	"log/slog"
 	"regexp"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/transcode"
@@ -94,6 +96,20 @@ type Service struct {
 // silenceMs names the query parameter that holds the limit in milliseconds.
 func liveSQL(silenceMs int) string {
 	return "(ended_at IS NULL AND reported_at > now() - $" + strconv.Itoa(silenceMs) + "::bigint * interval '1 millisecond')"
+}
+
+// lockDevice serialises the reports and Plays of one device only: a report's
+// refresh of reported_at cannot land between a Play's count and its eviction.
+func lockDevice(ctx context.Context, tx pgx.Tx, deviceID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('playbacks of device ' || $1::uuid::text, 0))`, deviceID)
+	return err
+}
+
+// liveAtSQL is liveSQL against a clock read after lockDevice, not the
+// transaction's start: a transaction that waited for the lock judges the
+// playback at the time it got the lock. clockMs and silenceMs name its params.
+func liveAtSQL(clockMs, silenceMs int) string {
+	return "(ended_at IS NULL AND reported_at > $" + strconv.Itoa(clockMs) + "::timestamptz - $" + strconv.Itoa(silenceMs) + "::bigint * interval '1 millisecond')"
 }
 
 // silentEndSQL is when a playback that fell silent ended: its last report and the limit.

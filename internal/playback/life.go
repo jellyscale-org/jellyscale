@@ -64,27 +64,34 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	return endsSoon, nil
 }
 
-// report is Report's one transaction. The playback's row is held from the
-// first statement, so two reports of one playback land in the order the
-// database took them, and the place's time is read only once it is held.
+// report is Report's one transaction. The device lock comes before the row is
+// read, so a report cannot refresh a playback a Play is counting or evicting.
+// The clock is read after the lock too: now() is the transaction's start, which
+// can be before a lock wait and would move reported_at backwards.
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
 func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, *fellBehindEnd, *fallBehindNotice, *behindNotice, Refusal, error) {
+	if err := lockDevice(ctx, tx, deviceID); err != nil {
+		return "", "", nil, nil, nil, "", err
+	}
+	var clock time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
+		return "", "", nil, nil, nil, "", err
+	}
 	var move place.Move
 	var versionID string
 	var fileStart, lastPosition int64
 	var length *int64
 	var neverMoved, wasLive bool
-	var now time.Time
 	var plan []byte
 	var madeBefore *int64
 	var madeAtBefore *time.Time
 	var behindWarned *time.Time
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
-			length_ms, moved_at = started_at, `+liveSQL(3)+`, now(), plan, made_ms, made_at, behind_warned_at
+			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs()).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &now, &plan, &madeBefore, &madeAtBefore, &behindWarned)
+		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ended, "", nil, nil, nil, "", nil
 	}
@@ -108,7 +115,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var nearing, fellBehind bool
 	var behind *behindNotice
 	if wasLive {
-		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, now, madeBefore, madeAtBefore)
+		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, clock, madeBefore, madeAtBefore)
 		behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.endsSoon()
 	}
@@ -116,20 +123,20 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var live bool
 	var because string
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
-			reported_at = CASE WHEN `+liveSQL(8)+` THEN now() ELSE reported_at END,
-			position_ms = CASE WHEN `+liveSQL(8)+` AND $3 THEN $2 ELSE position_ms END,
-			moved_at = CASE WHEN `+liveSQL(8)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
-			made_ms = CASE WHEN `+liveSQL(8)+` AND $6 THEN $4 ELSE made_ms END,
-			made_at = CASE WHEN `+liveSQL(8)+` AND $6 THEN $5 ELSE made_at END,
-			ended_because = CASE WHEN `+liveSQL(8)+` AND $7 THEN '`+string(ConversionStopped)+`'
-				WHEN `+liveSQL(8)+` THEN NULL
+			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
+			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
+			moved_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN GREATEST($9::timestamptz, moved_at) ELSE moved_at END,
+			made_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $4 ELSE made_ms END,
+			made_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $5 ELSE made_at END,
+			ended_because = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN '`+string(ConversionStopped)+`'
+				WHEN `+liveAtSQL(9, 8)+` THEN NULL
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
-			ended_at = CASE WHEN `+liveSQL(8)+` AND $7 THEN now()
-				WHEN `+liveSQL(8)+` THEN NULL
+			ended_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN $9::timestamptz
+				WHEN `+liveAtSQL(9, 8)+` THEN NULL
 				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
-		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs()).Scan(&live, &because, &move.At)
+		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock).Scan(&live, &because, &move.At)
 	if err != nil {
 		return "", "", nil, nil, nil, "", err
 	}
