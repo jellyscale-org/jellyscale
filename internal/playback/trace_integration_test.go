@@ -22,7 +22,7 @@ import (
 // record beside their operator log line: the operator finds both by the
 // film's name and an approximate time, with the film, version, cause, moment
 // and the viewer's reason, and no shared log line for the same events names
-// the film. A failure past the retained seven days is unavailable.
+// the film. A failure past the retained seven days is not found.
 func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Trace Tracks (2004).mkv": subtitled(t)})
 	titleID := deploy.filmID("Trace Tracks")
@@ -120,14 +120,15 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 		t.Fatalf("at the ended moment the nearest is %+v, want the ended failure", nearest)
 	}
 
-	// A moment nine days back is older than retention itself: unavailable,
-	// never the nearest retained failure however far from the moment.
+	// A moment nine days back has no record of its own: the failures still
+	// inside retention are listed, without calling them the failures of that
+	// moment.
 	ancient, _, err := playbacks.Trace(ctx, pool, "Trace Tracks", ended.At.Add(-9*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ancient) != 0 {
-		t.Fatalf("a moment outside retention found %d failures: %+v", len(ancient), ancient)
+	if len(ancient) != 2 {
+		t.Fatalf("a moment outside retention found %d failures, want the two still kept: %+v", len(ancient), ancient)
 	}
 
 	// Eight days past, both are outside retention: unavailable, never a guess,

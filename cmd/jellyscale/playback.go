@@ -68,10 +68,13 @@ func runPlaybackTrace(args []string) {
 	if err != nil {
 		notDone(err)
 	}
+	keptFrom := retainedFrom.UTC().Format(time.RFC3339Nano)
 	if len(found) == 0 {
-		fmt.Printf("Unavailable: no refused or ended playback of %q is retained. Failures are kept from %s.\n",
-			*title, retainedFrom.UTC().Format(time.RFC3339Nano))
+		fmt.Printf("Unavailable: no refused or ended playback of %q is retained. Failures are kept from %s.\n", *title, keptFrom)
 		return
+	}
+	if at.Before(retainedFrom) {
+		fmt.Printf("Unavailable: nothing is retained at the moment asked for. Later failures of %q are available from %s.\n", *title, keptFrom)
 	}
 	fmt.Println("title\tyear\tversion\tkind\tcount\tfirst\tlast\tdelta\treason\taction\tcause\tfix")
 	for _, failure := range found {
