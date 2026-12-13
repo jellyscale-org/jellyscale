@@ -157,6 +157,24 @@ func TestALimitedWorkerStartedAtItsWholeQuotaLowersWhenItsJobIsTooSlow(t *testin
 	}
 }
 
+// A worker that starts at its whole quota learns down as far as one that starts at half: a quota of 16 whose 4K HDR
+// re-encode runs at the i5's 0.88x lowers to 2.35, below the dearest row, not to a quarter of 16 (4.0).
+func TestAWholeQuotaStartLearnsBelowTheDearestRow(t *testing.T) {
+	w := &Worker{Kernel: &fakeKernel{cpus: 16, limited: true}}
+	w.initCapacity()
+	tl := &sampleRun{e: w.capacity.estimator, now: learnEpoch}
+	tl.feed(samplesToLower, func(at time.Time) learnSample {
+		return learnSample{At: at, Allotment: 16, Limited: true, Demand: 16, Jobs: []learnJob{jobAt(3.2, i5)}}
+	})
+	if got := tl.e.Figure(); got >= dearestRow {
+		t.Fatalf("figure %v, want under the dearest row %v", got, dearestRow)
+	}
+	wantNear(t, "figure", tl.e.Figure(), heldBy(jobAt(3.2, i5)), 1e-9)
+	if got := w.least(); got != 2 {
+		t.Errorf("floor %v, want 2: a quarter of the half start", got)
+	}
+}
+
 // The unit and the lowering: seven consecutive counting samples of a CPU-bound worker whose jobs run under 1.2x, and not
 // six; the figure becomes the mean of the seven estimates, E = price x speed / 1.2. The i5's 0.88x on the 3.2 row is 2.35.
 func TestSevenSaturatedSamplesUnder1Point2LowerTheFigureToTheirMeanAndSixDoNot(t *testing.T) {

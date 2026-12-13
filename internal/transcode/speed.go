@@ -45,6 +45,16 @@ func (w *Worker) most() float64 {
 	return allotment
 }
 
+// least is the lowest figure the worker may learn down to: a quarter of its start, where a whole quota counts as half, as
+// for a worker without one, so that a quota of 16 can still learn below the dearest row.
+func (w *Worker) least() float64 {
+	start, source := w.start()
+	if source == sourceAssumed && w.kernel().Limited() {
+		start /= 2
+	}
+	return floorOfStart * start
+}
+
 // cores is the figure the worker starts from. What it holds now is in registered.
 func (w *Worker) cores() float64 {
 	figure, _ := w.start()
@@ -77,7 +87,7 @@ func (w *Worker) SayCapacity() {
 	if source == sourceAssumed {
 		note = assumedNote(w.Cores, w.kernel().Limited())
 	}
-	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment))}
+	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment)), "quota", w.quota()}
 	if note != "" {
 		attrs = append(attrs, "note", note)
 	}
@@ -99,7 +109,7 @@ func assumedNote(ceiling float64, limited bool) string {
 	case limited:
 		return "the CPU limit is counted whole, each CPU at the reference speed, which overstates a slower CPU or SMT threads, until the worker's jobs show what it holds; set transcodeCores to cap it"
 	}
-	return "nothing limits it: half the processors are counted, each at the reference speed, until the worker's jobs show what it holds; set transcodeCores to cap it"
+	return "no CPU limit at or below the processors bounds it: half the processors are counted, each at the reference speed, until the worker's jobs show what it holds; set transcodeCores to cap it"
 }
 
 // slotsNote is what the start line tells the operator whose figure comes from transcodeSlots (which counts when transcodeCores
@@ -110,6 +120,15 @@ func slotsNote(cores float64, slots int, allotment float64) string {
 		return ""
 	}
 	return "transcodeSlots counts as that many cores even above the processors, so learning starts there"
+}
+
+// quota is the CPU quota that bounds the worker, which an assumed start counts whole; 0 when none does and an assumed start
+// is half the processors.
+func (w *Worker) quota() float64 {
+	if !w.kernel().Limited() {
+		return 0
+	}
+	return w.kernel().Allotment()
 }
 
 // belowDearest says whether the capacity the worker counts is below the dearest row of the price table.

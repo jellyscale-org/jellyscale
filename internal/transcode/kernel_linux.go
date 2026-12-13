@@ -17,6 +17,10 @@ import (
 // CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
 // (docs/transcoding.md, the capacity measurement), so cpu.stat's throttled time is not added to it.
 type osKernel struct {
+	// cgroupFile and cgroupDir are where the process's cgroup is named and mounted: /proc/self/cgroup and /sys/fs/cgroup
+	// when empty.
+	cgroupFile, cgroupDir string
+
 	mu      sync.Mutex
 	history map[string][]schedReading
 	busiest map[int]float64 // Of the last Demand, by process.
@@ -38,9 +42,18 @@ func (k *osKernel) Readable() error {
 }
 
 func (k *osKernel) Allotment() float64 {
-	limit, found := cgroupLimit()
-	cpus, _ := allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
+	cpus, _ := k.quota()
 	return cpus
+}
+
+// quota is the CPUs the worker may use and whether a CPU quota is what bounds it.
+func (k *osKernel) quota() (cpus float64, limited bool) {
+	file, root := k.cgroupFile, k.cgroupDir
+	if file == "" {
+		file, root = "/proc/self/cgroup", cgroupRoot
+	}
+	limit, found := cgroupLimit(file, root)
+	return allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
 }
 
 // allotmentOf is the CPUs a worker may use and whether a CPU quota is what bounds it: a cpu.max above the processors
@@ -52,9 +65,9 @@ func allotmentOf(processors, limit float64, found bool) (cpus float64, limited b
 	return processors, false
 }
 
-// cgroupLimit is the smallest cpu.max in the process's cgroup and its ancestors, in CPUs.
-func cgroupLimit() (limit float64, found bool) {
-	own, err := os.ReadFile("/proc/self/cgroup")
+// cgroupLimit is the smallest cpu.max in the cgroup that file names, under root, and its ancestors, in CPUs.
+func cgroupLimit(file, root string) (limit float64, found bool) {
+	own, err := os.ReadFile(file)
 	if err != nil {
 		return 0, false
 	}
@@ -62,11 +75,11 @@ func cgroupLimit() (limit float64, found bool) {
 	if !ok {
 		return 0, false
 	}
-	for dir := filepath.Join(cgroupRoot, path); strings.HasPrefix(dir, cgroupRoot); dir = filepath.Dir(dir) {
+	for dir := filepath.Join(root, path); strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
 		if cpus, ok := readCPUMax(filepath.Join(dir, "cpu.max")); ok && (!found || cpus < limit) {
 			limit, found = cpus, true
 		}
-		if dir == cgroupRoot {
+		if dir == root {
 			break
 		}
 	}
@@ -154,8 +167,7 @@ func runnable(threads [][]schedReading) (sum, busiest float64, ok bool) {
 }
 
 func (k *osKernel) Limited() bool {
-	limit, found := cgroupLimit()
-	_, limited := allotmentOf(float64(runtime.GOMAXPROCS(0)), limit, found)
+	_, limited := k.quota()
 	return limited
 }
 
