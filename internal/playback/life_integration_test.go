@@ -51,6 +51,40 @@ func TestAReportSaysThatThePlaybackEndedAndWhy(t *testing.T) {
 		http.StatusUnauthorized, "not-signed-in", "sign-in")
 }
 
+// At the cap, a ninth Play ends the playback whose last report is oldest, not
+// the one that started first: a long film with a recent report survives a newer
+// playback that has gone quiet. Report times are set directly, so no check
+// depends on how long the runner takes between Plays.
+func TestANinthPlayEndsTheLeastRecentlyReportedPlayback(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Short Tide (2004).mkv": clip(t, ".mkv", "red", 180)})
+	play := map[string]any{"titleId": deploy.filmID("Short Tide"), "device": phone()}
+	longRunning := deploy.played(deploy.credential, play)
+	silent := deploy.played(deploy.credential, play)
+	deploy.sql(`UPDATE playbacks SET reported_at = now() - interval '10 seconds' WHERE id = $1::uuid`, silent.ID)
+	if got := deploy.report(deploy.credential, longRunning.ID, 0); got.status != http.StatusNoContent {
+		t.Fatalf("keeping the long-running playback live: %d %s", got.status, got.body)
+	}
+	var others []playback
+	for range 6 {
+		others = append(others, deploy.played(deploy.credential, play))
+	}
+	ninth := deploy.played(deploy.credential, play)
+
+	wantRefused(t, "the silent playback", deploy.report(deploy.credential, silent.ID, 0),
+		http.StatusGone, "playback-ended", "play-again")
+	wantLive := func(what string, id string) {
+		t.Helper()
+		if got := deploy.report(deploy.credential, id, 0); got.status != http.StatusNoContent {
+			t.Errorf("%s after the ninth Play: %d %s", what, got.status, got.body)
+		}
+	}
+	wantLive("the long-running playback", longRunning.ID)
+	for _, one := range others {
+		wantLive("a playback that was still reporting", one.ID)
+	}
+	wantLive("the ninth playback", ninth.ID)
+}
+
 // Criterion 3 and 4. A playback lives while its app reports, through a long
 // pause with no request for the film and a seek after it. Once the app falls
 // silent long enough it has ended for good: its link and its reports are

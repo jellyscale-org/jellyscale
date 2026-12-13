@@ -148,7 +148,7 @@ func TestAFailedLinkFetchDoesNotPublishItsSecret(t *testing.T) {
 	server := probeServer(&rev.revoked, http.StatusGone)
 	defer server.Close()
 	api := newClient(server.URL)
-	api.http = &http.Client{
+	api.HTTP = &http.Client{
 		Transport:     closedLinkTransport{base: http.DefaultTransport, address: closed},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       5 * time.Second,

@@ -343,17 +343,17 @@ func runGates(ctx context.Context, set runOptions) error {
 	}
 	refusalVocabulary = vocabulary
 	ref := &player{
-		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
+		Target: set.Target, BrowserDir: set.BrowserDir, HLSPath: set.HLSPath, Timeout: set.Timeout,
 	}
 	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") || (set.wants("g5") && set.Saturation) {
-		if err := ref.checkBrowserTools(ctx); err != nil {
+		if err := ref.CheckBrowserTools(ctx); err != nil {
 			return err
 		}
 	}
 
 	signInCtx, cancelSignIns := context.WithTimeout(ctx, set.SignInWait)
 	var token string
-	token, err = api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
+	token, err = api.EnsureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
 	cancelSignIns()
 	if err != nil {
 		return fmt.Errorf("signing in: %w", err)
@@ -366,7 +366,7 @@ func runGates(ctx context.Context, set runOptions) error {
 			return fmt.Errorf("the resume gate needs a second device: give --token-file-b FILE")
 		}
 		signInCtx, cancelB := context.WithTimeout(ctx, set.SignInWait)
-		tokenB, err = api.ensureToken(signInCtx, set.TokenFileB, set.ApproverFile, "Pilot B")
+		tokenB, err = api.EnsureToken(signInCtx, set.TokenFileB, set.ApproverFile, "Pilot B")
 		cancelB()
 		if err != nil {
 			return fmt.Errorf("signing in the second device: %w", err)
@@ -380,7 +380,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	if set.wants("g2") {
 		for index, path := range set.ExtraTokenFiles {
 			signInCtx, cancelExtra := context.WithTimeout(ctx, set.SignInWait)
-			extra, err := api.ensureToken(signInCtx, path, set.ApproverFile, fmt.Sprintf("Pilot S%d", index+1))
+			extra, err := api.EnsureToken(signInCtx, path, set.ApproverFile, fmt.Sprintf("Pilot S%d", index+1))
 			cancelExtra()
 			if err != nil {
 				return fmt.Errorf("signing in sustain device %d: %w", index+1, err)
@@ -392,7 +392,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	var otherToken string
 	if set.wants("g5") && set.OtherToken != "" {
 		signInCtx, cancelOther := context.WithTimeout(ctx, set.SignInWait)
-		otherToken, err = api.ensureToken(signInCtx, set.OtherToken, set.OtherApprover, "Pilot Other")
+		otherToken, err = api.EnsureToken(signInCtx, set.OtherToken, set.OtherApprover, "Pilot Other")
 		cancelOther()
 		if err != nil {
 			return fmt.Errorf("signing in the second person: %w", err)
@@ -418,7 +418,7 @@ func runGates(ctx context.Context, set runOptions) error {
 		}
 	}
 
-	films, err := api.films(ctx, token)
+	films, err := api.Films(ctx, token)
 	if err != nil {
 		return err
 	}
@@ -569,7 +569,7 @@ func runGates(ctx context.Context, set runOptions) error {
 		rep.Checks = append(rep.Checks, originalsCheck(set.FilmsDir, before, func() (map[string]fileState, error) {
 			return snapshotOriginals(set.FilmsDir)
 		}))
-		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, api.answerBodies(), api.refusalBodies(), credentials, titleNames))
+		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, api.AnswerBodies(), api.RefusalBodies(), credentials, titleNames))
 	}
 
 	if err := rep.write(set.Out); err != nil {

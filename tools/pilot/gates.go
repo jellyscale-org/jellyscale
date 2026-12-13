@@ -42,8 +42,8 @@ func runStartupGate(ctx context.Context, api *client, ref *player, set runOption
 
 	directID := titleIDs[set.Direct]
 	warm := newGate("g1-direct", "G1 direct play (warm)", millis(2000))
-	directJobs := makeJobs("direct", set.Starts, extraWarmup, directID, token, ref.timeout)
-	outcomes, tail, err := ref.play(ctx, directJobs)
+	directJobs := makeJobs("direct", set.Starts, extraWarmup, directID, token, ref.Timeout)
+	outcomes, tail, err := ref.Play(ctx, directJobs)
 	if err != nil {
 		return nil, scanTexts, err
 	}
@@ -59,10 +59,10 @@ func runStartupGate(ctx context.Context, api *client, ref *player, set runOption
 	coldJobs := make([]playJob, 0, len(coldIDs))
 	for index, titleID := range coldIDs {
 		coldJobs = append(coldJobs, playJob{
-			ID: fmt.Sprintf("cold-%d", index), TitleID: titleID, Token: token, TimeoutMs: startTimeoutMs(ref.timeout),
+			ID: fmt.Sprintf("cold-%d", index), TitleID: titleID, Token: token, TimeoutMs: startTimeoutMs(ref.Timeout),
 		})
 	}
-	outcomes, tail, err = ref.play(ctx, coldJobs)
+	outcomes, tail, err = ref.Play(ctx, coldJobs)
 	if err != nil {
 		return nil, scanTexts, err
 	}
@@ -72,8 +72,8 @@ func runStartupGate(ctx context.Context, api *client, ref *player, set runOption
 
 	conversionID := titleIDs[set.Conversion]
 	warmed := newGate("g1-warm-conversion", "G1 warm conversion (reported, no gate)", nil)
-	conversionJobs := makeJobs("conversion", set.Starts, extraWarmup, conversionID, token, ref.timeout)
-	outcomes, tail, err = ref.play(ctx, conversionJobs)
+	conversionJobs := makeJobs("conversion", set.Starts, extraWarmup, conversionID, token, ref.Timeout)
+	outcomes, tail, err = ref.Play(ctx, conversionJobs)
 	if err != nil {
 		return nil, scanTexts, err
 	}
@@ -136,7 +136,7 @@ func runResumeGate(ctx context.Context, api *client, ref *player, set runOptions
 	titleID := titleIDs[set.ResumeTitle]
 	var lastAcked int64 = -1
 	for trial := 0; trial < set.ResumeTrials; trial++ {
-		started, reason, _, err := api.play(ctx, tokenA, titleID, nil, []string{"file", "hls"})
+		started, reason, _, err := api.Play(ctx, tokenA, titleID, nil, []string{"file", "hls"})
 		if err != nil {
 			return gate.row(), scanTexts, err
 		}
@@ -162,23 +162,23 @@ func runResumeGate(ctx context.Context, api *client, ref *player, set runOptions
 				positionMs = high
 			}
 		}
-		reportReason, status, err := api.report(ctx, tokenA, started.ID, positionMs, true)
+		reportReason, status, err := api.Report(ctx, tokenA, started.ID, positionMs, true)
 		if err != nil {
-			api.end(ctx, tokenA, started.ID)
+			api.End(ctx, tokenA, started.ID)
 			return gate.row(), scanTexts, err
 		}
 		if status != 204 {
 			gate.fail("a-report-" + refusalOr(reportReason, status))
-			api.end(ctx, tokenA, started.ID)
+			api.End(ctx, tokenA, started.ID)
 			continue
 		}
 		lastAcked = positionMs
 
-		outcomes, tail, err := ref.play(ctx, []playJob{{
-			ID: fmt.Sprintf("resume-%d", trial), TitleID: titleID, Token: tokenB, TimeoutMs: startTimeoutMs(ref.timeout),
+		outcomes, tail, err := ref.Play(ctx, []playJob{{
+			ID: fmt.Sprintf("resume-%d", trial), TitleID: titleID, Token: tokenB, TimeoutMs: startTimeoutMs(ref.Timeout),
 		}})
 		scanTexts = append(scanTexts, tail)
-		api.end(ctx, tokenA, started.ID)
+		api.End(ctx, tokenA, started.ID)
 		if err != nil {
 			return gate.row(), scanTexts, err
 		}
