@@ -217,9 +217,9 @@ func (service *Service) drainFailures() {
 // Trace finds the failures of the titles named title nearest to at, up to
 // five distinct failures, among those still retained: Keep after the failure,
 // as playback records are kept. retainedFrom is that window's start on the
-// database's clock. A moment before it finds nothing: the failure is
-// unavailable, never guessed at from the nearest retained record however far
-// away that is. Titles are matched as the catalogue matches them — folded,
+// database's clock. A moment before it has no record of its own: the failures
+// kept after the window's start are listed, not guessed at as the failure at
+// the moment asked for. Titles are matched as the catalogue matches them — folded,
 // without accents, capitals or punctuation — all titles of that name
 // together. Titles are the collection's, read here only to name the film the
 // recorded failure was of.
@@ -229,8 +229,11 @@ func Trace(ctx context.Context, pool *pgxpool.Pool, title string, at time.Time) 
 		return nil, time.Time{}, err
 	}
 	retainedFrom = now.Add(-Keep)
+	// A moment before retention has no record of its own, but the failures
+	// kept after it are still the film's: list those, so the operator can see
+	// what is available instead of only being told the asked moment is gone.
 	if at.Before(retainedFrom) {
-		return nil, retainedFrom, nil
+		at = retainedFrom
 	}
 	ids, err := titlesNamed(ctx, pool, title)
 	if err != nil || len(ids) == 0 {
