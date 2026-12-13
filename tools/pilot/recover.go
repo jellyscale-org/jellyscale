@@ -7,8 +7,10 @@
 // every stall after the first frame (from waiting to playing), and every
 // frame presented from the announcement on, with its media time, the
 // element's time, the decoded audio and the enabled sound tracks then, and
-// the subtitle's cues before and after the kill. The runner, not the page,
-// decides what the timeline means, including which frame ends a stall.
+// the subtitle's cues before and after the kill. The before-cues are taken
+// only once the chosen subtitle track is served, within a bounded wait. The
+// runner, not the page, decides what the timeline means, including which
+// frame ends a stall.
 package main
 
 import (
@@ -94,10 +96,15 @@ type recoverOutcome struct {
 	// The subtitle's cues near the recorded frames, before the kill and as
 	// served after it, and the offsets that put cue and media times on the
 	// version's clock.
-	CuesBefore    []cueSpan `json:"cuesBefore"`
-	CuesAfter     []cueSpan `json:"cuesAfter"`
-	FileStartMs   float64   `json:"fileStartMs"`
-	StreamStartMs float64   `json:"streamStartMs"`
+	CuesBefore []cueSpan `json:"cuesBefore"`
+	CuesAfter  []cueSpan `json:"cuesAfter"`
+	// CueBaselineReason is the page's reason when it could not collect a
+	// before-kill baseline: "not-served" when the bounded wait for the
+	// chosen subtitle track ran out, "no-subtitle-link" when Play offered
+	// none. Empty when cuesBefore holds cues.
+	CueBaselineReason string  `json:"cuesBeforeReason"`
+	FileStartMs       float64 `json:"fileStartMs"`
+	StreamStartMs     float64 `json:"streamStartMs"`
 	// The rest the runner fills from the frame that ends the stall after the
 	// kill (readResume). AudioLanguages are the languages of the sound tracks the media element
 	// had enabled at the resumed frame (Chromium lists them with the
@@ -109,6 +116,9 @@ type recoverOutcome struct {
 	CueText        string   `json:"-"`
 	CueCovers      bool     `json:"-"`
 	CueMatches     bool     `json:"-"`
+	// CueUnmeasured is the not-measured reason when no before-kill baseline
+	// was collected; an empty baseline is never read as a mismatch.
+	CueUnmeasured string `json:"-"`
 }
 
 // recoverReady is the driver's ready line: the playback the kill must find.
@@ -165,7 +175,7 @@ window.pilotRecover = async function pilotRecover(job) {
   });
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clock = (at) => performance.timeOrigin + at;
-  const out = { id: job.id, reason: "", stalls: [], frames: [], fatal: "", ended: false, killAt: 0 };
+  const out = { id: job.id, reason: "", stalls: [], frames: [], fatal: "", ended: false, killAt: 0, cuesBeforeReason: "" };
   let hls = null;
   let playback = null;
   let firstFrameAt = 0;
@@ -190,6 +200,17 @@ window.pilotRecover = async function pilotRecover(job) {
       await wait(500);
     }
     return [];
+  };
+  // A cold in-file extraction may take far longer than a fixed handful of
+  // retries: wait, bounded by the trial's own timeout, until the chosen
+  // subtitle track actually serves cues, then take the before-kill baseline.
+  const awaitBeforeCues = async (link, budgetMs) => {
+    const deadline = performance.now() + budgetMs;
+    while (performance.now() < deadline) {
+      const cues = await fetchCues(link, 1);
+      if (cues.length) return { cues, reason: "" };
+    }
+    return { cues: [], reason: "not-served" };
   };
   // Version time (ms) of a cue's time and of the media element's time.
   const cueVersionMs = (ms) => (playback.fileStartMs || 0) + ms;
@@ -220,7 +241,11 @@ window.pilotRecover = async function pilotRecover(job) {
     if (playback.lengthMs && job.startMs + 60000 > playback.lengthMs) { out.reason = "film-too-short"; await cleanup(); return out; }
     if (!window.Hls) { out.reason = "hls-unavailable"; await cleanup(); return out; }
     const subtitleSent = (playback.subtitles || []).find((each) => each.delivery === "webvtt" && each.link);
-    const cuesBefore = subtitleSent ? await fetchCues(subtitleSent.link, 8) : [];
+    // The baseline is taken only after the chosen track is served, and long
+    // before the player announces readiness for the kill.
+    const before = subtitleSent ? await awaitBeforeCues(subtitleSent.link, job.timeoutMs) : { cues: [], reason: "no-subtitle-link" };
+    const cuesBefore = before.cues;
+    out.cuesBeforeReason = before.reason;
 
     hls = new Hls();
     hls.on(Hls.Events.ERROR, (event, data) => { if (data && data.fatal) { out.fatal = data.details || data.type || "fatal"; onFatal(); } });

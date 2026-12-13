@@ -63,6 +63,8 @@ var pilotReasons = map[string]bool{
 	"buffer-covered": true, "kill-not-needed": true, "frontier-not-reached": true,
 	"stalled-before-kill": true, "film-too-short": true, "frontier-wait": true,
 	"stall-unmeasured": true, "seek-or-jump": true,
+	"subtitle-baseline-not-served": true, "subtitle-baseline-no-subtitle-link": true,
+	"subtitle-baseline-empty": true,
 	// The sustain gate's own codes.
 	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true, "fatal": true,
 	"warm": true, "copy": true, "never-started": true, "made-before": true, "cached-start": true,
