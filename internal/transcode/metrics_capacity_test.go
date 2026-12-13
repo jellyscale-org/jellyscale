@@ -99,13 +99,12 @@ func TestTheStartLineSaysSlotsAboveTheProcessorsCountAsWritten(t *testing.T) {
 }
 
 // /metrics tells a whole start from a half one: the quota gauge is the quota or CPU set that bounds the worker, 0 without
-// one, while all read cores 8 and source assumed; its label says which bounds it.
+// one, while all read cores 8 and source assumed. Its series has no label, as before a CPU set counted.
 func TestTheQuotaGaugeTellsAWholeQuotaStartFromAHalfStart(t *testing.T) {
 	for _, tc := range []struct {
 		kernel *fakeKernel
 		quota  float64
-		bound  string
-	}{{&fakeKernel{cpus: 8, bound: boundQuota}, 8, "quota"}, {&fakeKernel{cpus: 8, bound: boundCPUSet}, 8, "cpuset"}, {&fakeKernel{cpus: 16}, 0, "none"}} {
+	}{{&fakeKernel{cpus: 8, bound: boundQuota}, 8}, {&fakeKernel{cpus: 8, bound: boundCPUSet}, 8}, {&fakeKernel{cpus: 16}, 0}} {
 		ch := make(chan prometheus.Metric, 64)
 		(&Worker{Kernel: tc.kernel}).collectCapacity(ch)
 		close(ch)
@@ -119,8 +118,8 @@ func TestTheQuotaGaugeTellsAWholeQuotaStartFromAHalfStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			found = true
-			if got, bound := out.Gauge.GetValue(), out.GetLabel()[0].GetValue(); got != tc.quota || bound != tc.bound {
-				t.Errorf("%v CPUs, bound %q: quota gauge %v, bound %q; want %v, %q", tc.kernel.cpus, tc.kernel.bound, got, bound, tc.quota, tc.bound)
+			if got := out.Gauge.GetValue(); got != tc.quota || len(out.GetLabel()) != 0 {
+				t.Errorf("%v CPUs, bound %q: quota gauge %v, labels %v; want %v and none", tc.kernel.cpus, tc.kernel.bound, got, out.GetLabel(), tc.quota)
 			}
 		}
 		if !found {

@@ -13,15 +13,17 @@ import (
 	"time"
 )
 
-// osKernel reads cgroup v2's cpu.max and cpuset.cpus.effective and each thread's scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a
-// CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
+// osKernel reads cgroup v2's cpu.max, the process's CPU affinity against the machine's online CPUs, and each thread's
+// scheduler accounting (/proc/<pid>/task/<tid>/schedstat: time on a CPU and time on a run queue, in nanoseconds). The run-queue time already includes the time a cgroup throttles a thread
 // (docs/transcoding.md, the capacity measurement), so cpu.stat's throttled time is not added to it.
 type osKernel struct {
 	// cgroupFile and cgroupDir are where the process's cgroup is named and mounted: /proc/self/cgroup and /sys/fs/cgroup
 	// when empty. onlineFile lists the machine's CPUs, /sys/devices/system/cpu/online when empty: sysfs shows the host's
-	// CPUs inside a container too. processors is the CPUs Go may run on, GOMAXPROCS when 0.
+	// CPUs inside a container too. processors is the CPUs Go may run on, GOMAXPROCS when 0; affinity is the CPUs the
+	// process may run on, runtime.NumCPU when 0.
 	cgroupFile, cgroupDir, onlineFile string
 	processors                        float64
+	affinity                          int
 
 	mu      sync.Mutex
 	history map[string][]schedReading
@@ -51,7 +53,7 @@ func (k *osKernel) Allotment() float64 {
 // allotment is the CPUs the worker may use and what bounds them: a CPU quota, a CPU set smaller than the machine, or
 // neither ("").
 func (k *osKernel) allotment() (cpus float64, bound string) {
-	file, root, online, processors := k.cgroupFile, k.cgroupDir, k.onlineFile, k.processors
+	file, root, online, processors, affinity := k.cgroupFile, k.cgroupDir, k.onlineFile, k.processors, k.affinity
 	if file == "" {
 		file, root = "/proc/self/cgroup", cgroupRoot
 	}
@@ -61,22 +63,23 @@ func (k *osKernel) allotment() (cpus float64, bound string) {
 	if processors == 0 {
 		processors = float64(runtime.GOMAXPROCS(0))
 	}
-	limit, found := cgroupLimit(file, root)
-	cpuset := 0
-	if dir, ok := ownCgroup(file, root); ok {
-		cpuset = cpuCount(filepath.Join(dir, "cpuset.cpus.effective")) // Effective already holds the ancestors' sets.
+	if affinity == 0 {
+		// Go reads it from sched_getaffinity at start, which a cgroup's cpuset (v1 or v2), the static CPU manager and
+		// taskset all narrow.
+		affinity = runtime.NumCPU()
 	}
-	return allotmentOf(processors, limit, found, cpuset, cpuCount(online))
+	limit, found := cgroupLimit(file, root)
+	return allotmentOf(processors, limit, found, affinity, cpuCount(online))
 }
 
-// allotmentOf is the CPUs a worker may use and what bounds them. A CPU set smaller than the machine bounds it, as the
-// kernel's static CPU manager gives a pod whole CPUs and no cpu.max. A cpu.max at or below that, or the processors,
-// bounds it instead; the smaller wins, the quota on a tie. A cpu.max above the processors bounds nothing, so that worker
+// allotmentOf is the CPUs a worker may use and what bounds them. A CPU set (the process's affinity) smaller than the
+// machine bounds it, as Kubernetes' static CPU manager gives a pod whole CPUs and may set no cpu.max. A cpu.max at or
+// below that, or the processors, bounds it instead; the smaller wins, the quota on a tie. A cpu.max above the processors bounds nothing, so that worker
 // counts as one without a bound (half start, and its jobs' threads may lower it).
-func allotmentOf(processors, limit float64, found bool, cpuset, machine int) (cpus float64, bound string) {
+func allotmentOf(processors, limit float64, found bool, affinity, machine int) (cpus float64, bound string) {
 	cpus, bound = processors, boundNone
-	if cpuset > 0 && cpuset < machine {
-		cpus, bound = min(float64(cpuset), processors), boundCPUSet
+	if affinity > 0 && affinity < machine {
+		cpus, bound = min(float64(affinity), processors), boundCPUSet
 	}
 	if found && limit <= cpus {
 		cpus, bound = limit, boundQuota
@@ -84,23 +87,17 @@ func allotmentOf(processors, limit float64, found bool, cpuset, machine int) (cp
 	return cpus, bound
 }
 
-// ownCgroup is the directory, under root, of the cgroup that file names.
-func ownCgroup(file, root string) (string, bool) {
-	own, err := os.ReadFile(file)
-	if err != nil {
-		return "", false
-	}
-	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
-	return filepath.Join(root, path), ok
-}
-
 // cgroupLimit is the smallest cpu.max in the cgroup that file names, under root, and its ancestors, in CPUs.
 func cgroupLimit(file, root string) (limit float64, found bool) {
-	own, ok := ownCgroup(file, root)
+	own, err := os.ReadFile(file)
+	if err != nil {
+		return 0, false
+	}
+	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
 	if !ok {
 		return 0, false
 	}
-	for dir := own; strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
+	for dir := filepath.Join(root, path); strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
 		if cpus, ok := readCPUMax(filepath.Join(dir, "cpu.max")); ok && (!found || cpus < limit) {
 			limit, found = cpus, true
 		}

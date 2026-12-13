@@ -60,7 +60,7 @@ type learnJob struct {
 type learnSample struct {
 	At         time.Time
 	Allotment  float64 // CPUs the worker may use.
-	Limited    bool    // A CPU quota or CPU set bounds the worker; without one, the allotment is every processor.
+	Quota      bool    // A CPU quota bounds the worker, whose throttling shows as demand at it.
 	Demand     float64 // CPU-seconds per second its transcode ffmpeg processes wanted: on a CPU plus on a run queue.
 	Jobs       []learnJob
 	JobEnded   bool // A job ended in the window.
@@ -214,10 +214,11 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 		price += job.Price
 		held += job.Price * job.Speed / admissionBound
 	}
-	// Without a CPU quota or restricted set the allotment is every processor, which a worker's ffmpeg may never want 0.9 of, so a slow job
-	// counts too when each slow job's own busiest thread was runnable for most of the window: a job that waits on its input
-	// or store is blocked, not runnable, whatever its neighbours do. A worker with a quota keeps the demand alone.
-	starved := slow && !cpuBound && !s.Limited && slowJobsStarved(jobs)
+	// Without a CPU quota the allotment may be CPUs that others share, which a worker's ffmpeg may never want 0.9 of, so a
+	// slow job counts too when each slow job's own busiest thread was runnable for most of the window: a job that waits on
+	// its input or store is blocked, not runnable, whatever its neighbours do. A CPU set, even one of its own, keeps this
+	// rule: busy neighbours on a shared set take CPU without raising the demand. A worker with a quota keeps the demand alone.
+	starved := slow && !cpuBound && !s.Quota && slowJobsStarved(jobs)
 	cpuBound = cpuBound || starved
 	switch {
 	case slow && !cpuBound:

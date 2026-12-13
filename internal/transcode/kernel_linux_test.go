@@ -59,22 +59,23 @@ func TestTheSmallerOfAQuotaAndARestrictedCPUSetBoundsTheWorker(t *testing.T) {
 	}
 }
 
-// The kernel reads a cgroup tree: a cpu.max from the process's cgroup and its ancestors, and its effective CPU set against
-// the machine's online CPUs. A static CPU manager's pod has a set of whole CPUs and cpu.max "max"; that set bounds it.
+// The kernel reads a cgroup tree for a cpu.max of the process's cgroup and its ancestors, and counts its CPU affinity
+// against the machine's online CPUs. A static CPU manager's pod may have a set of whole CPUs and cpu.max "max"; that set
+// bounds it, as does taskset or a cgroup v1 cpuset, which narrow the affinity the same way.
 func TestTheKernelCountsAQuotaOrARestrictedCPUSetAsTheWorkersBound(t *testing.T) {
 	for _, tc := range []struct {
-		name, cpuMax, cpuset string // cpuset "" writes no cpuset.cpus.effective.
-		cpus                 float64
-		bound                string
+		name, cpuMax string
+		affinity     int
+		cpus         float64
+		bound        string
 	}{
-		{"a restricted set only", "max 100000", "2-3,8", 3, boundCPUSet},
-		{"a quota only", "250000 100000", "0-11", 2.5, boundQuota},
-		{"a quota below a restricted set", "150000 100000", "1,6-7", 1.5, boundQuota},
-		{"a restricted set below a quota", "350000 100000", "1,6-7", 3, boundCPUSet},
-		{"neither", "max 100000", "", 12, boundNone},
-		{"a set of every CPU", "max 100000", "0-11", 12, boundNone},
-		{"half a CPU", "50000 100000", "", 0.5, boundQuota},
-		{"a thousand CPUs", "100000000 100000", "", 12, boundNone},
+		{"a restricted set only", "max 100000", 3, 3, boundCPUSet},
+		{"a quota only", "250000 100000", 12, 2.5, boundQuota},
+		{"a quota below a restricted set", "150000 100000", 3, 1.5, boundQuota},
+		{"a restricted set below a quota", "350000 100000", 3, 3, boundCPUSet},
+		{"neither: an affinity of every CPU", "max 100000", 12, 12, boundNone},
+		{"half a CPU", "50000 100000", 12, 0.5, boundQuota},
+		{"a thousand CPUs", "100000000 100000", 12, 12, boundNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -83,16 +84,13 @@ func TestTheKernelCountsAQuotaOrARestrictedCPUSetAsTheWorkersBound(t *testing.T)
 			if err := os.MkdirAll(group, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			files := map[string]string{own: "0::/worker\n", filepath.Join(group, "cpu.max"): tc.cpuMax + "\n", filepath.Join(dir, "online"): "0-11\n"}
-			if tc.cpuset != "" {
-				files[filepath.Join(group, "cpuset.cpus.effective")] = tc.cpuset + "\n"
-			}
+			files := map[string]string{own: "0::/worker\n", filepath.Join(group, "cpu.max"): tc.cpuMax + "\n", filepath.Join(dir, "online"): "0,1-5,6-11\n"}
 			for file, text := range files {
 				if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			k := &osKernel{cgroupFile: own, cgroupDir: filepath.Join(dir, "fs"), onlineFile: filepath.Join(dir, "online"), processors: 12}
+			k := &osKernel{cgroupFile: own, cgroupDir: filepath.Join(dir, "fs"), onlineFile: filepath.Join(dir, "online"), processors: 12, affinity: tc.affinity}
 			if cpus, bound := k.Allotment(), k.Bound(); cpus != tc.cpus || bound != tc.bound {
 				t.Errorf("Allotment(), Bound() = %v, %q; want %v, %q", cpus, bound, tc.cpus, tc.bound)
 			}

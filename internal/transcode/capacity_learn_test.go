@@ -144,7 +144,7 @@ func TestALimitedWorkerStartedAtItsWholeQuotaLowersWhenItsJobIsTooSlow(t *testin
 	start, source := startFigure(8, 0, true)
 	tl := &sampleRun{e: newCapacityEstimator(start, source, defaultLease, learnEpoch), now: learnEpoch}
 	throttled := func(at time.Time) learnSample {
-		return learnSample{At: at, Allotment: 8, Limited: true, Demand: 8, Jobs: []learnJob{jobAt(3.2, i5)}}
+		return learnSample{At: at, Allotment: 8, Quota: true, Demand: 8, Jobs: []learnJob{jobAt(3.2, i5)}}
 	}
 	tl.feed(6, throttled)
 	if got := tl.e.Figure(); got != 8 {
@@ -164,7 +164,7 @@ func TestAWholeQuotaStartLearnsBelowTheDearestRow(t *testing.T) {
 	w.initCapacity()
 	tl := &sampleRun{e: w.capacity.estimator, now: learnEpoch}
 	tl.feed(samplesToLower, func(at time.Time) learnSample {
-		return learnSample{At: at, Allotment: 16, Limited: true, Demand: 16, Jobs: []learnJob{jobAt(3.2, i5)}}
+		return learnSample{At: at, Allotment: 16, Quota: true, Demand: 16, Jobs: []learnJob{jobAt(3.2, i5)}}
 	})
 	if got := tl.e.Figure(); got >= dearestRow {
 		t.Fatalf("figure %v, want under the dearest row %v", got, dearestRow)
