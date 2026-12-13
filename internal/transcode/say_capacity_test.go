@@ -9,8 +9,8 @@ import (
 	"jellyscale/internal/store"
 )
 
-// The start line is where an operator reads the worker's capacity while no
-// process serves /metrics: it must name the figure, where it came from and the
+// The start line is where an operator always reads the worker's capacity
+// (/metrics serves it only where metricsListen is set): it must name the figure, where it came from and the
 // processors the worker may use, the CPU quota or set that bounds it (0 for none), which tells a whole start from a half one,
 // and which of them bounds it.
 func TestTheWorkerSaysItsCapacityAndSourceAtStart(t *testing.T) {

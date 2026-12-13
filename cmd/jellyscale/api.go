@@ -82,6 +82,8 @@ func runAPI(args []string) {
 		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}, StoreFailing: playback.StoreFailing}
 	dependencies.Playback = playbacks
 
+	serveMetrics(context.Background(), cfg, pool, transcode.Collectors()...)
+
 	fillSortFacts(context.Background(), pool)
 	fillTrackLanguages(context.Background(), pool)
 	server.Ready()
