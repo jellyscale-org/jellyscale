@@ -97,12 +97,21 @@ func TestPlaybackTraceFindsFailuresByTitleAndApproximateTime(t *testing.T) {
 		t.Errorf("a moment that is not a time exited %d:\n%s", code, out)
 	}
 
-	// A moment older than retention itself is unavailable, never the nearest
-	// retained failure however far away.
-	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "Trace Tide",
-		"--at", time.Now().Add(-9*24*time.Hour).UTC().Format(time.RFC3339))
-	if code != 0 || !strings.Contains(out, "Unavailable:") {
-		t.Errorf("a moment outside retention exited %d without unavailable:\n%s", code, out)
+	// A moment older than retention itself has nothing retained at it, but the
+	// film's later failures are still available and listed; a film with none
+	// left just answers unavailable.
+	oldMoment := time.Now().Add(-9 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "Trace Tide", "--at", oldMoment)
+	if code != 0 || !strings.Contains(out, "nothing is retained at the moment asked for") ||
+		!strings.Contains(out, "Later failures of \"Trace Tide\" are available from") ||
+		!strings.Contains(out, "machines-busy") {
+		t.Errorf("a moment outside retention exited %d without the later failures:\n%s", code, out)
+	}
+	servertest.RunSQL(t, database.Name, `INSERT INTO items (id, kind, name, year, name_key, created)
+		VALUES ($1, 'film', 'Empty Tide', 2004, 'film|empty tide|2004|', 4)`, "10000000-0000-4000-8000-000000000014")
+	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "Empty Tide", "--at", oldMoment)
+	if code != 0 || !strings.Contains(out, "Unavailable:") || strings.Contains(out, "Later failures") {
+		t.Errorf("a film with no later failures exited %d without unavailable:\n%s", code, out)
 	}
 
 	// A title that is itself a flag's name parses as the title.
