@@ -77,6 +77,7 @@ func probeServer(revoked *atomic.Bool, mediaAfter int) *httptest.Server {
 }
 
 func TestRevokedDeviceProbeSeesEveryRefusal(t *testing.T) {
+	withServedRefusals(t, []byte(servedContract))
 	rev := &fakeRevoker{}
 	server := probeServer(&rev.revoked, http.StatusGone)
 	defer server.Close()
@@ -96,6 +97,7 @@ func TestRevokedDeviceProbeSeesEveryRefusal(t *testing.T) {
 }
 
 func TestRevokedDeviceProbeFailsWhenMediaStillServes(t *testing.T) {
+	withServedRefusals(t, []byte(servedContract))
 	rev := &fakeRevoker{}
 	server := probeServer(&rev.revoked, http.StatusPartialContent)
 	defer server.Close()
@@ -134,6 +136,7 @@ func (transport closedLinkTransport) RoundTrip(request *http.Request) (*http.Res
 }
 
 func TestAFailedLinkFetchDoesNotPublishItsSecret(t *testing.T) {
+	withServedRefusals(t, []byte(servedContract))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -42,24 +42,11 @@ type failureCount struct {
 	Count  int    `json:"count"`
 }
 
-// refusalVocabulary is every reason the published contract can refuse with
-// (the x-reasons of internal/contract/v1 and the refusals its paths name).
-// A reason reaches the results only through this list: anything else a
-// server or a player said is recorded as unknown, so no answer text — a
-// title, a link, a credential — can travel into a published result.
-//
-// shortcut: the list is copied from the contract, not read from it; refresh
-// it when the contract gains a reason.
-var refusalVocabulary = map[string]bool{
-	"account-off": true, "cannot-approve": true, "cannot-convert-now": true, "cannot-play-yet": true,
-	"code-ended": true, "conversion-stopped": true, "device-cannot-play": true, "failed": true,
-	"film-changed": true, "film-gone": true, "film-unreadable": true, "invalid-range": true,
-	"invalid-request": true, "machines-busy": true, "machines-too-slow": true, "not-offered": true,
-	"not-ready": true, "not-signed-in": true, "playback-ended": true, "proof-other-person": true,
-	"request-timed-out": true, "sign-in-ended": true, "title-not-found": true, "too-busy": true,
-	"too-many-codes": true, "track-not-found": true, "track-unavailable": true, "unavailable": true,
-	"version-not-found": true, "version-not-served": true, "wrong-origin": true,
-}
+// refusalVocabulary is the refusal vocabulary the target's contract published
+// when this run began. A reason reaches the results only through it: anything
+// else a server or a player said is recorded as unknown, so no answer text —
+// a title, a link, a credential — can travel into a published result.
+var refusalVocabulary map[string]bool
 
 // pilotReasons are the runner's own failure codes, never the server's: a
 // start past its bound, a player that could not play, and a cold start the
