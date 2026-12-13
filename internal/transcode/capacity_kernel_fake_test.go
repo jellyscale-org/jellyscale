@@ -14,7 +14,10 @@ type fakeKernel struct {
 	cpus   float64
 	demand float64
 	err    error
-	asked  []time.Time // When each Demand was asked: the worker's sampler, by mechanism.
+	// limited is a CPU quota; busiest is the runnable share of every job's busiest thread, none when 0.
+	limited bool
+	busiest float64
+	asked   []time.Time // When each Demand was asked: the worker's sampler, by mechanism.
 	// memory and free are the cgroup memory limit and the free scratch; zero shows plenty of both, as cpus shows 64,
 	// and a negative memory shows no limit.
 	memory, free int64
@@ -59,6 +62,18 @@ func (k *fakeKernel) Demand([]int) (float64, error) {
 	defer k.mu.Unlock()
 	k.asked = append(k.asked, time.Now())
 	return k.demand, k.err
+}
+
+func (k *fakeKernel) Limited() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.limited
+}
+
+func (k *fakeKernel) Busiest(int) (float64, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.busiest, k.busiest > 0
 }
 
 // demandTimes are the moments Demand was asked, oldest first; its length is the count.

@@ -33,13 +33,15 @@ import (
 //		Readable() error                    // nil when the scheduler's figures can be read; asked once, at the worker's start
 //		Allotment() float64                 // the CPUs the worker may use: cpu.max (fractional) when there is one, else GOMAXPROCS(0) (Go already folds the affinity into it), and never more than GOMAXPROCS(0)
 //		Demand(pids []int) (float64, error) // CPU-seconds per second those processes wanted over the last 10 s: on a CPU plus on a run queue
+//		Limited() bool                      // a cpu.max bounds the worker
+//		Busiest(pid int) (float64, bool)    // the share of the last Demand's window the busiest thread of pid was runnable
 //	}
 //	Worker.Kernel Kernel                    // nil is the kernel's own figures; a test sets its own (fakeKernel, capacity_kernel_fake_test.go,
 //	                                        // which is untagged so that the unit tier injects the allotment instead of reading the host's cpu.max)
 //	Worker.cores() is the START figure (the lesser of Kernel.Allotment() and the ceiling, Cores or Slots); registration writes
 //	the figure the worker HOLDS: after a move, or after the reaper forgot the worker and it registers again, the new row carries
 //	the learned figure and not the start (TestAWorkerThatTheReaperForgotRegistersAgainWithTheFigureItHolds)
-//	the log "transcode capacity moved" (attributes before, after, source), once for a move of more than a fifth from the figure
+//	the log "transcode capacity moved" (attributes before, after, source, and evidence for a lowering from per-job CPU starvation), once for a move of more than a fifth from the figure
 //	last logged; "transcode capacity cannot be learned", once at start; "transcode capacity timed rise failed" (attributes
 //	before, after), which from the second since a confirmed rise also names transcodeCores
 //	jellyscale_transcode_capacity_source{source="assumed"|"learned"|"ceiling"}: 1 for the source in force, 0 for the others
@@ -353,6 +355,22 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 	text = scrape(t, w)
 	if got := value(text, `jellyscale_transcode_cores`); math.Abs(got-r.rowCores(t, w.ID)) > 1e-6 || value(text, `jellyscale_transcode_capacity_source{source="learned"}`) != 1 {
 		t.Errorf("/metrics says %v cores, learned %v; the row says %v", got, value(text, `jellyscale_transcode_capacity_source{source="learned"}`), r.rowCores(t, w.ID))
+	}
+}
+
+// A worker with no CPU quota on 8 CPUs, whose ffmpeg wants far less than 0.9 of them but whose slow job's busiest thread is
+// runnable most of the window, lowers its figure from that job, and the log says the lowering came from per-job CPU
+// starvation. Mutant: a sampler that never reads the job's threads leaves the figure at its start.
+func TestAnUnlimitedWorkerLowersFromItsSlowJobsThreadsAndSaysSo(t *testing.T) {
+	paced(t, i5Speed)
+	r := newRig(t, nil)
+	w, logs := r.learner(t, &fakeKernel{cpus: 8, demand: 1, busiest: 0.9}, nil)
+	stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)
+	defer stop()
+	waitFor(t, "the worker's figure to fall", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.6 })
+	moved := waitLogLines(t, logs, "transcode capacity moved", 1)
+	if len(moved) != 1 || !strings.Contains(moved[0], `evidence="per-job CPU starvation"`) {
+		t.Errorf("the move does not say it was learned from per-job CPU starvation: %v", moved)
 	}
 }
 
