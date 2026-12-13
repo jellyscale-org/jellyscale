@@ -20,7 +20,10 @@ import (
 // takes HLS, on a film whose range can be mapped to standard range, whose
 // re-encode has not failed for the film's own reason at this revision, and
 // which this device has not already failed on.
-func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks) (*conversion, error) {
+//
+// capWidth×capHeight, for a viewer's cap, is a box the picture also fits in,
+// and its sound is then always converted, at a known rate; 0×0 for none.
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, capWidth, capHeight int) (*conversion, error) {
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return nil, nil
@@ -56,7 +59,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		}
 		return nil, err
 	}
-	width, height, level := device.reencodeFrame(*picture)
+	width, height, level := device.reencodeFrame(*picture, capWidth, capHeight)
 	if level == 0 {
 		// No H.264 entry of this device takes the output, so the third step is
 		// not offered; the as-it-is fact says why the picture can't be sent.
@@ -86,7 +89,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	if picks.audio.ID != "" {
 		params.AudioIndex = picks.audioIndex
 	}
-	if hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound) {
+	playsSound := hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound)
+	// A copied track's rate may be unknown or unbounded, so a cap converts it.
+	if playsSound && capWidth == 0 {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}
 	made, err := spec.NewSpec(compact(version.ID), params, source)
@@ -107,6 +112,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	case !measured:
 		converted.cause = "no-keyframe-index"
 	}
+	if capWidth > 0 {
+		converted.why = append(converted.why, "data-cap")
+	}
 	switch {
 	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
 		converted.why = append(converted.why, "container-not-played")
@@ -123,7 +131,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		converted.why = append(converted.why, "standard-range")
 	}
 	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
-		"level", level, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why)
+		"level", level, "cap_box_height", capHeight, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why)
 	if !hasSound {
 		converted.sound = SoundSent{Sent: "as-it-is"}
 		return converted, nil
@@ -131,7 +139,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
 	if made.AudioCopy == "" {
 		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
-		converted.why = append(converted.why, "sound-not-played")
+		if capWidth == 0 || !playsSound {
+			converted.why = append(converted.why, "sound-not-played")
+		}
 	}
 	if converted.sound.Channels < sound.Channels {
 		converted.why = append(converted.why, "fewer-channels")
@@ -162,9 +172,9 @@ func (service *Service) reencodeHistory(ctx context.Context, deviceID, versionID
 
 // reencodeFrame is the picture a re-encode makes for this device and its H.264
 // level: the largest output any of its H.264 entries takes High in standard
-// range at, with the device's own box and frame rate. level 0 means no entry
-// takes one.
-func (device Device) reencodeFrame(picture media.Picture) (width, height, level int) {
+// range at, with the device's own box and frame rate, inside capWidth×capHeight
+// when they are not 0. level 0 means no entry takes one.
+func (device Device) reencodeFrame(picture media.Picture, capWidth, capHeight int) (width, height, level int) {
 	frameRate := spec.FrameRateOf(picture.Stream())
 	for _, video := range device.videoOverHLS() {
 		if video.Codec != "h264" || !slices.Contains(video.Profiles, "high") || !slices.Contains(video.Ranges, "sdr") {
@@ -173,7 +183,8 @@ func (device Device) reencodeFrame(picture media.Picture) (width, height, level 
 		if video.MaxFrameRate > 0 && frameRate > video.MaxFrameRate+frameRateSlack {
 			continue
 		}
-		fitWidth, fitHeight := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, video.MaxWidth, video.MaxHeight)
+		fitWidth, fitHeight := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio,
+			tighter(video.MaxWidth, capWidth), tighter(video.MaxHeight, capHeight))
 		if fitWidth < 2 || fitHeight < 2 {
 			continue
 		}
@@ -270,4 +281,12 @@ func compatibility(picture *media.Picture) int {
 		return -1
 	}
 	return picture.DolbyVision.Compatibility
+}
+
+// tighter is the smaller of two limits, where 0 is none.
+func tighter(limit, other int) int {
+	if limit == 0 || (other > 0 && other < limit) {
+		return other
+	}
+	return limit
 }

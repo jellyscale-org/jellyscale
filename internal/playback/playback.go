@@ -4,11 +4,15 @@
 package playback
 
 import (
+	"context"
 	"log/slog"
 	"regexp"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/transcode"
@@ -39,6 +43,8 @@ const (
 	MachinesTooSlow   Refusal = "machines-too-slow"
 	CannotConvertNow  Refusal = "cannot-convert-now"
 	ConversionStopped Refusal = "conversion-stopped"
+	// DataCapNotMet refuses a capped Play that would play without its cap.
+	DataCapNotMet Refusal = "data-cap-not-met"
 	// NotOffered is a name the playback's plan doesn't hold, and WaitAgain a
 	// wait that will pass: the player asks again.
 	NotOffered Refusal = "not-offered"
@@ -52,7 +58,8 @@ const (
 	Silence = 2 * time.Minute
 	// Recheck is how often a running send asks again whether its playback lives.
 	Recheck = 5 * time.Second
-	// perDevice is how many live playbacks a device holds; another Play ends its oldest.
+	// perDevice is how many live playbacks a device holds; another Play ends its
+	// least recently reported.
 	perDevice    = 8
 	databaseWait = 5 * time.Second
 	// furthest is past the film's first moment by more than any film lasts: a
@@ -84,6 +91,19 @@ type Service struct {
 	Hold, StoreFailing time.Duration
 	// Log is where the operator reads why a playback converts; slog's default when nil.
 	Log *slog.Logger
+	// failCh and failOnce are the failure-record writer's queue, started on the
+	// first failure this process records. failUnsaved counts every record that
+	// may not have been saved: a full queue, a failed insert, or a commit whose
+	// outcome is unknown. It is reset whenever a summary line is written.
+	failOnce    sync.Once
+	failCh      chan failureRecord
+	failUnsaved atomic.Uint64
+	// FailureRetry replaces the failure writer's backoff timer: after a failed
+	// write it waits for one value from this channel before trying again. Nil
+	// uses failureBackoff. FailureWriteWait bounds one write; zero uses
+	// failWriteWait.
+	FailureRetry     <-chan time.Time
+	FailureWriteWait time.Duration
 }
 
 // liveSQL is the one condition that says a playback is live: it has no end and
@@ -91,6 +111,20 @@ type Service struct {
 // silenceMs names the query parameter that holds the limit in milliseconds.
 func liveSQL(silenceMs int) string {
 	return "(ended_at IS NULL AND reported_at > now() - $" + strconv.Itoa(silenceMs) + "::bigint * interval '1 millisecond')"
+}
+
+// lockDevice serialises the reports and Plays of one device only: a report's
+// refresh of reported_at cannot land between a Play's count and its eviction.
+func lockDevice(ctx context.Context, tx pgx.Tx, deviceID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('playbacks of device ' || $1::uuid::text, 0))`, deviceID)
+	return err
+}
+
+// liveAtSQL is liveSQL against a clock read after lockDevice, not the
+// transaction's start: a transaction that waited for the lock judges the
+// playback at the time it got the lock. clockMs and silenceMs name its params.
+func liveAtSQL(clockMs, silenceMs int) string {
+	return "(ended_at IS NULL AND reported_at > $" + strconv.Itoa(clockMs) + "::timestamptz - $" + strconv.Itoa(silenceMs) + "::bigint * interval '1 millisecond')"
 }
 
 // silentEndSQL is when a playback that fell silent ended: its last report and the limit.

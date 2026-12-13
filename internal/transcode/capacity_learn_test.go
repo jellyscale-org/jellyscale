@@ -39,7 +39,8 @@ import (
 //	func (e *capacityEstimator) Source() string // "assumed", "ceiling" or, once a sample has moved it, "learned"
 //
 // The numbers asserted are the design record's (docs/transcoding.md, "Learning capacity"): a sample every 3 s heartbeat;
-// CPU-bound is the CPU wanted at 0.9 of the allotment or more; a job counts from 15 s after its first output; 7 counting
+// CPU-bound is the CPU wanted at 0.9 of the allotment or more (or, with no CPU quota, each slow job's busiest thread
+// runnable half the window: capacity_learn_starved_test.go); a job counts from 15 s after its first output; 7 counting
 // samples lower the figure to their mean and 3 raise it to their least, with a dead band of 10%; the floor is a quarter of
 // the start; the first timed-rise gap is 30 leases (5 minutes at the default 10 s), doubles with each rise a job shows
 // wrong, is capped at 7 days, and resets when a rise is confirmed. A sample is one worker, E = sum(price x speed) / 1.2.

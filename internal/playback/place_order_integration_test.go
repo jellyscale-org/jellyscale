@@ -148,6 +148,39 @@ func TestAReportThatWaitedForItsPlaybackIsNewerThanAMoveMadeMeanwhile(t *testing
 	deploy.wantStart("after the report that waited for its playback", deploy.signIn(), titleID, "", start+8000)
 }
 
+// A report held before it takes its playback's row cannot let another device's
+// move win. The move's time is when the row write takes the row, after that wait,
+// so the delayed report's place is the newer one.
+func TestARowWriteAfterAnotherDevicesMoveIsTheNewestPlace(t *testing.T) {
+	content := longFilm(t, "olive")
+	deploy := started(t, map[string][]byte{"Tide Race (2004).mkv": content})
+	titleID := deploy.filmID("Tide Race")
+	start := startOf(t, content)
+	play := map[string]any{"titleId": titleID, "device": phone()}
+	tv, other := deploy.credential, deploy.signIn()
+	watching := deploy.played(tv, play)
+	otherPlayback := deploy.played(other, play)
+
+	proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+	replica := deploy.apiReplica(proxy)
+	held := make(chan struct{})
+	var once sync.Once
+	release := proxy.HoldStatements(
+		func(sent []byte) bool { return bytes.Contains(sent, []byte("device_id = $2::uuid FOR UPDATE")) },
+		func() { once.Do(func() { close(held) }) })
+	t.Cleanup(release)
+
+	reported := make(chan answer, 1)
+	go func() { reported <- reportTo(t, replica, tv, watching.ID, start+8000) }()
+	<-held
+	deploy.reached(other, otherPlayback.ID, start+4000)
+	release()
+	if got := <-reported; got.status != http.StatusNoContent {
+		t.Fatalf("the delayed report: %d %s, want 204", got.status, got.body)
+	}
+	deploy.wantStart("after the delayed report", deploy.signIn(), titleID, "", start+8000)
+}
+
 // The newest move wins, whichever device made it. A place reached on the TV is
 // where the phone starts; the TV, paused, goes on reporting where it stopped and
 // never pulls the place back from the phone that carried on; and a report the TV

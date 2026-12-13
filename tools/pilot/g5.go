@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -91,11 +90,6 @@ func changedOriginals(before, after map[string]fileState) []string {
 	return changed
 }
 
-// linkSecret is a media link's secret in a path, as no log or error may
-// carry one: the link is the permission, and it lives only while its
-// playback does.
-var linkSecret = regexp.MustCompile(`/api/stream/v1/playbacks/[A-Za-z0-9_-]{43}/`)
-
 // finding is one leak, named by kind and by where it was seen, never by the
 // secret itself.
 type finding struct {
@@ -147,7 +141,7 @@ func probeNinthPlayback(ctx context.Context, api *client, token, titleID string)
 	probe := check{ID: "hard-limit-ninth-playback", Status: "fail"}
 	var started []playback
 	for index := 0; index < 9; index++ {
-		one, reason, _, err := api.play(ctx, token, titleID, nil, []string{"file"})
+		one, reason, _, err := api.Play(ctx, token, titleID, nil, []string{"file"})
 		if err != nil {
 			probe.Detail = fmt.Sprintf("play %d could not be asked: %v", index+1, err)
 			return probe
@@ -160,12 +154,12 @@ func probeNinthPlayback(ctx context.Context, api *client, token, titleID string)
 		started = append(started, one)
 	}
 	defer endPlaybacks(ctx, api, token, started)
-	oldest, err := api.fetchStatus(ctx, started[0].Link, "bytes=0-0")
+	oldest, err := fetchStatus(api, ctx, started[0].Link, "bytes=0-0")
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking the oldest link: %v", err)
 		return probe
 	}
-	newest, err := api.fetchStatus(ctx, started[8].Link, "bytes=0-0")
+	newest, err := fetchStatus(api, ctx, started[8].Link, "bytes=0-0")
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking the ninth link: %v", err)
 		return probe
@@ -181,27 +175,27 @@ func probeNinthPlayback(ctx context.Context, api *client, token, titleID string)
 
 func endPlaybacks(ctx context.Context, api *client, token string, started []playback) {
 	for _, one := range started {
-		api.end(ctx, token, one.ID)
+		api.End(ctx, token, one.ID)
 	}
 }
 
 // fetchStatus asks the target for link with one byte ranged, and says the
 // status. The link needs nothing but itself, and no error from asking for it
 // may carry its address into a detail.
-func (api *client) fetchStatus(ctx context.Context, link, rangeHeader string) (int, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.target+link, nil)
+func fetchStatus(api *client, ctx context.Context, link, rangeHeader string) (int, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.Target+link, nil)
 	if err != nil {
 		return 0, plainRequestError(err)
 	}
 	request.Header.Set("Range", rangeHeader)
-	response, err := api.http.Do(request)
+	response, err := api.HTTP.Do(request)
 	if err != nil {
 		return 0, plainRequestError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 400 && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 8192))
-		api.capture(body)
+		api.Capture(body)
 	} else {
 		_, _ = io.Copy(io.Discard, response.Body)
 	}
@@ -216,7 +210,7 @@ func (api *client) fetchStatus(ctx context.Context, link, rangeHeader string) (i
 // playback checks use to keep a send in progress.
 func probeFifthSend(ctx context.Context, api *client, token, titleID string) check {
 	probe := check{ID: "hard-limit-fifth-send", Status: "fail"}
-	started, reason, _, err := api.play(ctx, token, titleID, nil, []string{"file"})
+	started, reason, _, err := api.Play(ctx, token, titleID, nil, []string{"file"})
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking to play: %v", err)
 		return probe
@@ -225,12 +219,12 @@ func probeFifthSend(ctx context.Context, api *client, token, titleID string) che
 		probe.Detail = fmt.Sprintf("the play was refused (%s)", reason)
 		return probe
 	}
-	defer api.end(ctx, token, started.ID)
+	defer api.End(ctx, token, started.ID)
 
 	held := &http.Client{Transport: heldTransport()}
 	var sends []*http.Response
 	openOne := func() error {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.target+started.Link, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, api.Target+started.Link, nil)
 		if err != nil {
 			return plainRequestError(err)
 		}
@@ -348,7 +342,7 @@ func drainBounded(body io.Reader, bound time.Duration) (int64, error) {
 // probeRevokedDevice.
 func probeMalformedCredential(ctx context.Context, api *client, titleID string) check {
 	probe := check{ID: "hard-limit-malformed-credential", Status: "fail"}
-	_, reason, status, err := api.play(ctx, "pilot-invalid-credential", titleID, nil, []string{"file"})
+	_, reason, status, err := api.Play(ctx, "pilot-invalid-credential", titleID, nil, []string{"file"})
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking with a malformed, never-issued credential: %v", err)
 		return probe
@@ -369,12 +363,12 @@ func probeMalformedCredential(ctx context.Context, api *client, titleID string) 
 // link or a title.
 func probeRevokedDevice(ctx context.Context, api *client, rev revoker, token, titleID string) check {
 	probe := check{ID: "privacy-revoked-device", Status: "fail"}
-	deviceID, err := api.currentDevice(ctx, token)
+	deviceID, err := api.CurrentDevice(ctx, token)
 	if err != nil {
 		probe.Detail = fmt.Sprintf("finding the pilot's device: %v", err)
 		return probe
 	}
-	started, reason, _, err := api.play(ctx, token, titleID, nil, []string{"file"})
+	started, reason, _, err := api.Play(ctx, token, titleID, nil, []string{"file"})
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking to play: %v", err)
 		return probe
@@ -383,9 +377,9 @@ func probeRevokedDevice(ctx context.Context, api *client, rev revoker, token, ti
 		probe.Detail = fmt.Sprintf("the play was refused (%s)", reason)
 		return probe
 	}
-	defer api.end(ctx, token, started.ID)
+	defer api.End(ctx, token, started.ID)
 
-	before, err := api.fetchStatus(ctx, started.Link, "bytes=0-0")
+	before, err := fetchStatus(api, ctx, started.Link, "bytes=0-0")
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking the live link before revocation: %v", err)
 		return probe
@@ -399,17 +393,17 @@ func probeRevokedDevice(ctx context.Context, api *client, rev revoker, token, ti
 		return probe
 	}
 
-	_, playReason, playStatus, err := api.play(ctx, token, titleID, nil, []string{"file"})
+	_, playReason, playStatus, err := api.Play(ctx, token, titleID, nil, []string{"file"})
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking to play after revocation: %v", err)
 		return probe
 	}
-	mediaStatus, err := api.fetchStatus(ctx, started.Link, "bytes=0-0")
+	mediaStatus, err := fetchStatus(api, ctx, started.Link, "bytes=0-0")
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking the link after revocation: %v", err)
 		return probe
 	}
-	reportReason, reportStatus, err := api.report(ctx, token, started.ID, 1000, true)
+	reportReason, reportStatus, err := api.Report(ctx, token, started.ID, 1000, true)
 	if err != nil {
 		probe.Detail = fmt.Sprintf("reporting after revocation: %v", err)
 		return probe
@@ -426,24 +420,13 @@ func probeRevokedDevice(ctx context.Context, api *client, rev revoker, token, ti
 	return probe
 }
 
-// notRunChecks are the questions this runner still cannot ask, reported as not
-// run with their reasons — never passed.
-func notRunChecks() []check {
-	return []check{
-		{
-			ID: "hard-limit-saturation-decline", Status: "not-run",
-			Detail: "not probed yet: filling the derived-data budget and asking for a new conversion without evicting active work needs a deployment set up to saturate",
-		},
-	}
-}
-
 // probeCrossPerson asks whether a second person can read or move the first
 // person's place. The first person plays and reports a place the server
 // acknowledges; the second person's Play on the same title must not start
 // there, and their report to the first person's playback must not land.
 func probeCrossPerson(ctx context.Context, api *client, token, otherToken, titleID string) check {
 	probe := check{ID: "privacy-cross-person-place", Status: "fail"}
-	started, reason, _, err := api.play(ctx, token, titleID, nil, []string{"file", "hls"})
+	started, reason, _, err := api.Play(ctx, token, titleID, nil, []string{"file", "hls"})
 	if err != nil {
 		probe.Detail = fmt.Sprintf("asking to play: %v", err)
 		return probe
@@ -452,7 +435,7 @@ func probeCrossPerson(ctx context.Context, api *client, token, otherToken, title
 		probe.Detail = fmt.Sprintf("the first person's play was refused (%s)", reason)
 		return probe
 	}
-	defer api.end(ctx, token, started.ID)
+	defer api.End(ctx, token, started.ID)
 	lengthMs := started.LengthMs
 	if lengthMs <= 0 {
 		lengthMs = 30 * 60 * 1000
@@ -461,7 +444,7 @@ func probeCrossPerson(ctx context.Context, api *client, token, otherToken, title
 	if positionMs <= 5000 {
 		positionMs = 60_000
 	}
-	if _, status, err := api.report(ctx, token, started.ID, positionMs, true); err != nil {
+	if _, status, err := api.Report(ctx, token, started.ID, positionMs, true); err != nil {
 		probe.Detail = fmt.Sprintf("reporting a place: %v", err)
 		return probe
 	} else if status != http.StatusNoContent {
@@ -469,7 +452,7 @@ func probeCrossPerson(ctx context.Context, api *client, token, otherToken, title
 		return probe
 	}
 
-	otherReportReason, otherReportStatus, err := api.report(ctx, otherToken, started.ID, positionMs+30000, true)
+	otherReportReason, otherReportStatus, err := api.Report(ctx, otherToken, started.ID, positionMs+30000, true)
 	if err != nil {
 		probe.Detail = fmt.Sprintf("the second person reporting: %v", err)
 		return probe
@@ -480,7 +463,7 @@ func probeCrossPerson(ctx context.Context, api *client, token, otherToken, title
 	}
 	_ = otherReportReason
 
-	otherPlay, otherReason, _, err := api.play(ctx, otherToken, titleID, nil, []string{"file", "hls"})
+	otherPlay, otherReason, _, err := api.Play(ctx, otherToken, titleID, nil, []string{"file", "hls"})
 	if err != nil {
 		probe.Detail = fmt.Sprintf("the second person asking to play: %v", err)
 		return probe
@@ -489,7 +472,7 @@ func probeCrossPerson(ctx context.Context, api *client, token, otherToken, title
 		probe.Detail = fmt.Sprintf("the second person's play was refused (%s)", otherReason)
 		return probe
 	}
-	defer api.end(ctx, otherToken, otherPlay.ID)
+	defer api.End(ctx, otherToken, otherPlay.ID)
 	if otherPlay.StartMs != 0 {
 		probe.Detail = fmt.Sprintf("the second person's play starts at %d ms, the first person's acknowledged place; want its own beginning", otherPlay.StartMs)
 		return probe

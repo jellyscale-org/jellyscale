@@ -242,6 +242,7 @@ func (service *Service) FinishTVSignIn(ctx context.Context, typed, verifier stri
 	if err != nil {
 		return TVFinish{}, waited, err
 	}
+	service.log().Info("A TV sign-in finished", "device", tvDeviceName(finished.Device.Name), "code", maskedTVCode(code))
 	return finished, waited, nil
 }
 
@@ -306,6 +307,7 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 		return CodeEnded
 	}
 	var refusal error
+	var name *string
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
 		groupsRecheck, err := lockApprover(ctx, tx, viewer, code)
 		if err != nil {
@@ -323,14 +325,15 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 			refusal = ProofOtherPerson
 			return nil
 		}
-		approved, err := tx.Exec(ctx, `UPDATE tv_sign_ins SET approved_account = $2, approved_profile = $3
-			WHERE code = $1 AND expires_at > now() AND approved_account IS NULL`, code, viewer.AccountID, viewer.ProfileID)
-		if err != nil {
-			return err
-		}
-		if approved.RowsAffected() == 0 {
+		err = tx.QueryRow(ctx, `UPDATE tv_sign_ins SET approved_account = $2, approved_profile = $3
+			WHERE code = $1 AND expires_at > now() AND approved_account IS NULL
+			RETURNING name`, code, viewer.AccountID, viewer.ProfileID).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) {
 			refusal = CodeEnded
 			return recordMiss(ctx, tx, viewer.AccountID, code)
+		}
+		if err != nil {
+			return err
 		}
 		// A proof carried by a web sign-in has an empty seal: its grant was kept
 		// once, with the sign-in.
@@ -342,7 +345,22 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 	if err != nil {
 		return err
 	}
-	return refusal
+	if refusal != nil {
+		return refusal
+	}
+	service.log().Info("A TV sign-in was approved", "device", tvDeviceName(name), "code", maskedTVCode(code))
+	return nil
+}
+
+// maskedTVCode is all of a TV code an operator log may name: its last two letters.
+func maskedTVCode(code string) string { return "…" + code[len(code)-2:] }
+
+// tvDeviceName is a TV's own name for itself, empty when it gave none.
+func tvDeviceName(name *string) string {
+	if name == nil {
+		return ""
+	}
+	return *name
 }
 
 // lockApprover takes the approver's account, so that its tries are counted

@@ -106,11 +106,12 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 // sample is what the worker's running jobs show now, if any run.
 func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	var jobs []learnJob
-	var pids []int
+	var pids, jobPIDs []int
 	w.liveMu.Lock()
 	for _, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
 		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional})
+		jobPIDs = append(jobPIDs, pid)
 		if pid != 0 {
 			pids = append(pids, pid)
 		}
@@ -121,12 +122,17 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 		return learnSample{}, false
 	}
 	kernel := w.kernel()
-	sample := learnSample{At: now, Allotment: kernel.Allotment(), Jobs: jobs, JobEnded: ended,
+	sample := learnSample{At: now, Allotment: kernel.Allotment(), Limited: kernel.Limited(), Jobs: jobs, JobEnded: ended,
 		Extraction: mediatool.Extracting(speedWindow * time.Second), Unreadable: w.capacity.unreadable}
 	if !sample.Unreadable {
 		var err error
 		sample.Demand, err = kernel.Demand(pids)
 		sample.Unreadable = err != nil
+		for i, pid := range jobPIDs {
+			if pid != 0 {
+				jobs[i].Busiest, _ = kernel.Busiest(pid) // None read is 0, which never shows a starved job.
+			}
+		}
 	}
 	return sample, true
 }
@@ -164,6 +170,10 @@ func (w *Worker) publishCapacity(ctx context.Context, now time.Time) {
 	}
 	w.capacity.mu.Unlock()
 	if moved {
-		w.Log.Info("transcode capacity moved", "before", before, "after", figure, "source", source)
+		attrs := []any{"before", before, "after", figure, "source", source}
+		if evidence := w.capacity.estimator.Evidence(); evidence != "" {
+			attrs = append(attrs, "evidence", evidence)
+		}
+		w.Log.Info("transcode capacity moved", attrs...)
 	}
 }

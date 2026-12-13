@@ -15,6 +15,12 @@ const (
 	// cpuKnee is the share of its processors that a worker's ffmpeg must want for a slow job to be the CPU's doing: a job that
 	// waits for a read or a store wants 0.44 or less of them, one that is starved 1.86 or more (docs/transcoding.md).
 	cpuKnee = 0.9
+	// starvedThread is the share of a window a slow job's busiest thread must be runnable for the job to show the CPU slows
+	// it, on a worker with no CPU quota: input-paced jobs read 0.06 to 0.10, starved or slow-CPU jobs 0.70 to 1.0
+	// (docs/engine/workers.md).
+	starvedThread = 0.5
+	// evidenceStarved is what a lowering learned from the slow jobs' own threads says, in the worker's log.
+	evidenceStarved = "per-job CPU starvation"
 	// deadBand is the margin either way inside which a sample neither lowers nor raises the figure: E repeats to 3% from run
 	// to run, and the x264 rows sit within 14% of their median.
 	deadBand = 0.1
@@ -45,12 +51,15 @@ type learnJob struct {
 	// Provisional: the job's price is a guess for a source nobody measured, so its speed would
 	// teach the worker more than it holds. The sample is void.
 	Provisional bool
+	// Busiest is the share of the window its busiest ffmpeg thread was runnable (on a CPU plus on a run queue); 0 when unread.
+	Busiest float64
 }
 
 // learnSample is what the worker saw over one window.
 type learnSample struct {
 	At         time.Time
 	Allotment  float64 // CPUs the worker may use.
+	Limited    bool    // A CPU quota bounds the worker; without one, the allotment is every processor.
 	Demand     float64 // CPU-seconds per second its transcode ffmpeg processes wanted: on a CPU plus on a run queue.
 	Jobs       []learnJob
 	JobEnded   bool // A job ended in the window.
@@ -82,6 +91,7 @@ func startFigure(allotment, ceiling float64) (figure float64, source string) {
 type streak struct {
 	n          int
 	sum, least float64
+	starved    bool // A sample of it counted only by the slow jobs' own threads.
 }
 
 func (s *streak) add(estimate float64) {
@@ -117,6 +127,8 @@ type capacityEstimator struct {
 	pendingRise   bool
 	failedRises   int
 	failedNow     bool
+
+	evidence string // What the last move learned from, when it is not the worker's whole demand.
 }
 
 func newCapacityEstimator(start float64, source string, lease time.Duration, at time.Time) *capacityEstimator {
@@ -139,6 +151,9 @@ func (e *capacityEstimator) SetFirstGap(gap time.Duration) {
 }
 
 func (e *capacityEstimator) Figure() float64 { return e.figure }
+
+// Evidence is what the last move learned from when it was not the worker's whole demand, else "".
+func (e *capacityEstimator) Evidence() string { return e.evidence }
 
 // Source is where the figure comes from: what the worker started from until a sample has moved it, then "learned".
 func (e *capacityEstimator) Source() string {
@@ -184,6 +199,11 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 		price += job.Price
 		held += job.Price * job.Speed / admissionBound
 	}
+	// Without a CPU quota the allotment is every processor, which a worker's ffmpeg may never want 0.9 of, so a slow job
+	// counts too when each slow job's own busiest thread was runnable for most of the window: a job that waits on its input
+	// or store is blocked, not runnable, whatever its neighbours do. A worker with a quota keeps the demand alone.
+	starved := slow && !cpuBound && !s.Limited && slowJobsStarved(jobs)
+	cpuBound = cpuBound || starved
 	switch {
 	case slow && !cpuBound:
 		return voidNotCPUBound
@@ -216,6 +236,7 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 	case lowers:
 		e.rise.reset()
 		e.low.add(held)
+		e.low.starved = e.low.starved || starved
 		if e.low.n >= samplesToLower {
 			e.lower(e.low.mean(), s)
 		}
@@ -233,6 +254,16 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 		e.confirmRise()
 	}
 	return ""
+}
+
+// slowJobsStarved says whether every job under the admission bound shows, by its busiest thread, that the CPU slowed it.
+func slowJobsStarved(jobs []learnJob) bool {
+	for _, job := range jobs {
+		if job.Speed < admissionBound && job.Busiest < starvedThread {
+			return false
+		}
+	}
+	return true
 }
 
 // voidOf says why the jobs of a sample cannot be read as the worker's capacity, or "".
@@ -259,6 +290,7 @@ func voidOf(jobs []learnJob, ended bool) string {
 }
 
 func (e *capacityEstimator) lower(mean float64, s learnSample) {
+	starved := e.low.starved
 	e.low.reset()
 	figure := max(mean, floorOfStart*e.start)
 	if figure >= e.figure {
@@ -274,6 +306,10 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 	e.pendingRise = false
 	e.figure, e.moved, e.anchor = figure, true, s.At
 	e.settled = e.settled || !s.Extraction
+	e.evidence = ""
+	if starved {
+		e.evidence = evidenceStarved
+	}
 }
 
 func (e *capacityEstimator) raise(least float64, at time.Time) {
@@ -283,6 +319,7 @@ func (e *capacityEstimator) raise(least float64, at time.Time) {
 		return
 	}
 	e.figure, e.moved, e.settled, e.anchor = figure, true, true, at
+	e.evidence = ""
 	e.high = max(e.high, figure)
 	e.confirmRise()
 }
@@ -301,7 +338,7 @@ func (e *capacityEstimator) Tick(at time.Time) (rose bool) {
 	}
 	// A rise by time is no clean sample: the figure it returns to has not been tested, so it is not held against an
 	// extraction (it may be lowered beside one, never raised) until three clean samples confirm it, or a rise from evidence.
-	e.figure, e.anchor, e.settled = e.high, at, false
+	e.figure, e.anchor, e.settled, e.evidence = e.high, at, false, ""
 	e.pendingRise, e.confirmed = true, 0
 	e.low.reset()
 	e.rise.reset()

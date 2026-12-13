@@ -29,6 +29,11 @@ type sustainConfig struct {
 	StartTimeoutMs int64    `json:"startTimeoutMs"`
 	MaxStreams     int      `json:"maxStreams"`
 	HoldMs         int64    `json:"holdMs"`
+	// Markers, when given, are version ids no title has: the page asks to
+	// play the first title at each before its first stream and after its
+	// hold, before it ends any playback, so the server's own log marks
+	// where the run began and where its hold ended.
+	Markers []string `json:"markers,omitempty"`
 }
 
 // sustainAttempt is one step or one hold: how many streams it ran, when
@@ -41,6 +46,10 @@ type sustainAttempt struct {
 	EndAt   float64 `json:"endAt"`
 	OK      bool    `json:"ok"`
 	Reason  string  `json:"reason"`
+	// Action and RetryAfter are a refused Play's contract action and its
+	// Retry-After header, as the player was answered.
+	Action     string `json:"action,omitempty"`
+	RetryAfter string `json:"retryAfter,omitempty"`
 }
 
 // streamHow is how the server said it sends one stream, from its Play
@@ -67,6 +76,8 @@ type sustainStream struct {
 	Rebuffers  int       `json:"rebuffers"`
 	Fatal      bool      `json:"fatal"`
 	Ended      bool      `json:"ended"`
+	// EndedAtMs is where on the version's clock the stream ended, if it did.
+	EndedAtMs int64 `json:"endedAtMs"`
 }
 
 // sustainStats is the sizing run's timeline: every step and hold, and every
@@ -92,13 +103,14 @@ window.pilotSustain = async function pilotSustain(config) {
   const steps = [];
   const holds = [];
   // Any stream at all, not only the newest: a rebuffer after its first
-  // presented frame, hls.js stalling, a fatal error, or the film ending
-  // (a stream that ran out of film is no longer a conversion).
+  // presented frame, hls.js stalling, a stall still open (waiting with no
+  // frame presented since), a fatal error, or the film ending (a stream
+  // that ran out of film is no longer a conversion).
   const trouble = () => {
     for (const each of streams) {
       if (each.fatal) return "fatal";
       if (each.ended) return "film-too-short";
-      if (each.rebuffers > 0 || each.stalledErrors > 0) return "rebuffer";
+      if (each.rebuffers > 0 || each.stalledErrors > 0 || each.stalled) return "rebuffer";
     }
     return "";
   };
@@ -127,7 +139,7 @@ window.pilotSustain = async function pilotSustain(config) {
     document.body.appendChild(film);
     const stream = {
       film, token, hls: null, playback: null, firstFrameAt: 0, rebuffers: 0, stalledErrors: 0,
-      fatal: false, ended: false, reportTimer: null, record: null, troubles: 0,
+      fatal: false, ended: false, reportTimer: null, record: null, troubles: 0, stalled: false,
     };
     streams.push(stream);
     const api = (path, method, body) => fetch(path, {
@@ -143,7 +155,10 @@ window.pilotSustain = async function pilotSustain(config) {
     }
     const playback = await answer.json().catch(() => ({}));
     if (answer.status !== 201) {
-      return { ok: false, reason: "play-refused-" + (playback.reason || ("status-" + answer.status)), stream };
+      return {
+        ok: false, reason: "play-refused-" + (playback.reason || ("status-" + answer.status)), stream,
+        action: playback.action || "", retryAfter: answer.headers.get("Retry-After") || "",
+      };
     }
     stream.playback = playback;
     const how = playback.how || {};
@@ -172,10 +187,20 @@ window.pilotSustain = async function pilotSustain(config) {
     });
     stream.hls.loadSource(playback.link);
     stream.hls.attachMedia(film);
-    film.addEventListener("waiting", () => { if (stream.firstFrameAt) { stream.rebuffers++; stream.troubles++; } });
-    film.addEventListener("ended", () => { stream.ended = true; });
+    film.addEventListener("waiting", () => { if (stream.firstFrameAt) { stream.rebuffers++; stream.troubles++; stream.stalled = true; } });
+    film.addEventListener("ended", () => {
+      stream.ended = true;
+      stream.endedAtMs = (playback.streamStartMs || 0) + Math.round(film.currentTime * 1000);
+    });
+    // Every presented frame ends an open stall; the first also starts the
+    // stream's watch.
     const firstFrame = new Promise((resolve) => {
-      film.requestVideoFrameCallback((now) => { stream.firstFrameAt = performance.timeOrigin + now; resolve(); });
+      const onFrame = (now) => {
+        if (!stream.firstFrameAt) { stream.firstFrameAt = performance.timeOrigin + now; resolve(); }
+        stream.stalled = false;
+        film.requestVideoFrameCallback(onFrame);
+      };
+      film.requestVideoFrameCallback(onFrame);
     });
     await Promise.race([new Promise((resolve) => film.addEventListener("loadedmetadata", resolve, { once: true })), wait(15000)]);
     await Promise.race([film.play().catch(() => {}), wait(5000)]);
@@ -191,6 +216,15 @@ window.pilotSustain = async function pilotSustain(config) {
     return { ok: true, reason: "", stream };
   }
 
+  const mark = async (versionId) => {
+    await fetch("/api/v1/playbacks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + config.tokens[0] },
+      body: JSON.stringify({ titleId: config.titleIds[0], versionId, startMs: 0, device: hlsStatement() }),
+    }).catch(() => {});
+  };
+  if (config.markers) await mark(config.markers[0]);
+
   let refused = "";
   for (let count = 1; count <= config.maxStreams; count++) {
     window.__pilotSustainState = { phase: "step", count };
@@ -201,7 +235,7 @@ window.pilotSustain = async function pilotSustain(config) {
       const until = performance.now() + config.stepWaitMs;
       while (!reason && performance.now() < until) { await wait(200); reason = trouble(); }
     }
-    steps.push({ count, startAt, endAt: clock(), ok: !reason, reason });
+    steps.push({ count, startAt, endAt: clock(), ok: !reason, reason, action: added.action || "", retryAfter: added.retryAfter || "" });
     if (reason === "not-a-reencode" || reason === "not-hls") refused = reason;
     if (reason) { await removeStream(added.stream); break; }
   }
@@ -211,6 +245,11 @@ window.pilotSustain = async function pilotSustain(config) {
   while (!refused && streams.length > 0) {
     for (const dead of streams.filter((each) => each.fatal || each.ended)) await removeStream(dead);
     if (streams.length === 0) break;
+    // The step's counts are spent, but a stall it left open is not: it must
+    // end, within one step's watch, before the hold starts; one still open
+    // then fails the hold at its first look.
+    const settleUntil = performance.now() + config.stepWaitMs;
+    while (streams.some((each) => each.stalled) && performance.now() < settleUntil) await wait(200);
     for (const each of streams) { each.rebuffers = 0; each.stalledErrors = 0; }
     const count = streams.length;
     window.__pilotSustainState = { phase: "hold", count };
@@ -223,11 +262,13 @@ window.pilotSustain = async function pilotSustain(config) {
     await removeStream(streams[streams.length - 1]);
   }
   window.__pilotSustainState = { phase: "done", count: streams.length };
+  if (config.markers) await mark(config.markers[1]);
 
   for (const each of opened) {
     each.record.rebuffers = each.troubles;
     each.record.fatal = each.fatal;
     each.record.ended = each.ended;
+    each.record.endedAtMs = each.endedAtMs || 0;
   }
   const result = { steps, holds, refused, streams: opened.map((each) => each.record) };
   while (streams.length > 0) await removeStream(streams[0]);
@@ -267,12 +308,12 @@ await browser.close();
 // sustain runs one sizing run in one browser page, under clientCap cores
 // (a systemd-run scope's CPUQuota) when one is given. onStart is told the
 // driver's pid, so the caller can sample the client's CPU meanwhile.
-func (ref *player) sustain(ctx context.Context, cfg sustainConfig, clientCap float64, onStart func(pid int)) (sustainStats, string, error) {
-	page, err := ref.pageHTML()
+func sustainPlayback(ref *player, ctx context.Context, cfg sustainConfig, clientCap float64, onStart func(pid int)) (sustainStats, string, error) {
+	page, err := pageHTML(ref)
 	if err != nil {
 		return sustainStats{}, "", err
 	}
-	front, err := ref.front(page)
+	front, err := ref.Front(page)
 	if err != nil {
 		return sustainStats{}, "", err
 	}
@@ -289,7 +330,7 @@ func (ref *player) sustain(ctx context.Context, cfg sustainConfig, clientCap flo
 	runCtx, cancel := context.WithTimeout(ctx, steps+holds+2*time.Minute)
 	defer cancel()
 
-	configBody, err := json.Marshal(map[string]any{"front": front.URL, "browserDir": ref.browserDir, "sustain": cfg})
+	configBody, err := json.Marshal(map[string]any{"front": front.URL, "browserDir": ref.BrowserDir, "sustain": cfg})
 	if err != nil {
 		return sustainStats{}, "", err
 	}
@@ -310,7 +351,7 @@ func (ref *player) sustain(ctx context.Context, cfg sustainConfig, clientCap flo
 	command := exec.CommandContext(runCtx, args[0], args[1:]...)
 	var stdout, stderrTail strings.Builder
 	command.Stdout = &stdout
-	command.Stderr = &tailWriter{destination: &stderrTail, keep: 8192}
+	command.Stderr = &tailWriter{Destination: &stderrTail, Keep: 8192}
 	if err := command.Start(); err != nil {
 		return sustainStats{}, stderrTail.String(), fmt.Errorf("starting the reference player: %w", err)
 	}

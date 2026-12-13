@@ -16,6 +16,7 @@ import (
 )
 
 func TestGatePercentilesCountFailuresBesideThem(t *testing.T) {
+	withServedRefusals(t, []byte(servedContract))
 	gate := newGate("g1-direct", "direct", millis(2000))
 	for _, ms := range []int64{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000} {
 		gate.ok(time.Duration(ms) * time.Millisecond)
@@ -52,6 +53,7 @@ func TestGatePercentilesCountFailuresBesideThem(t *testing.T) {
 }
 
 func TestGateWithOnlyFailuresHasNoPercentiles(t *testing.T) {
+	withServedRefusals(t, []byte(servedContract))
 	gate := newGate("g1-cold", "cold", millis(8000))
 	gate.fail("timeout")
 	gate.fail("play-refused-machines-busy")
@@ -193,6 +195,7 @@ func TestTokenFileIsKeptPrivate(t *testing.T) {
 }
 
 func TestOnlyContractReasonsReachTheResults(t *testing.T) {
+	withServedRefusals(t, []byte(servedContract))
 	gate := newGate("g1-direct", "direct", millis(2000))
 	gate.fail("play-refused-machines-busy")
 	gate.fail("play-refused-Aldervane (2026) /api/stream/v1/playbacks/secret-value")
@@ -341,12 +344,12 @@ func TestRunProblemsDriveTheExit(t *testing.T) {
 
 func TestClientCapturesAnswerAndRefusalBodies(t *testing.T) {
 	api := newClient("http://localhost:1")
-	api.capture([]byte(`{"service":"jellyscale","reason":"machines-busy","action":"retry"}`))
-	api.capture([]byte(`{"films":[],"next":null}`))
-	if got := len(api.answerBodies()); got != 2 {
+	api.Capture([]byte(`{"service":"jellyscale","reason":"machines-busy","action":"retry"}`))
+	api.Capture([]byte(`{"films":[],"next":null}`))
+	if got := len(api.AnswerBodies()); got != 2 {
 		t.Fatalf("captured %d answer bodies, want 2", got)
 	}
-	if got := len(api.refusalBodies()); got != 1 {
+	if got := len(api.RefusalBodies()); got != 1 {
 		t.Fatalf("captured %d refusal bodies, want 1", got)
 	}
 }

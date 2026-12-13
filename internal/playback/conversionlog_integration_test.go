@@ -40,18 +40,21 @@ func (deploy *rig) recordsFor(message, playbackID string) []map[string]any {
 }
 
 const (
-	newConversion = "a playback needs a new conversion"
-	reusedMade    = "a playback reuses a delivery already made"
-	fallingBehind = "a conversion is falling behind real time; its playback ends if it stays behind"
-	jobQueued     = "a conversion job was queued"
-	jobActive     = "transcode started"
+	newConversion    = "a playback needs a new conversion"
+	reusedMade       = "a playback reuses a delivery already made"
+	reusedInProgress = "a playback reuses a conversion in progress"
+	fallingBehind    = "a conversion is falling behind real time; its playback ends if it stays behind"
+	jobQueued        = "a conversion job was queued"
+	jobActive        = "transcode started"
 )
 
 // A playback that needs conversion logs why, its version, item and spec; its job
 // logs queued by the stream replica and active on the worker that holds it. The
 // next playback of the made film logs reuse and queues no job, and the made film
 // never logs falling behind. A conversion that stops making film logs falling
-// behind on reports its playback is still live for, before a report ends it.
+// behind on the first live report it is behind on, no more while film stays
+// buffered ahead of the viewer, once more after a recovery and falling behind
+// afresh, and once more on the report that ends it.
 // No record holds a credential, a link's secret, or who watched.
 func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy := started(t, map[string][]byte{
@@ -73,8 +76,20 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy.waitForSegments(first, names, len(names)-1)
 
 	queued := deploy.recordsFor(jobQueued, first.ID)
-	if len(queued) == 0 || queued[0]["spec"] != cause[0]["spec"] || queued[0]["replica"] == "" {
+	if len(queued) == 0 || queued[0]["spec"] != cause[0]["spec"] {
 		t.Fatalf("queued records %v, want the playback's job on its spec, named by its stream replica", queued)
+	}
+	if got := deploy.count(`SELECT count(*) FROM transcode_nodes WHERE roles = 'stream'`); got != 1 {
+		t.Fatalf("%d stream replicas registered, want the one that queued the job", got)
+	}
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var registered string
+	if err := conn.QueryRow(context.Background(), `SELECT id FROM transcode_nodes WHERE roles = 'stream'`).Scan(&registered); err != nil {
+		t.Fatal(err)
+	}
+	if queued[0]["replica"] != registered {
+		t.Errorf("queued record %v, want its replica to be the registered stream node %q", queued[0], registered)
 	}
 	job := queued[0]["job"]
 	if _, named := queued[0]["worker"]; named {
@@ -112,22 +127,32 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy.worker.Terminate()
 	deploy.reportedLive(behind.ID, 0)
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
-	warned := 0
-	for position := int64(0); ; position += 15_000 {
-		if position > 120_000 {
-			t.Fatal("the playback never ended though nothing more was made")
+	// The first report more than the slack behind warns while the playback is
+	// still live and buffered; later buffered reports behind warn nothing more.
+	for _, position := range []int64{0, 2_000, 4_000} {
+		deploy.stillLive(behind.ID, position)
+		if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 1 {
+			t.Fatalf("%d falling-behind records after the live report at %d ms, want the first warning only: %v", len(got), position, got)
 		}
-		got := deploy.report(deploy.credential, behind.ID, position)
-		if got.status == http.StatusGone {
-			break
-		}
-		if got.status != http.StatusNoContent {
-			t.Fatalf("report at %d ms: %d %s", position, got.status, got.body)
-		}
-		warned = len(deploy.recordsFor(fallingBehind, behind.ID))
 	}
-	if warned == 0 {
-		t.Fatal("the playback ended without a falling-behind record while it was live")
+	// A spanned report that kept up is a recovery: falling behind afresh while
+	// still buffered warns again, once.
+	deploy.sql(`UPDATE playbacks SET made_ms = 0, made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
+	deploy.reportedLive(behind.ID, 4_000)
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 1 {
+		t.Fatalf("%d falling-behind records on the recovering report, want still one", len(got))
+	}
+	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '60 seconds' WHERE id = $1::uuid`, behind.ID)
+	deploy.stillLive(behind.ID, 4_000)
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
+		t.Fatalf("%d falling-behind records after falling behind afresh, want two", len(got))
+	}
+	// Under the window ahead the next report ends the playback, and warns again.
+	if got := deploy.report(deploy.credential, behind.ID, 6_000); got.status != http.StatusGone {
+		t.Fatalf("report at 6000 ms: %d %s, want the playback ended", got.status, got.body)
+	}
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 3 {
+		t.Fatalf("%d falling-behind records when the playback ended, want the two live warnings and the ending one", len(got))
 	}
 	record := deploy.recordsFor(fallingBehind, behind.ID)[0]
 	if record["job"] == float64(0) || record["item"] == "" || record["spec"] == "" {
@@ -135,8 +160,6 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	}
 
 	var profile, device string
-	conn := servertest.Connect(t, deploy.db.Name)
-	defer conn.Close(context.Background())
 	if err := conn.QueryRow(context.Background(), `SELECT profile_id::text, device_id::text FROM playbacks WHERE id = $1::uuid`, behind.ID).Scan(&profile, &device); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +169,36 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 		if strings.Contains(logs, secret) {
 			t.Errorf("the log holds %s", what)
 		}
+	}
+}
+
+// A playback that starts while the first playback's conversion is still in
+// progress logs that it reuses that conversion, naming the work it joins: the
+// first playback's spec and item. The worker is paced at real time, so a film
+// of 120 s cannot be made whole between the first segment and the second Play.
+func TestAPlaybackThatReusesAConversionInProgressLogsIt(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Shared Tide (2004).mp4": sdr360(t, "navy", 120),
+	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4, ffmpegRate: "1"}))
+	request := map[string]any{"titleId": deploy.filmID("Shared Tide"), "device": mp4Browser()}
+
+	first := deploy.playedConverted(request)
+	cause := deploy.recordsFor(newConversion, first.ID)
+	if len(cause) != 1 {
+		t.Fatalf("%d new-conversion records of the first playback, want 1", len(cause))
+	}
+	deploy.waitForSegments(first, deploy.segmentNames(first), 1)
+
+	second := deploy.playedConverted(request)
+	got := deploy.recordsFor(reusedInProgress, second.ID)
+	if len(got) != 1 {
+		t.Fatalf("%d reuse-in-progress records of the second playback, want 1", len(got))
+	}
+	if got[0]["delivery"] != "in-progress" || got[0]["spec"] != cause[0]["spec"] || got[0]["item"] != cause[0]["item"] || got[0]["version"] != second.VersionID {
+		t.Errorf("reuse-in-progress record %v, want delivery in-progress on the first playback's spec %v and item %v, version %s", got[0], cause[0]["spec"], cause[0]["item"], second.VersionID)
+	}
+	if again := deploy.recordsFor(newConversion, second.ID); len(again) != 0 {
+		t.Errorf("the second playback logged a new conversion: %v", again)
 	}
 }
 
@@ -217,10 +270,86 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	}
 }
 
-// reportedLive reports the position and fails unless the playback is still live.
-func (deploy *rig) reportedLive(playbackID string, positionMs int64) {
+// A conversion that stops with more than the window made ahead is noticed a
+// report interval before its end: the report with 25 s made ahead answers 204
+// with Jellyscale-Ends-Soon: conversion-stopped, as does one 5 s further on, and
+// the report 10 s on from the first notice, with 15 s ahead, ends it with
+// conversion-stopped and play-again. The span is aged in its row and the
+// worker is gone, so nothing more is made.
+func TestAConversionFallingBehindIsNoticedAReportIntervalBeforeItEnds(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Slow Notice (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Notice"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 25_000)
+
+	for _, at := range []int64{position, position + 5_000} {
+		if got := deploy.report(deploy.credential, playing.ID, at); got.status != http.StatusNoContent || endsSoon(got) != "conversion-stopped" {
+			t.Fatalf("report %d ms after the first notice: %d %q %s, want 204 with Jellyscale-Ends-Soon: conversion-stopped",
+				at-position, got.status, endsSoon(got), got.body)
+		}
+	}
+	wantRefused(t, "report a report interval after the first notice",
+		deploy.report(deploy.credential, playing.ID, position+playbacks.ReportEvery.Milliseconds()), http.StatusGone, "conversion-stopped", "play-again")
+}
+
+// A conversion that catches up after a notice is noticed no more: the next
+// report carries no Jellyscale-Ends-Soon and does not end the playback.
+// Catching up is the span's made frontier moved back in its row, as if a
+// minute of film had been made over it.
+func TestARecoveredConversionClearsTheNoticeAndDoesNotEnd(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Caught Up (2004).mp4": sdr360(t, "olive", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Caught Up"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 25_000)
+	if got := deploy.report(deploy.credential, playing.ID, position); endsSoon(got) != "conversion-stopped" {
+		t.Fatalf("report behind: %d %q %s, want a notice", got.status, endsSoon(got), got.body)
+	}
+
+	deploy.sql(`UPDATE playbacks SET made_ms = made_ms - 60000 WHERE id = $1::uuid`, playing.ID)
+	deploy.reportedLive(playing.ID, position)
+}
+
+// stoppedWithAhead makes the playback's film to more than the window and an
+// interval ahead, stops its conversion, starts its span with a report at 0 and
+// ages the span a minute, and returns a position with aheadMs made ahead of it.
+func (deploy *rig) stoppedWithAhead(playing converted, aheadMs int64) int64 {
+	deploy.t.Helper()
+	deploy.waitForSegments(playing, deploy.segmentNames(playing), 8)
+	deploy.worker.Terminate()
+	deploy.reportedLive(playing.ID, 0)
+	streamStart := int64(0)
+	if playing.StreamStartMs != nil {
+		streamStart = *playing.StreamStartMs
+	}
+	position := streamStart + deploy.madeMsOf(playing.ID) - aheadMs
+	if position < streamStart {
+		deploy.t.Fatalf("made %d ms, want at least %d ms ahead of the start", deploy.madeMsOf(playing.ID), aheadMs)
+	}
+	deploy.sql(`UPDATE playbacks SET position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
+	return position
+}
+
+// endsSoon is the end a report's answer gives notice its playback may come to.
+func endsSoon(got answer) string {
+	return got.header.Get("Jellyscale-Ends-Soon")
+}
+
+// stillLive reports the position and fails unless the playback is still live,
+// whether or not its answer gives notice of an end.
+func (deploy *rig) stillLive(playbackID string, positionMs int64) {
 	deploy.t.Helper()
 	if got := deploy.report(deploy.credential, playbackID, positionMs); got.status != http.StatusNoContent {
 		deploy.t.Fatalf("report at %d ms: %d %s", positionMs, got.status, got.body)
+	}
+}
+
+// reportedLive reports the position and fails unless the playback is still
+// live and its answer gives no notice of an end.
+func (deploy *rig) reportedLive(playbackID string, positionMs int64) {
+	deploy.t.Helper()
+	if got := deploy.report(deploy.credential, playbackID, positionMs); got.status != http.StatusNoContent || endsSoon(got) != "" {
+		deploy.t.Fatalf("report at %d ms: %d %q %s", positionMs, got.status, endsSoon(got), got.body)
 	}
 }

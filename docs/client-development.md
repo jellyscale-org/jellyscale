@@ -196,6 +196,10 @@ To see `provider-unavailable`, start the developer server afresh and stop the pr
 
 `let-in` brings back no ended sign-in: the person signs in again.
 
+## Checking a client against the contract
+
+The conformance suite points itself at a running server and walks the flows a client lives by — TV sign-in, browse, Play, reports, the HLS first frame, resume — checking every assertion against the server's live contract, then writes a report. It is an oracle for comparing your client by hand, not a certificate. [operating/conformance.md](operating/conformance.md) has the flags; [client-contract.md](client-contract.md) is the generated reference (reasons, actions, operations) — regenerate it with `go run ./tools/conformance docs`, never by hand.
+
 ## The films and shows
 
 All invented, with made-up words for titles, each 30 seconds of test picture and tones.
