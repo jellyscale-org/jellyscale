@@ -858,6 +858,53 @@ stream    | {"msg":"a Play was refused","title":"other","reason":"machines-busy"
 	}
 }
 
+// Two workers, the assumed-half one logged first and the learned one last:
+// keyed by worker, the half figure survives and limits the comparison.
+// Unlabeled, the same figures are missing evidence, never full allotment.
+func TestCapacityEvidenceMustNameEveryWorker(t *testing.T) {
+	two := 2
+	identified := `{"msg":"transcode capacity","worker":"w-a","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity","worker":"w-b","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity moved","worker":"w-b","before":4,"after":6,"source":"learned"}
+`
+	caps := workerCapacities(parseLogText(identified))
+	if len(caps) != 2 || caps[0].Worker != "w-a" || caps[0].Source != "assumed" || caps[0].Cores != 4 ||
+		caps[1].Worker != "w-b" || caps[1].Source != "learned" || caps[1].Cores != 6 {
+		t.Fatalf("identified capacities are %+v, want w-a assumed at 4 and w-b learned to 6", caps)
+	}
+	row := gateRow{Workers: &two, Bottleneck: "admission", Refused: "machines-busy", RefusedCause: "cores", WorkerCapacity: caps}
+	if why := sideLimit("this run", row); !strings.Contains(why, "this run's w-a capacity was assumed at 4 of 8 processors, below its full allotment") {
+		t.Errorf("a half worker behind a learned one: %q, want incomparable for w-a", why)
+	}
+	unlabeled := `{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity moved","before":4,"after":6,"source":"learned"}
+`
+	merged := workerCapacities(parseLogText(unlabeled))
+	if len(merged) != 1 || merged[0].Worker != "" || merged[0].Source != "learned" {
+		t.Fatalf("unlabeled capacities are %+v, want one unnamed learned figure", merged)
+	}
+	row.WorkerCapacity = merged
+	if why := sideLimit("this run", row); !strings.Contains(why, "naming no worker") {
+		t.Errorf("unlabeled capacity for two workers: %q, want missing-evidence incomparable", why)
+	}
+	one := 1
+	row.Workers = &one
+	if why := sideLimit("this run", row); !strings.Contains(why, "naming no worker") {
+		t.Errorf("unlabeled capacity for one worker: %q, want missing-evidence incomparable", why)
+	}
+	// Pod-named lines key their workers the same way, and every worker qualifying passes.
+	podNamed := `{"msg":"transcode capacity","pod":"worker-a","cores":6,"source":"learned","processors":8}
+{"msg":"transcode capacity moved","pod":"worker-a","before":4,"after":6,"source":"learned"}
+{"msg":"transcode capacity","pod":"worker-b","cores":8,"source":"assumed","processors":8}
+`
+	podCaps := workerCapacities(parseLogText(podNamed))
+	row.Workers, row.WorkerCapacity = &two, podCaps
+	if why := sideLimit("this run", row); why != "" {
+		t.Errorf("two pod-named workers at full allotment: %q, want no limit", why)
+	}
+}
+
 func TestSustainVerdictReadsTwoAgainstOne(t *testing.T) {
 	cases := []struct {
 		two, one       int

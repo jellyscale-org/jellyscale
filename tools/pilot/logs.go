@@ -55,7 +55,7 @@ type logRecord struct {
 var (
 	labelPrefix = regexp.MustCompile(`^(worker(?:-[0-9]+)?|api|stream)\s*\|`)
 	pidLine     = regexp.MustCompile(`^(worker(?:-[0-9]+)?) pid=([0-9]+) start=(\S+)(?: rig-slow-worker: on)?$`)
-	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent|cores|processors|before|after|source|evidence)=("[^"]*"|\S+)`)
+	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent|cores|processors|before|after|source|evidence|pod)=("[^"]*"|\S+)`)
 )
 
 // parseLogText cuts every log line into its record: the devserver label when

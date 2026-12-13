@@ -181,7 +181,9 @@ ceiling below the processors, a memory or scratch refusal, or missing
 capacity evidence in either run makes the comparison **incomparable** as cpu
 scaling — the ratio still publishes, with the reason stated. The row carries
 the bottleneck kind, the refusal and its cause, and each worker's capacity
-and source as structured fields a later run reads back; a baseline written
+and source as structured fields a later run reads back — a capacity line
+naming no worker (no log label, worker or pod) is missing evidence, since
+which worker it came from cannot be told apart; a baseline written
 before they were recorded is incomparable as cpu scaling for that reason
 alone. The
 row carries both absolute

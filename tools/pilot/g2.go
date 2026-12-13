@@ -224,9 +224,11 @@ func bottleneckKind(bottleneck string) string {
 // workerCapacities is each worker's capacity as the log's own records state
 // it: the start line's figure, source and processors, revised by any later
 // moved line (its after figure and source, processors kept). A worker is
-// keyed by its log label, else its worker field, else one shared bucket.
-// shortcut: unlabeled deployment lines merge into one figure, upgrade when
-// deployment logs name the worker each line came from.
+// keyed by the identity its lines carry: its devserver log label, else its
+// worker or pod field. Lines carrying no identity — a deployment worker logs
+// capacity through a logger naming no worker — share one unnamed entry: the
+// figure is published, but sideLimit never credits it, because which worker
+// it came from, and what the others held, cannot be told apart.
 func workerCapacities(records []logRecord) []workerCapacity {
 	var capacities []workerCapacity
 	index := map[string]int{}
@@ -234,6 +236,9 @@ func workerCapacities(records []logRecord) []workerCapacity {
 		key := record.Label
 		if key == "" {
 			key = record.Fields["worker"]
+		}
+		if key == "" {
+			key = record.Fields["pod"]
 		}
 		if at, found := index[key]; found {
 			return &capacities[at]
@@ -361,29 +366,28 @@ func sideLimit(label string, row gateRow) string {
 	if len(row.WorkerCapacity) == 0 {
 		return label + " carries no worker capacity evidence in its log"
 	}
+	// Every worker that served the run must qualify, by name: capacity lines
+	// naming no worker are missing evidence (which worker they came from
+	// cannot be told apart), and evidence for fewer or more workers than the
+	// run declares does not cover the fleet that served it.
+	for _, capacity := range row.WorkerCapacity {
+		if capacity.Worker == "" {
+			return label + " carries worker capacity evidence naming no worker, so it cannot show every worker at its full allotment"
+		}
+	}
 	declared := 0
 	if row.Workers != nil {
 		declared = *row.Workers
 	}
-	labeled := false
-	for _, capacity := range row.WorkerCapacity {
-		labeled = labeled || capacity.Worker != ""
-	}
-	// shortcut: unlabeled lines merge into one figure (see workerCapacities),
-	// so the count of workers is only checked where the log names them.
-	if labeled && declared > 0 && len(row.WorkerCapacity) != declared {
+	if declared > 0 && len(row.WorkerCapacity) != declared {
 		return fmt.Sprintf("%s's log names capacity for %d of its %d workers", label, len(row.WorkerCapacity), declared)
 	}
 	for _, capacity := range row.WorkerCapacity {
 		if capacityFull(capacity) {
 			continue
 		}
-		worker := "a worker"
-		if capacity.Worker != "" {
-			worker = capacity.Worker
-		}
 		return fmt.Sprintf("%s's %s capacity was %s at %g of %g processors, below its full allotment, so admission, not cpu, bounded the count",
-			label, worker, capacity.Source, capacity.Cores, capacity.Processors)
+			label, capacity.Worker, capacity.Source, capacity.Cores, capacity.Processors)
 	}
 	return ""
 }
@@ -397,7 +401,7 @@ func capacitiesText(capacities []workerCapacity) string {
 	for _, capacity := range capacities {
 		worker := capacity.Worker
 		if worker == "" {
-			worker = "worker"
+			worker = "unnamed worker"
 		}
 		parts = append(parts, fmt.Sprintf("%s %s %.2f of %g processors", worker, capacity.Source, capacity.Cores, capacity.Processors))
 	}
