@@ -54,11 +54,23 @@ func TestASlowJobStaysCountedUnderTheSourceItHadWhenCounted(t *testing.T) {
 
 // An operator who set transcodeCores at or above the processors is told it is not counted, not asked to set it.
 func TestTheNoteOfAnAssumedStartDoesNotAskForTheCeilingTheOperatorSet(t *testing.T) {
-	if note := assumedNote(8); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
-		t.Errorf("a ceiling at or above the processors: %q", note)
+	for _, limited := range []bool{false, true} {
+		if note := assumedNote(8, limited); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
+			t.Errorf("a ceiling at or above the CPUs, limited %v: %q", limited, note)
+		}
+		if note := assumedNote(0, limited); !strings.Contains(note, "set transcodeCores") {
+			t.Errorf("no ceiling, limited %v: %q", limited, note)
+		}
 	}
-	if note := assumedNote(0); !strings.Contains(note, "set transcodeCores") {
-		t.Errorf("no ceiling: %q", note)
+}
+
+// An assumed start's note says which start it is: a CPU limit counted whole, or half the processors without one.
+func TestTheNoteOfAnAssumedStartSaysWhichStartItIs(t *testing.T) {
+	if note := assumedNote(0, true); !strings.Contains(note, "CPU limit is counted whole") {
+		t.Errorf("a quota: %q", note)
+	}
+	if note := assumedNote(0, false); !strings.Contains(note, "half the processors") || strings.Contains(note, "nothing limits it") {
+		t.Errorf("no quota: %q", note)
 	}
 }
 
@@ -79,6 +91,36 @@ func TestTheStartLineSaysSlotsAboveTheProcessorsCountAsWritten(t *testing.T) {
 	} {
 		if note := slotsNote(tc.cores, tc.slots, tc.allotment); (note != "") != tc.note || (tc.note && !strings.Contains(note, "even above the processors")) {
 			t.Errorf("%s: note %q, want one: %v", tc.name, note, tc.note)
+		}
+	}
+}
+
+// /metrics tells a whole-quota start from a half one: the quota gauge is the quota that bounds the worker, 0 without one,
+// while both read cores 8 and source assumed.
+func TestTheQuotaGaugeTellsAWholeQuotaStartFromAHalfStart(t *testing.T) {
+	for _, tc := range []struct {
+		kernel *fakeKernel
+		quota  float64
+	}{{&fakeKernel{cpus: 8, limited: true}, 8}, {&fakeKernel{cpus: 16}, 0}} {
+		ch := make(chan prometheus.Metric, 64)
+		(&Worker{Kernel: tc.kernel}).collectCapacity(ch)
+		close(ch)
+		found := false
+		for metric := range ch {
+			if metric.Desc() != quotaDesc {
+				continue
+			}
+			var out dto.Metric
+			if err := metric.Write(&out); err != nil {
+				t.Fatal(err)
+			}
+			found = true
+			if got := out.Gauge.GetValue(); got != tc.quota {
+				t.Errorf("%v CPUs, limited %v: quota gauge %v, want %v", tc.kernel.cpus, tc.kernel.limited, got, tc.quota)
+			}
+		}
+		if !found {
+			t.Error("no quota gauge")
 		}
 	}
 }

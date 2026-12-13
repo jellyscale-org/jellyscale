@@ -11,7 +11,8 @@ type Kernel interface {
 	// Demand is the CPU-seconds per second the processes wanted over about the last ten seconds: time on a CPU plus time
 	// waiting on a run queue. The wait is what shows a CPU that others take or a cgroup throttles.
 	Demand(pids []int) (float64, error)
-	// Limited says whether a CPU quota (a cpu.max) bounds the worker. Without one, its allotment is every processor.
+	// Limited says whether a CPU quota (a cpu.max at or below the processors) bounds the worker. Without one, its allotment
+	// is every processor.
 	Limited() bool
 	// Busiest is the share of the window of the last Demand that the busiest thread of pid was runnable: on a CPU plus on a
 	// run queue. ok is false when the kernel has no window for pid, as for a process the last Demand did not read twice.

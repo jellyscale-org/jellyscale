@@ -32,7 +32,8 @@ const (
 	// jobMatures is how long after its first output a job's speed counts: the length of a job's warm-up, and of the young
 	// restarts of a store that holds puts for a lease.
 	jobMatures = 15 * time.Second
-	// floorOfStart is the least a figure falls to, as a share of its start: a bad sample cannot zero a worker.
+	// floorOfStart is the least a figure falls to, as a share of its start (of half a whole quota's, Worker.least): a bad
+	// sample cannot zero a worker.
 	floorOfStart = 0.25
 	// firstGapLeases is the first wait before a lowered figure that no job has tested rises by time; it doubles each time
 	// a job shows the rise wrong, up to longestGap.
@@ -76,15 +77,20 @@ const (
 	voidProvisional = "provisional_price"
 )
 
-// startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else half the
-// CPUs it may use. Half is honest where each processor counted at the reference speed is not: a fresh 4-core older
-// worker would otherwise admit a 4K HDR re-encode that costs 3.2 reference cores and fall behind real time. The
-// worker learns up from its own jobs, to at most the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
-func startFigure(allotment, ceiling float64) (figure float64, source string) {
-	if ceiling > 0 && ceiling < allotment {
-		return ceiling, "ceiling"
+// startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else the whole of a
+// CPU quota, else half the CPUs it may use. A quota is what the operator gave the worker, and a job that wants more than
+// it is throttled into demand at the quota, which lowers the figure in seven samples. Without one, half is honest where
+// each processor counted at the reference speed is not: a fresh 4-core older worker would otherwise admit a 4K HDR
+// re-encode that costs 3.2 reference cores and fall behind real time. The worker learns up from its own jobs, to at most
+// the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
+func startFigure(allotment, ceiling float64, limited bool) (figure float64, source string) {
+	switch {
+	case ceiling > 0 && ceiling < allotment:
+		return ceiling, sourceCeiling
+	case limited:
+		return allotment, sourceAssumed
 	}
-	return allotment / 2, "assumed"
+	return allotment / 2, sourceAssumed
 }
 
 // streak is a run of consecutive samples that point the same way.
@@ -111,6 +117,7 @@ type capacityEstimator struct {
 	// most is the highest figure a sample may raise to: the CPUs the worker may
 	// use, which a start below them leaves room to learn up to.
 	most   float64
+	floor  float64 // The lowest figure a sample may lower to.
 	high   float64 // The highest figure jobs have confirmed, which a timed rise returns to.
 	source string
 	// moved is whether a sample has moved the figure, and settled whether one with no extraction in its window has:
@@ -133,13 +140,20 @@ type capacityEstimator struct {
 
 func newCapacityEstimator(start float64, source string, lease time.Duration, at time.Time) *capacityEstimator {
 	gap := firstGapLeases * lease
-	return &capacityEstimator{start: start, figure: start, most: start, high: start, source: source, firstGap: gap, gap: gap, anchor: at}
+	return &capacityEstimator{start: start, figure: start, most: start, floor: floorOfStart * start, high: start, source: source, firstGap: gap, gap: gap, anchor: at}
 }
 
 // AllowUpTo lets a worker's figure learn up to most, the CPUs it may use, which its start is below.
 func (e *capacityEstimator) AllowUpTo(most float64) {
 	if most > e.most {
 		e.most = most
+	}
+}
+
+// AllowDownTo lets a worker's figure learn down to floor, below a quarter of its start.
+func (e *capacityEstimator) AllowDownTo(floor float64) {
+	if floor < e.floor {
+		e.floor = floor
 	}
 }
 
@@ -292,7 +306,7 @@ func voidOf(jobs []learnJob, ended bool) string {
 func (e *capacityEstimator) lower(mean float64, s learnSample) {
 	starved := e.low.starved
 	e.low.reset()
-	figure := max(mean, floorOfStart*e.start)
+	figure := max(mean, e.floor)
 	if figure >= e.figure {
 		return
 	}
