@@ -134,6 +134,24 @@ type gateRow struct {
 	Workers    *int          `json:"workers,omitempty"`
 	Basis      *sustainBasis `json:"basis,omitempty"`
 	Ratio      *float64      `json:"ratioTwoToOne,omitempty"`
+	// What limited the run, as structured evidence a later run reads back by
+	// name: the bottleneck kind, the refusal that bounded it and its cause,
+	// and each worker's logged capacity. A row written before these were
+	// recorded carries none of them.
+	Bottleneck     string           `json:"bottleneck,omitempty"`
+	Refused        string           `json:"refused,omitempty"`
+	RefusedCause   string           `json:"refusedCause,omitempty"`
+	WorkerCapacity []workerCapacity `json:"workerCapacity,omitempty"`
+}
+
+// workerCapacity is one worker's logged conversion capacity: its figure, where
+// it came from and the processors it may use, from its "transcode capacity"
+// start line as any "transcode capacity moved" line later revised it.
+type workerCapacity struct {
+	Worker     string  `json:"worker,omitempty"`
+	Cores      float64 `json:"cores"`
+	Source     string  `json:"source"`
+	Processors float64 `json:"processors,omitempty"`
 }
 
 // gateAccum gathers one gate's attempts before its row is struck.
