@@ -113,6 +113,7 @@ func runMaking(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, node 
 			}
 			return files, nil
 		}}
+	worker.SayCapacity()
 	var running sync.WaitGroup
 	running.Add(3)
 	go func() {
