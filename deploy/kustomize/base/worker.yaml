@@ -37,11 +37,14 @@ spec:
                 secretKeyRef:
                   name: jellyscale-db-app
                   key: password
+          # Whole CPUs, request equal to limit, for CPU and memory alike: the pod is
+          # Guaranteed, so a static CPU manager gives it CPUs of its own.
           resources:
             requests:
-              cpu: 500m
-              memory: 512Mi
+              cpu: 4
+              memory: 4Gi
             limits:
+              cpu: 4
               # Reading a film's fonts can hold over 1 GiB, and a worker reads two films at once.
               memory: 4Gi
           securityContext:
