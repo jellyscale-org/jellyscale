@@ -5,6 +5,7 @@ package playback
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
@@ -22,16 +24,27 @@ import (
 
 const traceChannelTimeout = 30 * time.Second
 
-type traceSummary struct{ dropped, unconfirmed uint64 }
+type traceSummary struct {
+	count uint64
+	since string
+}
 
-// traceHandler keeps the failure writer's lines and signals the two it sends
-// for an outage, so a check waits on the writer, not on a duration.
+func parseTraceSummary(message string) traceSummary {
+	_, rest, _ := strings.Cut(message, "; ")
+	var summary traceSummary
+	_, _ = fmt.Sscan(rest, &summary.count)
+	_, summary.since, _ = strings.Cut(rest, " since ")
+	return summary
+}
+
+// traceHandler keeps the writer's lines and signals the ones a test waits on,
+// so a check follows the writer's steps rather than a duration.
 type traceHandler struct {
 	mu        sync.Mutex
 	records   []slog.Record
-	away      chan struct{}
+	down      chan struct{}
 	recovered chan traceSummary
-	onceAway  sync.Once
+	periodic  chan traceSummary
 }
 
 func (handler *traceHandler) Enabled(context.Context, slog.Level) bool { return true }
@@ -40,22 +53,20 @@ func (handler *traceHandler) Handle(_ context.Context, record slog.Record) error
 	handler.mu.Lock()
 	handler.records = append(handler.records, record)
 	handler.mu.Unlock()
-	switch record.Message {
-	case traceAwayLine:
-		handler.onceAway.Do(func() { close(handler.away) })
-	case traceRecoveredLine:
-		var summary traceSummary
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "dropped":
-				summary.dropped = attr.Value.Uint64()
-			case "unconfirmed":
-				summary.unconfirmed = attr.Value.Uint64()
-			}
-			return true
-		})
+	switch {
+	case record.Message == traceUnavailableLine:
 		select {
-		case handler.recovered <- summary:
+		case handler.down <- struct{}{}:
+		default:
+		}
+	case strings.HasPrefix(record.Message, traceRecoveredPrefix):
+		select {
+		case handler.recovered <- parseTraceSummary(record.Message):
+		default:
+		}
+	case strings.HasPrefix(record.Message, traceStillPrefix):
+		select {
+		case handler.periodic <- parseTraceSummary(record.Message):
 		default:
 		}
 	}
@@ -65,12 +76,12 @@ func (handler *traceHandler) Handle(_ context.Context, record slog.Record) error
 func (handler *traceHandler) WithAttrs([]slog.Attr) slog.Handler { return handler }
 func (handler *traceHandler) WithGroup(string) slog.Handler      { return handler }
 
-func (handler *traceHandler) count(message string) int {
+func (handler *traceHandler) countPrefix(prefix string) int {
 	handler.mu.Lock()
 	defer handler.mu.Unlock()
 	count := 0
 	for _, record := range handler.records {
-		if record.Message == message {
+		if strings.HasPrefix(record.Message, prefix) {
 			count++
 		}
 	}
@@ -83,18 +94,14 @@ func (handler *traceHandler) text() string {
 	var lines []string
 	for _, record := range handler.records {
 		lines = append(lines, record.Message)
-		record.Attrs(func(attr slog.Attr) bool {
-			lines = append(lines, attr.Key+"="+attr.Value.String())
-			return true
-		})
 	}
 	return strings.Join(lines, "\n")
 }
 
 // traceRig is one failure writer, its database through a proxy, and a direct
 // pool the test reads while the proxy holds or refuses connections. The timer
-// steps and the write deadline are the test's, so nothing waits on a duration
-// to know when the writer failed or recovered.
+// steps and write deadline are the test's, so nothing waits on a duration to
+// know when the writer failed or recovered.
 type traceRig struct {
 	t       *testing.T
 	proxy   *testenv.DBProxy
@@ -131,11 +138,12 @@ func newTraceRig(t *testing.T) *traceRig {
 		_, _ = direct.Exec(context.Background(), `DELETE FROM items WHERE id = $1::uuid`, titleID)
 	})
 
-	logs := &traceHandler{away: make(chan struct{}), recovered: make(chan traceSummary, 1)}
+	logs := &traceHandler{
+		down: make(chan struct{}, 4), recovered: make(chan traceSummary, 4), periodic: make(chan traceSummary, 4),
+	}
 	rig := &traceRig{
 		t: t, proxy: proxy, pool: pool, direct: direct, logs: logs,
-		retry:   make(chan time.Time, 16),
-		titleID: titleID,
+		retry: make(chan time.Time, 16), titleID: titleID,
 	}
 	rig.service = &Service{
 		Pool: pool, Log: slog.New(logs), FailureRetry: rig.retry,
@@ -165,12 +173,12 @@ func (rig *traceRig) step() {
 	rig.retry <- time.Now()
 }
 
-func (rig *traceRig) awaitAway() {
+func (rig *traceRig) awaitDown() {
 	rig.t.Helper()
 	select {
-	case <-rig.logs.away:
+	case <-rig.logs.down:
 	case <-time.After(traceChannelTimeout):
-		rig.t.Fatal("the writer never said the database was away")
+		rig.t.Fatal("the writer never said trace recording was unavailable")
 	}
 }
 
@@ -194,47 +202,97 @@ func (rig *traceRig) noPrivateWords() {
 	}
 }
 
-// A stalled first connection hides an overflowing queue from the writer until
-// it times out. Every overflow is counted when it is enqueued, so the recovery
-// line reports all of them, not just the one failed write the writer saw.
-func TestATraceWriterCountsRecordsDroppedBeforeItNoticesAnOutage(t *testing.T) {
+// A read-only database answers reads but refuses inserts: it must not be
+// called recovered. Only the first insert that succeeds after writes return
+// sends the recovery summary, and at most one periodic line is sent meanwhile.
+func TestATraceWriterOnlyRecoversAfterAnInsertSucceeds(t *testing.T) {
 	rig := newTraceRig(t)
-	rig.proxy.Hold() // The writer's first connection cannot reach Postgres.
-	defer rig.proxy.Release()
-
-	const overflow = 17
-	rig.record()
-	servertest.WaitUntil(t, "the writer to take the first record", func() bool {
-		return len(rig.service.failCh) == 0
+	ctx := context.Background()
+	var name string
+	if err := rig.direct.QueryRow(ctx, `SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	quoted := pgx.Identifier{name}.Sanitize()
+	if _, err := rig.direct.Exec(ctx, `ALTER DATABASE `+quoted+` SET default_transaction_read_only = on`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = rig.direct.Exec(context.Background(), `ALTER DATABASE `+quoted+` RESET default_transaction_read_only`)
 	})
-	for range failureQueueSize + overflow {
+
+	const records = 5
+	for range records {
 		rig.record()
 	}
-	rig.awaitAway()
-	if got := rig.logs.count(traceAwayLine); got != 1 {
-		t.Errorf("%d outage-start lines for a stalled connection, want one", got)
+	rig.awaitDown()
+	for saved := uint64(1); saved <= uint64(failurePeriodicAfter); saved++ {
+		servertest.WaitUntil(t, "the refused insert to be counted", func() bool {
+			return rig.service.failUnsaved.Load() == saved
+		})
+		rig.step()
+	}
+	servertest.WaitUntil(t, "the refused insert after the periodic line to be counted", func() bool {
+		return rig.service.failUnsaved.Load() == 1
+	})
+	if got := rig.logs.countPrefix(traceRecoveredPrefix); got != 0 {
+		t.Errorf("%d recovery lines while inserts were refused, want none", got)
+	}
+	if got := rig.logs.countPrefix(traceStillPrefix); got != 1 {
+		t.Errorf("%d periodic lines while still down, want one", got)
 	}
 
-	rig.proxy.Release()
+	if _, err := rig.direct.Exec(ctx, `ALTER DATABASE `+quoted+` RESET default_transaction_read_only`); err != nil {
+		t.Fatal(err)
+	}
 	rig.step()
 	summary := rig.awaitRecovered()
-	if summary.dropped != overflow+1 || summary.unconfirmed != 0 {
-		t.Errorf("recovery reported %d dropped and %d unconfirmed, want %d and 0",
-			summary.dropped, summary.unconfirmed, overflow+1)
+	if summary.count == 0 || summary.since == "" {
+		t.Errorf("recovery summary is %+v, want a count and the time it began", summary)
 	}
-	if got := rig.logs.count(traceRecoveredLine); got != 1 {
-		t.Errorf("%d recovery lines, want one", got)
-	}
-	servertest.WaitUntil(t, "the queued records to be written after recovery", func() bool {
-		return rig.countRows() == failureQueueSize
+	servertest.WaitUntil(t, "a successful insert after writes returned", func() bool {
+		return rig.countRows() == 1
 	})
 	rig.noPrivateWords()
 }
 
-// A reply held until the write times out leaves a row that may or may not be
-// stored. It is counted as unconfirmed, never as dropped, and tracing still
-// works after the reply is let go.
-func TestATraceWriterDoesNotCallLostRepliesDropped(t *testing.T) {
+// Each outage gets its own summary: the count is reset when that summary is
+// written, so the second one does not include the first one's records.
+func TestTwoTraceOutagesReportTheirOwnCounts(t *testing.T) {
+	rig := newTraceRig(t)
+	oneOutage := func() traceSummary {
+		before := rig.service.failUnsaved.Load()
+		rig.proxy.Away()
+		const records = 3
+		for range records {
+			rig.record()
+		}
+		rig.awaitDown()
+		servertest.WaitUntil(t, "the first failed insert to be counted", func() bool {
+			return rig.service.failUnsaved.Load() == before+1
+		})
+		rig.step()
+		servertest.WaitUntil(t, "the second failed insert to be counted", func() bool {
+			return rig.service.failUnsaved.Load() == before+2
+		})
+		rig.proxy.Back()
+		rig.step()
+		return rig.awaitRecovered()
+	}
+
+	first := oneOutage()
+	second := oneOutage()
+	if first.count != 2 || second.count != 2 {
+		t.Errorf("outages reported %d and %d may-not-have-been-saved records, want 2 and 2", first.count, second.count)
+	}
+	servertest.WaitUntil(t, "one successful insert from each outage", func() bool {
+		return rig.countRows() == 2
+	})
+	rig.noPrivateWords()
+}
+
+// A commit whose reply was held until the write timed out may or may not have
+// been stored. It is counted once, in the one summary that covers it.
+func TestATraceLostCommitReplyIsCountedAsMayNotHaveBeenSaved(t *testing.T) {
 	rig := newTraceRig(t)
 	replied := make(chan struct{})
 	rig.proxy.OnStatement(
@@ -243,43 +301,17 @@ func TestATraceWriterDoesNotCallLostRepliesDropped(t *testing.T) {
 		func() { <-replied },
 	)
 
-	rig.record() // Its reply is held until the writer's deadline passes.
-	rig.record() // Waits in the queue until the writer comes back.
-	rig.awaitAway()
+	rig.record()
+	rig.record()
+	rig.awaitDown()
 	close(replied)
 
 	rig.step()
 	summary := rig.awaitRecovered()
-	if summary.unconfirmed != 1 || summary.dropped != 0 {
-		t.Errorf("recovery reported %d unconfirmed and %d dropped, want 1 and 0", summary.unconfirmed, summary.dropped)
+	if summary.count != 1 {
+		t.Errorf("recovery reported %d records that may not have been saved, want the one lost reply", summary.count)
 	}
 	servertest.WaitUntil(t, "a normal write after the lost reply", func() bool {
-		return rig.countRows() == 1
-	})
-	rig.noPrivateWords()
-}
-
-// The queue can be empty when the database answers again. The writer probes
-// after its backoff and still sends the recovery summary.
-func TestATraceWriterReportsRecoveryWithAnEmptyQueue(t *testing.T) {
-	rig := newTraceRig(t)
-	rig.proxy.Away()
-	defer rig.proxy.Back()
-
-	rig.record()
-	rig.awaitAway()
-	if got := rig.service.failDropped.Load(); got != 1 {
-		t.Errorf("%d records dropped before the probe, want one", got)
-	}
-
-	rig.proxy.Back()
-	rig.step()
-	summary := rig.awaitRecovered()
-	if summary.dropped != 1 || summary.unconfirmed != 0 {
-		t.Errorf("recovery reported %d dropped and %d unconfirmed, want 1 and 0", summary.dropped, summary.unconfirmed)
-	}
-	rig.record()
-	servertest.WaitUntil(t, "a write after recovery with nothing queued", func() bool {
 		return rig.countRows() == 1
 	})
 	rig.noPrivateWords()
@@ -316,8 +348,8 @@ func TestAFailureWriterDoesNotResetRequestConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rig.record() // Uses the ended writer backend.
-	rig.awaitAway()
+	rig.record()
+	rig.awaitDown()
 	if db.Of(rig.pool).Away() {
 		t.Error("a writer connection failure marked the request pool away")
 	}
