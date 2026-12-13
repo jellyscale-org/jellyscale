@@ -73,15 +73,16 @@ func runPlaybackTrace(args []string) {
 			*title, retainedFrom.UTC().Format(time.RFC3339Nano))
 		return
 	}
-	fmt.Println("title\tyear\tversion\tkind\tat\tdelta\treason\taction\tcause\tfix")
+	fmt.Println("title\tyear\tversion\tkind\tcount\tfirst\tlast\tdelta\treason\taction\tcause\tfix")
 	for _, failure := range found {
 		year := ""
 		if failure.Year != nil {
 			year = strconv.Itoa(*failure.Year)
 		}
 		columns := []string{
-			failure.Title, year, failure.VersionID, failure.Kind,
-			failure.At.UTC().Format(time.RFC3339Nano), failure.At.Sub(at).String(),
+			failure.Title, year, failure.VersionID, failure.Kind, strconv.FormatInt(failure.Count, 10),
+			failure.FirstAt.UTC().Format(time.RFC3339Nano), failure.LastAt.UTC().Format(time.RFC3339Nano),
+			failure.At.Sub(at).String(),
 			failure.Reason, contract.ReasonAction(failure.Reason), failure.Cause, failure.Fix,
 		}
 		for index, value := range columns {

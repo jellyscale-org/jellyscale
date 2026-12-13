@@ -39,6 +39,22 @@ func TestPlaybackTraceFindsFailuresByTitleAndApproximateTime(t *testing.T) {
 		"the film's file was replaced or touched", "", base.Add(50*time.Minute))
 	servertest.RunSQL(t, database.Name, insert, "refused", titleID, versionID, "machines-busy",
 		"every worker is busy", "add conversion capacity: another worker, or more cores for one", base.Add(150*time.Minute))
+	// Six more of the same refusal around the moment asked for: one failure,
+	// repeated, grouped on one line however often a client retried.
+	for minute := 55; minute <= 60; minute++ {
+		servertest.RunSQL(t, database.Name, insert, "refused", titleID, versionID, "machines-busy",
+			"every worker is busy", "add conversion capacity: another worker, or more cores for one", base.Add(time.Duration(minute)*time.Minute))
+	}
+	// Two films whose names the catalogue folds: accents and punctuation are
+	// not part of how a title is found.
+	servertest.RunSQL(t, database.Name, `INSERT INTO items (id, kind, name, year, name_key, created)
+		VALUES ($1, 'film', 'Amélie', 2001, 'film|amelie|2001|', 2)`, "10000000-0000-4000-8000-000000000011")
+	servertest.RunSQL(t, database.Name, insert, "refused", "10000000-0000-4000-8000-000000000011", versionID, "machines-busy",
+		"every worker is busy", "add conversion capacity: another worker, or more cores for one", base.Add(30*time.Minute))
+	servertest.RunSQL(t, database.Name, `INSERT INTO items (id, kind, name, year, name_key, created)
+		VALUES ($1, 'film', 'Mission: Impossible', 1996, 'film|mission impossible|1996|', 3)`, "10000000-0000-4000-8000-000000000012")
+	servertest.RunSQL(t, database.Name, insert, "ended", "10000000-0000-4000-8000-000000000012", versionID, "film-gone",
+		"the film's file can no longer be found", "put the file back, or rescan", base.Add(45*time.Minute))
 
 	env := servertest.Env(database.Password)
 	config := servertest.ConfigFile(t, servertest.Settings(t, database, "127.0.0.1:0"))
@@ -51,13 +67,24 @@ func TestPlaybackTraceFindsFailuresByTitleAndApproximateTime(t *testing.T) {
 	if endedAt < 0 || refusedAt < 0 {
 		t.Fatalf("the trace missed a failure:\n%s", out)
 	}
-	if endedAt > refusedAt {
-		t.Errorf("the failure 10 minutes away is not nearest:\n%s", out)
+	// The repeated refusal is one grouped line (its nearest repetition is at
+	// the moment asked for), and the ended failure is still there behind it.
+	if refusedAt > endedAt {
+		t.Errorf("the grouped refusal at the moment asked for is not nearest:\n%s", out)
 	}
 	for _, want := range []string{"Trace Tide", "2004", versionID, "ended", "refused", "play-again", "retry",
-		"the film's file was replaced or touched", "every worker is busy"} {
+		"the film's file was replaced or touched", "every worker is busy", "\t7\t",
+		base.Add(55 * time.Minute).UTC().Format(time.RFC3339), base.Add(150 * time.Minute).UTC().Format(time.RFC3339)} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the trace is missing %q:\n%s", want, out)
+		}
+	}
+
+	// Titles fold as the catalogue folds them.
+	for query, shown := range map[string]string{"amelie": "Amélie", "Mission Impossible": "Mission: Impossible"} {
+		code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", query, "--at", at)
+		if code != 0 || !strings.Contains(out, shown) {
+			t.Errorf("tracing %q exited %d without %q:\n%s", query, code, shown, out)
 		}
 	}
 

@@ -59,7 +59,7 @@ When a viewer reports a film that was refused or stopped, find it by the film's 
 jellyscale playback trace --config FILE --title "Film Name" --at 2026-12-12T15:04:05Z
 ```
 
-It prints, nearest first (up to five, each with its distance from the given time), the film and year, version, refused or ended, the moment, the viewer's reason and next action, and the cause with what to change. Titles are matched case-insensitively, and films of the same name are searched together with the year shown. A playback before the retained seven days answers `Unavailable:` with the time failures are kept from, rather than a guess. Film titles appear only in this command's output, never in the shared logs.
+It prints, nearest first (up to five distinct failures, each with its distance from the given time), the film and year, version, refused or ended, how many times it repeated with its first and last moments, the viewer's reason and next action, and the cause with what to change. Titles are matched as the catalogue matches them — accents, capitals and punctuation do not matter — and films of the same name are searched together with the year shown. A playback before the retained seven days answers `Unavailable:` with the time failures are kept from, rather than a guess. Film titles appear only in this command's output, never in the shared logs.
 
 ## Where viewers were
 

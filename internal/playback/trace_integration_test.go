@@ -99,6 +99,9 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 		if failure.Cause == "" {
 			t.Errorf("%s names no cause", failure.Kind)
 		}
+		if failure.Count != 1 || !failure.FirstAt.Equal(failure.At) || !failure.LastAt.Equal(failure.At) {
+			t.Errorf("%s is one failure of %d from %s to %s, want one at its moment", failure.Kind, failure.Count, failure.FirstAt, failure.LastAt)
+		}
 	}
 	refused, ended := byKind["refused"], byKind["ended"]
 	if refused.Reason != "track-not-found" {
@@ -222,6 +225,10 @@ func TestAStalledFailureWriteDoesNotDelayARefusedPlay(t *testing.T) {
 	case <-time.After(hangBound):
 		t.Fatal("the refused Play's answer waited on the held failure write")
 	}
+
+	// The writer holds no request-pool connection while it waits: a Play
+	// that needs the database answers too, with the write still held.
+	deploy.played(deploy.credential, map[string]any{"titleId": titleID, "device": phone()})
 
 	releasedAt := time.Now()
 	release()
