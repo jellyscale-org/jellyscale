@@ -118,8 +118,8 @@ func TestAYoungJobsBusyThreadIsStillVoid(t *testing.T) {
 	tl := newSampleRun(6)
 	young := threadJob(3.2, 0.5, 1)
 	young.Age = 10 * time.Second
-	if void := tl.feed(1, unlimited(12, 3, young)); void != voidMixedLoad {
-		t.Errorf("a young job: void %q, want %q", void, voidMixedLoad)
+	if void := tl.feed(1, unlimited(12, 3, young)); void != voidWarmup {
+		t.Errorf("a young job: void %q, want %q", void, voidWarmup)
 	}
 	feedSteady(t, tl, 30, unlimited(12, 3, young), 6, "a young job")
 }
