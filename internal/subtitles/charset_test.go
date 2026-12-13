@@ -3,6 +3,7 @@ package subtitles
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -31,6 +32,8 @@ func TestLegacyText(t *testing.T) {
 		"kana Japanese":        {japanese.ShiftJIS, "こんにちは、お元気ですか？ずっとあなたを探していました。ここで何をしているのですか。", "jpn"},
 		"GBK":                  {simplifiedchinese.GBK, "吃饭了吗？我想去商店买东西。你先回家吧，我马上就到。", ""},
 		"GBK named zh":         {simplifiedchinese.GBK, "吃饭了吗？我想去商店买东西。你先回家吧，我马上就到。", "zh"},
+		"GB18030":              {simplifiedchinese.GB18030, "国务院总理今天主持召开会议，研究部署经济社会发展的重点工作，强调要坚持稳中求进。", ""},
+		"ISO-8859-5 Russian":   {charmap.ISO8859_5, "Привет, как дела? Я давно тебя не видел. Что ты делаешь здесь так поздно ночью?", "rus"},
 		"formal GBK":           {simplifiedchinese.GBK, "国务院总理今天主持召开会议，研究部署经济社会发展的重点工作，强调要坚持稳中求进。", ""},
 		"Big5":                 {traditionalchinese.Big5, "吃飯了嗎？我想去商店買東西。你先回家吧，我馬上就到。", ""},
 		"Big5 named zh-tw":     {traditionalchinese.Big5, "吃飯了嗎？我想去商店買東西。你先回家吧，我馬上就到。", "zh-tw"},
@@ -41,6 +44,10 @@ func TestLegacyText(t *testing.T) {
 		"CP1252 Icelandic":     {charmap.Windows1252, "Ég veit það ekki. Þetta er þýðing á íslensku, með fallegum orðum, ekki satt?", "isl"},
 		"CP1252 French":        {charmap.Windows1252, "Où étais-tu hier soir ? Je t'ai cherché partout, mais tu n'étais pas à la maison.", ""},
 		"CP1254 Turkish":       {charmap.Windows1254, "Bugün hava çok güzel, şimdi dışarı çıkıp biraz yürüyelim mi? Ağaçların altında oturalım.", "tur"},
+		"CP1250 Polish":        {charmap.Windows1250, "Dzień dobry, jak się masz? Nie widziałem cię od dawna. Co tu robisz o tak późnej porze?", "pol"},
+		"CP1250 Czech":         {charmap.Windows1250, "Dobrý den, jak se máte? Dlouho jsem vás neviděl. Co tu děláte tak pozdě v noci?", "ces"},
+		"CP1250 Hungarian":     {charmap.Windows1250, "Jó napot, hogy vagy? Régóta nem láttalak. Mit csinálsz itt ilyen későn éjszaka?", "hun"},
+		"CP1250 Romanian":      {charmap.Windows1250, "Bună ziua, ce mai faci? Nu te-am văzut de mult timp. Ce faci aici aşa de târziu noaptea?", "ron"},
 		"CP1253 Greek":         {charmap.Windows1253, "Καλημέρα σας, πώς είστε σήμερα; Δεν σε έχω δει εδώ και πολύ καιρό.", ""},
 		"CP1255 Hebrew":        {charmap.Windows1255, "שלום, מה שלומך היום? לא ראיתי אותך הרבה זמן, מה אתה עושה כאן בלילה?", ""},
 		"CP1256 Arabic":        {charmap.Windows1256, "مرحبا، كيف حالك اليوم؟ لم أراك منذ وقت طويل، ماذا تفعل هنا في هذا الوقت المتأخر؟", ""},
@@ -87,24 +94,30 @@ func TestLegacyTextLanguageOnlyBreaksTies(t *testing.T) {
 	}
 }
 
-// Windows-1250 is what chardet reads as Windows-1252 (Polish, Czech) or
-// Windows-1254 (Serbian Latin), and Thai (Windows-874) as a CJK set, and the
-// file's name does not help, as the results are not close. docs/subtitles.md (Subtitle files and fonts beside the film) lists this as a limit, with
-// the remedy of converting the file to UTF-8; this test pins the behaviour so a
-// change of the detector shows.
+// Windows-1250 Serbian Latin is what chardet reads as Windows-1254, Thai
+// (Windows-874) as a CJK set, and Cyrillic written in Big5 as Windows-1251,
+// and the file's name does not help, as the results are not close.
+// docs/engine/subtitles.md (Subtitle files beside a film) lists this as a
+// limit, with the remedy of converting the file to UTF-8; this test pins the
+// behaviour so a change of the detector shows. Central European text in
+// ISO-8859-2/Windows-1250 (Polish, Czech, Hungarian, Romanian and similar)
+// reads correctly since the detector changed (TestLegacyText).
 func TestLegacyTextKnownLimit(t *testing.T) {
 	for name, c := range map[string]struct{ text, language string }{
 		"Serbian Latin": {"Dobar dan, kako ste? Nisam vas video već dugo. Šta radite ovde tako kasno noću, đače?", "srp"},
 		"Thai":          {"สวัสดีครับ วันนี้อากาศดีมาก", "tha"},
-		"Polish":        {"Dzień dobry, jak się masz? Nie widziałem cię od dawna. Co tu robisz o tak późnej porze?", "pol"},
+		"Big5 Cyrillic": {"Привет, как дела? Я давно тебя не видел. Что ты делаешь здесь так поздно ночью?", "rus"},
 	} {
 		enc := encoding.Encoding(charmap.Windows1250)
 		if name == "Thai" {
 			enc = charmap.Windows874
 		}
+		if name == "Big5 Cyrillic" {
+			enc = traditionalchinese.Big5
+		}
 		got, ok := legacyText(subtitleFile(t, enc, c.text), c.language)
 		if !ok || strings.Contains(string(got), c.text) {
-			t.Errorf("%s is now read correctly, update docs/subtitles.md: %v\n%s", name, ok, got)
+			t.Errorf("%s is now read correctly, update docs/engine/subtitles.md: %v\n%s", name, ok, got)
 		}
 	}
 }
@@ -113,6 +126,57 @@ func TestLegacyTextKnownLimit(t *testing.T) {
 func TestLegacyTextRefusesWhatNoSetDecodes(t *testing.T) {
 	if got, ok := legacyText([]byte("1\n00:00:01,000 --> 00:00:03,000\n\x81\x8d\x8f\x90\x9d\xff\xfe\n"), ""); ok {
 		t.Errorf("read as %q", got)
+	}
+}
+
+// UTF-8 passes through with or without its byte order mark, as ffmpeg reads
+// both.
+func TestToUTF8UTF8(t *testing.T) {
+	const text = "1\n00:00:01,000 --> 00:00:03,000\ncafé à la crème Привет\n"
+	for name, data := range map[string][]byte{
+		"without a mark": []byte(text),
+		"with UTF-8 BOM": append([]byte{0xEF, 0xBB, 0xBF}, text...),
+	} {
+		if got, ok := toUTF8(data, ""); !ok || string(got) != string(data) {
+			t.Errorf("%s: %v %q", name, ok, got)
+		}
+	}
+}
+
+// Malformed input is refused or read as valid UTF-8, never a panic. Files come
+// from beside a film, so they are whatever somebody put there.
+func TestMalformedNeverPanics(t *testing.T) {
+	random := make([]byte, 4096)
+	state := uint32(0x2545f491)
+	for i := range random {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		random[i] = byte(state >> 24)
+	}
+	for name, data := range map[string][]byte{
+		"empty":            {},
+		"lone bytes":       {0x80, 0xff, 0xfe, 0x81, 0x8d},
+		"truncated UTF-16": append([]byte{0xFF, 0xFE, 'a', 0}, 'b'),
+		"truncated UTF-8":  []byte("café \xd0"),
+		"all byte values": func() []byte {
+			all := make([]byte, 256)
+			for i := range all {
+				all[i] = byte(i)
+			}
+			return all
+		}(),
+		"unstructured random": random,
+	} {
+		for readName, read := range map[string]func([]byte) ([]byte, bool){
+			"toUTF8":     func(b []byte) ([]byte, bool) { return toUTF8(b, "") },
+			"legacyText": func(b []byte) ([]byte, bool) { return legacyText(b, "") },
+		} {
+			got, ok := read(data)
+			if ok && !utf8.Valid(got) {
+				t.Errorf("%s via %s: read as invalid UTF-8 %q", name, readName, got)
+			}
+		}
 	}
 }
 
