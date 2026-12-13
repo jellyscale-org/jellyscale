@@ -80,7 +80,7 @@ This release adds database migration 31, which only adds the playback failure tr
 
 Set `metricsListen` (a host and port, as `listen`) and every role serves Prometheus text exposition at `/metrics` on that address, on a listener of its own: the client port never has `/metrics`, so the ingress cannot reach it. Left out, nothing listens. An address refused at start stops every role: one that is no host and port, one already taken, or one equal to `listen` in any form — `/metrics` never shares the client address.
 
-**The listener has no authentication.** Bind it only to an address your operator network reaches, and nothing in it carries a title or a file path. The reference install sets `metricsListen = 0.0.0.0:9091`, declares the `metrics` container port on each role and annotates each pod `prometheus.io/scrape: "true"`, `prometheus.io/path: /metrics`, `prometheus.io/port: metrics`, for a Prometheus that scrapes pods by those annotations; no Service or Ingress exposes the port. Off the reference install, set the key and declare the port and annotations the same way where you want a scrape.
+**The listener has no authentication.** Port 9091 is unauthenticated and must never be published through an Ingress, a Service of type LoadBalancer or NodePort, or a tunnel; bind it only to a trusted operator network, and nothing in it carries a title or a file path. The reference install sets `metricsListen = 0.0.0.0:9091` and, in the same overlays, declares the `metrics` container port on each role and annotates each pod `prometheus.io/scrape: "true"`, `prometheus.io/path: /metrics`, `prometheus.io/port: "9091"`, for a Prometheus that scrapes pods by those annotations; no Service or Ingress in it exposes the port. Off the reference install, set the key and declare the port and annotations the same way where you want a scrape.
 
 To read one pod without a Prometheus server, forward the pod's port (not the Deployment's, which would land on an arbitrary pod):
 
@@ -89,7 +89,7 @@ kubectl -n jellyscale port-forward pod/<pod> 9091:9091 &
 curl -s localhost:9091/metrics | grep ^jellyscale_
 ```
 
-Each process serves only itself: a job's speed and paused state exist only on the worker running it, and the queue figures are read from Postgres at scrape time, so every worker reports the same cluster-wide number — take one worker's, don't sum them. Counters count from the process's start; a labelled series appears once it is first counted, only on the role that did the work, so an uncounted counter reads 0 or is absent.
+Each process serves only itself: a job's speed and paused state exist only on the worker running it, and the queue figures are read from Postgres at scrape time, so every worker reports the same cluster-wide number — take one worker's, don't sum them. The `job` label on `jellyscale_transcode_job_speed_ratio` and `jellyscale_transcode_job_paused` is a numeric job id shown only while the job runs, so stored series grow with jobs processed until retention drops them. Counters count from the process's start; a labelled series appears once it is first counted, only on the role that did the work, so an uncounted counter reads 0 or is absent.
 
 Every role, where `metricsListen` is set, also serves the Go runtime (`go_*`) and process (`process_*`) metrics.
 

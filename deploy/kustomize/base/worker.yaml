@@ -1,6 +1,5 @@
-# The worker role: scans and reads the films, writes made files. Serves no client
-# port, so it has no probe; the metrics port answers only where metricsListen is
-# set. Each overlay adds where films are kept and where made files go;
+# The worker role: scans and reads the films, writes made files. Serves no port,
+# so it has no probe. Each overlay adds where films are kept and where made files go;
 # stream.yaml gets the same, at the same paths.
 apiVersion: apps/v1
 kind: Deployment
@@ -18,10 +17,6 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: worker
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/path: /metrics
-        prometheus.io/port: metrics
     spec:
       securityContext:
         runAsNonRoot: true
@@ -34,9 +29,6 @@ spec:
         - name: jellyscale
           image: jellyscale
           args: [worker, --config, /etc/jellyscale/jellyscale.conf]
-          ports:
-            - name: metrics
-              containerPort: 9091
           env:
             - name: HOME
               value: /tmp

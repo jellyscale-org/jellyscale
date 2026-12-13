@@ -1,0 +1,21 @@
+# metricsListen is set in this overlay's jellyscale.conf, so its port and scrape
+# annotations are patched in here with it. A base without the key advertises no
+# port nothing serves. The port annotation is the number: the conventional
+# kubernetes-pods relabel takes digits only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: any
+spec:
+  template:
+    metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "9091"
+    spec:
+      containers:
+        - name: jellyscale
+          ports:
+            - name: metrics
+              containerPort: 9091
