@@ -28,6 +28,13 @@ import (
 // credentialFileToken is a device credential as the token file keeps it: one
 // line of text, nothing else.
 func LoadToken(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("the token file %s is readable by others (%04o): keep credentials readable only by their owner, for example chmod 600 %s", path, info.Mode().Perm(), path)
+	}
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -87,11 +94,88 @@ func challengeFor(verifier string) string {
 type Client struct {
 	Target string
 	HTTP   *http.Client
+	// Version is the contract version the target publishes (from its
+	// identity), substituted into every operation path; "v1" when unset.
+	// Callers that learn the version from the target set it before use,
+	// so the paths called and the paths checked come from one place.
+	Version string
+	// RequestTimeout bounds one HTTP call under the caller's context;
+	// the http.Client timeout applies on top of it.
+	RequestTimeout time.Duration
+	// MaxFilmPages caps the films listing's pages, so a self-referencing
+	// cursor cannot loop forever.
+	MaxFilmPages int
 	// ReasonSanitizer admits a refusal reason into the caller's results;
 	// nil keeps the server's reason raw.
 	ReasonSanitizer func(string) string
-	bodies          []string
-	refusals        []string
+
+	bodies         []string
+	refusals       []string
+	refusalRecords []RefusalRecord
+}
+
+// RefusalRecord is one refusal the server sent, as read: enough for a
+// caller to check the reason, status and action against the live
+// contract. The reason is raw server text; publish it only when the
+// contract publishes it.
+type RefusalRecord struct {
+	Method string
+	Path   string
+	Status int
+	Reason string
+	Action string
+}
+
+// RefusalRecords is every refusal read so far, in order.
+func (api *Client) RefusalRecords() []RefusalRecord { return api.refusalRecords }
+
+func (api *Client) version() string {
+	if api.Version == "" {
+		return "v1"
+	}
+	return api.Version
+}
+
+func (api *Client) timeout() time.Duration {
+	if api.RequestTimeout <= 0 {
+		return 2 * time.Minute
+	}
+	return api.RequestTimeout
+}
+
+// operationCalls is the one table of the operations this client calls:
+// operationId to method and path template. Client methods build their
+// paths from it, and OperationCall publishes the same paths so a checker
+// can compare them with the live contract instead of copying them.
+var operationCalls = map[string]struct{ method, template string }{
+	"identity":        {"GET", "/api"},
+	"contract":        {"GET", "/api/{version}/contract"},
+	"startTvSignIn":   {"POST", "/api/{version}/tv-sign-ins"},
+	"finishTvSignIn":  {"POST", "/api/{version}/tv-sign-ins/finish"},
+	"findTvApproval":  {"GET", "/api/{version}/tv-approvals/{code}"},
+	"approveTvSignIn": {"POST", "/api/{version}/tv-approvals/{code}"},
+	"listFilms":       {"GET", "/api/{version}/films"},
+	"listDevices":     {"GET", "/api/{version}/devices"},
+	"getTitle":        {"GET", "/api/{version}/titles/{titleId}"},
+	"startPlayback":   {"POST", "/api/{version}/playbacks"},
+	"reportPlayback":  {"POST", "/api/{version}/playbacks/{playbackId}/reports"},
+	"endPlayback":     {"DELETE", "/api/{version}/playbacks/{playbackId}"},
+	"me":              {"GET", "/api/{version}/me"},
+}
+
+// OperationCall is the method and path this client calls for operationId
+// at version, from the same table its methods use.
+func OperationCall(operationID, version string) (string, string, bool) {
+	call, found := operationCalls[operationID]
+	if !found {
+		return "", "", false
+	}
+	return call.method, strings.ReplaceAll(call.template, "{version}", version), true
+}
+
+func (api *Client) callPath(operationID string) string {
+	_, path, _ := OperationCall(operationID, api.version())
+	return path
 }
 
 // capture keeps one answer body for the leak scan, bounded so a long run
@@ -120,7 +204,9 @@ func (api *Client) RefusalBodies() []string { return api.refusals }
 
 func NewClient(target string) *Client {
 	return &Client{
-		Target: strings.TrimSuffix(target, "/"),
+		Target:       strings.TrimSuffix(target, "/"),
+		Version:      "v1",
+		MaxFilmPages: 200,
 		HTTP: &http.Client{
 			Timeout:       2 * time.Minute,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -162,6 +248,8 @@ func PlainRequestError(err error) error {
 // caller to decode; a refusal's reason is lifted out and its raw text kept
 // only in body, for the leak scan, never printed.
 func (api *Client) Send(ctx context.Context, method, path, credential string, payload any) (Answer, error) {
+	ctx, cancel := context.WithTimeout(ctx, api.timeout())
+	defer cancel()
 	var reader io.Reader
 	if payload != nil {
 		encoded, err := json.Marshal(payload)
@@ -185,7 +273,7 @@ func (api *Client) Send(ctx context.Context, method, path, credential string, pa
 		return Answer{}, PlainRequestError(err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if err != nil {
 		return Answer{}, PlainRequestError(err)
 	}
@@ -193,6 +281,12 @@ func (api *Client) Send(ctx context.Context, method, path, credential string, pa
 	var refused Refusal
 	if json.Unmarshal(body, &refused) == nil && refused.Reason != "" {
 		got.Action = refused.Action
+		if len(api.refusalRecords) < 1024 {
+			api.refusalRecords = append(api.refusalRecords, RefusalRecord{
+				Method: method, Path: path, Status: response.StatusCode,
+				Reason: refused.Reason, Action: refused.Action,
+			})
+		}
 		// The caller's sanitizer decides what is admitted; a nil one
 		// keeps the reason raw. The raw body is kept only for the
 		// pilot's leak scan and read by nothing else.
@@ -206,7 +300,7 @@ func (api *Client) Send(ctx context.Context, method, path, credential string, pa
 	// credential to its owner by design, and scanning them could only ever
 	// find that. Every other JSON answer is kept for the leak scan.
 	deliversCredential := strings.Contains(path, "/tv-sign-ins/finish") ||
-		(method == http.MethodPost && path == "/api/v1/devices")
+		(method == http.MethodPost && strings.HasSuffix(path, "/devices"))
 	if !deliversCredential && strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
 		api.Capture(body)
 	}
@@ -228,8 +322,11 @@ type FilmPage struct {
 func (api *Client) Films(ctx context.Context, credential string) ([]FilmEntry, error) {
 	var all []FilmEntry
 	cursor := ""
-	for {
-		path := "/api/v1/films?sort=name&limit=200"
+	for page := 0; ; page++ {
+		if api.MaxFilmPages > 0 && page >= api.MaxFilmPages {
+			return nil, fmt.Errorf("listing films: more than %d pages (a cursor that never ends?)", api.MaxFilmPages)
+		}
+		path := api.callPath("listFilms") + "?sort=name&limit=200"
 		if cursor != "" {
 			path += "&from=" + url.QueryEscape(cursor)
 		}
@@ -275,7 +372,7 @@ type TitleDetails struct {
 
 // titleTracks lists, for each version of titleID, the tracks a pick may name.
 func (api *Client) TitleTracks(ctx context.Context, credential, titleID string) ([]TitleVersion, error) {
-	got, err := api.Send(ctx, http.MethodGet, "/api/v1/titles/"+titleID, credential, nil)
+	got, err := api.Send(ctx, http.MethodGet, strings.ReplaceAll(api.callPath("getTitle"), "{titleId}", titleID), credential, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +474,8 @@ func (api *Client) PlayWithPicks(ctx context.Context, credential, titleID string
 	if subtitleTrackID != "" {
 		payload["subtitleTrackId"] = subtitleTrackID
 	}
-	got, err := api.Send(ctx, http.MethodPost, "/api/v1/playbacks", credential, payload)
+	method, path, _ := OperationCall("startPlayback", api.version())
+	got, err := api.Send(ctx, method, path, credential, payload)
 	if err != nil {
 		return Playback{}, "", 0, err
 	}
@@ -398,7 +496,7 @@ func (api *Client) PlayWithPicks(ctx context.Context, credential, titleID string
 // report tells the server where credential's playback reached, and waits for
 // its acknowledgement: 204 keeps the playback live and keeps the place.
 func (api *Client) Report(ctx context.Context, credential, playbackID string, positionMs int64, paused bool) (string, int, error) {
-	got, err := api.Send(ctx, http.MethodPost, "/api/v1/playbacks/"+playbackID+"/reports", credential,
+	got, err := api.Send(ctx, http.MethodPost, strings.ReplaceAll(api.callPath("reportPlayback"), "{playbackId}", playbackID), credential,
 		map[string]any{"positionMs": positionMs, "paused": paused})
 	if err != nil {
 		return "", 0, err
@@ -411,17 +509,21 @@ func (api *Client) Report(ctx context.Context, credential, playbackID string, po
 
 // end ends one playback of credential's. Its answer says little and the
 // pilot asks for nothing more.
-func (api *Client) End(ctx context.Context, credential, playbackID string) {
-	got, err := api.Send(ctx, http.MethodDelete, "/api/v1/playbacks/"+playbackID, credential, nil)
-	if err == nil && got.Status != http.StatusNoContent && got.Status != http.StatusOK {
-		// Best effort: an ended playback falls silent and ends anyway.
-		_ = got
+// End ends one playback and says how the asking went: the status, and
+// the error when the ask itself failed. A caller that needs to know the
+// playback ended (rather than merely that ending was asked for) reads
+// both; the pilot's best-effort endings ignore them.
+func (api *Client) End(ctx context.Context, credential, playbackID string) (int, error) {
+	got, err := api.Send(ctx, http.MethodDelete, strings.ReplaceAll(api.callPath("endPlayback"), "{playbackId}", playbackID), credential, nil)
+	if err != nil {
+		return 0, err
 	}
+	return got.Status, nil
 }
 
 // valid says whether credential is still a signed-in device's.
 func (api *Client) Valid(ctx context.Context, credential string) bool {
-	got, err := api.Send(ctx, http.MethodGet, "/api/v1/me", credential, nil)
+	got, err := api.Send(ctx, http.MethodGet, api.callPath("me"), credential, nil)
 	return err == nil && got.Status == http.StatusOK
 }
 
@@ -429,7 +531,7 @@ func (api *Client) Valid(ctx context.Context, credential string) bool {
 // person's own device list: the one marked current. The list is kept for the
 // leak scan like every other answer.
 func (api *Client) CurrentDevice(ctx context.Context, credential string) (string, error) {
-	got, err := api.Send(ctx, http.MethodGet, "/api/v1/devices", credential, nil)
+	got, err := api.Send(ctx, http.MethodGet, api.callPath("listDevices"), credential, nil)
 	if err != nil {
 		return "", err
 	}
@@ -464,6 +566,20 @@ func (api *Client) EnsureToken(ctx context.Context, path, approverPath, deviceNa
 		}
 		fmt.Printf("The credential in %s no longer signs in; signing in again.\n", path)
 	}
+	return api.earnToken(ctx, path, approverPath, deviceName)
+}
+
+// FreshToken always earns a new credential by a fresh TV sign-in and
+// keeps it at path, never reusing what the file held. A checker that
+// claims to exercise sign-in itself uses this: a reused credential
+// proves nothing about the sign-in endpoints.
+func (api *Client) FreshToken(ctx context.Context, path, approverPath, deviceName string) (string, error) {
+	return api.earnToken(ctx, path, approverPath, deviceName)
+}
+
+// earnToken is the one TV sign-in: approved by the phone credential of
+// approverPath when given, else by a person at the printed address.
+func (api *Client) earnToken(ctx context.Context, path, approverPath, deviceName string) (string, error) {
 	var approver string
 	if approverPath != "" {
 		loaded, err := LoadToken(approverPath)
@@ -529,7 +645,7 @@ func (api *Client) tvSignIn(ctx context.Context, approver, deviceName string) (s
 }
 
 func (api *Client) tvStart(ctx context.Context, challenge, deviceName string) (tvStarted, error) {
-	got, err := api.Send(ctx, http.MethodPost, "/api/v1/tv-sign-ins", "", map[string]any{
+	got, err := api.Send(ctx, http.MethodPost, api.callPath("startTvSignIn"), "", map[string]any{
 		"app": "android-tv", "challenge": challenge, "name": deviceName,
 	})
 	if err != nil {
@@ -546,7 +662,7 @@ func (api *Client) tvStart(ctx context.Context, challenge, deviceName string) (t
 }
 
 func (api *Client) tvApprove(ctx context.Context, approver, code string) error {
-	path := "/api/v1/tv-approvals/" + url.PathEscape(code)
+	path := strings.ReplaceAll(api.callPath("findTvApproval"), "{code}", url.PathEscape(code))
 	found, err := api.Send(ctx, http.MethodGet, path, approver, nil)
 	if err != nil {
 		return err
@@ -576,7 +692,7 @@ func (api *Client) tvPoll(ctx context.Context, started tvStarted, verifier strin
 	}
 	for {
 		finishCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		got, err := api.Send(finishCtx, http.MethodPost, "/api/v1/tv-sign-ins/finish", "", map[string]any{
+		got, err := api.Send(finishCtx, http.MethodPost, api.callPath("finishTvSignIn"), "", map[string]any{
 			"code": started.Code, "verifier": verifier,
 		})
 		cancel()

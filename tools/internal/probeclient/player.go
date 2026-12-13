@@ -61,6 +61,16 @@ type Player struct {
 	BrowserDir string // test/browser in a checkout: its node_modules hold playwright-core and hls.js.
 	HLSPath    string
 	Timeout    time.Duration
+	// Version is the contract version the target publishes, substituted
+	// into the page's API paths; "v1" when unset.
+	Version string
+}
+
+func (ref *Player) version() string {
+	if ref.Version == "" {
+		return "v1"
+	}
+	return ref.Version
 }
 
 // LinkSecret is a media link's secret in a path, as no log or error may
@@ -227,7 +237,7 @@ func (ref *Player) PageHTML(extraScripts ...string) (string, error) {
 	page.WriteString("<!doctype html>\n<meta charset=\"utf-8\">\n<title>Pilot player</title>\n")
 	page.WriteString("<p id=\"status\">pilot</p>\n")
 	page.WriteString("<video id=\"film\" muted playsinline width=\"320\" height=\"180\"></video>\n")
-	fmt.Fprintf(&page, "<script>%s</script>\n<script>%s</script>\n", hls, playPageScript)
+	fmt.Fprintf(&page, "<script>%s</script>\n<script>%s</script>\n", hls, strings.ReplaceAll(playPageScript, "/api/v1/playbacks", "/api/"+ref.version()+"/playbacks"))
 	for _, extra := range extraScripts {
 		fmt.Fprintf(&page, "<script>%s</script>\n", extra)
 	}

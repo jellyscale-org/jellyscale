@@ -14,45 +14,35 @@ import (
 	"jellyscale/tools/internal/probeclient"
 )
 
-// usedOperation is one operation the suite calls, by its operationId and
-// the method and path template the call goes to. The live contract must
-// publish exactly that; anything else is drift between the suite and the
-// server it was pointed at.
-type usedOperation struct {
-	id     string
-	method string
-	path   string
-}
-
-var usedOperations = []usedOperation{
-	{"identity", "get", "/api"},
-	{"contract", "get", "/api/{version}/contract"},
-	{"startTvSignIn", "post", "/api/{version}/tv-sign-ins"},
-	{"finishTvSignIn", "post", "/api/{version}/tv-sign-ins/finish"},
-	{"findTvApproval", "get", "/api/{version}/tv-approvals/{code}"},
-	{"approveTvSignIn", "post", "/api/{version}/tv-approvals/{code}"},
-	{"listFilms", "get", "/api/{version}/films"},
-	{"getTitle", "get", "/api/{version}/titles/{titleId}"},
-	{"startPlayback", "post", "/api/{version}/playbacks"},
-	{"reportPlayback", "post", "/api/{version}/playbacks/{playbackId}/reports"},
-	{"endPlayback", "delete", "/api/{version}/playbacks/{playbackId}"},
-	{"me", "get", "/api/{version}/me"},
+// usedOperationIDs are the operations the suite calls, by operationId.
+// Their methods and paths are not copied here: probeclient.OperationCall
+// builds the very paths the client calls from its one table, and the
+// check below compares those against the live contract. One source of
+// truth — a path changed in either place alone is drift.
+var usedOperationIDs = []string{
+	"identity", "contract", "startTvSignIn", "finishTvSignIn",
+	"findTvApproval", "approveTvSignIn", "listFilms", "getTitle",
+	"startPlayback", "reportPlayback", "endPlayback", "me",
 }
 
 // checkOperations is drift check one: every operation the suite calls is
 // published, with the method and path the call goes to.
 func checkOperations(doc *livecontract.Document, version string) []string {
 	var problems []string
-	for _, used := range usedOperations {
-		op, found := doc.OperationByID(used.id)
+	for _, id := range usedOperationIDs {
+		op, found := doc.OperationByID(id)
 		if !found {
-			problems = append(problems, fmt.Sprintf("operation %s is not in the live contract", used.id))
+			problems = append(problems, fmt.Sprintf("operation %s is not in the live contract", id))
 			continue
 		}
-		wantPath := strings.ReplaceAll(used.path, "{version}", version)
-		if !strings.EqualFold(op.Method, used.method) || op.PathAt(version) != wantPath {
+		method, path, known := probeclient.OperationCall(id, version)
+		if !known {
+			problems = append(problems, fmt.Sprintf("the suite calls operation %s, which its client has no path for", id))
+			continue
+		}
+		if !strings.EqualFold(op.Method, method) || op.PathAt(version) != path {
 			problems = append(problems, fmt.Sprintf("operation %s is published as %s %s, the suite calls %s %s",
-				used.id, strings.ToUpper(op.Method), op.Path, strings.ToUpper(used.method), used.path))
+				id, strings.ToUpper(op.Method), op.Path, strings.ToUpper(method), path))
 		}
 	}
 	return problems
@@ -125,7 +115,10 @@ func checkRequestShape(doc *livecontract.Document) []string {
 // published ones, and the operation publishes refusing with it. An empty
 // reason is no refusal and no problem.
 func checkRefusal(doc *livecontract.Document, opID string, status int, reasonName, action string) []string {
-	if reasonName == "" {
+	if doc == nil || reasonName == "" {
+		// No contract was read: the run's contract checks already fail
+		// by name for that, and a refusal against no document is
+		// nothing to check — never a panic, never a skipped report.
 		return nil
 	}
 	return append(checkRefusalReason(doc, opID, reasonName),
@@ -135,12 +128,15 @@ func checkRefusal(doc *livecontract.Document, opID string, status int, reasonNam
 // checkRefusalReason is checkRefusal without a status to read (a refusal
 // seen inside the browser player carries no HTTP status to the suite).
 func checkRefusalReason(doc *livecontract.Document, opID, reasonName string) []string {
-	if reasonName == "" {
+	if doc == nil || reasonName == "" {
 		return nil
 	}
 	var problems []string
 	if _, found := doc.Reasons[reasonName]; !found {
-		problems = append(problems, fmt.Sprintf("the server refused with %q, which the live contract does not publish as a reason", reasonName))
+		// Server free text is never printed: a target echoing a
+		// credential here must not leak it into a report. Its length
+		// is all that is said.
+		problems = append(problems, fmt.Sprintf("the server refused with a reason the live contract does not publish (length %d)", len(reasonName)))
 		return problems
 	}
 	if opID != "" {
@@ -167,7 +163,8 @@ func checkRefusalStatusAction(doc *livecontract.Document, status int, reasonName
 		problems = append(problems, fmt.Sprintf("reason %s was sent with status %d, the contract publishes %d", reasonName, status, published.Status))
 	}
 	if action != "" && action != published.Action {
-		problems = append(problems, fmt.Sprintf("reason %s was sent with action %s, the contract publishes %s", reasonName, action, published.Action))
+		// The sent action is server text too: name the published one, never the sent one.
+		problems = append(problems, fmt.Sprintf("reason %s was sent with a different action than the contract publishes (%s)", reasonName, published.Action))
 	}
 	return problems
 }

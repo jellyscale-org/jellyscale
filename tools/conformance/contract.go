@@ -1,8 +1,9 @@
 // The target's live contract, read at run time through the one shared
 // reader (tools/internal/livecontract) — the pilot reads its refusal
-// vocabulary from the same package. This file only bridges that reader to
-// the suite: the version comes from the target's identity, the document
-// from the reader, and nothing is copied from either.
+// vocabulary from the same package. The version comes from the target's
+// identity and is set on the client, so every path the suite calls is
+// built at the version the target actually publishes; the contract
+// document itself is fetched at that version and parsed by the reader.
 package main
 
 import (
@@ -15,12 +16,16 @@ import (
 	"jellyscale/tools/internal/probeclient"
 )
 
-// fetchContract reads the target's identity for its version, then the
-// contract through the shared reader. Those two addresses — /api and
-// /api/{version}/contract — are the well-known entry every client starts
-// from; everything after them comes from the document itself.
+// fetchContract reads the target's identity for its version, sets that
+// version on the client, then reads the contract at it. Those two
+// addresses — /api and /api/{version}/contract — are the well-known
+// entry every client starts from; everything after them comes from the
+// document itself. An unreadable contract is an error the run reports
+// by name; flows then proceed against no document, and the report is
+// still written.
 func fetchContract(ctx context.Context, api *probeclient.Client) (*livecontract.Document, string, error) {
-	got, err := api.Send(ctx, "GET", "/api", "", nil)
+	_, identityPath, _ := probeclient.OperationCall("identity", "")
+	got, err := api.Send(ctx, "GET", identityPath, "", nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -39,9 +44,18 @@ func fetchContract(ctx context.Context, api *probeclient.Client) (*livecontract.
 		return nil, "", fmt.Errorf("the identity names no contract version")
 	}
 	version := identity.Versions[0].Version
-	doc, err := livecontract.Read(ctx, api.Target)
+	api.Version = version
+	_, contractPath, _ := probeclient.OperationCall("contract", version)
+	got, err = api.Send(ctx, "GET", contractPath, "", nil)
 	if err != nil {
-		return nil, "", err
+		return nil, version, err
+	}
+	if got.Status != 200 {
+		return nil, version, fmt.Errorf("reading the contract: status %d", got.Status)
+	}
+	doc, err := livecontract.Parse(got.Body)
+	if err != nil {
+		return nil, version, err
 	}
 	return doc, version, nil
 }

@@ -110,6 +110,7 @@ func newSuite(set runOptions) *suite {
 	recorder := &refusalRecorder{}
 	api := probeclient.NewClient(set.Target)
 	api.ReasonSanitizer = recorder.admit
+	api.RequestTimeout = set.Timeout
 	return &suite{
 		set: set, api: api, recorder: recorder,
 		ref: &probeclient.Player{
@@ -122,6 +123,18 @@ func newSuite(set runOptions) *suite {
 // contract and keeps any drift beside the run's other problems.
 func (run *suite) noteRefusal(opID string, status int, reasonName, action string) {
 	run.refusali = append(run.refusali, checkRefusal(run.doc, opID, status, reasonName, action)...)
+}
+
+// noteLastRefusal checks the most recent HTTP refusal the client
+// recorded — its status, reason and the action the server actually sent
+// — against operation opID.
+func (run *suite) noteLastRefusal(opID string) {
+	records := run.api.RefusalRecords()
+	if len(records) == 0 {
+		return
+	}
+	last := records[len(records)-1]
+	run.noteRefusal(opID, last.Status, last.Reason, last.Action)
 }
 
 // refusalDetail is a flow detail's refusal clause: the reason when the
@@ -137,6 +150,14 @@ func (run *suite) signIn(ctx context.Context, tokenFile, approverFile, deviceNam
 	signInCtx, cancel := context.WithTimeout(ctx, run.set.SignInWait)
 	defer cancel()
 	return run.api.EnsureToken(signInCtx, tokenFile, approverFile, deviceName)
+}
+
+// signInFresh is signIn without the reuse: the sign-in flow itself is
+// exercised by earning a new credential every run.
+func (run *suite) signInFresh(ctx context.Context, tokenFile, approverFile, deviceName string) (string, error) {
+	signInCtx, cancel := context.WithTimeout(ctx, run.set.SignInWait)
+	defer cancel()
+	return run.api.FreshToken(signInCtx, tokenFile, approverFile, deviceName)
 }
 
 func passFlow(id, detail string) flowResult {
@@ -157,7 +178,10 @@ func runSuite(ctx context.Context, set runOptions) error {
 
 	doc, version, err := fetchContract(ctx, run.api)
 	if doc != nil {
-		run.doc, run.version = doc, version
+		run.doc = doc
+	}
+	if version != "" {
+		run.version, run.ref.Version = version, version
 		rep.Contract = version
 	}
 	var contractErr error
@@ -191,12 +215,13 @@ func runSuite(ctx context.Context, set runOptions) error {
 	return nil
 }
 
-// flowSignIn exercises bearer TV sign-in: a still-valid credential in the
-// token file is reused, else a TV code is earned — approved by the phone
-// credential of --approver-token-file, or by a person at the printed
-// address (EnsureToken prints it and polls).
+// flowSignIn exercises bearer TV sign-in by earning a fresh credential
+// every run — never reusing the token file's, which would pass while
+// every tv-sign-in endpoint is broken. The code is approved by the
+// phone credential of --approver-token-file, or by a person at the
+// printed address (FreshToken prints it and polls).
 func (run *suite) flowSignIn(ctx context.Context) (string, flowResult) {
-	token, err := run.signIn(ctx, run.set.TokenFile, run.set.ApproverFile, "Conformance A")
+	token, err := run.signInFresh(ctx, run.set.TokenFile, run.set.ApproverFile, "Conformance A")
 	if err != nil {
 		detail := "TV sign-in did not complete"
 		if len(run.recorder.reasons) > 0 {
@@ -205,12 +230,10 @@ func (run *suite) flowSignIn(ctx context.Context) (string, flowResult) {
 		return "", failFlow("bearer-tv-sign-in", detail)
 	}
 	if !run.api.Valid(ctx, token) {
-		if len(run.recorder.reasons) > 0 {
-			run.noteRefusal("me", 0, run.recorder.reasons[len(run.recorder.reasons)-1], "")
-		}
+		run.noteLastRefusal("me")
 		return token, failFlow("bearer-tv-sign-in", "the credential does not sign in (GET me refused)")
 	}
-	return token, passFlow("bearer-tv-sign-in", "signed in as a TV device; credential held only in the token file")
+	return token, passFlow("bearer-tv-sign-in", "a fresh TV sign-in completed; credential held only in the token file")
 }
 
 // flowBrowse exercises browse: the films list is read to its end and the
@@ -259,12 +282,12 @@ func (run *suite) flowPlayAndReport(ctx context.Context, token, titleID string) 
 	if titleID == "" {
 		return probeclient.Playback{}, failFlow("play", "not reached: browse chose no title"), failFlow("reports", "not reached: Play never started")
 	}
-	started, reasonName, status, err := run.api.Play(ctx, token, titleID, nil, []string{"file", "hls"})
+	started, reasonName, _, err := run.api.Play(ctx, token, titleID, nil, []string{"file", "hls"})
 	if err != nil {
 		return started, failFlow("play", "Play did not answer"), failFlow("reports", "not reached: Play never started")
 	}
 	if reasonName != "" {
-		run.noteRefusal("startPlayback", status, reasonName, "")
+		run.noteLastRefusal("startPlayback")
 		return started, failFlow("play", run.refusalDetail(reasonName)), failFlow("reports", "not reached: Play was refused")
 	}
 	if started.ID == "" || started.Link == "" || started.Delivery == "" || started.LengthMs <= 0 {
@@ -276,16 +299,31 @@ func (run *suite) flowPlayAndReport(ctx context.Context, token, titleID string) 
 	if positionMs >= started.LengthMs {
 		positionMs = started.LengthMs / 2
 	}
-	reportReason, reportStatus, err := run.api.Report(ctx, token, started.ID, positionMs, true)
-	run.api.End(ctx, token, started.ID)
-	if err != nil {
-		return started, playRow, failFlow("reports", "reporting the position did not answer")
+	reportReason, reportStatus, reportErr := run.api.Report(ctx, token, started.ID, positionMs, true)
+	endStatus, endErr := run.api.End(ctx, token, started.ID)
+	var problems []string
+	switch {
+	case reportErr != nil:
+		problems = append(problems, "reporting the position did not answer")
+	case reportStatus != 204:
+		run.noteLastRefusal("reportPlayback")
+		if reportReason != "" {
+			problems = append(problems, run.refusalDetail(reportReason))
+		} else {
+			problems = append(problems, fmt.Sprintf("report answered %d, want 204", reportStatus))
+		}
 	}
-	if reportStatus != 204 {
-		run.noteRefusal("reportPlayback", reportStatus, reportReason, "")
-		return started, playRow, failFlow("reports", run.refusalDetail(reportReason))
+	switch {
+	case endErr != nil:
+		problems = append(problems, "ending the playback could not be confirmed (the ask failed)")
+	case endStatus != 204 && endStatus != 200:
+		run.noteLastRefusal("endPlayback")
+		problems = append(problems, fmt.Sprintf("ending the playback answered %d, want 204", endStatus))
 	}
-	return started, playRow, passFlow("reports", "a paused report was acknowledged (204) and the playback ended")
+	if len(problems) > 0 {
+		return started, playRow, failFlow("reports", strings.Join(problems, "; "))
+	}
+	return started, playRow, passFlow("reports", fmt.Sprintf("a paused report was acknowledged (204) and the playback ended (%d)", endStatus))
 }
 
 // flowHLS exercises the HLS first frame: in the reference player, a
@@ -335,22 +373,30 @@ func (run *suite) flowResume(ctx context.Context, token, titleID string, played 
 	if err != nil {
 		return failFlow("cross-device-resume", "the second device did not sign in")
 	}
-	started, reasonName, status, err := run.api.Play(ctx, token, titleID, nil, []string{"file", "hls"})
+	if token == tokenB {
+		return failFlow("cross-device-resume", "both token files hold the same credential: resume across devices was not exercised")
+	}
+	deviceA, errA := run.api.CurrentDevice(ctx, token)
+	deviceB, errB := run.api.CurrentDevice(ctx, tokenB)
+	if errA == nil && errB == nil && deviceA == deviceB {
+		return failFlow("cross-device-resume", "both token files are the same device: resume across devices was not exercised")
+	}
+	started, reasonName, _, err := run.api.Play(ctx, token, titleID, nil, []string{"file", "hls"})
 	if err != nil {
 		return failFlow("cross-device-resume", "device A did not start a playback to report from")
 	}
 	if reasonName != "" {
-		run.noteRefusal("startPlayback", status, reasonName, "")
+		run.noteLastRefusal("startPlayback")
 		return failFlow("cross-device-resume", run.refusalDetail(reasonName))
 	}
 	positionMs := started.LengthMs * 3 / 5
 	if positionMs <= started.StartMs {
 		positionMs = started.LengthMs / 2
 	}
-	reportReason, reportStatus, err := run.api.Report(ctx, token, started.ID, positionMs, true)
+	_, reportStatus, err := run.api.Report(ctx, token, started.ID, positionMs, true)
 	if err != nil || reportStatus != 204 {
 		run.api.End(ctx, token, started.ID)
-		run.noteRefusal("reportPlayback", reportStatus, reportReason, "")
+		run.noteLastRefusal("reportPlayback")
 		return failFlow("cross-device-resume", "device A's report was not acknowledged")
 	}
 	if err := run.ref.CheckBrowserTools(ctx); err != nil {

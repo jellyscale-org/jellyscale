@@ -40,6 +40,7 @@ type report struct {
 	Disclaimer     string        `json:"disclaimer"`
 	Contract       string        `json:"contractVersion,omitempty"`
 	Flows          []flowResult  `json:"flows"`
+	DocumentedOnly []flowResult  `json:"documentedOnly"`
 	ContractChecks []checkResult `json:"contractChecks"`
 }
 
@@ -59,6 +60,7 @@ var documentedOnly = []flowResult{
 func newReport(target string) *report {
 	return &report{
 		Target: target, StartedAt: time.Now().Format(time.RFC3339), Disclaimer: disclaimer,
+		DocumentedOnly: documentedOnly,
 	}
 }
 

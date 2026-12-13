@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	servercontract "jellyscale/internal/contract"
 	"jellyscale/tools/internal/livecontract"
@@ -22,18 +25,24 @@ import (
 func fakeContract(t *testing.T) map[string]any {
 	t.Helper()
 	paths := map[string]any{}
-	for _, used := range usedOperations {
-		methods, _ := paths[used.path].(map[string]any)
+	for _, id := range usedOperationIDs {
+		// The published path template, built the way the client builds
+		// its calls (version left as the placeholder).
+		method, template, found := probeclient.OperationCall(id, "{version}")
+		if !found {
+			t.Fatalf("the client has no call for %s", id)
+		}
+		methods, _ := paths[template].(map[string]any)
 		if methods == nil {
 			methods = map[string]any{}
-			paths[used.path] = methods
+			paths[template] = methods
 		}
 		op := map[string]any{
-			"operationId":    used.id,
+			"operationId":    id,
 			"x-who-may-call": "signed-in-device",
 			"x-refusals":     []string{"not-ready", "not-signed-in", "device-cannot-play"},
 		}
-		if used.id == "startPlayback" {
+		if id == "startPlayback" {
 			op["requestBody"] = map[string]any{
 				"content": map[string]any{
 					"application/json": map[string]any{
@@ -42,7 +51,7 @@ func fakeContract(t *testing.T) map[string]any {
 				},
 			}
 		}
-		methods[used.method] = op
+		methods[strings.ToLower(method)] = op
 	}
 	return map[string]any{
 		"x-actions": map[string]any{"retry": "Again.", "sign-in": "Sign in."},
@@ -269,5 +278,131 @@ func TestCommittedDocsMatchTheJoinedContract(t *testing.T) {
 	}
 	if generated != string(committed) {
 		t.Error("docs/client-contract.md differs from what generation produces from the live contract: regenerate it with `go run ./tools/conformance docs -target URL`")
+	}
+}
+
+// TestMalformedContractStillReports guards the nil-document path: a
+// target whose contract cannot be read, plus refusals recorded during
+// the flows, must produce named contract failures and a written report
+// — never a panic on the way to reporting.
+func TestMalformedContractStillReports(t *testing.T) {
+	if problems := checkRefusal(nil, "me", 401, "not-signed-in", "sign-in"); problems != nil {
+		t.Errorf("a refusal against no contract gave problems %v, want none (the unreadable contract is its own failure)", problems)
+	}
+	run := newSuite(runOptions{Target: "http://localhost:1"})
+	run.recorder.admit("not-signed-in")
+	run.noteRefusal("me", 401, "not-signed-in", "sign-in")
+	if len(run.refusali) != 0 {
+		t.Errorf("drift problems against no contract: %v", run.refusali)
+	}
+	rows := run.contractChecks(fmt.Errorf("contract malformed"))
+	for _, row := range rows {
+		if row.Result != "fail" {
+			t.Errorf("check %s is %s with no contract read, want fail", row.ID, row.Result)
+		}
+	}
+	if !strings.Contains(rows[0].Detail, "could not be read") {
+		t.Errorf("first check detail %q does not name the unreadable contract", rows[0].Detail)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/api":
+			_, _ = writer.Write([]byte(`{"service":"jellyscale","versions":[{"version":"v1"}]}`))
+		case "/api/v1/contract":
+			_, _ = writer.Write([]byte("not json"))
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	doc, version, err := fetchContract(context.Background(), probeclient.NewClient(server.URL))
+	if err == nil || doc != nil {
+		t.Fatalf("a malformed contract gave doc=%v err=%v, want nil doc and an error", doc, err)
+	}
+	if version != "v1" {
+		t.Errorf("version %q, want the identity's v1 kept for the report", version)
+	}
+}
+
+// TestEchoedTokenNeverReachesTheReport serves a refusal whose reason (and
+// action) echo a credential. The checks and the report must say only
+// that the reason is unpublished and its length — never the text.
+func TestEchoedTokenNeverReachesTheReport(t *testing.T) {
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "echoed-token-value-12345"
+	problems := checkRefusal(doc, "me", 401, secret, secret)
+	joined := strings.Join(problems, "; ")
+	if strings.Contains(joined, secret) {
+		t.Fatalf("the echoed credential reached a check problem: %s", joined)
+	}
+	if !strings.Contains(joined, "does not publish") || !strings.Contains(joined, fmt.Sprintf("length %d", len(secret))) {
+		t.Errorf("the unpublished-reason problem %q names neither the fact nor the length", joined)
+	}
+	run := newSuite(runOptions{Target: "http://localhost:1"})
+	run.doc = doc
+	run.recorder.admit(secret)
+	for _, row := range run.contractChecks(nil) {
+		if strings.Contains(row.Detail, secret) {
+			t.Errorf("check %s detail carries the echoed credential: %s", row.ID, row.Detail)
+		}
+	}
+	if got := knownReason(doc, secret); got != "reason-not-in-contract" {
+		t.Errorf("knownReason admitted echoed text as %q", got)
+	}
+}
+
+// TestChangedActionIsDrift: a refusal sent with an action other than the
+// one the live contract publishes for its reason is drift, named by the
+// published action only.
+func TestChangedActionIsDrift(t *testing.T) {
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems := checkRefusal(doc, "startPlayback", 409, "not-ready", "sign-in")
+	joined := strings.Join(problems, "; ")
+	if len(problems) == 0 || !strings.Contains(joined, "different action") || !strings.Contains(joined, "retry") {
+		t.Errorf("a changed action gave %q, want drift naming the published action", joined)
+	}
+}
+
+// TestResumeWithOneDeviceFails: both token files signing in as the same
+// device must fail the resume flow before any player runs — one device
+// resuming into itself proves nothing about cross-device resume.
+func TestResumeWithOneDeviceFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch {
+		case request.URL.Path == "/api/v1/me":
+			_, _ = writer.Write([]byte(`{"id":"person-1"}`))
+		case request.URL.Path == "/api/v1/devices":
+			_, _ = writer.Write([]byte(`{"devices":[{"id":"dev-1","current":true}]}`))
+		case request.URL.Path == "/api/v1/playbacks" && request.Method == http.MethodPost:
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"id":"pb-1","link":"/api/stream/x","delivery":"file","startMs":0,"lengthMs":30000,"reportEveryMs":5000}`))
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	tokenBPath := filepath.Join(t.TempDir(), "tv-b.token")
+	if err := os.WriteFile(tokenBPath, []byte("token-b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := livecontract.Parse(encoded(t, fakeContract(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := newSuite(runOptions{Target: server.URL, TokenFileB: tokenBPath, SignInWait: time.Minute})
+	run.doc = doc
+	flow := run.flowResume(context.Background(), "token-a", "title-1", probeclient.Playback{LengthMs: 30000})
+	if flow.Result != "fail" || !strings.Contains(flow.Detail, "same device") {
+		t.Errorf("resume with one device gave %+v, want fail naming the same device", flow)
 	}
 }
