@@ -25,7 +25,7 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 - It is checked against the database on every request, and while a film is being sent at least every five seconds. When the playback ends, falls silent for two minutes, or its device is signed out, every replica stops sending it within seconds.
 - While the database can't be reached, a link is refused as `unavailable` and a film being sent stops.
 - A film is never cut off for taking long to send; a player that stops reading for 30 seconds is.
-- A device holds at most eight playbacks: a ninth Play ends its oldest.
+- A device holds at most eight playbacks: a ninth Play ends the one whose last report is oldest, counting an unreported one by its start.
 - One playback has at most four requests being sent at once on a replica; another ends its oldest.
 - A replica looks up at most eight links it hasn't accepted yet at once. Others wait up to ten seconds and are then refused as `too-busy`, and the replica logs how many were in each minute. Links it has accepted are never held up by them.
 - No log carries a link. A proxy that logs paths writes links that work only while their playback lives.
@@ -49,7 +49,17 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone.
+A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again.
+
+## Tracing a failed playback
+
+When a viewer reports a film that was refused or stopped, find it by the film's name and the approximate time:
+
+```sh
+jellyscale playback trace --config FILE --title "Film Name" --at 2026-12-12T15:04:05Z
+```
+
+It prints, nearest first (up to five distinct failures, each with its distance from the given time), the film and year, version, refused or ended, how many times it repeated with its first and last moments, the viewer's reason and next action, and the cause with what to change. Titles are matched as the catalogue matches them — accents, capitals and punctuation do not matter — and films of the same name are searched together with the year shown. A playback before the retained seven days answers `Unavailable:` with the time failures are kept from, rather than a guess. Film titles appear only in this command's output, never in the shared logs.
 
 ## Where viewers were
 

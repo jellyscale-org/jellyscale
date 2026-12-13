@@ -30,30 +30,23 @@ const rigLabel = "rig: forced frontier, not exit evidence"
 // rigMarker is the line devserver prints when that rig is on.
 const rigMarker = "rig-slow-worker: on"
 
+// unverifiedVerdict replaces a gate verdict read from a log that cannot show
+// the deployment is not the slow-worker rig: a collected deployment log
+// carries no devserver pid lines, so the rig's marker being absent from it
+// proves nothing. The measured verdict stays in the row's detail.
+const unverifiedVerdict = "unverified-deployment"
+
 // failureCount is one refusal reason and how often a gate met it.
 type failureCount struct {
 	Reason string `json:"reason"`
 	Count  int    `json:"count"`
 }
 
-// refusalVocabulary is every reason the published contract can refuse with
-// (the x-reasons of internal/contract/v1 and the refusals its paths name).
-// A reason reaches the results only through this list: anything else a
-// server or a player said is recorded as unknown, so no answer text — a
-// title, a link, a credential — can travel into a published result.
-//
-// shortcut: the list is copied from the contract, not read from it; refresh
-// it when the contract gains a reason.
-var refusalVocabulary = map[string]bool{
-	"account-off": true, "cannot-approve": true, "cannot-convert-now": true, "cannot-play-yet": true,
-	"code-ended": true, "conversion-stopped": true, "device-cannot-play": true, "failed": true,
-	"film-changed": true, "film-gone": true, "film-unreadable": true, "invalid-range": true,
-	"invalid-request": true, "machines-busy": true, "machines-too-slow": true, "not-offered": true,
-	"not-ready": true, "not-signed-in": true, "playback-ended": true, "proof-other-person": true,
-	"request-timed-out": true, "sign-in-ended": true, "title-not-found": true, "too-busy": true,
-	"too-many-codes": true, "track-not-found": true, "track-unavailable": true, "unavailable": true,
-	"version-not-found": true, "version-not-served": true, "wrong-origin": true,
-}
+// refusalVocabulary is the refusal vocabulary the target's contract published
+// when this run began. A reason reaches the results only through it: anything
+// else a server or a player said is recorded as unknown, so no answer text —
+// a title, a link, a credential — can travel into a published result.
+var refusalVocabulary map[string]bool
 
 // pilotReasons are the runner's own failure codes, never the server's: a
 // start past its bound, a player that could not play, and a cold start the
@@ -66,8 +59,15 @@ var pilotReasons = map[string]bool{
 	"holder-not-found": true, "kill-failed": true, "no-spare-capacity": true,
 	"source-unreachable": true, "no-resume": true, "position-drift": true,
 	"audio-mismatch": true, "subtitle-mismatch": true, "not-hls": true,
+	"audio-not-playing": true, "takeover-unproven": true, "not-a-reencode": true,
+	"buffer-covered": true, "kill-not-needed": true, "frontier-not-reached": true,
+	"stalled-before-kill": true, "film-too-short": true, "frontier-wait": true,
+	"stall-unmeasured": true, "seek-or-jump": true,
 	// The sustain gate's own codes.
-	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true,
+	"rebuffer": true, "start-timeout": true, "rebuffer-during-hold": true, "fatal": true,
+	"warm": true, "copy": true, "never-started": true, "made-before": true, "cached-start": true,
+	"mixed-media-or-quality": true, "rig": true, "worker-cap-not-as-declared": true,
+	"media-unidentified": true, "workers-not-as-declared": true, "mixed-output-versions": true,
 }
 
 // reasonPrefixes are the gates' own namings of whose failure a reason is;

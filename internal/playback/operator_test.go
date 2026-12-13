@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/transcode"
 )
 
 // logged runs write with the default logger captured, and is its JSON lines.
@@ -42,7 +45,7 @@ func logged(t *testing.T, write func()) []map[string]any {
 // operator can change, the change. Its time is the record's, and nothing in it
 // names the viewer or their device.
 func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
-	const title, asked, other = "t-1", "v-asked", "v-other"
+	const title, asked, other = "10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000003"
 	versions := func(ids ...string) []candidate {
 		var all []candidate
 		for _, id := range ids {
@@ -62,27 +65,33 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 	cannot := versions(asked)
 	cannot[0].refusal = DeviceCannotPlay
 
+	expired, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
 	for _, each := range []struct {
 		name           string
 		askedVersion   string
 		all            []candidate
 		err            error
+		ctx            context.Context
 		version        string
 		reason         string
 		cause, fix     string
 		operatorChange bool
 	}{
-		{"every worker busy, the asked version named", asked, busy, MachinesBusy, asked, "machines-busy", workersBusy.why, workersBusy.fix, true},
-		{"too slow for the film", "", slow, MachinesTooSlow, asked, "machines-too-slow", tooSlow.why, tooSlow.fix, true},
-		{"a slow made location", "", store, CannotConvertNow, asked, "cannot-convert-now", storeSlow.why, storeSlow.fix, true},
-		{"a database that didn't answer", asked, nil, fmt.Errorf("reading copies: %w", &pgconn.PgError{Code: "08006"}), asked, "unavailable", databaseAway.why, databaseAway.fix, true},
-		{"a database past the wait", "", nil, context.DeadlineExceeded, "", "unavailable", databaseAway.why, databaseAway.fix, true},
-		{"an unreadable film", "", unreadable, FilmUnreadable, asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
-		{"a device that can't play it", "", cannot, DeviceCannotPlay, asked, "device-cannot-play", "device-cannot-play", "", false},
+		{"every worker busy, the asked version named", asked, busy, MachinesBusy, context.Background(), asked, "machines-busy", workersBusy.why, workersBusy.fix, true},
+		{"too slow for the film", "", slow, MachinesTooSlow, context.Background(), asked, "machines-too-slow", tooSlow.why, tooSlow.fix, true},
+		{"a slow made location", "", store, CannotConvertNow, context.Background(), asked, "cannot-convert-now", storeSlow.why, storeSlow.fix, true},
+		{"a database that didn't answer, no version resolved to name", asked, nil, fmt.Errorf("reading copies: %w", &pgconn.PgError{Code: "08006"}), context.Background(), "", "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"a connection that ran out its wait", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", &net.OpError{Op: "dial", Err: context.DeadlineExceeded}), context.Background(), "", "unavailable", databaseAway.why, databaseAway.fix, true},
+		{"a worker's lock not retaken within the wait", "", nil, fmt.Errorf("%w: %w", transcode.ErrLockWaitExpired, context.DeadlineExceeded), context.Background(), "", "unavailable", "a worker's lock was not retaken within the wait", "", false},
+		{"the request's own wait ran out", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", context.DeadlineExceeded), expired, "", "unavailable", "the request's wait ran out", "", false},
+		{"a wait inside the request ran out", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", context.DeadlineExceeded), context.Background(), "", "unavailable", "timed out while starting the playback", "", false},
+		{"an unreadable film", "", unreadable, FilmUnreadable, context.Background(), asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
+		{"a device that can't play it", "", cannot, DeviceCannotPlay, context.Background(), asked, "device-cannot-play", "device-cannot-play", "", false},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			request := Request{TitleID: title, VersionID: each.askedVersion}
-			lines := logged(t, func() { logRefused(request, each.all, each.err) })
+			lines := logged(t, func() { (&Service{}).logRefused(each.ctx, request, each.all, each.err) })
 			if len(lines) != 1 {
 				t.Fatalf("%d lines, want one: %v", len(lines), lines)
 			}
@@ -113,7 +122,7 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 // refused Play to log.
 func TestAPlayNobodyWaitsForIsNotLoggedAsRefused(t *testing.T) {
 	for _, err := range []error{context.Canceled, fmt.Errorf("a plan that won't marshal")} {
-		if lines := logged(t, func() { logRefused(Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
+		if lines := logged(t, func() { (&Service{}).logRefused(context.Background(), Request{TitleID: "t"}, nil, err) }); len(lines) != 0 {
 			t.Errorf("%v: logged %v", err, lines)
 		}
 	}
@@ -128,6 +137,37 @@ func TestEveryAdmissionRefusalNamesAnOperatorChange(t *testing.T) {
 		if got := admissionCause(reason); got.why == "" || got.fix == "" {
 			t.Errorf("%s: %+v", reason, got)
 		}
+	}
+}
+
+// A full failure queue drops and counts rather than waiting: handing a
+// record over never blocks the Play or report that produced it.
+func TestFailureRecordsDropWhenTheQueueIsFull(t *testing.T) {
+	service := &Service{failCh: make(chan failureRecord, 1)}
+	if !service.enqueueFailure(failureRecord{kind: "refused"}) {
+		t.Fatal("the first record was dropped with the queue empty")
+	}
+	if service.enqueueFailure(failureRecord{kind: "ended"}) {
+		t.Error("a record was queued with the queue full")
+	}
+	if got := service.failUnsaved.Load(); got != 1 {
+		t.Errorf("%d records dropped, want one counted", got)
+	}
+}
+
+// A raw requested value is the device's own words: it reaches neither the
+// shared log line nor the ids the line and record carry.
+func TestARawRequestedVersionReachesNoLogLine(t *testing.T) {
+	const title = "10000000-0000-4000-8000-000000000001"
+	lines := logged(t, func() {
+		(&Service{}).logRefused(context.Background(),
+			Request{TitleID: title, VersionID: "some film title the device typed"}, nil, VersionNotFound)
+	})
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want one: %v", len(lines), lines)
+	}
+	if lines[0]["version"] != "" {
+		t.Errorf("the line names version %v, want none resolved", lines[0]["version"])
 	}
 }
 

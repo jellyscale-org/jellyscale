@@ -122,3 +122,33 @@ func twoHex(value int) string {
 	const digits = "0123456789abcdef"
 	return string([]byte{digits[(value>>4)&0xf], digits[value&0xf]})
 }
+
+// capHeadroomPercent is the share of a viewer's data cap kept free above a re-encode's
+// ceiling: the measured worst case for high-detail pictures goes up to 17 % over
+// the ceiling in a 4 s window, under x264's two-second rate buffer.
+const capHeadroomPercent = 25
+
+// CapBox is the largest of the engine's boxes whose bitrate ceiling (six bits
+// per pixel per second), with audioBitrate beside it and the headroom above
+// both, fits under maxBitrate, in bits per second. ok is false when even the
+// smallest box doesn't. Snapping to a box keeps a cap from adding specs: a
+// capped playback shares segments with a device whose own limit is that box
+// and whose sound is converted too.
+func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
+	maxBitrate = min(maxBitrate, Unlimited) // Keeps the sum below from overflowing.
+	for _, box := range outputBoxes {
+		ceiling := int64(box.width) * int64(box.height) * 6
+		if (ceiling+audioBitrate)*(100+capHeadroomPercent) <= maxBitrate*100 {
+			return box.width, box.height, true
+		}
+	}
+	return 0, 0, false
+}
+
+// CapFloor is the smallest cap CapBox holds, with audioBitrate beside the
+// smallest box.
+func CapFloor(audioBitrate int64) int64 {
+	smallest := outputBoxes[len(outputBoxes)-1]
+	need := (int64(smallest.width)*int64(smallest.height)*6 + audioBitrate) * (100 + capHeadroomPercent)
+	return (need + 99) / 100
+}

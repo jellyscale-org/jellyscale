@@ -51,6 +51,10 @@ type runOptions struct {
 	HLSPath       string
 	RevokeCommand string
 	AllowNotRun   bool
+	// Saturation asks the saturation probe, which loads the deployment.
+	Saturation       bool
+	SaturationTitles []string
+	SaturationHold   time.Duration
 
 	RecoveryTrials  int
 	RecoveryWait    time.Duration
@@ -70,6 +74,10 @@ type runOptions struct {
 	SubtitleCue     string
 	ExtraTokenFiles []string
 	Rig             bool // The log shows a devserver started with -rig-slow-worker.
+	// NotRig is evidence of the opposite: the log holds devserver worker pid
+	// lines and none carries the rig's marker. A deployment's own log holds
+	// neither, so neither is known there.
+	NotRig bool
 }
 
 func (set *runOptions) defaults() {
@@ -114,6 +122,9 @@ func (set *runOptions) defaults() {
 	}
 	if set.MaxStreams == 0 {
 		set.MaxStreams = 8
+	}
+	if set.SaturationHold == 0 {
+		set.SaturationHold = time.Minute
 	}
 	if len(set.Gates) == 0 {
 		set.Gates = []string{"g1", "g4", "g5"}
@@ -219,6 +230,20 @@ func (set runOptions) validate() error {
 			return fmt.Errorf("unknown gate %q: give g1, g2, g3, g4, g5", gate)
 		}
 	}
+	if (set.Saturation || len(set.SaturationTitles) > 0) && !set.wants("g5") {
+		return fmt.Errorf("--saturation and --saturation-titles belong to G5: add g5 to --gates")
+	}
+	if len(set.SaturationTitles) > perDevice {
+		return fmt.Errorf("--saturation-titles names %d films; the probe plays at most %d, one device's playbacks", len(set.SaturationTitles), perDevice)
+	}
+	if set.wants("g5") && set.Saturation {
+		if len(set.Logs) == 0 {
+			return fmt.Errorf("the saturation probe needs the server log with --log: its budget, refusal and job records are the evidence")
+		}
+		if set.SaturationHold <= 0 || set.StepWait <= 0 {
+			return fmt.Errorf("--saturation-hold and --step-wait must be positive")
+		}
+	}
 	if set.wants("g2") {
 		if set.Workers < 1 {
 			return fmt.Errorf("the sustain gate needs the deployment's worker count: give --workers 1 or 2")
@@ -234,6 +259,9 @@ func (set runOptions) validate() error {
 		}
 		if len(set.Logs) == 0 {
 			return fmt.Errorf("the sustain gate needs the server log with --log: its job records prove each stream was a cold re-encode")
+		}
+		if set.FilmsDir == "" {
+			return fmt.Errorf("the sustain gate needs --films-dir: two runs compare only when their films are the same files, by content")
 		}
 	}
 	if set.wants("g3") {
@@ -309,18 +337,23 @@ func runGates(ctx context.Context, set runOptions) error {
 		return fmt.Errorf("--client-cpu: %w", err)
 	}
 	api := newClient(set.Target)
-	ref := &player{
-		target: set.Target, browserDir: set.BrowserDir, hlsPath: set.HLSPath, timeout: set.Timeout,
+	vocabulary, err := readRefusals(ctx, set.Target)
+	if err != nil {
+		return err
 	}
-	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") {
-		if err := ref.checkBrowserTools(ctx); err != nil {
+	refusalVocabulary = vocabulary
+	ref := &player{
+		Target: set.Target, BrowserDir: set.BrowserDir, HLSPath: set.HLSPath, Timeout: set.Timeout,
+	}
+	if set.wants("g1") || set.wants("g2") || set.wants("g3") || set.wants("g4") || (set.wants("g5") && set.Saturation) {
+		if err := ref.CheckBrowserTools(ctx); err != nil {
 			return err
 		}
 	}
 
 	signInCtx, cancelSignIns := context.WithTimeout(ctx, set.SignInWait)
 	var token string
-	token, err = api.ensureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
+	token, err = api.EnsureToken(signInCtx, set.TokenFile, set.ApproverFile, "Pilot A")
 	cancelSignIns()
 	if err != nil {
 		return fmt.Errorf("signing in: %w", err)
@@ -333,7 +366,7 @@ func runGates(ctx context.Context, set runOptions) error {
 			return fmt.Errorf("the resume gate needs a second device: give --token-file-b FILE")
 		}
 		signInCtx, cancelB := context.WithTimeout(ctx, set.SignInWait)
-		tokenB, err = api.ensureToken(signInCtx, set.TokenFileB, set.ApproverFile, "Pilot B")
+		tokenB, err = api.EnsureToken(signInCtx, set.TokenFileB, set.ApproverFile, "Pilot B")
 		cancelB()
 		if err != nil {
 			return fmt.Errorf("signing in the second device: %w", err)
@@ -347,7 +380,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	if set.wants("g2") {
 		for index, path := range set.ExtraTokenFiles {
 			signInCtx, cancelExtra := context.WithTimeout(ctx, set.SignInWait)
-			extra, err := api.ensureToken(signInCtx, path, set.ApproverFile, fmt.Sprintf("Pilot S%d", index+1))
+			extra, err := api.EnsureToken(signInCtx, path, set.ApproverFile, fmt.Sprintf("Pilot S%d", index+1))
 			cancelExtra()
 			if err != nil {
 				return fmt.Errorf("signing in sustain device %d: %w", index+1, err)
@@ -359,7 +392,7 @@ func runGates(ctx context.Context, set runOptions) error {
 	var otherToken string
 	if set.wants("g5") && set.OtherToken != "" {
 		signInCtx, cancelOther := context.WithTimeout(ctx, set.SignInWait)
-		otherToken, err = api.ensureToken(signInCtx, set.OtherToken, set.OtherApprover, "Pilot Other")
+		otherToken, err = api.EnsureToken(signInCtx, set.OtherToken, set.OtherApprover, "Pilot Other")
 		cancelOther()
 		if err != nil {
 			return fmt.Errorf("signing in the second person: %w", err)
@@ -385,7 +418,7 @@ func runGates(ctx context.Context, set runOptions) error {
 		}
 	}
 
-	films, err := api.films(ctx, token)
+	films, err := api.Films(ctx, token)
 	if err != nil {
 		return err
 	}
@@ -400,8 +433,12 @@ func runGates(ctx context.Context, set runOptions) error {
 	rep := report{
 		Target: networkClass(set.Target), StartedAt: time.Now().Format(time.RFC3339), Evidence: evidenceLabel,
 	}
-	if text, err := readLogs(set.Logs); err == nil && strings.Contains(text, rigMarker) {
-		set.Rig = true
+	logText, err := readLogs(set.Logs)
+	if err != nil {
+		return fmt.Errorf("reading --log: %w", err)
+	}
+	set.Rig, set.NotRig = rigEvidence(logText)
+	if set.Rig {
 		rep.Rig = rigLabel
 		fmt.Println("The log shows the slow-worker rig: every result is labelled " + rigLabel + ".")
 	}
@@ -451,7 +488,8 @@ func runGates(ctx context.Context, set runOptions) error {
 		set.SustainTitles = sustainNames
 		basis := sustainBasis{
 			Settings: settingsOf(set, time.Duration(startTimeoutMs(set.Timeout))*time.Millisecond),
-			Network:  networkClass(set.Target), WorkerCPU: set.WorkerCPU, ClientCPU: set.ClientCPU,
+			Network:  networkClass(set.Target), Host: hostClass(networkClass(set.Target)),
+			WorkerCPU: set.WorkerCPU, ClientCPU: set.ClientCPU,
 		}
 		baseline, hasBaseline, err := loadBaseline(set.BaselineResults)
 		if err != nil {
@@ -474,11 +512,11 @@ func runGates(ctx context.Context, set runOptions) error {
 		if err := requireTitles(titleIDs, []string{set.RecoveryTitle}, titleNames); err != nil {
 			return err
 		}
-		versionID, audioID, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
+		versionID, audioID, audioLanguage, subtitleID, err := recoveryPicks(ctx, api, token, titleIDs[set.RecoveryTitle])
 		if err != nil {
 			return fmt.Errorf("the recovery film %q: %w", set.RecoveryTitle, err)
 		}
-		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], versionID, audioID, subtitleID)
+		row, tails, err := runRecoveryGate(ctx, ref, set, token, titleIDs[set.RecoveryTitle], versionID, audioID, audioLanguage, subtitleID)
 		scanErrs = append(scanErrs, tails...)
 		if err != nil {
 			return err
@@ -506,7 +544,6 @@ func runGates(ctx context.Context, set runOptions) error {
 		rep.Checks = append(rep.Checks, probeNinthPlayback(ctx, api, token, privacyID))
 		rep.Checks = append(rep.Checks, probeFifthSend(ctx, api, token, privacyID))
 		rep.Checks = append(rep.Checks, probeMalformedCredential(ctx, api, privacyID))
-		rep.Checks = append(rep.Checks, notRunChecks()...)
 		if otherToken != "" {
 			rep.Checks = append(rep.Checks, probeCrossPerson(ctx, api, token, otherToken, privacyID))
 		} else {
@@ -515,6 +552,9 @@ func runGates(ctx context.Context, set runOptions) error {
 				Detail: "no second-person token was given (--other-token-file)",
 			})
 		}
+		saturation, tails := probeSaturation(ctx, ref, set, token, titleIDs, titleNames)
+		scanErrs = append(scanErrs, tails...)
+		rep.Checks = append(rep.Checks, saturation)
 		// Revocation ends the pilot's credential, so it is asked after every
 		// other check that uses it.
 		if set.RevokeCommand != "" {
@@ -529,7 +569,7 @@ func runGates(ctx context.Context, set runOptions) error {
 		rep.Checks = append(rep.Checks, originalsCheck(set.FilmsDir, before, func() (map[string]fileState, error) {
 			return snapshotOriginals(set.FilmsDir)
 		}))
-		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, api.answerBodies(), api.refusalBodies(), credentials, titleNames))
+		rep.Checks = append(rep.Checks, leakCheck(set, scanErrs, api.AnswerBodies(), api.RefusalBodies(), credentials, titleNames))
 	}
 
 	if err := rep.write(set.Out); err != nil {
@@ -559,7 +599,7 @@ func runProblems(rep report, allowNotRun bool) []string {
 		switch gate.Verdict {
 		case "miss", "invalid", "incomparable", "rig-failed":
 			problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
-		case "not-run", "insufficient":
+		case "not-run", "insufficient", unverifiedVerdict:
 			if !allowNotRun {
 				problems = append(problems, "gate "+gate.ID+" "+gate.Verdict)
 			}
@@ -576,6 +616,24 @@ func runProblems(rep report, allowNotRun bool) []string {
 		}
 	}
 	return problems
+}
+
+// rigEvidence reads the log for the slow-worker rig: rig when any line
+// carries its marker, notRig when devserver's worker pid lines are there and
+// none does. A deployment's own log holds no pid lines: neither is known.
+func rigEvidence(text string) (rig, notRig bool) {
+	rig = strings.Contains(text, rigMarker)
+	return rig, !rig && len(workerPIDs(text)) > 0
+}
+
+// deploymentVerdict is a gate's measured verdict when the log proves the
+// deployment is not the rig, else unverifiedVerdict with a note that keeps
+// the measured one. A command-mode run against a deployment lands here.
+func deploymentVerdict(set runOptions, measured string) (string, string) {
+	if set.NotRig {
+		return measured, ""
+	}
+	return unverifiedVerdict, "measured " + measured + ", but the log shows no devserver worker without the rig, so nothing proves this deployment is not the slow-worker rig"
 }
 
 func requireTitles(titleIDs map[string]string, names []string, available []string) error {
@@ -716,7 +774,7 @@ func runCmd(ctx context.Context, args []string) error {
 	var gatesText string
 	var coldText string
 	var sustainText string
-	var extraText string
+	var extraText, saturationText string
 	var logs stringList
 	flags.StringVar(&set.Target, "target", "", "the deployment's address, e.g. http://localhost:8420")
 	flags.StringVar(&set.TokenFile, "token-file", "", "the TV credential's file, outside the repository (required)")
@@ -760,6 +818,9 @@ func runCmd(ctx context.Context, args []string) error {
 	flags.StringVar(&set.BaselineResults, "baseline-results", "", "an earlier sustain run's results.json at the other worker count, for the ratio")
 	flags.StringVar(&set.SubtitleCue, "subtitle-cue", "", "text the recovery gate's confirmed subtitle cue must contain, when the film's cues are known")
 	flags.StringVar(&extraText, "extra-token-files", "", "more TV credential files, comma-separated, for sustain streams beyond one device's eight")
+	flags.BoolVar(&set.Saturation, "saturation", false, "run the saturation probe, which steps up conversions until one is refused: only on a deployment set up for it")
+	flags.StringVar(&saturationText, "saturation-titles", "", "the saturation probe's two-version films, comma-separated, one per stream (default: the Caldrevane Ladder titles)")
+	flags.DurationVar(&set.SaturationHold, "saturation-hold", time.Minute, "how long the saturation probe holds its streams after the refusal")
 	flags.StringVar(&set.RevokeCommand, "revoke-command", "", "the operator's account command prefix for signing the pilot's device out, e.g. a devserver's account command or 'jellyscale account --config FILE'; sign-out words are appended; without it the revocation check is not run")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -780,6 +841,9 @@ func runCmd(ctx context.Context, args []string) error {
 	}
 	if extraText != "" {
 		set.ExtraTokenFiles = splitComma(extraText)
+	}
+	if saturationText != "" {
+		set.SaturationTitles = splitComma(saturationText)
 	}
 	return runGates(ctx, set)
 }

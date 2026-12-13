@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -52,7 +53,8 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 // and logged only once it commits, so a rolled-back report leaves no warning for
 // state Postgres never kept. A report that ends the playback collects one too,
 // so a conversion already behind at its first qualifying report is warned
-// before its end lines, as a mid-play stall is on its live reports.
+// before its end lines, as a stall that warned while buffered is warned again
+// as it ends.
 type behindNotice struct {
 	playback string
 	job      int64
@@ -61,11 +63,32 @@ type behindNotice struct {
 }
 
 // fallingBehind collects the warning for a re-encode that makes film slower
-// than real time, whether this report ends its playback or leaves it live, or
-// nil when this report is not one.
-func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample) *behindNotice {
-	if !sample.valid || sample.shortfallMs <= madeSlackMs {
+// than real time over a judged span. While at least the window of film stays
+// ahead it warns once per stall, marking the playback row in this transaction
+// so every replica suppresses repeats; a spanned report that kept up clears
+// the mark, so falling behind afresh warns again. Under the window ahead it
+// warns on the ending report whatever the mark says. Nil when this report is
+// not one.
+func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample, warned *time.Time) *behindNotice {
+	if !sample.valid || !sample.spanned {
 		return nil
+	}
+	if sample.shortfallMs <= madeSlackMs {
+		if warned != nil {
+			// Recovered: the next stall warns afresh.
+			if _, err := tx.Exec(ctx, `UPDATE playbacks SET behind_warned_at = NULL WHERE id = $1::uuid`, playbackID); err != nil {
+				slog.Warn("clearing a playback's falling-behind warning mark failed; it may not warn afresh", "error", err)
+			}
+		}
+		return nil
+	}
+	if sample.aheadMs >= fallBehindWindow.Milliseconds() {
+		if warned != nil {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE playbacks SET behind_warned_at = now() WHERE id = $1::uuid`, playbackID); err != nil {
+			slog.Warn("marking a playback's falling-behind warning failed; it may warn again", "error", err)
+		}
 	}
 	job, err := service.Making.WatchedJobIn(ctx, tx, playbackID, sample.hash)
 	return &behindNotice{playback: playbackID, job: job, jobErr: err, sample: sample}

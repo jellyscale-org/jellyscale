@@ -39,6 +39,8 @@ var (
 	ErrOtherVersion = errors.New("no transcode worker of the job's output version is running")
 	// ErrTimeout: the segment didn't appear in time.
 	ErrTimeout = errors.New("timed out waiting for the segment")
+	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace AdmitAt waits.
+	ErrLockWaitExpired = errors.New("a worker's lock was not retaken within the wait")
 )
 
 // FailedError carries why a transcode job failed.
@@ -350,7 +352,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		if failure == nil && (workers == 0 || short != "") && lockless > 0 && time.Now().Before(deadline) {
 			select {
 			case <-ctx.Done():
-				return admission, ctx.Err()
+				return admission, fmt.Errorf("%w: %w", ErrLockWaitExpired, ctx.Err())
 			case <-time.After(liveTiming("refusalPoll")):
 			}
 			continue

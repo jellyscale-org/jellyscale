@@ -85,7 +85,7 @@ leaves the same marks and depends on neither.
 | `--cold-prefix TEXT` | Or the shared name prefix of the fresh cold films. |
 | `--resume-title NAME` | The resume gate's film (default: `--direct`). |
 | `--privacy-title NAME` | The probes' film (default: `--direct`). |
-| `--films-dir DIR` | The originals' folder, hashed before and after. |
+| `--films-dir DIR` | The originals' folder, hashed before and after; G2 identifies its films by it. |
 | `--log FILE` | A server log to scan for leaks; may repeat. |
 | `--timeout DUR` | One start's bound; past it, the start failed. |
 | `--allow-not-run` | Exit zero despite not-run gates or checks (a miss or failure still exits non-zero). |
@@ -110,6 +110,9 @@ leaves the same marks and depends on neither.
 | `--baseline-results FILE` | The other worker count's sustain `results.json`, for the ratio. |
 | `--subtitle-cue TEXT` | Text the recovery gate's presented cue must also contain. |
 | `--extra-token-files A,B` | More TV credential files for sustain streams beyond one device's eight playbacks. |
+| `--saturation` | Run the saturation probe (G5 only), which steps up conversions until one is refused; only on a deployment set up for it. |
+| `--saturation-titles A,B,…` | The probe's two-version films, one per stream, at most eight (default: the first eight `Caldrevane Ladder` titles). |
+| `--saturation-hold DUR` | How long the probe holds its streams after the refusal (default 1 m). |
 | `--revoke-command CMD` | The operator's account command prefix that signs the pilot's device out; the runner appends its `sign-out`, account and device words. Without it the revocation check is not run. |
 
 ## The gates
@@ -132,13 +135,22 @@ stream — not only the newest — waits after its first presented frame,
 hls.js reports `BUFFER_STALLED`, a stream fails, or a film runs out. The
 failed step's newest stream is closed and the rest are held for
 `--duration` (20 m); a hold any stream fails is not sustained, so the newest
-stream is closed and the rest held again. The sustained count is the last
-hold that ran its whole length clean, and nothing else.
+stream is closed and the rest held again. A stall the failed step left open
+must end within one `--step-wait` before the hold starts, and one still open
+fails that hold. The sustained count is the last hold that ran its whole
+length clean, and nothing else.
 
 A run is **invalid** — no count, no ratio — unless every stream's Play
-answer says its picture is re-encoded and the `--log` shows a job queued for
-that playback (not joined, which would be warm) whose start re-encodes.
-Every stream must share one media and one quality, from the Play answers.
+answer says its picture is re-encoded and the `--log` shows the playback's
+first job record queuing a job at segment 0 (not joining one, which would be
+warm; a later segment means the store already held the start), with no
+earlier record of that spec under another job, whose start re-encodes. The
+log cannot show film made before it began, so use fresh copies and a fresh
+log. Every stream must share one media and one quality, from the Play
+answers, and the jobs one engine output version. The devserver's workers
+must be exactly the declared ones, and the kernel must hold each to the
+declared `--worker-cpu` (read from its cgroup). The films are identified by
+content, so G2 needs `--films-dir`.
 The streams must also outlast stepping plus the hold; make the copies with
 `pilot fixtures -duration` long enough, since a film that ends invalidates
 the run.
@@ -146,24 +158,29 @@ the run.
 Run once per worker count, `--workers 1` and `--workers 2`, against fresh
 deployments (made film is warm), and hand the first run's `results.json` to
 the second with `--baseline-results`. The runner refuses a baseline of other
-settings (the player page, step, start bound and hold), network class,
-worker or client caps before it measures, and calls a run **incomparable**
-when the streams' media or quality differ. The row carries both absolute
+settings (the player page, step, start bound, hold and `--max-streams`),
+network class, host (a digest of its CPU model and count), worker or client
+caps before it measures, and calls a run **incomparable** when the films'
+content, the streams' quality or the engine output version differ. A field
+either run could not establish (unknown or undeclared) never matches. The
+row carries both absolute
 counts and two workers against one as a ratio against 1.8×, with workers
 and caps beside every number. A count that reached `--max-streams` is a
 floor: a one-worker floor makes the ratio incomparable, and a two-worker
 floor below 1.8× is **insufficient**. A hold shorter than the gate's 20
-minutes reports the ratio with the verdict `insufficient`, never `pass` or
-`miss`.
+minutes is `insufficient`, with or without a baseline, never `pass`, `miss`
+or an unjudged count.
 
 The bottleneck is read over the whole run. Every second the runner reads
-each worker's process tree, counting the time of ffmpeg processes that
-already ended, and the reference player's tree. It names the **workers**
-only when each ran at 85% of its cap through the step or hold that failed,
-and the **client** only when its cap was reached the same way. Falling-behind
-warnings count only for the run's own streams and jobs. Anything else is
-**unknown**, including a run against a deployment whose worker processes
-the runner cannot read. Disposable runs are valid only with capped workers
+each declared worker's process tree, counting the time of ffmpeg processes
+that already ended, and the reference player's tree, and reports each
+worker's cores on its own, or `unknown` for one it did not read at both
+ends. It names the **workers** only when every declared worker was measured
+at 85% of its cap through the step or hold that failed, and the **client**
+only when its cap was reached the same way. Falling-behind warnings count
+only for the run's own streams and jobs. Anything else is **unknown**,
+including a run against a deployment whose worker processes the runner
+cannot read. Disposable runs are valid only with capped workers
 (`tools/devserver -worker-cpu`) and a capped client (`--client-cpu`). A
 stream is its own device's playback, and the ninth on one device ends the
 oldest, so streams past eight take `--extra-token-files` in turn.
@@ -177,16 +194,20 @@ finds film no earlier trial made. It plays until the player's buffer ahead
 is within `--frontier`, which in practice is at its first frame; whether the
 player was really near what the job had made is shown afterwards, by a
 stall after the kill and the takeover in the log, never assumed. The runner
-then finds the current holder in the `--log`: the last host start
-(never a helper's) of a job queued for or joined by that playback, with no
-ended, interrupted or failed record after it. It must be a re-encode. The
-runner kills that holder and stamps the moment the kill was issued.
+then finds the current holder in the `--log`: the last host start (never a
+helper's) of the playback's current job — the job of the last record that
+queued it for the playback or joined the playback to it, never an earlier
+one — with no ended, interrupted or failed record after it. It must be a
+re-encode. The runner kills that holder and stamps the moment the kill was
+issued.
 
-- `--kill-mode devserver`: the target must be on loopback. The worker must
-  be the process devserver printed for that label (`pid=… start=…`, the
-  kernel's start time), so a reused pid is never killed. Devserver's
-  `systemd-run` scope is unwrapped, and the worker is killed first, then
-  its ffmpeg. The runner waits for devserver to restart the worker before
+- `--kill-mode devserver`: the target must be on loopback. The holder's
+  start must have been logged by the process devserver last printed for its
+  label (`pid=… start=…`, the kernel's start time): a start from before that
+  label respawned names a process that is gone. Devserver's `systemd-run`
+  scope is unwrapped, and the worker is killed first, then its ffmpeg, each
+  through a pidfd opened before its start time is checked, so a reused pid
+  is never killed. The runner waits for devserver to restart the worker before
   the next trial; devserver restarts a worker that ended only after a 30 s
   back-off, so the takeover must come from the spare. Tee devserver's
   output to the `--log` file. Serve the fixture matrix with
@@ -200,21 +221,38 @@ A trial is a **sample** only when all of these hold:
 
 - The player stalled after the kill.
 - The log shows another worker starting that playback's job, usually under
-  a new job id. The killed worker's devserver respawn does not count.
+  a new job id, in a record whose own time falls after the kill and before
+  the resumed frame. The killed worker's devserver respawn does not count,
+  and a start with no time, or one logged after the frame, is a failure
+  (`takeover-unproven`).
 - The new job makes the same spec as a re-encode.
-- A frame was presented past the stall.
+- New film played after the stall, within `--recovery-wait` of the kill: a
+  frame at or past the end of what the player had buffered when it started
+  waiting, never a frame it held, followed by three more frames at
+  playback pace. Pace is judged over those four frames as a whole: the
+  element's time advances, and the media time advances by at least a
+  quarter of the wall time they took, so one slow callback as playback
+  restarts does not reject a recovery while a second stall does. The
+  buffer's last frame never ends a stall, whether the player presents it a
+  few ms after it starts waiting or holds it until playback restarts.
 
 Its time runs from the kill issued to that frame, on one wall clock. Each
 sample is also confirmed:
 
 - The resumed frame's media time is within 1 s of the last frame before the
   stall (`position-drift`).
-- The picked sound is the playback's and the takeover's spec
-  (`audio-mismatch`), and audio decodes after the resume
-  (`audio-not-playing`).
-- The browser's text track, loaded from the subtitle as served after the
-  takeover, presents the cue that covers the resumed place
-  (`subtitle-mismatch`).
+- The picked sound is the playback's, and the media element's one enabled
+  sound track at the resumed frame is in the picked track's language
+  (`audio-mismatch`). The stream has one init segment, read at the start,
+  so that shows what the player was sent; the takeover keeps the sound by
+  making the same spec, whose hash covers the sound track (also
+  `audio-mismatch`). Audio decodes after the resume (`audio-not-playing`).
+  The trial picks a sound track whose language no other track of the
+  version shares, and Chromium lists the stream's tracks with the
+  `AudioVideoTracks` feature on.
+- The subtitle as served after the takeover has a cue covering the resumed
+  frame's own media time, and it is the cue the subtitle carried before the
+  kill for that time (`subtitle-mismatch`).
 
 These are **reported apart**, neither samples nor failures:
 
@@ -223,12 +261,16 @@ These are **reported apart**, neither samples nor failures:
   after the kill, so it never needed what the killed job was making.
 - `frontier-not-reached`
 - `stalled-before-kill`
+- `stall-unmeasured`: the player gave no buffer end when it started
+  waiting, or fewer than two frames before it, so new film cannot be told
+  from film it held.
 - The cases that cannot recover: `no-spare-capacity` (fewer than two workers
   declared) and `source-unreachable` (the job failed for the film's own
   reason).
 
-Anything else is a failure (`no-resume`,
-`not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
+Anything else is a failure (`no-resume`, `seek-or-jump` (a frame from the
+one before the resume on moves the media time more than four of the film's
+frame steps either way, measured before the stall), `not-a-reencode`, `holder-not-found`, `kill-failed`, and the confirmations
 above). The verdict is `pass` only with at least 10 samples, every one
 within 10 s, and no failure. Fewer samples is `insufficient`, and any
 failure or slow sample is a `miss`.
@@ -246,7 +288,8 @@ whose start leaves less than a minute of film stops the run as a set-up
 error.
 
 Devserver flags used by the gates: `-workers N`, `-worker-cpu CORES` (each
-worker in a `systemd-run` scope with that CPUQuota), `-films DIR` (serve a
+worker in a `systemd-run` scope with that CPUQuota), `-worker-memory MIB`
+(each worker's `worker.memory`, default 8192), `-films DIR` (serve a
 folder, such as the fixture matrix, read only, instead of the invented
 films), and `-rig-slow-worker` (below). Devserver restarts a worker that
 ended after a 30 s back-off.
@@ -262,6 +305,12 @@ from the `--log` and labels the run "rig: forced frontier,
 not exit evidence" in `results.json` and the summary. Under the rig, G3's
 verdict is only `rig-validated` (at least one sample, no failure) or
 `rig-failed`, never `pass` or `miss`, and G2 is `invalid`.
+
+Only a devserver's own output can show the rig is off: its worker `pid=`
+lines without the marker. A deployment's collected log holds no such lines,
+so a G2 or G3 verdict read from it is `unverified-deployment`, with the
+measured verdict kept in the detail; like `insufficient`, it exits non-zero
+unless `--allow-not-run`.
 
 **G4 — cross-device resume.** Device A plays to a place nobody chose and
 waits for the server to acknowledge the report. Device B, a second
@@ -307,10 +356,57 @@ each named in the summary:
   command, run where the database password is available. Without the flag the
   check is reported as not run, never passed.
 
-One question the runner cannot yet ask is reported as not run, with its reason,
-never passed: declining a new conversion at the derived-data budget with a
-capacity reason without evicting active work, which needs a deployment set up
-to saturate. The pilot does not pretend a check it did not ask.
+- With `--saturation`, the derived-data budget is filled. hls.js players
+  step up one at a time, each a playback of its own ladder title (a 1080p
+  and a 480p version of one film, `pilot fixtures -ladder N`), with
+  `--step-wait` between streams, until a Play is refused. The rest are held
+  for `--saturation-hold`. The probe needs the `--log` from the workers' start,
+  and a fresh deployment where nothing else converts. It fails when:
+  - the refusal is not `machines-busy` with the action `retry` and a
+    `Retry-After`;
+  - the operator's `a Play was refused` line names no fix;
+  - any job start takes its worker past the memory budget in that worker's
+    own `transcode budgets` line, a lighter version's job included (each job
+    is priced as the server prices it, from the film's height in its Play
+    answer);
+  - a stream rebuffers after its first frame, has its own job stopped or
+    failed (a helper given up for a new viewer is not one), or ends before
+    the hold ends more than 10 s short of its film's end, as a stream the
+    server stopped does;
+  - a job starts or is queued that no stream's Play asked for.
+
+  The probe prices memory only: a client cannot know a stream's bitrate,
+  which prices scratch. It is not run, with why, when:
+  - no Play was refused;
+  - the refusal was for another limit (cores or scratch, say);
+  - no stream fell back to a lighter version;
+  - a stream was not a cold re-encode (a copy included), or its film ran
+    out (ended within 10 s of its end: the film was too short, not cut);
+  - the log lacks a budget line from a worker that started a job, a
+    refusal line, or one of the run's markers.
+
+  The run is read on the server's clock alone. Before its first stream and
+  after its hold, before it ends any playback, the page asks to play at a
+  version no title has; the server's `a Play was refused` lines for those two
+  marker Plays bound the run. The page ends its playbacks only once the end
+  marker is answered, so its own teardown falls outside the run by cause. A log collected from several machines needs
+  their clocks to agree. Each worker's lines must carry its label as
+  devserver writes them (`worker-1 | …`), so each job start is matched to
+  its own worker's budget. The probe loads the deployment, so without the
+  flag it is not run.
+
+  Against a devserver, `-worker-memory 2700` gives one worker a 1900 MiB
+  budget (800 MiB is kept for its slotted jobs). That holds two 1080p
+  re-encodes (850 MiB each) and one 480p fallback (160 MiB), so the fourth
+  Play is refused:
+
+  ```sh
+  go run ./tools/pilot fixtures -out pilot-fixtures -ladder 4
+  go run ./tools/devserver -films pilot-fixtures -workers 1 -worker-memory 2700 | tee devserver.log
+  go run ./tools/pilot run … --gates g5 --saturation --log devserver.log
+  ```
+
+The pilot does not pretend a check it did not ask.
 
 ## Reading the results
 

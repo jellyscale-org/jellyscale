@@ -104,14 +104,19 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		AudioTrackID    *string          `json:"audioTrackId"`
 		SubtitleTrackID *string          `json:"subtitleTrackId"`
 		StartMs         *int64           `json:"startMs"`
+		MaxBitrate      *int64           `json:"maxBitrate"`
 		Device          *playback.Device `json:"device"`
 	}
 	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
 		return
 	}
-	if body.Device == nil {
+	if body.Device == nil || (body.MaxBitrate != nil && *body.MaxBitrate <= 0) {
 		server.refuse(writer, "invalid-request", "")
 		return
+	}
+	var maxBitrate int64
+	if body.MaxBitrate != nil {
+		maxBitrate = *body.MaxBitrate
 	}
 	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), body.TitleID)
 	if err != nil {
@@ -130,7 +135,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
 		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
-			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, Device: *body.Device})
+			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, Device: *body.Device, MaxBitrate: maxBitrate})
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
 		return
@@ -213,10 +218,13 @@ func (server *Server) reportPlayback(writer http.ResponseWriter, request *http.R
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
+	endsSoon, err := server.deps.Playback.Report(request.Context(), viewerOf(request).DeviceID, params["playbackId"], *body.PositionMs, body.Paused)
 	if err != nil {
 		server.refusePlayback(writer, "reportPlayback", err)
 		return
+	}
+	if endsSoon != "" {
+		writer.Header().Set("Jellyscale-Ends-Soon", string(endsSoon))
 	}
 	writer.WriteHeader(http.StatusNoContent)
 }

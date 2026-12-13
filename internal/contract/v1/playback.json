@@ -33,6 +33,17 @@
         "action": "choose-another"
       }
     },
+    "data-cap-not-met": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, or the film can't be re-encoded for this device, which a cap needs. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "data-cap-not-met",
+        "action": "choose-another"
+      }
+    },
     "film-unreadable": {
       "status": 422,
       "action": "ask-operator",
@@ -73,7 +84,7 @@
       "status": 410,
       "action": "play-again",
       "owner": "Playback",
-      "meaning": "This playback has ended: it was stopped, its app stopped reporting, or its device was signed out. Playing again starts where the app asks. Every refused media link answers this, so a link reveals nothing; the app learns why from its report.",
+      "meaning": "This playback has ended: it was stopped, its app stopped reporting, its device was signed out, or a ninth Play on its device replaced it. Playing again starts where the app asks. Every refused media link answers this, so a link reveals nothing; the app learns why from its report.",
       "example": {
         "service": "jellyscale",
         "reason": "playback-ended",
@@ -184,7 +195,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. A device holds at most eight live playbacks: a ninth Play ends the least recently reported before adding the new one. That is the live playback with the oldest reported_at, counting an unreported playback by its started_at, ties broken by the smaller id: the server keeps the seven most recently reported by reported_at and id and ends the rest, while reported_at also says whether a playback is still live. A device is the signed-in app, a browser or a native app, not a tab, so all tabs of one browser share the same eight. The ended playback's media link then answers playback-ended (410), and its next report is refused playback-ended with action play-again, the same reason an app gets for any other end, so it cannot tell from the refusal that it was replaced. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -273,6 +284,7 @@
           "device-cannot-play",
           "machines-busy",
           "machines-too-slow",
+          "data-cap-not-met",
           "cannot-convert-now",
           "film-gone",
           "film-unreadable",
@@ -527,7 +539,7 @@
             }
           },
           "422": {
-            "description": "cannot-play-yet, device-cannot-play, machines-too-slow, film-unreadable, track-unavailable",
+            "description": "cannot-play-yet, device-cannot-play, data-cap-not-met, machines-too-slow, film-unreadable, track-unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -543,6 +555,9 @@
                       "reason": "cannot-play-yet",
                       "action": "choose-another"
                     }
+                  },
+                  "data-cap-not-met": {
+                    "value": { "service": "jellyscale", "reason": "data-cap-not-met", "action": "choose-another" }
                   },
                   "machines-too-slow": {
                     "value": {
@@ -726,7 +741,8 @@
           "device.hls",
           "device.cannotPlay.picture",
           "audioTrackId",
-          "subtitleTrackId"
+          "subtitleTrackId",
+          "maxBitrate"
         ]
       }
     },
@@ -743,7 +759,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the playback may soon end and why; a refusal can still come without one. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -793,7 +809,17 @@
         ],
         "responses": {
           "204": {
-            "description": "The playback lives."
+            "description": "The playback lives.",
+            "headers": {
+              "Jellyscale-Ends-Soon": {
+                "required": false,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "conversion-stopped",
+                "description": "Optional. A best-effort forecast that the playback may end with this reason soon: conversion-stopped while converting it is falling behind real time, at the rate it has been made, so the end is forecast within about reportEveryMs. Its intended use is a quiet advance notice that playback may end, which never blocks or interrupts playing; what an app shows is the app's to decide. Pausing is not promised to prevent the end. The server sends it on each report that forecasts that end. An app reporting every reportEveryMs usually gets a 204 with it before the end, but that is not guaranteed: the end comes as that reason's 410 whenever a report finds the conversion fallen behind, whether or not a notice came first, and a 204 can be lost on its way. An app handles the 410 as it would without this header. The forecast can clear: a report without it forecasts no end, as when the conversion recovers or the viewer seeks away. The value is one reason from the refusal list. An app treats an absent header, an unknown reason or a malformed value as no notice."
+              }
+            }
           },
           "410": {
             "description": "playback-ended, film-changed, film-gone, conversion-stopped",
@@ -2041,6 +2067,13 @@
             "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. Embedded text only for WebVTT delivery; no sidecar files or image conversion. Omit for no explicit selection. Send only if identity lists subtitleTrackId under startPlayback.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
           },
+          "maxBitrate": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "The viewer's cap on the data this playback delivers, in bits per second. It covers all delivered media: picture, sound and container overhead. The cap holds over every segment (its bytes are at most maxBitrate x 4 s / 8) and over every rolling 4 s of the stream. It is for this Play only: the server keeps no cap, so every later Play, a change of version or track included, sends it again. Only a re-encode keeps a rate ceiling, so a capped playback is always re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), even when the device plays the film as it is or the file is already under the cap, with its sound converted to stereo AAC at 192 kbit/s. The picture is the largest of the boxes 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling of 6 bits per pixel per second, with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it. The smallest cap held is identity's minimums.startPlayback.maxBitrate. A cap under it, or one on a film that can't be re-encoded for this device, is refused data-cap-not-met, and the operator's log says the cause; nothing ever plays over the cap. A film this device can't play even without the cap is refused device-cannot-play. A film with sound, on a device that doesn't list stereo AAC (over HLS), is refused track-unavailable, since a cap converts the sound to it, picked or not. A value under 1 is invalid-request. Omit for no cap. Send only if identity lists maxBitrate under startPlayback.",
+            "example": 4500000
+          },
           "device": {
             "$ref": "#/components/schemas/DeviceStatement"
           }
@@ -2447,7 +2480,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer asked for a data cap, which only a re-encode holds, so the picture is re-encoded under it and the sound converted. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
           }
         }
       },
