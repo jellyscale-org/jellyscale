@@ -2455,11 +2455,11 @@
               },
               "filmCodec": {
                 "type": "string",
-                "description": "With hls: the film's own codec."
+                "description": "With hls: the in-file track's own codec, default, picked or copied."
               },
               "filmChannels": {
                 "type": "integer",
-                "description": "With hls: the film's own channels."
+                "description": "With hls: the in-file track's own channels, default, picked or copied."
               }
             }
           },
