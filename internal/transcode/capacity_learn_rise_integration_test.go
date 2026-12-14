@@ -317,7 +317,7 @@ func TestAWorkerThatCannotReadTheKernelSaysSoOnceAtStartAndLearnsNothing(t *test
 func TestAMoveWithinAFifthOfTheFigureLastLoggedIsNotLogged(t *testing.T) {
 	paced(t, 1.0)
 	r := newRig(t, nil)
-	kernel := &fakeKernel{cpus: 7.2, demand: 6}
+	kernel := &fakeKernel{cpus: 7.2, demand: 7} // CPU-bound: 0.9 of 7.2 is 6.48.
 	w, logs := r.learner(t, kernel, nil)
 	defer r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)()
 	waitFor(t, "the figure to fall by a sixth", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.3 })
