@@ -10,6 +10,7 @@ package media
 import (
 	"encoding/json"
 	"io"
+	"strings"
 )
 
 const (
@@ -145,6 +146,14 @@ func transferVideoRangeType(transfer string, hdr10Plus bool) string {
 		return "HLG"
 	}
 	return "SDR"
+}
+
+// TitleFlags reports whether a track title names the track as commentary or
+// as audio description, for files that give no disposition flag for it.
+func TitleFlags(title string) (commentary, audioDescription bool) {
+	name := strings.ReplaceAll(strings.ToLower(title), "-", " ")
+	return strings.Contains(name, "commentary"),
+		strings.Contains(name, "audio description") || strings.Contains(name, "audio descriptive")
 }
 
 // Track is one stored audio or subtitle track of a reading: inside a film, or

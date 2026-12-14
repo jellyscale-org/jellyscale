@@ -41,6 +41,30 @@ func TestPictureHDR(t *testing.T) {
 	}
 }
 
+// A commentary or audio-description track named only in its title is told
+// apart from an ordinary track, whatever the case or a hyphen in its name.
+func TestTitleFlags(t *testing.T) {
+	cases := []struct {
+		title                         string
+		wantCommentary, wantDescribed bool
+	}{
+		{"", false, false},
+		{"English Stereo", false, false},
+		{"Director commentary", true, false},
+		{"Commentary", true, false},
+		{"COMMENTARY", true, false},
+		{"Audio Description", false, true},
+		{"Audio-Description", false, true},
+		{"English audio descriptive", false, true},
+	}
+	for _, tc := range cases {
+		commentary, described := TitleFlags(tc.title)
+		if commentary != tc.wantCommentary || described != tc.wantDescribed {
+			t.Errorf("TitleFlags(%q) = %v, %v, want %v, %v", tc.title, commentary, described, tc.wantCommentary, tc.wantDescribed)
+		}
+	}
+}
+
 func TestReadingJSONAndStreams(t *testing.T) {
 	beside, err := json.Marshal(Reading{})
 	if err != nil {

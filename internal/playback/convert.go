@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
@@ -83,9 +84,8 @@ func betterSound(candidate, held collection.Track) bool {
 // specialSoundTitle catches a track named as commentary or audio description
 // where the file gave no disposition flag for it.
 func specialSoundTitle(title string) bool {
-	name := strings.ReplaceAll(strings.ToLower(title), "-", " ")
-	return strings.Contains(name, "commentary") || strings.Contains(name, "audio description") ||
-		strings.Contains(name, "audio descriptive")
+	commentary, audioDescription := media.TitleFlags(title)
+	return commentary || audioDescription
 }
 
 // copiedSound is the in-file track a no-pick conversion copies instead of

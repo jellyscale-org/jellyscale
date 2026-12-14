@@ -30,7 +30,7 @@ END=2000
 title=Ending
 `
 
-// markedFilm has every mark, a titled commentary with no flag, an unnamed
+// markedFilm has every mark, a titled commentary with no disposition flag, an unnamed
 // chapter and a cover picture. An MKV also has an image subtitle track.
 func markedFilm(t *testing.T, extension string) []byte {
 	t.Helper()
@@ -67,7 +67,7 @@ func markedFilm(t *testing.T, extension string) []byte {
 // mp4Tracks are markedFilm's tracks in MP4, which also flags the first track of
 // each kind as the default one.
 func mp4Tracks() []string {
-	return []string{"audio|eng|default", "audio|fra|commentary", "audio|", "audio|eng|audioDescription",
+	return []string{"audio|eng|default", "audio|fra|commentary", "audio||commentary", "audio|eng|audioDescription",
 		"subtitle|eng|default|forced", "subtitle|deu|hearingImpaired"}
 }
 
@@ -96,7 +96,7 @@ func describedAll(tracks []trackFact) []string {
 }
 
 func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
-	inMKV := []string{"audio|eng|default", "audio|fra|commentary", "audio|", "audio|eng|audioDescription",
+	inMKV := []string{"audio|eng|default", "audio|fra|commentary", "audio||commentary", "audio|eng|audioDescription",
 		"subtitle|eng|forced", "subtitle|deu|hearingImpaired"}
 	for _, each := range []struct {
 		extension, container string
@@ -124,7 +124,7 @@ func TestEveryTrackAndMarkIsReadAsTheFileGivesIt(t *testing.T) {
 			}
 			if each.extension == ".mkv" && len(facts.Tracks) == 7 {
 				if facts.Tracks[2].Title != "Director commentary" {
-					t.Errorf("the unflagged commentary's title is %q", facts.Tracks[2].Title)
+					t.Errorf("the title-flagged commentary's title is %q", facts.Tracks[2].Title)
 				}
 				if !facts.Tracks[4].Text || !facts.Tracks[6].Image || facts.Tracks[6].Codec != "hdmv_pgs_subtitle" {
 					t.Errorf("subtitle tracks are not told apart as text and image: %+v %+v", facts.Tracks[4], facts.Tracks[6])
