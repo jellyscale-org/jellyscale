@@ -92,6 +92,8 @@ func runStream(args []string) {
 	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Replica: replica, Hub: hub, Log: slog.Default(), StoreFailing: playback.StoreFailing}
 	dependencies.Playback = &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
 		Hold: playback.Hold, StoreFailing: playback.StoreFailing}
+	serveMetrics(context.Background(), cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
+
 	server.Ready()
 	fmt.Println("Ready: jellyscale stream.")
 	if err := <-serveErrors; err != nil {

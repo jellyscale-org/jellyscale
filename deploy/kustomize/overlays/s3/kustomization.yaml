@@ -18,6 +18,10 @@ patches:
     target:
       kind: Deployment
       name: jellyscale-(worker|stream)
+  - path: metrics.yaml
+    target:
+      kind: Deployment
+      name: jellyscale-(api|stream|worker)
 
 # The image the repository's Dockerfile builds, pushed where your cluster pulls from.
 # Pin it by digest.
