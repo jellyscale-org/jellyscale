@@ -344,6 +344,10 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 			probe.Width, probe.Height = stream.Width, stream.Height
 
 		case "audio", "subtitle":
+			// A title naming commentary or audio description counts where the
+			// file gave no disposition flag for it. MP4 and QuickTime call a
+			// track's title its name, which ffprobe reports under that tag.
+			commentary, audioDescription := media.TitleFlags(cmp.Or(title, stream.Tags["name"]))
 			track := media.Track{
 				Index:            stream.Index,
 				Kind:             stream.CodecType,
@@ -354,8 +358,8 @@ func probeInput(ctx context.Context, input string, ignoreChapters bool, hidden m
 				Default:          stream.Disposition.Default == 1,
 				Forced:           stream.Disposition.Forced == 1,
 				HearingImpaired:  stream.Disposition.HearingImpaired == 1,
-				AudioDescription: stream.Disposition.VisualImpaired == 1,
-				Commentary:       stream.Disposition.Comment == 1,
+				AudioDescription: stream.Disposition.VisualImpaired == 1 || audioDescription,
+				Commentary:       stream.Disposition.Comment == 1 || commentary,
 			}
 			track.Language = NormalizeLanguage(language)
 			switch stream.CodecType {
