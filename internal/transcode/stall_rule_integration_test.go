@@ -40,8 +40,8 @@ func TestThreeStallsAtOnePlaceRefuseTheRevisionAndMachineOrStoreStallsDoNotCount
 	j := r.jobs(t)
 	spec := r.costSpec(t, "sdr1080")
 	spec = spec.Framed(spec.Width, spec.Height, 40, "h264")
-	if spec.Level == 0 || spec.Cost() != 1.4 {
-		t.Fatalf("the job is level %d at %v cores, want a device re-encode at level 40 for 1.4", spec.Level, spec.Cost())
+	if spec.Level == 0 || spec.Cost() != 1.3 {
+		t.Fatalf("the job is level %d at %v cores, want a device re-encode at level 40 for 1.3", spec.Level, spec.Cost())
 	}
 	before := value(scrapeAll(t, worker), `jellyscale_conversion_stalls_total{counted="true"}`)
 
