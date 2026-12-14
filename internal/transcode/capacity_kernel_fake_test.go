@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -21,6 +22,32 @@ type fakeKernel struct {
 	// memory and free are the cgroup memory limit and the free scratch; zero shows plenty of both, as cpus shows 64,
 	// and a negative memory shows no limit.
 	memory, free int64
+	// probe is the start-up probe's CPU-seconds per film-second, the reference's when 0; cpu is every process's time on a
+	// CPU, none read when nil.
+	probe    float64
+	probeErr error
+	cpu      map[int]float64
+	// during runs while a probe runs, as a job claimed beside it would.
+	during func()
+}
+
+func (k *fakeKernel) Probe(context.Context) (float64, string, error) {
+	if k.during != nil {
+		k.during()
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.probe == 0 {
+		return probeReference, probePinnedPair, k.probeErr
+	}
+	return k.probe, probePinnedPair, k.probeErr
+}
+
+func (k *fakeKernel) CPU(pid int) (float64, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	seconds, ok := k.cpu[pid]
+	return seconds, ok
 }
 
 func (k *fakeKernel) Memory() int64 {
@@ -101,3 +128,11 @@ func starvedKernelOn(cpus float64) *fakeKernel {
 }
 
 func idleKernelOn(cpus float64) *fakeKernel { return &fakeKernel{cpus: cpus, demand: 0.25} }
+
+// referenceProbe is the machine's own kernel with its CPUs probed at the reference's speed: a worker process of the
+// tests starts at its CPUs as GOMAXPROCS sets them, whatever CPU the runner has.
+type referenceProbe struct{ Kernel }
+
+func (referenceProbe) Probe(context.Context) (float64, string, error) {
+	return probeReference, probePinnedPair, nil
+}

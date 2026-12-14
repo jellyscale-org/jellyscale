@@ -21,6 +21,8 @@ const (
 	starvedThread = 0.5
 	// evidenceStarved is what a lowering learned from the slow jobs' own threads says, in the worker's log.
 	evidenceStarved = "per-job CPU starvation"
+	// evidencePaused is what a lowering learned from jobs paused at their lead says.
+	evidencePaused = "paused jobs' CPU per film-second"
 	// deadBand is the margin either way inside which a sample neither lowers nor raises the figure: E repeats to 3% from run
 	// to run, and the x264 rows sit within 14% of their median.
 	deadBand = 0.1
@@ -54,6 +56,9 @@ type learnJob struct {
 	Provisional bool
 	// Busiest is the share of the window its busiest ffmpeg thread was runnable (on a CPU plus on a run queue); 0 when unread.
 	Busiest float64
+	// CPU is the seconds its ffmpeg spent on a CPU while it made Film seconds of film, since the sampler first saw that
+	// process; both 0 when unread. They price a job paused at its lead, whose speed says nothing of the CPU.
+	CPU, Film float64
 }
 
 // learnSample is what the worker saw over one window.
@@ -81,9 +86,9 @@ const (
 // startFigure is the figure a worker begins from: an operator's ceiling when it is below the CPUs, else the whole of a
 // CPU quota or restricted CPU set, else half the CPUs it may use. A quota or set is what the operator gave the worker, and a
 // job that wants more than it is throttled, or queued, into demand at it, which lowers the figure in seven samples. Without one, half is honest where
-// each processor counted at the reference speed is not: a fresh 4-core older worker would otherwise admit a 4K HDR
-// re-encode that costs 3.2 reference cores and fall behind real time. The worker learns up from its own jobs, to at most
-// the CPUs it may use (capacityEstimator.AllowUpTo). ceiling 0 is none.
+// every processor is not: the machine is shared. The worker scales an assumed figure by its start-up probe's speed
+// (Worker.start) and learns up from its own jobs, to at most the CPUs it may use at that speed (capacityEstimator.AllowUpTo).
+// ceiling 0 is none.
 func startFigure(allotment, ceiling float64, limited bool) (figure float64, source string) {
 	switch {
 	case ceiling > 0 && ceiling < allotment:
@@ -99,6 +104,7 @@ type streak struct {
 	n          int
 	sum, least float64
 	starved    bool // A sample of it counted only by the slow jobs' own threads.
+	paused     bool // A sample of it priced jobs paused at their lead by their CPU.
 }
 
 func (s *streak) add(estimate float64) {
@@ -148,6 +154,22 @@ func newCapacityEstimator(start float64, source string, lease time.Duration, at 
 func (e *capacityEstimator) AllowUpTo(most float64) {
 	if most > e.most {
 		e.most = most
+	}
+}
+
+// Restart moves the start to what a later probe found, and the floor with it: up only, unless first, the first probe
+// that ran after the start's failed, which replaces a start counted at the reference speed either way. A figure nothing
+// has moved goes to the new start at once; a lowered one returns to it by time as it would to its start.
+func (e *capacityEstimator) Restart(start, floor float64, first bool) {
+	if start <= e.start && !first {
+		return
+	}
+	e.start, e.floor = start, floor
+	switch {
+	case !e.moved:
+		e.figure, e.high = start, start
+	default:
+		e.high = max(e.high, start)
 	}
 }
 
@@ -206,6 +228,9 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 	}
 	if void := voidOf(jobs, s.JobEnded); void != "" {
 		return void
+	}
+	if anyPaused(jobs) {
+		return e.observePaused(jobs, s)
 	}
 	cpuBound := s.Demand >= cpuKnee*s.Allotment
 	slow, price, held := false, 0.0, 0.0
@@ -290,8 +315,6 @@ func voidOf(jobs []learnJob, ended bool) string {
 	void := ""
 	for _, job := range jobs {
 		switch {
-		case job.Paused:
-			return voidPaused
 		case job.Provisional:
 			// The price is a guess: the speed it implies is no evidence of what the worker holds.
 			return voidProvisional
@@ -307,8 +330,49 @@ func voidOf(jobs []learnJob, ended bool) string {
 	return void
 }
 
+func anyPaused(jobs []learnJob) bool {
+	for _, job := range jobs {
+		if job.Paused {
+			return true
+		}
+	}
+	return false
+}
+
+// pausedLeast is the film the paused jobs of a sample must have made, together, for their CPU to price it: a few
+// seconds of a job's start, which seeks and fills the encoder, cost more than they make.
+const pausedLeast = 10.0
+
+// observePaused learns from a sample in which a job waited at its lead, so its speed says nothing of the CPU: what its
+// jobs' CPU made instead. If the worker's CPUs all made film at the rate these jobs did, it would hold
+// allotment x (price x film) / CPU at real time. A worker that runs lightly spends less CPU per film-second than a full
+// one (turbo, idle SMT siblings), so this only lowers the figure, never raises it: what the start-up probe found is
+// the ceiling, and a paused sample corrects it when real films cost more.
+func (e *capacityEstimator) observePaused(jobs []learnJob, s learnSample) (void string) {
+	var cpu, film, work float64
+	for _, job := range jobs {
+		cpu, film, work = cpu+job.CPU, film+job.Film, work+job.Price*job.Film
+	}
+	if s.Extraction || cpu <= 0 || film < pausedLeast {
+		return voidPaused
+	}
+	held := s.Allotment * work / cpu / admissionBound
+	e.anchor = s.At
+	if held >= (1-deadBand)*e.figure {
+		e.low.reset()
+		return ""
+	}
+	e.rise.reset()
+	e.low.add(held)
+	e.low.paused = true
+	if e.low.n >= samplesToLower {
+		e.lower(e.low.mean(), s)
+	}
+	return ""
+}
+
 func (e *capacityEstimator) lower(mean float64, s learnSample) {
-	starved := e.low.starved
+	starved, paused := e.low.starved, e.low.paused
 	e.low.reset()
 	figure := max(mean, e.floor)
 	if figure >= e.figure {
@@ -325,7 +389,10 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 	e.figure, e.moved, e.anchor = figure, true, s.At
 	e.settled = e.settled || !s.Extraction
 	e.evidence = ""
-	if starved {
+	switch {
+	case paused:
+		e.evidence = evidencePaused
+	case starved:
 		e.evidence = evidenceStarved
 	}
 }

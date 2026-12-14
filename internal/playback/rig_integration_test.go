@@ -76,6 +76,12 @@ type rig struct {
 // rigOption changes a rig before its roles start.
 type rigOption func(*rig)
 
+// withWorkerCores sets the worker process's worker.cores, so what it admits is the same on any runner and not what the
+// runner's CPUs probe at.
+func withWorkerCores(cores string) rigOption {
+	return func(deploy *rig) { deploy.lines = append(deploy.lines, "worker.cores = "+cores) }
+}
+
 // inObjectStorage keeps the films in the object store the integration tier
 // started under name, in place of a folder on disk.
 func inObjectStorage(name string) rigOption {

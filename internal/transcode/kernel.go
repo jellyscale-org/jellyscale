@@ -1,5 +1,7 @@
 package transcode
 
+import "context"
+
 // Kernel is what a worker reads of the machine: its CPU, to learn its capacity, and its memory and disk, for its budgets. Worker.Kernel is nil for the
 // kernel's own figures (osKernel); a test sets its own.
 type Kernel interface {
@@ -18,6 +20,13 @@ type Kernel interface {
 	// Busiest is the share of the window of the last Demand that the busiest thread of pid was runnable: on a CPU plus on a
 	// run queue. ok is false when the kernel has no window for pid, as for a process the last Demand did not read twice.
 	Busiest(pid int) (share float64, ok bool)
+	// CPU is the seconds pid has spent on a CPU since it started, its ended threads included; ok is false when unread.
+	CPU(pid int) (seconds float64, ok bool)
+	// Probe is the CPU-seconds per film-second of the probe (probe.go) on one saturated SMT sibling pair of the CPUs the
+	// worker may use. Asked at the worker's start, and again while it is idle, only of a worker whose start is assumed
+	// from its CPUs.
+	// how says how it ran (probeCPU).
+	Probe(ctx context.Context) (score float64, how string, err error)
 	// Memory is the bytes the worker may use: the smallest memory.max of its cgroups; 0 when it has none.
 	Memory() int64
 	// FreeSpace is the bytes free for the worker on the filesystem of dir; 0 when it cannot be read.
@@ -33,6 +42,9 @@ const (
 
 // systemKernel is the kernel of a worker that is given none. It is shared, as the machine is.
 var systemKernel Kernel = &osKernel{}
+
+// SystemKernel is the machine's own kernel, which a worker given none reads; one that wraps it may change what it says.
+func SystemKernel() Kernel { return systemKernel }
 
 func (w *Worker) kernel() Kernel {
 	if w.Kernel != nil {

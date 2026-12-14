@@ -16,7 +16,7 @@ import (
 // A running re-encode under 1.2 times real time that gets no helper says why once per job and reason,
 // never once per heartbeat (141 to 304 refusals per play were seen), logs it and counts it on /metrics once, with the
 // reason and the capacity's source as its only labels (D-062, D-064: capacity="assumed", "learned" or "ceiling", and a
-// worker that counts its processors says in the line that its capacity is assumed and names transcodeCores). A job at 1.2 times real time or more logs and counts nothing. Names the build adds: the log
+// worker that counts its processors says in the line that its capacity is assumed and names worker.cores). A job at 1.2 times real time or more logs and counts nothing. Names the build adds: the log
 // message "slow job gets no helper" with the attribute reason, and jellyscale_transcode_unhelped_jobs_total{reason}
 // with the reasons lone_worker, helpers_off and no_room (a job that is not cut into chunks, an HEVC or AV1 fallback,
 // is the fourth, not_chunked: the process-level check of docs/transcoding.md's measurements covers it).
@@ -46,7 +46,7 @@ func TestASlowJobThatGetsNoHelperSaysWhyOncePerJobAndReason(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		reason string // "" says nothing is logged or counted.
-		source string // "ceiling" (transcodeCores holds it below its processors) unless the worker declares nothing.
+		source string // "ceiling" (worker.cores holds it below its processors) unless the worker declares nothing.
 		setup  func(r *rig, w *Worker)
 	}{
 		{"a lone worker", "lone_worker", "ceiling", func(r *rig, w *Worker) {}},
@@ -110,9 +110,9 @@ func TestASlowJobThatGetsNoHelperSaysWhyOncePerJobAndReason(t *testing.T) {
 			}
 			// What an operator reads: a worker that counts its processors says its capacity is assumed and which setting to use;
 			// one held by a ceiling does not say it is assumed.
-			assumed := strings.Contains(lines[0], "assumed") && strings.Contains(lines[0], "transcodeCores")
+			assumed := strings.Contains(lines[0], "assumed") && strings.Contains(lines[0], "worker.cores")
 			if tc.source == "assumed" && !assumed {
-				t.Errorf("the line of a worker that declared nothing does not say its capacity is assumed and name transcodeCores: %s", lines[0])
+				t.Errorf("the line of a worker that declared nothing does not say its capacity is assumed and name worker.cores: %s", lines[0])
 			}
 			if tc.source == "ceiling" && strings.Contains(lines[0], "assumed") {
 				t.Errorf("the line of a worker held by its ceiling says it is assumed: %s", lines[0])
