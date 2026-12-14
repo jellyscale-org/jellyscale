@@ -1,7 +1,6 @@
 package playback
 
 import (
-	"context"
 	"slices"
 	"testing"
 
@@ -56,10 +55,7 @@ func softFixture() (Request, candidate) {
 
 func applyHints(t *testing.T, request Request, each *candidate) {
 	t.Helper()
-	service := &Service{WorkerAlive: func(context.Context) (bool, error) { return true, nil }}
-	if err := service.softPicks(context.Background(), request, each); err != nil {
-		t.Fatal(err)
-	}
+	softPicks(request, each)
 }
 
 // A soft hint names only a declared track the device can have, and the Play
@@ -90,6 +86,7 @@ func TestSoftHintsChangeNothingWhenUnmet(t *testing.T) {
 		name, audio, subtitle string
 	}{
 		{"no declared audio of that language", "zho", ""},
+		{"a commentary track named in its title", "fra", ""},
 		{"a commentary track by flag", "deu", ""},
 		{"an audio-description track by flag", "spa", ""},
 		{"an audio codec the device cannot play", "fra", ""},
@@ -99,6 +96,8 @@ func TestSoftHintsChangeNothingWhenUnmet(t *testing.T) {
 		t.Run(item.name, func(t *testing.T) {
 			request, each := softFixture()
 			switch item.name {
+			case "a commentary track named in its title":
+				each.version.Tracks[1].Title = "Director Commentary"
 			case "an audio codec the device cannot play":
 				each.version.Tracks[1].Codec = "eac3"
 			case "a subtitle that is not text":
@@ -141,6 +140,39 @@ func TestHintLanguageMatchesExactlyThenByBase(t *testing.T) {
 				t.Errorf("hint %q picked %q, want %q", item.hint, each.picks.audio.ID, item.want)
 			}
 		})
+	}
+}
+
+// One hint that cannot bind to the checked copy leaves the other hint's
+// honored track in place.
+func TestEachHintIsCheckedOnItsOwn(t *testing.T) {
+	request, each := softFixture()
+	each.copy.Reading.Tracks = each.copy.Reading.Tracks[:4]
+	request.PreferredAudioLanguage, request.PreferredSubtitleLanguage = "fra", "fra"
+	applyHints(t, request, &each)
+	if each.picks.audio.ID != "list.1" || each.picks.subtitle.ID != "" {
+		t.Fatalf("the picks are %q and %q, want list.1 and none", each.picks.audio.ID, each.picks.subtitle.ID)
+	}
+	if each.webVTT != nil || each.hintWebVTT {
+		t.Errorf("an unbindable subtitle hint still offered WebVTT: %+v", each)
+	}
+}
+
+// Exact language outranks delivery: an exact-language WebVTT subtitle beats a
+// base-language in-file one, as preferredSubtitleLanguage publishes.
+func TestAnExactWebVTTSubtitleBeatsABaseLanguageInFileOne(t *testing.T) {
+	request, each := softFixture()
+	each.version.Tracks = append(each.version.Tracks, collection.Track{
+		ID: "list.11", Kind: "subtitle", Codec: "ass", Text: true, Language: "eng-BR",
+	})
+	each.copy.Reading.Tracks = append(each.copy.Reading.Tracks, media.Track{
+		Index: 11, Kind: "subtitle", Codec: "ass", Text: true,
+	})
+	request.PreferredSubtitleLanguage = "eng-BR"
+	applyHints(t, request, &each)
+	if each.picks.subtitle.ID != "list.11" || !each.hintWebVTT || each.webVTT == nil || *each.webVTT != 11 {
+		t.Fatalf("the exact-language hint picked %q with webVTT %v (hint %v), want list.11 through WebVTT",
+			each.picks.subtitle.ID, each.webVTT, each.hintWebVTT)
 	}
 }
 
@@ -249,9 +281,9 @@ func TestHintsOnADefaultAudioOnlyPlayer(t *testing.T) {
 		t.Errorf("a default-only player's audio hint picked %q", each.picks.audio.ID)
 	}
 	played, _ := defaultAudio(each.version)
-	track, ok := preferredTrack(request.Device, each.version, played.ID, "subtitle", "fra", "player-cannot-show")
-	if !ok || track.ID != "list.4" {
-		t.Fatalf("the WebVTT candidate is %+v (ok %v), want list.4", track, ok)
+	track, webVTT, ok := preferredSubtitle(request.Device, each.version, played.ID, "fra")
+	if !ok || !webVTT || track.ID != "list.4" {
+		t.Fatalf("the WebVTT candidate is %+v (webVTT %v, ok %v), want list.4", track, webVTT, ok)
 	}
 	trial := each
 	trial.picks.subtitle = track

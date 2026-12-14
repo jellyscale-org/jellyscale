@@ -94,7 +94,7 @@ Generated documentation of the published contract: every reason, action and oper
 | listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
-| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | signIn | GET | /api/{version}/sign-in | anyone-with-address | invalid-request, provider-unavailable, version-not-served, unavailable, failed | - |
 | signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed | - |
 | signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |

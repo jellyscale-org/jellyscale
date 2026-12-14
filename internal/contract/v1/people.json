@@ -440,7 +440,7 @@
             }
           }
         },
-        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "The profile's kept preferences.",
@@ -461,6 +461,10 @@
           "404": {
             "description": "version-not-served",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
           },
           "503": {
             "description": "unavailable",

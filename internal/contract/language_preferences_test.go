@@ -81,8 +81,10 @@ func TestContractPublishesLanguagePreferencesForSignedInDevices(t *testing.T) {
 		}
 	}
 	putRefusals, _ := published["put"]["x-refusals"].([]any)
-	if !slices.Contains(putRefusals, any("invalid-request")) {
-		t.Errorf("the write's refusals are %v, want invalid-request", putRefusals)
+	for _, reason := range []any{"invalid-request", "request-timed-out"} {
+		if !slices.Contains(putRefusals, reason) {
+			t.Errorf("the write's refusals are %v, want %v", putRefusals, reason)
+		}
 	}
 	schema := document.Components.Schemas["LanguagePreferences"]
 	properties, _ := schema["properties"].(map[string]any)
@@ -152,7 +154,8 @@ func TestContractStatesPreferenceMappingHintRulesAndIdentityScope(t *testing.T) 
 	for _, phrase := range []string{
 		"original sends no preferredAudioLanguage", "no original-language fact is published",
 		"off sends no subtitle hint or pick", "when-needed", "always sends", "unknown audio language counts as different",
-		"An exact track language wins", "commentary and audio description tracks by published flag",
+		"An exact track language wins", "commentary and audio description tracks by published flag or title",
+		"an exact-language WebVTT candidate beats a base-language in-file one",
 		"a full subtitle before a forced or hearing-impaired one", "an exact forced or hearing-impaired track beats a base-language full one",
 		"the first declared track wins a tie",
 		"answer's selected ids are authoritative", "under maxBitrate", "on a converted playback",

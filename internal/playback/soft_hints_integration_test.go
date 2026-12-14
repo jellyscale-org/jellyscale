@@ -4,6 +4,7 @@ package playback_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -161,16 +162,8 @@ func TestPlayHonorsSoftLanguageHintsWithoutRefusal(t *testing.T) {
 	}
 }
 
-// A worker that dies between the hint's WebVTT offer and the start of Play
-// leaves the subtitle hint unmet instead of refusing. An explicit WebVTT pick
-// with the same missing worker still refuses, as it always did.
-func TestAWebVTTHintNeverRefusesWhenTheWorkerDies(t *testing.T) {
-	var checks atomic.Int32
-	deploy := started(t, map[string][]byte{"Two Languages (2004).mkv": languageTagged(t)},
-		withOptions(rigOptions{workerAlive: func(context.Context) (bool, error) {
-			return checks.Add(1) == 1, nil
-		}}))
-	titleID := deploy.filmID("Two Languages")
+func englishSubtitleID(t *testing.T, deploy *rig, titleID string) string {
+	t.Helper()
 	var details struct {
 		Versions []struct {
 			Tracks []struct {
@@ -188,6 +181,20 @@ func TestAWebVTTHintNeverRefusesWhenTheWorkerDies(t *testing.T) {
 	if englishSubtitle == "" {
 		t.Fatalf("the fixture's English subtitle is missing: %+v", details.Versions[0].Tracks)
 	}
+	return englishSubtitle
+}
+
+// hintWithoutAWorker checks the one liveness read of the chosen version: the
+// hint is unmet with no refusal, and an explicit WebVTT pick still refuses.
+func hintWithoutAWorker(t *testing.T, alive func(context.Context) (bool, error), checks *atomic.Int32) {
+	t.Helper()
+	deploy := started(t, map[string][]byte{"Two Languages (2004).mkv": languageTagged(t)},
+		withOptions(rigOptions{workerAlive: func(ctx context.Context) (bool, error) {
+			checks.Add(1)
+			return alive(ctx)
+		}}))
+	titleID := deploy.filmID("Two Languages")
+	englishSubtitle := englishSubtitleID(t, deploy, titleID)
 
 	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
 	var got struct {
@@ -198,15 +205,36 @@ func TestAWebVTTHintNeverRefusesWhenTheWorkerDies(t *testing.T) {
 		"titleId": titleID, "device": browser, "preferredSubtitleLanguage": "eng",
 	}), http.StatusCreated, &got)
 	if got.SelectedSubtitleTrackID != "" {
-		t.Errorf("a hint with a dead worker reports subtitle %q", got.SelectedSubtitleTrackID)
+		t.Errorf("a hint without a worker reports subtitle %q", got.SelectedSubtitleTrackID)
 	}
 	for _, track := range got.Subtitles {
 		if track.Delivery == "webvtt" {
-			t.Errorf("a hint with a dead worker offers WebVTT for %q", track.TrackID)
+			t.Errorf("a hint without a worker offers WebVTT for %q", track.TrackID)
 		}
 	}
+	if checks.Load() != 1 {
+		t.Errorf("liveness was read %d times for one Play, want the chosen version only", checks.Load())
+	}
 
-	wantRefused(t, "an explicit pick with a dead worker", deploy.play(deploy.credential, map[string]any{
+	wantRefused(t, "an explicit pick without a worker", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "device": browser, "subtitleTrackId": englishSubtitle,
 	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+	if checks.Load() != 2 {
+		t.Errorf("liveness was read %d times for two Plays, want one each", checks.Load())
+	}
+}
+
+// A missing worker leaves a subtitle hint unmet instead of refusing Play.
+func TestAWebVTTHintNeverRefusesWithoutAWorker(t *testing.T) {
+	var checks atomic.Int32
+	hintWithoutAWorker(t, func(context.Context) (bool, error) { return false, nil }, &checks)
+}
+
+// A transient liveness error also leaves a subtitle hint unmet: only an
+// explicit pick turns it into a capacity refusal.
+func TestAWebVTTHintNeverRefusesWhenLivenessFails(t *testing.T) {
+	var checks atomic.Int32
+	hintWithoutAWorker(t, func(context.Context) (bool, error) {
+		return false, errors.New("the liveness query failed")
+	}, &checks)
 }

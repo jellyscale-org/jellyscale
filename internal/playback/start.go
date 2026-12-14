@@ -220,16 +220,14 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	}
 	if chosen.webVTT != nil {
 		alive, err := service.workerAlive(ctx)
-		if err != nil {
-			return Started{}, err
-		}
-		if !alive && !chosen.hintWebVTT {
+		noDelivery := !alive || err != nil
+		if noDelivery && chosen.hintWebVTT {
+			// A hint never refuses: without a worker, or with its liveness
+			// unreadable, the subtitle hint is simply unmet.
+			chosen.clearHintSubtitle()
+		} else if noDelivery {
 			all = []candidate{{version: chosen.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, CannotConvertNow
-		}
-		if !alive {
-			// The worker died after the hint was offered: a hint never refuses.
-			chosen.clearHintSubtitle()
 		}
 	}
 	started := answer(request, chosen, asked, start)
@@ -295,9 +293,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	for _, version := range request.Versions {
 		each := assess(request, version, copies)
 		if each.refusal == "" && request.MaxBitrate == 0 {
-			if err := service.softPicks(ctx, request, &each); err != nil {
-				return nil, err
-			}
+			softPicks(request, &each)
 		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
 			if err := service.capped(ctx, who, request, &each); err != nil {
