@@ -7,12 +7,12 @@ import (
 	"jellyscale/internal/media"
 )
 
-// Only the two shapes measured end to end in JEL-107 are discounted. The
-// fractions are rounded up, and the sound's price is never discounted because
-// no GPU touches it.
+// Only the two shapes whose saving was measured end to end on Intel VAAPI are
+// discounted. The fractions are rounded up, and the sound's price is never
+// discounted because no GPU touches it.
 func TestGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
 	hd264 := Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080}
-	if got, want := hd264.GPUCost(DecodeH264), 1.4*0.80; !near(got, want) {
+	if got, want := hd264.GPUCost(DecodeH264), 1.4*0.89; !near(got, want) {
 		t.Errorf("1080p H.264 on a GPU costs %v cores, want %v", got, want)
 	}
 	if got := hd264.GPUCost(DecodeHEVC10); got != hd264.Cost() {
@@ -20,7 +20,7 @@ func TestGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
 	}
 
 	hdr4K := Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080, ToneMap: PQ}
-	if got, want := hdr4K.GPUCost(DecodeHEVC10), 3.6*0.56; !near(got, want) {
+	if got, want := hdr4K.GPUCost(DecodeHEVC10), 3.6*0.73; !near(got, want) {
 		t.Errorf("4K HDR tone map on a GPU costs %v cores, want %v", got, want)
 	}
 	if got := hdr4K.GPUCost(DecodeH264); got != hdr4K.Cost() {
@@ -40,8 +40,32 @@ func TestGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
 	// AAC 5.1 encodes beside the picture keep their price.
 	withSound := hdr4K
 	withSound.AudioEncode, withSound.AudioEncodeChannels = "aac", 6
-	if got, want := withSound.GPUCost(DecodeHEVC10), 3.6*0.56+0.02; !near(got, want) {
+	if got, want := withSound.GPUCost(DecodeHEVC10), 3.6*0.73+0.02; !near(got, want) {
 		t.Errorf("a job with converted sound costs %v cores on a GPU, want %v", got, want)
+	}
+}
+
+// A restart decodes and discards frames before the cut, so it saves less than
+// a run from the start: 0.91 on the worst measured 4K HDR row and no discount
+// on 1080p. The other shapes keep their CPU price.
+func TestRestartGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
+	hd264 := Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080}
+	if got, want := hd264.RestartGPUCost(DecodeH264), 1.4; !near(got, want) {
+		t.Errorf("1080p H.264 restart costs %v cores, want the CPU price %v", got, want)
+	}
+
+	hdr4K := Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080, ToneMap: PQ}
+	if got, want := hdr4K.RestartGPUCost(DecodeHEVC10), 3.6*0.91; !near(got, want) {
+		t.Errorf("4K HDR restart costs %v cores, want %v", got, want)
+	}
+	if got := hdr4K.RestartGPUCost(DecodeH264); got != hdr4K.Cost() {
+		t.Errorf("a profile the worker does not use was discounted: %v, want %v", got, hdr4K.Cost())
+	}
+
+	withSound := hdr4K
+	withSound.AudioEncode, withSound.AudioEncodeChannels = "aac", 6
+	if got, want := withSound.RestartGPUCost(DecodeHEVC10), 3.6*0.91+0.02; !near(got, want) {
+		t.Errorf("a restart with converted sound costs %v cores, want %v", got, want)
 	}
 }
 
@@ -74,7 +98,7 @@ func TestNewSpecCarriesTheProvedProfile(t *testing.T) {
 	if framed.GPUDecode != DecodeH264 {
 		t.Fatalf("Framed dropped the decode profile: %q", framed.GPUDecode)
 	}
-	if got, want := framed.GPUCost(framed.GPUDecode), 1.4*0.80; !near(got, want) {
+	if got, want := framed.GPUCost(framed.GPUDecode), 1.4*0.89; !near(got, want) {
 		t.Errorf("a framed job on a GPU costs %v cores, want %v", got, want)
 	}
 

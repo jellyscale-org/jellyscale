@@ -15,7 +15,7 @@ import (
 
 // gpuPriceSpec is a re-encode of the shape JEL-107 measured, pointed at the
 // rig's film so a worker could run it. Its CPU price is 1.4 and its GPU price
-// on a worker that found h264 is 1.12.
+// on a worker that found h264 is 1.246.
 func gpuPriceSpec(t *testing.T, r *rig) playback.Spec {
 	t.Helper()
 	video := media.MediaStream{Index: 0, Type: "Video", Codec: "h264", Profile: "High", Level: 40, BitDepth: 8,
@@ -70,7 +70,7 @@ func TestGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
 	if jobs[0].Decode != playback.DecodeH264 || jobs[0].Start != 0 {
 		t.Fatalf("the job read %q from segment %d, want h264 from the start", jobs[0].Decode, jobs[0].Start)
 	}
-	if got, want := jobs[0].costFor(nodes[0]), 1.12; math.Abs(got-want) > 1e-9 {
+	if got, want := jobs[0].costFor(nodes[0]), 1.246; math.Abs(got-want) > 1e-9 {
 		t.Errorf("the row priced the job at %v cores, want %v", got, want)
 	}
 
@@ -81,13 +81,43 @@ func TestGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
 	}
 }
 
+// A restart reads its restart price from the row too: the same worker row and
+// spec price a from-start job at 2.628 and a restart at 3.276.
+func TestRestartGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
+	r := newRig(t, nil)
+	film := playback.Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080,
+		ToneMap: playback.PQ, VideoBitrate: 8_000_000, AudioBitrate: 128_000, GPUDecode: playback.DecodeHEVC10}
+	raw, err := json.Marshal(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.addNode(t, "gpu", 3.3, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{hevc10}' WHERE id = 'gpu'`)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, state)
+		VALUES ($1, $2, $3, 5, 5, $4, $5, 'queued')`, "restart-price-"+film.Hash(), raw, "restart-owner", playback.OutputVersion, film.Cost())
+
+	nodes, jobs, err := readCapacity(context.Background(), r.pool, capQuery{Filter: "true", Queue: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 1 || len(jobs) != 1 {
+		t.Fatalf("read %d nodes and %d jobs, want one of each", len(nodes), len(jobs))
+	}
+	if jobs[0].Decode != playback.DecodeHEVC10 || jobs[0].Start != 5 {
+		t.Fatalf("the job read %q from segment %d, want hevc10 from segment 5", jobs[0].Decode, jobs[0].Start)
+	}
+	if got, want := jobs[0].costFor(nodes[0]), 3.276; math.Abs(got-want) > 1e-9 {
+		t.Errorf("the row priced the restart at %v cores, want %v", got, want)
+	}
+}
+
 // Admission on an api replica has no worker's memory: only the row tells it
-// whether the GPU price may be spent. One worker that holds 1.2 cores takes
-// the job at 1.12 only while its row advertises h264.
+// whether the GPU price may be spent. One worker that holds 1.3 cores takes
+// the job at 1.246 only while its row advertises h264.
 func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 	r := newRig(t, nil)
 	film := gpuPriceSpec(t, r)
-	r.addNode(t, "gpu", 1.2, playback.OutputVersion)
+	r.addNode(t, "gpu", 1.3, playback.OutputVersion)
 	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = 'gpu'`)
 	j := r.jobs(t)
 
@@ -95,8 +125,8 @@ func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 	if err != nil || admission.Reason != "" || admission.How != AdmittedOnOneWorker {
 		t.Fatalf("the GPU worker refused the job: %+v, %v", admission, err)
 	}
-	if math.Abs(admission.Cost-1.12) > 1e-9 {
-		t.Errorf("admission counted %v cores, want the GPU price 1.12", admission.Cost)
+	if math.Abs(admission.Cost-1.246) > 1e-9 {
+		t.Errorf("admission counted %v cores, want the GPU price 1.246", admission.Cost)
 	}
 
 	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{}' WHERE id = 'gpu'`)
@@ -108,7 +138,7 @@ func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 
 // claimIn must price a queued job at the CPU price when this worker has
 // disabled the profile its row still advertises. The row says h264 and the
-// worker holds 1.2 cores: the GPU price 1.12 fits, the CPU price 1.4 does not.
+// worker holds 1.3 cores: the GPU price 1.246 fits, the CPU price 1.4 does not.
 // Removing w.liveGPUProfiles(nodes) from claimIn makes this claim the job.
 func TestClaimInUsesTheLiveProfileNotTheStaleRow(t *testing.T) {
 	r := newRig(t, nil)
@@ -118,7 +148,7 @@ func TestClaimInUsesTheLiveProfileNotTheStaleRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "gpu-claim"
-	r.addNode(t, id, 1.2, playback.OutputVersion)
+	r.addNode(t, id, 1.3, playback.OutputVersion)
 	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = $1`, id)
 	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, state)
 		VALUES ($1, $2, $3, 0, 0, $4, $5, 'queued')`, film.Hash(), raw, "gpu-claim-owner", playback.OutputVersion, film.Cost())

@@ -55,26 +55,44 @@ func (s Spec) Cost() float64 {
 	return cost + extra
 }
 
-// The two end-to-end savings JEL-107 measured, as the fraction of the CPU price
-// a job keeps when GPU decode handles it. Fractions are rounded up so a job is
-// never charged less than the measurement supports; the existing capacity
-// learning lowers a worker whose GPU in fact saves less.
+// The fractions are the worst Intel VAAPI saving measured on the homelab,
+// rounded up: k3s-master's UHD 630 saved 27.6% on 4K HDR from the start (4.066
+// to 2.944 CPU-s per film-s), 11.2% on 1080p H.264 from the start (1.239 to
+// 1.101), and 9.2% to 10.4% at 4K HDR restarts (worst 6.613 to 6.005);
+// k3s-worker1's HD 530 saved 15.2% on 1080p from the start and about 0% at
+// restarts. The earlier worker2-only figures over-credited other Intel GPUs
+// (jel-107/measurements/jel-109/MORE-GPUS.md). A restart seeks before the input
+// and discards frames before the cut, so it saves less than a run from the
+// start. Capacity learning still lowers a worker whose GPU saves less.
 const (
-	gpuH264Fraction   = 0.80 // 1.28 / 1.62 on a 1080p H.264 rung, measured ~0.79.
-	gpuHEVC10Fraction = 0.56 // 3.03 / 5.45 on a 4K HEVC Main 10 HDR tone map, measured ~0.556.
+	gpuH264Fraction          = 0.89 // k3s-master UHD 630 from start: 1.239 to 1.101 CPU-s/film-s (11.2%).
+	gpuHEVC10Fraction        = 0.73 // k3s-master UHD 630 from start: 4.066 to 2.944 CPU-s/film-s (27.6%).
+	gpuRestartH264Fraction   = 1.0  // k3s-worker1 HD 530 restarts averaged 0.4% and one point was GPU slower: no discount.
+	gpuRestartHEVC10Fraction = 0.91 // k3s-master UHD 630 4K restart: 6.613 to 6.005 CPU-s/film-s (9.2%).
 )
 
-// GPUCost is the price of a job whose picture is decoded on the GPU. Only the
-// two shapes measured end to end are discounted, and only at the price row
+// GPUCost is the price of a job decoded on the GPU from the film's start. Only
+// the shapes measured end to end are discounted, and only at the price row
 // they were measured at: the saving covers the picture's work, so the sound's
 // price is unchanged. Every other job keeps Cost.
 func (s Spec) GPUCost(profile DecodeProfile) float64 {
+	return s.gpuCost(profile, gpuH264Fraction, gpuHEVC10Fraction)
+}
+
+// RestartGPUCost is the price when the GPU decodes a job that seeks before its
+// input. The restart measurements found about a quarter saved on 4K HDR and a
+// saving inside noise on 1080p, so only the 4K row is discounted.
+func (s Spec) RestartGPUCost(profile DecodeProfile) float64 {
+	return s.gpuCost(profile, gpuRestartH264Fraction, gpuRestartHEVC10Fraction)
+}
+
+func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
 	switch {
 	case profile == DecodeH264 && s.Recode == "" && !s.Copy && s.SourceCodec == "h264" && !fourK && s.ToneMap == "":
-		return s.encodeCost()*gpuH264Fraction + s.audioEncodeCost()
+		return s.encodeCost()*h264 + s.audioEncodeCost()
 	case profile == DecodeHEVC10 && s.Recode == "" && !s.Copy && s.SourceCodec == "hevc" && fourK && s.ToneMap != "":
-		return s.encodeCost()*gpuHEVC10Fraction + s.audioEncodeCost()
+		return s.encodeCost()*hevc10 + s.audioEncodeCost()
 	}
 	return s.Cost()
 }

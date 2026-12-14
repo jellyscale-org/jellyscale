@@ -696,7 +696,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 func capOf(spec playback.Spec) (capJob, error) {
 	memory, scratch, err := spec.Price()
 	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch,
-		Decode: spec.GPUDecode, GPUCost: spec.GPUCost(spec.GPUDecode)}, err
+		Decode: spec.GPUDecode, GPUCost: spec.GPUCost(spec.GPUDecode), RestartGPUCost: spec.RestartGPUCost(spec.GPUDecode)}, err
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {

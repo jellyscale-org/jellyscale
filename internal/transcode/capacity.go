@@ -85,26 +85,30 @@ type capJob struct {
 	Watched bool
 	// Memory and Scratch are what the job holds in bytes (Spec.Price).
 	Memory, Scratch int64
-	// Decode is the source profile the worker may decode on the GPU and
-	// GPUCost its price there. Only a job whose Start is 0 can use GPU decode:
-	// a restart stays on the CPU.
-	Decode  playback.DecodeProfile
-	GPUCost float64
+	// Decode is the source profile the worker may decode on the GPU. GPUCost
+	// is its price from the film's start, RestartGPUCost at a later segment:
+	// costFor picks one by Start once the worker is known.
+	Decode         playback.DecodeProfile
+	GPUCost        float64
+	RestartGPUCost float64
 	// Kept: a helper a live viewer's next fall-behind window depends on, which no
 	// new viewer takes the room of.
 	Kept bool
 }
 
-// costFor is what the job costs on this worker. A job whose picture starts at
-// the film's beginning and whose profile this worker found is decoded on the
-// GPU, and costs the measured GPU price; everywhere else it keeps its CPU
-// price. A worker that found no profile, or whose GPU failed that profile,
-// cannot take the cheaper price.
+// costFor is what the job costs on this worker. A job whose profile this worker
+// found is decoded on the GPU and costs the price measured for its position:
+// the from-start price from segment 0, the restart price at a later segment.
+// Everywhere else it keeps its CPU price. A worker that found no profile, or
+// whose GPU failed that profile, cannot take the cheaper price.
 func (j capJob) costFor(n capNode) float64 {
-	if j.Start == 0 && n.canDecode(j.Decode) {
-		return j.GPUCost
+	if !n.canDecode(j.Decode) {
+		return j.Cost
 	}
-	return j.Cost
+	if j.Start != 0 {
+		return j.RestartGPUCost
+	}
+	return j.GPUCost
 }
 
 // shareable says a play of the job may be held by two workers together: it is a
@@ -182,6 +186,7 @@ func readCapacity(ctx context.Context, q interface {
 				return nil, nil, err
 			}
 			job.GPUCost = priced.GPUCost(job.Decode)
+			job.RestartGPUCost = priced.RestartGPUCost(job.Decode)
 		}
 		// A running job of a worker that is not counted holds nothing here.
 		if job.Worker != "" && !slices.ContainsFunc(nodes, func(n capNode) bool { return n.ID == job.Worker }) {

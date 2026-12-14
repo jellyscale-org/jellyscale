@@ -151,6 +151,9 @@ func (w *Worker) track(job claimed) *progress {
 	// learner and the busy gauge must read the same cost admission counted.
 	if decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start); decode.on() {
 		cost = job.Spec.GPUCost(decode.profile)
+		if job.Start != 0 {
+			cost = job.Spec.RestartGPUCost(decode.profile)
+		}
 	}
 	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: cost,
 		memory: memory, scratch: scratch, progress: p}

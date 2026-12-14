@@ -258,16 +258,23 @@ func TestSourceProfileOnlyUsesProvedShapes(t *testing.T) {
 	}
 }
 
-// A restart seeks with -ss on device frames, which has not been compared with
-// the CPU path on real hardware; it always takes the CPU path.
-func TestGPUIsNotUsedForARestart(t *testing.T) {
+// A restart seeks with -ss before -i on device frames. Byte parity with the
+// CPU path was measured at three restart points on each of two films, so a
+// restart takes the same decode as a run from the start.
+func TestGPUIsUsedForARestart(t *testing.T) {
 	film := playback.Source{Streams: []playback.Stream{{Codec: "h264", Profile: "High", BitDepth: 8}}}
 	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
-	if got := gpuForJob(gpu, playback.VideoProfile(film.Streams[0]), 0); !got.on() {
-		t.Fatal("a run from the start did not get the GPU decode")
+	for _, start := range []int{0, 5} {
+		got := gpuForJob(gpu, playback.VideoProfile(film.Streams[0]), start)
+		if !got.on() || got.profile != DecodeH264 || got.device != gpu.Device {
+			t.Fatalf("a job from segment %d got the decode %+v, want h264 on the device", start, got)
+		}
 	}
-	if got := gpuForJob(gpu, playback.VideoProfile(film.Streams[0]), 5); got.on() {
-		t.Fatalf("a restart got a GPU decode: %+v", got)
+	// A profile the worker never found, or one that failed, still takes the CPU
+	// path at a restart: byte parity does not override discovery or retry.
+	disabled := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{}}
+	if got := gpuForJob(disabled, DecodeH264, 5); got.on() {
+		t.Fatalf("a restart got a decode the worker never found: %+v", got)
 	}
 }
 
