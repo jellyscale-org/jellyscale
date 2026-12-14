@@ -376,6 +376,13 @@ func audioCodecString(audio Stream) string {
 	return ""
 }
 
+// CanCopyAudio says whether the engine can name the codec and profile in fMP4,
+// exactly as copyAudio judges a stream it is asked to copy. A codec name alone
+// is not enough: an AAC profile other than LC and the two HE ones has no name.
+func CanCopyAudio(codec, profile string) bool {
+	return audioCodecString(Stream{Codec: codec, Profile: profile}) != ""
+}
+
 // AudioCodecList keeps the entries of a comma-separated codec list that can be
 // copied, lower case and in order. A client's URL is the list's source, so
 // nothing else gets through.

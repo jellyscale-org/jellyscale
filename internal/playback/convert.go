@@ -91,9 +91,9 @@ func specialSoundTitle(title string) bool {
 // copiedSound is the in-file track a no-pick conversion copies instead of
 // encoding the default: it is the default's language, plays as-is on this
 // device, has at least the channels conversion would deliver, is neither
-// commentary nor audio description by flag or title, and is a codec the
-// engine copies into fMP4. It returns its stream index in the copy, or -1
-// when there is no such track.
+// commentary nor audio description by flag or title, and its codec and
+// profile are ones the engine copies into fMP4. It returns its stream index
+// in the copy, or -1 when there is no such track.
 func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int) {
 	_, channels, _ := device.convertedSound(sound)
 	if sound.Language == "" {
@@ -104,15 +104,20 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 	for position, each := range version.Tracks {
 		if each.Kind != "audio" || each.Beside || each.Commentary || each.AudioDescription ||
 			specialSoundTitle(each.Title) || each.ID == sound.ID || each.Language != sound.Language ||
-			each.Channels < channels || len(spec.AudioCodecList(each.Codec)) == 0 {
+			each.Channels < channels || position >= len(found.Reading.Tracks) {
 			continue
 		}
-		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) || position >= len(found.Reading.Tracks) {
+		reading := found.Reading.Tracks[position]
+		// The copy names audio by codec and profile; a codec name alone is not
+		// enough, so gate on the same predicate copyAudio applies to the stream.
+		if !spec.CanCopyAudio(reading.Codec, reading.Profile) {
 			continue
 		}
-		stream := found.Reading.Tracks[position].Index
+		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) {
+			continue
+		}
 		if index < 0 || betterSound(each, best) {
-			best, index = each, stream
+			best, index = each, reading.Index
 		}
 	}
 	return best, index

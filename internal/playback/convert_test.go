@@ -153,6 +153,31 @@ func TestNoPickNeedsACopyableCodecNotJustADeclaredOne(t *testing.T) {
 	}
 }
 
+// A codec the device declares still cannot be copied when its profile has no
+// fMP4 name. The more-channel AAC Main track is skipped, so the copyable
+// E-AC-3 5.1 track wins and is copied instead of sound being encoded.
+func TestNoPickRejectsAnUncopyableAudioProfile(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	aac := collection.Track{ID: "tl.1", Kind: "audio", Codec: "aac", Channels: 8, Language: "eng"}
+	eac3 := collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, aac, eac3)
+	found.Reading.Tracks[1].Profile = "Main"
+	source.Streams[2].Profile = "Main"
+	device := soundDevice(AudioCapability{"aac", 8}, AudioCapability{"eac3", 6})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
+	if choice.track.ID != eac3.ID || !choice.copied {
+		t.Fatalf("the chosen sound is %+v, want the copyable eac3 track, not the AAC Main one", choice)
+	}
+	made, err := spec.NewSpec(compact(version.ID), copyParams(choice), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.AudioCopy != "eac3" {
+		t.Errorf("the spec copies %q, want the eac3 track", made.AudioCopy)
+	}
+}
+
 // A playback whose sound is encoded anyway, as under a data cap, keeps the
 // default: there is no copy to be had from substituting another track.
 func TestDataCapDoesNotSubstituteTheTrack(t *testing.T) {
