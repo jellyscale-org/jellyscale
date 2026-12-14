@@ -16,10 +16,10 @@ import (
 // (transcodeHelpers false), which a replica reads to know whether a play can be shared. A refusal's words carry the
 // cost and the most any worker has.
 //
-// A 4K tone mapped re-encode costs 3.2 cores. A worker throttled to 0.85 times real time on it alone has 0.85 * 3.2 =
-// 2.72 reference cores. Two such workers kept it at 1.0x with helpers (docs/transcoding.md), a
+// A 4K tone mapped re-encode costs 3.6 cores. A worker throttled to 0.85 times real time on it alone has 0.85 * 3.6 =
+// 3.06 reference cores. Two such workers kept it at 1.0x with helpers (docs/transcoding.md), a
 // worker alone does not. What lies between (how much slower than the cost the pair may be) is the design's, taken
-// from the 2+2 and 2+6 measurements; these checks use the measured 2.72 + 2.72 and the far-off 0.6 + 0.6, and leave
+// from the 2+2 and 2+6 measurements; these checks use the measured pair, 3.06 + 3.06, and the far-off 0.6 + 0.6, and leave
 // the margin between to the build.
 //
 // Mutants each must fail: sum the free capacities with no helpers-on test (the helpers-off case); admit a lone worker
@@ -27,7 +27,7 @@ import (
 // cases); stop the helper in ensure before the room is judged (a refused play cancels a helper); let the small worker
 // claim a job it does not hold when a worker that holds it is free (the placement case).
 
-const sharedCapacity = 2.72
+const sharedCapacity = 3.06
 
 // addHelperlessNode is a worker whose jobs ask for no helpers.
 func (r *rig) addHelperlessNode(t *testing.T, id string, cores float64) {
@@ -85,14 +85,14 @@ func TestAPlayThatTwoWorkersHoldTogetherIsAdmittedAndOneThatTheyDoNotIsRefused(t
 				return
 			}
 			if reason == "" {
-				t.Fatal("a 3.2 core play that these workers do not keep at real time is admitted")
+				t.Fatal("a 3.6 core play that these workers do not keep at real time is admitted")
 			}
 			// The refused line gives the cost and the most any worker had, in reference cores.
-			if !strings.Contains(text, "3.2") {
-				t.Errorf("the refusal %q does not give the job's cost, 3.2", text)
+			if !strings.Contains(text, "3.6") {
+				t.Errorf("the refusal %q does not give the job's cost, 3.6", text)
 			}
-			if tc.name == "one throttled worker alone" && !strings.Contains(text, "2.7") {
-				t.Errorf("the refusal %q does not give the most any worker had, 2.72", text)
+			if tc.name == "one throttled worker alone" && !strings.Contains(text, "3.06") {
+				t.Errorf("the refusal %q does not give the most any worker had, 3.06", text)
 			}
 		})
 	}
@@ -171,8 +171,8 @@ func TestAJobGoesToTheWorkerThatHoldsItWhicheverLooksFirst(t *testing.T) {
 	}
 }
 
-// sharedPlay is a viewer's 4K tone mapped job running on worker a (2.72 cores, which it does not hold alone) with
-// its helper on worker b (also 2.72), a viewer watching it from "device-1".
+// sharedPlay is a viewer's 4K tone mapped job running on worker a (3.06 cores, which it does not hold alone) with
+// its helper on worker b (also 3.06), a viewer watching it from "device-1".
 func (r *rig) sharedPlay(t *testing.T) (spec playback.Spec, viewerJob, helper int64, watcher string) {
 	t.Helper()
 	r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
@@ -224,7 +224,7 @@ func TestAWaitingViewerTakesOnlyTheHelpersItNeedsAndNeverTheFilmsOwnJob(t *testi
 
 // The first viewer's own seek is never refused for that play's own helpers: its job is replaced (the old one is
 // cancelled, a new one inserted at the seek), whose room is its own, and the helper stays. A build that judges the seek
-// as a newcomer finds a with 2.72 free and b holding the play's helper, no partner, and refuses the watched film.
+// as a newcomer finds a with 3.06 free and b holding the play's helper, no partner, and refuses the watched film.
 func TestTheFirstViewersOwnSeekIsNotRefusedForItsOwnHelpers(t *testing.T) {
 	r := newRig(t, nil)
 	spec, viewer, helper, watcher := r.sharedPlay(t)
@@ -246,9 +246,9 @@ func TestTheFirstViewersOwnSeekIsNotRefusedForItsOwnHelpers(t *testing.T) {
 
 // Shared admission takes its margin from the measured pairs (two workers at 0.79 to 0.91 times real time
 // alone held the play at 1.0 together) and not from adding free capacities: playback caps its reading at 1.0, so the runs
-// show no headroom to extrapolate. Each worker that counts must have 0.65 of the job's price free, 2.08 of the 3.2: capacity
+// show no headroom to extrapolate. Each worker that counts must have 0.65 of the job's price free, 2.34 of the 3.6: capacity
 // is the price a worker keeps at 1.2 times real time, so 0.65 is the 0.78 of real time that each of two workers made the job
-// at alone (D-066; an earlier build read this as 0.78 of the price, 2.5 here, and refused a pair that holds the play); workers
+// at alone (D-066; an earlier build read this as 0.78 of the price, 2.81 here, and refused a pair that holds the play); workers
 // below it do not count, whatever they sum to, and the refusal then says no worker here holds the job alone (NoWorkerHoldsIt,
 // which Play answers machines-too-slow). Mutant: "sum of free capacities of helper-on workers >= cost" admits every
 // refused row here.
@@ -258,14 +258,14 @@ func TestSharedAdmissionNeedsEachWorkerAtTheSlowestMeasuredSpeed(t *testing.T) {
 		nodes []float64
 		admit bool
 	}{
-		{"the measured pair", []float64{2.72, 2.72}, true},
-		{"two workers just above 0.65 of the price", []float64{2.1, 2.1}, true},
-		{"two workers at 0.75 of the price, which a literal 0.78 refused", []float64{2.4, 2.4}, true},
-		{"two workers just below 0.65 of the price, though they sum to 4.1", []float64{2.05, 2.05}, false},
-		{"two workers at half the cost, summing to 3.2", []float64{1.6, 1.6}, false},
-		{"three workers at a third, summing to 3.3", []float64{1.1, 1.1, 1.1}, false},
-		{"a worker below it beside two above", []float64{1.6, 2.72, 2.72}, true},
-		{"one above beside two below", []float64{2.72, 1.6, 1.6}, false},
+		{"the measured pair", []float64{3.06, 3.06}, true},
+		{"two workers just above 0.65 of the price", []float64{2.36, 2.36}, true},
+		{"two workers at 0.75 of the price, which a literal 0.78 refused", []float64{2.7, 2.7}, true},
+		{"two workers just below 0.65 of the price, though they sum to 4.6", []float64{2.3, 2.3}, false},
+		{"two workers at half the cost, summing to 3.6", []float64{1.8, 1.8}, false},
+		{"three workers at a third, summing to 3.6", []float64{1.2, 1.2, 1.2}, false},
+		{"a worker below it beside two above", []float64{1.8, 3.06, 3.06}, true},
+		{"one above beside two below", []float64{3.06, 1.8, 1.8}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, nil)

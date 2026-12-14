@@ -24,7 +24,7 @@ func unlimited(cpus, demand float64, jobs ...learnJob) func(time.Time) learnSamp
 
 func quota(cpus, demand float64, jobs ...learnJob) func(time.Time) learnSample {
 	return func(at time.Time) learnSample {
-		return learnSample{At: at, Allotment: cpus, Limited: true, Demand: demand, Jobs: jobs}
+		return learnSample{At: at, Allotment: cpus, Quota: true, Demand: demand, Jobs: jobs}
 	}
 }
 
@@ -118,8 +118,30 @@ func TestAYoungJobsBusyThreadIsStillVoid(t *testing.T) {
 	tl := newSampleRun(6)
 	young := threadJob(3.2, 0.5, 1)
 	young.Age = 10 * time.Second
-	if void := tl.feed(1, unlimited(12, 3, young)); void != voidMixedLoad {
-		t.Errorf("a young job: void %q, want %q", void, voidMixedLoad)
+	if void := tl.feed(1, unlimited(12, 3, young)); void != voidWarmup {
+		t.Errorf("a young job: void %q, want %q", void, voidWarmup)
 	}
 	feedSteady(t, tl, 30, unlimited(12, 3, young), 6, "a young job")
+}
+
+// A worker bounded by a CPU set it shares with busy neighbours starts at the whole set, 6, while the neighbours hold 4 of
+// its CPUs: its one 2.0 job runs at 0.5x and its ffmpeg wants 4, under 0.9 of 6. The job's busy thread still lowers the
+// figure, as for a worker with no bound, read through the worker's own sampler. Mutant: the per-job rule off for any bound.
+func TestAWorkerOnASharedCPUSetLowersFromItsSlowJobsThreads(t *testing.T) {
+	base := time.Now()
+	p := &progress{now: func() time.Time { return base }, began: base.Add(-time.Minute), firstAt: base.Add(-time.Minute), ffmpegPID: 1,
+		samples: []sample{{film: 0, active: 0}, {film: 30, active: 60}}}
+	w := &Worker{Kernel: &fakeKernel{cpus: 6, bound: boundCPUSet, demand: 4, busiest: 0.9}, live: map[int64]liveJob{1: {cost: 2, progress: p}}}
+	w.initCapacity()
+	if got := w.capacity.estimator.Figure(); got != 6 {
+		t.Fatalf("start %v, want the whole set of 6", got)
+	}
+	for i := range samplesToLower {
+		s, ok := w.sample(base.Add(time.Duration(i+1) * sampleEvery))
+		if !ok {
+			t.Fatal("no sample of the running job")
+		}
+		w.capacity.estimator.Observe(s)
+	}
+	wantNear(t, "figure", w.capacity.estimator.Figure(), 2*0.5/admissionBound, 1e-9)
 }

@@ -11,11 +11,11 @@ import (
 
 // D-046: edges of shared admission that the checks of shared_admission_integration_test.go leave open. A job that
 // is not cut into chunks gets no helper, so it is never admitted as shared; the slowest pair of the measured range (0.80 of
-// the 3.2 price, 2.56 cores each) is admitted; and a play is hosted only by a worker that asks for helpers, whichever
+// the 3.6 price, 2.88 cores each) is admitted; and a play is hosted only by a worker that asks for helpers, whichever
 // worker looks at the queue first.
 
-// hevcFallback is an HEVC fallback re-encode of a 1080p SDR source, which costs 3.2 cores like a 4K tone mapped one and
-// is not cut into chunks.
+// hevcFallback is an HEVC fallback re-encode of a 1080p SDR source, which costs 3.2 cores, more than a throttled pair's
+// worker holds alone, and is not cut into chunks.
 func (r *rig) hevcFallback(t *testing.T) playback.Spec {
 	t.Helper()
 	spec := r.costSpec(t, "sdr1080")
@@ -37,8 +37,8 @@ func TestAFallbackThatIsNotCutIntoChunksIsNeverAdmittedAsShared(t *testing.T) {
 
 func TestTheSlowestPairOfTheTasksRangeIsAdmitted(t *testing.T) {
 	r := newRig(t, nil)
-	r.addNode(t, "a", 2.56, playback.OutputVersion)
-	r.addNode(t, "b", 2.56, playback.OutputVersion)
+	r.addNode(t, "a", 2.88, playback.OutputVersion)
+	r.addNode(t, "b", 2.88, playback.OutputVersion)
 	if reason, text := r.refusal(t, r.costSpec(t, "hdr4k"), "device"); reason != "" {
 		t.Errorf("refused (%s): %s", reason, text)
 	}

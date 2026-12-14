@@ -1,0 +1,8 @@
+# Optional: request a GPU device on worker pods. Add this component to your
+# storage overlay once your cluster advertises the resource in worker-gpu.yaml.
+# The reference install asks for no GPU: workers discover usable decode profiles
+# at start and take the CPU path when they find no device.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - path: worker-gpu.yaml

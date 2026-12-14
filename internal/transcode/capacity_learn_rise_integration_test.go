@@ -63,15 +63,15 @@ func cheapOutput(t *testing.T, spec playback.Spec) playback.Spec {
 
 // Criterion 11: a lowered figure rises from evidence, with no wait. The lease is 30 s, so the timed rise's first gap is 15
 // minutes, which no wait here reaches: only a job that shows the worker holds more can raise it. The worker is lowered by a
-// 4K HDR job (price 3.2) at 0.88x; a 2.0 core job (the 1080p HDR row, which it holds) then runs at 3x, with the CPU starved: E
-// is 5, above 1.1 of 2.3, and three such samples raise the figure to its start. A build that rises only by time never does.
+// 4K HDR job (price 3.6) at 0.88x; a 2.0 core job (the 1080p HDR row, which it holds) then runs at 3x, with the CPU starved: E
+// is 5, above 1.1 of 2.64, and three such samples raise the figure to its start. A build that rises only by time never does.
 // Both jobs have the price of their row and a small output (cheapOutput), so their speeds are the pacing's on any host. The time
 // the rise takes after a load drops (16 s, 30 s) is the unit test's, at the production cadence with explicit times; the
 // worker's cadence is TestTheSamplerTakesOneSampleEveryHeartbeat's.
 func TestALoweredFigureRisesFromAJobThatShowsMoreWithNoTimedWait(t *testing.T) {
 	set, _ := paced(t, i5Speed)
 	r := newRig(t, nil)
-	// The machine may use 8 processors, and its transcodeCores caps it at 4: a job at 3x shows more than its start
+	// The machine may use 8 processors, and its worker.cores caps it at 4: a job at 3x shows more than its start
 	// without teaching it the 8, which is what the ceiling is for.
 	w, _ := r.learner(t, starvedKernelOn(8), func(worker *Worker) { worker.Lease, worker.Cores = 30*time.Second, 4 })
 	stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)
@@ -114,8 +114,8 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 // is 30 leases, 60 s, and the next 120 s, is asked for the 4K HDR job over and over: the viewer's leaving lets the figure
 // rise by time to its start, not before the first gap; the play admitted above it lowers it again, and that failed rise is
 // logged with the figure before and after; the next rise comes after at least twice the gap; the second failed rise also
-// names transcodeCores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
-// (the second gap is 60 s); a failed rise that is not logged, or that names transcodeCores from the first.
+// names worker.cores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
+// (the second gap is 60 s); a failed rise that is not logged, or that names worker.cores from the first.
 //
 // What the shorter lease could hide: the cut margin is the cluster's 500 ms, so a job with a lease of 2 s is given up when
 // no renewal is answered for 1.5 s, which a runner whose Postgres stalls meets; the viewer's next segment request then
@@ -151,7 +151,7 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 	if len(first) != 1 || !strings.Contains(first[0], "before=") || !strings.Contains(first[0], "after=") {
 		t.Fatalf("the first failed rise: %d lines, want one with the figure before and after: %v", len(first), first)
 	}
-	if strings.Contains(first[0], "transcodeCores") {
+	if strings.Contains(first[0], "worker.cores") {
 		t.Errorf("the first failed rise names the ceiling: %s", first[0])
 	}
 	stop()
@@ -162,8 +162,8 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 	stop, _ = r.converge(t, w, 2)
 	defer stop()
 	second := waitLogLines(t, logs, "timed rise failed", 2)
-	if len(second) != 2 || !strings.Contains(second[1], "transcodeCores") || !strings.Contains(second[1], "before=") || !strings.Contains(second[1], "after=") {
-		t.Fatalf("the second failed rise: %d lines; want two, the second naming transcodeCores with the figure before and after: %v", len(second), second)
+	if len(second) != 2 || !strings.Contains(second[1], "worker.cores") || !strings.Contains(second[1], "before=") || !strings.Contains(second[1], "after=") {
+		t.Fatalf("the second failed rise: %d lines; want two, the second naming worker.cores with the figure before and after: %v", len(second), second)
 	}
 	for _, run := range logLinesWith(runs(), "") {
 		if strings.Contains(run, "lavfi") || strings.Contains(run, "testsrc") || strings.Contains(run, "nullsrc") {
@@ -173,7 +173,7 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 }
 
 // Criterion 10 (D-070), a learned figure: a sample taken while the worker's own extraction runs neither lowers nor raises
-// it. The worker learns 2.3 from a 4K HDR job beside nothing; then an extraction runs for the rest of the test and a 1.4 core
+// it. The worker learns 2.64 from a 4K HDR job beside nothing; then an extraction runs for the rest of the test and a 1080p SDR
 // job at 0.3x (which would lower the figure to its floor) runs; the row stays exactly where it was. The raising case is the
 // unit test's (the same branch of the same estimator; a second 25 s here would add nothing the wiring has not shown).
 // Mutant: an extraction that lowers a learned figure.
@@ -192,7 +192,7 @@ func TestAnExtractionBesideTheJobsNeverMovesAFigureTheWorkerLearned(t *testing.T
 
 // Criteria 1 and 10 (D-070), a figure not yet learned: beside the worker's own extraction a CPU-bound sample still lowers
 // it, which a worker that runs extractions for hours (a chapter backlog, a whole-film read) needs to be told it overstates
-// itself. The extraction runs first and for the whole of the test, and slows the job to 0.7x (E 1.87 against 2.3 alone). That
+// itself. The extraction runs first and for the whole of the test, and slows the job to 0.7x (E 2.1 against 2.64 alone). That
 // nothing beside an extraction raises it, and that clean samples replace it, are the unit tests' (the same estimator).
 func TestAFigureNotYetLearnedIsLoweredBesideAnExtraction(t *testing.T) {
 	paced(t, 0.7)
@@ -311,18 +311,18 @@ func TestAWorkerThatCannotReadTheKernelSaysSoOnceAtStartAndLearnsNothing(t *test
 }
 
 // Criterion 14: a smaller move than a fifth is not logged. A move is at least the 10% dead band, so the smaller one is a
-// lowering of 16.7%, from a start of 3.2 to 2.67 (a 3.2 core job at 1.0x): in the row and not in the log. A 5% move cannot be
-// made, the band holds it. That one beyond a fifth is logged, once, with the figure after, is the first check's (4 to 2.3, one
+// lowering of 16.7%, from a start of 3.6 to 3.0 (a 3.6 core job at 1.0x): in the row and not in the log. A 5% move cannot be
+// made, the band holds it. That one beyond a fifth is logged, once, with the figure after, is the first check's (4 to 2.64, one
 // line). Mutants: every move logged; one line for each sample that counts.
 func TestAMoveWithinAFifthOfTheFigureLastLoggedIsNotLogged(t *testing.T) {
 	paced(t, 1.0)
 	r := newRig(t, nil)
-	kernel := &fakeKernel{cpus: 6.4, demand: 6}
+	kernel := &fakeKernel{cpus: 7.2, demand: 7} // CPU-bound: 0.9 of 7.2 is 6.48.
 	w, logs := r.learner(t, kernel, nil)
 	defer r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)()
-	waitFor(t, "the figure to fall by a sixth", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.0 })
-	if first := r.rowCores(t, w.ID); first < 0.8*3.2 {
-		t.Fatalf("the first move took the figure to %v, more than a fifth under 3.2: the check wants a smaller one", first)
+	waitFor(t, "the figure to fall by a sixth", learnHang, func() bool { return r.rowCores(t, w.ID) < 3.3 })
+	if first := r.rowCores(t, w.ID); first < 0.8*3.6 {
+		t.Fatalf("the first move took the figure to %v, more than a fifth under 3.6: the check wants a smaller one", first)
 	}
 	time.Sleep(2 * time.Second) // The line, if any, is written with the move.
 	if got := logLinesWith(logs.String(), "transcode capacity moved"); len(got) != 0 {

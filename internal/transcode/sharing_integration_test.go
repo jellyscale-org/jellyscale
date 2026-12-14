@@ -21,11 +21,11 @@ import (
 )
 
 // Pair admission boundaries and reservations:
-//   - Below 0.65 * cost per worker (2.05 on a 3.2 job), one worker alone, or helpers disabled -> NoWorkerHoldsIt.
+//   - Below 0.65 * cost per worker (2.3 on a 3.6 job), one worker alone, or helpers disabled -> NoWorkerHoldsIt.
 //   - Two workers that could hold the film together when one is busy -> NoWorkerWithFreeCores (machines-busy, not too-slow).
-//   - At the exact 0.65 * cost boundary (2.08 each) -> admitted shared, listing both workers.
-//   - A queued shared job reserves 0.65 * cost on both workers, leaving 0.64 each on two 2.72 workers:
-//     an sdr1080 (0.8, 0.52 share) fits shared, an sdr4k (1.6) and a second hdr4k (3.2) are busy, and a second
+//   - At the exact 0.65 * cost boundary (2.34 each) -> admitted shared, listing both workers.
+//   - A queued shared job reserves 0.65 * cost on both workers, leaving 0.72 each on two 3.06 workers:
+//     an sdr1080 (0.8, 0.52 share) fits shared, an sdr4k (1.6) and a second hdr4k (3.6) are busy, and a second
 //     viewer joining the same film reserves nothing. A queued single-worker job reserves its whole cost on one worker only.
 func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 	ctx := context.Background()
@@ -40,8 +40,8 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 			{
 				name: "two workers below pair threshold",
 				setup: func(t *testing.T, r *rig) {
-					r.addNode(t, "a", 2.05, playback.OutputVersion)
-					r.addNode(t, "b", 2.05, playback.OutputVersion)
+					r.addNode(t, "a", 2.3, playback.OutputVersion)
+					r.addNode(t, "b", 2.3, playback.OutputVersion)
 				},
 				reason: playback.NoWorkerHoldsIt,
 			},
@@ -72,8 +72,8 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 			{
 				name: "two workers at exact pair threshold",
 				setup: func(t *testing.T, r *rig) {
-					r.addNode(t, "a", 2.08, playback.OutputVersion)
-					r.addNode(t, "b", 2.08, playback.OutputVersion)
+					r.addNode(t, "a", 2.34, playback.OutputVersion)
+					r.addNode(t, "b", 2.34, playback.OutputVersion)
 				},
 				how: "shared",
 			},
@@ -108,12 +108,12 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 		hdr := r.costSpec(t, "hdr4k")
 		r.addJob(t, hdr, "queued", "", false, 0)
 
-		// 2.72 - 2.08 = 0.64 left on each worker: sdr1080 (0.8 -> 0.52 share) fits shared.
+		// 3.06 - 2.34 = 0.72 left on each worker: sdr1080 (0.8 -> 0.52 share) fits shared.
 		sdr1080 := r.costSpec(t, "sdr1080")
 		if got, err := r.jobs(t).AdmitAt(ctx, sdr1080, 0, r.user, "d-sdr1080"); err != nil || got.Reason != "" || got.How != "shared" {
 			t.Errorf("sdr1080 beside queued hdr4k: %+v, err=%v; want shared admission", got, err)
 		}
-		// sdr4k (1.6 -> 1.04 share) and a second hdr4k (3.2) are busy, not too slow.
+		// sdr4k (1.6 -> 1.04 share) and a second hdr4k (3.6) are busy, not too slow.
 		for _, kind := range []string{"sdr4k", "hdr4k"} {
 			other := r.costSpec(t, kind)
 			if got, err := r.jobs(t).AdmitAt(ctx, other, 0, r.user, "d-"+kind); err != nil || got.Reason != playback.NoWorkerWithFreeCores {
@@ -130,7 +130,7 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 		r := newRig(t, nil)
 		r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
 		r.addNode(t, "b", sharedCapacity, playback.OutputVersion)
-		first := r.costSpec(t, "hdr1080") // 2.0 fits on one 2.72 worker alone.
+		first := r.costSpec(t, "hdr1080") // 2.0 fits on one 3.06 worker alone.
 		r.addJob(t, first, "queued", "", false, 0)
 
 		second := r.costSpec(t, "hdr1080")

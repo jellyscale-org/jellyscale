@@ -53,9 +53,11 @@ type logRecord struct {
 }
 
 var (
-	labelPrefix = regexp.MustCompile(`^(worker(?:-[0-9]+)?|api|stream)\s*\|`)
+	// A label prefix is a devserver role label or the worker label an
+	// operator gave a deployment log file with --log worker=FILE (see readLogs).
+	labelPrefix = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*\|`)
 	pidLine     = regexp.MustCompile(`^(worker(?:-[0-9]+)?) pid=([0-9]+) start=(\S+)(?: rig-slow-worker: on)?$`)
-	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent)=("[^"]*"|\S+)`)
+	textField   = regexp.MustCompile(`\b(time|job|worker|playback|helper|spec|copy|fault|start|output_version|reason|cause|fix|title|version|memory_mib|parent|cores|processors|before|after|source|evidence|pod)=("[^"]*"|\S+)`)
 )
 
 // parseLogText cuts every log line into its record: the devserver label when
@@ -112,7 +114,7 @@ func parseJSONLine(body string) (logRecord, bool) {
 		case string:
 			record.Fields[key] = typed
 		case float64:
-			record.Fields[key] = strconv.FormatInt(int64(typed), 10)
+			record.Fields[key] = strconv.FormatFloat(typed, 'f', -1, 64)
 		case bool:
 			record.Fields[key] = strconv.FormatBool(typed)
 		}
@@ -146,16 +148,45 @@ func parseTextLine(body string) (logRecord, bool) {
 	return record, true
 }
 
+var workerLabelToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// logFileOf splits one --log value into the worker label it names and its
+// file: "worker-a=/path/a.log" is worker-a's file; a plain path names none.
+// On a deployment each worker pod's log is collected separately
+// (kubectl logs <pod>), so the label is how its lines keep their worker.
+func logFileOf(spec string) (label, path string) {
+	if at := strings.Index(spec, "="); at > 0 && workerLabelToken.MatchString(spec[:at]) {
+		return spec[:at], spec[at+1:]
+	}
+	return "", spec
+}
+
 // readLogs reads every log file the operator named, whole: a gate's log is
-// its own run's, and the files are small beside a run's hours.
+// its own run's, and the files are small beside a run's hours. Lines of a
+// file named with a worker label are prefixed with that label, so record
+// parsing credits them to that worker; lines a file already labels (a
+// devserver log) keep their own.
 func readLogs(paths []string) (string, error) {
 	var text strings.Builder
-	for _, path := range paths {
+	for _, spec := range paths {
+		label, path := logFileOf(spec)
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return "", err
 		}
-		text.Write(body)
+		if label == "" {
+			text.Write(body)
+		} else {
+			for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed != "" && !labelPrefix.MatchString(trimmed) && !pidLine.MatchString(trimmed) {
+					text.WriteString(label + " | " + line)
+				} else {
+					text.WriteString(line)
+				}
+				text.WriteByte('\n')
+			}
+		}
 		text.WriteByte('\n')
 	}
 	return text.String(), nil

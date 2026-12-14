@@ -428,6 +428,7 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		Log:         log,
 		Scratch:     scratch,
 		Cores:       opts.cores,
+		Kernel:      referenceCPU{transcode.SystemKernel()},
 		// Budgets of their own, so that what a check admits is the same on any host.
 		MemoryBudget:  64 << 30,
 		ScratchBudget: 1 << 40,
@@ -473,3 +474,10 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 	})
 	return handle
 }
+
+// referenceCPU is the machine's kernel with its CPUs probed at the reference's speed, so a worker of the rig starts at its
+// CPUs counted whole, as GOMAXPROCS sets them, and what a check admits is the same on any runner.
+type referenceCPU struct{ transcode.Kernel }
+
+// Probe reads inside the reference's 0.497 to 0.570.
+func (referenceCPU) Probe(context.Context) (float64, string, error) { return 0.5, "the rig's", nil }

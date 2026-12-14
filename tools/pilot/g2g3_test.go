@@ -8,10 +8,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -481,6 +483,78 @@ func TestReadResumeTimesAndConfirmsFromTheResumedFrame(t *testing.T) {
 	}
 }
 
+// A cold extraction can outlast the runner's old collection window. With no
+// before-kill cues there is nothing to compare against, so the trial is
+// reported apart with the reason, never as a subtitle mismatch.
+func TestEmptyBeforeBaselineIsNotMeasured(t *testing.T) {
+	_, facts := recovered()
+	cases := []struct {
+		name, reported, want string
+	}{
+		{"the chosen track was never served", "not-served", "subtitle-baseline-not-served"},
+		{"Play offered no webvtt link", "no-subtitle-link", "subtitle-baseline-no-subtitle-link"},
+		{"the link served no cues", "", "subtitle-baseline-empty"},
+	}
+	for _, each := range cases {
+		out := stalledTimeline()
+		out.CuesBefore = nil
+		out.CueBaselineReason = each.reported
+		readResume(&out, window)
+		if out.CueUnmeasured != each.want {
+			t.Errorf("%s: unmeasured reason %q, want %q", each.name, out.CueUnmeasured, each.want)
+		}
+		got := classifyRecovery(out, "", facts)
+		if got.Kind != "apart" || got.Reason != each.want {
+			t.Errorf("%s: %+v, want apart %s, never a subtitle mismatch", each.name, got, each.want)
+		}
+	}
+}
+
+// The after-kill comparison is unchanged: once a baseline exists, a different
+// cue — or no cue covering the resumed frame — still fails as a mismatch.
+func TestRealMismatchAfterAValidBaselineStillFails(t *testing.T) {
+	_, facts := recovered()
+	cases := []struct {
+		name   string
+		change func(*recoverOutcome, *trialFacts)
+	}{
+		{"the after cue changed", func(out *recoverOutcome, _ *trialFacts) {
+			out.CuesAfter = []cueSpan{{StartMs: 40060, EndMs: 42000, Text: "different"}}
+		}},
+		{"the before set has no cue covering the frame", func(out *recoverOutcome, _ *trialFacts) {
+			out.CuesBefore = []cueSpan{{StartMs: 0, EndMs: 1000, Text: "elsewhere"}}
+		}},
+		{"the configured cue is absent", func(_ *recoverOutcome, facts *trialFacts) {
+			facts.SubtitleCue = "not in any cue"
+		}},
+	}
+	for _, each := range cases {
+		out := stalledTimeline()
+		facts := facts
+		each.change(&out, &facts)
+		readResume(&out, window)
+		if out.CueUnmeasured != "" {
+			t.Errorf("%s: a valid baseline read as unmeasured: %q", each.name, out.CueUnmeasured)
+		}
+		got := classifyRecovery(out, "", facts)
+		if got.Kind != "fail" || got.Reason != "subtitle-mismatch" {
+			t.Errorf("%s: %+v, want fail subtitle-mismatch", each.name, got)
+		}
+	}
+}
+
+// An unmeasured baseline must reach the published result by name, not become
+// "unknown" in the gate's sanitizer.
+func TestSubtitleBaselineReasonsReachTheResults(t *testing.T) {
+	for _, reason := range []string{
+		"subtitle-baseline-not-served", "subtitle-baseline-no-subtitle-link", "subtitle-baseline-empty",
+	} {
+		if got := sanitizeReason(reason); got != reason {
+			t.Errorf("reason %q published as %q, want itself", reason, got)
+		}
+	}
+}
+
 func TestRecoveryVerdictNeedsTenValidTrialsAllWithinTheGate(t *testing.T) {
 	ten := func(each time.Duration) []time.Duration {
 		var samples []time.Duration
@@ -603,6 +677,364 @@ func TestBaselineMustBeLikeForLike(t *testing.T) {
 		if differ := other.mismatches(basis, true); len(differ) != 1 || !strings.HasPrefix(differ[0], name) {
 			t.Errorf("measured %s differing: %v, want it named", name, differ)
 		}
+	}
+}
+
+// A deployment baseline: its host and worker caps are unknown (the workers
+// are not on this host), its client cap undeclared, and its films are fresh
+// cold copies, so their digest differs from this run's while their
+// description (codec, size, sound, length from the Play answers) does not.
+func TestDeploymentBaselineComparesWithReportedLimits(t *testing.T) {
+	deploy := sustainBasis{Media: "films 0123456789abcdef: hevc 1280x720, aac 2ch, 600s", Quality: "re-encoded h264 1280x720, aac 2ch", Engine: "output version 7",
+		Settings: "page a; step 15s; start bound 1m0s; hold 20m0s; up to 8 streams", Network: "private-address", Host: "unknown", WorkerCPU: "unknown", ClientCPU: "undeclared"}
+	baselineBasis := deploy
+	baselineBasis.Media = "films fedcba9876543210: hevc 1280x720, aac 2ch, 600s"
+	one, three := 1, 3
+	baseline := gateRow{Workers: &one, Sustaining: &three, Basis: &baselineBasis, Verdict: "unverified-deployment",
+		Detail: "1 worker(s) × unknown cores, client undeclared cores: sustained 3; bottleneck unknown: worker unknown"}
+	// Before measuring, the only fields known are settings, network and the
+	// declared caps: an undeclared worker cap on a deployment refuses nothing.
+	preRun := sustainBasis{Settings: deploy.Settings, Network: "private-address", Host: "unknown", WorkerCPU: "undeclared", ClientCPU: "undeclared"}
+	if err := checkBaseline(baseline, 2, preRun); err != nil {
+		t.Fatalf("a deployment baseline was refused before measuring: %v", err)
+	}
+	hard, soft, compared := compareBases(deploy, baselineBasis, true)
+	if len(hard) != 0 {
+		t.Fatalf("a deployment comparison differs hard in %v", hard)
+	}
+	for _, name := range []string{"host", "worker cpu", "client cpu", "media digest"} {
+		if !slices.ContainsFunc(soft, func(phrase string) bool { return strings.HasPrefix(phrase, name) }) {
+			t.Errorf("not compared missing %q in %v", name, soft)
+		}
+	}
+	for _, name := range []string{"settings", "network", "film description", "quality", "engine"} {
+		if !slices.Contains(compared, name) {
+			t.Errorf("compared missing %q in %v", name, compared)
+		}
+	}
+	text := comparabilityText(compared, soft, "")
+	for _, want := range []string{"compared settings, network",
+		"not compared: host (unknown in both runs: the workers are not on this host), worker cpu (unknown in both runs: deployment workers are not read from this host), client cpu (undeclared in both runs), media digest (the films' bytes differ between the runs)",
+		"not proven cpu scaling"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("comparability %q missing %q", text, want)
+		}
+	}
+	// Established caps that merely differ state their values, never a blanket reason.
+	differing := deploy
+	differing.WorkerCPU, differing.ClientCPU = "2.00", "4.00"
+	otherCaps := deploy
+	otherCaps.WorkerCPU, otherCaps.ClientCPU = "4.00", "2.00"
+	_, differing_soft, _ := compareBases(differing, otherCaps, true)
+	differingText := comparabilityText(nil, differing_soft, "")
+	for _, want := range []string{"worker cpu (this run 2.00, the baseline 4.00)", "client cpu (this run 4.00, the baseline 2.00)"} {
+		if !strings.Contains(differingText, want) {
+			t.Errorf("differing comparability %q missing %q", differingText, want)
+		}
+	}
+	if strings.Contains(differingText, "not established on a deployment run") {
+		t.Errorf("differing comparability %q gives a blanket reason", differingText)
+	}
+	// The same copies in both runs: nothing is left uncompared in the media.
+	if _, soft, _ := compareBases(deploy, deploy, true); slices.ContainsFunc(soft, func(phrase string) bool { return strings.HasPrefix(phrase, "media digest") }) {
+		t.Errorf("identical media left %v not compared", soft)
+	}
+	// One run reached fewer films of the same collection: its reached
+	// descriptions are among the other's, so the collection compares.
+	reached := deploy
+	reached.Media = "films 0123456789abcdef: hevc 1280x720, aac 2ch, 600s; av1 640x360, aac 2ch, 300s"
+	collection := baselineBasis
+	collection.Media = "films fedcba9876543210: hevc 1280x720, aac 2ch, 600s; av1 640x360, aac 2ch, 300s; vp9 320x180, aac 1ch, 120s"
+	if hard, _, compared := compareBases(reached, collection, true); len(hard) != 0 || !slices.Contains(compared, "film description") {
+		t.Errorf("a reached subset of one collection: hard %v compared %v, want the film description compared", hard, compared)
+	}
+}
+
+func TestDeploymentBaselineStillRefusesWhatMustMatch(t *testing.T) {
+	deploy := sustainBasis{Media: "films 0123456789abcdef: hevc 1280x720, aac 2ch, 600s", Quality: "re-encoded h264 1280x720, aac 2ch", Engine: "output version 7",
+		Settings: "page a; step 15s", Network: "private-address", Host: "unknown", WorkerCPU: "unknown", ClientCPU: "undeclared"}
+	one, three := 1, 3
+	baseline := gateRow{Workers: &one, Sustaining: &three, Basis: &deploy, Verdict: "unverified-deployment"}
+	for name, mutate := range map[string]func(*sustainBasis){
+		"settings": func(basis *sustainBasis) { basis.Settings = "page a; step 10s" },
+		"network":  func(basis *sustainBasis) { basis.Network = "named-host" },
+		"media":    func(basis *sustainBasis) { basis.Media = "films 0123456789abcdef: hevc 1920x1080, aac 2ch, 600s" },
+		"quality":  func(basis *sustainBasis) { basis.Quality = "re-encoded h264 640x360, aac 2ch" },
+		"engine":   func(basis *sustainBasis) { basis.Engine = "output version 8" },
+	} {
+		other := deploy
+		mutate(&other)
+		if hard, _, _ := compareBases(other, deploy, true); !slices.Contains(hard, name) {
+			t.Errorf("a deployment of other %s: hard %v, want it to name %s", name, hard, name)
+		}
+	}
+	// Settings and network are refused before measuring, as before, saving the run.
+	for name, mutate := range map[string]func(*sustainBasis){
+		"settings": func(basis *sustainBasis) { basis.Settings = "page b; step 15s" },
+		"network":  func(basis *sustainBasis) { basis.Network = "loopback" },
+	} {
+		preRun := sustainBasis{Settings: deploy.Settings, Network: "private-address", Host: "unknown", WorkerCPU: "undeclared", ClientCPU: "undeclared"}
+		mutate(&preRun)
+		if err := checkBaseline(baseline, 2, preRun); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("a pre-run baseline of other %s: %v, want it refused naming %s", name, err, name)
+		}
+	}
+	// A baseline whose label publishes a worker count its workers field
+	// disagrees with is refused before measuring; one that agrees is not.
+	preRun := sustainBasis{Settings: deploy.Settings, Network: "private-address", Host: "unknown", WorkerCPU: "undeclared", ClientCPU: "undeclared"}
+	mislabeled := baseline
+	mislabeled.Label = "G2 sustained conversions (2 worker(s) × unknown cores, client undeclared cores)"
+	mislabeled.Detail = "2 worker(s) × unknown cores, client undeclared cores: sustained 3"
+	if err := checkBaseline(mislabeled, 2, preRun); err == nil || !strings.Contains(err.Error(), "publishes 2 workers") {
+		t.Errorf("a baseline publishing 2 workers with a workers field of 1: %v, want it refused", err)
+	}
+	agreeing := baseline
+	agreeing.Label = "G2 sustained conversions (1 worker(s) × unknown cores, client undeclared cores)"
+	agreeing.Detail = "1 worker(s) × unknown cores, client undeclared cores: sustained 3"
+	if err := checkBaseline(agreeing, 2, preRun); err != nil {
+		t.Errorf("a baseline whose published count agrees with its workers field was refused: %v", err)
+	}
+}
+
+func TestCPUScalingLimitReadsCapacityEvidence(t *testing.T) {
+	one, two := 1, 2
+	full := gateRow{Workers: &one, Bottleneck: "admission", Refused: "machines-busy", RefusedCause: "cores",
+		WorkerCapacity: []workerCapacity{{Worker: "worker-1", Cores: 8, Source: "assumed", Processors: 8}}}
+	// A full-quota start (cores at its processors) and a learned figure both
+	// reflect the full allotment: a cores refusal then bounds by cpu.
+	if why := sideLimit("this run", full); why != "" {
+		t.Errorf("a full-allotment cores refusal: %q, want no limit", why)
+	}
+	learned := full
+	learned.WorkerCapacity = []workerCapacity{{Worker: "worker-1", Cores: 3, Source: "learned", Processors: 8}}
+	if why := sideLimit("this run", learned); why != "" {
+		t.Errorf("a learned cores refusal: %q, want no limit", why)
+	}
+	// No refusal bounds the count by admission at all.
+	measured := gateRow{Workers: &one, Bottleneck: "workers"}
+	if why := sideLimit("this run", measured); why != "" {
+		t.Errorf("a measured worker bottleneck: %q, want no limit", why)
+	}
+	for name, mutate := range map[string]func(*gateRow){
+		"an assumed half start": func(row *gateRow) {
+			row.WorkerCapacity = []workerCapacity{{Worker: "worker-1", Cores: 4, Source: "assumed", Processors: 8}}
+		},
+		"a ceiling below the processors": func(row *gateRow) {
+			row.WorkerCapacity = []workerCapacity{{Worker: "worker-1", Cores: 2, Source: "ceiling", Processors: 8}}
+		},
+	} {
+		row := full
+		mutate(&row)
+		if why := sideLimit("this run", row); !strings.Contains(why, "below its full allotment") {
+			t.Errorf("%s: %q, want it below the full allotment", name, why)
+		}
+	}
+	half := full
+	half.WorkerCapacity = []workerCapacity{{Worker: "worker-1", Cores: 4, Source: "assumed", Processors: 8}}
+	if why := sideLimit("this run", half); !strings.Contains(why, "assumed at 4 of 8 processors") {
+		t.Errorf("an assumed half start: %q, want its source and figures", why)
+	}
+	// The cause decides whether a refusal was for cores at all, whatever the capacities.
+	for _, cause := range []string{"memory", "scratch", "unknown", ""} {
+		row := full
+		row.RefusedCause = cause
+		if why := sideLimit("this run", row); !strings.Contains(why, "not cores") {
+			t.Errorf("a machines-busy refusal of cause %q: %q, want not for cores", cause, why)
+		}
+	}
+	// Missing evidence is a limit with its reason, on either side.
+	noEvidence := full
+	noEvidence.WorkerCapacity = nil
+	if why := sideLimit("this run", noEvidence); !strings.Contains(why, "no worker capacity evidence") {
+		t.Errorf("a cores refusal with no capacity lines: %q, want the missing evidence named", why)
+	}
+	short := full
+	short.Workers = &two
+	if why := sideLimit("this run", short); !strings.Contains(why, "capacity for 1 of its 2 workers") {
+		t.Errorf("capacity evidence for one of two labeled workers: %q, want the shortfall named", why)
+	}
+	other := full
+	other.Refused = "no-worker-running"
+	if why := sideLimit("this run", other); !strings.Contains(why, "not a cores bound") {
+		t.Errorf("a non-cores refusal: %q, want not a cores bound", why)
+	}
+	unrecorded := gateRow{Workers: &one, Bottleneck: "admission"}
+	if why := sideLimit("this run", unrecorded); !strings.Contains(why, "no recorded reason") {
+		t.Errorf("an admission bottleneck with no refusal: %q, want the unrecorded reason named", why)
+	}
+	// Across both runs: a baseline written before the evidence was recorded
+	// limits the comparison by that fact alone, and a bounded baseline by its own.
+	thisRow := gateRow{Workers: &two, Bottleneck: "unknown"}
+	if why := cpuScalingLimit(thisRow, gateRow{Workers: &one}); !strings.Contains(why, "carries no bottleneck or capacity evidence") {
+		t.Errorf("an older baseline without the fields: %q, want incomparable for missing evidence", why)
+	}
+	if why := cpuScalingLimit(thisRow, half); !strings.Contains(why, "the baseline's worker-1 capacity was assumed") {
+		t.Errorf("a half-start baseline: %q, want the baseline's own limit", why)
+	}
+	if why := cpuScalingLimit(full, measured); why != "" {
+		t.Errorf("full evidence on the bounded side against a measured baseline: %q, want no limit", why)
+	}
+	// The structured fields survive a results.json round trip and are read
+	// back by name: a baseline file written by this runner limits identically.
+	encoded, err := json.Marshal(half)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readback gateRow
+	if err := json.Unmarshal(encoded, &readback); err != nil {
+		t.Fatal(err)
+	}
+	if why := sideLimit("the baseline", readback); !strings.Contains(why, "the baseline's worker-1 capacity was assumed at 4 of 8 processors") {
+		t.Errorf("a read-back half-start baseline: %q, want its structured limit", why)
+	}
+	text := comparabilityText([]string{"settings", "network"}, nil, sideLimit("this run", half))
+	if !strings.Contains(text, "not proven cpu scaling: this run's worker-1 capacity was assumed at 4 of 8 processors, below its full allotment") {
+		t.Errorf("comparability %q does not state its limit", text)
+	}
+}
+
+func TestCapacityAndRefusalEvidenceFromLogRecords(t *testing.T) {
+	log := `worker-1  | {"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+worker-2  | {"msg":"transcode capacity","cores":2.7,"source":"ceiling","processors":8}
+worker-1  | {"msg":"transcode capacity moved","before":4,"after":6.5,"source":"learned"}
+stream    | {"msg":"a Play was refused","title":"t-1","reason":"machines-busy","cause":"every worker is busy","fix":"add a worker"}
+stream    | {"msg":"a Play was refused","title":"other","reason":"machines-busy","cause":"every worker's memory budget is taken by the conversions it runs","fix":"add a worker"}
+`
+	records := parseLogText(log)
+	caps := workerCapacities(records)
+	if len(caps) != 2 || caps[0] != (workerCapacity{Worker: "worker-1", Cores: 6.5, Source: "learned", Processors: 8}) ||
+		caps[1] != (workerCapacity{Worker: "worker-2", Cores: 2.7, Source: "ceiling", Processors: 8}) {
+		t.Errorf("capacities are %+v, want worker-1 learned to 6.5 of 8 and worker-2 ceiling at 2.7 of 8", caps)
+	}
+	if got := capacitiesText(caps); !strings.Contains(got, "worker-1 learned 6.50 of 8 processors") {
+		t.Errorf("capacities text %q does not state worker-1's learned figure", got)
+	}
+	// Only this run's titles bound it: the other title's memory refusal is not its own.
+	if reason, cause := refusalEvidence(records, 0, map[string]bool{"t-1": true}); reason != "machines-busy" || cause != "cores" {
+		t.Errorf("refusal evidence is %q/%q, want machines-busy for cores", reason, cause)
+	}
+	if reason, cause := refusalEvidence(records, 0, map[string]bool{"t-1": true, "other": true}); reason != "machines-busy" || cause != "memory" {
+		t.Errorf("refusal evidence over both titles is %q/%q, want the memory cause to win", reason, cause)
+	}
+	// Text-handler lines cut the same way, fractional cores kept.
+	textLog := "time=2026-12-12T10:00:00Z level=INFO msg=\"transcode capacity\" cores=2.72 source=ceiling processors=8\n" +
+		"time=2026-12-12T10:01:00Z level=INFO msg=\"transcode capacity moved\" before=8 after=5 source=learned\n"
+	textCaps := workerCapacities(parseLogText(textLog))
+	if len(textCaps) != 1 || textCaps[0].Cores != 5 || textCaps[0].Source != "learned" || textCaps[0].Processors != 8 {
+		t.Errorf("text capacities are %+v, want one learned figure of 5 over 8 processors", textCaps)
+	}
+	// The bottleneck kind is read off the sentence the gate itself wrote.
+	if bottleneckKind("admission: the server refused the next stream (machines-busy)") != "admission" ||
+		bottleneckKind("workers: each at 90% of its cap") != "workers" || bottleneckKind("no colon here") != "unknown" {
+		t.Error("bottleneck kinds are not read from the gate's own sentences")
+	}
+}
+
+// Two workers, the assumed-half one logged first and the learned one last:
+// keyed by worker, the half figure survives and limits the comparison.
+// Unlabeled, the same figures are missing evidence, never full allotment.
+func TestCapacityEvidenceMustNameEveryWorker(t *testing.T) {
+	two := 2
+	identified := `{"msg":"transcode capacity","worker":"w-a","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity","worker":"w-b","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity moved","worker":"w-b","before":4,"after":6,"source":"learned"}
+`
+	caps := workerCapacities(parseLogText(identified))
+	if len(caps) != 2 || caps[0].Worker != "w-a" || caps[0].Source != "assumed" || caps[0].Cores != 4 ||
+		caps[1].Worker != "w-b" || caps[1].Source != "learned" || caps[1].Cores != 6 {
+		t.Fatalf("identified capacities are %+v, want w-a assumed at 4 and w-b learned to 6", caps)
+	}
+	row := gateRow{Workers: &two, Bottleneck: "admission", Refused: "machines-busy", RefusedCause: "cores", WorkerCapacity: caps}
+	if why := sideLimit("this run", row); !strings.Contains(why, "this run's w-a capacity was assumed at 4 of 8 processors, below its full allotment") {
+		t.Errorf("a half worker behind a learned one: %q, want incomparable for w-a", why)
+	}
+	unlabeled := `{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity moved","before":4,"after":6,"source":"learned"}
+`
+	merged := workerCapacities(parseLogText(unlabeled))
+	if len(merged) != 1 || merged[0].Worker != "" || merged[0].Source != "learned" {
+		t.Fatalf("unlabeled capacities are %+v, want one unnamed learned figure", merged)
+	}
+	row.WorkerCapacity = merged
+	if why := sideLimit("this run", row); !strings.Contains(why, "naming no worker") {
+		t.Errorf("unlabeled capacity for two workers: %q, want missing-evidence incomparable", why)
+	}
+	one := 1
+	row.Workers = &one
+	if why := sideLimit("this run", row); !strings.Contains(why, "naming no worker") {
+		t.Errorf("unlabeled capacity for one worker: %q, want missing-evidence incomparable", why)
+	}
+	// Pod-named lines key their workers the same way, and every worker qualifying passes.
+	podNamed := `{"msg":"transcode capacity","pod":"worker-a","cores":6,"source":"learned","processors":8}
+{"msg":"transcode capacity moved","pod":"worker-a","before":4,"after":6,"source":"learned"}
+{"msg":"transcode capacity","pod":"worker-b","cores":8,"source":"assumed","processors":8}
+`
+	podCaps := workerCapacities(parseLogText(podNamed))
+	row.Workers, row.WorkerCapacity = &two, podCaps
+	if why := sideLimit("this run", row); why != "" {
+		t.Errorf("two pod-named workers at full allotment: %q, want no limit", why)
+	}
+}
+
+// One log file per deployment worker pod, labeled with its worker: each
+// file's capacity lines credit that worker, so one full-allotment worker
+// cannot cover an assumed-half one; the same files unlabeled credit nobody.
+func TestLabeledLogFilesCreditCapacityToTheirWorker(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	full := write("a.log", `{"msg":"transcode capacity","cores":8,"source":"assumed","processors":8}`+"\n")
+	half := write("b.log", `{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}`+"\n")
+	learnedB := write("b2.log", `{"msg":"transcode capacity","cores":4,"source":"assumed","processors":8}
+{"msg":"transcode capacity moved","before":4,"after":6,"source":"learned"}
+`)
+	two := 2
+	rowFor := func(caps []workerCapacity) gateRow {
+		return gateRow{Workers: &two, Bottleneck: "admission", Refused: "machines-busy", RefusedCause: "cores", WorkerCapacity: caps}
+	}
+	capsOf := func(specs ...string) []workerCapacity {
+		text, err := readLogs(specs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workerCapacities(parseLogText(text))
+	}
+	caps := capsOf("worker-a="+full, "worker-b="+half)
+	if len(caps) != 2 || caps[0].Worker != "worker-a" || caps[0].Cores != 8 || caps[1].Worker != "worker-b" || caps[1].Cores != 4 {
+		t.Fatalf("labeled capacities are %+v, want worker-a full at 8 and worker-b assumed at 4", caps)
+	}
+	if why := sideLimit("this run", rowFor(caps)); !strings.Contains(why, "this run's worker-b capacity was assumed at 4 of 8 processors, below its full allotment") {
+		t.Errorf("one full and one half worker: %q, want incomparable for worker-b", why)
+	}
+	if why := sideLimit("this run", rowFor(capsOf("worker-a="+full, "worker-b="+learnedB))); why != "" {
+		t.Errorf("both workers at full allotment: %q, want a cpu-scaling verdict", why)
+	}
+	if why := sideLimit("this run", rowFor(capsOf(full, half))); !strings.Contains(why, "naming no worker") {
+		t.Errorf("the same files unlabeled: %q, want missing-evidence incomparable", why)
+	}
+	// The label syntax: plain paths name no worker, a repeated label is refused.
+	if label, path := logFileOf("worker-a=/x/a.log"); label != "worker-a" || path != "/x/a.log" {
+		t.Errorf("logFileOf labeled is %q/%q, want worker-a and /x/a.log", label, path)
+	}
+	if label, path := logFileOf("/x/a.log"); label != "" || path != "/x/a.log" {
+		t.Errorf("logFileOf plain is %q/%q, want no label and the path", label, path)
+	}
+	set := runOptions{Target: "http://localhost:8420", TokenFile: filepath.Join(dir, "tv.token"), Out: filepath.Join(dir, "out"),
+		Starts: 1, ResumeTrials: 1, Timeout: time.Minute, Gates: []string{"g2"}, Workers: 2, FilmsDir: dir,
+		Logs: []string{"worker-a=" + full, "worker-a=" + half}}
+	set.defaults()
+	if err := set.validate(); err == nil || !strings.Contains(err.Error(), "worker-a\" twice") {
+		t.Errorf("one worker labeled twice: %v, want it refused", err)
+	}
+	set.Logs = []string{"worker-a="}
+	if err := set.validate(); err == nil || !strings.Contains(err.Error(), "no file") {
+		t.Errorf("a label with no file: %v, want it refused", err)
 	}
 }
 

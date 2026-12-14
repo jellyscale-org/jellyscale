@@ -159,7 +159,11 @@ func classifyRecovery(out recoverOutcome, killReason string, facts trialFacts) t
 		return fail("audio-mismatch")
 	case !out.AudioMeasured || out.AudioAfter <= out.AudioAtStall:
 		return fail("audio-not-playing")
-	case out.SelectedSub != facts.SubtitleID || !out.CueCovers || !out.CueMatches:
+	case out.CueUnmeasured != "":
+		return apart(out.CueUnmeasured)
+	case out.SelectedSub != facts.SubtitleID || !out.CueCovers:
+		return fail("subtitle-mismatch")
+	case !out.CueMatches:
 		return fail("subtitle-mismatch")
 	case facts.SubtitleCue != "" && !strings.Contains(out.CueText, facts.SubtitleCue):
 		return fail("subtitle-mismatch")
@@ -238,16 +242,38 @@ func paced(run []frameMark) bool {
 	return last.Time > first.Time && (wall <= 0 || (last.Media-first.Media)*1000 >= minPace*wall)
 }
 
+// baselineText is what a trial's own line says about its before-kill cues.
+func baselineText(reason string) string {
+	if reason == "" {
+		return "measured"
+	}
+	return reason
+}
+
+// subtitleBaselineApart is the not-measured reason when no before-kill
+// baseline was collected. The page says why it has none; without that, an
+// empty set is still only unmeasured, never a mismatch.
+func subtitleBaselineApart(reported string) string {
+	if reported == "no-subtitle-link" || reported == "not-served" {
+		return "subtitle-baseline-" + reported
+	}
+	return "subtitle-baseline-empty"
+}
+
 // readResume fills the stall after the kill from the frame that ends it:
 // its time and media time, the sound tracks enabled and the audio decoded
 // then and up to 3 s later, and the cue covering its media time after the
-// takeover, matched against the cue before the kill.
+// takeover, matched against the cue before the kill. With no before-kill
+// cues that comparison is not measured, never a mismatch.
 //
 // A stall with no buffer end or no frame step before it cannot tell new
 // film from held film, so it is marked unmeasured and never resumes; a
 // seek or a jump after it is marked too. window is the resume window: a
 // frame presented after the kill plus window never ends the stall.
 func readResume(out *recoverOutcome, window time.Duration) {
+	if len(out.CuesBefore) == 0 {
+		out.CueUnmeasured = subtitleBaselineApart(out.CueBaselineReason)
+	}
 	stall := stallAfterKill(*out)
 	if stall == nil {
 		return
@@ -415,10 +441,10 @@ func runRecoveryGate(ctx context.Context, ref *player, set runOptions, token, ti
 		}
 		fmt.Printf("g3 trial %d: kill issued %s; after it, stalled %+dms, takeover started %+dms, frame resumed %+dms\n",
 			trial, killAt.UTC().Format("15:04:05.000"), stalledMs, takenMs, resumedMs)
-		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue at the resumed frame %t, matching %t; sound enabled %v, picked %s, decoding %t; takeover job %s, unproven %t)\n",
+		fmt.Printf("g3 trial %d: %s %s %dms (drift %dms; least buffer ahead before the kill %.0fms; stalls %d; cue at the resumed frame %t, matching %t, baseline %s; sound enabled %v, picked %s, decoding %t; takeover job %s, unproven %t)\n",
 			trial, result.Kind, result.Reason, result.Ms, result.DriftMs, out.MinAheadMs, len(out.Stalls),
-			out.CueCovers, out.CueMatches, out.AudioLanguages, audioLanguage, out.AudioMeasured && out.AudioAfter > out.AudioAtStall,
-			facts.Takeover.JobID, facts.TakeoverUnproven)
+			out.CueCovers, out.CueMatches, baselineText(out.CueUnmeasured), out.AudioLanguages, audioLanguage,
+			out.AudioMeasured && out.AudioAfter > out.AudioAtStall, facts.Takeover.JobID, facts.TakeoverUnproven)
 	}
 	gate.detail = fmt.Sprintf("kill mode %s; workers declared %d, cpu per worker %s; valid trials %d of %d required; largest drift at resume %d ms; frontier within %v; resume window %v",
 		set.KillMode, set.Workers, set.WorkerCPU, len(gate.samples), recoveryRequired, maxDrift, set.Frontier, set.RecoveryWait)

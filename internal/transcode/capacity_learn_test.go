@@ -31,9 +31,9 @@ import (
 //		Extraction bool // a non-transcode media tool ran at any moment of the window (D-070)
 //		Unreadable bool // the kernel's figures could not be read
 //	}
-//	func startFigure(allotment, ceiling float64) (figure float64, source string) // ceiling 0 is none
+//	func startFigure(allotment, ceiling float64, limited bool) (figure float64, source string) // ceiling 0 is none
 //	func newCapacityEstimator(start float64, source string, lease time.Duration, at time.Time) *capacityEstimator
-//	func (e *capacityEstimator) Observe(s learnSample) (void string) // "", "not_cpu_bound", "paused", "mixed_load" or "unreadable"
+//	func (e *capacityEstimator) Observe(s learnSample) (void string) // "", "not_cpu_bound", "paused", "mixed_load", "unreadable", "provisional_price" or "warm_up"
 //	func (e *capacityEstimator) Tick(at time.Time) (rose bool)       // a timed rise, if one is due
 //	func (e *capacityEstimator) Figure() float64
 //	func (e *capacityEstimator) Source() string // "assumed", "ceiling" or, once a sample has moved it, "learned"
@@ -107,29 +107,71 @@ func wantNear(t *testing.T, what string, got, want, within float64) {
 	}
 }
 
-// The start is the lesser of the CPUs the worker may use, a container limit counted as written, and the optional ceiling
-// (D-064, criteria 4 and 13). A quota is never rounded up: 3.5 is 3.5, not 4.
+// The start is the lesser of the CPUs the worker may use and the optional ceiling (D-064, criteria 4 and 13): a CPU quota
+// whole, counted as written and never rounded up (3.5 is 3.5, not 4), and half the processors without one.
 func TestTheStartFigureIsTheLesserOfTheAllotmentAndTheCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		allotment, ceiling float64
+		limited            bool
 		want               float64
 		source             string
 	}{
-		{"a 3.5 CPU limit starts at half", 3.5, 0, 1.75, "assumed"},
-		{"a limit of 0.4 starts at half", 0.4, 0, 0.2, "assumed"},
-		{"the processors with no ceiling start at half", 4, 0, 2, "assumed"},
-		{"a ceiling below the processors", 8, 3, 3, "ceiling"},
-		{"a fractional ceiling below the processors", 8, 2.7, 2.7, "ceiling"},
-		{"a ceiling above the processors no longer counts as written", 2, 64, 1, "assumed"},
-		{"a ceiling above a fractional limit", 3.5, 8, 1.75, "assumed"},
+		{"a limit of 8 CPUs starts whole", 8, 0, true, 8, "assumed"},
+		{"a limit of 4.5 CPUs starts whole", 4.5, 0, true, 4.5, "assumed"},
+		{"a limit of 0.4 starts whole", 0.4, 0, true, 0.4, "assumed"},
+		{"the processors with no limit start at half", 4, 0, false, 2, "assumed"},
+		{"16 processors with no limit start at half", 16, 0, false, 8, "assumed"},
+		{"a ceiling below the processors", 8, 3, false, 3, "ceiling"},
+		{"a ceiling below a limit", 8, 3, true, 3, "ceiling"},
+		{"a fractional ceiling below a limit", 4.5, 2.7, true, 2.7, "ceiling"},
+		{"a ceiling above the processors no longer counts as written", 2, 64, false, 1, "assumed"},
+		{"a ceiling above a fractional limit", 3.5, 8, true, 3.5, "assumed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, source := startFigure(tc.allotment, tc.ceiling)
+			got, source := startFigure(tc.allotment, tc.ceiling, tc.limited)
 			if got != tc.want || source != tc.source {
-				t.Errorf("startFigure(%v, %v) = %v, %q; want %v, %q", tc.allotment, tc.ceiling, got, source, tc.want, tc.source)
+				t.Errorf("startFigure(%v, %v, %v) = %v, %q; want %v, %q", tc.allotment, tc.ceiling, tc.limited, got, source, tc.want, tc.source)
 			}
 		})
+	}
+}
+
+// A limited worker that starts at its whole quota of 8 and is too slow for it still lowers: a 4K HDR re-encode (3.2) that a
+// slow CPU makes at the i5's 0.88x, its ffmpeg throttled to demand at the quota, lowers the figure to 2.35 on the seventh
+// sample and not the sixth, 21 s of samples after the job's first 15 s.
+func TestALimitedWorkerStartedAtItsWholeQuotaLowersWhenItsJobIsTooSlow(t *testing.T) {
+	start, source := startFigure(8, 0, true)
+	tl := &sampleRun{e: newCapacityEstimator(start, source, defaultLease, learnEpoch), now: learnEpoch}
+	throttled := func(at time.Time) learnSample {
+		return learnSample{At: at, Allotment: 8, Quota: true, Demand: 8, Jobs: []learnJob{jobAt(3.2, i5)}}
+	}
+	tl.feed(6, throttled)
+	if got := tl.e.Figure(); got != 8 {
+		t.Fatalf("six samples moved the figure to %v", got)
+	}
+	tl.feed(1, throttled)
+	wantNear(t, "figure after seven", tl.e.Figure(), heldBy(jobAt(3.2, i5)), 1e-9)
+	if got := tl.e.Source(); got != "learned" {
+		t.Errorf("source %q, want learned", got)
+	}
+}
+
+// A worker that starts at its whole quota learns down as far as one that starts at half: a quota of 16 whose 4K HDR
+// re-encode runs at the i5's 0.88x lowers to 2.35, below the dearest row, not to a quarter of 16 (4.0).
+func TestAWholeQuotaStartLearnsBelowTheDearestRow(t *testing.T) {
+	w := &Worker{Kernel: &fakeKernel{cpus: 16, bound: boundQuota}}
+	w.initCapacity()
+	tl := &sampleRun{e: w.capacity.estimator, now: learnEpoch}
+	tl.feed(samplesToLower, func(at time.Time) learnSample {
+		return learnSample{At: at, Allotment: 16, Quota: true, Demand: 16, Jobs: []learnJob{jobAt(3.2, i5)}}
+	})
+	if got := tl.e.Figure(); got >= dearestRow {
+		t.Fatalf("figure %v, want under the dearest row %v", got, dearestRow)
+	}
+	wantNear(t, "figure", tl.e.Figure(), heldBy(jobAt(3.2, i5)), 1e-9)
+	if got := w.least(); got != 2 {
+		t.Errorf("floor %v, want 2: a quarter of the half start", got)
 	}
 }
 
@@ -229,7 +271,7 @@ func TestASampleIsVoidForAPausedJobAYoungOrEndedJobAndAFallback(t *testing.T) {
 			young := jobAt(3.2, i5)
 			young.Age = 14 * time.Second
 			return starvedSample(at, young)
-		}, "mixed_load"},
+		}, "warm_up"},
 		{"a job that ended in the window", func(at time.Time) learnSample {
 			s := starvedSample(at, jobAt(3.2, i5))
 			s.JobEnded = true

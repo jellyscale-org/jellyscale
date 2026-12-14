@@ -719,8 +719,34 @@ func (api *Client) tvPoll(ctx context.Context, started tvStarted, verifier strin
 			}
 		case http.StatusUnauthorized:
 			return "", true, nil
+		case http.StatusBadGateway:
+			// A proxy's 502 while an api restarts is not the code ending:
+			// keep collecting it while the code is still valid.
+			if err := waitForCode(ctx, started.ExpiresAt, pollAfter); err != nil {
+				return "", false, fmt.Errorf("collecting the TV sign-in: status %d (%s) while the code was pending: %w", got.Status, got.Reason, err)
+			}
 		default:
 			return "", false, fmt.Errorf("collecting the TV sign-in: status %d (%s)", got.Status, got.Reason)
 		}
+	}
+}
+
+// waitForCode waits pollAfter, or fails when the run or the code runs out,
+// whichever comes first. The code's own end is the expiresAt it was given
+// with; a proxy answering 502 for longer than that cannot keep it alive.
+func waitForCode(ctx context.Context, expiresAt string, pollAfter time.Duration) error {
+	waitCtx := ctx
+	cancel := func() {}
+	if expires, err := time.Parse(time.RFC3339Nano, expiresAt); err == nil {
+		waitCtx, cancel = context.WithDeadline(ctx, expires)
+	}
+	defer cancel()
+	timer := time.NewTimer(pollAfter)
+	defer timer.Stop()
+	select {
+	case <-waitCtx.Done():
+		return waitCtx.Err()
+	case <-timer.C:
+		return nil
 	}
 }

@@ -74,6 +74,11 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	}
 	names := deploy.segmentNames(first)
 	deploy.waitForSegments(first, names, len(names)-1)
+	// A second job can still be running after every segment is stored; a Play
+	// while it holds the worker's cores is refused instead of reusing the film.
+	servertest.WaitUntil(t, "the first conversion's jobs to finish", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued','running')`) == 0
+	})
 
 	queued := deploy.recordsFor(jobQueued, first.ID)
 	if len(queued) == 0 || queued[0]["spec"] != cause[0]["spec"] {
@@ -126,6 +131,10 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy.waitForSegments(behind, deploy.segmentNames(behind), 6)
 	deploy.worker.Terminate()
 	deploy.reportedLive(behind.ID, 0)
+	// The worker may store one more piece after waitForSegments sees the sixth,
+	// so the reports below take their positions from the made frontier it did
+	// store, not from a literal that assumes exactly six pieces.
+	made := deploy.madeMsOf(behind.ID)
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, behind.ID)
 	// The first report more than the slack behind warns while the playback is
 	// still live and buffered; later buffered reports behind warn nothing more.
@@ -148,8 +157,9 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 		t.Fatalf("%d falling-behind records after falling behind afresh, want two", len(got))
 	}
 	// Under the window ahead the next report ends the playback, and warns again.
-	if got := deploy.report(deploy.credential, behind.ID, 6_000); got.status != http.StatusGone {
-		t.Fatalf("report at 6000 ms: %d %s, want the playback ended", got.status, got.body)
+	endAt := made - 12_000
+	if got := deploy.report(deploy.credential, behind.ID, endAt); got.status != http.StatusGone {
+		t.Fatalf("report at %d ms: %d %s, want the playback ended", endAt, got.status, got.body)
 	}
 	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 3 {
 		t.Fatalf("%d falling-behind records when the playback ended, want the two live warnings and the ending one", len(got))

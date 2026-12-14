@@ -9,9 +9,9 @@ on:
   # The merge queue tests each pull request on top of main and what is queued
   # before it; the required checks must report there too.
   merge_group:
-  # The whole of every tier on main once a day, so that what a merge group left out of
-  # the engine's shards is found within a day (test/changes.sh). A red run is fixed on
-  # main before a new task is built (AGENTS.md), and reported in an issue (ci-red).
+  # The whole of every tier on main once a day, including what push does not run:
+  # the browser tier (test/changes.sh). A red run is fixed on main before a new task
+  # is built (AGENTS.md), and reported in an issue (ci-red).
   schedule:
     - cron: "23 2 * * *"
 
@@ -44,7 +44,7 @@ concurrency:
 # shard blocks every change: the advisory rule ended once the server sent what the engine
 # makes to viewers (AGENTS.md). The steps below that read an "advisory:" line from
 # test/changes.sh are kept for a rule like it; none is given now. The job ci-red still
-# opens or comments on an issue for a red daily run.
+# opens or comments on an issue for a red push or daily run.
 #
 # browser is the last job of a smaller fan-out: its two jobs (the "browser run" jobs, one for
 # each of Chromium and Firefox) run Go tests that drive the browser (test/browser.sh), and the
@@ -60,10 +60,9 @@ concurrency:
 # nothing the video engine depends on runs the shards of rest and not the twelve that hold
 # the engine's tests. test/changes.sh decides all of it. A change with only documents
 # skips lint-and-unit too: it is not tested in CI. That is safe because neither the application nor
-# its tests read documents. The daily run on main runs everything. A push to main was
-# tested in its merge group (and the daily run covers what that left out): it runs
-# lint-and-unit and refills the cache of the shards' packages, which only main's scope
-# shares with every branch.
+# its tests read documents. A push to main runs lint-and-unit, the integration shards
+# on what landed, and refills the cache of the shards' packages, which only main's scope
+# shares with every branch. The daily run runs everything, including the browser tier.
 jobs:
   changes:
     runs-on: ubuntu-24.04
@@ -109,9 +108,14 @@ jobs:
             if [[ $kind == untested ]]; then
               code=false why="only documents changed"
             fi ;;
-          push) code=false why="a push to main, tested in its merge group" ;;
+          push) why="a push to main: the integration shards run on what landed" ;;
           esac
           browser=$code browser_why=$why
+          # What landed is already browser-tested in the daily run; only its integration
+          # tier needs a second, immediate run on main.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            browser=false browser_why="a push to main: the browser tier runs in the daily run"
+          fi
           # The engine's shards run unless the script said, in so many words, to skip them.
           engine=true
           [[ $engine_why != skip:* ]] || engine=false
@@ -566,15 +570,16 @@ jobs:
         run: bash test/check-browsers.sh records chromium firefox
 
   # Nothing red passes silently (AGENTS.md): an engine shard that integration let pass as
-  # advisory, and a red daily run, open the issue below or comment on it while it is open, naming
-  # the run and the tests that failed. Not from a fork's pull request.
+  # advisory, and a red push or daily run, open the issue below or comment on it while it is
+  # open, naming the run and the tests that failed. Not from a fork's pull request.
   ci-red:
     needs: [changes, lint-and-unit, integration-shard, integration, browser]
     if: >-
       always()
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && (needs.integration.outputs.advisory != ''
-        || (github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))))
+        || ((github.event_name == 'schedule' || github.event_name == 'push')
+        && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -593,6 +598,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           RESULTS: "lint-and-unit ${{ needs.lint-and-unit.result }}, integration ${{ needs.integration.result }}, browser ${{ needs.browser.result }}"
         run: |
+          # Keep this title: it is how one issue is found and updated, not opened twice.
           title="CI: a red engine shard or daily run"
           where="$GITHUB_EVENT_NAME on $GITHUB_REF_NAME"
           [ -z "$PR" ] || where="pull request #$PR"
@@ -600,7 +606,7 @@ jobs:
             if [ -n "$ADVISORY" ]; then
               echo "Red engine shards, advisory so not blocking, in $where (it touches nothing under internal/transcode/): $ADVISORY."
             else
-              echo "The daily run on main is red: $RESULTS."
+              echo "The $GITHUB_EVENT_NAME run on main is red: $RESULTS."
             fi
             echo
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT (commit $GITHUB_SHA)"

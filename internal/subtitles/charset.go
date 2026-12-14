@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/saintfish/chardet"
+	"github.com/levmv/chardet"
 	"golang.org/x/text/encoding/ianaindex"
 	xunicode "golang.org/x/text/encoding/unicode"
 	xlanguage "golang.org/x/text/language"
@@ -26,13 +26,13 @@ const tieMargin = 10
 // a file unreadable; ffmpeg copes with them as it does in UTF-8.
 //
 // This is a guess, and chardet is wrong for some files; the remedy is to
-// convert the file to UTF-8 (docs/subtitles.md: Subtitle files and fonts beside the film).
+// convert the file to UTF-8 (docs/engine/subtitles.md: Subtitle files beside a film).
 func legacyText(data []byte, language string) (text []byte, ok bool) {
 	ranked, err := chardet.NewTextDetector().DetectAll(data)
 	if err != nil {
 		return nil, false
 	}
-	// DetectAll orders equal confidences by which goroutine finished first. The
+	// Equal confidences are ordered here as well as in the detector: the
 	// Windows set goes first because it holds the ISO one's letters and more.
 	slices.SortStableFunc(ranked, func(a, b chardet.Result) int {
 		if a.Confidence != b.Confidence {

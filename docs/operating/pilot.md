@@ -86,7 +86,7 @@ leaves the same marks and depends on neither.
 | `--resume-title NAME` | The resume gate's film (default: `--direct`). |
 | `--privacy-title NAME` | The probes' film (default: `--direct`). |
 | `--films-dir DIR` | The originals' folder, hashed before and after; G2 identifies its films by it. |
-| `--log FILE` | A server log to scan for leaks; may repeat. |
+| `--log FILE` | A server log; may repeat. On a deployment give each worker pod's file as `worker-a=FILE` so its lines are credited to that worker. |
 | `--timeout DUR` | One start's bound; past it, the start failed. |
 | `--allow-not-run` | Exit zero despite not-run gates or checks (a miss or failure still exits non-zero). |
 | `--sign-in-wait DUR` | How long to wait for a TV approval. |
@@ -158,11 +158,38 @@ the run.
 Run once per worker count, `--workers 1` and `--workers 2`, against fresh
 deployments (made film is warm), and hand the first run's `results.json` to
 the second with `--baseline-results`. The runner refuses a baseline of other
-settings (the player page, step, start bound, hold and `--max-streams`),
-network class, host (a digest of its CPU model and count), worker or client
-caps before it measures, and calls a run **incomparable** when the films'
-content, the streams' quality or the engine output version differ. A field
-either run could not establish (unknown or undeclared) never matches. The
+settings (the player page, step, start bound, hold and `--max-streams`) or
+network class before it measures, and calls a run **incomparable** when the
+streams' quality or the engine output version differ. Two loopback runs must
+also share the host (a digest of its CPU model and count), the worker and
+client caps and the films' content digest, and a field either run could not
+establish (unknown or undeclared) never matches. Two runs against the same
+kind of deployment target instead compare settings, network class, the
+films' description, quality and engine output, and report the rest — host,
+worker caps, an undeclared client cap and the content digest of fresh cold
+copies — as not compared, so a deployment ratio is taken with its limits
+stated, each with its reason; the network is a class, never the address, so
+its being the same deployment is the operator's to give. The films played
+must still be uniform — one description across every stream, or the run is
+invalid — so a one-worker run that reached fewer films than a two-worker run
+from the same collection compares on that description; deployments need
+uniform films, as the pilot fixtures are. A count bounded by a machines-busy
+refusal is cpu scaling only when the refusal was for cores and every
+worker's logged capacity reflected its full allotment (a learned figure, or
+cores at or above its processors): an assumed half start or a worker.cores
+ceiling below the processors, a memory or scratch refusal, or missing
+capacity evidence in either run makes the comparison **incomparable** as cpu
+scaling — the ratio still publishes, with the reason stated. The row carries
+the bottleneck kind, the refusal and its cause, and each worker's capacity
+and source as structured fields a later run reads back — a capacity line
+naming no worker (no log label, worker or pod) is missing evidence, since
+which worker it came from cannot be told apart. Collect a deployment's logs
+one file per worker pod (`kubectl logs <pod>` per pod) and give each as
+`--log worker-a=FILE`, `--log worker-b=FILE`, so each pod's capacity lines
+are credited to its worker; a single unlabeled file cannot prove any
+worker's allotment. A baseline written
+before they were recorded is incomparable as cpu scaling for that reason
+alone. The
 row carries both absolute
 counts and two workers against one as a ratio against 1.8×, with workers
 and caps beside every number. A count that reached `--max-streams` is a

@@ -25,14 +25,49 @@ import (
 
 const (
 	audioRate = 48000
-	// An AAC frame is 1024 samples.
-	aacFrame = 1024.0 / audioRate
-	// A restarted audio run begins this many AAC frames early, on the same grid
-	// as a run from the start, so the encoder is warm at the cut.
+	// A restarted audio run begins this many encoder frames early, on the same
+	// grid as a run from the start, so the encoder is warm at the cut.
 	warmupFrames = 4
 	// Keeps timestamps away from zero, where the muxer would clamp negatives.
 	tsOffset = 100
 )
+
+// audioEncode is the codec, channel count and frame size in samples of the
+// sound a spec encodes: AAC stereo by default (1024 samples a frame), or the
+// spec's declared choice for a copied picture (AC-3 and E-AC-3 are 1536).
+func audioEncode(found playback.Spec) (codec string, channels int, frameSamples int64) {
+	codec, channels, frameSamples = "aac", 2, 1024
+	if found.AudioEncode == "" {
+		return codec, channels, frameSamples
+	}
+	codec = found.AudioEncode
+	if found.AudioEncodeChannels > 0 {
+		channels = found.AudioEncodeChannels
+	}
+	if codec == "ac3" || codec == "eac3" {
+		frameSamples = 1536
+	}
+	return codec, channels, frameSamples
+}
+
+// audioDelay is an encoder's priming delay in samples, beyond a whole frame
+// of it: AC-3 and E-AC-3 packets are timestamped 256 samples before the
+// samples they encode, AAC's delay is a whole 1024-sample frame. A restart
+// that measured its grid from an encoder run (audioGrid) seeks that much
+// later, so its packets fall on the run from the start's grid; one that
+// recovered its grid from a stored segment's packets (already muxed) does not.
+func audioDelay(found playback.Spec) int64 {
+	if found.AudioEncode == "ac3" || found.AudioEncode == "eac3" {
+		return 256
+	}
+	return 0
+}
+
+// audioEncodeArgs is audioEncode as ffmpeg arguments, at the spec's bitrate.
+func audioEncodeArgs(found playback.Spec) []string {
+	codec, channels, _ := audioEncode(found)
+	return []string{"-c:a", codec, "-b:a", strconv.FormatInt(found.AudioBitrate, 10), "-ac", strconv.Itoa(channels), "-ar", strconv.Itoa(audioRate)}
+}
 
 // Command builds the ffmpeg run that writes segments start, start+1, ... of a
 // spec into dir as N.m4s, with init.mp4 beside them. The settings are the
@@ -58,7 +93,7 @@ const (
 // which is after the packet of a cue that began earlier and is still showing; so
 // the run opens early enough to read that packet (cueStart), and drops the
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
-func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder) (*exec.Cmd, error) {
+func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode) (*exec.Cmd, error) {
 	seek := float64(start * playback.SegmentSeconds)
 	hasAudio := spec.AudioIndex >= 0
 	copied := spec.AudioCopy != ""
@@ -153,6 +188,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		args = append(args, canvas...)
 	}
 	args = append(args, confined...)
+	// The decode options belong to the film input alone: a second input of the
+	// same file is the sound, which is never decoded on the device.
+	args = append(args, decode.input()...)
 	args = append(args, "-i", input)
 	inputs := 1
 	if hasAudio {
@@ -215,8 +253,11 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 	if spec.ToneMap != "" {
 		picture += "," + playback.ToneMapFilter(spec.ToneMap)
 	}
+	// A GPU-decoded frame arrives in device memory: bring it back and put it in
+	// the format the unchanged filter chain expects before trim or yadif sees it.
+	videoPrefix := decode.filters() + trim
 	if image == nil {
-		args = append(args, "-vf", trim+picture+subtitles+",format=yuv420p")
+		args = append(args, "-vf", videoPrefix+picture+subtitles+",format=yuv420p")
 	} else {
 		// eof_action=pass lets the video go on when the track's packets end,
 		// as they do before the film does. fast_bilinear avoids libswscale's
@@ -227,7 +268,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 			track = fmt.Sprintf("%d:0", inputs)
 		}
 		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]",
-			trim, picture, track, spec.Width, spec.Height), "-map", "[o]")
+			videoPrefix, picture, track, spec.Width, spec.Height), "-map", "[o]")
 	}
 	args = append(args, videoArgsAtLevel(enc.videoArgs, spec.Level)...)
 	args = append(args,
@@ -246,7 +287,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		// box into the H.264 stream, which Chrome then won't play.
 		args = append(args, "-c:a", "copy")
 	} else if hasAudio {
-		args = append(args, "-c:a", "aac", "-b:a", strconv.FormatInt(spec.AudioBitrate, 10), "-ac", "2", "-ar", strconv.Itoa(audioRate))
+		args = append(args, audioEncodeArgs(spec)...)
 	}
 	if drop != "" {
 		args = append(args, "-bsf:a", drop)
@@ -322,9 +363,10 @@ func boundaryFrame(seconds, frameDuration float64) int64 {
 	return n
 }
 
-// audioGrid is the time, in samples, of the first AAC packet a run from the
-// start of the film makes for the audio track: the packets of every run fall
-// at that time plus whole frames of 1024 samples. Only a prefix of the track is
+// audioGrid is the time, in samples, of the first encoded packet a run from
+// the start of the film makes for the audio track: the packets of every run
+// fall at that time plus whole frames of the encoder's frame size. Only a
+// prefix of the track is
 // encoded: two frames, because a track whose decoder loses its first frames (a
 // damaged head, as DTS-HD MA 5.1 can have) makes no packet from one. The first
 // packet is the grid's. The prefix is read the way the run from the start opens it:
@@ -332,8 +374,7 @@ func boundaryFrame(seconds, frameDuration float64) int64 {
 // starts a little early.
 func audioGrid(ctx context.Context, input string, spec playback.Spec, before ...string) (int64, error) {
 	args := slices.Concat([]string{"-nostdin", "-v", "error", "-copyts", "-ss", seconds(0)}, before, []string{"-i", input})
-	res, err := mediatool.Run(ctx, "ffmpeg", append(args, "-map", "0:"+strconv.Itoa(spec.AudioIndex),
-		"-frames:a", "2", "-c:a", "aac", "-b:a", strconv.FormatInt(spec.AudioBitrate, 10), "-ac", "2", "-ar", strconv.Itoa(audioRate), "-f", "framecrc", "-"), mediatool.Options{OfTranscode: true})
+	res, err := mediatool.Run(ctx, "ffmpeg", append(args, slices.Concat([]string{"-map", "0:" + strconv.Itoa(spec.AudioIndex), "-frames:a", "2"}, audioEncodeArgs(spec), []string{"-f", "framecrc", "-"})...), mediatool.Options{OfTranscode: true})
 	if err != nil {
 		var failed *mediatool.Error
 		if errors.As(err, &failed) && failed.Output != "" {
@@ -410,19 +451,22 @@ func aacCut(reorder int, base, frameDuration, keyframe float64, grid int64) (see
 	// taken off; a source that doesn't start on a frame boundary would
 	// otherwise be off by a fraction of a frame, enough to move the cut by
 	// an audio packet.
-	return aacCutAt((math.Round(keyframe/frameDuration)-float64(reorder))*frameDuration, base, grid)
+	return aacCutAt((math.Round(keyframe/frameDuration)-float64(reorder))*frameDuration, base, grid, 1024, 0)
 }
 
-// aacCutAt is aacCut for the time (seconds on the source's clock) at which the muxer cuts the audio.
-func aacCutAt(cut, base float64, grid int64) (seek float64, first int64) {
+// aacCutAt is aacCut, for a frame of frameSamples samples and an encoder
+// priming delay of seekShift samples past a whole frame, for the time
+// (seconds on the source's clock) at which the muxer cuts the audio.
+func aacCutAt(cut, base float64, grid, frameSamples, seekShift int64) (seek float64, first int64) {
 	// The grid's phase on the file's own clock, which is what -ss counts.
 	phase := float64(grid) - base*audioRate
 	cut -= base
+	frame := float64(frameSamples)
 	// The run starts warmupFrames before the cut: the encoder emits nothing
 	// for a frame's worth, and the delay is more than a frame of 12.5 fps.
-	firstFrame := max(int(math.Floor((cut*audioRate-phase)/1024+1e-9))-warmupFrames, int(math.Ceil(-phase/1024)))
-	seek = (float64(firstFrame)*1024 + phase) / audioRate
-	return seek, int64(math.Ceil((cut*audioRate-phase)/1024-1e-6))*1024 + grid
+	firstFrame := max(int(math.Floor((cut*audioRate-phase)/frame+1e-9))-warmupFrames, int(math.Ceil(-phase/frame)))
+	seek = (float64(firstFrame)*frame + phase + float64(seekShift)) / audioRate
+	return seek, int64(math.Ceil((cut*audioRate-phase)/frame-1e-6))*frameSamples + grid
 }
 
 // copyReadRate is how many times the film's speed a copy reads its input.
@@ -446,8 +490,8 @@ var copyReadRate = "5"
 //
 // video and audio say where in the source's clock (seconds) to begin, or are
 // negative to begin at the start of the file. A run for segment N begins at
-// the keyframe before it and its audio two seconds early, on the same AAC
-// frame grid as a run from the start. A copied audio is the source's own packets
+// the keyframe before it and its audio two seconds early, on the same
+// encoder frame grid as a run from the start. A copied audio is the source's own packets
 // and needs no grid or warm-up: it comes from the video's input and so begins at the video's cut. The video then reaches segment N's
 // keyframe as it would in a run from the start, with the same decode time,
 // and the audio is warm and whole by then, with no need to know which packet
@@ -523,9 +567,9 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 		case restart:
 			var grid int64
 			if sent >= 0 {
-				// sent is the previous stored segment's last AAC packet plus 1 ms
+				// sent is the previous stored segment's last packet plus 1 ms
 				// (soundEndOf); recover that packet's exact sample grid so the
-				// fallback follows on without a 256-sample AC-3 seek shift.
+				// fallback follows on from it.
 				grid = int64(math.Round((sent - 0.001) * audioRate))
 			} else {
 				var err error
@@ -534,14 +578,24 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 					return nil, err
 				}
 			}
-			seek, first := aacCutAt(soundCut, base, grid)
+			_, _, frameSamples := audioEncode(spec)
+			seek, first := aacCutAt(soundCut, base, grid, frameSamples, audioDelay(spec))
 			args = append(args, "-ss", seconds(seek))
 			drop = fmt.Sprintf("noise=drop=lt(pts\\,%d)", first)
 		case hdr || (recode && codec == "av1"):
 			// The run from the start opens the track as audioGrid does, so that its packets are on the grid a restart cuts on.
 			args = append(args, "-ss", seconds(0))
 		case audio >= 0:
-			args = append(args, "-ss", seconds(math.Floor(max(audio-base, 0)/aacFrame)*aacFrame))
+			// A copy's restart seeks floored to a frame from the file's start.
+			// Seeking on the measured encoder grid instead (as a fallback's
+			// restart does, where packets are dropped at a cut) aligns the
+			// content partition but leaves the muxed packet times 240 samples
+			// (5 ms) from a run from the start's, the muxer's priming residue
+			// on E-AC-3; the floor's own error is the source clock's rounding,
+			// about a millisecond on Matroska.
+			_, _, frameSamples := audioEncode(spec)
+			frameDuration := float64(frameSamples) / audioRate
+			args = append(args, "-ss", seconds(math.Floor(max(audio-base, 0)/frameDuration)*frameDuration))
 		}
 		args = append(args, rate...)
 		args = append(args, confined...)
@@ -579,8 +633,8 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	if hasAudio && both {
 		args = append(args, "-map", "0:"+strconv.Itoa(spec.AudioIndex), "-c:a", "copy")
 	} else if hasAudio {
-		args = append(args, "-map", "1:"+strconv.Itoa(spec.AudioIndex),
-			"-c:a", "aac", "-b:a", strconv.FormatInt(spec.AudioBitrate, 10), "-ac", "2", "-ar", strconv.Itoa(audioRate))
+		args = append(args, "-map", "1:"+strconv.Itoa(spec.AudioIndex))
+		args = append(args, audioEncodeArgs(spec)...)
 	}
 	if drop != "" {
 		args = append(args, "-bsf:a", drop)
