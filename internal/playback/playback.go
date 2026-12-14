@@ -104,6 +104,16 @@ type Service struct {
 	// failWriteWait.
 	FailureRetry     <-chan time.Time
 	FailureWriteWait time.Duration
+	// WorkerAlive replaces the check for a worker that can deliver a WebVTT
+	// link; nil uses transcode.WorkerAlive against Pool.
+	WorkerAlive func(context.Context) (bool, error)
+}
+
+func (service *Service) workerAlive(ctx context.Context) (bool, error) {
+	if service.WorkerAlive != nil {
+		return service.WorkerAlive(ctx)
+	}
+	return transcode.WorkerAlive(ctx, service.Pool)
 }
 
 // liveSQL is the one condition that says a playback is live: it has no end and

@@ -18,7 +18,6 @@ import (
 	"jellyscale/internal/media"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
-	"jellyscale/internal/transcode"
 )
 
 // Who starts a playback: People's device and profile.
@@ -34,8 +33,11 @@ type Request struct {
 	Versions                      []collection.Version
 	VersionID                     string // "" when none was named.
 	AudioTrackID, SubtitleTrackID *string
-	StartMs                       *int64
-	Device                        Device
+	// PreferredAudioLanguage, PreferredSubtitleLanguage are soft hints from
+	// the app, never picks: an unmet one leaves Play exactly as it was.
+	PreferredAudioLanguage, PreferredSubtitleLanguage string
+	StartMs                                           *int64
+	Device                                            Device
 	// MaxBitrate is the viewer's cap on the media delivered, in bits per
 	// second; 0 for none. Only a re-encode holds a rate ceiling, so a capped
 	// Play is always one, or refused.
@@ -180,6 +182,7 @@ type candidate struct {
 	conversion *conversion
 	picks      trackPicks
 	webVTT     *int
+	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
@@ -216,11 +219,13 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 		start = min(start, fileStart+*length)
 	}
 	if chosen.webVTT != nil {
-		alive, err := transcode.WorkerAlive(ctx, service.Pool)
-		if err != nil {
-			return Started{}, err
-		}
-		if !alive {
+		alive, err := service.workerAlive(ctx)
+		noDelivery := !alive || err != nil
+		if noDelivery && chosen.hintWebVTT {
+			// A hint never refuses: without a worker, or with its liveness
+			// unreadable, the subtitle hint is simply unmet.
+			chosen.clearHintSubtitle()
+		} else if noDelivery {
 			all = []candidate{{version: chosen.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, CannotConvertNow
 		}
@@ -287,6 +292,9 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	var all []candidate
 	for _, version := range request.Versions {
 		each := assess(request, version, copies)
+		if each.refusal == "" && request.MaxBitrate == 0 {
+			softPicks(request, &each)
+		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
 			if err := service.capped(ctx, who, request, &each); err != nil {
 				return nil, err

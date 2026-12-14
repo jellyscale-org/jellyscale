@@ -75,6 +75,7 @@ Generated documentation of the published contract: every reason, action and oper
 | findTvApproval | GET | /api/{version}/tv-approvals/{code} | signed-in-device | not-signed-in, wrong-origin, cannot-approve, code-ended, too-many-codes, version-not-served, unavailable, failed | - |
 | finishTvSignIn | POST | /api/{version}/tv-sign-ins/finish | anyone-with-address | invalid-request, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
 | finishWebSignIn | POST | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, sign-in-ended, account-off, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
+| getLanguagePreferences | GET | /api/{version}/preferences/languages | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | getPicture | GET | /api/stream/{version}/pictures/{titleId}/{kind}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
 | getPlaybackFile | GET | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | getPlaybackPlaylist | GET | /api/stream/{version}/playbacks/{link}/main.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
@@ -93,11 +94,12 @@ Generated documentation of the published contract: every reason, action and oper
 | listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | signIn | GET | /api/{version}/sign-in | anyone-with-address | invalid-request, provider-unavailable, version-not-served, unavailable, failed | - |
 | signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed | - |
 | signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | signOutDevice | DELETE | /api/{version}/devices/{id} | signed-in-device | not-signed-in, wrong-origin, device-not-found, version-not-served, unavailable, failed | - |
-| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.cannotPlay.picture, audioTrackId, subtitleTrackId, maxBitrate |
+| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.cannotPlay.picture, audioTrackId, subtitleTrackId, preferredAudioLanguage, preferredSubtitleLanguage, maxBitrate |
 | startTvSignIn | POST | /api/{version}/tv-sign-ins | anyone-with-address | invalid-request, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
 | webSignIn | GET | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, provider-unavailable, version-not-served, unavailable, failed | proveFor |
 
