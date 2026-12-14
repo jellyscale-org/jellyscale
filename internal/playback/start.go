@@ -307,7 +307,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			if converted != nil {
 				each.refusal, each.conversion = "", converted
 				if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
-					!request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+					!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
 					each.refusal = TrackUnavailable
 				}
 				each.offerWebVTT()

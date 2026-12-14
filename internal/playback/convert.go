@@ -14,13 +14,66 @@ import (
 	"jellyscale/internal/transcode"
 )
 
-// convertedAudioBitrate is what converted sound is encoded at: stereo AAC.
+// convertedAudioBitrate is what stereo AAC is encoded at, the fallback when
+// no declared surround format takes the sound. Surround is encoded at the
+// rate its codec is given for 5.1: 640 kbit/s for E-AC-3 and AC-3 (AC-3's
+// ceiling, and the rate Netflix measured as perceptually transparent for
+// 5.1 Dolby Digital Plus), 384 kbit/s for AAC.
 const (
 	convertedAudioBitrate  = 192_000
 	convertedAudioChannels = 2
+	surroundBitrate        = 640_000
+	aacSurroundBitrate     = 384_000
 	// ticksPerMs is the keyframe index's clock against the version's.
 	ticksPerMs = 10_000
 )
+
+// convertedSound is the sound a copied picture's converted track is encoded
+// to: the first format the device declared over HLS that takes the sound's
+// channels, in the order E-AC-3, AC-3, then AAC with six or more channels
+// when the source and the declaration both have them. A codec is taken only
+// when the device declared it with at least the channels it will be encoded
+// with, which is the source's count capped at six: fewer keeps its count
+// (no upmix), 7.1 is downmixed to 5.1. Nothing declared takes it, and the
+// sound is stereo AAC, as it was.
+func (device Device) convertedSound(sound collection.Track) (codec string, channels int, bitrate int64) {
+	declared := device.Audio
+	if device.HLS != nil && device.HLS.Audio != nil {
+		declared = device.HLS.Audio
+	}
+	takes := func(want string, count int) bool {
+		return slices.ContainsFunc(declared, func(each AudioCapability) bool {
+			return strings.EqualFold(each.Codec, want) && each.MaxChannels >= count
+		})
+	}
+	if sound.Channels < 1 {
+		return "aac", convertedAudioChannels, convertedAudioBitrate
+	}
+	count := min(sound.Channels, 6)
+	for _, each := range []string{"eac3", "ac3"} {
+		if takes(each, count) {
+			return each, count, convertedBitrate(count)
+		}
+	}
+	if sound.Channels >= 6 && takes("aac", 6) {
+		return "aac", 6, aacSurroundBitrate
+	}
+	return "aac", convertedAudioChannels, convertedAudioBitrate
+}
+
+// convertedBitrate is the rate for a declared E-AC-3 or AC-3 encoding: the
+// 5.1 rate with six channels, stereo's with two, and between for fewer than
+// six channels in between, all standard rates for both codecs.
+func convertedBitrate(channels int) int64 {
+	switch {
+	case channels >= 6:
+		return surroundBitrate
+	case channels <= 2:
+		return convertedAudioBitrate
+	default:
+		return aacSurroundBitrate
+	}
+}
 
 // conversion is how a version plays with its picture as it is and the rest
 // converted: what Making makes, and what the viewer is told.
@@ -77,9 +130,13 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 			"version", version.ID, "why", failure)
 		return nil, nil
 	}
-	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: true,
-		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
 	sound, hasSound := picks.sound(version)
+	encodeCodec, encodeChannels, encodeBitrate := "aac", convertedAudioChannels, int64(convertedAudioBitrate)
+	if hasSound {
+		encodeCodec, encodeChannels, encodeBitrate = device.convertedSound(sound)
+	}
+	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: true,
+		VideoBitrate: spec.Unlimited - encodeBitrate, AudioBitrate: encodeBitrate}
 	if picks.audio.ID != "" {
 		params.AudioIndex = picks.audioIndex
 	}
@@ -92,6 +149,9 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	}
 	if stripsDolbyVision(*picture, shown) {
 		made.StripDolbyVision = true
+	}
+	if hasSound && made.AudioCopy == "" {
+		made.AudioEncode, made.AudioEncodeChannels = encodeCodec, encodeChannels
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		digest: indexDigest(keyframes, end), streamStartMs: keyframes[0] / ticksPerMs, why: []string{},
@@ -116,7 +176,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	}
 	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
 	if made.AudioCopy == "" {
-		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
+		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", encodeCodec, encodeChannels
 		converted.why = append(converted.why, "sound-not-played")
 	}
 	if converted.sound.Channels < sound.Channels {

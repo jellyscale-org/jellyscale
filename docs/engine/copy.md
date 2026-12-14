@@ -66,11 +66,11 @@ Audio is copied, beside a copied or a re-encoded picture, when:
 - the player can be told its codec (AAC LC and HE-AAC, MP3, AC-3, E-AC-3, Opus, FLAC; AAC Main is encoded);
 - it takes no more than a quarter of the bitrate cap, so the picture is not starved. A track of unknown bitrate counts as 6 Mbps.
 
-Otherwise it is encoded to stereo AAC at 192 kbps.
+Otherwise, beside a copied picture, it is encoded to the first format the device declared over HLS that takes its channels, capped at six: E-AC-3, then AC-3 (640 kbps at 5.1, 192 kbps stereo), then AAC at 384 kbps when both the source and the declaration have six or more channels. Fewer channels keeps its count; 7.1 is downmixed to 5.1, the most ffmpeg's E-AC-3 and AC-3 encoders take. Nothing declared takes it, and it is encoded to stereo AAC at 192 kbps, as a re-encoded picture's sound always is.
 
 - **A restart splices the same packets.** From MP4 the audio in each segment is byte-identical. From Matroska the packets are identical and their times can move by under 1 ms, because Matroska stores whole milliseconds. Accepted.
 - **A copy of both streams opens the film once.** A copy whose audio is re-encoded opens it twice, so it reads twice the film's bytes over a whole run.
-- **Cost:** no CPU for audio. A 640 kbps AC3 track in place of 192 kbps AAC adds about 0.45 Mbps per stream and 0.2 GB per stored hour; FLAC up to ten times that.
+- **Cost:** no CPU for copied audio. Encoding converted sound beside a copied picture measured, on a 30 s clip, about 0.5 CPU-seconds per film minute for E-AC-3 and AC-3, 2.5 for AAC 5.1 and 1.2 for stereo AAC; priced in [workers.md](workers.md). A 640 kbps AC3 track in place of 192 kbps AAC adds about 0.45 Mbps per stream and 0.2 GB per stored hour; FLAC up to ten times that.
 - **Not measured:** a device that lists a codec its hardware stutters on at a high bitrate.
 
 ## What a copy costs

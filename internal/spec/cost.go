@@ -29,8 +29,9 @@ var av1Cost = struct{ sdr, sdr4K, toneMap, toneMap4K float64 }{1.2, 1.6, 1.8, 2.
 // MaxHeight lines; a spec stored before the source's height was recorded is
 // priced by its output's.
 func (s Spec) Cost() float64 {
+	extra := s.audioEncodeCost()
 	if s.Copy {
-		return CopyCost
+		return CopyCost + extra
 	}
 	if s.Recode == "av1" {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
@@ -38,20 +39,37 @@ func (s Spec) Cost() float64 {
 		hdr := s.ToneMap != "" || s.HDR != ""
 		switch {
 		case hdr && fourK:
-			return av1Cost.toneMap4K
+			return av1Cost.toneMap4K + extra
 		case hdr:
-			return av1Cost.toneMap
+			return av1Cost.toneMap + extra
 		case fourK:
-			return av1Cost.sdr4K
+			return av1Cost.sdr4K + extra
 		}
-		return av1Cost.sdr
+		return av1Cost.sdr + extra
 	}
 	cost := s.encodeCost()
 	if s.Recode == "hevc" {
 		// The encoder's work follows the output's pixels, which the x264 rows do not.
 		cost += x265Extra * float64(min(s.Width*s.Height, hdPixels)) / hdPixels
 	}
-	return cost
+	return cost + extra
+}
+
+// audioEncodeCost is what encoding converted sound adds to a job, in cores:
+// measured on a 30 s clip with the picture copied, E-AC-3 and AC-3 took about
+// 0.5 CPU-seconds per film minute, AAC 5.1 about 2.5 and stereo AAC about 1.2,
+// which at real time is those numbers over 60, rounded to the hundredth.
+func (s Spec) audioEncodeCost() float64 {
+	switch s.AudioEncode {
+	case "eac3", "ac3":
+		return 0.01
+	case "aac":
+		if s.AudioEncodeChannels >= 6 {
+			return 0.04
+		}
+		return 0.02
+	}
+	return 0
 }
 
 func (s Spec) encodeCost() float64 {
