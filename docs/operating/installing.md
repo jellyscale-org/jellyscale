@@ -177,7 +177,7 @@ components:
   - ../../components/gpu
 ```
 
-The component adds a device request and limit to the worker container and leaves its CPU, memory and scratch settings alone. Check a worker's start-up line and `jellyscale_worker_gpu_decode_profile{profile}` to see what it actually found.
+The component adds a device request and limit to the worker container and leaves its CPU, memory and scratch settings alone. The render node must be readable by the worker's user (UID 1000 in the reference manifests), which the device plugin must arrange. The image includes the free VAAPI driver for Intel on amd64; another vendor needs its own VAAPI driver in the image, or the worker silently takes the CPU path with one info line at start. Check a worker's start-up line and `jellyscale_worker_gpu_decode_profile{profile}` to see what it actually found.
 
 ### Before you install
 

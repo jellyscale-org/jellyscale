@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	playback "jellyscale/internal/spec"
 )
 
 // gpuShim stands in for ffmpeg on PATH. It says which profiles decode and logs
@@ -100,14 +102,11 @@ func TestGPUDiscoveryPartialProfiles(t *testing.T) {
 	if names := got.ProfileNames(); len(names) != 2 || names[0] != "h264" || names[1] != "hevc10" {
 		t.Fatalf("profiles %v, want h264 and hevc10", names)
 	}
-	// A job of the profile that failed, and one of an unknown codec, take the CPU path.
-	if d := got.decodeFor("hevc", 8); d.on() {
+	// The profile that failed takes the CPU path; the one that passed is used.
+	if d := got.decodeFor(DecodeHEVC); d.on() {
 		t.Fatalf("a failed profile was still used: %+v", d)
 	}
-	if d := got.decodeFor("av1", 8); d.on() {
-		t.Fatalf("an unprobed codec was still given a GPU: %+v", d)
-	}
-	if d := got.decodeFor("hevc", 10); d.profile != DecodeHEVC10 || d.device != got.Device {
+	if d := got.decodeFor(DecodeHEVC10); d.profile != DecodeHEVC10 || d.device != got.Device {
 		t.Fatalf("a 10-bit HEVC job was not given the discovered decode: %+v", d)
 	}
 }
@@ -145,10 +144,10 @@ func TestGPUFailureDisablesTheProfile(t *testing.T) {
 	if gpu.disable(DecodeH264) {
 		t.Fatal("a second failure reported another retry")
 	}
-	if d := gpu.decodeFor("h264", 8); d.on() {
+	if d := gpu.decodeFor(DecodeH264); d.on() {
 		t.Fatalf("a disabled profile was still used: %+v", d)
 	}
-	if d := gpu.decodeFor("hevc", 10); d.profile != DecodeHEVC10 {
+	if d := gpu.decodeFor(DecodeHEVC10); d.profile != DecodeHEVC10 {
 		t.Fatal("disabling one profile took another with it")
 	}
 	if names := gpu.ProfileNames(); len(names) != 1 || names[0] != "hevc10" {
@@ -156,35 +155,118 @@ func TestGPUFailureDisablesTheProfile(t *testing.T) {
 	}
 }
 
-func TestWorkerRetriesGPUFailureOnCPU(t *testing.T) {
+func TestWorkerRetriesEveryGPUFailureOnCPU(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
-	decode := w.GPU.decodeFor("h264", 8)
-	if !decode.on() {
-		t.Fatal("the job was not given a GPU decode to fail")
+	// Each failure kind gets a worker of its own: the first failure disables the
+	// profile, so a later one would not retry even if it should.
+	failures := map[string]error{
+		"ffmpeg exited":         ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"},
+		"a stall":               &stallFault{err: errors.New("no segment in 30s")},
+		"an early input end":    errEndedEarly,
+		"no segment was made":   errors.New("ffmpeg ended without a segment"),
+		"any other job failure": errors.New("the film changed"),
 	}
-	failed := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"}
-	if !w.retryCPU(context.Background(), decode, failed, quiet) {
-		t.Fatal("a failed GPU job was not retried on the CPU")
+	for name, failed := range failures {
+		t.Run(name, func(t *testing.T) {
+			w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
+			decode := w.GPU.decodeFor(DecodeH264)
+			if !decode.on() {
+				t.Fatal("the job was not given a GPU decode to fail")
+			}
+			if !w.retryCPU(context.Background(), decode, failed, quiet) {
+				t.Fatal("a failed GPU job was not retried on the CPU")
+			}
+			// The retry's decode is the CPU path, and so is every later job's.
+			if next := w.GPU.decodeFor(DecodeH264); next.on() {
+				t.Fatalf("the retry would decode on the GPU again: %+v", next)
+			}
+			if w.retryCPU(context.Background(), decode, failed, quiet) {
+				t.Fatal("a second failure retried again")
+			}
+		})
 	}
-	// The retry's decode is the CPU path, and so is every later job's.
-	if next := w.GPU.decodeFor("h264", 8); next.on() {
-		t.Fatalf("the retry would decode on the GPU again: %+v", next)
-	}
-	if w.retryCPU(context.Background(), decode, failed, quiet) {
-		t.Fatal("a second failure retried again")
-	}
-	if w.retryCPU(context.Background(), gpuDecode{}, failed, quiet) {
-		t.Fatal("a CPU job was retried")
-	}
-	if w.retryCPU(context.Background(), decode, errors.New("the film changed"), quiet) {
-		t.Fatal("a non-ffmpeg failure was retried")
-	}
+}
+
+func TestWorkerDoesNotRetryAStoppedOrPreemptedJob(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	failed := ffmpegExit{err: errors.New("exit status 1"), said: "no VAAPI device"}
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
 	other := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
-	if other.retryCPU(stopped, other.GPU.decodeFor("h264", 8), failed, quiet) {
+	if other.retryCPU(stopped, other.GPU.decodeFor(DecodeH264), failed, quiet) {
 		t.Fatal("a stopped job was retried")
+	}
+	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
+	if w.retryCPU(context.Background(), gpuDecode{}, failed, quiet) {
+		t.Fatal("a CPU job was retried")
+	}
+	if w.retryCPU(context.Background(), w.GPU.decodeFor(DecodeH264), errHelperLeft, quiet) {
+		t.Fatal("a preempted helper was retried")
+	}
+	if w.retryCPU(context.Background(), w.GPU.decodeFor(DecodeH264), nil, quiet) {
+		t.Fatal("a job that did not fail was retried")
+	}
+}
+
+// Only the shapes whose byte parity was measured go to the GPU. A driver that
+// reports a profile can still fail our hwdownload format pair on another
+// chroma layout or depth, and ffmpeg exits 0 while the bytes differ.
+func TestSourceProfileOnlyUsesProvedShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, codec, profile string
+		depth                int
+		want                 DecodeProfile
+	}{
+		{"H.264 High 8-bit", "h264", "High", 8, DecodeH264},
+		{"HEVC Main 8-bit", "hevc", "Main", 8, DecodeHEVC},
+		{"HEVC Main 10 10-bit", "hevc", "Main 10", 10, DecodeHEVC10},
+		{"H.264 High 10", "h264", "High 10", 10, ""},
+		{"H.264 High 4:2:2", "h264", "High 4:2:2", 8, ""},
+		{"HEVC Main 12", "hevc", "Main 12", 12, ""},
+		{"HEVC Main 4:2:2 10", "hevc", "Main 4:2:2 10", 10, ""},
+		{"HEVC Main 10 at 12 bits", "hevc", "Main 10", 12, ""},
+		{"AV1", "av1", "Main", 8, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			film := playback.Source{Streams: []playback.Stream{{Codec: tc.codec, Profile: tc.profile, BitDepth: tc.depth}}}
+			if got := sourceProfile(film, tc.codec); got != tc.want {
+				t.Fatalf("profile %q, want %q", got, tc.want)
+			}
+			gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC: true, DecodeHEVC10: true}}
+			if got := gpuForJob(gpu, film, tc.codec, 0); (got.profile != "") != (tc.want != "") {
+				t.Fatalf("job decode %+v for a source profile %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A restart seeks with -ss on device frames, which has not been compared with
+// the CPU path on real hardware; it always takes the CPU path.
+func TestGPUIsNotUsedForARestart(t *testing.T) {
+	film := playback.Source{Streams: []playback.Stream{{Codec: "h264", Profile: "High", BitDepth: 8}}}
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	if got := gpuForJob(gpu, film, "h264", 0); !got.on() {
+		t.Fatal("a run from the start did not get the GPU decode")
+	}
+	if got := gpuForJob(gpu, film, "h264", 5); got.on() {
+		t.Fatalf("a restart got a GPU decode: %+v", got)
+	}
+}
+
+// A GPU stall is the device's, not the film's: the job is retried on the CPU.
+func TestGPUStallIsNotCountedAgainstTheFilm(t *testing.T) {
+	w := &Worker{}
+	w.lockEpoch.Store(1)
+	spec := playback.Spec{Item: "item", Source: "source", ETag: "etag", Width: 1920, Height: 1080, Level: 40}
+	job := claimed{Spec: spec, lockEpoch: 1}
+	w.made = map[string]map[int]time.Time{spec.Hash(): {0: time.Now()}}
+	now := time.Now()
+	if counted, _, _, _ := w.stallEvidence(job, 2, nil, gpuDecode{}, 30*time.Second, now); !counted {
+		t.Fatal("the CPU job's stall was not the film's")
+	}
+	decode := gpuDecode{device: "/dev/dri/renderD128", profile: DecodeH264}
+	if counted, _, _, _ := w.stallEvidence(job, 2, nil, decode, 30*time.Second, now); counted {
+		t.Fatal("the GPU job's stall was counted against the film")
 	}
 }
 

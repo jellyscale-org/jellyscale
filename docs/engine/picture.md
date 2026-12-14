@@ -41,7 +41,7 @@ On one cluster's small nodes with Intel integrated graphics (figures for those n
 - A newer integrated GPU (UHD 630) decoded, tone mapped and encoded on the GPU at 3.9 to 5.2 times real time for 0.16 to 0.27 CPU-seconds per second, at 0.97 to 1.47 times x264's bytes for equal quality.
 - **No GPU tone map matched the software picture.** Brightness on one scene: software 18.7; the GPU's video processor 6.5 and 25.6 by driver; OpenCL 13.4.
 - A GPU encoder is a different encoder family, so a stream can't mix it with x264 ([segments.md](segments.md)).
-- **Only decoding is on the GPU.** Where a worker found a usable VAAPI decode profile, the decoded frames are downloaded and go through the same software `yadif`, scale, `zscale`/`tonemap` and x264 chain as a CPU job, with the same spec hash and byte-identical output ([workers.md](workers.md)). The GPU tone maps above are not used, and no GPU encoder is used.
+- **Only decoding is on the GPU.** Where a worker found a usable VAAPI decode profile, the decoded frames are downloaded and go through the same software `yadif`, scale, `zscale`/`tonemap` and x264 chain as a CPU job, with the same spec hash ([workers.md](workers.md)). Byte identity against the CPU path was measured from a film's start only; a restart takes the CPU path until its seek is compared on real hardware. The GPU tone maps above are not used, and no GPU encoder is used.
 
 ## Readings
 

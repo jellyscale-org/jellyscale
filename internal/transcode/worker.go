@@ -1210,7 +1210,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					if job.Spec.Level > 0 {
 						// Only a re-encode made for a device is counted against a
 						// film at a place on the version's clock.
-						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, orDefault(w.Stall, 30*time.Second), now)
+						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, decode, orDefault(w.Stall, 30*time.Second), now)
 					}
 					kind := "a copy"
 					switch {
@@ -1243,7 +1243,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
-	decode := w.GPU.decodeFor(job.Spec.SourceCodec, sourceDepth(film, job.Spec.SourceCodec))
+	decode := gpuForJob(w.GPU, film, job.Spec.SourceCodec, job.Start)
 	err = run(job.Start, decode)
 	if w.retryCPU(ctx, decode, err, log) {
 		err = run(job.Start, gpuDecode{})
