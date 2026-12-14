@@ -54,6 +54,8 @@ func TestAPlayWaitsForJoiningCapacityAndAnswersByWhatItFinds(t *testing.T) {
 			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true), joiningAdmission(spec.NoWorkerWithFreeCores, true), admitted}, "", 4},
 		{"a join that gives up is refused by its new reason",
 			[]transcode.Admission{joiningAdmission(spec.NoWorkerWithFreeCores, true), joiningAdmission(spec.NoWorkerHoldsIt, false)}, spec.NoWorkerHoldsIt, 3},
+		{"no current machine holds it and a worker's capacity is unknown",
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerHoldsIt, true)}, spec.NoWorkerHoldsIt, 1},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			script := &admissionScript{answers: each.answers}
@@ -112,7 +114,9 @@ func TestAJoiningCapacityRefusalIsMachinesBusyWithRetry(t *testing.T) {
 		{"no worker running and none joining", joiningAdmission(spec.NoWorkerRunning, false), CannotConvertNow},
 		{"the wait ran out on a worker of another version", joiningAdmission(spec.NoWorkerOfThisOutputVersion, false), CannotConvertNow},
 		{"no machine could ever hold it", joiningAdmission(spec.NoWorkerHoldsIt, false), MachinesTooSlow},
+		{"no current machine holds it while a worker joins", joiningAdmission(spec.NoWorkerHoldsIt, true), MachinesBusy},
 		{"no worker's budget holds it", joiningAdmission(spec.NoWorkerHasTheMemory, false), CannotConvertNow},
+		{"a remembered failure while a worker joins", joiningAdmission(spec.RememberedFailure, true), CannotConvertNow},
 	} {
 		if got := admissionRefusal(each.answer); got != each.want {
 			t.Errorf("%s: refusal %q, want %q", each.name, got, each.want)

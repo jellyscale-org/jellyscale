@@ -29,8 +29,8 @@ func TestOnlyAPlacementAJoinCanGiveIsWaitedOn(t *testing.T) {
 		{playback.TranscodeStoreMismatch, false},
 		{"", false},
 	} {
-		if got := waitableAdmission(each.reason); got != each.want {
-			t.Errorf("waitableAdmission(%q) = %v, want %v", each.reason, got, each.want)
+		if got := WaitableAdmission(each.reason); got != each.want {
+			t.Errorf("WaitableAdmission(%q) = %v, want %v", each.reason, got, each.want)
 		}
 	}
 }

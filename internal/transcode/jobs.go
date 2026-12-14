@@ -383,7 +383,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 			admission.Reason = playback.NoWorkerOfThisOutputVersion
 			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
 		}
-		admission.Joining = joiningNow && waitableAdmission(admission.Reason)
+		admission.Joining = joiningNow && admission.Reason != ""
 		return admission, nil
 	}
 }

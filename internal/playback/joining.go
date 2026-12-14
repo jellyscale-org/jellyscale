@@ -21,7 +21,7 @@ const (
 func (service *Service) admission(ctx context.Context, check func() (transcode.Admission, error)) (transcode.Admission, error) {
 	for {
 		admission, err := check()
-		if err != nil || !admission.Joining {
+		if err != nil || !admission.Joining || !transcode.WaitableAdmission(admission.Reason) {
 			return admission, err
 		}
 		still, err := service.waitForJoin(ctx, func() (bool, error) {

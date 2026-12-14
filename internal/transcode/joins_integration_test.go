@@ -99,4 +99,18 @@ func TestAdmissionReportsJoiningCapacityUntilItArrives(t *testing.T) {
 	if admitted.Reason != "" || admitted.Joining || admitted.How != AdmittedOnOneWorker {
 		t.Errorf("with capacity arrived: %+v, want admitted on one worker", admitted)
 	}
+
+	// A join is also reported with a refusal that no current machine could
+	// hold: the answer is temporary, since the joining worker's figure is not
+	// known yet. Play turns it into machines-busy with Retry-After.
+	r.exec(t, "UPDATE transcode_nodes SET cores = 1, slots = 1 WHERE id = 'joining'")
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining-too', 'worker', '', $1)`, playback.OutputVersion)
+	short, err := j.Admit(ctx, spec, r.user, "device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if short.Reason != playback.NoWorkerHoldsIt || !short.Joining {
+		t.Errorf("with no current machine and one joining: %+v, want %s and joining", short, playback.NoWorkerHoldsIt)
+	}
 }

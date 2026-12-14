@@ -327,7 +327,7 @@ func (service *Service) admit(ctx context.Context, who Who, converted *conversio
 	}
 	logAdmission(admission, service.Making.SegmentsURI)
 	why := admissionCause(admission.Reason)
-	if admission.Joining && (admission.Reason == spec.NoWorkerRunning || admission.Reason == spec.NoWorkerOfThisOutputVersion) {
+	if admission.Joining && !transcode.WaitableAdmission(admission.Reason) && admissionRefusal(admission) == MachinesBusy {
 		why = capacityJoining
 	}
 	return admissionRefusal(admission), why, nil
@@ -345,6 +345,11 @@ func admissionRefusal(admission transcode.Admission) Refusal {
 			return MachinesBusy
 		}
 	case spec.NoWorkerHoldsIt:
+		if admission.Joining {
+			// No current machine holds it, but one is joining: the answer is
+			// temporary, not machines-too-slow.
+			return MachinesBusy
+		}
 		return MachinesTooSlow
 	}
 	return CannotConvertNow
@@ -362,6 +367,10 @@ func logAdmission(admission transcode.Admission, segmentsURI string) {
 			return
 		}
 	case spec.NoWorkerHoldsIt:
+		if admission.Joining {
+			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+			return
+		}
 		// No worker could hold it alone, and no pair together for a shareable
 		// re-encode, even with nothing else on them: waiting for room would not
 		// help.
