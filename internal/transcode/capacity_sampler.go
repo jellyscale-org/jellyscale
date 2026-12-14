@@ -34,6 +34,7 @@ type capacityLearning struct {
 	// it last did. speed is under mu once the worker runs; the rest is the sampler's.
 	speed, probed float64
 	probeErr      error
+	probeHow      string // How the probe that gave probed ran (probeCPU).
 	probes        bool
 	probedAt      time.Time
 
@@ -64,7 +65,12 @@ func (w *Worker) initCapacity() {
 	// counts it at the reference speed it may not have.
 	if _, source := w.start(); source == sourceAssumed && w.Segments != nil {
 		w.capacity.probes, w.capacity.probedAt = true, time.Now()
-		w.capacity.probed, w.capacity.probeErr = w.kernel().Probe(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr = w.kernel().Probe(ctx)
+		cancel()
+		if w.capacity.probeErr != nil {
+			w.capacity.probed = 0
+		}
 		if w.capacity.probeErr == nil {
 			w.capacity.speed = speedOf(w.capacity.probed)
 		}
@@ -156,28 +162,37 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time) {
 	w.liveMu.Lock()
 	idle := len(w.live) == 0 && now.Sub(w.endedAt) >= reprobeIdle
 	w.liveMu.Unlock()
-	if !idle {
+	if !idle || mediatool.Extracting(speedWindow*time.Second) {
 		return
 	}
 	w.capacity.probedAt = now
-	score, err := w.kernel().Probe(ctx)
+	score, how, err := w.kernel().Probe(ctx)
 	if err != nil {
 		w.Log.Warn("transcode capacity probe failed", "error", err, "kept", w.capacity.probed)
 		return
 	}
+	// A job claimed while the probe ran took CPU beside it, so its reading is slow and would be kept as the lowest.
+	w.liveMu.Lock()
+	disturbed := len(w.live) > 0 || w.endedAt.After(now) || mediatool.Extracting(time.Since(now))
+	w.liveMu.Unlock()
+	if disturbed {
+		w.Log.Info("transcode capacity probe ignored", "probe", score, "kept", w.capacity.probed, "reason", "a job ran beside it")
+		return
+	}
+	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept := w.capacity.probed
-	if kept <= 0 || score < kept {
+	if first || score < kept {
 		kept = score
 	}
-	w.Log.Info("transcode capacity probed", "probe", score, "kept", kept, "speed", speedOf(kept))
+	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedOf(kept))
 	if kept == w.capacity.probed {
 		return
 	}
 	w.capacity.mu.Lock()
-	w.capacity.probed, w.capacity.probeErr, w.capacity.speed = kept, nil, speedOf(kept)
+	w.capacity.probed, w.capacity.probeErr, w.capacity.probeHow, w.capacity.speed = kept, nil, how, speedOf(kept)
 	w.capacity.mu.Unlock()
 	start, _ := w.start()
-	w.capacity.estimator.Restart(start, w.least())
+	w.capacity.estimator.Restart(start, w.least(), first)
 	w.publishCapacity(ctx, now)
 }
 
@@ -284,7 +299,12 @@ func (w *Worker) usedSince(kernel Kernel, ids []int64, pids []int, films []float
 			first = now
 		}
 		seen[id] = first
-		jobs[i].CPU, jobs[i].Film = now.cpu-first.cpu, now.film-first.film
+		// A reused process ID or a film clock that restarted shows less than the first look: count nothing yet.
+		cpu, film := now.cpu-first.cpu, now.film-first.film
+		if cpu <= 0 || film <= 0 {
+			cpu, film = 0, 0
+		}
+		jobs[i].CPU, jobs[i].Film = cpu, film
 	}
 	w.capacity.since = seen
 }

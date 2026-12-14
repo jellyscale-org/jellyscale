@@ -157,16 +157,19 @@ func (e *capacityEstimator) AllowUpTo(most float64) {
 	}
 }
 
-// Restart moves the start up to what a later probe found, and the floor with it: a figure nothing has moved goes there
-// at once, and a lowered one returns to it by time as it would to its start.
-func (e *capacityEstimator) Restart(start, floor float64) {
-	if start <= e.start {
+// Restart moves the start to what a later probe found, and the floor with it: up only, unless first, the first probe
+// that ran after the start's failed, which replaces a start counted at the reference speed either way. A figure nothing
+// has moved goes to the new start at once; a lowered one returns to it by time as it would to its start.
+func (e *capacityEstimator) Restart(start, floor float64, first bool) {
+	if start <= e.start && !first {
 		return
 	}
 	e.start, e.floor = start, floor
-	e.high = max(e.high, start)
-	if !e.moved {
-		e.figure = start
+	switch {
+	case !e.moved:
+		e.figure, e.high = start, start
+	default:
+		e.high = max(e.high, start)
 	}
 }
 

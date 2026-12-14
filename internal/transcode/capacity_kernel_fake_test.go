@@ -27,15 +27,20 @@ type fakeKernel struct {
 	probe    float64
 	probeErr error
 	cpu      map[int]float64
+	// during runs while a probe runs, as a job claimed beside it would.
+	during func()
 }
 
-func (k *fakeKernel) Probe(context.Context) (float64, error) {
+func (k *fakeKernel) Probe(context.Context) (float64, string, error) {
+	if k.during != nil {
+		k.during()
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.probe == 0 {
-		return probeReference, k.probeErr
+		return probeReference, probePinnedPair, k.probeErr
 	}
-	return k.probe, k.probeErr
+	return k.probe, probePinnedPair, k.probeErr
 }
 
 func (k *fakeKernel) CPU(pid int) (float64, bool) {

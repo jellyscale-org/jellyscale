@@ -123,11 +123,11 @@ func TestAReferenceWorkerKeepsItsStartForATypicalFilmAndLowersForAHardOne(t *tes
 
 func TestALaterProbeRaisesTheStartAndAnUnmovedFigureWithIt(t *testing.T) {
 	e := newCapacityEstimator(1.8, sourceAssumed, defaultLease, learnEpoch)
-	e.Restart(1.5, 0.2) // A slower reading never lowers it.
+	e.Restart(1.5, 0.2, false) // A slower reading never lowers it.
 	if e.Figure() != 1.8 {
 		t.Fatalf("a slower probe moved the figure to %v", e.Figure())
 	}
-	e.Restart(2.4, 0.3)
+	e.Restart(2.4, 0.3, false)
 	if e.Figure() != 2.4 || e.floor != 0.3 || e.high != 2.4 {
 		t.Errorf("figure %v floor %v high %v, want 2.4, 0.3 and 2.4", e.Figure(), e.floor, e.high)
 	}
@@ -211,6 +211,12 @@ func TestAJobsCPUAndFilmCountFromWhenItsProcessWasFirstSeen(t *testing.T) {
 	if jobs[0].CPU != 36 || jobs[0].Film != 20 {
 		t.Errorf("after 20 s of film: %+v, want CPU 36 and film 20", jobs[0])
 	}
+	// A reused process ID whose CPU reads less than at the first look counts nothing.
+	kernel.cpu[10] = 3
+	w.usedSince(kernel, []int64{1}, []int{10}, []float64{130}, jobs)
+	if jobs[0].CPU != 0 || jobs[0].Film != 0 {
+		t.Errorf("CPU below the first look: %+v, want nothing counted", jobs[0])
+	}
 	// The next chunk's ffmpeg starts the count again.
 	kernel.cpu[11] = 2
 	w.usedSince(kernel, []int64{1}, []int{11}, []float64{124}, jobs)
@@ -224,4 +230,43 @@ func TestTheProbeSpeedIsNeverAboveOne(t *testing.T) {
 	if got := speedOf(0.2); got != 1 {
 		t.Errorf("a CPU faster than the reference: %v, want 1", got)
 	}
+}
+
+func TestAProbeBesideAJobClaimedWhileItRanIsNotKept(t *testing.T) {
+	for name, during := range map[string]func(w *Worker, now time.Time){
+		"a job that still runs":    func(w *Worker, _ time.Time) { w.live = map[int64]liveJob{1: {}} },
+		"a job that ran and ended": func(w *Worker, now time.Time) { w.endedAt = now.Add(time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			kernel := &fakeKernel{cpus: 3, bound: boundCPUSet, probe: 0.65}
+			w := probedWorker(kernel, &log)
+			w.heldCapacity()
+			now := w.capacity.probedAt.Add(2 * time.Hour)
+			kernel.probe = 1.03 // Slow, because the job took the CPU beside it.
+			kernel.during = func() { during(w, now) }
+			w.reprobe(t.Context(), now)
+			if w.capacity.probed != 0.65 {
+				t.Errorf("kept %v, want 0.65: a reading taken beside a job was kept", w.capacity.probed)
+			}
+			if !strings.Contains(log.String(), "transcode capacity probe ignored") {
+				t.Errorf("the ignored probe is not in the log: %s", log.String())
+			}
+		})
+	}
+}
+
+func TestTheFirstProbeToRunAfterAFailedStartAppliesItsLowerStart(t *testing.T) {
+	kernel := &fakeKernel{cpus: 4, bound: boundQuota, probe: i5Probe, probeErr: errors.New("no ffmpeg")}
+	w := probedWorker(kernel, &bytes.Buffer{})
+	if cores, _ := w.heldCapacity(); cores != 4 {
+		t.Fatalf("start %v after a failed probe, want 4", cores)
+	}
+	kernel.probeErr = nil
+	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour))
+	want := 4 * probeReference / i5Probe
+	wantNear(t, "the figure", w.capacity.estimator.Figure(), want, 1e-9)
+	wantNear(t, "the start", w.capacity.estimator.start, want, 1e-9)
+	wantNear(t, "the timed rise's return", w.capacity.estimator.high, want, 1e-9)
+	wantNear(t, "the floor", w.capacity.estimator.floor, want/2/4, 1e-9)
 }

@@ -105,17 +105,17 @@ func (w *Worker) SayCapacity() {
 	}
 	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment)), "quota", w.quota(), "bound", w.bound()}
 	w.capacity.mu.Lock()
-	probed := w.capacity.probed
+	probed, how, probeErr := w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr
 	w.capacity.mu.Unlock()
 	if probed > 0 {
-		attrs = append(attrs, "speed", w.cpuSpeed(), "probe", probed)
+		attrs = append(attrs, "speed", w.cpuSpeed(), "probe", probed, "how", how)
 	}
 	if note != "" {
 		attrs = append(attrs, "note", note)
 	}
 	w.Log.Info("transcode capacity", attrs...)
-	if w.capacity.probeErr != nil {
-		w.Log.Warn("transcode capacity probe failed", "error", w.capacity.probeErr, "cores", cores,
+	if probeErr != nil {
+		w.Log.Warn("transcode capacity probe failed", "error", probeErr, "cores", cores,
 			"note", "the worker counts each CPU at the reference speed, which overstates a slower CPU, until its jobs show what it holds; the probe needs ffmpeg on PATH")
 	}
 	if w.belowDearest() {

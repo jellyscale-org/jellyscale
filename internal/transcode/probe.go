@@ -22,24 +22,51 @@ const (
 	// load) and 0.45 at 4 (idle siblings), which is why it is pinned to one pair.
 	probeReference = 0.53
 	// probeFrames is the film each process encodes: 4 s at 24 fps, 2 to 4 s of wall time.
-	probeFrames  = 96
-	probeTimeout = 30 * time.Second
+	probeFrames = 96
+	// probeTimeout bounds a probe whose ffmpeg hangs: the worker then starts at the reference speed and says so.
+	probeTimeout = 10 * time.Second
 )
 
-// probeArgs is the probe's ffmpeg: the engine's own x264 settings on a 1080p testsrc2, one thread, nothing written.
+// probeArgs is the probe's ffmpeg: the engine's x264 preset, profile, CRF and x264 parameters on a 1080p testsrc2, one
+// thread, nothing written. The engine's level and bitrate cap are left out: a constant-quality encode of this picture
+// stays under them.
 var probeArgs = []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24",
 	"-frames:v", strconv.Itoa(probeFrames), "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
 	"-profile:v", "high", "-crf", "23", "-threads", "1",
 	"-x264-params", "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000", "-f", "null", "-"}
 
-// probeCPU runs the probe once per CPU in cpus, each process pinned to its CPU by pin (none when pin is nil), and says
-// its CPU-seconds per film-second.
-func probeCPU(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (float64, error) {
+// How a probe ran, as the worker's log says it.
+const (
+	probePinnedPair = "pinned to an SMT sibling pair"
+	probePinnedOne  = "pinned to one CPU without an SMT sibling"
+	probeUnpinned   = "one process, unpinned, because pinning was refused"
+)
+
+// probeCPU runs the probe once per CPU in cpus, each process pinned to its CPU by pin, and says its CPU-seconds per
+// film-second and how it ran. Where pinning is refused, as a cluster's security policy may, it runs one process unpinned
+// instead: alone on a core it reads fast, at worst the reference's speed, which is today's start.
+func probeCPU(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (score float64, how string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	score, pinErr, err := probeRun(ctx, cpus, pin)
+	switch {
+	case pinErr != nil:
+		score, _, err = probeRun(ctx, cpus[:1], nil)
+		return score, probeUnpinned + ": " + pinErr.Error(), err
+	case len(cpus) > 1:
+		return score, probePinnedPair, err
+	}
+	return score, probePinnedOne, err
+}
+
+// probeRun is one run of the probe: a process for each CPU, pinned to it when pin is set. pinErr is a refused pin, which
+// ends the run.
+func probeRun(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (score float64, pinErr, err error) {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	n := len(cpus)
 	used := make([]float64, n)
-	errs := make([]error, n)
+	errs, pinErrs := make([]error, n), make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
@@ -49,9 +76,9 @@ func probeCPU(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (fl
 			}
 			if pin != nil {
 				// Pinned as it starts: the few milliseconds before count with the rest.
-				if errs[i] = pin(cmd.Process.Pid, cpus[i]); errs[i] != nil {
-					cmd.Process.Kill() //nolint:errcheck
-					cmd.Wait()         //nolint:errcheck
+				if pinErrs[i] = pin(cmd.Process.Pid, cpus[i]); pinErrs[i] != nil {
+					cancel()   // The other process would run with an idle sibling: end it too.
+					cmd.Wait() //nolint:errcheck
 					return
 				}
 			}
@@ -62,17 +89,20 @@ func probeCPU(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (fl
 		})
 	}
 	wg.Wait()
+	if pinErr = errors.Join(pinErrs...); pinErr != nil {
+		return 0, pinErr, nil
+	}
 	if err := errors.Join(errs...); err != nil {
-		return 0, fmt.Errorf("the CPU probe's ffmpeg failed: %w", err)
+		return 0, nil, fmt.Errorf("the CPU probe's ffmpeg failed: %w", err)
 	}
 	sum := 0.0
 	for _, seconds := range used {
 		sum += seconds
 	}
 	if sum <= 0 {
-		return 0, errors.New("the CPU probe's ffmpeg used no CPU the system could count")
+		return 0, nil, errors.New("the CPU probe's ffmpeg used no CPU the system could count")
 	}
-	return sum / (float64(n) * probeFrames / 24), nil
+	return sum / (float64(n) * probeFrames / 24), nil, nil
 }
 
 // speedOf is reference cores per CPU from a probe's CPU-seconds per film-second: never above one, so a CPU faster than

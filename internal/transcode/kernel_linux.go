@@ -256,10 +256,10 @@ func (k *osKernel) CPU(pid int) (float64, bool) {
 
 // Probe runs on the first CPU the process may use and its SMT sibling, one process pinned to each, so the pair is
 // saturated as a reference core is; on a CPU whose sibling it may not use, or that has none, on that CPU alone.
-func (k *osKernel) Probe(ctx context.Context) (float64, error) {
+func (k *osKernel) Probe(ctx context.Context) (float64, string, error) {
 	var allowed unix.CPUSet
 	if err := unix.SchedGetaffinity(0, &allowed); err != nil {
-		return 0, fmt.Errorf("reading the CPUs this process may use: %w", err)
+		return 0, "", fmt.Errorf("reading the CPUs this process may use: %w", err)
 	}
 	first := -1
 	for cpu := range 1024 {
@@ -269,7 +269,7 @@ func (k *osKernel) Probe(ctx context.Context) (float64, error) {
 		}
 	}
 	if first < 0 {
-		return 0, errors.New("this process may use no CPU")
+		return 0, "", errors.New("this process may use no CPU")
 	}
 	pins := []int{first}
 	for _, sibling := range cpuList(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", first)) {

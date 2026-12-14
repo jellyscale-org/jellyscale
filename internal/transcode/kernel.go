@@ -25,7 +25,8 @@ type Kernel interface {
 	// Probe is the CPU-seconds per film-second of the probe (probe.go) on one saturated SMT sibling pair of the CPUs the
 	// worker may use. Asked at the worker's start, and again while it is idle, only of a worker whose start is assumed
 	// from its CPUs.
-	Probe(ctx context.Context) (float64, error)
+	// how says how it ran (probeCPU).
+	Probe(ctx context.Context) (score float64, how string, err error)
 	// Memory is the bytes the worker may use: the smallest memory.max of its cgroups; 0 when it has none.
 	Memory() int64
 	// FreeSpace is the bytes free for the worker on the filesystem of dir; 0 when it cannot be read.
@@ -41,6 +42,9 @@ const (
 
 // systemKernel is the kernel of a worker that is given none. It is shared, as the machine is.
 var systemKernel Kernel = &osKernel{}
+
+// SystemKernel is the machine's own kernel, which a worker given none reads; one that wraps it may change what it says.
+func SystemKernel() Kernel { return systemKernel }
 
 func (w *Worker) kernel() Kernel {
 	if w.Kernel != nil {
