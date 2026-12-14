@@ -84,7 +84,7 @@ func probeSaturation(ctx context.Context, ref *player, set runOptions, token str
 		probe.Detail = fmt.Sprintf("reading the log after the probe: %v", err)
 		return probe, []string{tail}
 	}
-	return judgeSaturation(stats, ids, parseLogText(text), markers, set.SaturationHold.Milliseconds()), []string{tail}
+	return judgeSaturation(stats, ids, parseLogText(text), set.SaturationHold.Milliseconds()), []string{tail}
 }
 
 // markerID is a version id no title has, made afresh for each run.
@@ -100,16 +100,20 @@ const endedEarly = 10_000
 
 // judgeSaturation reads one probe run: the page's steps, hold and streams,
 // and the log. The run is the log's records between the server's own lines
-// for the page's two marker Plays (markers[0] before the first stream,
-// markers[1] after the hold and before any playback is ended), read on the
-// server's clock alone. Any broken rule fails the probe; a run that never
-// reached the budget, or whose evidence is short, is not-run with why.
-func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord, markers []string, holdMs int64) check {
+// for the page's two marker Plays (before the first stream and after the
+// hold, before any playback is ended), read on the server's clock alone.
+// Any broken rule fails the probe; a run that never reached the budget, or
+// whose evidence is short, is not-run with why.
+func judgeSaturation(stats sustainStats, titleIDs []string, records []logRecord, holdMs int64) check {
 	var fails, short []string
 	if stats.Reason != "" {
 		short = append(short, "the player never answered ("+sanitizeReason(stats.Reason)+")")
 	}
-	run, why := runWindow(records, markers)
+	markerTitle := ""
+	if len(titleIDs) > 0 {
+		markerTitle = titleIDs[0]
+	}
+	run, why := runWindow(records, markerTitle)
 	if why != "" {
 		short = append(short, why)
 	}
@@ -229,28 +233,34 @@ type timedRecord struct {
 
 // runWindow puts the records the server wrote up to the run's end marker in
 // the order of their times, each marked during the run or before it. The
-// markers are the server's lines for the page's marker Plays, so the window
-// is read on the server's clock alone, whatever the runner's clock says.
-// Logs collected from several machines need those machines' clocks to agree.
-func runWindow(records []logRecord, markers []string) ([]timedRecord, string) {
+// markers are the server's lines for the page's marker Plays: those ask for
+// a version no title has, and the server blanks the asked version in its log,
+// so the refused title and the version-not-found reason identify them. The
+// earliest such line starts the run and the latest ends it, on the server's
+// clock alone, whatever the runner's clock says or the order the log files
+// were read in. Logs collected from several machines need those machines'
+// clocks to agree.
+func runWindow(records []logRecord, markerTitle string) ([]timedRecord, string) {
 	var timed []timedRecord
 	var start, end time.Time
+	found := 0
 	for _, record := range records {
 		at, err := time.Parse(time.RFC3339Nano, record.Fields["time"])
 		if err != nil {
 			return nil, "a log record carries no time the probe can read"
 		}
-		if record.Msg == msgRefused && len(markers) == 2 {
-			switch record.Fields["version"] {
-			case markers[0]:
+		if record.Msg == msgRefused && record.Fields["reason"] == "version-not-found" && record.Fields["title"] == markerTitle {
+			if found == 0 || at.Before(start) {
 				start = at
-			case markers[1]:
+			}
+			if found == 0 || at.After(end) {
 				end = at
 			}
+			found++
 		}
 		timed = append(timed, timedRecord{logRecord: record, at: at})
 	}
-	if start.IsZero() || end.IsZero() {
+	if found < 2 {
 		return nil, "the log holds no line for the run's start or end marker: give the --log of the role that answers Play"
 	}
 	sort.SliceStable(timed, func(first, second int) bool { return timed[first].at.Before(timed[second].at) })

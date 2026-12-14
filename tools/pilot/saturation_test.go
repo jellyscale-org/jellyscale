@@ -16,8 +16,6 @@ type saturationRun struct {
 	records []logRecord
 }
 
-var saturationMarkers = []string{"pilot-marker-start", "pilot-marker-end"}
-
 var saturationEpoch = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // at is a log time and a page time for the same moment, seconds in.
@@ -68,15 +66,45 @@ func cleanSaturationRun() saturationRun {
 			rec("worker-1", "transcode interrupted", 102, "job", "2", "worker", "w1", "reason", "no viewer"),
 			// The page's markers: before its first stream, and after its hold
 			// before it ends any playback. Their place in the slice is no matter.
-			rec("stream", msgRefused, 5, "title", "t1", "version", saturationMarkers[0], "reason", "version-not-found"),
-			rec("stream", msgRefused, 101, "title", "t1", "version", saturationMarkers[1], "reason", "version-not-found"),
+			// The server blanks the asked marker version, so only the refused
+			// title and the reason tell them apart from other refusals.
+			rec("stream", msgRefused, 5, "title", "t1", "version", "", "reason", "version-not-found"),
+			rec("stream", msgRefused, 101, "title", "t1", "version", "", "reason", "version-not-found"),
 		},
 	}
 	return run
 }
 
 func (run saturationRun) judge() check {
-	return judgeSaturation(run.stats, run.titles, run.records, saturationMarkers, 60_000)
+	return judgeSaturation(run.stats, run.titles, run.records, 60_000)
+}
+
+// TestSaturationFindsMarkersAsTheServerLogsThem feeds the runner the marker
+// lines in the shape the server writes them. The asked version is a marker id
+// no title has, so resolvedIDs blanks it: the refused title and the
+// version-not-found reason are all that mark the run's two boundaries. The
+// line below is copied from the JEL-77 server.log, with only its time moved
+// onto this test's clock (and its title onto this run's first ladder title).
+func TestSaturationFindsMarkersAsTheServerLogsThem(t *testing.T) {
+	run := cleanSaturationRun()
+	markerLine := func(seconds int) logRecord {
+		body := `{"time":"` + at(seconds) + `","level":"INFO","msg":"a Play was refused","title":"` + run.titles[0] + `","version":"","reason":"version-not-found","cause":"version-not-found","fix":""}`
+		records := parseLogText(body)
+		if len(records) != 1 {
+			t.Fatalf("could not parse the server's marker line: %s", body)
+		}
+		return records[0]
+	}
+	run.records[10], run.records[11] = markerLine(5), markerLine(101)
+	if got := run.judge(); got.Status != "pass" {
+		t.Fatalf("the server's own marker lines read %s: %s", got.Status, got.Detail)
+	}
+	// Collected log files may be read in any order; the window is on the
+	// server's clock, not on the order the lines were read.
+	run.records[10], run.records[11] = run.records[11], run.records[10]
+	if got := run.judge(); got.Status != "pass" {
+		t.Fatalf("the markers read in reverse order give %s: %s", got.Status, got.Detail)
+	}
 }
 
 func TestSaturationCleanRunPasses(t *testing.T) {
