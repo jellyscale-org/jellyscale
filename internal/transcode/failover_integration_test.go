@@ -68,7 +68,7 @@ func workerProcess(id string) {
 		segments = &putLog{Store: segments, worker: id, path: path} // outage_integration_test.go
 	}
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}, ChapterImages: true, Log: log, Media: media.Open,
-		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"),
+		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"), Kernel: referenceProbe{systemKernel},
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
 		// Budgets of their own, so that what a check admits is the same on any host.
 		MemoryBudget: 64 << 30, ScratchBudget: 1 << 40,
@@ -216,7 +216,7 @@ func (r *rig) reference(t *testing.T, upTo int) string {
 	t.Helper()
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd, err := Command(ctx, filepath.Join(film(t), "film.mkv"), r.spec, 0, dir, "", nil, x264)
+	cmd, err := Command(ctx, filepath.Join(film(t), "film.mkv"), r.spec, 0, dir, "", nil, x264, gpuDecode{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,9 +64,17 @@ func runWorker(args []string) {
 		refuse(fmt.Sprintf("Not started: a working folder could not be made: %s.", err))
 	}
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
+	// A bounded start-up probe: a worker with no usable render device logs one
+	// line and runs the CPU path exactly as before.
+	gpu := transcode.DiscoverGPU(ctx, transcode.GPUProbe{})
+	if gpu.Device == "" {
+		slog.Info("no usable GPU decode device found; using the CPU path")
+	} else {
+		slog.Info("GPU decode discovered", "device", gpu.Device, "profiles", gpu.ProfileNames())
+	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
-		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch,
+		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -81,6 +89,8 @@ func runWorker(args []string) {
 		refuse("Not started: the scan at start could not be queued. Check Postgres, then start again.")
 	}
 	fmt.Println(queued)
+	// Probes the worker's CPUs (2 to 4 s, at most 10), so it is ready only once it knows what it holds.
+	worker.SayCapacity()
 	fmt.Println("Ready: jellyscale worker.")
 
 	disagree := func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -112,7 +122,6 @@ func runWorker(args []string) {
 // runMaking makes what playbacks convert until ctx ends: it keeps the worker's
 // place among the workers, and claims and runs jobs while it holds it.
 func runMaking(ctx context.Context, node transcode.WorkerNode, hub *transcode.Hub, worker *transcode.Worker) {
-	worker.SayCapacity()
 	var running sync.WaitGroup
 	running.Add(3)
 	go func() {

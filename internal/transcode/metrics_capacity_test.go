@@ -33,7 +33,7 @@ func unhelpedSeries(t *testing.T, w *Worker) map[unhelpedKey]float64 {
 }
 
 // A slow job is counted under the source its worker's capacity had when it was counted, and a later move of the figure
-// does not relabel it: the series that tells the operator to set transcodeCores is not replaced by a learned one, which a rate
+// does not relabel it: the series that tells the operator to set worker.cores is not replaced by a learned one, which a rate
 // would read as a counter reset. Mutant: the label taken from the worker's source at scrape time.
 func TestASlowJobStaysCountedUnderTheSourceItHadWhenCounted(t *testing.T) {
 	w := &Worker{Kernel: &fakeKernel{cpus: 4}}
@@ -52,13 +52,13 @@ func TestASlowJobStaysCountedUnderTheSourceItHadWhenCounted(t *testing.T) {
 	}
 }
 
-// An operator who set transcodeCores at or above the processors is told it is not counted, not asked to set it.
+// An operator who set worker.cores at or above the processors is told it is not counted, not asked to set it.
 func TestTheNoteOfAnAssumedStartDoesNotAskForTheCeilingTheOperatorSet(t *testing.T) {
 	for _, bound := range []string{boundNone, boundQuota, boundCPUSet} {
-		if note := assumedNote(8, bound); !strings.Contains(note, "not counted") || strings.Contains(note, "set transcodeCores") {
+		if note := assumedNote(8, bound); !strings.Contains(note, "not counted") || strings.Contains(note, "set worker.cores") {
 			t.Errorf("a ceiling at or above the CPUs, bound %q: %q", bound, note)
 		}
-		if note := assumedNote(0, bound); !strings.Contains(note, "set transcodeCores") {
+		if note := assumedNote(0, bound); !strings.Contains(note, "set worker.cores") {
 			t.Errorf("no ceiling, bound %q: %q", bound, note)
 		}
 	}
@@ -77,7 +77,7 @@ func TestTheNoteOfAnAssumedStartSaysWhichStartItIs(t *testing.T) {
 	}
 }
 
-// A figure that comes from transcodeSlots above the processors is told it is counted as written; every other start has no such note.
+// A figure that comes from Worker.Slots above the processors is told it is counted as written; every other start has no such note.
 func TestTheStartLineSaysSlotsAboveTheProcessorsCountAsWritten(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -89,7 +89,7 @@ func TestTheStartLineSaysSlotsAboveTheProcessorsCountAsWritten(t *testing.T) {
 		{"slots above the processors", 0, 50, 4, true},
 		{"slots at the processors", 0, 4, 4, false},
 		{"slots below the processors", 0, 3, 4, false},
-		{"slots above the processors beside transcodeCores, which wins", 2.5, 50, 4, false},
+		{"slots above the processors beside worker.cores, which wins", 2.5, 50, 4, false},
 		{"nothing declared", 0, 0, 4, false},
 	} {
 		if note := slotsNote(tc.cores, tc.slots, tc.allotment); (note != "") != tc.note || (tc.note && !strings.Contains(note, "even above the processors")) {

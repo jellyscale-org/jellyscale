@@ -43,7 +43,7 @@ import (
 //	the learned figure and not the start (TestAWorkerThatTheReaperForgotRegistersAgainWithTheFigureItHolds)
 //	the log "transcode capacity moved" (attributes before, after, source, and evidence for a lowering from per-job CPU starvation), once for a move of more than a fifth from the figure
 //	last logged; "transcode capacity cannot be learned", once at start; "transcode capacity timed rise failed" (attributes
-//	before, after), which from the second since a confirmed rise also names transcodeCores
+//	before, after), which from the second since a confirmed rise also names worker.cores
 //	jellyscale_transcode_capacity_source{source="assumed"|"learned"|"ceiling"}: 1 for the source in force, 0 for the others
 //	jellyscale_transcode_capacity_unreadable: 1 when the worker cannot read the kernel's figures
 //	jellyscale_transcode_unhelped_jobs_total{capacity="assumed"|"learned"|"ceiling",reason=...}, with the reason own_extraction

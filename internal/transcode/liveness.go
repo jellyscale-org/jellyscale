@@ -508,11 +508,12 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 		}
 		switch state {
 		case stRegistering:
+			// The row carries the cores the worker declared from its first write, and
+			// slots as those cores rounded up for a replica of the release before. Read
+			// before the write's time starts: the first read probes the worker's CPUs.
+			cores, slots := w.registered()
 			// A slow commit is no reason not to register, so this has longer than a look.
 			ctx, cancel := context.WithTimeout(held, every)
-			// The row carries the cores the worker declared from its first write, and
-			// slots as those cores rounded up for a replica of the release before.
-			cores, slots := w.registered()
 			startCores, _ := w.start()
 			memory, scratch := int64(0), int64(0)
 			if slots > 0 {

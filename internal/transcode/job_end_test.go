@@ -208,12 +208,12 @@ func TestAStallWithTheInputWaitingIsNotTheFilms(t *testing.T) {
 	now := time.Now()
 	inFlight := &readWatch{}
 	inFlight.ReadStarted(now.Add(-time.Minute))
-	if counted, waiting, _, _ := w.stallEvidence(job, 2, inFlight, 30*time.Second, now); counted || !waiting {
+	if counted, waiting, _, _ := w.stallEvidence(job, 2, inFlight, gpuDecode{}, 30*time.Second, now); counted || !waiting {
 		t.Errorf("a stall with a read in flight: counted %t, waiting %t, want false, true", counted, waiting)
 	}
 	slow := &readWatch{}
 	slow.ReadFinished(now, 40*time.Second)
-	if counted, waiting, _, _ := w.stallEvidence(job, 2, slow, 30*time.Second, now); counted || waiting {
+	if counted, waiting, _, _ := w.stallEvidence(job, 2, slow, gpuDecode{}, 30*time.Second, now); counted || waiting {
 		t.Errorf("a stall whose store took 40 s to answer: counted %t, waiting %t, want false, false", counted, waiting)
 	}
 }

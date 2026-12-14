@@ -71,7 +71,7 @@ func cheapOutput(t *testing.T, spec playback.Spec) playback.Spec {
 func TestALoweredFigureRisesFromAJobThatShowsMoreWithNoTimedWait(t *testing.T) {
 	set, _ := paced(t, i5Speed)
 	r := newRig(t, nil)
-	// The machine may use 8 processors, and its transcodeCores caps it at 4: a job at 3x shows more than its start
+	// The machine may use 8 processors, and its worker.cores caps it at 4: a job at 3x shows more than its start
 	// without teaching it the 8, which is what the ceiling is for.
 	w, _ := r.learner(t, starvedKernelOn(8), func(worker *Worker) { worker.Lease, worker.Cores = 30*time.Second, 4 })
 	stop := r.playAs(t, cheapOutput(t, r.costSpec(t, "hdr4k")), 0)
@@ -114,8 +114,8 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 // is 30 leases, 60 s, and the next 120 s, is asked for the 4K HDR job over and over: the viewer's leaving lets the figure
 // rise by time to its start, not before the first gap; the play admitted above it lowers it again, and that failed rise is
 // logged with the figure before and after; the next rise comes after at least twice the gap; the second failed rise also
-// names transcodeCores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
-// (the second gap is 60 s); a failed rise that is not logged, or that names transcodeCores from the first.
+// names worker.cores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
+// (the second gap is 60 s); a failed rise that is not logged, or that names worker.cores from the first.
 //
 // What the shorter lease could hide: the cut margin is the cluster's 500 ms, so a job with a lease of 2 s is given up when
 // no renewal is answered for 1.5 s, which a runner whose Postgres stalls meets; the viewer's next segment request then
@@ -151,7 +151,7 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 	if len(first) != 1 || !strings.Contains(first[0], "before=") || !strings.Contains(first[0], "after=") {
 		t.Fatalf("the first failed rise: %d lines, want one with the figure before and after: %v", len(first), first)
 	}
-	if strings.Contains(first[0], "transcodeCores") {
+	if strings.Contains(first[0], "worker.cores") {
 		t.Errorf("the first failed rise names the ceiling: %s", first[0])
 	}
 	stop()
@@ -162,8 +162,8 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 	stop, _ = r.converge(t, w, 2)
 	defer stop()
 	second := waitLogLines(t, logs, "timed rise failed", 2)
-	if len(second) != 2 || !strings.Contains(second[1], "transcodeCores") || !strings.Contains(second[1], "before=") || !strings.Contains(second[1], "after=") {
-		t.Fatalf("the second failed rise: %d lines; want two, the second naming transcodeCores with the figure before and after: %v", len(second), second)
+	if len(second) != 2 || !strings.Contains(second[1], "worker.cores") || !strings.Contains(second[1], "before=") || !strings.Contains(second[1], "after=") {
+		t.Fatalf("the second failed rise: %d lines; want two, the second naming worker.cores with the figure before and after: %v", len(second), second)
 	}
 	for _, run := range logLinesWith(runs(), "") {
 		if strings.Contains(run, "lavfi") || strings.Contains(run, "testsrc") || strings.Contains(run, "nullsrc") {

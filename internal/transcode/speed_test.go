@@ -26,7 +26,7 @@ func TestAnUndeclaredWorkerStartsAtHalfItsProcessors(t *testing.T) {
 	}
 }
 
-// A worker with a CPU quota or a restricted CPU set starts at the whole of it, fractions too, and transcodeCores below it
+// A worker with a CPU quota or a restricted CPU set starts at the whole of it, fractions too, and worker.cores below it
 // still holds it. Its floor is a quarter of half that start, as for a worker without one.
 func TestALimitedWorkerStartsAtItsWholeQuota(t *testing.T) {
 	for _, bound := range []string{boundQuota, boundCPUSet} {
@@ -39,14 +39,14 @@ func TestALimitedWorkerStartsAtItsWholeQuota(t *testing.T) {
 				t.Errorf("%s %v: floor %v, want %v", bound, quota, got, quota/8)
 			}
 			if got, source := (&Worker{Cores: 2, Kernel: kernel}).start(); got != 2 || source != sourceCeiling {
-				t.Errorf("%s %v, transcodeCores 2: start %v, %q; want 2, ceiling", bound, quota, got, source)
+				t.Errorf("%s %v, worker.cores 2: start %v, %q; want 2, ceiling", bound, quota, got, source)
 			}
 		}
 	}
 }
 
-// transcodeCores is an optional ceiling (D-064): a ceiling below the processors is the start, and one above them
-// leaves the start at half the processors; transcodeSlots, which capacity learning does not touch, is as it was.
+// worker.cores is an optional ceiling (D-064): a ceiling below the processors is the start, and one above them
+// leaves the start at half the processors; Worker.Slots, which capacity learning does not touch, is as it was.
 func TestTranscodeCoresIsACeilingNotAFigureWhateverTheProcessors(t *testing.T) {
 	for _, procs := range []int{1, 4, 16} {
 		kernel := &fakeKernel{cpus: float64(procs)} // The CPUs the worker may use, injected: not the host's cpu.max.
