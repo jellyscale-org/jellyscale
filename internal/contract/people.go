@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"jellyscale/internal/db"
+	"jellyscale/internal/library"
 	"jellyscale/internal/people"
 )
 
@@ -42,6 +43,8 @@ func init() {
 	registerIn("people.json", "signOutDevice", (*Server).signOutDevice)
 	registerIn("people.json", "me", (*Server).me)
 	registerIn("people.json", "signOut", (*Server).signOut)
+	registerIn("people.json", "getLanguagePreferences", (*Server).getLanguagePreferences)
+	registerIn("people.json", "setLanguagePreferences", (*Server).setLanguagePreferences)
 }
 
 type viewerKey struct{}
@@ -437,6 +440,94 @@ func (server *Server) signOutDevice(writer http.ResponseWriter, request *http.Re
 
 func (server *Server) me(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	writeJSON(writer, http.StatusOK, map[string]any{"isOperator": viewerOf(request).IsOperator})
+}
+
+// languagePreferences is the shape of the read answer and the write request:
+// every mode is always named, and a language is null when none is preferred.
+type languagePreferences struct {
+	AudioMode                 string  `json:"audioMode"`
+	PreferredAudioLanguage    *string `json:"preferredAudioLanguage"`
+	SubtitleMode              string  `json:"subtitleMode"`
+	PreferredSubtitleLanguage *string `json:"preferredSubtitleLanguage"`
+}
+
+func preferencesAnswer(kept people.LanguagePreferences) languagePreferences {
+	return languagePreferences{
+		AudioMode: kept.AudioMode, PreferredAudioLanguage: kept.PreferredAudioLanguage,
+		SubtitleMode: kept.SubtitleMode, PreferredSubtitleLanguage: kept.PreferredSubtitleLanguage,
+	}
+}
+
+func (server *Server) getLanguagePreferences(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	kept, err := server.deps.People.LanguagePreferences(request.Context(), viewerOf(request))
+	if err != nil {
+		server.refuseError(writer, "getLanguagePreferences", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, preferencesAnswer(kept))
+}
+
+func (server *Server) setLanguagePreferences(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	var body languagePreferences
+	if !server.readBody(writer, request, "setLanguagePreferences", bodyLimit, &body) {
+		return
+	}
+	preferences, valid := declaredPreferences(body)
+	if !valid {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	kept, err := server.deps.People.SetLanguagePreferences(request.Context(), viewerOf(request), preferences)
+	if err != nil {
+		server.refuseError(writer, "setLanguagePreferences", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, preferencesAnswer(kept))
+}
+
+func declaredPreferences(body languagePreferences) (people.LanguagePreferences, bool) {
+	switch body.AudioMode {
+	case people.AudioOriginal, people.AudioPreferred:
+	default:
+		return people.LanguagePreferences{}, false
+	}
+	switch body.SubtitleMode {
+	case people.SubtitlesOff, people.SubtitlesNeeded, people.SubtitlesAlways:
+	default:
+		return people.LanguagePreferences{}, false
+	}
+	audio, ok := preferredLanguage(body.PreferredAudioLanguage)
+	if !ok {
+		return people.LanguagePreferences{}, false
+	}
+	subtitle, ok := preferredLanguage(body.PreferredSubtitleLanguage)
+	if !ok {
+		return people.LanguagePreferences{}, false
+	}
+	return people.LanguagePreferences{AudioMode: body.AudioMode, PreferredAudioLanguage: audio,
+		SubtitleMode: body.SubtitleMode, PreferredSubtitleLanguage: subtitle}, true
+}
+
+// preferredLanguage normalizes a language into the single form getTitle's track
+// facts use, so a stored preference can be matched against a published track.
+func preferredLanguage(raw *string) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	normalized := library.NormalizeLanguage(*raw)
+	if normalized == "" {
+		return nil, false
+	}
+	return &normalized, true
+}
+
+// softHint is a Play preference that can never refuse the request: a value that
+// is not a language names no track, and so changes nothing.
+func softHint(raw *string) string {
+	if raw == nil {
+		return ""
+	}
+	return library.NormalizeLanguage(*raw)
 }
 
 func (server *Server) signOut(writer http.ResponseWriter, request *http.Request, _ map[string]string) {

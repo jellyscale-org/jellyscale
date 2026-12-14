@@ -390,6 +390,89 @@
         }
       }
     },
+    "/api/{version}/preferences/languages": {
+      "get": {
+        "operationId": "getLanguagePreferences",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "The language preferences of the profile this device is signed in as, and nobody else's. The server stores these facts and does not apply them to Play: a client resolves them against getTitle's track facts, its own device statement and the published Play answer. An app calls this only when identity names it; a server that does not advertise it has no such operation, and an app that does not know it sends nothing. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The profile's kept preferences, defaults included.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LanguagePreferences" }, "example": { "audioMode": "original", "preferredAudioLanguage": null, "subtitleMode": "off", "preferredSubtitleLanguage": null } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setLanguagePreferences",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Keeps the whole preference set for the profile this device is signed in as, and answers what was kept. Every mode is required; a language may be omitted or null for none, and is normalized into getTitle's Track.language form. A mode outside its list or a language that is not a recognized code is invalid-request and changes nothing. The set is not shared with operators or other viewers, and is never turned into an automatic Play pick. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LanguagePreferences" },
+              "example": { "audioMode": "preferred", "preferredAudioLanguage": "eng", "subtitleMode": "when-needed", "preferredSubtitleLanguage": "eng" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The profile's kept preferences.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LanguagePreferences" }, "example": { "audioMode": "preferred", "preferredAudioLanguage": "eng", "subtitleMode": "when-needed", "preferredSubtitleLanguage": "eng" } } }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
     "/api/{version}/sign-out": {
       "post": {
         "operationId": "signOut",
@@ -713,6 +796,17 @@
         "type": "object",
         "required": ["isOperator"],
         "properties": { "isOperator": { "type": "boolean" } }
+      },
+      "LanguagePreferences": {
+        "type": "object",
+        "description": "One profile's preferred-language facts. Modes say what a client asks for; the server keeps them and never turns them into a Play pick. A profile that has set nothing has audioMode original, subtitleMode off and both languages null.",
+        "required": ["audioMode", "subtitleMode"],
+        "properties": {
+          "audioMode": { "type": "string", "enum": ["original", "preferred"], "description": "original asks for the film's original audio, preferred for preferredAudioLanguage. original needs original-language track facts, which this version does not publish; a client resolves it against getTitle's facts." },
+          "preferredAudioLanguage": { "type": ["string", "null"], "description": "A language in getTitle's Track.language form: a lower-case three-letter ISO 639-3 code with the script and region the file gives, either or both, as in eng, por-BR or zho-Hant. null or omitted names none.", "example": "eng" },
+          "subtitleMode": { "type": "string", "enum": ["off", "when-needed", "always"], "description": "off asks for no subtitles, when-needed for them when the audio isn't in preferredSubtitleLanguage, always for them regardless." },
+          "preferredSubtitleLanguage": { "type": ["string", "null"], "description": "As preferredAudioLanguage, for subtitles. null or omitted names none.", "example": "eng" }
+        }
       },
       "TvSignInRequest": {
         "type": "object",

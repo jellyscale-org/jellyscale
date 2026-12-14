@@ -34,8 +34,11 @@ type Request struct {
 	Versions                      []collection.Version
 	VersionID                     string // "" when none was named.
 	AudioTrackID, SubtitleTrackID *string
-	StartMs                       *int64
-	Device                        Device
+	// PreferredAudioLanguage, PreferredSubtitleLanguage are soft hints from
+	// the app, never picks: an unmet one leaves Play exactly as it was.
+	PreferredAudioLanguage, PreferredSubtitleLanguage string
+	StartMs                                           *int64
+	Device                                            Device
 	// MaxBitrate is the viewer's cap on the media delivered, in bits per
 	// second; 0 for none. Only a re-encode holds a rate ceiling, so a capped
 	// Play is always one, or refused.
@@ -287,6 +290,9 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	var all []candidate
 	for _, version := range request.Versions {
 		each := assess(request, version, copies)
+		if each.refusal == "" && request.MaxBitrate == 0 {
+			softPicks(request, &each)
+		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
 			if err := service.capped(ctx, who, request, &each); err != nil {
 				return nil, err

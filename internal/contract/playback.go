@@ -99,13 +99,15 @@ type trackAsked struct {
 
 func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 	var body struct {
-		TitleID         string           `json:"titleId"`
-		VersionID       string           `json:"versionId"`
-		AudioTrackID    *string          `json:"audioTrackId"`
-		SubtitleTrackID *string          `json:"subtitleTrackId"`
-		StartMs         *int64           `json:"startMs"`
-		MaxBitrate      *int64           `json:"maxBitrate"`
-		Device          *playback.Device `json:"device"`
+		TitleID                   string           `json:"titleId"`
+		VersionID                 string           `json:"versionId"`
+		AudioTrackID              *string          `json:"audioTrackId"`
+		SubtitleTrackID           *string          `json:"subtitleTrackId"`
+		PreferredAudioLanguage    *string          `json:"preferredAudioLanguage"`
+		PreferredSubtitleLanguage *string          `json:"preferredSubtitleLanguage"`
+		StartMs                   *int64           `json:"startMs"`
+		MaxBitrate                *int64           `json:"maxBitrate"`
+		Device                    *playback.Device `json:"device"`
 	}
 	if !server.readBody(writer, request, "startPlayback", playRequestLimit, &body) {
 		return
@@ -135,7 +137,9 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
 		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
-			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, Device: *body.Device, MaxBitrate: maxBitrate})
+			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID,
+			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
+			Device: *body.Device, MaxBitrate: maxBitrate})
 	if err != nil {
 		server.refusePlayback(writer, "startPlayback", err)
 		return

@@ -1,0 +1,120 @@
+//go:build integration
+
+package playback_test
+
+import (
+	"net/http"
+	"path/filepath"
+	"testing"
+)
+
+// languageTagged is a 2 s H.264 MKV with an English default AAC sound, a French
+// AAC sound, an English SubRip subtitle and a French ASS subtitle.
+func languageTagged(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	srt := filepath.Join(dir, "one.srt")
+	ass := filepath.Join(dir, "two.ass")
+	writeText(t, srt, "1\n00:00:00,100 --> 00:00:01,500\ninside\n")
+	writeText(t, ass, "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.10,0:00:01.50,Default,,0,0,0,,styled\n")
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=teal:size=320x180:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=duration=2", "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+		"-i", srt, "-i", ass,
+		"-map", "0", "-map", "1", "-map", "2", "-map", "3", "-map", "4",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy",
+		"-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fra",
+		"-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=fra",
+		"-disposition:a:0", "default", "-disposition:a:1", "0")
+}
+
+type hintTrackDelivery struct {
+	TrackID   string `json:"trackId"`
+	Delivery  string `json:"delivery"`
+	FileOrder *int   `json:"fileOrder"`
+}
+
+func inFile(tracks []hintTrackDelivery, id string) bool {
+	for _, track := range tracks {
+		if track.TrackID == id && track.Delivery == "in-file" && track.FileOrder != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// A soft language hint is honored only where a declared, playable track of the
+// playing version matches it, the Play answer names the honored track, and an
+// unmet hint neither refuses nor substitutes. An explicit pick stays strict.
+func TestPlayHonorsSoftLanguageHintsWithoutRefusal(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Two Languages (2004).mkv": languageTagged(t)})
+	titleID := deploy.filmID("Two Languages")
+	var details struct {
+		Versions []struct {
+			Tracks []struct {
+				ID, Kind, Language string
+				Default            bool
+			} `json:"tracks"`
+		} `json:"versions"`
+	}
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/titles/"+titleID, deploy.credential, nil), http.StatusOK, &details)
+	if len(details.Versions) != 1 {
+		t.Fatalf("the title has %d versions", len(details.Versions))
+	}
+	var englishDefault, frenchAudio, englishSubtitle string
+	for _, track := range details.Versions[0].Tracks {
+		switch {
+		case track.Kind == "audio" && track.Default:
+			englishDefault = track.ID
+		case track.Kind == "audio" && track.Language == "fra":
+			frenchAudio = track.ID
+		case track.Kind == "subtitle" && track.Language == "eng":
+			englishSubtitle = track.ID
+		}
+	}
+	if englishDefault == "" || frenchAudio == "" || englishSubtitle == "" {
+		t.Fatalf("the fixture's language facts are missing: %+v", details.Versions[0].Tracks)
+	}
+
+	type played struct {
+		ID                                            string `json:"id"`
+		SelectedAudioTrackID, SelectedSubtitleTrackID string `json:"selectedAudioTrackId"`
+		Audio, Subtitles                              []hintTrackDelivery
+	}
+	play := func(fields map[string]any) played {
+		t.Helper()
+		request := map[string]any{"titleId": titleID, "device": phone()}
+		for field, value := range fields {
+			request[field] = value
+		}
+		var got played
+		deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
+		return got
+	}
+
+	plain := play(nil)
+	if plain.SelectedAudioTrackID != "" || plain.SelectedSubtitleTrackID != "" {
+		t.Fatalf("a Play with no hint reports %q and %q", plain.SelectedAudioTrackID, plain.SelectedSubtitleTrackID)
+	}
+	hinted := play(map[string]any{"preferredAudioLanguage": "fra", "preferredSubtitleLanguage": "eng"})
+	if hinted.SelectedAudioTrackID != frenchAudio || hinted.SelectedSubtitleTrackID != englishSubtitle {
+		t.Fatalf("the hinted Play reports %q and %q, want %q and %q", hinted.SelectedAudioTrackID, hinted.SelectedSubtitleTrackID, frenchAudio, englishSubtitle)
+	}
+	if !inFile(hinted.Audio, frenchAudio) || !inFile(hinted.Subtitles, englishSubtitle) {
+		t.Fatalf("the answer does not name the honored tracks in-file: %+v %+v", hinted.Audio, hinted.Subtitles)
+	}
+	for name, fields := range map[string]map[string]any{
+		"no declared track":                 {"preferredAudioLanguage": "zho", "preferredSubtitleLanguage": "zho"},
+		"not a language":                    {"preferredAudioLanguage": "not-a-language", "preferredSubtitleLanguage": "not-a-language"},
+		"a subtitle the device cannot show": {"preferredSubtitleLanguage": "fra"},
+	} {
+		got := play(fields)
+		if got.SelectedAudioTrackID != "" || got.SelectedSubtitleTrackID != "" {
+			t.Errorf("%s: an unmet hint reports %q and %q", name, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID)
+		}
+	}
+	strict := play(map[string]any{"audioTrackId": englishDefault, "preferredAudioLanguage": "fra", "preferredSubtitleLanguage": "eng"})
+	if strict.SelectedAudioTrackID != englishDefault || strict.SelectedSubtitleTrackID != "" {
+		t.Errorf("an explicit pick lost to hints: %q and %q", strict.SelectedAudioTrackID, strict.SelectedSubtitleTrackID)
+	}
+}
