@@ -188,6 +188,7 @@ var (
 	queueCoresDesc   = prometheus.NewDesc("jellyscale_transcode_queue_cores", "Cores the queued jobs cost, in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on.", nil, nil)
 	storeBytesDesc   = prometheus.NewDesc("jellyscale_transcode_store_bytes", "Bytes the transcode store held when a worker's sweep last listed it, in the whole cluster: every worker reports the same number, so take one, not a sum. Absent until a sweep has listed it; a listing that fails leaves the last number.", nil, nil)
 	queueDesc        = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
+	gpuProfileDesc   = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker found usable at start (h264, hevc, hevc10); none for a worker that found no usable render device. A profile that fails a job is no longer reported.", []string{"profile"}, nil)
 )
 
 func (w *Worker) Describe(chan<- *prometheus.Desc) {}
@@ -229,6 +230,11 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}
 	w.collectCapacity(ch)
+	if w.GPU != nil {
+		for _, profile := range w.GPU.ProfileNames() {
+			ch <- prometheus.MustNewConstMetric(gpuProfileDesc, prometheus.GaugeValue, 1, profile)
+		}
+	}
 	ch <- prometheus.MustNewConstMetric(busyDesc, prometheus.GaugeValue, float64(busy))
 
 	// Queue depth is cluster state in Postgres, so it is asked for here and not

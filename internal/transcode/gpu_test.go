@@ -1,0 +1,208 @@
+package transcode
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// gpuShim stands in for ffmpeg on PATH. It says which profiles decode and logs
+// every call, so discovery is tested with no device and no ffmpeg installed.
+const gpuShim = `#!/bin/sh
+printf '%s\n' "$*" >> "$GPU_SHIM_LOG"
+case " $* " in
+  *"format=p010le"*) p=hevc10 ;;
+  *" -f h264 "*) p=h264 ;;
+  *) p=hevc ;;
+esac
+[ -n "$GPU_SHIM_HANG" ] && exec sleep 30
+for a in "$@"; do
+  if [ -n "$GPU_SHIM_BAD_DEVICE" ] && [ "$a" = "$GPU_SHIM_BAD_DEVICE" ]; then exit 1; fi
+done
+case "$p" in
+  h264)   [ "$GPU_SHIM_H264_OK" = 1 ] ;;
+  hevc)   [ "$GPU_SHIM_HEVC_OK" = 1 ] ;;
+  hevc10) [ "$GPU_SHIM_HEVC10_OK" = 1 ] ;;
+esac
+`
+
+// stubGPU puts the stand-in first on PATH and makes a directory with the named
+// render nodes. It returns the log path.
+func stubGPU(t *testing.T, nodes []string) (string, string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(gpuShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, node := range nodes {
+		if err := os.WriteFile(filepath.Join(dir, node), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GPU_SHIM_LOG", log)
+	for _, name := range []string{"GPU_SHIM_H264_OK", "GPU_SHIM_HEVC_OK", "GPU_SHIM_HEVC10_OK", "GPU_SHIM_HANG", "GPU_SHIM_BAD_DEVICE"} {
+		t.Setenv(name, "")
+	}
+	return dir, log
+}
+
+func gpuCalls(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func TestGPUDiscoveryNoDevice(t *testing.T) {
+	dir, log := stubGPU(t, nil)
+	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir})
+	if got.Device != "" || len(got.ProfileNames()) != 0 {
+		t.Fatalf("a worker with no render node found %+v", got)
+	}
+	if calls := gpuCalls(t, log); len(calls) != 0 {
+		t.Fatalf("a worker with no render node ran ffmpeg %d times", len(calls))
+	}
+}
+
+func TestGPUDiscoveryNoUsableProfile(t *testing.T) {
+	dir, log := stubGPU(t, []string{"renderD128"})
+	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir})
+	if got.Device != "" || len(got.ProfileNames()) != 0 {
+		t.Fatalf("a device no profile decodes on was advertised: %+v", got)
+	}
+	if calls := gpuCalls(t, log); len(calls) != len(decodeProfiles) {
+		t.Fatalf("probed %d profiles, want %d: %q", len(calls), len(decodeProfiles), calls)
+	}
+}
+
+func TestGPUDiscoveryPartialProfiles(t *testing.T) {
+	dir, _ := stubGPU(t, []string{"renderD129"})
+	t.Setenv("GPU_SHIM_H264_OK", "1")
+	t.Setenv("GPU_SHIM_HEVC10_OK", "1")
+	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir})
+	if got.Device != filepath.Join(dir, "renderD129") {
+		t.Fatalf("device %q, want the render node", got.Device)
+	}
+	if names := got.ProfileNames(); len(names) != 2 || names[0] != "h264" || names[1] != "hevc10" {
+		t.Fatalf("profiles %v, want h264 and hevc10", names)
+	}
+	// A job of the profile that failed, and one of an unknown codec, take the CPU path.
+	if d := got.decodeFor("hevc", 8); d.on() {
+		t.Fatalf("a failed profile was still used: %+v", d)
+	}
+	if d := got.decodeFor("av1", 8); d.on() {
+		t.Fatalf("an unprobed codec was still given a GPU: %+v", d)
+	}
+	if d := got.decodeFor("hevc", 10); d.profile != DecodeHEVC10 || d.device != got.Device {
+		t.Fatalf("a 10-bit HEVC job was not given the discovered decode: %+v", d)
+	}
+}
+
+func TestGPUDiscoveryUsesAnotherNodeWhenTheFirstHasNoProfile(t *testing.T) {
+	dir, _ := stubGPU(t, []string{"renderD128", "renderD129"})
+	t.Setenv("GPU_SHIM_H264_OK", "1")
+	t.Setenv("GPU_SHIM_BAD_DEVICE", filepath.Join(dir, "renderD128"))
+	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir})
+	if got.Device != filepath.Join(dir, "renderD129") {
+		t.Fatalf("device %q, want the second render node", got.Device)
+	}
+}
+
+func TestGPUDiscoveryDeadline(t *testing.T) {
+	dir, _ := stubGPU(t, []string{"renderD128"})
+	t.Setenv("GPU_SHIM_HANG", "1")
+	done := make(chan *GPUDecode, 1)
+	go func() { done <- DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 100 * time.Millisecond}) }()
+	select {
+	case got := <-done:
+		if got.Device != "" {
+			t.Fatalf("a timed-out probe advertised %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("discovery did not return at its deadline")
+	}
+}
+
+func TestGPUFailureDisablesTheProfile(t *testing.T) {
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC10: true}}
+	if !gpu.disable(DecodeH264) {
+		t.Fatal("the first failure did not disable the profile")
+	}
+	if gpu.disable(DecodeH264) {
+		t.Fatal("a second failure reported another retry")
+	}
+	if d := gpu.decodeFor("h264", 8); d.on() {
+		t.Fatalf("a disabled profile was still used: %+v", d)
+	}
+	if d := gpu.decodeFor("hevc", 10); d.profile != DecodeHEVC10 {
+		t.Fatal("disabling one profile took another with it")
+	}
+	if names := gpu.ProfileNames(); len(names) != 1 || names[0] != "hevc10" {
+		t.Fatalf("advertised profiles %v, want only hevc10", names)
+	}
+}
+
+func TestWorkerRetriesGPUFailureOnCPU(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
+	decode := w.GPU.decodeFor("h264", 8)
+	if !decode.on() {
+		t.Fatal("the job was not given a GPU decode to fail")
+	}
+	failed := ffmpegExit{err: errors.New("exit status 1"), said: "Failed to decode on the device"}
+	if !w.retryCPU(context.Background(), decode, failed, quiet) {
+		t.Fatal("a failed GPU job was not retried on the CPU")
+	}
+	// The retry's decode is the CPU path, and so is every later job's.
+	if next := w.GPU.decodeFor("h264", 8); next.on() {
+		t.Fatalf("the retry would decode on the GPU again: %+v", next)
+	}
+	if w.retryCPU(context.Background(), decode, failed, quiet) {
+		t.Fatal("a second failure retried again")
+	}
+	if w.retryCPU(context.Background(), gpuDecode{}, failed, quiet) {
+		t.Fatal("a CPU job was retried")
+	}
+	if w.retryCPU(context.Background(), decode, errors.New("the film changed"), quiet) {
+		t.Fatal("a non-ffmpeg failure was retried")
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	other := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
+	if other.retryCPU(stopped, other.GPU.decodeFor("h264", 8), failed, quiet) {
+		t.Fatal("a stopped job was retried")
+	}
+}
+
+// The options a job gets are the ones the probe proved, and nothing else.
+func TestGPUDecodeArguments(t *testing.T) {
+	shape := profileShape(DecodeHEVC10)
+	want := []string{"-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"}
+	got := (gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC10}).input()
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("decode input %v, want %v", got, want)
+	}
+	if shape.download != "hwdownload,format=p010le,format=yuv420p10le" {
+		t.Fatalf("10-bit download filter is %q", shape.download)
+	}
+	if filters := (gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC10}).filters(); filters != shape.download+"," {
+		t.Fatalf("picture filter prefix %q", filters)
+	}
+	if (gpuDecode{}).on() || (gpuDecode{}).input() != nil {
+		t.Fatal("the zero value is not the CPU path")
+	}
+}

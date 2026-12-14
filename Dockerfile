@@ -12,6 +12,9 @@ RUN apt-get update \
     fontconfig \
     fonts-dejavu-core \
     ca-certificates \
+    intel-media-va-driver \
+    libva2 \
+    libva-drm2 \
   && rm -rf /var/lib/apt/lists/* \
   && ffmpeg -version | head -1 | grep -q '^ffmpeg version 9\.1'
 

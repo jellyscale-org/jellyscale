@@ -60,6 +60,9 @@ type Worker struct {
 	MemoryBudget, ScratchBudget int64
 	budgetOnce                  sync.Once
 	memory, scratch             int64
+	// GPU is the decode capability discovered at start. Its zero value is the
+	// CPU path, so a worker with no usable device behaves as before.
+	GPU *GPUDecode
 	// Kernel is what the worker reads of the machine's CPU; nil is the kernel's own.
 	Kernel Kernel
 	// Idle is how long a spec may go without a request before its jobs stop.
@@ -849,8 +852,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	next := job.Start // The next segment to store.
 
-	// run is the job's ffmpeg, from segment begin.
-	run := func(begin int) (err error) {
+	// run is the job's ffmpeg, from segment begin, with the decode chosen for it.
+	run := func(begin int, decode gpuDecode) (err error) {
 		var cmd *exec.Cmd
 		var gather *gatherer
 		if fragments {
@@ -875,7 +878,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
 				os.Remove(stale)
 			}
-			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, x264)
+			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, x264, decode)
 		}
 		if err != nil {
 			return err
@@ -1240,7 +1243,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
-	err = run(job.Start)
+	decode := w.GPU.decodeFor(job.Spec.SourceCodec, sourceDepth(film, job.Spec.SourceCodec))
+	err = run(job.Start, decode)
+	if w.retryCPU(ctx, decode, err, log) {
+		err = run(job.Start, gpuDecode{})
+	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {
 		// ffmpeg says only that its input was invalid or ended; a read the store failed for good, which
 		// store.Reader did not heal, is the cause. It also outranks a wrong index, which would be
