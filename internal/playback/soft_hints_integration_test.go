@@ -77,9 +77,10 @@ func TestPlayHonorsSoftLanguageHintsWithoutRefusal(t *testing.T) {
 	}
 
 	type played struct {
-		ID                                            string `json:"id"`
-		SelectedAudioTrackID, SelectedSubtitleTrackID string `json:"selectedAudioTrackId"`
-		Audio, Subtitles                              []hintTrackDelivery
+		ID                      string `json:"id"`
+		SelectedAudioTrackID    string `json:"selectedAudioTrackId"`
+		SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+		Audio, Subtitles        []hintTrackDelivery
 	}
 	play := func(fields map[string]any) played {
 		t.Helper()
