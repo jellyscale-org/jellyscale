@@ -198,7 +198,7 @@ Nothing else in the install changes, and no jellyscale process knows about KEDA:
 
 **The signal.** The query in `deploy/kustomize/components/autoscaling/scaledobject.yaml` returns the number of workers wanted: the two warm replicas plus one for each worker's worth of demand, which is read in reference cores:
 
-- the cost of the queued jobs in `transcode_jobs`, the same figure as [`jellyscale_transcode_queue_cores`](#metrics);
+- the stored cost of queued jobs in `transcode_jobs` within the queue's 6-second window, the figure behind [`jellyscale_transcode_queue_cores`](#metrics);
 - a warned playback (`playbacks.behind_warned_at`) with no store-caused running job on its spec;
 - a machine-caused fall-behind record (`spec_generations.slow_cause = 'machine'`), never a store-caused one;
 - a refused Play (`playback_failures`) whose reason is `machines-busy` or `machines-too-slow` — cores, memory, scratch or copy-bound capacity.
