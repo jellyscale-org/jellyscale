@@ -14,7 +14,7 @@ import (
 // hash includes them: bump OutputVersion with any change to the ffmpeg
 // settings, and old segments simply stop being found.
 const (
-	OutputVersion  = 12
+	OutputVersion  = 13
 	SegmentSeconds = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
@@ -205,6 +205,13 @@ type Spec struct {
 	// and "" when it is re-encoded to AAC. It is the codec's name so AC3 and
 	// E-AC3 never share segments. Set with Copy, both streams are the source's own.
 	AudioCopy string
+	// AudioEncode is the codec converted sound is encoded to when the picture is
+	// copied: "eac3", "ac3" or "aac", as the device declared over HLS, with
+	// AudioEncodeChannels its channel count. "" is stereo AAC, which every
+	// picture re-encode and a spec stored before this field use. The bytes
+	// differ, so it is part of the hash.
+	AudioEncode         string
+	AudioEncodeChannels int
 	// SourceHeight is the picture's height in the file, which the output's
 	// Height (at most MaxHeight) hides. What a re-encode costs a worker depends
 	// on it (Cost), and it is no part of the hash: the segments are the same. A
@@ -349,6 +356,9 @@ func (s Spec) Hash() string {
 	// Only a copy has one, so the hash of a re-encoded track is what it was.
 	if s.AudioCopy != "" {
 		text += "|acopy" + s.AudioCopy
+	}
+	if s.AudioEncode != "" {
+		text += fmt.Sprintf("|aenc%s%d", s.AudioEncode, s.AudioEncodeChannels)
 	}
 	sum := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", sum[:16])
@@ -514,6 +524,8 @@ func StreamInf(spec Spec, source Source) string {
 	if spec.AudioCopy != "" {
 		stream, _ := source.audio(spec.AudioIndex)
 		audio = audioCodecString(stream)
+	} else if spec.AudioEncode != "" {
+		audio = audioCodecString(Stream{Codec: spec.AudioEncode, Profile: "LC"})
 	}
 	// A copied track whose file doesn't say its bitrate counts as Decide counted it.
 	audioBitrate := spec.AudioBitrate

@@ -57,7 +57,7 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 | HEVC fallback of a copy, 1080p / 4K | 3.2 / 4.0 |
 | AV1 fallback of a copy, SDR, 1080p / 4K | 1.2 / 1.6 |
 | AV1 fallback of a copy, HDR, 1080p / 4K | 1.8 / 2.6 |
-| A copy, its audio copied or re-encoded | 0.05 |
+| A copy, its audio copied or re-encoded | 0.05, plus 0.02 when its sound is encoded to AAC 5.1 |
 
 - A provisional price is a guess for a source nobody measured. It is high on purpose, and a sample from its job teaches a worker nothing (below).
 - **Memory.** A 4K re-encode's ffmpeg peaked at a median 1.56 GiB (`maxrss` on the pinned image, 45 runs), and a 4K helper's at 1.65 GiB. A job is priced for memory by its type and source (`Spec.Price`), at the measured peaks with a margin:
