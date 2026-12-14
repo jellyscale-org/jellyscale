@@ -166,6 +166,19 @@ On the one address: `/api/stream/` to `stream`, the rest of `/api` to `api`, and
 
 Nothing in it is highly available: not the database, the storage or the identity provider.
 
+### GPU decode (optional)
+
+The reference install requests no GPU. Each worker probes the render devices it finds at start and decodes on the GPU only the profiles that pass a real decode test ([workers.md](../engine/workers.md)); with no usable device it logs one line and runs as before. Pricing and admission do not change.
+
+To let workers use a GPU, install a device plugin on your cluster and set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to one it advertises. `gpu.intel.com/i915` there is only an example; no part of jellyscale reads that name. Then add the component to your storage overlay's `kustomization.yaml`:
+
+```yaml
+components:
+  - ../../components/gpu
+```
+
+The component adds a device request and limit to the worker container and leaves its CPU, memory and scratch settings alone. The render node must be readable by the worker's user (UID 1000 in the reference manifests), which the device plugin must arrange. The image includes the free VAAPI driver for Intel on amd64; another vendor needs its own VAAPI driver in the image, or the worker silently takes the CPU path with one info line at start. Check a worker's start-up line and `jellyscale_worker_gpu_decode_profile{profile}` to see what it actually found.
+
 ### Before you install
 
 The identity provider is a prerequisite, set up on its own before this install, which neither deploys nor manages it ([sign-in.md](sign-in.md)). Tested with PocketID 2.19.3; supported: PocketID 2.19.3 or later, version 2 only. It must be on its own `https://` address, and its client's redirect address is `https://<your host>/api/v1/sign-in/return`.

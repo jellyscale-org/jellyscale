@@ -125,7 +125,7 @@ func TestCommandTakesTheEncoderFromItsDescription(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd, err := Command(context.Background(), "/media/film.mkv", spec, 5, t.TempDir(), "", nil, other)
+			cmd, err := Command(context.Background(), "/media/film.mkv", spec, 5, t.TempDir(), "", nil, other, gpuDecode{})
 			if err != nil {
 				t.Fatal(err)
 			}

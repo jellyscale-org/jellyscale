@@ -120,7 +120,7 @@ func asked(t *testing.T, log string) []string {
 // parameters is one edit here. Its encoder description goes in at this call as
 // x264.
 func callCommand(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream) (*exec.Cmd, error) {
-	return Command(ctx, input, spec, start, dir, ass, image, x264)
+	return Command(ctx, input, spec, start, dir, ass, image, x264, gpuDecode{})
 }
 
 const sampleASS = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +

@@ -64,9 +64,17 @@ func runWorker(args []string) {
 		refuse(fmt.Sprintf("Not started: a working folder could not be made: %s.", err))
 	}
 	hub := &transcode.Hub{Pool: pool, Log: slog.Default()}
+	// A bounded start-up probe: a worker with no usable render device logs one
+	// line and runs the CPU path exactly as before.
+	gpu := transcode.DiscoverGPU(ctx, transcode.GPUProbe{})
+	if gpu.Device == "" {
+		slog.Info("no usable GPU decode device found; using the CPU path")
+	} else {
+		slog.Info("GPU decode discovered", "device", gpu.Device, "profiles", gpu.ProfileNames())
+	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
-		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch,
+		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, GPU: gpu,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {

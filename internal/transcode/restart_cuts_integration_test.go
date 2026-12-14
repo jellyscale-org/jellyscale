@@ -152,7 +152,7 @@ func encodeSmall(t *testing.T, input string, start int) string {
 	spec := testSpec
 	spec.Width, spec.Height = 320, 180
 	dir := t.TempDir()
-	cmd, err := Command(context.Background(), input, spec, start, dir, "", nil, x264)
+	cmd, err := Command(context.Background(), input, spec, start, dir, "", nil, x264, gpuDecode{})
 	if err != nil {
 		t.Fatal(err)
 	}

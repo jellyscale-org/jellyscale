@@ -1,0 +1,17 @@
+# Replace gpu.intel.com/i915 with a resource your cluster's device plugin
+# actually advertises; this one is only the name a common homelab Intel plugin
+# uses. Jellyscale never reads the name: discovery is of the device it finds.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyscale-worker
+spec:
+  template:
+    spec:
+      containers:
+        - name: jellyscale
+          resources:
+            requests:
+              gpu.intel.com/i915: 1
+            limits:
+              gpu.intel.com/i915: 1

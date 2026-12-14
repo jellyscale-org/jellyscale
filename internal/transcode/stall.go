@@ -63,12 +63,13 @@ func (e *stallFault) Unwrap() error { return e.err }
 // every read and none was in flight, the worker had stored a segment somewhere
 // else since its previous stall of any film, and this film's own stream had
 // made a segment at another place.
-func (w *Worker) stallEvidence(job claimed, segment int, read *readWatch, limit time.Duration, now time.Time) (counted, waiting bool, forHow, slowest time.Duration) {
+func (w *Worker) stallEvidence(job claimed, segment int, read *readWatch, decode gpuDecode, limit time.Duration, now time.Time) (counted, waiting bool, forHow, slowest time.Duration) {
 	if read != nil {
 		waiting, forHow, slowest = read.inputWaiting(limit, now)
 	}
-	// A copy is not a conversion: its stall is never counted against the film.
-	if job.Spec.Level == 0 {
+	// A copy is not a conversion, and a GPU stall is the device's: the job is
+	// retried on the CPU, so neither is counted against the film.
+	if job.Spec.Level == 0 || decode.on() {
 		return false, waiting, forHow, slowest
 	}
 	if job.lockEpoch != w.lockEpoch.Load() {
