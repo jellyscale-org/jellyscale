@@ -83,7 +83,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
 		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams()}
-	choice := device.soundToSend(version, found, picks, source.DefaultAudio())
+	choice := device.soundToSend(version, found, picks, source.DefaultAudio(), capWidth)
 	sound, hasSound := choice.track, choice.track.ID != ""
 	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: false,
 		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
@@ -133,9 +133,8 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		converted.sound = SoundSent{Sent: "as-it-is"}
 		return converted, nil
 	}
-	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
+	converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
 	if made.AudioCopy == "" {
-		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
 		if capWidth == 0 || !choice.copied {
 			converted.why = append(converted.why, "sound-not-played")
 		}

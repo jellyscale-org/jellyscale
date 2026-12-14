@@ -80,11 +80,20 @@ func betterSound(candidate, held collection.Track) bool {
 	return codecRank(candidate.Codec) < codecRank(held.Codec)
 }
 
+// specialSoundTitle catches a track named as commentary or audio description
+// where the file gave no disposition flag for it.
+func specialSoundTitle(title string) bool {
+	name := strings.ReplaceAll(strings.ToLower(title), "-", " ")
+	return strings.Contains(name, "commentary") || strings.Contains(name, "audio description") ||
+		strings.Contains(name, "audio descriptive")
+}
+
 // copiedSound is the in-file track a no-pick conversion copies instead of
 // encoding the default: it is the default's language, plays as-is on this
-// device, has at least the channels conversion would deliver, and is neither
-// commentary nor audio description. It returns its stream index in the copy,
-// or -1 when there is no such track.
+// device, has at least the channels conversion would deliver, is neither
+// commentary nor audio description by flag or title, and is a codec the
+// engine copies into fMP4. It returns its stream index in the copy, or -1
+// when there is no such track.
 func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int) {
 	_, channels, _ := device.convertedSound(sound)
 	if sound.Language == "" {
@@ -94,7 +103,8 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 	index := -1
 	for position, each := range version.Tracks {
 		if each.Kind != "audio" || each.Beside || each.Commentary || each.AudioDescription ||
-			each.ID == sound.ID || each.Language != sound.Language || each.Channels < channels {
+			specialSoundTitle(each.Title) || each.ID == sound.ID || each.Language != sound.Language ||
+			each.Channels < channels || len(spec.AudioCodecList(each.Codec)) == 0 {
 			continue
 		}
 		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) || position >= len(found.Reading.Tracks) {
@@ -119,11 +129,23 @@ type soundChoice struct {
 	encodeBitrate  int64
 }
 
+// soundSentOf names the sound actually sent: a copied track as it is, or the
+// codec and channels it was encoded to.
+func soundSentOf(sound collection.Track, copied, encodeCodec string, encodeChannels int) SoundSent {
+	sent := SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
+	if copied == "" {
+		sent.Sent, sent.Codec, sent.Channels = "converted", encodeCodec, encodeChannels
+	}
+	return sent
+}
+
 // soundToSend decides a conversion's sound. An explicit pick always wins. With
 // no pick, a default the device cannot play as-is is replaced by the best
 // same-language in-file track the device plays as-is with at least the channels
 // conversion would deliver. Nothing here changes a language without a pick.
-func (device Device) soundToSend(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex int) soundChoice {
+// A playback whose sound will be encoded anyway, as under a data cap, keeps
+// the default and does not substitute a track.
+func (device Device) soundToSend(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex, capWidth int) soundChoice {
 	sound, hasSound := picks.sound(version)
 	if !hasSound {
 		return soundChoice{index: defaultIndex, encodeCodec: "aac", encodeChannels: convertedAudioChannels, encodeBitrate: convertedAudioBitrate}
@@ -131,7 +153,7 @@ func (device Device) soundToSend(version collection.Version, found collection.Co
 	index := defaultIndex
 	if picks.audio.ID != "" {
 		index = picks.audioIndex
-	} else if device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
+	} else if capWidth == 0 && (device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound)) {
 		if other, at := device.copiedSound(version, found, sound); at >= 0 {
 			sound, index = other, at
 		}
@@ -199,7 +221,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 			"version", version.ID, "why", failure)
 		return nil, nil
 	}
-	choice := device.soundToSend(version, found, picks, source.DefaultAudio())
+	choice := device.soundToSend(version, found, picks, source.DefaultAudio(), 0)
 	sound, hasSound := choice.track, choice.track.ID != ""
 	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: true,
 		VideoBitrate: spec.Unlimited - choice.encodeBitrate, AudioBitrate: choice.encodeBitrate}
@@ -237,9 +259,8 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 		converted.sound = SoundSent{Sent: "as-it-is"}
 		return converted, nil
 	}
-	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
+	converted.sound = soundSentOf(sound, made.AudioCopy, choice.encodeCodec, choice.encodeChannels)
 	if made.AudioCopy == "" {
-		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", choice.encodeCodec, choice.encodeChannels
 		converted.why = append(converted.why, "sound-not-played")
 	}
 	if converted.sound.Channels < sound.Channels {

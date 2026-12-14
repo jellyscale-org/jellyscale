@@ -68,8 +68,9 @@ type Started struct {
 	SelectedAudioTrackID, SelectedSubtitleTrackID string
 }
 
-// SoundSent is how the default sound reaches the player: as it is or
-// converted, and with hls the codec and channels it has and the film's own.
+// SoundSent is how the sound reaches the player: as it is or converted, and
+// with hls the codec and channels it has and those of the in-file track it
+// came from, default, picked or copied.
 type SoundSent struct {
 	Sent         string
 	Codec        string
@@ -571,9 +572,9 @@ func shownOverHLS(device Device, picture media.Picture) string {
 	return ""
 }
 
-// tracksInStream lists every track of a converted version: the sound sent in
-// the stream is the one in-file entry with no reason. Only the chosen subtitle
-// has a link.
+// tracksInStream lists every track of a converted version: the track whose
+// sound is in the stream is the one audio entry marked in-stream, with no
+// reason. Only the chosen subtitle has a link.
 func tracksInStream(version collection.Version, picks trackPicks, soundID string) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
 	for _, track := range version.Tracks {

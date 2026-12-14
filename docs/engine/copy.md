@@ -60,7 +60,7 @@ A segment that doesn't start or end on a keyframe of the file means the index is
 
 ## Copied audio
 
-With no track pick, a default sound the device cannot play as-is is first looked for among the version's other in-file tracks: one of the default's language that the device plays as-is, with at least the channels conversion would deliver (5.1 for a surround device when the source has six or more channels, else stereo), and neither commentary nor audio description. The best such track, ranked by channel count then the E-AC-3, AC-3, AAC preference, is copied in place of encoding the default. No language is chosen without a pick, and an explicit pick always wins. Choosing another track changes the spec's audio index and so its hash and output, not the encoding any worker makes.
+With no track pick, a default sound the device cannot play as-is is first looked for among the version's other in-file tracks: one of the default's language that the device plays as-is, with at least the channels conversion would deliver (5.1 for a surround device when the source has six or more channels, else stereo), neither commentary nor audio description by flag or title, and a codec this section can copy (not merely one the device declares). The best such track, ranked by channel count then the E-AC-3, AC-3, AAC preference, is copied in place of encoding the default. No language is chosen without a pick, and an explicit pick always wins. A playback whose sound is encoded anyway, as under a data cap, keeps the default: there is no copy to be had from substituting a track. Choosing another track changes the spec's audio index and so its hash and output, not the encoding any worker makes.
 
 Audio is copied, beside a copied or a re-encoded picture, when:
 
