@@ -173,17 +173,35 @@ func TestWorkerRetriesEveryGPUFailureOnCPU(t *testing.T) {
 			if !decode.on() {
 				t.Fatal("the job was not given a GPU decode to fail")
 			}
-			if !w.retryCPU(context.Background(), decode, failed, quiet) {
+			job := claimed{ID: 7, Spec: playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Height: 1080}}
+			if !w.retryCPU(context.Background(), job, decode, failed, quiet) {
 				t.Fatal("a failed GPU job was not retried on the CPU")
 			}
 			// The retry's decode is the CPU path, and so is every later job's.
 			if next := w.GPU.decodeFor(DecodeH264); next.on() {
 				t.Fatalf("the retry would decode on the GPU again: %+v", next)
 			}
-			if w.retryCPU(context.Background(), decode, failed, quiet) {
+			if w.retryCPU(context.Background(), job, decode, failed, quiet) {
 				t.Fatal("a second failure retried again")
 			}
 		})
+	}
+}
+
+// A GPU job that failed and is retried on the CPU holds the CPU price at once:
+// liveJob is a value in the map, so editing a copy would leave the GPU price in
+// the worker's ledger, busy gauge and capacity samples.
+func TestRetriedGPUJobIsPricedOnTheCPU(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	spec := playback.Spec{SourceCodec: "h264", SourceHeight: 1080, Width: 1920, Height: 1080}
+	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}},
+		live: map[int64]liveJob{7: {cost: spec.GPUCost(DecodeH264)}}}
+	job := claimed{ID: 7, Spec: spec}
+	if !w.retryCPU(context.Background(), job, w.GPU.decodeFor(DecodeH264), errors.New("GPU failed"), quiet) {
+		t.Fatal("the failed GPU job was not retried")
+	}
+	if got := w.live[7].cost; got != spec.Cost() {
+		t.Fatalf("the retried job holds %v cores, want the CPU price %v", got, spec.Cost())
 	}
 }
 
@@ -193,17 +211,17 @@ func TestWorkerDoesNotRetryAStoppedOrPreemptedJob(t *testing.T) {
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
 	other := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
-	if other.retryCPU(stopped, other.GPU.decodeFor(DecodeH264), failed, quiet) {
+	if other.retryCPU(stopped, claimed{}, other.GPU.decodeFor(DecodeH264), failed, quiet) {
 		t.Fatal("a stopped job was retried")
 	}
 	w := &Worker{GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}}
-	if w.retryCPU(context.Background(), gpuDecode{}, failed, quiet) {
+	if w.retryCPU(context.Background(), claimed{}, gpuDecode{}, failed, quiet) {
 		t.Fatal("a CPU job was retried")
 	}
-	if w.retryCPU(context.Background(), w.GPU.decodeFor(DecodeH264), errHelperLeft, quiet) {
+	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), errHelperLeft, quiet) {
 		t.Fatal("a preempted helper was retried")
 	}
-	if w.retryCPU(context.Background(), w.GPU.decodeFor(DecodeH264), nil, quiet) {
+	if w.retryCPU(context.Background(), claimed{}, w.GPU.decodeFor(DecodeH264), nil, quiet) {
 		t.Fatal("a job that did not fail was retried")
 	}
 }
@@ -229,11 +247,11 @@ func TestSourceProfileOnlyUsesProvedShapes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			film := playback.Source{Streams: []playback.Stream{{Codec: tc.codec, Profile: tc.profile, BitDepth: tc.depth}}}
-			if got := sourceProfile(film, tc.codec); got != tc.want {
+			if got := playback.VideoProfile(film.Streams[0]); got != tc.want {
 				t.Fatalf("profile %q, want %q", got, tc.want)
 			}
 			gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC: true, DecodeHEVC10: true}}
-			if got := gpuForJob(gpu, film, tc.codec, 0); (got.profile != "") != (tc.want != "") {
+			if got := gpuForJob(gpu, playback.VideoProfile(film.Streams[0]), 0); (got.profile != "") != (tc.want != "") {
 				t.Fatalf("job decode %+v for a source profile %q", got, tc.want)
 			}
 		})
@@ -245,10 +263,10 @@ func TestSourceProfileOnlyUsesProvedShapes(t *testing.T) {
 func TestGPUIsNotUsedForARestart(t *testing.T) {
 	film := playback.Source{Streams: []playback.Stream{{Codec: "h264", Profile: "High", BitDepth: 8}}}
 	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
-	if got := gpuForJob(gpu, film, "h264", 0); !got.on() {
+	if got := gpuForJob(gpu, playback.VideoProfile(film.Streams[0]), 0); !got.on() {
 		t.Fatal("a run from the start did not get the GPU decode")
 	}
-	if got := gpuForJob(gpu, film, "h264", 5); got.on() {
+	if got := gpuForJob(gpu, playback.VideoProfile(film.Streams[0]), 5); got.on() {
 		t.Fatalf("a restart got a GPU decode: %+v", got)
 	}
 }

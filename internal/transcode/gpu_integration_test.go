@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	playback "jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 )
 
@@ -37,6 +38,7 @@ func highFilm(t *testing.T, r *rig) {
 		t.Fatalf("the fixture's stored profile is %q, want High", found)
 	}
 	r.spec.SourceCodec = "h264"
+	r.spec.GPUDecode = playback.DecodeH264
 	r.spec.Level = 40
 	r.spec.SourceHeight = 720
 	r.hash = r.spec.Hash()

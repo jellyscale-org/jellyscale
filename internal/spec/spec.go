@@ -217,6 +217,12 @@ type Spec struct {
 	// on it (Cost), and it is no part of the hash: the segments are the same. A
 	// spec stored before it was recorded has none.
 	SourceHeight int
+	// GPUDecode is the VAAPI decode profile the source's picture can take, or "".
+	// It changes no bytes, so it is no part of the hash. Admission reads it with
+	// the profiles a worker discovered to know whether that worker will decode
+	// the job on the GPU, and therefore what the job costs there. A spec stored
+	// before it was recorded has none, and keeps the CPU price.
+	GPUDecode DecodeProfile `json:",omitempty"`
 	// Recode is the codec ("h264", "hevc" or "av1") of a copy whose keyframe index was found wrong, made again as an
 	// encode of that codec, cut on the copy's own layout (CopyLayout of the index the playlist was
 	// cut from), so that the player goes on with the playlist it holds. It is no
@@ -270,6 +276,7 @@ func NewSpec(item string, p Params, source Source) (Spec, error) {
 		Item: strings.ReplaceAll(strings.ToLower(item), "-", ""), Source: p.SourceID, ETag: source.ETag,
 		AudioIndex: p.AudioIndex, Subtitle: p.Subtitle, SubtitleFingerprint: subtitleFingerprint, AudioBitrate: audioBitrate, AudioCopy: audioCopy, Width: width, Height: height,
 		SourceHeight: video.Height,
+		GPUDecode:    source.DecodeProfile(),
 		// Six bits per pixel per second is about what 8-bit H.264 needs at its
 		// worst, so a larger cap buys nothing.
 		VideoBitrate: min(p.VideoBitrate, int64(width)*int64(height)*6),

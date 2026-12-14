@@ -377,6 +377,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if err != nil {
 		return job, false, err
 	}
+	// Our own row may still advertise a profile that failed since the last
+	// refresh. Use what is usable now for our own price, so we do not claim a
+	// job we will run on the CPU at the GPU price.
+	w.liveGPUProfiles(nodes)
 	// What the worker holds is what its rows say, and what it still runs: a job
 	// someone cancelled keeps its cores until ffmpeg is gone.
 	mine := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == w.ID })
@@ -1243,9 +1247,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
-	decode := gpuForJob(w.GPU, film, job.Spec.SourceCodec, job.Start)
+	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
 	err = run(job.Start, decode)
-	if w.retryCPU(ctx, decode, err, log) {
+	if w.retryCPU(ctx, job, decode, err, log) {
 		err = run(job.Start, gpuDecode{})
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {

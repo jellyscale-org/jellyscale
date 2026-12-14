@@ -291,6 +291,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	queue, hash := orDefault(j.QueueTimeout, queueTimeout), spec.Hash()
 	admission.Cost = spec.Cost()
 	job, err := capOf(spec)
+	job.Start = start
 	admission.Memory, admission.Scratch = job.Memory, job.Scratch
 	if err != nil {
 		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
@@ -694,7 +695,8 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 // capOf is the spec as the ledger counts a job of it, or why its job cannot be priced.
 func capOf(spec playback.Spec) (capJob, error) {
 	memory, scratch, err := spec.Price()
-	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch}, err
+	return capJob{Cost: spec.Cost(), Copy: spec.Copy, Whole: spec.Recode != "", Spec: spec.Hash(), Memory: memory, Scratch: scratch,
+		Decode: spec.GPUDecode, GPUCost: spec.GPUCost(spec.GPUDecode)}, err
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {
@@ -810,6 +812,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		if err != nil {
 			return FailedError{"the job cannot be priced: " + err.Error()}
 		}
+		job.Start = start
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
 			return err
 		}
