@@ -50,6 +50,17 @@ func TestMetricsListenEqualToListenIsRefused(t *testing.T) {
 		{"127.0.0.1:8420", "0.0.0.0:8420"},
 		{"127.0.0.1:8420", ":8420"},
 		{"0.0.0.0:8420", "127.0.0.1:8420"},
+		// Aliases of one address: localhost resolves to 127.0.0.1 and ::1,
+		// and a wildcard covers a name exactly as it covers an address.
+		{"localhost:8420", "127.0.0.1:8420"},
+		{"127.0.0.1:8420", "localhost:8420"},
+		{"localhost:8420", "[::1]:8420"},
+		{"[::1]:8420", "localhost:8420"},
+		{"LOCALHOST:8420", "127.0.0.1:8420"},
+		{"localhost:8420", "0.0.0.0:8420"},
+		{"0.0.0.0:8420", "localhost:8420"},
+		{"[::]:8420", "localhost:8420"},
+		{"localhost:8420", "[::]:8420"},
 	} {
 		_, err := readListenAndMetrics(t, row.listen, row.metrics)
 		if err == nil || !strings.Contains(err.Error(), "setting metricsListen at line 10") || !strings.Contains(err.Error(), "must differ from listen") {
@@ -62,6 +73,8 @@ func TestMetricsListenEqualToListenIsRefused(t *testing.T) {
 		{"127.0.0.1:8420", "127.0.0.1:9091"},
 		{"127.0.0.1:8420", "127.0.0.2:8420"},
 		{"127.0.0.1:0", "127.0.0.1:0"},
+		{"localhost:8420", "127.0.0.1:9091"},
+		{"127.0.0.1:8420", "localhost:9091"},
 	} {
 		if cfg, err := readListenAndMetrics(t, row.listen, row.metrics); err != nil || cfg.MetricsListen != row.metrics {
 			t.Errorf("listen %s, metricsListen %s: %v, want accepted", row.listen, row.metrics, err)
