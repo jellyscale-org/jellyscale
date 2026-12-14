@@ -553,7 +553,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		}
 	}
 	started.Sound, started.Why = converted.sound, converted.why
-	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks)
+	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
 	return started
 }
 
@@ -571,14 +571,14 @@ func shownOverHLS(device Device, picture media.Picture) string {
 	return ""
 }
 
-// tracksInStream lists every track of a converted version: its default sound
-// (or the chosen sound) is the stream's. Only the chosen subtitle has a link.
-func tracksInStream(version collection.Version, picks trackPicks) (audio, subtitles []TrackSent) {
+// tracksInStream lists every track of a converted version: the sound sent in
+// the stream is the one in-file entry with no reason. Only the chosen subtitle
+// has a link.
+func tracksInStream(version collection.Version, picks trackPicks, soundID string) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
-	played, _ := picks.sound(version)
 	for _, track := range version.Tracks {
 		sent := TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
-		if track.ID == played.ID {
+		if track.ID == soundID {
 			sent.Delivery, sent.Reason = "in-stream", ""
 		}
 		if track.ID == picks.subtitle.ID {

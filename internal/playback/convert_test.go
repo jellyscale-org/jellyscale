@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
 )
 
 // A source with six or more channels gets the first declared surround
@@ -53,5 +55,254 @@ func TestConvertedSoundReadsTheHLSDeclaration(t *testing.T) {
 	codec, channels, _ := device.convertedSound(collection.Track{Codec: "dts", Channels: 6})
 	if codec != "eac3" || channels != 6 {
 		t.Errorf("converted sound is %s %d, want eac3 6 from the HLS declaration", codec, channels)
+	}
+}
+
+// soundFixture is a version, the copy it was read from and an engine source
+// with one picture and one stream per track, in the same order. The default
+// track is the first one, so its stream index is 1.
+func soundFixture(tracks ...collection.Track) (collection.Version, collection.Copy, spec.Source) {
+	version := collection.Version{ID: "11111111-2222-3333-4444-555555555555", State: "read", Tracks: tracks}
+	found := collection.Copy{ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", VersionID: version.ID}
+	source := spec.Source{
+		ID: "aaaabbbbccccddddeeeeeeeeeeee", Container: "mkv", Bitrate: 1_000_000, RunTimeTicks: 1_200_000,
+		Keyframes: []int64{0, 400_000, 800_000}, VideoEnd: 1_200_000,
+		Streams: []spec.Stream{{Index: 0, Type: "Video", Codec: "h264", Profile: "High", Level: 31,
+			VideoRangeType: "SDR", Width: 320, Height: 180, AverageFrameRate: 24, BitRate: 500_000}},
+	}
+	for position, track := range tracks {
+		found.Reading.Tracks = append(found.Reading.Tracks, media.Track{
+			Index: position + 1, Kind: track.Kind, Codec: track.Codec, Channels: track.Channels,
+			Language: track.Language, Default: track.Default,
+		})
+		source.Streams = append(source.Streams, spec.Stream{Index: position + 1, Type: "Audio", Codec: track.Codec,
+			Channels: track.Channels, BitRate: 384_000, IsDefault: track.Default})
+	}
+	return version, found, source
+}
+
+func soundDevice(caps ...AudioCapability) Device {
+	return Device{Delivery: []string{"file", "hls"}, HLS: &HLSCapability{Audio: caps}}
+}
+
+// copyParams and encodeParams are the two specs a conversion builds from its
+// sound choice: the picture copied with the track, or the picture copied with
+// the default encoded. The difference between their hashes is the output
+// identity the playback stores.
+func copyParams(choice soundChoice) spec.Params {
+	params := spec.Params{SourceID: "aaaabbbbccccddddeeeeeeeeeeee", AudioIndex: choice.index, Copy: true,
+		VideoBitrate: spec.Unlimited - choice.encodeBitrate, AudioBitrate: choice.encodeBitrate}
+	if choice.copied {
+		params.AudioCodecs, params.MaxAudioChannels = []string{choice.track.Codec}, choice.track.Channels
+	}
+	return params
+}
+
+// The acceptance case: a TrueHD 7.1 default with a same-language E-AC-3 5.1
+// track on an E-AC-3 device is chosen and copied, its spec hashing apart from
+// an encode of the default.
+func TestNoPickCopiesAPlayableSameLanguageTrack(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, alt)
+	device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"aac", 2})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	if choice.track.ID != alt.ID || choice.index != 2 || !choice.copied {
+		t.Fatalf("the chosen sound is %+v, want the E-AC-3 track copied from stream 2", choice)
+	}
+
+	made, err := spec.NewSpec(compact(version.ID), copyParams(choice), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.AudioCopy != "eac3" || made.AudioIndex != 2 {
+		t.Errorf("the spec copies %q from stream %d, want eac3 from 2", made.AudioCopy, made.AudioIndex)
+	}
+	encoded, err := spec.NewSpec(compact(version.ID), spec.Params{SourceID: "aaaabbbbccccddddeeeeeeeeeeee",
+		AudioIndex: 1, Copy: true, VideoBitrate: spec.Unlimited - 640_000, AudioBitrate: 640_000}, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded.AudioEncode, encoded.AudioEncodeChannels = "eac3", 6
+	if made.Hash() == encoded.Hash() {
+		t.Error("copying the chosen track has the same output identity as encoding the default")
+	}
+}
+
+// With no playable same-language track, the default is still converted, as it
+// was before this rule.
+func TestNoPickKeepsConvertingWhenNoSameLanguageTrackPlays(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, alt)
+	device := soundDevice(AudioCapability{"aac", 2})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	if choice.track.ID != def.ID || choice.copied || choice.encodeCodec != "aac" || choice.encodeChannels != 2 {
+		t.Fatalf("the chosen sound is %+v, want the default converted to stereo aac", choice)
+	}
+	params := copyParams(choice)
+	if len(params.AudioCodecs) != 0 {
+		t.Errorf("the default is copied with %v, want it encoded", params.AudioCodecs)
+	}
+}
+
+// Commentary and audio description are never chosen silently, even when they
+// play as-is and are the default's language.
+func TestNoPickNeverChoosesCommentaryOrAudioDescription(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	commentary := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng", Commentary: true}
+	described := collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng", AudioDescription: true}
+	version, found, source := soundFixture(def, commentary, described)
+	device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"aac", 2})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	if choice.track.ID != def.ID || choice.copied {
+		t.Errorf("the chosen sound is %+v, want the default converted, not a special track", choice)
+	}
+}
+
+// The language never changes without a pick.
+func TestNoPickNeverChoosesAnotherLanguage(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	french := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "fre"}
+	version, found, source := soundFixture(def, french)
+	device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"aac", 2})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	if choice.track.ID != def.ID || choice.copied {
+		t.Errorf("the chosen sound is %+v, want the English default converted", choice)
+	}
+}
+
+// Among playable same-language tracks, more channels win, then the codec
+// preference E-AC-3, AC-3, AAC.
+func TestNoPickRanksByChannelsThenCodecPreference(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	ac3 := collection.Track{ID: "tl.1", Kind: "audio", Codec: "ac3", Channels: 6, Language: "eng"}
+	eac3 := collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, ac3, eac3)
+	device := soundDevice(AudioCapability{"eac3", 8}, AudioCapability{"ac3", 8}, AudioCapability{"aac", 2})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	if choice.track.ID != eac3.ID {
+		t.Errorf("equal channel counts chose %s, want eac3 over ac3", choice.track.ID)
+	}
+
+	wide := collection.Track{ID: "tl.3", Kind: "audio", Codec: "ac3", Channels: 8, Language: "eng"}
+	version, found, source = soundFixture(def, ac3, eac3, wide)
+	choice = device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	if choice.track.ID != wide.ID {
+		t.Errorf("more channels chose %s, want the 8 channel ac3 track", choice.track.ID)
+	}
+}
+
+// An explicit pick always wins: it is sent even where a playable same-language
+// track exists, and the no-pick search never runs for it.
+func TestAnExplicitPickWinsOverTheNoPickChoice(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	french := collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Channels: 6, Language: "fre"}
+	version, found, source := soundFixture(def, alt, french)
+	device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"aac", 2})
+
+	picks := trackPicks{audio: french, audioIndex: 3}
+	choice := device.soundToSend(version, found, picks, source.DefaultAudio())
+	if choice.track.ID != french.ID || choice.index != 3 {
+		t.Errorf("the chosen sound is %+v, want the explicit French pick from stream 3", choice)
+	}
+}
+
+// The picture is re-encoded rather than copied, but the chosen track is still
+// copied into that stream and still named by its own spec hash.
+func TestReencodedPictureCopiesTheChosenTrack(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, alt)
+	device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"aac", 2})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio())
+	params := copyParams(choice)
+	params.Copy = false
+	params.VideoBitrate, params.AudioBitrate = spec.Unlimited-convertedAudioBitrate, convertedAudioBitrate
+	made, err := spec.NewSpec(compact(version.ID), params, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made = made.Framed(320, 180, 31, "h264")
+	if made.AudioCopy != "eac3" || made.AudioIndex != 2 {
+		t.Errorf("the re-encoded picture carries %q from stream %d, want the chosen eac3 from 2", made.AudioCopy, made.AudioIndex)
+	}
+	encoded, err := spec.NewSpec(compact(version.ID), spec.Params{SourceID: "aaaabbbbccccddddeeeeeeeeeeee",
+		AudioIndex: 1, Copy: false, VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = encoded.Framed(320, 180, 31, "h264")
+	if made.Hash() == encoded.Hash() {
+		t.Error("copying the chosen track under a re-encoded picture has the same output identity as encoding the default")
+	}
+}
+
+// The answer names the sent track the same truthful way on both picture paths:
+// in-file with its order when the file plays, as the one in-stream entry when
+// it does not.
+func TestAnswerNamesTheSentTrackOnBothPicturePaths(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}
+	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, _ := soundFixture(def, alt)
+	found.Container, found.Reading.Picture = "mp4", &media.Picture{Codec: "h264", Width: 320, Height: 180}
+	request := Request{Device: Device{Delivery: []string{"file", "hls"}, File: FileCapability{Containers: []string{"mp4"}},
+		Video: []VideoCapability{{Codec: "h264", Ranges: []string{"sdr"}, MaxWidth: 320, MaxHeight: 180}},
+		Audio: []AudioCapability{{Codec: "eac3", MaxChannels: 6}, {Codec: "aac", MaxChannels: 2}}}}
+
+	direct := answer(request, candidate{version: version, copy: found, shown: "sdr"}, nil, 0)
+	if direct.Delivery != "file" || direct.Audio[0].Delivery != "in-file" || direct.Audio[1].Delivery != "unavailable" {
+		t.Errorf("the file answer is %+v with audio %+v, want the default in-file", direct.Delivery, direct.Audio)
+	}
+
+	converted := answer(request, candidate{version: version, copy: found, shown: "sdr",
+		conversion: &conversion{sound: SoundSent{Sent: "as-it-is", Codec: "eac3", Channels: 6},
+			soundID: alt.ID, why: []string{}}}, nil, 0)
+	if converted.Delivery != "hls" || converted.Audio[0].Delivery != "unavailable" || converted.Audio[1].Delivery != "in-stream" {
+		t.Errorf("the converted answer is %+v with audio %+v, want the chosen track in-stream", converted.Delivery, converted.Audio)
+	}
+}
+
+// A file delivery keeps every in-file track in its file order, so the default
+// that plays is named as sent and the others say why they are not.
+func TestFileDeliveryNamesInFileTracksWithTheirOrder(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true}
+	other := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version := collection.Version{Tracks: []collection.Track{def, other}}
+	device := Device{File: FileCapability{ChoosesAudio: false}}
+	audio, _ := tracksSent(device, version, "", false)
+	if len(audio) != 2 {
+		t.Fatalf("audio delivery has %d entries, want 2", len(audio))
+	}
+	if audio[0].Delivery != "in-file" || audio[0].FileOrder == nil || *audio[0].FileOrder != 0 || audio[0].Reason != "" {
+		t.Errorf("the default is %+v, want the first in-file track", audio[0])
+	}
+	if audio[1].Delivery != "unavailable" || audio[1].FileOrder == nil || *audio[1].FileOrder != 1 {
+		t.Errorf("the other track is %+v, want the second in-file entry, unavailable", audio[1])
+	}
+}
+
+// The Play answer's audio list names the sent track as the one in-stream
+// entry; the other in-file tracks stay unavailable.
+func TestTrackDeliveryNamesTheChosenTrack(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	alt := collection.Track{ID: "tl.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version := collection.Version{Tracks: []collection.Track{def, alt}}
+	audio, _ := tracksInStream(version, trackPicks{}, alt.ID)
+	if len(audio) != 2 {
+		t.Fatalf("audio delivery has %d entries, want 2", len(audio))
+	}
+	if audio[0].Delivery != "unavailable" || audio[0].Reason != "not-yet" {
+		t.Errorf("the unsent track is %+v, want unavailable", audio[0])
+	}
+	if audio[1].Delivery != "in-stream" || audio[1].Reason != "" || audio[1].FileOrder != nil {
+		t.Errorf("the sent track is %+v, want the one in-stream entry", audio[1])
 	}
 }

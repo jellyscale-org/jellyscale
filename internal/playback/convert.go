@@ -57,6 +57,91 @@ func (device Device) convertedSound(sound collection.Track) (codec string, chann
 	return "aac", convertedAudioChannels, convertedAudioBitrate
 }
 
+// codecRank is the preference JEL-90 set for converted sound: E-AC-3, AC-3,
+// then AAC. It also breaks ties between in-file tracks of the same size.
+func codecRank(codec string) int {
+	switch codec {
+	case "eac3":
+		return 0
+	case "ac3":
+		return 1
+	case "aac":
+		return 2
+	}
+	return 3
+}
+
+// betterSound ranks a track above one already held: more channels first, then
+// the codec preference. Ties keep the earlier track, so the choice is stable.
+func betterSound(candidate, held collection.Track) bool {
+	if candidate.Channels != held.Channels {
+		return candidate.Channels > held.Channels
+	}
+	return codecRank(candidate.Codec) < codecRank(held.Codec)
+}
+
+// copiedSound is the in-file track a no-pick conversion copies instead of
+// encoding the default: it is the default's language, plays as-is on this
+// device, has at least the channels conversion would deliver, and is neither
+// commentary nor audio description. It returns its stream index in the copy,
+// or -1 when there is no such track.
+func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int) {
+	_, channels, _ := device.convertedSound(sound)
+	if sound.Language == "" {
+		return collection.Track{}, -1
+	}
+	var best collection.Track
+	index := -1
+	for position, each := range version.Tracks {
+		if each.Kind != "audio" || each.Beside || each.Commentary || each.AudioDescription ||
+			each.ID == sound.ID || each.Language != sound.Language || each.Channels < channels {
+			continue
+		}
+		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) || position >= len(found.Reading.Tracks) {
+			continue
+		}
+		stream := found.Reading.Tracks[position].Index
+		if index < 0 || betterSound(each, best) {
+			best, index = each, stream
+		}
+	}
+	return best, index
+}
+
+// soundChoice is the sound a conversion sends: which track, whether the device
+// plays it as-is so it is copied, and what it would be encoded to otherwise.
+type soundChoice struct {
+	track          collection.Track
+	index          int
+	copied         bool
+	encodeCodec    string
+	encodeChannels int
+	encodeBitrate  int64
+}
+
+// soundToSend decides a conversion's sound. An explicit pick always wins. With
+// no pick, a default the device cannot play as-is is replaced by the best
+// same-language in-file track the device plays as-is with at least the channels
+// conversion would deliver. Nothing here changes a language without a pick.
+func (device Device) soundToSend(version collection.Version, found collection.Copy, picks trackPicks, defaultIndex int) soundChoice {
+	sound, hasSound := picks.sound(version)
+	if !hasSound {
+		return soundChoice{index: defaultIndex, encodeCodec: "aac", encodeChannels: convertedAudioChannels, encodeBitrate: convertedAudioBitrate}
+	}
+	index := defaultIndex
+	if picks.audio.ID != "" {
+		index = picks.audioIndex
+	} else if device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
+		if other, at := device.copiedSound(version, found, sound); at >= 0 {
+			sound, index = other, at
+		}
+	}
+	encodeCodec, encodeChannels, encodeBitrate := device.convertedSound(sound)
+	return soundChoice{track: sound, index: index,
+		copied:      !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound),
+		encodeCodec: encodeCodec, encodeChannels: encodeChannels, encodeBitrate: encodeBitrate}
+}
+
 // conversion is how a version plays with its picture as it is and the rest
 // converted: what Making makes, and what the viewer is told.
 type conversion struct {
@@ -70,6 +155,8 @@ type conversion struct {
 	firstKeyframe int64
 	why           []string
 	sound         SoundSent
+	// soundID is the public identity of the track whose sound is sent.
+	soundID string
 	// fallback is the encode that goes on where the index proves wrong; nil for a codec with none.
 	fallback *spec.Spec
 	// reencoded says the picture is an encode, not the film's own; its layout is
@@ -112,17 +199,11 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 			"version", version.ID, "why", failure)
 		return nil, nil
 	}
-	sound, hasSound := picks.sound(version)
-	encodeCodec, encodeChannels, encodeBitrate := "aac", convertedAudioChannels, int64(convertedAudioBitrate)
-	if hasSound {
-		encodeCodec, encodeChannels, encodeBitrate = device.convertedSound(sound)
-	}
-	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: true,
-		VideoBitrate: spec.Unlimited - encodeBitrate, AudioBitrate: encodeBitrate}
-	if picks.audio.ID != "" {
-		params.AudioIndex = picks.audioIndex
-	}
-	if hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound) {
+	choice := device.soundToSend(version, found, picks, source.DefaultAudio())
+	sound, hasSound := choice.track, choice.track.ID != ""
+	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: true,
+		VideoBitrate: spec.Unlimited - choice.encodeBitrate, AudioBitrate: choice.encodeBitrate}
+	if choice.copied {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}
 	made, err := spec.NewSpec(compact(version.ID), params, source)
@@ -133,11 +214,11 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 		made.StripDolbyVision = true
 	}
 	if hasSound && made.AudioCopy == "" {
-		made.AudioEncode, made.AudioEncodeChannels = encodeCodec, encodeChannels
+		made.AudioEncode, made.AudioEncodeChannels = choice.encodeCodec, choice.encodeChannels
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		digest: indexDigest(keyframes, end), streamStartMs: keyframes[0] / ticksPerMs, why: []string{},
-		layout: layout, firstKeyframe: keyframes[0]}
+		layout: layout, firstKeyframe: keyframes[0], soundID: sound.ID}
 	if made.StripDolbyVision {
 		// The film's own range is not played as it is; the HDR10 base is.
 		converted.why = append(converted.why, "range-not-played")
@@ -158,7 +239,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 	}
 	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
 	if made.AudioCopy == "" {
-		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", encodeCodec, encodeChannels
+		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", choice.encodeCodec, choice.encodeChannels
 		converted.why = append(converted.why, "sound-not-played")
 	}
 	if converted.sound.Channels < sound.Channels {
