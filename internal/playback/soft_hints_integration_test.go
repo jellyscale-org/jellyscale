@@ -3,9 +3,11 @@
 package playback_test
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -157,4 +159,54 @@ func TestPlayHonorsSoftLanguageHintsWithoutRefusal(t *testing.T) {
 	if answer.status != http.StatusOK || !strings.HasPrefix(string(answer.body), "WEBVTT") {
 		t.Errorf("the WebVTT link: status %d, body %q", answer.status, answer.body)
 	}
+}
+
+// A worker that dies between the hint's WebVTT offer and the start of Play
+// leaves the subtitle hint unmet instead of refusing. An explicit WebVTT pick
+// with the same missing worker still refuses, as it always did.
+func TestAWebVTTHintNeverRefusesWhenTheWorkerDies(t *testing.T) {
+	var checks atomic.Int32
+	deploy := started(t, map[string][]byte{"Two Languages (2004).mkv": languageTagged(t)},
+		withOptions(rigOptions{workerAlive: func(context.Context) (bool, error) {
+			return checks.Add(1) == 1, nil
+		}}))
+	titleID := deploy.filmID("Two Languages")
+	var details struct {
+		Versions []struct {
+			Tracks []struct {
+				ID, Kind, Language string
+			} `json:"tracks"`
+		} `json:"versions"`
+	}
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/titles/"+titleID, deploy.credential, nil), http.StatusOK, &details)
+	var englishSubtitle string
+	for _, track := range details.Versions[0].Tracks {
+		if track.Kind == "subtitle" && track.Language == "eng" {
+			englishSubtitle = track.ID
+		}
+	}
+	if englishSubtitle == "" {
+		t.Fatalf("the fixture's English subtitle is missing: %+v", details.Versions[0].Tracks)
+	}
+
+	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
+	var got struct {
+		SelectedSubtitleTrackID string `json:"selectedSubtitleTrackId"`
+		Subtitles               []hintTrackDelivery
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "device": browser, "preferredSubtitleLanguage": "eng",
+	}), http.StatusCreated, &got)
+	if got.SelectedSubtitleTrackID != "" {
+		t.Errorf("a hint with a dead worker reports subtitle %q", got.SelectedSubtitleTrackID)
+	}
+	for _, track := range got.Subtitles {
+		if track.Delivery == "webvtt" {
+			t.Errorf("a hint with a dead worker offers WebVTT for %q", track.TrackID)
+		}
+	}
+
+	wantRefused(t, "an explicit pick with a dead worker", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "device": browser, "subtitleTrackId": englishSubtitle,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 }

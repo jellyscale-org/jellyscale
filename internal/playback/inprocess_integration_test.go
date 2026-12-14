@@ -74,10 +74,11 @@ type rigOptions struct {
 	workerCores  float64
 	maxProcs     int
 	ffmpegRate   string
+	workerAlive  func(context.Context) (bool, error)
 }
 
 func (o rigOptions) hasAPI() bool {
-	return o.silence > 0 || o.deleteEvery > 0 || o.storeFailing > 0
+	return o.silence > 0 || o.deleteEvery > 0 || o.storeFailing > 0 || o.workerAlive != nil
 }
 
 func (o rigOptions) hasStream() bool {
@@ -249,6 +250,7 @@ func (deploy *rig) startAPIInProcess() string {
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
 		StoreFailing: storeFailing,
 		Log:          log,
+		WorkerAlive:  deploy.opts.workerAlive,
 	}
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,

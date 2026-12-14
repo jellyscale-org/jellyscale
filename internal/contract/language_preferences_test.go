@@ -153,7 +153,8 @@ func TestContractStatesPreferenceMappingHintRulesAndIdentityScope(t *testing.T) 
 		"original sends no preferredAudioLanguage", "no original-language fact is published",
 		"off sends no subtitle hint or pick", "when-needed", "always sends", "unknown audio language counts as different",
 		"An exact track language wins", "commentary and audio description tracks by published flag",
-		"a full subtitle before a forced or hearing-impaired one", "the first declared track wins a tie",
+		"a full subtitle before a forced or hearing-impaired one", "an exact forced or hearing-impaired track beats a base-language full one",
+		"the first declared track wins a tie",
 		"answer's selected ids are authoritative", "under maxBitrate", "on a converted playback",
 		"identity is not role-scoped", "external WebVTT link", "audioMode preferred with no preferredAudioLanguage",
 	} {

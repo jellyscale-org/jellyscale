@@ -56,7 +56,8 @@ func softFixture() (Request, candidate) {
 
 func applyHints(t *testing.T, request Request, each *candidate) {
 	t.Helper()
-	if err := (&Service{}).softPicks(context.Background(), request, each); err != nil {
+	service := &Service{WorkerAlive: func(context.Context) (bool, error) { return true, nil }}
+	if err := service.softPicks(context.Background(), request, each); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -141,6 +142,31 @@ func TestHintLanguageMatchesExactlyThenByBase(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Exact language outranks the full-subtitle flag, and a forced-only match is
+// still honored rather than leaving every subtitle out.
+func TestHintSubtitleOrderPrefersExactLanguageOverFullFlag(t *testing.T) {
+	t.Run("exact forced beats a base-language full one", func(t *testing.T) {
+		request, each := softFixture()
+		each.version.Tracks[2].Language = "eng-BR"
+		request.PreferredSubtitleLanguage = "eng-BR"
+		applyHints(t, request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("hint eng-BR picked %q, want the exact forced list.2", each.picks.subtitle.ID)
+		}
+	})
+	t.Run("a forced track is chosen when no full one matches", func(t *testing.T) {
+		request, each := softFixture()
+		each.version.Tracks = slices.DeleteFunc(slices.Clone(each.version.Tracks), func(track collection.Track) bool {
+			return track.ID == "list.3" || track.ID == "list.6" || track.ID == "list.10"
+		})
+		request.PreferredSubtitleLanguage = "eng"
+		applyHints(t, request, &each)
+		if each.picks.subtitle.ID != "list.2" {
+			t.Errorf("hint eng picked %q, want the forced list.2", each.picks.subtitle.ID)
+		}
+	})
 }
 
 // One kind's explicit pick leaves the other kind's hint free, and the strict

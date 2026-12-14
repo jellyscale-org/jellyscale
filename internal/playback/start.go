@@ -18,7 +18,6 @@ import (
 	"jellyscale/internal/media"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
-	"jellyscale/internal/transcode"
 )
 
 // Who starts a playback: People's device and profile.
@@ -183,6 +182,7 @@ type candidate struct {
 	conversion *conversion
 	picks      trackPicks
 	webVTT     *int
+	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
@@ -219,13 +219,17 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 		start = min(start, fileStart+*length)
 	}
 	if chosen.webVTT != nil {
-		alive, err := transcode.WorkerAlive(ctx, service.Pool)
+		alive, err := service.workerAlive(ctx)
 		if err != nil {
 			return Started{}, err
 		}
-		if !alive {
+		if !alive && !chosen.hintWebVTT {
 			all = []candidate{{version: chosen.version, refusal: CannotConvertNow, cause: noWorker}}
 			return Started{}, CannotConvertNow
+		}
+		if !alive {
+			// The worker died after the hint was offered: a hint never refuses.
+			chosen.clearHintSubtitle()
 		}
 	}
 	started := answer(request, chosen, asked, start)

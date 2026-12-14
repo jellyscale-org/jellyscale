@@ -8,7 +8,6 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
-	"jellyscale/internal/transcode"
 )
 
 func (request Request) hasTrackPicks() bool {
@@ -67,7 +66,7 @@ func (service *Service) softPicks(ctx context.Context, request Request, each *ca
 	}
 	trial.picks = picks
 	if webVTT {
-		alive, err := transcode.WorkerAlive(ctx, service.Pool)
+		alive, err := service.workerAlive(ctx)
 		if err != nil {
 			return err
 		}
@@ -78,6 +77,7 @@ func (service *Service) softPicks(ctx context.Context, request Request, each *ca
 		if trial.refusal != "" {
 			return nil
 		}
+		trial.hintWebVTT = true
 	}
 	*each = trial
 	return nil
@@ -185,4 +185,13 @@ func (each *candidate) offerWebVTT() {
 		return
 	}
 	each.webVTT = &track.Index
+}
+
+// clearHintSubtitle leaves a hint's WebVTT subtitle unmet when the worker that
+// could deliver it is gone by the time Play starts. The audio hint stands.
+func (each *candidate) clearHintSubtitle() {
+	each.picks.subtitle = collection.Track{}
+	each.picks.subtitleStream = media.Track{}
+	each.webVTT = nil
+	each.hintWebVTT = false
 }
