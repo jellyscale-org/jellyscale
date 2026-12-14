@@ -105,3 +105,70 @@ func TestAdmissionSpendsTheGPUPriceOnlyOnTheWorkerRow(t *testing.T) {
 		t.Fatalf("a CPU worker admitted the job at the GPU price: %+v, %v", admission, err)
 	}
 }
+
+// claimIn must price a queued job at the CPU price when this worker has
+// disabled the profile its row still advertises. The row says h264 and the
+// worker holds 1.2 cores: the GPU price 1.12 fits, the CPU price 1.4 does not.
+// Removing w.liveGPUProfiles(nodes) from claimIn makes this claim the job.
+func TestClaimInUsesTheLiveProfileNotTheStaleRow(t *testing.T) {
+	r := newRig(t, nil)
+	film := gpuPriceSpec(t, r)
+	raw, err := json.Marshal(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "gpu-claim"
+	r.addNode(t, id, 1.2, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = $1`, id)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, state)
+		VALUES ($1, $2, $3, 0, 0, $4, $5, 'queued')`, film.Hash(), raw, "gpu-claim-owner", playback.OutputVersion, film.Cost())
+
+	w := &Worker{ID: id, Pool: r.pool, GPU: &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{}}}
+	_, claimed, err := w.claimIn(context.Background(), "claim-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed {
+		t.Fatal("a worker with the profile disabled claimed a CPU-priced job at the GPU price")
+	}
+	var state string
+	if err := r.pool.QueryRow(context.Background(), "SELECT state FROM transcode_jobs WHERE spec_hash = $1", film.Hash()).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "queued" {
+		t.Fatalf("the job is %s, want it left queued", state)
+	}
+}
+
+// refreshRow must republish the profiles that are usable now. A profile that
+// failed a job is disabled in memory, and admission on an api replica reads
+// only the row. Reverting refreshRow to a seen_at-only UPDATE leaves h264
+// advertised and fails this test.
+func TestRefreshRowPublishesDisabledProfiles(t *testing.T) {
+	r := newRig(t, nil)
+	const id = "gpu-refresh"
+	r.addNode(t, id, 2, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{h264}' WHERE id = $1`, id)
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w := &Worker{ID: id, Pool: r.pool, GPU: gpu}
+	look := &lookConn{w: w}
+	defer look.close()
+
+	profiles := func() []string {
+		t.Helper()
+		var got []string
+		if err := r.pool.QueryRow(context.Background(), "SELECT gpu_decode_profiles FROM transcode_nodes WHERE id = $1", id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := profiles(); len(got) != 1 || got[0] != string(playback.DecodeH264) {
+		t.Fatalf("the row starts with %v, want h264", got)
+	}
+	gpu.disable(DecodeH264)
+	seen := time.Time{}
+	w.refreshRow(context.Background(), look, &seen)
+	if got := profiles(); len(got) != 0 {
+		t.Fatalf("after the failure the row advertises %v, want no profiles", got)
+	}
+}
