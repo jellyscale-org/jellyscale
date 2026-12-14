@@ -8,7 +8,7 @@ import (
 
 // D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/engine/workers.md), and each
 // worker advertises its capacity in those units. It starts from its CPU quota or restricted CPU set, half its processors
-// when it has neither, each CPU at the speed its start-up probe found (probe.go), or transcodeCores if that is fewer, and
+// when it has neither, each CPU at the speed its start-up probe found (probe.go), or worker.cores if that is fewer, and
 // learns what it holds from the jobs it runs (capacity_learn.go, capacity_sampler.go). Load beside the probe makes it read
 // slow, so the probe sets the start and never the ceiling a job's speed may raise the figure to.
 
@@ -18,12 +18,12 @@ var dearestRow = playback.Spec{Recode: "hevc", Width: 1920, Height: 1080, Source
 // Where a worker's capacity comes from, as the log and the labels of /metrics say it.
 const (
 	sourceAssumed = "assumed" // The CPUs it may use, each at the speed its probe found.
-	sourceCeiling = "ceiling" // transcodeCores, or transcodeSlots, holds it below them.
+	sourceCeiling = "ceiling" // worker.cores, or Worker.Slots in tests, holds it below them.
 	sourceLearned = "learned" // Moved by what its jobs showed.
 )
 
-// start is the figure the worker begins from and where it comes from: transcodeCores when it is below the CPUs it may
-// use, else its whole CPU quota or CPU set, else half its processors (startFigure). transcodeSlots, which capacity learning leaves as it was, is that many cores.
+// start is the figure the worker begins from and where it comes from: worker.cores when it is below the CPUs it may
+// use, else its whole CPU quota or CPU set, else half its processors (startFigure). Worker.Slots, which capacity learning leaves as it was, is that many cores.
 func (w *Worker) start() (float64, string) {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots), sourceCeiling
@@ -47,7 +47,7 @@ func (w *Worker) cpuSpeed() float64 {
 }
 
 // most is the highest figure the worker may learn up to: the CPUs it may use, or an operator's ceiling below them.
-// transcodeSlots holds it where it started.
+// Worker.Slots holds it where it started.
 func (w *Worker) most() float64 {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots)
@@ -124,29 +124,29 @@ func (w *Worker) SayCapacity() {
 	}
 }
 
-// assumedNote is what the start line tells the operator of an assumed capacity. A transcodeCores that is set, and so at or
+// assumedNote is what the start line tells the operator of an assumed capacity. A worker.cores that is set, and so at or
 // above the CPUs (below them it would hold the figure, source ceiling), is said not to be counted, rather than suggested.
 func assumedNote(ceiling float64, bound string) string {
 	limit := map[string]string{boundQuota: "CPU limit", boundCPUSet: "CPU set"}[bound]
 	switch {
 	case ceiling > 0 && bound != boundNone:
-		return "transcodeCores is at or above the " + limit + ", so it is not counted as written: the worker starts from its " + limit + ", each CPU at the speed its probe found, and learns what it holds from its jobs"
+		return "worker.cores is at or above the " + limit + ", so it is not counted as written: the worker starts from its " + limit + ", each CPU at the speed its probe found, and learns what it holds from its jobs"
 	case ceiling > 0:
-		return "transcodeCores is at or above the processors, so it is not counted as written: the worker starts from half its processors, each at the speed its probe found, and learns what it holds from its jobs"
+		return "worker.cores is at or above the processors, so it is not counted as written: the worker starts from half its processors, each at the speed its probe found, and learns what it holds from its jobs"
 	case bound != boundNone:
-		return "the " + limit + " is counted whole, each CPU at the speed its probe found, until the worker's jobs show what it holds; set transcodeCores to cap it"
+		return "the " + limit + " is counted whole, each CPU at the speed its probe found, until the worker's jobs show what it holds; set worker.cores to cap it"
 	}
-	return "no CPU limit at or below the processors bounds it: half the processors are counted, each at the speed its probe found, until the worker's jobs show what it holds; set transcodeCores to cap it"
+	return "no CPU limit at or below the processors bounds it: half the processors are counted, each at the speed its probe found, until the worker's jobs show what it holds; set worker.cores to cap it"
 }
 
-// slotsNote is what the start line tells the operator whose figure comes from transcodeSlots (which counts when transcodeCores
+// slotsNote is what the start line tells the operator whose figure comes from Worker.Slots (which counts when worker.cores
 // is not set) above the processors: slots count as that many cores even there, so the worker starts, and learns downward from, a
 // figure the processors cannot give. It is "" for every other start.
 func slotsNote(cores float64, slots int, allotment float64) string {
 	if cores > 0 || float64(slots) <= allotment {
 		return ""
 	}
-	return "transcodeSlots counts as that many cores even above the processors, so learning starts there"
+	return "Slots count as that many cores even above the processors, so learning starts there"
 }
 
 // quota is the CPU quota or CPU set that bounds the worker, which an assumed start counts whole; 0 when neither does and an

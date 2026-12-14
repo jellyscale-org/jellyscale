@@ -1188,7 +1188,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 								source := w.countUnhelped(reason)
 								attrs := []any{"reason", reason, "speed", speed, "worker", w.ID, "capacity", source}
 								if source == sourceAssumed {
-									attrs = append(attrs, "note", "capacity is assumed from the processors; set transcodeCores to what the worker holds")
+									attrs = append(attrs, "note", "capacity is assumed from the processors; set worker.cores to what the worker holds")
 								}
 								log.Warn("slow job gets no helper", attrs...)
 							}
@@ -1761,7 +1761,7 @@ type unhelpedKey struct{ reason, source string }
 
 // countUnhelped counts a job that ran under real time and got no helper, once for each job and reason, under the source
 // of the worker's capacity now, and returns that source. A job counted while the capacity was assumed stays under assumed
-// when the worker learns it later: the series that tells the operator to set transcodeCores must not vanish.
+// when the worker learns it later: the series that tells the operator to set worker.cores must not vanish.
 func (w *Worker) countUnhelped(reason string) (source string) {
 	source = w.capacitySource()
 	w.unhelpedMu.Lock()

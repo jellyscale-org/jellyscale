@@ -74,7 +74,7 @@ func runWorker(args []string) {
 	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
-		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, GPU: gpu,
+		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {

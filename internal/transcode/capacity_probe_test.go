@@ -140,21 +140,21 @@ func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScore(t *testing.T)
 	before, _ := w.heldCapacity()
 	start := w.capacity.probedAt
 	kernel.probe = 0.65
-	w.reprobe(t.Context(), start.Add(59*time.Minute))
+	w.reprobe(t.Context(), start.Add(59*time.Minute), notExtracting)
 	if w.capacity.probed != 1.03 {
 		t.Fatalf("probed again within the hour")
 	}
 	w.live = map[int64]liveJob{1: {}}
-	w.reprobe(t.Context(), start.Add(2*time.Hour))
+	w.reprobe(t.Context(), start.Add(2*time.Hour), notExtracting)
 	if w.capacity.probed != 1.03 {
 		t.Fatalf("probed again beside a running job")
 	}
 	w.live, w.endedAt = nil, start.Add(2*time.Hour)
-	w.reprobe(t.Context(), start.Add(2*time.Hour+30*time.Second))
+	w.reprobe(t.Context(), start.Add(2*time.Hour+30*time.Second), notExtracting)
 	if w.capacity.probed != 1.03 {
 		t.Fatalf("probed again 30 s after a job ended")
 	}
-	w.reprobe(t.Context(), start.Add(2*time.Hour+time.Minute))
+	w.reprobe(t.Context(), start.Add(2*time.Hour+time.Minute), notExtracting)
 	if w.capacity.probed != 0.65 {
 		t.Fatalf("kept %v, want the idle reading 0.65", w.capacity.probed)
 	}
@@ -163,7 +163,7 @@ func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScore(t *testing.T)
 		t.Errorf("the figure did not rise from %v", before)
 	}
 	kernel.probe = 0.9 // A later reading beside load is not kept.
-	w.reprobe(t.Context(), start.Add(4*time.Hour))
+	w.reprobe(t.Context(), start.Add(4*time.Hour), notExtracting)
 	if w.capacity.probed != 0.65 || !strings.Contains(log.String(), "transcode capacity probed") {
 		t.Errorf("kept %v, want 0.65, and each probe logged: %s", w.capacity.probed, log.String())
 	}
@@ -245,7 +245,7 @@ func TestAProbeBesideAJobClaimedWhileItRanIsNotKept(t *testing.T) {
 			now := w.capacity.probedAt.Add(2 * time.Hour)
 			kernel.probe = 1.03 // Slow, because the job took the CPU beside it.
 			kernel.during = func() { during(w, now) }
-			w.reprobe(t.Context(), now)
+			w.reprobe(t.Context(), now, notExtracting)
 			if w.capacity.probed != 0.65 {
 				t.Errorf("kept %v, want 0.65: a reading taken beside a job was kept", w.capacity.probed)
 			}
@@ -263,10 +263,32 @@ func TestTheFirstProbeToRunAfterAFailedStartAppliesItsLowerStart(t *testing.T) {
 		t.Fatalf("start %v after a failed probe, want 4", cores)
 	}
 	kernel.probeErr = nil
-	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour))
+	w.reprobe(t.Context(), w.capacity.probedAt.Add(2*time.Hour), notExtracting)
 	want := 4 * probeReference / i5Probe
 	wantNear(t, "the figure", w.capacity.estimator.Figure(), want, 1e-9)
 	wantNear(t, "the start", w.capacity.estimator.start, want, 1e-9)
 	wantNear(t, "the timed rise's return", w.capacity.estimator.high, want, 1e-9)
 	wantNear(t, "the floor", w.capacity.estimator.floor, want/2/4, 1e-9)
+}
+
+// notExtracting is a process that ran no extraction: the package's other tests may, and the check is process-wide.
+func notExtracting(time.Duration) bool { return false }
+
+func TestAWorkerDoesNotProbeAgainBesideAnExtraction(t *testing.T) {
+	kernel := &fakeKernel{cpus: 3, bound: boundCPUSet, probe: 1.03}
+	w := probedWorker(kernel, &bytes.Buffer{})
+	w.heldCapacity()
+	kernel.probe = 0.65
+	now := w.capacity.probedAt.Add(2 * time.Hour)
+	w.reprobe(t.Context(), now, func(time.Duration) bool { return true })
+	if w.capacity.probed != 1.03 || !w.capacity.probedAt.Before(now) {
+		t.Errorf("probed beside an extraction: kept %v", w.capacity.probed)
+	}
+	// One that starts while the probe runs voids its reading.
+	extracting := false
+	kernel.during = func() { extracting = true }
+	w.reprobe(t.Context(), now, func(time.Duration) bool { return extracting })
+	if w.capacity.probed != 1.03 {
+		t.Errorf("kept %v from a probe an extraction ran beside, want 1.03", w.capacity.probed)
+	}
 }

@@ -128,3 +128,11 @@ func starvedKernelOn(cpus float64) *fakeKernel {
 }
 
 func idleKernelOn(cpus float64) *fakeKernel { return &fakeKernel{cpus: cpus, demand: 0.25} }
+
+// referenceProbe is the machine's own kernel with its CPUs probed at the reference's speed: a worker process of the
+// tests starts at its CPUs as GOMAXPROCS sets them, whatever CPU the runner has.
+type referenceProbe struct{ Kernel }
+
+func (referenceProbe) Probe(context.Context) (float64, string, error) {
+	return probeReference, probePinnedPair, nil
+}

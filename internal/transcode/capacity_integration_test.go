@@ -256,7 +256,7 @@ func TestPlaybackInfoOffersATranscodeWhereTheJobsCostIsFree(t *testing.T) {
 			r.running(t, "hdr4k", "w")
 			r.wantOffered(t, r.costSpec(t, "sdr1080"))
 		},
-		"a worker holding more copies than transcodeSlots admitted takes a re-encode": func(t *testing.T, r *rig) {
+		"a worker holding more copies than Worker.Slots admitted takes a re-encode": func(t *testing.T, r *rig) {
 			r.addNode(t, "w", 4, playback.OutputVersion)
 			for range 5 {
 				r.running(t, "copy", "w")
@@ -611,7 +611,7 @@ func TestAWorkerClaimsOnlyWhatItsCoresHold(t *testing.T) {
 }
 
 // The first segment of a re-encode is made, with the worker's ffmpeg, beside
-// more copies than transcodeSlots admitted: offered, claimed, made.
+// more copies than Worker.Slots admitted: offered, claimed, made.
 func TestAReencodeIsMadeBesideMoreCopiesThanSlotsAdmitted(t *testing.T) {
 	slow(t)
 	r := newRig(t, nil)

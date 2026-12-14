@@ -30,7 +30,7 @@ func TestAJobAtExactlyTheAdmissionBoundIsNotSlow(t *testing.T) {
 }
 
 // A ceiling equal to the allotment is not below it, so it holds nothing and the start is half the processors, or the
-// whole quota: the design's source is ceiling only where transcodeCores is lower than the CPUs. Mutant: `ceiling <= allotment`.
+// whole quota: the design's source is ceiling only where worker.cores is lower than the CPUs. Mutant: `ceiling <= allotment`.
 func TestACeilingEqualToTheAllotmentHoldsNothing(t *testing.T) {
 	if got, source := startFigure(4, 4, false); got != 2 || source != "assumed" {
 		t.Errorf("startFigure(4, 4, false) = %v, %q; want 2, assumed", got, source)
@@ -48,7 +48,7 @@ func (tl *sampleRun) failedRise(gap time.Duration) (refuted int, failed bool) {
 	return tl.e.TakeFailedRise()
 }
 
-// Each refuted timed rise is counted, and the count is what puts transcodeCores in the second line of the log. Mutant:
+// Each refuted timed rise is counted, and the count is what puts worker.cores in the second line of the log. Mutant:
 // `failedRises++` removed.
 func TestEachRefutedTimedRiseIsCountedSinceTheLastConfirmedOne(t *testing.T) {
 	tl := newSampleRun(4)

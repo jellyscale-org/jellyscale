@@ -85,7 +85,7 @@ func (w *Worker) initCapacity() {
 		w.capacity.unreadable = true
 		if w.Segments != nil && w.Log != nil {
 			w.Log.Warn("transcode capacity cannot be learned", "error", err, "cores", start,
-				"note", "the kernel's scheduler figures cannot be read, so a slow CPU cannot be told from a slow store: the capacity stays what the worker started with; set transcodeCores to what it holds")
+				"note", "the kernel's scheduler figures cannot be read, so a slow CPU cannot be told from a slow store: the capacity stays what the worker started with; set worker.cores to what it holds")
 		}
 	}
 }
@@ -121,7 +121,7 @@ func (w *Worker) learnCapacity(ctx context.Context) {
 	for {
 		select {
 		case now := <-ticker.C:
-			w.reprobe(ctx, now)
+			w.reprobe(ctx, now, mediatool.Extracting)
 			w.sampleCapacity(ctx, now)
 		case <-ctx.Done():
 			return
@@ -139,7 +139,7 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 	if refuted, failed := estimator.TakeFailedRise(); failed {
 		attrs := []any{"before", before, "after", estimator.Figure(), "refuted", refuted}
 		if refuted >= 2 {
-			attrs = append(attrs, "note", "the timed rise keeps failing; set transcodeCores to what the worker holds to end the retries")
+			attrs = append(attrs, "note", "the timed rise keeps failing; set worker.cores to what the worker holds to end the retries")
 		}
 		w.Log.Warn("transcode capacity timed rise failed", attrs...)
 	}
@@ -154,15 +154,15 @@ const (
 )
 
 // reprobe probes the worker's CPUs again if it is due and the worker is idle, and raises its start if the probe reads
-// faster than any before.
-func (w *Worker) reprobe(ctx context.Context, now time.Time) {
+// faster than any before. extracting says whether the process ran an extraction within a window (mediatool.Extracting).
+func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) {
 	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < reprobeEvery {
 		return
 	}
 	w.liveMu.Lock()
 	idle := len(w.live) == 0 && now.Sub(w.endedAt) >= reprobeIdle
 	w.liveMu.Unlock()
-	if !idle || mediatool.Extracting(speedWindow*time.Second) {
+	if !idle || extracting(speedWindow*time.Second) {
 		return
 	}
 	w.capacity.probedAt = now
@@ -173,7 +173,7 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time) {
 	}
 	// A job claimed while the probe ran took CPU beside it, so its reading is slow and would be kept as the lowest.
 	w.liveMu.Lock()
-	disturbed := len(w.live) > 0 || w.endedAt.After(now) || mediatool.Extracting(time.Since(now))
+	disturbed := len(w.live) > 0 || w.endedAt.After(now) || extracting(time.Since(now))
 	w.liveMu.Unlock()
 	if disturbed {
 		w.Log.Info("transcode capacity probe ignored", "probe", score, "kept", w.capacity.probed, "reason", "a job ran beside it")

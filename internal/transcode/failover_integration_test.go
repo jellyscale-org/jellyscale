@@ -68,7 +68,7 @@ func workerProcess(id string) {
 		segments = &putLog{Store: segments, worker: id, path: path} // outage_integration_test.go
 	}
 	w := &Worker{ID: id, Pool: pool, Sources: &library.Sources{Pool: pool, Made: os.Getenv("JELLYSCALE_TEST_MADE")}, ChapterImages: true, Log: log, Media: media.Open,
-		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"),
+		Segments: segments, Scratch: os.Getenv("JELLYSCALE_TEST_SCRATCH"), Kernel: referenceProbe{systemKernel},
 		Slots: slotsOf(os.Getenv("JELLYSCALE_TEST_SLOTS")), Idle: time.Minute, Lead: time.Hour,
 		// Budgets of their own, so that what a check admits is the same on any host.
 		MemoryBudget: 64 << 30, ScratchBudget: 1 << 40,

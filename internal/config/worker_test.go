@@ -44,3 +44,24 @@ func TestABadWorkerMemoryIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A worker's cores are reference cores, fractions too, and 0 where not set.
+func TestAWorkersCoresAreReadInReferenceCores(t *testing.T) {
+	cfg, err := readWith(t, "worker.cores = 2.5")
+	if err != nil || cfg.WorkerCores != 2.5 {
+		t.Errorf("cores %v (%v), want 2.5", cfg.WorkerCores, err)
+	}
+	if cfg, err := readWith(t); err != nil || cfg.WorkerCores != 0 {
+		t.Errorf("unset: cores %v (%v), want 0", cfg.WorkerCores, err)
+	}
+}
+
+// A value that is no finite number above 0 is refused with what it must be.
+func TestBadWorkerCoresAreRefused(t *testing.T) {
+	for _, value := range []string{"0", "-1", "NaN", "Inf", "+Inf", "4 cores", "1e300"} {
+		_, err := readWith(t, "worker.cores = "+value)
+		if err == nil || !strings.Contains(err.Error(), "setting worker.cores at line 10") || !strings.Contains(err.Error(), "reference cores above 0") {
+			t.Errorf("%q: %v", value, err)
+		}
+	}
+}

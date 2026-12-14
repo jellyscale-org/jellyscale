@@ -176,7 +176,7 @@ from the same collection compares on that description; deployments need
 uniform films, as the pilot fixtures are. A count bounded by a machines-busy
 refusal is cpu scaling only when the refusal was for cores and every
 worker's logged capacity reflected its full allotment (a learned figure, or
-cores at or above its processors): an assumed half start or a transcodeCores
+cores at or above its processors): an assumed half start or a worker.cores
 ceiling below the processors, a memory or scratch refusal, or missing
 capacity evidence in either run makes the comparison **incomparable** as cpu
 scaling — the ratio still publishes, with the reason stated. The row carries

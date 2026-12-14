@@ -27,6 +27,9 @@ type Config struct {
 	// WorkerMemory and WorkerScratch are a worker's memory and scratch space in bytes, from worker.memory and
 	// worker.scratch (whole MiB); 0 where not set.
 	WorkerMemory, WorkerScratch int64
+	// WorkerCores is what a worker holds, in reference cores, from worker.cores; 0 where not set, and the worker then
+	// counts its CPUs at the speed it probes them.
+	WorkerCores float64
 }
 
 // key is one setting the release knows.
@@ -38,7 +41,7 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes("worker.memory"), mebibytes("worker.scratch")})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey})
 }
 
 // mebibytes is a key set as a whole number of MiB above 0.
@@ -47,6 +50,18 @@ func mebibytes(name string) key {
 		n, err := strconv.ParseInt(v, 10, 64)
 		return err == nil && n > 0 && n < 1<<40
 	}}
+}
+
+// coresKey is worker.cores, a number of reference cores above 0.
+var coresKey = key{name: "worker.cores", rule: "a number of reference cores above 0, such as 2.5", valid: func(v string) bool {
+	n, err := strconv.ParseFloat(v, 64)
+	return err == nil && n > 0 && n < 1<<20 // ParseFloat reads NaN and Inf, which no comparison here passes.
+}}
+
+// coresOf is worker.cores's value, or 0 where it is not set.
+func coresOf(value string) float64 {
+	n, _ := strconv.ParseFloat(value, 64)
+	return n
 }
 
 // bytesOf is a mebibytes key's value in bytes, or 0 where it is not set.
@@ -156,6 +171,7 @@ func Read(path string) (Config, error) {
 		Made:          values[madeKey],
 		WorkerMemory:  bytesOf(values["worker.memory"]),
 		WorkerScratch: bytesOf(values["worker.scratch"]),
+		WorkerCores:   coresOf(values["worker.cores"]),
 		Database: Database{
 			Host:   values["database.host"],
 			Port:   uint16(port),
