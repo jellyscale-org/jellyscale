@@ -107,6 +107,11 @@ type Service struct {
 	// WorkerAlive replaces the check for a worker that can deliver a WebVTT
 	// link; nil uses transcode.WorkerAlive against Pool.
 	WorkerAlive func(context.Context) (bool, error)
+	// JoinWait bounds a wait for capacity known to be joining; zero uses
+	// joinWait. JoinTicks is the clock that wait polls on; nil uses a ticker at
+	// joinPoll.
+	JoinWait  time.Duration
+	JoinTicks <-chan time.Time
 }
 
 func (service *Service) workerAlive(ctx context.Context) (bool, error) {

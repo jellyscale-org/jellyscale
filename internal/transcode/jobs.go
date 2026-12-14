@@ -349,6 +349,15 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, job))
 			short = judged.Text
 		}
+		var joiningNow bool
+		if failure == nil && (workers == 0 || short != "" || versionWorkers == 0) {
+			var err error
+			joiningNow, err = joining(ctx, tx, hash)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+		}
 		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 		if failure == nil && (workers == 0 || short != "") && lockless > 0 && time.Now().Before(deadline) {
 			select {
@@ -365,16 +374,16 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		switch {
 		case failure != nil:
 			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
-			return admission, nil
 		case workers == 0:
 			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
-			return admission, nil
 		case versionWorkers > 0:
-			return judged, nil
+			admission = judged
+		default:
+			// A job would wait for a worker of this output version and fail.
+			admission.Reason = playback.NoWorkerOfThisOutputVersion
+			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
 		}
-		// A job would wait for a worker of this output version and fail.
-		admission.Reason = playback.NoWorkerOfThisOutputVersion
-		admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
+		admission.Joining = joiningNow && waitableAdmission(admission.Reason)
 		return admission, nil
 	}
 }

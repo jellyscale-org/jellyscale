@@ -104,12 +104,19 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		sample.write = true
 		return sample, false
 	}
-	fell := sample.fell()
-	if fell {
-		// Record the final made frontier on the ended playback row.
-		sample.write = true
+	if !sample.fell() {
+		return sample, false
 	}
-	return sample, fell
+	// A real join is capacity that may save this playback: hold its end for a
+	// bounded wait, and give the arrived capacity one report to prove itself.
+	if service.Making != nil && !service.joiningEnd(ctx, func() (bool, error) {
+		return service.Making.JoiningIn(ctx, tx, stream.Hash)
+	}) {
+		return sample, false
+	}
+	// Record the final made frontier on the ended playback row.
+	sample.write = true
+	return sample, true
 }
 
 // fell says a judged sample ends its playback: less than the window made ahead
