@@ -60,13 +60,13 @@ A segment that doesn't start or end on a keyframe of the file means the index is
 
 ## Copied audio
 
-With no track pick, a default sound the device cannot play as-is is first looked for among the version's other in-file tracks: one of the default's language that the device plays as-is, with at least the channels conversion would deliver (5.1 for a surround device when the source has six or more channels, else stereo), neither commentary nor audio description by flag or title, and a codec this section can copy (not merely one the device declares). The best such track, ranked by channel count then the E-AC-3, AC-3, AAC preference, is copied in place of encoding the default. No language is chosen without a pick, and an explicit pick always wins. A playback whose sound is encoded anyway, as under a data cap, keeps the default: there is no copy to be had from substituting a track. Choosing another track changes the spec's audio index and so its hash and output, not the encoding any worker makes.
+With no track pick, a default sound the device cannot play as-is is first looked for among the version's other in-file tracks: one of the default's language that the device plays as-is, with at least the channels conversion would deliver (5.1 for a surround device when the source has six or more channels, else stereo), neither commentary nor audio description by flag or title, and one the engine can copy (not merely one the device declares), under the same codec, profile and bitrate limits as below. The best such track, ranked by channel count then the E-AC-3, AC-3, AAC preference, is copied in place of encoding the default. No language is chosen without a pick, and an explicit pick always wins. A playback whose sound is encoded anyway, as under a data cap, keeps the default: there is no copy to be had from substituting a track. Choosing another track changes the spec's audio index and so its hash and output, not the encoding any worker makes.
 
 Audio is copied, beside a copied or a re-encoded picture, when:
 
 - the device takes its codec in fMP4 (of AAC, MP3, AC3, E-AC3, Opus, FLAC) and its channels;
 - the player can be told its codec (AAC LC and HE-AAC, MP3, AC-3, E-AC-3, Opus, FLAC; AAC Main is encoded);
-- it takes no more than a quarter of the bitrate cap, so the picture is not starved. A track of unknown bitrate counts as 6 Mbps.
+- it takes no more than 12 Mbps and a quarter of the bitrate cap, so the picture is not starved. A track of unknown bitrate counts as 6 Mbps.
 
 Otherwise, beside a copied picture, a source with six or more channels is encoded to the first surround format the device declared over HLS with six or more channels: E-AC-3 or AC-3 at 640 kbps, then AAC at 384 kbps. 7.1 is downmixed to 5.1, the most ffmpeg's E-AC-3 and AC-3 encoders take. A source with fewer channels, and one no declared format takes, is encoded to stereo AAC at 192 kbps, as a re-encoded picture's sound always is.
 
