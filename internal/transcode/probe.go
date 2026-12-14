@@ -21,7 +21,7 @@ const (
 	// over six runs, their mean 0.53. Unpinned on the whole machine it read 0.69 at 16 processes (all-core clocks, other
 	// load) and 0.45 at 4 (idle siblings), which is why it is pinned to one pair.
 	probeReference = 0.53
-	// probeFrames is the film each process encodes: 4 s at 24 fps, about 2 to 3 s of wall time.
+	// probeFrames is the film each process encodes: 4 s at 24 fps, 2 to 4 s of wall time.
 	probeFrames  = 96
 	probeTimeout = 30 * time.Second
 )
