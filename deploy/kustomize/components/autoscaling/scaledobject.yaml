@@ -28,9 +28,10 @@ spec:
   pollingInterval: 5
   # Two workers stay as warm spare capacity; no scale-to-zero here.
   minReplicaCount: 2
-  # A stock Postgres (max_connections=100) holds three worker pods beside the
-  # api and stream pools: each worker pod opens up to its pool's 16 connections
-  # and three direct ones. Raise max_connections before raising this.
+  # A stock Postgres (max_connections=100) holds an estimated three workers
+  # beside the api and stream pools, their failure writers and KEDA's query:
+  # 16 pool + 3 direct connections per pod, plus intermittent sweep-lock and
+  # outage-probe ones. Raise max_connections before raising this.
   maxReplicaCount: 3
   advanced:
     horizontalPodAutoscalerConfig:
