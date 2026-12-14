@@ -1,10 +1,15 @@
 # Example only, applied by nobody by default: the reference install in
 # deploy/kustomize/ does not reference this file. Copy it, adapt it, and apply
-# it yourself where your cluster enforces NetworkPolicy.
+# the whole file yourself where your cluster enforces NetworkPolicy.
 #
-# It lets a Prometheus in the namespace named "monitoring" scrape the
-# unauthenticated metrics port and nothing else. Change the namespace name
-# below to yours, and the port to match your metricsListen setting.
+# The two policies work as a pair, because once any policy selects a pod,
+# ingress it does not allow is denied. Together they change nothing except
+# who may reach the metrics port: the client port stays open as it is
+# today, and only a Prometheus in the namespace named "monitoring" may
+# scrape the unauthenticated metrics port.
+#
+# Change the namespace name below to yours, the metrics port to match your
+# metricsListen setting, and the client port to match your listen setting.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -31,3 +36,29 @@ spec:
       ports:
         - protocol: TCP
           port: 9091
+---
+# The client port on the roles that serve it, open from anywhere as it is
+# without this file (the worker declares no other port, so it needs no
+# second policy). Without this policy the metrics policy above would cut
+# off every viewer and probe.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jellyscale-client
+  namespace: jellyscale
+  labels:
+    app.kubernetes.io/name: jellyscale
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - api
+          - stream
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8420
