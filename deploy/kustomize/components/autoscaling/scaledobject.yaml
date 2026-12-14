@@ -61,9 +61,9 @@ spec:
         sslmode: require
         # The value is the number of workers wanted: the two warm replicas plus
         # one per worker's worth of demand. targetQueryValue 1 makes that the
-        # HPA's desired replica count, and activation 2 means no demand leaves
-        # the scaler inactive. Demand is in reference cores:
-        #   - queued jobs' cost, the jellyscale_transcode_queue_cores figure;
+        # HPA's desired replica count. Demand is in reference cores:
+        #   - queued and running jobs' cost, the queue figure plus the room
+        #     admitted jobs occupy, so scale-down cannot take a busy worker;
         #   - a warned playback whose spec has no store-caused running job;
         #   - a machine-caused fall-behind record (never a store-caused one);
         #   - a refused Play with a capacity or budget reason.
@@ -81,7 +81,8 @@ spec:
           ), demand AS (
             SELECT
               (SELECT COALESCE(SUM(cost::float8), 0) FROM transcode_jobs
-                WHERE state = 'queued' AND created_at > now() - interval '6 seconds')
+                WHERE (state = 'queued' AND created_at > now() - interval '6 seconds')
+                  OR (state = 'running' AND lease_expires_at > now()))
               + ((SELECT count(*) FROM playbacks p
                    WHERE p.ended_at IS NULL AND p.behind_warned_at > now() - interval '60 seconds'
                      AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
@@ -97,4 +98,3 @@ spec:
           )
           SELECT 2 + CEIL(demand.cores / (SELECT cores FROM worker_cores)) FROM demand
         targetQueryValue: "1"
-        activationTargetQueryValue: "2"
