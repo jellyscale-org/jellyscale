@@ -1,0 +1,96 @@
+# Example only, applied by nobody by default: the base install and both storage
+# overlays do not reference this component. The operator installs KEDA, adds the
+# component to their overlay, and applies the overlay themselves. The reference
+# install keeps its two worker replicas with this file left out.
+#
+# KEDA's operator runs outside this namespace, so the Postgres host is a fully
+# qualified service name. The password stays in the secret CloudNativePG made
+# for the roles; no credential belongs in a ScaledObject.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: jellyscale-worker-scale
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: jellyscale-db-app
+      key: password
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: jellyscale-worker
+spec:
+  scaleTargetRef:
+    name: jellyscale-worker
+  # The HPA asks the external metric on its own sync period (15 s by default),
+  # so this bounds the conditions KEDA reports, not how fast an HPA can react.
+  pollingInterval: 5
+  # Two workers stay as warm spare capacity; no scale-to-zero here.
+  minReplicaCount: 2
+  # A stock Postgres (max_connections=100) holds three worker pods beside the
+  # api and stream pools: each worker pod opens up to its pool's 16 connections
+  # and three direct ones. Raise max_connections before raising this.
+  maxReplicaCount: 3
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: postgresql
+      authenticationRef:
+        name: jellyscale-worker-scale
+      metadata:
+        host: jellyscale-db-rw.jellyscale.svc
+        port: "5432"
+        userName: jellyscale
+        dbName: jellyscale
+        # The scaler has no CA-file parameter. This encrypts its connection but
+        # does not check the database's certificate; see the install docs.
+        sslmode: require
+        # The value is the number of workers wanted: the two warm replicas plus
+        # one per worker's worth of demand. targetQueryValue 1 makes that the
+        # HPA's desired replica count, and activation 2 means no demand leaves
+        # the scaler inactive. Demand is in reference cores:
+        #   - queued jobs' cost, the jellyscale_transcode_queue_cores figure;
+        #   - a warned playback whose spec has no store-caused running job;
+        #   - a machine-caused fall-behind record (never a store-caused one);
+        #   - a refused Play with a capacity or budget reason.
+        # Each of the last three asks for one worker's capacity, read from the
+        # live workers' own transcode_nodes.cores, the figure admission counts,
+        # so a worker given more CPUs is worth more with no hand tuning. Each
+        # term decays in the window it names so idle demand scales back down.
+        # With no live worker row the capacity falls back to the reference
+        # install's 4 CPUs, so the query still answers while workers start.
+        query: >-
+          WITH worker_cores AS (
+            SELECT COALESCE(NULLIF(AVG((CASE WHEN cores > 0 THEN cores ELSE slots END)::float8), 0), 4) AS cores
+            FROM transcode_nodes
+            WHERE seen_at > now() - interval '10 seconds' AND (slots > 0 OR cores > 0)
+          ), demand AS (
+            SELECT
+              (SELECT COALESCE(SUM(cost::float8), 0) FROM transcode_jobs
+                WHERE state = 'queued' AND created_at > now() - interval '6 seconds')
+              + ((SELECT count(*) FROM playbacks p
+                   WHERE p.ended_at IS NULL AND p.behind_warned_at > now() - interval '60 seconds'
+                     AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
+                       JOIN transcode_jobs j ON j.spec_hash = v.spec_hash AND j.state = 'running' AND j.slow_cause = 'store'
+                       WHERE v.play_session_id = p.id::text))
+                 + (SELECT count(*) FROM spec_generations
+                     WHERE slow_cause = 'machine' AND slow_at > now() - interval '60 seconds')
+                 + (SELECT count(*) FROM playback_failures
+                     WHERE kind = 'refused' AND reason IN ('machines-busy', 'machines-too-slow')
+                       AND at > now() - interval '60 seconds'))
+                * (SELECT cores FROM worker_cores)
+            AS cores
+          )
+          SELECT 2 + CEIL(demand.cores / (SELECT cores FROM worker_cores)) FROM demand
+        targetQueryValue: "1"
+        activationTargetQueryValue: "2"

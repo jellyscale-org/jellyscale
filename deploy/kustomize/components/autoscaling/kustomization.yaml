@@ -1,0 +1,15 @@
+# Optional: let the cluster add worker replicas as demand grows. It needs KEDA's
+# operator and CRDs installed by the operator; no jellyscale process reads KEDA,
+# and the base install does not reference this component. Add it to a storage
+# overlay's kustomization.yaml as the GPU component is added:
+#
+#   components:
+#     - ../../components/autoscaling
+#
+# KEDA's PostgreSQL scaler reads the same Postgres the roles use: no extra
+# service, no metrics scraper and no cloud API. See docs/operating/installing.md.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - scaledobject.yaml
