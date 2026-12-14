@@ -123,11 +123,42 @@ func TestDeclaredPreferencesNormalizeLanguagesAndRefuseUnknownValues(t *testing.
 	for _, body := range []languagePreferences{
 		{AudioMode: "anything", SubtitleMode: "off"},
 		{AudioMode: "original", SubtitleMode: "anything"},
+		{AudioMode: "preferred", SubtitleMode: "off"},
+		{AudioMode: "original", SubtitleMode: "off", PreferredAudioLanguage: &english},
 		{AudioMode: "original", SubtitleMode: "off", PreferredAudioLanguage: &nonsense},
 		{AudioMode: "original", SubtitleMode: "off", PreferredSubtitleLanguage: &nonsense},
 	} {
 		if _, ok := declaredPreferences(body); ok {
 			t.Errorf("declaredPreferences accepted %+v", body)
+		}
+	}
+}
+
+// The published contract states the preference-to-Play mapping, "original",
+// the hint's match and track order, what the answer's ids mean, when hints are
+// ignored, and that identity's operation list covers both roles.
+func TestContractStatesPreferenceMappingHintRulesAndIdentityScope(t *testing.T) {
+	server, err := New(&Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Ready()
+	answer := httptest.NewRecorder()
+	server.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/api/v1/contract", nil))
+	if answer.Code != http.StatusOK {
+		t.Fatalf("contract: status %d", answer.Code)
+	}
+	contract := answer.Body.String()
+	for _, phrase := range []string{
+		"original sends no preferredAudioLanguage", "no original-language fact is published",
+		"off sends no subtitle hint or pick", "when-needed", "always sends", "unknown audio language counts as different",
+		"An exact track language wins", "commentary and audio description tracks by published flag",
+		"a full subtitle before a forced or hearing-impaired one", "the first declared track wins a tie",
+		"answer's selected ids are authoritative", "under maxBitrate", "on a converted playback",
+		"identity is not role-scoped", "external WebVTT link", "audioMode preferred with no preferredAudioLanguage",
+	} {
+		if !strings.Contains(contract, phrase) {
+			t.Errorf("the contract does not state %q", phrase)
 		}
 	}
 }

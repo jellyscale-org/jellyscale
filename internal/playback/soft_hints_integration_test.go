@@ -5,6 +5,7 @@ package playback_test
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,7 @@ type hintTrackDelivery struct {
 	TrackID   string `json:"trackId"`
 	Delivery  string `json:"delivery"`
 	FileOrder *int   `json:"fileOrder"`
+	Link      string `json:"link"`
 }
 
 func inFile(tracks []hintTrackDelivery, id string) bool {
@@ -105,17 +107,54 @@ func TestPlayHonorsSoftLanguageHintsWithoutRefusal(t *testing.T) {
 		t.Fatalf("the answer does not name the honored tracks in-file: %+v %+v", hinted.Audio, hinted.Subtitles)
 	}
 	for name, fields := range map[string]map[string]any{
-		"no declared track":                 {"preferredAudioLanguage": "zho", "preferredSubtitleLanguage": "zho"},
-		"not a language":                    {"preferredAudioLanguage": "not-a-language", "preferredSubtitleLanguage": "not-a-language"},
-		"a subtitle the device cannot show": {"preferredSubtitleLanguage": "fra"},
+		"no declared track":       {"preferredAudioLanguage": "zho", "preferredSubtitleLanguage": "zho"},
+		"not a language":          {"preferredAudioLanguage": "not-a-language", "preferredSubtitleLanguage": "not-a-language"},
+		"a language no track has": {"preferredSubtitleLanguage": "deu"},
 	} {
 		got := play(fields)
 		if got.SelectedAudioTrackID != "" || got.SelectedSubtitleTrackID != "" {
 			t.Errorf("%s: an unmet hint reports %q and %q", name, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID)
 		}
 	}
-	strict := play(map[string]any{"audioTrackId": englishDefault, "preferredAudioLanguage": "fra", "preferredSubtitleLanguage": "eng"})
-	if strict.SelectedAudioTrackID != englishDefault || strict.SelectedSubtitleTrackID != "" {
-		t.Errorf("an explicit pick lost to hints: %q and %q", strict.SelectedAudioTrackID, strict.SelectedSubtitleTrackID)
+	for name, item := range map[string]struct {
+		fields                  map[string]any
+		wantAudio, wantSubtitle string
+	}{
+		"audio pick plus subtitle hint": {
+			fields:    map[string]any{"audioTrackId": englishDefault, "preferredSubtitleLanguage": "eng", "preferredAudioLanguage": "fra"},
+			wantAudio: englishDefault, wantSubtitle: englishSubtitle,
+		},
+		"subtitle pick plus audio hint": {
+			fields:    map[string]any{"subtitleTrackId": englishSubtitle, "preferredAudioLanguage": "fra", "preferredSubtitleLanguage": "fra"},
+			wantAudio: frenchAudio, wantSubtitle: englishSubtitle,
+		},
+	} {
+		got := play(item.fields)
+		if got.SelectedAudioTrackID != item.wantAudio || got.SelectedSubtitleTrackID != item.wantSubtitle {
+			t.Errorf("%s: the answer reports %q and %q, want %q and %q", name, got.SelectedAudioTrackID, got.SelectedSubtitleTrackID, item.wantAudio, item.wantSubtitle)
+		}
+	}
+
+	// A browser that chooses only its default audio and shows no in-file
+	// subtitles gets a subtitle hint delivered through WebVTT, as a pick is.
+	browser := with(phone(), "file", map[string]any{"containers": []string{"mkv"}, "choosesAudio": false, "subtitles": []string{}})
+	request := map[string]any{"titleId": titleID, "device": browser, "preferredAudioLanguage": "fra", "preferredSubtitleLanguage": "eng"}
+	var got played
+	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
+	if got.SelectedAudioTrackID != "" || got.SelectedSubtitleTrackID != englishSubtitle {
+		t.Fatalf("the browser's hinted Play reports %q and %q", got.SelectedAudioTrackID, got.SelectedSubtitleTrackID)
+	}
+	var link string
+	for _, track := range got.Subtitles {
+		if track.TrackID == englishSubtitle && track.Delivery == "webvtt" {
+			link = track.Link
+		}
+	}
+	if link == "" {
+		t.Fatalf("the answer has no WebVTT link for the honored subtitle: %+v", got.Subtitles)
+	}
+	answer := fetch(t, deploy.base, link, nil)
+	if answer.status != http.StatusOK || !strings.HasPrefix(string(answer.body), "WEBVTT") {
+		t.Errorf("the WebVTT link: status %d, body %q", answer.status, answer.body)
 	}
 }

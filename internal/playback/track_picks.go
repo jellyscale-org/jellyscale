@@ -1,12 +1,14 @@
 package playback
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
+	"jellyscale/internal/transcode"
 )
 
 func (request Request) hasTrackPicks() bool {
@@ -26,46 +28,111 @@ func picksFor(request Request, version collection.Version) (trackPicks, bool) {
 	return trackPicks{audio: audio, subtitle: subtitle}, audioFound && subtitleFound
 }
 
-// softPicks applies a preference to a version that already plays as it is. It
-// chooses only a declared track the device can have, and the answer names it as
-// the honored track. Anything else keeps the default: a hint never refuses Play
-// and never starts a conversion.
-func softPicks(request Request, each *candidate) {
-	if request.hasTrackPicks() || each.refusal != "" || each.conversion != nil ||
+// softPicks applies a preference to a version that already plays as it is. Each
+// kind is guarded by its own explicit pick. It chooses only a declared track the
+// device can have, and the answer names it as the honored track. Anything else
+// keeps the default: a hint never refuses Play and never starts a picture
+// conversion. A subtitle hint may be delivered as WebVTT, as an explicit pick
+// is, but only while a worker can deliver it; with no worker the hint is left
+// unmet rather than turning into a capacity refusal.
+func (service *Service) softPicks(ctx context.Context, request Request, each *candidate) error {
+	if each.refusal != "" || each.conversion != nil || request.MaxBitrate > 0 ||
 		(request.PreferredAudioLanguage == "" && request.PreferredSubtitleLanguage == "") {
-		return
+		return nil
 	}
-	played, _ := defaultAudio(each.version)
-	picks := each.picks
-	if request.PreferredAudioLanguage != "" {
-		if track, ok := preferredTrack(request.Device, each.version, played.ID, "audio", request.PreferredAudioLanguage); ok {
+	trial := *each
+	played, _ := defaultAudio(trial.version)
+	picks := trial.picks
+	if request.AudioTrackID == nil && request.Device.File.ChoosesAudio && request.PreferredAudioLanguage != "" {
+		if track, ok := preferredTrack(request.Device, trial.version, played.ID, "audio", request.PreferredAudioLanguage, ""); ok {
 			picks.audio = track
 		}
 	}
-	if request.PreferredSubtitleLanguage != "" {
-		if track, ok := preferredTrack(request.Device, each.version, played.ID, "subtitle", request.PreferredSubtitleLanguage); ok {
+	webVTT := false
+	if request.SubtitleTrackID == nil && request.PreferredSubtitleLanguage != "" {
+		track, ok := preferredTrack(request.Device, trial.version, played.ID, "subtitle", request.PreferredSubtitleLanguage, "")
+		if !ok {
+			track, ok = preferredTrack(request.Device, trial.version, played.ID, "subtitle", request.PreferredSubtitleLanguage, "player-cannot-show")
+			webVTT = ok
+		}
+		if ok {
 			picks.subtitle = track
 		}
 	}
-	if !picks.bind(each.copy) {
-		return
+	if !picks.bind(trial.copy) {
+		return nil
 	}
-	if _, plays := request.Device.playsAsItIs(each.version, each.copy, picks.audio); !plays {
-		return
+	if _, plays := request.Device.playsAsItIs(trial.version, trial.copy, picks.audio); !plays {
+		return nil
 	}
-	each.picks = picks
+	trial.picks = picks
+	if webVTT {
+		alive, err := transcode.WorkerAlive(ctx, service.Pool)
+		if err != nil {
+			return err
+		}
+		if !alive {
+			return nil
+		}
+		trial.offerWebVTT()
+		if trial.refusal != "" {
+			return nil
+		}
+	}
+	*each = trial
+	return nil
 }
 
-// preferredTrack is the first declared track of the kind and language that this
-// device can be given, from getTitle's track facts and Play's device statement.
-func preferredTrack(device Device, version collection.Version, defaultAudioID, kind, wanted string) (collection.Track, bool) {
-	for _, track := range version.Tracks {
-		if track.Kind != kind || track.Language != wanted || unavailableBecause(device, version.ID, track, defaultAudioID) != "" {
+// preferredTrack is the best declared track of the kind and language this device
+// can be given, from getTitle's track facts and Play's device statement.
+// allowedReason is the one in-file reason that still counts: a text subtitle the
+// player cannot show can be delivered as WebVTT instead.
+func preferredTrack(device Device, version collection.Version, defaultAudioID, kind, wanted, allowedReason string) (collection.Track, bool) {
+	best, bestPriority := -1, 0
+	for index, track := range version.Tracks {
+		if track.Kind != kind || (kind == "audio" && (track.Commentary || track.AudioDescription)) ||
+			(allowedReason == "player-cannot-show" && !track.Text) {
 			continue
 		}
-		return track, true
+		priority, matches := languagePriority(track, wanted)
+		if !matches {
+			continue
+		}
+		if reason := unavailableBecause(device, version.ID, track, defaultAudioID); reason != "" && reason != allowedReason {
+			continue
+		}
+		if best < 0 || priority < bestPriority {
+			best, bestPriority = index, priority
+		}
 	}
-	return collection.Track{}, false
+	if best < 0 {
+		return collection.Track{}, false
+	}
+	return version.Tracks[best], true
+}
+
+// languagePriority prefers an exact language to one that shares its base, and a
+// full subtitle to a forced or hearing-impaired one. Lower is better; the first
+// declared track wins a tie.
+func languagePriority(track collection.Track, wanted string) (int, bool) {
+	priority := 0
+	switch {
+	case wanted != "" && track.Language == wanted:
+	case wanted != "" && track.Language != "" && baseLanguage(track.Language) == baseLanguage(wanted):
+		priority = 2
+	default:
+		return 0, false
+	}
+	if track.Kind == "subtitle" && (track.Forced || track.HearingImpaired) {
+		priority++
+	}
+	return priority, true
+}
+
+// baseLanguage is the ISO 639-3 code before any script or region subtag.
+func baseLanguage(language string) string {
+	base, _, _ := strings.Cut(language, "-")
+	return base
 }
 
 func findPick(version collection.Version, id *string, kind string) (collection.Track, bool) {

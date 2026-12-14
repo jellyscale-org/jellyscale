@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -9,13 +10,21 @@ import (
 )
 
 // softFixture is a version that plays as it is: a default English sound, a
-// French sound, an English subtitle the player shows and a French one it can't.
+// French sound, a forced English subtitle, a full English one, a French one the
+// player can't show, and tracks that must never be chosen silently.
 func softFixture() (Request, candidate) {
 	version := collection.Version{ID: "version", State: "read", Tracks: []collection.Track{
 		{ID: "list.0", Kind: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
 		{ID: "list.1", Kind: "audio", Codec: "aac", Channels: 2, Language: "fra"},
-		{ID: "list.2", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
-		{ID: "list.3", Kind: "subtitle", Codec: "ass", Text: true, Language: "fra"},
+		{ID: "list.2", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", Forced: true},
+		{ID: "list.3", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
+		{ID: "list.4", Kind: "subtitle", Codec: "ass", Text: true, Language: "fra"},
+		{ID: "list.5", Kind: "audio", Codec: "aac", Channels: 2, Language: "deu", Commentary: true},
+		{ID: "list.6", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng", HearingImpaired: true},
+		{ID: "list.7", Kind: "audio", Codec: "aac", Channels: 2, Language: "por-BR"},
+		{ID: "list.8", Kind: "audio", Codec: "aac", Channels: 2, Language: "por"},
+		{ID: "list.9", Kind: "audio", Codec: "aac", Channels: 2, Language: "spa", AudioDescription: true},
+		{ID: "list.10", Kind: "subtitle", Codec: "subrip", Text: true, Language: "eng"},
 	}}
 	copy := collection.Copy{ID: "copy", VersionID: version.ID, TrackList: "list", Container: "mkv",
 		Reading: media.Reading{
@@ -24,7 +33,14 @@ func softFixture() (Request, candidate) {
 				{Index: 0, Kind: "audio", Codec: "aac", Channels: 2, Default: true},
 				{Index: 1, Kind: "audio", Codec: "aac", Channels: 2},
 				{Index: 2, Kind: "subtitle", Codec: "subrip", Text: true},
-				{Index: 3, Kind: "subtitle", Codec: "ass", Text: true},
+				{Index: 3, Kind: "subtitle", Codec: "subrip", Text: true},
+				{Index: 4, Kind: "subtitle", Codec: "ass", Text: true},
+				{Index: 5, Kind: "audio", Codec: "aac", Channels: 2},
+				{Index: 6, Kind: "subtitle", Codec: "subrip", Text: true},
+				{Index: 7, Kind: "audio", Codec: "aac", Channels: 2},
+				{Index: 8, Kind: "audio", Codec: "aac", Channels: 2},
+				{Index: 9, Kind: "audio", Codec: "aac", Channels: 2},
+				{Index: 10, Kind: "subtitle", Codec: "subrip", Text: true},
 			},
 		}}
 	device := Device{
@@ -38,26 +54,33 @@ func softFixture() (Request, candidate) {
 	return request, each
 }
 
+func applyHints(t *testing.T, request Request, each *candidate) {
+	t.Helper()
+	if err := (&Service{}).softPicks(context.Background(), request, each); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A soft hint names only a declared track the device can have, and the Play
-// answer reports the honored track. Anything else leaves Play as it was.
+// answer reports the honored track. Ties go to the first declared full track.
 func TestSoftHintsHonorOnlyDeclaredPlayableTracks(t *testing.T) {
 	request, each := softFixture()
 	if each.refusal != "" {
 		t.Fatalf("the fixture does not play as it is: %s", each.refusal)
 	}
 	request.PreferredAudioLanguage, request.PreferredSubtitleLanguage = "fra", "eng"
-	softPicks(request, &each)
-	if each.picks.audio.ID != "list.1" || each.picks.subtitle.ID != "list.2" {
-		t.Fatalf("the honored tracks are %q and %q, want list.1 and list.2", each.picks.audio.ID, each.picks.subtitle.ID)
+	applyHints(t, request, &each)
+	if each.picks.audio.ID != "list.1" || each.picks.subtitle.ID != "list.3" {
+		t.Fatalf("the honored tracks are %q and %q, want list.1 and list.3", each.picks.audio.ID, each.picks.subtitle.ID)
 	}
 	started := answer(request, each, nil, 0)
-	if started.SelectedAudioTrackID != "list.1" || started.SelectedSubtitleTrackID != "list.2" {
+	if started.SelectedAudioTrackID != "list.1" || started.SelectedSubtitleTrackID != "list.3" {
 		t.Errorf("the Play answer reports %q and %q, want the honored tracks", started.SelectedAudioTrackID, started.SelectedSubtitleTrackID)
 	}
 	if !slices.ContainsFunc(started.Subtitles, func(track TrackSent) bool {
-		return track.TrackID == "list.2" && track.Delivery == "in-file" && track.FileOrder != nil
+		return track.TrackID == "list.3" && track.Delivery == "in-file" && track.FileOrder != nil
 	}) {
-		t.Errorf("the answer's subtitles are %+v, want list.2 in-file at its fileOrder", started.Subtitles)
+		t.Errorf("the answer's subtitles are %+v, want list.3 in-file at its fileOrder", started.Subtitles)
 	}
 }
 
@@ -65,18 +88,23 @@ func TestSoftHintsChangeNothingWhenUnmet(t *testing.T) {
 	for _, item := range []struct {
 		name, audio, subtitle string
 	}{
-		{"no declared audio of that language", "deu", ""},
-		{"a subtitle the device cannot show", "", "fra"},
+		{"no declared audio of that language", "zho", ""},
+		{"a commentary track by flag", "deu", ""},
+		{"an audio-description track by flag", "spa", ""},
 		{"an audio codec the device cannot play", "fra", ""},
+		{"a subtitle that is not text", "", "fra"},
 		{"no language", "", ""},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			request, each := softFixture()
-			if item.name == "an audio codec the device cannot play" {
+			switch item.name {
+			case "an audio codec the device cannot play":
 				each.version.Tracks[1].Codec = "eac3"
+			case "a subtitle that is not text":
+				each.version.Tracks[4].Text = false
 			}
 			request.PreferredAudioLanguage, request.PreferredSubtitleLanguage = item.audio, item.subtitle
-			softPicks(request, &each)
+			applyHints(t, request, &each)
 			if each.picks.audio.ID != "" || each.picks.subtitle.ID != "" {
 				t.Errorf("an unmet hint picked %q and %q", each.picks.audio.ID, each.picks.subtitle.ID)
 			}
@@ -88,38 +116,124 @@ func TestSoftHintsChangeNothingWhenUnmet(t *testing.T) {
 	}
 }
 
-func TestAnExplicitPickWinsOverSoftHints(t *testing.T) {
-	request, base := softFixture()
-	strict := "list.0"
-	request.AudioTrackID = &strict
-	request.PreferredAudioLanguage, request.PreferredSubtitleLanguage = "fra", "eng"
-	each := assess(request, request.Versions[0], []collection.Copy{base.copy})
-	if each.refusal != "" {
-		t.Fatalf("the explicit pick was refused: %s", each.refusal)
+// An exact language wins over one that shares only its base, and a base match
+// is used when no exact track is declared.
+func TestHintLanguageMatchesExactlyThenByBase(t *testing.T) {
+	for _, item := range []struct {
+		name, hint, want string
+		dropExact        bool
+	}{
+		{"exact region", "por-BR", "list.7", false},
+		{"exact base beats a region", "por", "list.8", false},
+		{"base match with no exact", "por", "list.7", true},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			request, each := softFixture()
+			request.PreferredAudioLanguage = item.hint
+			if item.dropExact {
+				each.version.Tracks = slices.DeleteFunc(slices.Clone(each.version.Tracks), func(track collection.Track) bool {
+					return track.ID == "list.8"
+				})
+			}
+			applyHints(t, request, &each)
+			if each.picks.audio.ID != item.want {
+				t.Errorf("hint %q picked %q, want %q", item.hint, each.picks.audio.ID, item.want)
+			}
+		})
 	}
-	softPicks(request, &each)
-	if each.picks.audio.ID != strict || each.picks.subtitle.ID != "" {
-		t.Errorf("with an explicit pick, the picks are %q and %q", each.picks.audio.ID, each.picks.subtitle.ID)
+}
+
+// One kind's explicit pick leaves the other kind's hint free, and the strict
+// pick itself is never replaced.
+func TestAnExplicitPickOfOneKindKeepsTheOtherHint(t *testing.T) {
+	for _, item := range []struct {
+		name, strictAudio, strictSubtitle, audioHint, subtitleHint string
+		wantAudio, wantSubtitle                                    string
+	}{
+		{"audio pick plus subtitle hint", "list.0", "", "", "eng", "list.0", "list.3"},
+		{"subtitle pick plus audio hint", "", "list.3", "fra", "", "list.1", "list.3"},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			request, base := softFixture()
+			if item.strictAudio != "" {
+				request.AudioTrackID = &item.strictAudio
+			}
+			if item.strictSubtitle != "" {
+				request.SubtitleTrackID = &item.strictSubtitle
+			}
+			request.PreferredAudioLanguage, request.PreferredSubtitleLanguage = item.audioHint, item.subtitleHint
+			each := assess(request, request.Versions[0], []collection.Copy{base.copy})
+			if each.refusal != "" {
+				t.Fatalf("the explicit pick was refused: %s", each.refusal)
+			}
+			applyHints(t, request, &each)
+			if each.picks.audio.ID != item.wantAudio || each.picks.subtitle.ID != item.wantSubtitle {
+				t.Errorf("the picks are %q and %q, want %q and %q", each.picks.audio.ID, each.picks.subtitle.ID, item.wantAudio, item.wantSubtitle)
+			}
+		})
 	}
 }
 
 func TestASoftHintNeverNamesATrackTheCheckedCopyLacks(t *testing.T) {
 	request, each := softFixture()
-	request.Device.File.Subtitles = append(request.Device.File.Subtitles, "ass")
-	each.copy.Reading.Tracks = each.copy.Reading.Tracks[:3]
+	each.copy.Reading.Tracks = each.copy.Reading.Tracks[:4]
 	request.PreferredSubtitleLanguage = "fra"
-	softPicks(request, &each)
+	applyHints(t, request, &each)
 	if each.picks.subtitle.ID != "" {
 		t.Errorf("a track the checked copy lacks was honored: %q", each.picks.subtitle.ID)
 	}
 }
 
+// Hints are ignored on a refused or converted candidate and under a data cap.
 func TestASoftHintNeverStartsAConversion(t *testing.T) {
+	for _, item := range []struct {
+		name      string
+		refuse    Refusal
+		cap       int64
+		converted bool
+	}{
+		{"a refused candidate", DeviceCannotPlay, 0, false},
+		{"a converted candidate", "", 0, true},
+		{"a capped Play", "", 1000000, false},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			request, each := softFixture()
+			request.PreferredAudioLanguage, request.PreferredSubtitleLanguage = "fra", "eng"
+			request.MaxBitrate = item.cap
+			each.refusal = item.refuse
+			if item.converted {
+				each.conversion = &conversion{}
+			}
+			applyHints(t, request, &each)
+			if each.picks.audio.ID != "" || each.picks.subtitle.ID != "" {
+				t.Errorf("the hint picked %q and %q", each.picks.audio.ID, each.picks.subtitle.ID)
+			}
+		})
+	}
+}
+
+// A player that chooses only its default audio ignores the audio hint; a text
+// subtitle it cannot show can still be offered through WebVTT as a pick is.
+func TestHintsOnADefaultAudioOnlyPlayer(t *testing.T) {
 	request, each := softFixture()
-	each.refusal = DeviceCannotPlay
+	request.Device.File.ChoosesAudio, request.Device.File.Subtitles = false, nil
 	request.PreferredAudioLanguage = "fra"
-	softPicks(request, &each)
-	if each.picks.audio.ID != "" || each.conversion != nil {
-		t.Errorf("a refused candidate picked %q or converted", each.picks.audio.ID)
+	applyHints(t, request, &each)
+	if each.picks.audio.ID != "" {
+		t.Errorf("a default-only player's audio hint picked %q", each.picks.audio.ID)
+	}
+	played, _ := defaultAudio(each.version)
+	track, ok := preferredTrack(request.Device, each.version, played.ID, "subtitle", "fra", "player-cannot-show")
+	if !ok || track.ID != "list.4" {
+		t.Fatalf("the WebVTT candidate is %+v (ok %v), want list.4", track, ok)
+	}
+	trial := each
+	trial.picks.subtitle = track
+	if !trial.picks.bind(trial.copy) {
+		t.Fatal("the WebVTT candidate did not bind to the checked copy")
+	}
+	trial.offerWebVTT()
+	if trial.refusal != "" || trial.webVTT == nil || *trial.webVTT != 4 {
+		t.Fatalf("the WebVTT offer is %+v, want the subtitle's stream index", trial)
 	}
 }

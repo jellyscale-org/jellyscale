@@ -291,7 +291,9 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 	for _, version := range request.Versions {
 		each := assess(request, version, copies)
 		if each.refusal == "" && request.MaxBitrate == 0 {
-			softPicks(request, &each)
+			if err := service.softPicks(ctx, request, &each); err != nil {
+				return nil, err
+			}
 		}
 		if request.MaxBitrate > 0 && (each.refusal == "" || each.refusal == DeviceCannotPlay) {
 			if err := service.capped(ctx, who, request, &each); err != nil {

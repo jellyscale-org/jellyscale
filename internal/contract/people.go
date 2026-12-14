@@ -504,6 +504,10 @@ func declaredPreferences(body languagePreferences) (people.LanguagePreferences, 
 	if !ok {
 		return people.LanguagePreferences{}, false
 	}
+	if body.AudioMode == people.AudioOriginal && audio != nil ||
+		body.AudioMode == people.AudioPreferred && audio == nil {
+		return people.LanguagePreferences{}, false
+	}
 	return people.LanguagePreferences{AudioMode: body.AudioMode, PreferredAudioLanguage: audio,
 		SubtitleMode: body.SubtitleMode, PreferredSubtitleLanguage: subtitle}, true
 }

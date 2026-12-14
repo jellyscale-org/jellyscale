@@ -38,6 +38,8 @@ func TestLanguagePreferencesFollowTheProfileAndNoOneElse(t *testing.T) {
 	for _, body := range []map[string]any{
 		{"audioMode": "anything", "subtitleMode": "off"},
 		{"audioMode": "original", "subtitleMode": "anything"},
+		{"audioMode": "preferred", "subtitleMode": "off"},
+		{"audioMode": "original", "subtitleMode": "off", "preferredAudioLanguage": "eng"},
 		{"audioMode": "original", "subtitleMode": "off", "preferredAudioLanguage": "not-a-language"},
 	} {
 		wantRefusal(t, "an invalid write", send(t, appClient, http.MethodPut, path, bearer(second), body),
