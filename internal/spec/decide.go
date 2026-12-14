@@ -376,13 +376,6 @@ func audioCodecString(audio Stream) string {
 	return ""
 }
 
-// CanCopyAudio says whether the engine can name the codec and profile in fMP4,
-// exactly as copyAudio judges a stream it is asked to copy. A codec name alone
-// is not enough: an AAC profile other than LC and the two HE ones has no name.
-func CanCopyAudio(codec, profile string) bool {
-	return audioCodecString(Stream{Codec: codec, Profile: profile}) != ""
-}
-
 // AudioCodecList keeps the entries of a comma-separated codec list that can be
 // copied, lower case and in order. A client's URL is the list's source, so
 // nothing else gets through.
@@ -412,15 +405,26 @@ const unknownAudioBitrate = 6_000_000
 // URL's video and audio bitrates. A copied video copies it too, then.
 func (s Source) copyAudio(p Params) (Stream, bool) {
 	stream, ok := s.audio(p.AudioIndex)
-	if !ok || !slices.Contains(p.AudioCodecs, stream.Codec) || audioCodecString(stream) == "" ||
-		stream.Channels < 1 || stream.Channels > p.MaxAudioChannels || stream.BitRate > maxCopiedAudioBitrate {
+	if !ok || !CanCopyAudio(stream, p) {
 		return Stream{}, false
+	}
+	return stream, true
+}
+
+// CanCopyAudio says whether the engine can copy the stream into fMP4 under p:
+// the codec and profile the master playlist can name, the client's codec and
+// channel limits, and the bitrate ceiling and quarter of the client's cap that
+// copyAudio applies. A codec name alone is not enough.
+func CanCopyAudio(stream Stream, p Params) bool {
+	if !slices.Contains(p.AudioCodecs, stream.Codec) || audioCodecString(stream) == "" ||
+		stream.Channels < 1 || stream.Channels > p.MaxAudioChannels || stream.BitRate > maxCopiedAudioBitrate {
+		return false
 	}
 	bitrate := stream.BitRate
 	if bitrate <= 0 {
 		bitrate = unknownAudioBitrate
 	}
-	return stream, bitrate <= (p.VideoBitrate+p.AudioBitrate)/4
+	return bitrate <= (p.VideoBitrate+p.AudioBitrate)/4
 }
 
 // Ticks is how long a transcode of this source runs: to the end of the video,

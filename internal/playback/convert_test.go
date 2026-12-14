@@ -178,6 +178,56 @@ func TestNoPickRejectsAnUncopyableAudioProfile(t *testing.T) {
 	}
 }
 
+// A declared, playable codec over the engine's copy bitrate ceiling is no
+// candidate: NewSpec would refuse the copy, so the E-AC-3 5.1 track wins.
+func TestNoPickRejectsAnOverBitRateTrack(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	opus := collection.Track{ID: "tl.1", Kind: "audio", Codec: "opus", Channels: 8, Language: "eng"}
+	eac3 := collection.Track{ID: "tl.2", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	version, found, source := soundFixture(def, opus, eac3)
+	found.Reading.Tracks[1].BitRate = 20_000_000
+	source.Streams[2].BitRate = 20_000_000
+	device := soundDevice(AudioCapability{"opus", 8}, AudioCapability{"eac3", 6})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
+	if choice.track.ID != eac3.ID || !choice.copied {
+		t.Fatalf("the chosen sound is %+v, want the copyable eac3 track, not the over-bit-rate opus one", choice)
+	}
+	made, err := spec.NewSpec(compact(version.ID), copyParams(choice), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.AudioCopy != "eac3" {
+		t.Errorf("the spec copies %q, want the eac3 track", made.AudioCopy)
+	}
+}
+
+// When every other in-file track fails the copy gate, the default stays and
+// is encoded, exactly as it was before the no-pick rule.
+func TestNoPickEncodesWhenEveryCandidateIsRejected(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	aac := collection.Track{ID: "tl.1", Kind: "audio", Codec: "aac", Channels: 8, Language: "eng"}
+	opus := collection.Track{ID: "tl.2", Kind: "audio", Codec: "opus", Channels: 8, Language: "eng"}
+	version, found, source := soundFixture(def, aac, opus)
+	found.Reading.Tracks[1].Profile = "Main"
+	source.Streams[2].Profile = "Main"
+	found.Reading.Tracks[2].BitRate = 20_000_000
+	source.Streams[3].BitRate = 20_000_000
+	device := soundDevice(AudioCapability{"aac", 8}, AudioCapability{"opus", 8})
+
+	choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
+	if choice.track.ID != def.ID || choice.copied || choice.encodeCodec != "aac" || choice.encodeChannels != 6 {
+		t.Fatalf("the chosen sound is %+v, want the default encoded to six-channel aac", choice)
+	}
+	made, err := spec.NewSpec(compact(version.ID), copyParams(choice), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.AudioCopy != "" {
+		t.Errorf("the spec copies %q, want the default encoded", made.AudioCopy)
+	}
+}
+
 // A playback whose sound is encoded anyway, as under a data cap, keeps the
 // default: there is no copy to be had from substituting another track.
 func TestDataCapDoesNotSubstituteTheTrack(t *testing.T) {

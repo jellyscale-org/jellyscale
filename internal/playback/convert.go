@@ -91,9 +91,9 @@ func specialSoundTitle(title string) bool {
 // copiedSound is the in-file track a no-pick conversion copies instead of
 // encoding the default: it is the default's language, plays as-is on this
 // device, has at least the channels conversion would deliver, is neither
-// commentary nor audio description by flag or title, and its codec and
-// profile are ones the engine copies into fMP4. It returns its stream index
-// in the copy, or -1 when there is no such track.
+// commentary nor audio description by flag or title, and the engine can copy
+// it into fMP4 under the conversion's limits. It returns its stream index in
+// the copy, or -1 when there is no such track.
 func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int) {
 	_, channels, _ := device.convertedSound(sound)
 	if sound.Language == "" {
@@ -107,17 +107,18 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 			each.Channels < channels || position >= len(found.Reading.Tracks) {
 			continue
 		}
-		reading := found.Reading.Tracks[position]
-		// The copy names audio by codec and profile; a codec name alone is not
-		// enough, so gate on the same predicate copyAudio applies to the stream.
-		if !spec.CanCopyAudio(reading.Codec, reading.Profile) {
+		stream := found.Reading.Tracks[position].Stream()
+		// Conversion's video and audio bitrates sum to Unlimited, so only the
+		// ceiling in copyAudio can bind here.
+		params := spec.Params{AudioCodecs: []string{each.Codec}, MaxAudioChannels: each.Channels, VideoBitrate: spec.Unlimited}
+		if !spec.CanCopyAudio(stream, params) {
 			continue
 		}
 		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) {
 			continue
 		}
 		if index < 0 || betterSound(each, best) {
-			best, index = each, reading.Index
+			best, index = each, stream.Index
 		}
 	}
 	return best, index
