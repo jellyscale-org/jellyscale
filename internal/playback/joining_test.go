@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,12 +11,13 @@ import (
 	"jellyscale/internal/transcode"
 )
 
-// joiningTicks is a deterministic clock for a bounded wait: one value is one
-// poll, and the test decides how many polls the wait may take.
+// joiningTicks is a deterministic clock for a bounded wait: each value is one
+// poll and reads joinPoll later than the one before, and the test decides how
+// many polls the wait may take.
 func joiningTicks(polls int) chan time.Time {
 	ticks := make(chan time.Time, polls)
 	for poll := 0; poll < polls; poll++ {
-		ticks <- time.Time{}
+		ticks <- time.Time{}.Add(time.Duration(poll+1) * joinPoll)
 	}
 	return ticks
 }
@@ -49,18 +51,20 @@ func TestAPlayWaitsForJoiningCapacityAndAnswersByWhatItFinds(t *testing.T) {
 	}{
 		{"no capacity joining is refused at once", []transcode.Admission{joiningAdmission(spec.NoWorkerRunning, false)}, spec.NoWorkerRunning, 1},
 		{"joining capacity is waited on, then refused when the wait runs out",
-			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true)}, spec.NoWorkerRunning, 4},
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true)}, spec.NoWorkerRunning, 5},
 		{"capacity arrives during the wait and the Play starts",
-			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true), joiningAdmission(spec.NoWorkerWithFreeCores, true), admitted}, "", 4},
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true), joiningAdmission(spec.NoWorkerWithFreeCores, true), admitted}, "", 3},
 		{"a join that gives up is refused by its new reason",
-			[]transcode.Admission{joiningAdmission(spec.NoWorkerWithFreeCores, true), joiningAdmission(spec.NoWorkerHoldsIt, false)}, spec.NoWorkerHoldsIt, 3},
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerWithFreeCores, true), joiningAdmission(spec.NoWorkerHoldsIt, false)}, spec.NoWorkerHoldsIt, 2},
 		{"no current machine holds it and a worker's capacity is unknown",
 			[]transcode.Admission{joiningAdmission(spec.NoWorkerHoldsIt, true)}, spec.NoWorkerHoldsIt, 1},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			script := &admissionScript{answers: each.answers}
 			service := &Service{JoinWait: 3 * joinPoll, JoinTicks: joiningTicks(3)}
-			answer, err := service.admission(context.Background(), script.check)
+			budget := service.newJoinBudget()
+			defer budget.stop()
+			answer, err := service.admission(context.Background(), budget, script.check)
 			if err != nil {
 				t.Fatalf("admission: %v", err)
 			}
@@ -74,24 +78,101 @@ func TestAPlayWaitsForJoiningCapacityAndAnswersByWhatItFinds(t *testing.T) {
 	}
 }
 
+// The wait answers with the admission it read last, not the first stale one:
+// capacity arriving in the last 250 ms starts the Play, and a reason that
+// changed during the wait is the one refused.
+func TestAJoiningWaitAnswersWithItsLatestAdmission(t *testing.T) {
+	for _, each := range []struct {
+		name    string
+		answers []transcode.Admission
+		reason  string
+	}{
+		{"capacity arrives on the last poll",
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true), joiningAdmission(spec.NoWorkerWithFreeCores, true),
+				joiningAdmission(spec.NoWorkerWithFreeCores, true), transcode.Admission{How: transcode.AdmittedOnOneWorker}}, ""},
+		{"the refusal changes during the wait",
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true), joiningAdmission(spec.NoWorkerWithFreeCores, true)},
+			spec.NoWorkerWithFreeCores},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			script := &admissionScript{answers: each.answers}
+			service := &Service{JoinWait: 3 * joinPoll, JoinTicks: joiningTicks(3)}
+			budget := service.newJoinBudget()
+			defer budget.stop()
+			answer, err := service.admission(context.Background(), budget, script.check)
+			if err != nil {
+				t.Fatalf("admission: %v", err)
+			}
+			if answer.Reason != each.reason {
+				t.Errorf("admission reason %q, want %q", answer.Reason, each.reason)
+			}
+		})
+	}
+}
+
+// One Play decision shares one budget, so a second version cannot start a
+// second wait: the second look answers on the truth it has, with no new polls.
+func TestOnePlayDecisionSharesOneJoinBudget(t *testing.T) {
+	service := &Service{JoinWait: 3 * joinPoll, JoinTicks: joiningTicks(6)}
+	budget := service.newJoinBudget()
+	defer budget.stop()
+	script := &admissionScript{answers: []transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true)}}
+	for _, version := range []string{"first", "second"} {
+		answer, err := service.admission(context.Background(), budget, script.check)
+		if err != nil || answer.Reason != spec.NoWorkerRunning || !answer.Joining {
+			t.Fatalf("%s version: admission %+v, err %v; want the truthful joining refusal", version, answer, err)
+		}
+	}
+	if left := len(service.JoinTicks); left != 3 {
+		t.Errorf("%d polls left of six, want three: every version consumed the same budget", left)
+	}
+	if script.calls != 7 { // Three polls and the bound's re-check, then one look and the bound's re-check.
+		t.Errorf("%d looks at capacity, want 7", script.calls)
+	}
+}
+
 // The wait's bound is the clock's, so a request whose own wait runs out still
-// answers a refusal rather than an error, and a failed capacity read is never
-// masked.
+// answers a truthful joining refusal rather than an error, and a failed
+// capacity read is never masked.
 func TestAJoiningCapacityWaitEndsOnTheRequestsOwnBoundAndOnFailure(t *testing.T) {
 	joining := func() (transcode.Admission, error) { return joiningAdmission(spec.NoWorkerRunning, true), nil }
 	t.Run("the request runs out", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		service := &Service{JoinWait: 10 * joinPoll, JoinTicks: make(chan time.Time)}
-		answer, err := service.admission(ctx, joining)
+		budget := service.newJoinBudget()
+		defer budget.stop()
+		answer, err := service.admission(ctx, budget, joining)
 		if err != nil || answer.Reason != spec.NoWorkerRunning {
 			t.Fatalf("admission %+v, err %v; want the truthful refusal and no error", answer, err)
+		}
+	})
+	t.Run("the request runs out inside a look", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		check := func() (transcode.Admission, error) {
+			calls++
+			if calls == 2 {
+				cancel()
+				return transcode.Admission{}, fmt.Errorf("reading capacity: %w", context.Canceled)
+			}
+			return joiningAdmission(spec.NoWorkerRunning, true), nil
+		}
+		service := &Service{JoinWait: 3 * joinPoll, JoinTicks: joiningTicks(3)}
+		budget := service.newJoinBudget()
+		defer budget.stop()
+		answer, err := service.admission(ctx, budget, check)
+		if err != nil || answer.Reason != spec.NoWorkerRunning || !answer.Joining {
+			t.Fatalf("admission %+v, err %v; want the truthful joining refusal and no error", answer, err)
 		}
 	})
 	t.Run("a capacity read fails", func(t *testing.T) {
 		failed := errors.New("the database did not answer")
 		service := &Service{JoinWait: joinPoll, JoinTicks: joiningTicks(1)}
-		_, err := service.admission(context.Background(), func() (transcode.Admission, error) {
+		budget := service.newJoinBudget()
+		defer budget.stop()
+		_, err := service.admission(context.Background(), budget, func() (transcode.Admission, error) {
 			return transcode.Admission{}, failed
 		})
 		if !errors.Is(err, failed) {
@@ -101,7 +182,9 @@ func TestAJoiningCapacityWaitEndsOnTheRequestsOwnBoundAndOnFailure(t *testing.T)
 }
 
 // The refusal of a Play whose capacity is joining is machines-busy, which the
-// contract answers with Retry-After, not cannot-convert-now or too-slow.
+// contract answers with Retry-After, not cannot-convert-now or too-slow. No
+// current placement is permanent while real capacity joins, including a budget
+// no current worker has.
 func TestAJoiningCapacityRefusalIsMachinesBusyWithRetry(t *testing.T) {
 	for _, each := range []struct {
 		name   string
@@ -115,11 +198,37 @@ func TestAJoiningCapacityRefusalIsMachinesBusyWithRetry(t *testing.T) {
 		{"the wait ran out on a worker of another version", joiningAdmission(spec.NoWorkerOfThisOutputVersion, false), CannotConvertNow},
 		{"no machine could ever hold it", joiningAdmission(spec.NoWorkerHoldsIt, false), MachinesTooSlow},
 		{"no current machine holds it while a worker joins", joiningAdmission(spec.NoWorkerHoldsIt, true), MachinesBusy},
-		{"no worker's budget holds it", joiningAdmission(spec.NoWorkerHasTheMemory, false), CannotConvertNow},
+		{"no worker's memory holds it while a worker joins", joiningAdmission(spec.NoWorkerHasTheMemory, true), MachinesBusy},
+		{"no worker's scratch holds it while a worker joins", joiningAdmission(spec.NoWorkerHasTheScratch, true), MachinesBusy},
+		{"no worker's memory holds it and none joins", joiningAdmission(spec.NoWorkerHasTheMemory, false), CannotConvertNow},
+		{"no worker's scratch holds it and none joins", joiningAdmission(spec.NoWorkerHasTheScratch, false), CannotConvertNow},
 		{"a remembered failure while a worker joins", joiningAdmission(spec.RememberedFailure, true), CannotConvertNow},
 	} {
 		if got := admissionRefusal(each.answer); got != each.want {
 			t.Errorf("%s: refusal %q, want %q", each.name, got, each.want)
+		}
+	}
+}
+
+// A refusal that only the joining capacity makes temporary names that join to
+// the operator, not a permanent lack of workers, speed or budget.
+func TestAJoiningOnlyRefusalNamesTheJoiningCause(t *testing.T) {
+	for _, each := range []struct {
+		name      string
+		admission transcode.Admission
+		want      cause
+	}{
+		{"no worker running", joiningAdmission(spec.NoWorkerRunning, true), capacityJoining},
+		{"a worker of this version joining", joiningAdmission(spec.NoWorkerOfThisOutputVersion, true), capacityJoining},
+		{"no machine holds it", joiningAdmission(spec.NoWorkerHoldsIt, true), capacityJoining},
+		{"no worker's memory holds it", joiningAdmission(spec.NoWorkerHasTheMemory, true), capacityJoining},
+		{"no worker's scratch holds it", joiningAdmission(spec.NoWorkerHasTheScratch, true), capacityJoining},
+		{"workers busy while capacity joins", joiningAdmission(spec.NoWorkerWithFreeCores, true), workersBusy},
+		{"no worker running and none joins", joiningAdmission(spec.NoWorkerRunning, false), noWorker},
+		{"no worker's memory holds it and none joins", joiningAdmission(spec.NoWorkerHasTheMemory, false), admissionCause(spec.NoWorkerHasTheMemory)},
+	} {
+		if got := admissionWhy(each.admission); got != each.want {
+			t.Errorf("%s: cause %+v, want %+v", each.name, got, each.want)
 		}
 	}
 }
@@ -147,7 +256,7 @@ func TestAFallingBehindPlaybackWaitsForJoiningCapacity(t *testing.T) {
 		calls   int
 	}{
 		{"no capacity joining ends at once", []bool{false}, true, 1},
-		{"a join in progress holds the end", []bool{true, true}, true, 4},
+		{"a join in progress holds the end", []bool{true, true}, true, 5},
 		{"capacity arrives and the playback goes on", []bool{true, true, false}, false, 3},
 	} {
 		t.Run(each.name, func(t *testing.T) {

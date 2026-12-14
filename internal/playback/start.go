@@ -204,7 +204,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	if err != nil {
 		return Started{}, err
 	}
-	chosen, asked, err := service.choose(ctx, who, request, all)
+	join := service.newJoinBudget()
+	defer join.stop()
+	chosen, asked, err := service.choose(ctx, who, request, all, join)
 	if err != nil {
 		return Started{}, err
 	}
@@ -434,7 +436,7 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 // one that starts converted with the largest, the earliest listed first, and
 // what the asked one was refused for; otherwise the refusal. A conversion that
 // can't start now is refused why.
-func (service *Service) choose(ctx context.Context, who Who, request Request, all []candidate) (candidate, *Chosen, error) {
+func (service *Service) choose(ctx context.Context, who Who, request Request, all []candidate, join *joinBudget) (candidate, *Chosen, error) {
 	var asked *candidate
 	if askedID := request.VersionID; askedID != "" {
 		at := slices.IndexFunc(all, func(each candidate) bool { return each.version.ID != "" && strings.EqualFold(each.version.ID, askedID) })
@@ -442,7 +444,7 @@ func (service *Service) choose(ctx context.Context, who Who, request Request, al
 			return candidate{}, nil, VersionNotFound
 		}
 		asked = &all[at]
-		if err := service.startable(ctx, who, request, asked); err != nil {
+		if err := service.startable(ctx, who, request, asked, join); err != nil {
 			return candidate{}, nil, err
 		}
 		if asked.refusal == "" {
@@ -452,7 +454,7 @@ func (service *Service) choose(ctx context.Context, who Who, request Request, al
 			return candidate{}, nil, asked.refusal
 		}
 	}
-	best, err := service.best(ctx, who, request, all)
+	best, err := service.best(ctx, who, request, all, join)
 	if err != nil {
 		return candidate{}, nil, err
 	}
@@ -478,7 +480,7 @@ func (service *Service) choose(ctx context.Context, who Who, request Request, al
 // best is the version that plays as it is with the largest picture, else the
 // one with the largest picture whose conversion starts now. Each conversion
 // asked about and refused keeps why.
-func (service *Service) best(ctx context.Context, who Who, request Request, all []candidate) (*candidate, error) {
+func (service *Service) best(ctx context.Context, who Who, request Request, all []candidate, join *joinBudget) (*candidate, error) {
 	var best *candidate
 	for index, each := range all {
 		if each.refusal == "" && each.conversion == nil && (best == nil || pixels(each) > pixels(*best)) {
@@ -496,7 +498,7 @@ func (service *Service) best(ctx context.Context, who Who, request Request, all 
 	}
 	slices.SortStableFunc(order, func(left, right int) int { return pixels(all[right]) - pixels(all[left]) })
 	for _, index := range order {
-		if err := service.startable(ctx, who, request, &all[index]); err != nil {
+		if err := service.startable(ctx, who, request, &all[index], join); err != nil {
 			return nil, err
 		}
 		if all[index].refusal == "" {
@@ -507,7 +509,7 @@ func (service *Service) best(ctx context.Context, who Who, request Request, all 
 }
 
 // startable refuses a conversion that can't start now, with why.
-func (service *Service) startable(ctx context.Context, who Who, request Request, each *candidate) error {
+func (service *Service) startable(ctx context.Context, who Who, request Request, each *candidate, join *joinBudget) error {
 	if each.refusal != "" || each.conversion == nil {
 		return nil
 	}
@@ -515,7 +517,7 @@ func (service *Service) startable(ctx context.Context, who Who, request Request,
 	if err != nil {
 		return err
 	}
-	refusal, why, err := service.admit(ctx, who, each.conversion, from)
+	refusal, why, err := service.admit(ctx, who, each.conversion, from, join)
 	each.refusal, each.cause = refusal, why
 	return err
 }

@@ -31,15 +31,18 @@ func TestJoiningCapacityIsOnlyARealJoinInProgress(t *testing.T) {
 	helper := func(of playback.Spec, state string, age time.Duration) {
 		r.addJob(t, of, state, "", true, age)
 	}
-	want := func(label string, joined bool) {
+	wantVersion := func(label string, version int, joined bool) {
 		t.Helper()
-		got, err := j.JoiningIn(ctx, r.pool, spec.Hash())
+		got, err := j.JoiningIn(ctx, r.pool, spec.Hash(), version)
 		if err != nil {
 			t.Fatalf("%s: reading joining capacity: %v", label, err)
 		}
 		if got != joined {
 			t.Errorf("%s: joining %v, want %v", label, got, joined)
 		}
+	}
+	want := func(label string, joined bool) {
+		wantVersion(label, playback.OutputVersion, joined)
 	}
 
 	clear()
@@ -71,6 +74,28 @@ func TestJoiningCapacityIsOnlyARealJoinInProgress(t *testing.T) {
 	clear()
 	helper(spec, "queued", queueTimeout+time.Second)
 	want("a helper that waited past the queue's bound", false)
+
+	clear()
+	// A worker that published its capacity as zero still holds its liveness
+	// lock: its row is permanent, not a worker whose figures are still coming.
+	const published = "published-empty"
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version, locked)
+		VALUES (1099511627776, 1099511627776, $1, 'worker', '', $2, true)`, published, playback.OutputVersion)
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock("+livenessClass+", hashtext($1))", published); err != nil {
+		t.Fatal(err)
+	}
+	want("a published worker with no capacity and its lock held", false)
+
+	clear()
+	worker("upgrading")
+	r.exec(t, "UPDATE transcode_nodes SET output_version = $1 WHERE id = 'upgrading'", playback.OutputVersion+1)
+	want("a worker of the next output version, judged on this build", false)
+	wantVersion("a worker joining the plan's output version", playback.OutputVersion+1, true)
 }
 
 // Making reports that capacity is joining with a refusal, so Play can wait or

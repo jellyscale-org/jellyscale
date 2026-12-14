@@ -306,15 +306,15 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // also says what Making found.
 // fromMs, on the version's clock, is where the playback would start: a job
 // already running there is joined, and any other needs room.
-func (service *Service) admit(ctx context.Context, who Who, converted *conversion, fromMs int64) (Refusal, cause, error) {
+func (service *Service) admit(ctx context.Context, who Who, converted *conversion, fromMs int64, join *joinBudget) (Refusal, cause, error) {
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
 		return CannotConvertNow, noRoleConverts, nil
 	}
 	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
-	admission, err := service.admission(ctx, func() (transcode.Admission, error) {
-		return service.Making.AdmitAt(ctx, converted.made, start, who.ProfileID, "")
+	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) {
+		return service.Making.AdmitUntil(ctx, converted.made, start, who.ProfileID, "", join.grace)
 	})
 	if err != nil {
 		return "", cause{}, err
@@ -326,28 +326,39 @@ func (service *Service) admit(ctx context.Context, who Who, converted *conversio
 		return "", cause{}, nil
 	}
 	logAdmission(admission, service.Making.SegmentsURI)
-	why := admissionCause(admission.Reason)
-	if admission.Joining && !transcode.WaitableAdmission(admission.Reason) && admissionRefusal(admission) == MachinesBusy {
-		why = capacityJoining
+	return admissionRefusal(admission), admissionWhy(admission), nil
+}
+
+// admissionWhy is why the operator's log says Making refused. A refusal the
+// joining capacity itself makes temporary names the join, not a permanent lack
+// of workers, speed or budget.
+func admissionWhy(admission transcode.Admission) cause {
+	switch admission.Reason {
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHoldsIt,
+		spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			return capacityJoining
+		}
 	}
-	return admissionRefusal(admission), why, nil
+	return admissionCause(admission.Reason)
 }
 
 // admissionRefusal is the reason Play gives for Making's answer. A refusal with
 // capacity known to be joining is machines-busy with Retry-After, not
 // cannot-convert-now: the cluster can make the film, just not at this instant.
+// No current placement, whether for want of speed or a budget no worker has,
+// is permanent while real capacity joins; the joining worker's figures are not
+// known yet. Such a refusal is not waited on, only answered as temporary.
 func admissionRefusal(admission transcode.Admission) Refusal {
 	switch admission.Reason {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		return MachinesBusy
-	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion:
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
 		if admission.Joining {
 			return MachinesBusy
 		}
 	case spec.NoWorkerHoldsIt:
 		if admission.Joining {
-			// No current machine holds it, but one is joining: the answer is
-			// temporary, not machines-too-slow.
 			return MachinesBusy
 		}
 		return MachinesTooSlow
@@ -361,7 +372,7 @@ func logAdmission(admission transcode.Admission, segmentsURI string) {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
 			"memory", admission.Memory, "scratch", admission.Scratch)
-	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion:
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
 		if admission.Joining {
 			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
 			return

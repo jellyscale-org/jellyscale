@@ -280,10 +280,25 @@ func (j *Jobs) Admit(ctx context.Context, spec playback.Spec, userID, deviceID s
 	return j.AdmitAt(ctx, spec, -1, userID, deviceID)
 }
 
+// AdmissionGrace is how long one admission look waits for a worker's liveness
+// lock to be retaken. A Play decision shares one deadline of this length, so
+// only its first look can wait at all.
+func AdmissionGrace() time.Duration { return liveTiming("grace") }
+
 // AdmitAt is Admit for a play that starts at segment start: a live job is
 // joined only if it serves that segment, as the play's first request would join
 // it; otherwise the play needs room of its own.
 func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userID, deviceID string) (admission Admission, err error) {
+	return j.admitUntil(ctx, spec, start, userID, deviceID, time.Now().Add(AdmissionGrace()))
+}
+
+// AdmitUntil is AdmitAt with the deadline of the lockless-worker grace shared
+// by one Play decision: a later look never starts that grace again.
+func (j *Jobs) AdmitUntil(ctx context.Context, spec playback.Spec, start int, userID, deviceID string, until time.Time) (admission Admission, err error) {
+	return j.admitUntil(ctx, spec, start, userID, deviceID, until)
+}
+
+func (j *Jobs) admitUntil(ctx context.Context, spec playback.Spec, start int, userID, deviceID string, deadline time.Time) (admission Admission, err error) {
 	// Only workers forget dead workers (lookForTheDead): a replica holds no
 	// liveness lock, so it may have missed an outage altogether, and would
 	// forget live workers still taking their lock again. It counts a worker
@@ -300,9 +315,8 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	if err := expireStale(ctx, j.Pool, queue); err != nil {
 		return admission, err
 	}
-	// A refusal that rests on a worker whose lock is gone is looked at again for
-	// a grace: it is either taking its lock again, or never will.
-	deadline := time.Now().Add(liveTiming("grace"))
+	// A refusal that rests on a worker whose lock is gone is looked at again
+	// until the deadline: it is either taking its lock again, or never will.
 	for {
 		var workers, versionWorkers, lockless int
 		var failure *string
@@ -352,7 +366,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		var joiningNow bool
 		if failure == nil && (workers == 0 || short != "" || versionWorkers == 0) {
 			var err error
-			joiningNow, err = joining(ctx, tx, hash)
+			joiningNow, err = joining(ctx, tx, hash, playback.OutputVersion)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err

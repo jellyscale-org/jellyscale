@@ -75,10 +75,12 @@ type rigOptions struct {
 	maxProcs     int
 	ffmpegRate   string
 	workerAlive  func(context.Context) (bool, error)
+	joinWait     time.Duration
+	joinTicks    <-chan time.Time
 }
 
 func (o rigOptions) hasAPI() bool {
-	return o.silence > 0 || o.deleteEvery > 0 || o.storeFailing > 0 || o.workerAlive != nil
+	return o.silence > 0 || o.deleteEvery > 0 || o.storeFailing > 0 || o.workerAlive != nil || o.joinWait > 0 || o.joinTicks != nil
 }
 
 func (o rigOptions) hasStream() bool {
@@ -249,6 +251,8 @@ func (deploy *rig) startAPIInProcess() string {
 		Silence:      silence,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
 		StoreFailing: storeFailing,
+		JoinWait:     deploy.opts.joinWait,
+		JoinTicks:    deploy.opts.joinTicks,
 		Log:          log,
 		WorkerAlive:  deploy.opts.workerAlive,
 	}
