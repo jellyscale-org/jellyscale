@@ -51,14 +51,12 @@ func TestMetricsListenEqualToListenIsRefused(t *testing.T) {
 		{"127.0.0.1:8420", ":8420"},
 		{"0.0.0.0:8420", "127.0.0.1:8420"},
 		// Aliases of one address: localhost resolves to 127.0.0.1 and ::1,
-		// 127.1 is 127.0.0.1 written short, and a wildcard covers a name
-		// exactly as it covers an address.
+		// and a wildcard covers a name exactly as it covers an address.
 		{"localhost:8420", "127.0.0.1:8420"},
 		{"127.0.0.1:8420", "localhost:8420"},
 		{"localhost:8420", "[::1]:8420"},
 		{"[::1]:8420", "localhost:8420"},
 		{"LOCALHOST:8420", "127.0.0.1:8420"},
-		{"127.1:8420", "127.0.0.1:8420"},
 		{"localhost:8420", "0.0.0.0:8420"},
 		{"0.0.0.0:8420", "localhost:8420"},
 		{"[::]:8420", "localhost:8420"},

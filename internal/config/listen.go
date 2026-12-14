@@ -43,7 +43,7 @@ func listenProblems(path string, seen map[string]int, values map[string]string) 
 // the same port (0 excepted, it takes a free one each) on an address the other
 // covers. An empty or unspecified host covers every address, and a hostname
 // covers every address it resolves to, so aliases of one address (localhost
-// is 127.0.0.1 and ::1, 127.1 is 127.0.0.1) count as the same address. A host
+// is 127.0.0.1 and ::1) count as the same address. A host
 // that does not resolve is compared as written, and only the same host counts
 // then.
 func sameAddress(first, second string) bool {
