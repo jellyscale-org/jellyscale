@@ -368,6 +368,40 @@ func (w *Worker) claim(ctx context.Context) (claimed, bool, error) {
 	return w.claimIn(ctx, "")
 }
 
+// psiSomeAvg10Limit is the most CPU contention a worker with only a CPU request takes a new job under: PSI's
+// "some avg10" is the percentage of the last ten seconds in which at least one task waited for a CPU. A pod with
+// no CPU limit shares its node, so pressure above 10 says neighbours hold CPUs its request does not reserve.
+const psiSomeAvg10Limit = 10
+
+// admissionGuard says whether a worker whose capacity is only a CPU request may take another job. Its running jobs
+// must be at or above real time; where cgroup v2's cpu.pressure can be read, its "some avg10" may not pass the limit.
+// shortcut: where PSI is missing the jobs' speeds are the only guard, which cannot see an idle neighbour's load; give
+// the worker a CPU limit when the node needs that distinction.
+func (w *Worker) admissionGuard() bool {
+	if !w.jobsAtRealTime() {
+		return false
+	}
+	if avg10, ok := w.kernel().CPUPressure(); ok {
+		return avg10 <= psiSomeAvg10Limit
+	}
+	return true
+}
+
+// jobsAtRealTime says whether every running job with a measured speed makes at least one film-second a second.
+func (w *Worker) jobsAtRealTime() bool {
+	w.liveMu.Lock()
+	defer w.liveMu.Unlock()
+	for _, job := range w.live {
+		if job.progress == nil {
+			continue
+		}
+		if speed, ok := job.progress.speed(); ok && speed < 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // claimIn claims a job for the session the worker's context is of. The statement
 // is sent while the worker holds its row and commits later, and in between the
 // worker may have been forgotten, stopped its jobs and put its row back: the job
@@ -381,6 +415,9 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE state = 'queued' AND NOT reserved AND output_version = $1
 		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds()).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
+	}
+	if _, from := declaredCPU(); from == "request" && !w.admissionGuard() {
+		return job, false, nil // A shared node's CPUs are wanted: leave the queued job for a worker with room.
 	}
 	nodes, jobs, err := readCapacity(ctx, w.Pool, capQuery{Filter: "true", Queue: queue, Reserve: reserve, Self: w.ID})
 	if err != nil {

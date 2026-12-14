@@ -216,7 +216,7 @@ func (w *Worker) collectCapacity(ch chan<- prometheus.Metric) {
 	source := w.capacitySource()
 	ch <- prometheus.MustNewConstMetric(coresDesc, prometheus.GaugeValue, cores)
 	ch <- prometheus.MustNewConstMetric(assumedDesc, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[source == sourceAssumed])
-	for _, name := range []string{sourceAssumed, sourceCeiling, sourceLearned} {
+	for _, name := range []string{sourceAssumed, sourceCeiling, sourceDeclared, sourceLearned} {
 		ch <- prometheus.MustNewConstMetric(sourceDesc, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[source == name], name)
 	}
 	ch <- prometheus.MustNewConstMetric(quotaDesc, prometheus.GaugeValue, w.quota())

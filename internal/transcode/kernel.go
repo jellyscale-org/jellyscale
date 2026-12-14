@@ -27,6 +27,9 @@ type Kernel interface {
 	// from its CPUs.
 	// how says how it ran (probeCPU).
 	Probe(ctx context.Context) (score float64, how string, err error)
+	// CPUPressure is cgroup v2's cpu.pressure "some avg10", the percentage of the last ten seconds in which at
+	// least one task waited for a CPU; ok is false where PSI is not available, so the caller falls back to job speeds.
+	CPUPressure() (avg10 float64, ok bool)
 	// Memory is the bytes the worker may use: the smallest memory.max of its cgroups; 0 when it has none.
 	Memory() int64
 	// FreeSpace is the bytes free for the worker on the filesystem of dir; 0 when it cannot be read.

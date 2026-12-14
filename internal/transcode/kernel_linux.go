@@ -138,6 +138,36 @@ func cpuList(file string) []int {
 	return cpus
 }
 
+// CPUPressure reads cgroup v2's cpu.pressure "some avg10" (a percentage, 0 to 100) of the process's cgroup.
+// Where the kernel has no PSI, or the file cannot be read, ok is false and jobs' speeds are the guard instead.
+func (k *osKernel) CPUPressure() (float64, bool) {
+	file, root := k.cgroupFile, k.cgroupDir
+	if file == "" {
+		file, root = "/proc/self/cgroup", cgroupRoot
+	}
+	own, err := os.ReadFile(file)
+	if err != nil {
+		return 0, false
+	}
+	_, path, ok := strings.Cut(strings.TrimSpace(string(own)), "::")
+	if !ok {
+		return 0, false
+	}
+	raw, err := os.ReadFile(filepath.Join(root, path, "cpu.pressure"))
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "some" || !strings.HasPrefix(fields[1], "avg10=") {
+			continue
+		}
+		avg10, err := strconv.ParseFloat(strings.TrimPrefix(fields[1], "avg10="), 64)
+		return avg10, err == nil
+	}
+	return 0, false
+}
+
 // readCPUMax reads "<quota> <period>", or "max <period>" for no limit.
 func readCPUMax(file string) (float64, bool) {
 	raw, err := os.ReadFile(file)

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"fmt"
 	"math"
 
 	playback "jellyscale/internal/spec"
@@ -17,16 +18,25 @@ var dearestRow = playback.Spec{Recode: "hevc", Width: 1920, Height: 1080, Source
 
 // Where a worker's capacity comes from, as the log and the labels of /metrics say it.
 const (
-	sourceAssumed = "assumed" // The CPUs it may use, each at the speed its probe found.
-	sourceCeiling = "ceiling" // worker.cores, or Worker.Slots in tests, holds it below them.
-	sourceLearned = "learned" // Moved by what its jobs showed.
+	sourceAssumed  = "assumed"  // The CPUs it may use, each at the speed its probe found.
+	sourceCeiling  = "ceiling"  // worker.cores, or Worker.Slots in tests, holds it below them.
+	sourceDeclared = "declared" // The pod's CPU limit, or its request, times the speed its probe found.
+	sourceLearned  = "learned"  // Moved by what its jobs showed.
 )
 
 // start is the figure the worker begins from and where it comes from: worker.cores when it is below the CPUs it may
-// use, else its whole CPU quota or CPU set, else half its processors (startFigure). Worker.Slots, which capacity learning leaves as it was, is that many cores.
+// use, else the pod's declared CPU limit or request (each CPU at the speed its probe found, never above the declared
+// figure), else its whole CPU quota or CPU set, else half its processors (startFigure). Worker.Slots, which capacity
+// learning leaves as it was, is that many cores.
 func (w *Worker) start() (float64, string) {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots), sourceCeiling
+	}
+	if declared, _ := declaredCPU(); declared > 0 {
+		if w.Cores > 0 && w.Cores < declared {
+			return w.Cores, sourceCeiling
+		}
+		return min(declared*w.cpuSpeed(), declared), sourceDeclared
 	}
 	kernel := w.kernel()
 	figure, source := startFigure(kernel.Allotment(), w.Cores, kernel.Bound() != boundNone)
@@ -52,6 +62,13 @@ func (w *Worker) most() float64 {
 	if w.Cores <= 0 && w.Slots > 0 {
 		return float64(w.Slots)
 	}
+	declared, _ := declaredCPU()
+	if declared > 0 {
+		if w.Cores > 0 && w.Cores < declared {
+			return w.Cores
+		}
+		return declared
+	}
 	allotment := w.kernel().Allotment()
 	if w.Cores > 0 && w.Cores < allotment {
 		return w.Cores
@@ -65,7 +82,7 @@ func (w *Worker) most() float64 {
 // for a worker without one, so that a quota of 16 can still learn below the dearest row.
 func (w *Worker) least() float64 {
 	start, source := w.start()
-	if source == sourceAssumed && w.kernel().Bound() != boundNone {
+	if source == sourceDeclared || source == sourceAssumed && w.kernel().Bound() != boundNone {
 		start /= 2
 	}
 	return floorOfStart * start
@@ -102,6 +119,10 @@ func (w *Worker) SayCapacity() {
 	note := slotsNote(w.Cores, w.Slots, allotment)
 	if source == sourceAssumed {
 		note = assumedNote(w.Cores, w.kernel().Bound())
+	}
+	if source == sourceDeclared {
+		declared, from := declaredCPU()
+		note = fmt.Sprintf("the pod's declared CPU %s is %g cores: the probe only calibrates each CPU, jobs may lower the figure but never raise it, and an idle gap may return up to %g", from, declared, declared)
 	}
 	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment)), "quota", w.quota(), "bound", w.bound()}
 	w.capacity.mu.Lock()

@@ -23,10 +23,12 @@ type fakeKernel struct {
 	// and a negative memory shows no limit.
 	memory, free int64
 	// probe is the start-up probe's CPU-seconds per film-second, the reference's when 0; cpu is every process's time on a
-	// CPU, none read when nil.
-	probe    float64
-	probeErr error
-	cpu      map[int]float64
+	// CPU, none read when nil. pressure is PSI's "some avg10", pressureOK false where PSI is missing.
+	probe      float64
+	probeErr   error
+	cpu        map[int]float64
+	pressure   float64
+	pressureOK bool
 	// during runs while a probe runs, as a job claimed beside it would.
 	during func()
 }
@@ -48,6 +50,12 @@ func (k *fakeKernel) CPU(pid int) (float64, bool) {
 	defer k.mu.Unlock()
 	seconds, ok := k.cpu[pid]
 	return seconds, ok
+}
+
+func (k *fakeKernel) CPUPressure() (float64, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.pressure, k.pressureOK
 }
 
 func (k *fakeKernel) Memory() int64 {

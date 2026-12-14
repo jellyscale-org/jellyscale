@@ -29,6 +29,9 @@ func (k *osKernel) Probe(ctx context.Context) (float64, string, error) {
 	return probeCPU(ctx, []int{0}, nil)
 }
 
+// CPUPressure is unread here, so the worker's job speeds are the admission guard.
+func (k *osKernel) CPUPressure() (float64, bool) { return 0, false }
+
 // Memory and FreeSpace are unread here: the worker's budgets are 0 and it says so, unless they are set.
 func (k *osKernel) Memory() int64 { return 0 }
 
