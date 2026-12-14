@@ -35,6 +35,12 @@ func TestHlsJsPlaysOnPastAFallbackAndSeeksAcrossIt(t *testing.T) {
 <script>%s</script>`, player, playPageScript, fallbackPageScript)
 	browsertest.Each(t, func(t *testing.T, pass browsertest.Pass) {
 		stack := playStack(t, false, map[string][]byte{"Wrong Tide (2004).mkv": film})
+		// A capacity failure would otherwise reach here as a player timeout: say plainly that no fallback job was admitted.
+		t.Cleanup(func() {
+			if n := servertest.CountRows(t, stack.DB.Name, `SELECT count(*) FROM transcode_jobs WHERE spec->>'Recode' = 'av1'`); n == 0 {
+				t.Error("the AV1 fallback job was never admitted: check the worker's cores (an unpinned CPU probe can fall below its price)")
+			}
+		})
 		stack.Front.Page("/", page)
 		// The seventh keyframe, at 12 s, is said to be at 13 s, which the file doesn't have.
 		servertest.RunSQL(t, stack.DB.Name, `UPDATE readings SET keyframes[7] = keyframes[7] + 10000000 WHERE cardinality(keyframes) = 12`)
