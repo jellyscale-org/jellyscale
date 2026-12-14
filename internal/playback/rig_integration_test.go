@@ -76,12 +76,6 @@ type rig struct {
 // rigOption changes a rig before its roles start.
 type rigOption func(*rig)
 
-// withWorkerCores sets the worker process's worker.cores, so what it admits is the same on any runner and not what the
-// runner's CPUs probe at.
-func withWorkerCores(cores string) rigOption {
-	return func(deploy *rig) { deploy.lines = append(deploy.lines, "worker.cores = "+cores) }
-}
-
 // inObjectStorage keeps the films in the object store the integration tier
 // started under name, in place of a folder on disk.
 func inObjectStorage(name string) rigOption {
@@ -181,7 +175,9 @@ func newRig(t *testing.T, options ...rigOption) *rig {
 		"location.made.kind = disk", "location.made.path = "+t.TempDir(),
 		"made.location = made",
 		// Worker budgets of their own, so that what a check admits is the same on any host, with a memory limit or none.
-		"worker.memory = 65536", "worker.scratch = 1048576")
+		// Its cores too: 2, the start these checks were written for (half a 4-CPU runner), and not what the runner's CPU
+		// probes at, which on a slow runner falls under a 1080p re-encode's 1.4.
+		"worker.memory = 65536", "worker.scratch = 1048576", "worker.cores = 2")
 	for _, option := range options {
 		option(deploy)
 	}
