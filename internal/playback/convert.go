@@ -29,50 +29,32 @@ const (
 )
 
 // convertedSound is the sound a copied picture's converted track is encoded
-// to: the first format the device declared over HLS that takes the sound's
-// channels, in the order E-AC-3, AC-3, then AAC with six or more channels
-// when the source and the declaration both have them. A codec is taken only
-// when the device declared it with at least the channels it will be encoded
-// with, which is the source's count capped at six: fewer keeps its count
-// (no upmix), 7.1 is downmixed to 5.1. Nothing declared takes it, and the
-// sound is stereo AAC, as it was.
+// to. A source with six or more channels gets the first surround format the
+// device declared over HLS that takes six channels, in the order E-AC-3,
+// AC-3, then AAC; 7.1 is downmixed to 5.1, the most those encoders take. A
+// source with fewer channels, and one no declared format takes, gets stereo
+// AAC, as converted sound always did.
 func (device Device) convertedSound(sound collection.Track) (codec string, channels int, bitrate int64) {
 	declared := device.Audio
 	if device.HLS != nil && device.HLS.Audio != nil {
 		declared = device.HLS.Audio
 	}
-	takes := func(want string, count int) bool {
+	takes := func(want string) bool {
 		return slices.ContainsFunc(declared, func(each AudioCapability) bool {
-			return strings.EqualFold(each.Codec, want) && each.MaxChannels >= count
+			return each.Codec == want && each.MaxChannels >= 6
 		})
 	}
-	if sound.Channels < 1 {
-		return "aac", convertedAudioChannels, convertedAudioBitrate
-	}
-	count := min(sound.Channels, 6)
-	for _, each := range []string{"eac3", "ac3"} {
-		if takes(each, count) {
-			return each, count, convertedBitrate(count)
+	if sound.Channels >= 6 {
+		for _, each := range []string{"eac3", "ac3"} {
+			if takes(each) {
+				return each, 6, surroundBitrate
+			}
+		}
+		if takes("aac") {
+			return "aac", 6, aacSurroundBitrate
 		}
 	}
-	if sound.Channels >= 6 && takes("aac", 6) {
-		return "aac", 6, aacSurroundBitrate
-	}
 	return "aac", convertedAudioChannels, convertedAudioBitrate
-}
-
-// convertedBitrate is the rate for a declared E-AC-3 or AC-3 encoding: the
-// 5.1 rate with six channels, stereo's with two, and between for fewer than
-// six channels in between, all standard rates for both codecs.
-func convertedBitrate(channels int) int64 {
-	switch {
-	case channels >= 6:
-		return surroundBitrate
-	case channels <= 2:
-		return convertedAudioBitrate
-	default:
-		return aacSurroundBitrate
-	}
 }
 
 // conversion is how a version plays with its picture as it is and the rest

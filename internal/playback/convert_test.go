@@ -6,11 +6,11 @@ import (
 	"jellyscale/internal/collection"
 )
 
-// Converted sound is the first declared format that takes the source's
-// channels, capped at six: E-AC-3, then AC-3, then AAC surround only when
-// both the source and the declaration have six or more, else stereo AAC. A
-// format the device did not declare, or declared with fewer channels than
-// it would be encoded with, is never chosen.
+// A source with six or more channels gets the first declared surround
+// format that takes six channels given its channel count: E-AC-3, then AC-3,
+// then AAC surround. A source with fewer, a format the device did not
+// declare, and one declared with fewer than six channels are never chosen
+// for surround: the sound is stereo AAC, as converted sound always was.
 func TestConvertedSoundFollowsTheDeclaredOrder(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -24,7 +24,9 @@ func TestConvertedSoundFollowsTheDeclaredOrder(t *testing.T) {
 		{"ac3 when eac3 undeclared", []AudioCapability{{"ac3", 6}, {"aac", 6}}, 6, "ac3", 6, 640_000},
 		{"aac surround when only aac takes six", []AudioCapability{{"aac", 6}}, 6, "aac", 6, 384_000},
 		{"stereo aac when aac takes only two", []AudioCapability{{"aac", 2}}, 6, "aac", 2, 192_000},
-		{"stereo source keeps two in eac3", []AudioCapability{{"eac3", 6}, {"aac", 2}}, 2, "eac3", 2, 192_000},
+		{"stereo source is stereo aac even when eac3 is declared", []AudioCapability{{"eac3", 6}, {"aac", 2}}, 2, "aac", 2, 192_000},
+		{"mono source is stereo aac even when ac3 is declared", []AudioCapability{{"ac3", 6}}, 1, "aac", 2, 192_000},
+		{"five channel source is stereo aac even when eac3 is declared", []AudioCapability{{"eac3", 6}, {"ac3", 6}, {"aac", 6}}, 5, "aac", 2, 192_000},
 		{"7.1 source downmixed to six in eac3", []AudioCapability{{"eac3", 8}, {"aac", 2}}, 8, "eac3", 6, 640_000},
 		{"7.1 source downmixed to six in aac", []AudioCapability{{"aac", 8}}, 8, "aac", 6, 384_000},
 		{"eac3 declared for two takes no six channel sound", []AudioCapability{{"eac3", 2}, {"aac", 2}}, 6, "aac", 2, 192_000},

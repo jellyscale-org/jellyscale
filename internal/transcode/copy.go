@@ -267,15 +267,18 @@ func recodeCuts(keyframes []int64, layout playback.Layout, n int) []float64 {
 
 // copyStart says where the run for segment n begins in the source's clock, in
 // seconds: the video at the keyframe before the segment's own, and the audio
-// two seconds before it, more than a keyframe's decode time can lead its
-// presentation by. Negative is the start of the file.
+// at the earlier of that keyframe and two seconds before the segment (more
+// than a keyframe's decode time can lead its presentation by), so the sound
+// is already running when the picture opens however long the keyframe before
+// the segment leads it. Negative is the start of the file.
 func copyStart(keyframes []int64, layout playback.Layout, n int) (video, audio float64) {
 	if n == 0 {
 		return -1, -1
 	}
 	at := keyframes[0] + layout.Starts[n]
 	i, _ := slices.BinarySearch(keyframes, at)
-	return float64(keyframes[max(i-1, 0)]) / ticksPerSecond, float64(at)/ticksPerSecond - 2
+	video = float64(keyframes[max(i-1, 0)]) / ticksPerSecond
+	return video, min(video, float64(at)/ticksPerSecond-2)
 }
 
 // reached reports whether ffmpeg has written fragments up to the end of

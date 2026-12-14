@@ -559,11 +559,11 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	if hasAudio && !both {
 		switch {
 		case restart:
-			var grid, shift int64
+			var grid int64
 			if sent >= 0 {
-				// sent is the previous stored segment's last AAC packet plus 1 ms
+				// sent is the previous stored segment's last packet plus 1 ms
 				// (soundEndOf); recover that packet's exact sample grid so the
-				// fallback follows on without a 256-sample AC-3 seek shift.
+				// fallback follows on from it.
 				grid = int64(math.Round((sent - 0.001) * audioRate))
 			} else {
 				var err error
@@ -571,16 +571,22 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 				if err != nil {
 					return nil, err
 				}
-				shift = audioDelay(spec)
 			}
 			_, _, frameSamples := audioEncode(spec)
-			seek, first := aacCutAt(soundCut, base, grid, frameSamples, shift)
+			seek, first := aacCutAt(soundCut, base, grid, frameSamples, audioDelay(spec))
 			args = append(args, "-ss", seconds(seek))
 			drop = fmt.Sprintf("noise=drop=lt(pts\\,%d)", first)
 		case hdr || (recode && codec == "av1"):
 			// The run from the start opens the track as audioGrid does, so that its packets are on the grid a restart cuts on.
 			args = append(args, "-ss", seconds(0))
 		case audio >= 0:
+			// A copy's restart seeks floored to a frame from the file's start.
+			// Seeking on the measured encoder grid instead (as a fallback's
+			// restart does, where packets are dropped at a cut) aligns the
+			// content partition but leaves the muxed packet times 240 samples
+			// (5 ms) from a run from the start's, the muxer's priming residue
+			// on E-AC-3; the floor's own error is the source clock's rounding,
+			// about a millisecond on Matroska.
 			_, _, frameSamples := audioEncode(spec)
 			frameDuration := float64(frameSamples) / audioRate
 			args = append(args, "-ss", seconds(math.Floor(max(audio-base, 0)/frameDuration)*frameDuration))

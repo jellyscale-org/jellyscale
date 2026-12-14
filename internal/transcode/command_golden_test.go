@@ -132,7 +132,7 @@ func goldenRun(t *testing.T, c goldenCase) string {
 	return out
 }
 
-// CopyCommand is not changed; its arguments are held with Command's.
+// CopyCommand's arguments are held with Command's.
 func goldenCopyCases() map[string]func(t *testing.T) string {
 	run := func(p probes, spec playback.Spec, video, audio float64) func(t *testing.T) string {
 		return func(t *testing.T) string {

@@ -66,7 +66,7 @@ Audio is copied, beside a copied or a re-encoded picture, when:
 - the player can be told its codec (AAC LC and HE-AAC, MP3, AC-3, E-AC-3, Opus, FLAC; AAC Main is encoded);
 - it takes no more than a quarter of the bitrate cap, so the picture is not starved. A track of unknown bitrate counts as 6 Mbps.
 
-Otherwise, beside a copied picture, it is encoded to the first format the device declared over HLS that takes its channels, capped at six: E-AC-3, then AC-3 (640 kbps at 5.1, 192 kbps stereo), then AAC at 384 kbps when both the source and the declaration have six or more channels. Fewer channels keeps its count; 7.1 is downmixed to 5.1, the most ffmpeg's E-AC-3 and AC-3 encoders take. Nothing declared takes it, and it is encoded to stereo AAC at 192 kbps, as a re-encoded picture's sound always is.
+Otherwise, beside a copied picture, a source with six or more channels is encoded to the first surround format the device declared over HLS with six or more channels: E-AC-3 or AC-3 at 640 kbps, then AAC at 384 kbps. 7.1 is downmixed to 5.1, the most ffmpeg's E-AC-3 and AC-3 encoders take. A source with fewer channels, and one no declared format takes, is encoded to stereo AAC at 192 kbps, as a re-encoded picture's sound always is.
 
 - **A restart splices the same packets.** From MP4 the audio in each segment is byte-identical. From Matroska the packets are identical and their times can move by under 1 ms, because Matroska stores whole milliseconds. Accepted.
 - **A copy of both streams opens the film once.** A copy whose audio is re-encoded opens it twice, so it reads twice the film's bytes over a whole run.
