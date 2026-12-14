@@ -10,15 +10,17 @@ FROM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7
 LABEL org.opencontainers.image.source="https://github.com/jellyscale-org/jellyscale"
 LABEL org.opencontainers.image.description="Minimal Debian runtime with FFmpeg 9.1, the free VAAPI decode driver, fontconfig, and CA certificates for Jellyscale."
 ENV DEBIAN_FRONTEND=noninteractive
+# The free Intel media driver is amd64-only; elsewhere the VAAPI libraries stay
+# and a worker with no usable device keeps the CPU path.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ffmpeg \
     fontconfig \
     fonts-dejavu-core \
     ca-certificates \
-    intel-media-va-driver \
     libva2 \
     libva-drm2 \
+  && if [ "$(dpkg --print-architecture)" = amd64 ]; then apt-get install -y --no-install-recommends intel-media-va-driver; fi \
   && rm -rf /var/lib/apt/lists/* \
   && ffmpeg -version | head -1 | grep -q '^ffmpeg version 9\.1'
 
