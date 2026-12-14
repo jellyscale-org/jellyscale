@@ -83,15 +83,12 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
 		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams()}
-	params := spec.Params{SourceID: compact(found.ID), AudioIndex: source.DefaultAudio(), Copy: false,
+	choice := device.soundToSend(version, found, picks, source.DefaultAudio(), capWidth)
+	sound, hasSound := choice.track, choice.track.ID != ""
+	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: false,
 		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
-	sound, hasSound := picks.sound(version)
-	if picks.audio.ID != "" {
-		params.AudioIndex = picks.audioIndex
-	}
-	playsSound := hasSound && !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound)
 	// A copied track's rate may be unknown or unbounded, so a cap converts it.
-	if playsSound && capWidth == 0 {
+	if choice.copied && capWidth == 0 {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}
 	made, err := spec.NewSpec(compact(version.ID), params, source)
@@ -103,7 +100,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	made.Estimated = estimated
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		streamStartMs: start / ticksPerMs, reencoded: true, lengthMs: made.LengthMs, estimated: estimated,
-		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{},
+		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID,
 		picture: PictureSent{Codec: "h264", Width: width, Height: height, HDR: picture.HDR(), Shown: "sdr",
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
@@ -136,10 +133,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		converted.sound = SoundSent{Sent: "as-it-is"}
 		return converted, nil
 	}
-	converted.sound = SoundSent{Sent: "as-it-is", Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.Codec, FilmChannels: sound.Channels}
+	converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
 	if made.AudioCopy == "" {
-		converted.sound.Sent, converted.sound.Codec, converted.sound.Channels = "converted", "aac", convertedAudioChannels
-		if capWidth == 0 || !playsSound {
+		if capWidth == 0 || !choice.copied {
 			converted.why = append(converted.why, "sound-not-played")
 		}
 	}
