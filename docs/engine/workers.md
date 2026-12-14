@@ -48,7 +48,7 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 | Job | Cores |
 |---|---|
-| Re-encode of a 1080p SDR H.264 or HEVC source | 1.3 |
+| Re-encode of a 1080p SDR H.264 or HEVC source | 1.4 |
 | Re-encode of a 4K SDR H.264 or HEVC source | 1.6 |
 | Re-encode of a 1080p HDR H.264 or HEVC source, tone mapped | 2.0 |
 | Re-encode of a 4K HDR H.264 or HEVC source, tone mapped | 3.6 |
@@ -75,7 +75,7 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 - Where a 4K HDR re-encode's CPU goes, per second of film on the reference machine: decode 1.19, scale 0.12, tone mapping 0.66, drawing a subtitle 0.00, encode 0.47.
 - The AV1 fallback is priced from single-process SVT-AV1 4.3.0 on ffmpeg 9.1 (measured 0.66, 0.99, 1.00 and 1.63 CPU-seconds per second for 1080p/4K SDR and 1080p/4K HDR on 16 threads, priced with headroom at 1.2, 1.6, 1.8 and 2.6).
-- The 1080p SDR and 4K HDR tone-mapped rows are measured on real films, saturated as a reference core is: the engine's own re-encode of 60 s excerpts on a 7800X3D sibling pair, `ffmpeg -benchmark` CPU per film-second. A 1080p SDR H.264 film read 1.25 and 1.27, priced 1.3; a hard 4K HDR10 animated film, tone mapped, 3.43 and 3.57, priced 3.6. Unpinned with two threads, which leaves siblings idle, three 4K HDR films read 2.42 to 2.97 and the 1080p film 0.79 to 1.05. The 4K SDR and 1080p HDR rows were measured on synthetic sources, which are easier than a film.
+- The 4K HDR tone-mapped row is measured on a hard real film, saturated as a reference core is: the engine's own re-encode of 60 s excerpts on a 7800X3D sibling pair, `ffmpeg -benchmark` CPU per film-second, 3.43 and 3.57, priced 3.6. Unpinned with two threads, which leaves siblings idle, three 4K HDR films read 2.42 to 2.97. The 1080p SDR row is 1.36 CPU-seconds per second on a hard film (`spikes/picture-quality`), priced 1.4; a typical 1080p SDR film read 1.25 and 1.27 saturated, which does not show the hard case is cheaper, so the row stays. The 4K SDR and 1080p HDR rows are still measured only on synthetic sources, which are easier than a film, not saturated on real films.
 - Copies are bounded apart from cores, at 32 per worker: a copy costs almost no CPU but still reads and writes a stream.
 - Subtitle extractions (4 at once), image-track extractions (2) and chapter-picture jobs (2) have slots of their own and never take a transcode's room. A whole-film read must not make a viewer's subtitle wait.
 

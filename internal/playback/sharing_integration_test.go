@@ -40,7 +40,7 @@ func hdr360(t *testing.T, color string, seconds int) []byte {
 		"-c:a", "aac")
 }
 
-// sdr360 is a compact 640x360 HEVC SDR film (cost 1.3, fits alone on a 1.65-core worker).
+// sdr360 is a compact 640x360 HEVC SDR film (cost 1.4, fits alone on a 1.65-core worker).
 func sdr360(t *testing.T, color string, seconds int) []byte {
 	t.Helper()
 	return made(t, ".mp4",
@@ -565,7 +565,7 @@ func TestBriefDipAndPausedPlaybackDoNotEndFilm(t *testing.T) {
 
 // Two 1.65-core workers at 0.60x each keep an HDR film (cost 2.0, share 1.30)
 // up together (1.20x). Film A alone on W1 (0.60x) would fall behind, so its
-// helper on W2 is what its next 20 s depend on: a newcomer (SDR cost 1.3 <= 1.65)
+// helper on W2 is what its next 20 s depend on: a newcomer (SDR cost 1.4 <= 1.65)
 // is refused machines-busy rather than given that room, Film A plays on with its
 // helper, and once Film A ends the newcomer plays.
 func TestANewcomerIsRefusedWhileAPlayDependsOnItsHelper(t *testing.T) {

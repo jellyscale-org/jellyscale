@@ -92,7 +92,7 @@ func TestAReencodeIsPricedFromItsFilm(t *testing.T) {
 		spec Spec
 		want float64
 	}{
-		{"a 1080p SDR H.264 film", Spec{SourceCodec: "h264", SourceHeight: 1080, Height: 1080}, 1.3},
+		{"a 1080p SDR H.264 film", Spec{SourceCodec: "h264", SourceHeight: 1080, Height: 1080}, 1.4},
 		{"a 4K SDR H.264 film", Spec{SourceCodec: "h264", SourceHeight: 2160, Height: 1080}, 1.6},
 		{"a 1080p HDR HEVC film", Spec{SourceCodec: "hevc", SourceHeight: 1080, Height: 1080, ToneMap: PQ}, 2.0},
 		{"a 4K HDR HEVC film", Spec{SourceCodec: "hevc", SourceHeight: 2160, Height: 1080, ToneMap: PQ}, 3.6},
