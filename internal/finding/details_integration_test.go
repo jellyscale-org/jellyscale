@@ -44,13 +44,16 @@ func markedClip(t *testing.T) []byte {
 // A track of a details answer, without its id. language and title are JSON
 // values, and channels is "null" for a subtitle track.
 type wantTrack struct {
-	kind, codec, language, title, channels string
-	set                                    []string // The marks and traits that are true.
+	kind, codec, language, title, channels, profile string
+	set                                             []string // The marks and traits that are true.
 }
 
 func (want wantTrack) json() string {
 	fields := []string{`"kind":"` + want.kind + `"`, `"codec":"` + want.codec + `"`,
 		`"language":` + want.language, `"title":` + want.title, `"channels":` + want.channels}
+	if want.profile != "" {
+		fields = append(fields, `"profile":"`+want.profile+`"`)
+	}
 	for _, flag := range []string{"text", "image", "beside", "default", "forced", "hearingImpaired", "audioDescription", "commentary"} {
 		value := "false"
 		if slices.Contains(want.set, flag) {
@@ -106,19 +109,19 @@ func TestAFilmsDetailsGiveEveryTrackOfEachVersionAsItself(t *testing.T) {
 		t.Fatalf("%d versions, want the two whose files are there: %s", len(versions), asJSON(t, versions))
 	}
 
-	eng := wantTrack{kind: "audio", codec: "aac", language: `"eng"`, title: "null", channels: "1"}
+	eng := wantTrack{kind: "audio", codec: "aac", language: `"eng"`, title: "null", channels: "1", profile: "LC"}
 	standard := wantTracks(
-		wantTrack{kind: eng.kind, codec: eng.codec, language: eng.language, title: eng.title, channels: eng.channels, set: []string{"default"}},
+		wantTrack{kind: eng.kind, codec: eng.codec, language: eng.language, title: eng.title, channels: eng.channels, profile: eng.profile, set: []string{"default"}},
 		eng,
-		wantTrack{kind: "audio", codec: "aac", language: `"fra"`, title: `"Notes"`, channels: "2", set: []string{"commentary"}},
-		wantTrack{kind: "audio", codec: "aac", language: "null", title: "null", channels: "1", set: []string{"audioDescription"}},
+		wantTrack{kind: "audio", codec: "aac", language: `"fra"`, title: `"Notes"`, channels: "2", profile: "LC", set: []string{"commentary"}},
+		wantTrack{kind: "audio", codec: "aac", language: "null", title: "null", channels: "1", profile: "LC", set: []string{"audioDescription"}},
 		wantTrack{kind: "subtitle", codec: "subrip", language: `"eng"`, title: "null", channels: "null", set: []string{"text", "forced"}},
 		wantTrack{kind: "subtitle", codec: "subrip", language: `"deu"`, title: "null", channels: "null", set: []string{"text", "hearingImpaired"}},
 		wantTrack{kind: "subtitle", codec: "hdmv_pgs_subtitle", language: `"spa"`, title: "null", channels: "null", set: []string{"image"}},
 		// The file beside the film comes after the tracks inside it.
 		wantTrack{kind: "subtitle", codec: "subrip", language: `"fra"`, title: "null", channels: "null", set: []string{"text", "beside", "forced"}},
 	)
-	high := wantTracks(wantTrack{kind: "audio", codec: "aac", language: `"eng"`, title: "null", channels: "1", set: []string{"default"}})
+	high := wantTracks(wantTrack{kind: "audio", codec: "aac", language: `"eng"`, title: "null", channels: "1", profile: "LC", set: []string{"default"}})
 
 	wanted := map[string]struct{ picture, tracks string }{
 		"sdr":   {`{"codec":"h264","width":320,"height":180,"hdr":"sdr"}`, standard},

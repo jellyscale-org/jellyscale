@@ -80,6 +80,8 @@ type trackAnswer struct {
 	ID               string  `json:"id"`
 	Kind             string  `json:"kind"`
 	Codec            string  `json:"codec"`
+	Profile          *string `json:"profile,omitempty"`
+	Atmos            *bool   `json:"atmos,omitempty"`
 	Language         *string `json:"language"`
 	Title            *string `json:"title"`
 	Channels         *int    `json:"channels"`
@@ -180,10 +182,26 @@ func versionOf(version collection.Version) versionAnswer {
 	return answer
 }
 
+// The exact ffprobe 9.1 profiles that name Atmos. No profile, or a profile
+// that does not name Atmos, is not evidence that a track lacks it: ffprobe
+// omits the profile when its capped decode did not see the marker. The flag is
+// therefore absent, never false.
+const (
+	trueHDAtmos = "Dolby TrueHD + Dolby Atmos"
+	eac3Atmos   = "Dolby Digital Plus + Dolby Atmos"
+)
+
 func trackOf(track collection.Track) trackAnswer {
 	answer := trackAnswer{ID: track.ID, Kind: track.Kind, Codec: track.Codec,
 		Text: track.Text, Image: track.Image, Beside: track.Beside, Default: track.Default, Forced: track.Forced,
 		HearingImpaired: track.HearingImpaired, AudioDescription: track.AudioDescription, Commentary: track.Commentary}
+	if track.Kind == "audio" && track.Profile != "" {
+		answer.Profile = &track.Profile
+		if track.Profile == trueHDAtmos || track.Profile == eac3Atmos {
+			atmos := true
+			answer.Atmos = &atmos
+		}
+	}
 	if track.Language != "" {
 		answer.Language = &track.Language
 	}

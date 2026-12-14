@@ -423,3 +423,32 @@ func TestADiscImageOrFolderIsSaidToBeAKindThatCannotBeReadYet(t *testing.T) {
 		t.Errorf("ffprobe ran %d times for discs; want none", runs())
 	}
 }
+
+// A real scan of plain E-AC-3 and TrueHD sound records no profile: ffprobe
+// omits it when its capped decode saw no Atmos marker, so a missing profile is
+// not evidence of a missing Atmos. getTitle leaves atmos absent, never false.
+func TestAPlainEAC3AndTrueHDScanRecordsNoProfile(t *testing.T) {
+	deploy := newRig(t)
+	deploy.disk("films")
+	key := "Plain Atmos Candidates (2001).mkv"
+	args := slices.Concat(picture("320x180", "2"), tone("2"), tone("2"), []string{
+		"-map", "0:v", "-map", "1:a", "-map", "2:a",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a:0", "eac3", "-c:a:1", "truehd", "-strict", "-2", "-ac", "2",
+	})
+	deploy.put("films", key, madeFilm(t, ".mkv", args...))
+	deploy.startOn()
+	tracks := deploy.awaitRead("films", key).tracks(t).ofType("audio")
+	seen := map[string]bool{}
+	for _, track := range tracks {
+		seen[track.Codec] = true
+		if track.Profile != "" {
+			t.Errorf("a real scan of plain %s gave profile %q, want none", track.Codec, track.Profile)
+		}
+	}
+	for _, codec := range []string{"eac3", "truehd"} {
+		if !seen[codec] {
+			t.Errorf("no %s track was read: %+v", codec, tracks)
+		}
+	}
+}
