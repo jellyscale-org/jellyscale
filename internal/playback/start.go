@@ -68,8 +68,9 @@ type Started struct {
 	SelectedAudioTrackID, SelectedSubtitleTrackID string
 }
 
-// SoundSent is how the default sound reaches the player: as it is or
-// converted, and with hls the codec and channels it has and the film's own.
+// SoundSent is how the sound reaches the player: as it is or converted, and
+// with hls the codec and channels it has and those of the in-file track it
+// came from, default, picked or copied.
 type SoundSent struct {
 	Sent         string
 	Codec        string
@@ -307,7 +308,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			if converted != nil {
 				each.refusal, each.conversion = "", converted
 				if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
-					!request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+					!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
 					each.refusal = TrackUnavailable
 				}
 				each.offerWebVTT()
@@ -553,7 +554,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 		}
 	}
 	started.Sound, started.Why = converted.sound, converted.why
-	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks)
+	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
 	return started
 }
 
@@ -571,14 +572,14 @@ func shownOverHLS(device Device, picture media.Picture) string {
 	return ""
 }
 
-// tracksInStream lists every track of a converted version: its default sound
-// (or the chosen sound) is the stream's. Only the chosen subtitle has a link.
-func tracksInStream(version collection.Version, picks trackPicks) (audio, subtitles []TrackSent) {
+// tracksInStream lists every track of a converted version: the track whose
+// sound is in the stream is the one audio entry marked in-stream, with no
+// reason. Only the chosen subtitle has a link.
+func tracksInStream(version collection.Version, picks trackPicks, soundID string) (audio, subtitles []TrackSent) {
 	audio, subtitles = []TrackSent{}, []TrackSent{}
-	played, _ := picks.sound(version)
 	for _, track := range version.Tracks {
 		sent := TrackSent{TrackID: track.ID, Delivery: "unavailable", Reason: "not-yet"}
-		if track.ID == played.ID {
+		if track.ID == soundID {
 			sent.Delivery, sent.Reason = "in-stream", ""
 		}
 		if track.ID == picks.subtitle.ID {

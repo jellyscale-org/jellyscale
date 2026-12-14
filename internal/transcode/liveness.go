@@ -508,21 +508,22 @@ func (w *Worker) keepRow(held context.Context, lose context.CancelCauseFunc, liv
 		}
 		switch state {
 		case stRegistering:
+			// The row carries the cores the worker declared from its first write, and
+			// slots as those cores rounded up for a replica of the release before. Read
+			// before the write's time starts: the first read probes the worker's CPUs.
+			cores, slots := w.registered()
 			// A slow commit is no reason not to register, so this has longer than a look.
 			ctx, cancel := context.WithTimeout(held, every)
-			// The row carries the cores the worker declared from its first write, and
-			// slots as those cores rounded up for a replica of the release before.
-			cores, slots := w.registered()
 			startCores, _ := w.start()
 			memory, scratch := int64(0), int64(0)
 			if slots > 0 {
 				memory, scratch = w.budgets()
 			}
-			_, err := w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, start_cores, locked, output_version, session, no_helpers, locations, memory_budget, scratch_budget)
-				VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12)
+			_, err := w.Pool.Exec(ctx, `INSERT INTO transcode_nodes (id, roles, store, slots, cores, start_cores, locked, output_version, session, no_helpers, locations, memory_budget, scratch_budget, gpu_decode_profiles)
+				VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13)
 				ON CONFLICT (id) DO UPDATE SET seen_at = now(), locked = true, slots = $4, cores = $5, start_cores = $6, session = $8, no_helpers = $9, locations = $10,
-					memory_budget = $11, scratch_budget = $12`,
-				w.ID, roles, storeURI, slots, cores, startCores, playback.OutputVersion, sessionOf(held), w.NoHelpers, w.Locations, memory, scratch)
+					memory_budget = $11, scratch_budget = $12, gpu_decode_profiles = $13`,
+				w.ID, roles, storeURI, slots, cores, startCores, playback.OutputVersion, sessionOf(held), w.NoHelpers, w.Locations, memory, scratch, w.gpuProfiles())
 			cancel()
 			if err == nil {
 				seen = time.Now()
@@ -742,9 +743,19 @@ func (w *Worker) refreshRow(held context.Context, look *lookConn, seen *time.Tim
 	if err != nil {
 		return
 	}
-	if _, err := q.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now() WHERE id = $1", w.ID); err == nil {
+	// Publish the profiles still usable now: a profile that failed a job is
+	// disabled in this process, and admission on an api replica reads the row,
+	// not our memory. Until this refresh, our own claims use the live list in claimIn.
+	if err := w.publishGPUProfiles(ctx, q); err == nil {
 		*seen = time.Now()
 	}
+}
+
+// publishGPUProfiles writes the profiles still usable, including none after a
+// failure disables them, into the worker's row.
+func (w *Worker) publishGPUProfiles(ctx context.Context, conn execer) error {
+	_, err := conn.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now(), gpu_decode_profiles = $2 WHERE id = $1", w.ID, w.gpuProfiles())
+	return err
 }
 
 // setHeld says which context the worker's jobs run in, and the lock it holds:

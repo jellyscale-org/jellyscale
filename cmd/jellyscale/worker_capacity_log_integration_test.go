@@ -9,9 +9,10 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// The worker's start line is where an operator reads its capacity: no process
-// serves /metrics, and no setting caps cores today, so a real worker says its
-// figure came from the processors it may use.
+// The worker's start line is where an operator always reads its capacity
+// (/metrics serves it only where metricsListen is set), and no setting caps
+// cores today, so a real worker says its figure came from the processors it
+// may use.
 var workerCapacityLine = regexp.MustCompile(`"msg":"transcode capacity".*"source":"assumed".*"processors":[0-9]+`)
 
 func TestAWorkerSaysItsCapacityAtStart(t *testing.T) {

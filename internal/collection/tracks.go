@@ -52,6 +52,7 @@ type Track struct {
 	ID               string
 	Kind             string // audio or subtitle.
 	Codec            string
+	Profile          string // ffprobe's profile; empty when the file gives none.
 	Channels         int
 	Text             bool // A subtitle track of text.
 	Image            bool // A subtitle track of pictures.
@@ -245,7 +246,7 @@ func pictureOf(picture media.Picture) Picture {
 
 func trackOf(trackList string, position int, track media.Track) Track {
 	return Track{
-		ID: trackList + "." + strconv.Itoa(position), Kind: track.Kind, Codec: track.Codec, Channels: track.Channels,
+		ID: trackList + "." + strconv.Itoa(position), Kind: track.Kind, Codec: track.Codec, Profile: track.Profile, Channels: track.Channels,
 		Text: track.Text, Image: track.Image, Beside: track.Beside, Language: track.Language, Title: track.Title,
 		Default: track.Default, Forced: track.Forced, HearingImpaired: track.HearingImpaired,
 		AudioDescription: track.AudioDescription, Commentary: track.Commentary,

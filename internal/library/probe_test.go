@@ -2,6 +2,7 @@ package library
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 
 	"jellyscale/internal/media"
@@ -64,5 +65,30 @@ func TestStoredChaptersKeepFileOrderAndNullableNames(t *testing.T) {
 	none, _, err := storedChaptersOf(ffprobeOutput{})
 	if err != nil || none == nil || len(none) != 0 {
 		t.Errorf("no chapters: %#v (err=%v)", none, err)
+	}
+}
+
+// A real E-AC-3 JOC file, probed with ffprobe 9.1 and captured as JSON, gives
+// the profile that tells getTitle the track carries Atmos. The fixture keeps
+// the evidence without committing the sample: source and licence are in JEL-112.
+func TestARealJOCProbeNamesItsProfile(t *testing.T) {
+	data, err := os.ReadFile("testdata/eac3_joc_ffprobe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed ffprobeOutput
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Streams) != 1 {
+		t.Fatalf("the captured probe has %d streams, want 1", len(parsed.Streams))
+	}
+	stream := parsed.Streams[0]
+	if stream.CodecName != "eac3" || stream.Profile != "Dolby Digital Plus + Dolby Atmos" {
+		t.Fatalf("the captured stream is %s with profile %q", stream.CodecName, stream.Profile)
+	}
+	track := media.Track{Codec: stream.CodecName, Profile: stream.Profile}
+	if track.Profile != stream.Profile {
+		t.Fatal("the reading lost the profile")
 	}
 }

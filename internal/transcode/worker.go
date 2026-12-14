@@ -60,6 +60,9 @@ type Worker struct {
 	MemoryBudget, ScratchBudget int64
 	budgetOnce                  sync.Once
 	memory, scratch             int64
+	// GPU is the decode capability discovered at start. Its zero value is the
+	// CPU path, so a worker with no usable device behaves as before.
+	GPU *GPUDecode
 	// Kernel is what the worker reads of the machine's CPU; nil is the kernel's own.
 	Kernel Kernel
 	// Idle is how long a spec may go without a request before its jobs stop.
@@ -374,6 +377,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if err != nil {
 		return job, false, err
 	}
+	// Our own row may still advertise a profile that failed since the last
+	// refresh. Use what is usable now for our own price, so we do not claim a
+	// job we will run on the CPU at the GPU price.
+	w.liveGPUProfiles(nodes)
 	// What the worker holds is what its rows say, and what it still runs: a job
 	// someone cancelled keeps its cores until ffmpeg is gone.
 	mine := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == w.ID })
@@ -849,8 +856,8 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	}
 	next := job.Start // The next segment to store.
 
-	// run is the job's ffmpeg, from segment begin.
-	run := func(begin int) (err error) {
+	// run is the job's ffmpeg, from segment begin, with the decode chosen for it.
+	run := func(begin int, decode gpuDecode) (err error) {
 		var cmd *exec.Cmd
 		var gather *gatherer
 		if fragments {
@@ -875,7 +882,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 			for _, stale := range globOr(filepath.Join(dir, "*.m4s")) {
 				os.Remove(stale)
 			}
-			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, x264)
+			cmd, err = Command(ctx, input, job.Spec, next, dir, ass, image, x264, decode)
 		}
 		if err != nil {
 			return err
@@ -1185,7 +1192,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 								source := w.countUnhelped(reason)
 								attrs := []any{"reason", reason, "speed", speed, "worker", w.ID, "capacity", source}
 								if source == sourceAssumed {
-									attrs = append(attrs, "note", "capacity is assumed from the processors; set transcodeCores to what the worker holds")
+									attrs = append(attrs, "note", "capacity is assumed from the processors; set worker.cores to what the worker holds")
 								}
 								log.Warn("slow job gets no helper", attrs...)
 							}
@@ -1207,7 +1214,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					if job.Spec.Level > 0 {
 						// Only a re-encode made for a device is counted against a
 						// film at a place on the version's clock.
-						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, orDefault(w.Stall, 30*time.Second), now)
+						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, decode, orDefault(w.Stall, 30*time.Second), now)
 					}
 					kind := "a copy"
 					switch {
@@ -1240,7 +1247,11 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
-	err = run(job.Start)
+	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
+	err = run(job.Start, decode)
+	if w.retryCPU(ctx, job, decode, err, log) {
+		err = run(job.Start, gpuDecode{})
+	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {
 		// ffmpeg says only that its input was invalid or ended; a read the store failed for good, which
 		// store.Reader did not heal, is the cause. It also outranks a wrong index, which would be
@@ -1754,7 +1765,7 @@ type unhelpedKey struct{ reason, source string }
 
 // countUnhelped counts a job that ran under real time and got no helper, once for each job and reason, under the source
 // of the worker's capacity now, and returns that source. A job counted while the capacity was assumed stays under assumed
-// when the worker learns it later: the series that tells the operator to set transcodeCores must not vanish.
+// when the worker learns it later: the series that tells the operator to set worker.cores must not vanish.
 func (w *Worker) countUnhelped(reason string) (source string) {
 	source = w.capacitySource()
 	w.unhelpedMu.Lock()

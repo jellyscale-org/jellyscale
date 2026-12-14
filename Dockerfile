@@ -6,12 +6,17 @@
 
 FROM docker.io/library/debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
+# The free Intel media driver is amd64-only; elsewhere the VAAPI libraries stay
+# and a worker with no usable device keeps the CPU path.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ffmpeg \
     fontconfig \
     fonts-dejavu-core \
     ca-certificates \
+    libva2 \
+    libva-drm2 \
+  && if [ "$(dpkg --print-architecture)" = amd64 ]; then apt-get install -y --no-install-recommends intel-media-va-driver; fi \
   && rm -rf /var/lib/apt/lists/* \
   && ffmpeg -version | head -1 | grep -q '^ffmpeg version 9\.1'
 

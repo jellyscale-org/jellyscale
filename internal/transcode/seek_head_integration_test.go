@@ -102,7 +102,7 @@ func TestEveryRestartCommandBuildsForAFilmWhoseAudioHeadIsLost(t *testing.T) {
 
 	t.Run("a re-encode", func(t *testing.T) {
 		dir := t.TempDir()
-		cmd, err := Command(ctx, input, spec, 5, dir, "", nil, x264)
+		cmd, err := Command(ctx, input, spec, 5, dir, "", nil, x264, gpuDecode{})
 		if err != nil {
 			t.Fatalf("the restart: %v", err)
 		}
@@ -135,7 +135,7 @@ func TestARestartsProbeFailureCarriesWhatFFmpegSaid(t *testing.T) {
 	input := filepath.Join(films.filmOf(t, a, 40), "film.mkv")
 	spec := testSpec
 	spec.Width, spec.Height, spec.AudioIndex = 160, 90, 7
-	_, err := Command(context.Background(), input, spec, 5, t.TempDir(), "", nil, x264)
+	_, err := Command(context.Background(), input, spec, 5, t.TempDir(), "", nil, x264, gpuDecode{})
 	if err == nil {
 		t.Fatal("the restart of a film with no audio stream 7 was built")
 	}

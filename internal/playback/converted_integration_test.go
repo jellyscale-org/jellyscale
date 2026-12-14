@@ -67,6 +67,44 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 	}
 }
 
+// A device that declares E-AC-3 over HLS gets its converted sound as E-AC-3
+// with the film's channels, named ec-3 in the playlist, instead of stereo
+// AAC: the first declared format that takes the sound, never an undeclared
+// one. The answer says so, and no channels were lost.
+func TestASoundbarDeviceGetsSurroundSoundConverted(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Loud Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)})
+	device := with(mp4Browser(), "audio", []map[string]any{
+		{"codec": "eac3", "maxChannels": 6},
+		{"codec": "aac", "maxChannels": 2},
+	})
+	var got struct {
+		Link string `json:"link"`
+		How  struct {
+			Sound struct {
+				Sent     string `json:"sent"`
+				Codec    string `json:"codec"`
+				Channels int    `json:"channels"`
+			} `json:"sound"`
+			Why []string `json:"why"`
+		} `json:"how"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID("Loud Tide"), "device": device}), http.StatusCreated, &got)
+	if got.How.Sound.Sent != "converted" || got.How.Sound.Codec != "eac3" || got.How.Sound.Channels != 6 {
+		t.Errorf("the sound sent is %+v, want converted eac3 with 6 channels", got.How.Sound)
+	}
+	if strings.Join(got.How.Why, ",") != "container-not-played,sound-not-played" {
+		t.Errorf("why %v, want the container and the sound, no channels lost", got.How.Why)
+	}
+	master := fetch(t, deploy.base, got.Link, nil)
+	if !strings.Contains(string(master.body), `ec-3`) {
+		t.Errorf("the master playlist %q does not name ec-3", master.body)
+	}
+	playing := converted{Link: got.Link}
+	if sent := probed(t, deploy.whole(playing), "a:0", "stream=codec_name,channels"); sent != "eac3,6" {
+		t.Errorf("the sound sent is %s, want eac3,6", sent)
+	}
+}
+
 // A version asked for plays converted even where another version of the title
 // plays as it is; with none asked for, the one that plays as it is is chosen.
 // A player that named the version in cannotPlay is sent it re-encoded, never
