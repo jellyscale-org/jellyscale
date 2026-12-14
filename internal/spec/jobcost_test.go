@@ -56,7 +56,7 @@ func TestAReencodesCostFollowsItsSource(t *testing.T) {
 		{"1080p SDR", 1080, false, 0.8},
 		{"4K SDR", 2160, false, 1.6},
 		{"1080p tone mapped", 1080, true, 2.0},
-		{"4K tone mapped", 2160, true, 3.2},
+		{"4K tone mapped", 2160, true, 3.6},
 		{"720p SDR is no cheaper than the 1080p figure", 720, false, 0.8},
 		{"720p tone mapped is no cheaper than the 1080p figure", 720, true, 2.0},
 	} {

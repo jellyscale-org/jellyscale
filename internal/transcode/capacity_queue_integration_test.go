@@ -20,7 +20,7 @@ func TestAQueuedJobTakesOneWorkersCoresNotEveryWorkers(t *testing.T) {
 	r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, 0)
 	r.wantOffered(t, r.costSpec(t, "hdr4k"))
 	r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, 0)
-	r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2"})
+	r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.6"})
 }
 
 // What ensure queues carries its cost, so that a reader that sums costs reads
@@ -32,7 +32,7 @@ func TestAJobQueuedByEnsureCarriesItsCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustScalar(t, r, fmt.Sprintf("SELECT cost::float8 FROM transcode_jobs WHERE id = %d", id)); got != "3.2" {
-		t.Errorf("the job's cost is %q, want 3.2", got)
+	if got := mustScalar(t, r, fmt.Sprintf("SELECT cost::float8 FROM transcode_jobs WHERE id = %d", id)); got != "3.6" {
+		t.Errorf("the job's cost is %q, want 3.6", got)
 	}
 }

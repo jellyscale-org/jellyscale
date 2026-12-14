@@ -181,7 +181,7 @@ func TestA4KHevcFilmInHDR10OrHLGIsReEncodedAndToneMappedToSDR(t *testing.T) {
 		{"hlg", "Hazy Tide (2004).mp4", "Hazy", "arib-std-b67"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.2 the job costs.
+			// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.6 the job costs.
 			deploy := started(t, map[string][]byte{c.film: films[c.film]},
 				withOptions(rigOptions{maxProcs: 8, workerCores: 4}))
 			titleID := deploy.filmID(c.title + " Tide")

@@ -37,16 +37,16 @@ func TestTheQueueSignalIsTheCostOfTheQueuedJobsInCores(t *testing.T) {
 	r.addJob(t, r.costSpec(t, "sdr1080"), "queued", "", false, 0)
 	read(0.8, 1, "one queued 1080p SDR job")
 	r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, 0)
-	read(4.0, 2, "a 1080p SDR job and a 4K tone mapped one")
+	read(4.4, 2, "a 1080p SDR job and a 4K tone mapped one")
 	// Not waited for any more, and not queued: neither counts.
 	r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, time.Minute)
 	r.running(t, "hdr4k", "reader")
-	read(4.0, 2, "an expired job and a running one beside them")
+	read(4.4, 2, "an expired job and a running one beside them")
 	if _, err := r.pool.Exec(context.Background(), "DELETE FROM transcode_jobs"); err != nil {
 		t.Fatal(err)
 	}
 	r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, 0)
-	read(3.2, 1, "one queued 4K tone mapped job")
+	read(3.6, 1, "one queued 4K tone mapped job")
 }
 
 // A queued copy is demand that shows in the count of jobs and almost not at all

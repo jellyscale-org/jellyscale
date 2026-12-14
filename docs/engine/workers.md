@@ -48,10 +48,10 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 | Job | Cores |
 |---|---|
-| Re-encode of a 1080p SDR H.264 or HEVC source | 1.4 |
+| Re-encode of a 1080p SDR H.264 or HEVC source | 1.3 |
 | Re-encode of a 4K SDR H.264 or HEVC source | 1.6 |
 | Re-encode of a 1080p HDR H.264 or HEVC source, tone mapped | 2.0 |
-| Re-encode of a 4K HDR H.264 or HEVC source, tone mapped | 3.2 |
+| Re-encode of a 4K HDR H.264 or HEVC source, tone mapped | 3.6 |
 | Re-encode of another codec (AV1, VP9, MPEG-2, VC-1, MPEG-4 ASP), 1080p or less | 3.2, provisional |
 | Re-encode of another codec, above 1080p | 4.8, provisional |
 | HEVC fallback of a copy, 1080p / 4K | 3.2 / 4.0 |
@@ -75,7 +75,7 @@ A job costs a fixed number of reference cores, decided by what it does to which 
 
 - Where a 4K HDR re-encode's CPU goes, per second of film on the reference machine: decode 1.19, scale 0.12, tone mapping 0.66, drawing a subtitle 0.00, encode 0.47.
 - The AV1 fallback is priced from single-process SVT-AV1 4.3.0 on ffmpeg 9.1 (measured 0.66, 0.99, 1.00 and 1.63 CPU-seconds per second for 1080p/4K SDR and 1080p/4K HDR on 16 threads, priced with headroom at 1.2, 1.6, 1.8 and 2.6).
-- The prices were measured on synthetic sources, which are easier than a film. The 1080p SDR row measured 1.36 CPU-seconds per second on a hard film (`spikes/picture-quality`), so that row is priced at 1.4.
+- The 1080p SDR and 4K HDR tone-mapped rows are measured on real films, saturated as a reference core is: the engine's own re-encode of 60 s excerpts on a 7800X3D sibling pair, `ffmpeg -benchmark` CPU per film-second. A 1080p SDR H.264 film read 1.25 and 1.27, priced 1.3; a hard 4K HDR10 animated film, tone mapped, 3.43 and 3.57, priced 3.6. Unpinned with two threads, which leaves siblings idle, three 4K HDR films read 2.42 to 2.97 and the 1080p film 0.79 to 1.05. The 4K SDR and 1080p HDR rows were measured on synthetic sources, which are easier than a film.
 - Copies are bounded apart from cores, at 32 per worker: a copy costs almost no CPU but still reads and writes a stream.
 - Subtitle extractions (4 at once), image-track extractions (2) and chapter-picture jobs (2) have slots of their own and never take a transcode's room. A whole-film read must not make a viewer's subtitle wait.
 
@@ -122,7 +122,7 @@ A worker's capacity is the cost it keeps at 1.2 times real time: **E = sum(cost 
 - Run at least two workers, with the cost of the dearest film to spare between them.
 - Look for `fault="this worker, not the film` in a worker's log, or `fault = 'worker'` on its rows of `transcode_jobs` (with `worker` and `error`): the worker's own machine failed those jobs, and the line says how (its working folder full, a media tool stopped, missing or broken, a limit on threads, files or memory). No film is refused for them. Films found at fault are apart, in `copy_failures` ([segments.md](segments.md)).
 - Give a worker a CPU request equal to its limit, in whole cores. A limit above the request lets the kernel throttle the worker when neighbours are busy, which it meets as a slow CPU it cannot plan for. On Kubernetes, the static CPU manager then gives it CPUs of its own ([installing.md](../operating/installing.md)); it logs `bound=cpuset`, or `bound=quota` with the same figures where the kubelet also sets a CPU quota. The reference manifest (`deploy/kustomize/base/worker.yaml`) does this by default: 4 whole CPUs and 4 Gi of memory, each request equal to its limit, so the pod is Guaranteed and a fresh worker starts at 4 cores from its restricted CPU set.
-- A worker that is to hold a 4K HDR re-encode alone needs about 4 to 5 current cores to itself. A fresh worker starts at its whole limit times its probed speed: 3 reference CPUs start at 3, above the 2.08 a share of that job needs; 3 CPUs of an i5-10500T start at about 1.9, near the 1.5 to 2.0 its films showed. A worker with no limit starts at half its processors times its speed.
+- A worker that is to hold a 4K HDR re-encode alone needs about 4 to 5 current cores to itself. A fresh worker starts at its whole limit times its probed speed: 3 reference CPUs start at 3, above the 2.34 a share of that job needs; 3 CPUs of an i5-10500T start at about 1.9, near the 1.5 to 2.0 its films showed. A worker with no limit starts at half its processors times its speed.
 
 ## GPU decode
 
