@@ -92,6 +92,30 @@ func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.
 	}
 }
 
+// A budget no current worker has is temporary while real capacity joins: Play
+// answers machines-busy with Retry-After, not cannot-convert-now, and the
+// operator's line names the join rather than a permanent lack of memory.
+func TestAPlayAnswersRetryAfterWhenABudgetShortRefusalJoins(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Budget Tide (2004).mkv": surround(t, ".mkv", "maroon", 6)})
+	request := map[string]any{"titleId": deploy.filmID("Budget Tide"), "device": mp4Browser()}
+	deploy.worker.Terminate()
+	deploy.waitForNoWorker()
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, cores, output_version)
+		VALUES (1, 1099511627776, 'too-small', 'worker', '', 4, 4, $1)`, spec.OutputVersion)
+	wantRefused(t, "no worker's memory holds it, none joining", deploy.play(deploy.credential, request),
+		http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+	got := deploy.play(deploy.credential, request)
+	wantRefused(t, "no worker's memory holds it while a worker joins", got,
+		http.StatusServiceUnavailable, "machines-busy", "retry")
+	if got.header.Get("Retry-After") == "" {
+		t.Error("a Play refused while capacity joins has no Retry-After")
+	}
+	deploy.wantLogged("a Play was refused", map[string]any{"reason": "machines-busy", "cause": "the conversion's capacity is still joining"})
+}
+
 // A report that would end a fallen-behind playback holds its end while real
 // capacity joins, and is spared for one report when that join resolves. The
 // guard is wired into fallBehind, not only joiningEnd: taking its call out ends
