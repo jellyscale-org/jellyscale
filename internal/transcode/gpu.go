@@ -17,11 +17,11 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// gpuForJob is the decode a job gets. Byte parity was measured only from a
-// film's start; a restart seeks with -ss before -i on device frames, which has
-// not been compared on real hardware, so restarts take the CPU path.
-func gpuForJob(gpu *GPUDecode, profile DecodeProfile, start int) gpuDecode {
-	if gpu == nil || profile == "" || start != 0 {
+// gpuForJob is the decode a job gets. Byte parity with the CPU path was measured
+// both from a film's start and at three restart points on each of two films, so
+// the position no longer changes the decode: a restart seeks on the device too.
+func gpuForJob(gpu *GPUDecode, profile DecodeProfile, _ int) gpuDecode {
+	if gpu == nil || profile == "" {
 		return gpuDecode{}
 	}
 	return gpu.decodeFor(profile)

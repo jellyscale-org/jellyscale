@@ -81,6 +81,36 @@ func TestGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
 	}
 }
 
+// A restart reads its restart price from the row too: the same worker row and
+// spec price a from-start job at 2.016 and a restart at 2.7.
+func TestRestartGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
+	r := newRig(t, nil)
+	film := playback.Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080,
+		ToneMap: playback.PQ, VideoBitrate: 8_000_000, AudioBitrate: 128_000}
+	raw, err := json.Marshal(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.addNode(t, "gpu", 2.8, playback.OutputVersion)
+	r.exec(t, `UPDATE transcode_nodes SET gpu_decode_profiles = '{hevc10}' WHERE id = 'gpu'`)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, state)
+		VALUES ($1, $2, $3, 5, 5, $4, $5, 'queued')`, "restart-price-"+film.Hash(), raw, "restart-owner", playback.OutputVersion, film.Cost())
+
+	nodes, jobs, err := readCapacity(context.Background(), r.pool, capQuery{Filter: "true", Queue: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 1 || len(jobs) != 1 {
+		t.Fatalf("read %d nodes and %d jobs, want one of each", len(nodes), len(jobs))
+	}
+	if jobs[0].Decode != playback.DecodeHEVC10 || jobs[0].Start != 5 {
+		t.Fatalf("the job read %q from segment %d, want hevc10 from segment 5", jobs[0].Decode, jobs[0].Start)
+	}
+	if got, want := jobs[0].costFor(nodes[0]), 2.7; math.Abs(got-want) > 1e-9 {
+		t.Errorf("the row priced the restart at %v cores, want %v", got, want)
+	}
+}
+
 // Admission on an api replica has no worker's memory: only the row tells it
 // whether the GPU price may be spent. One worker that holds 1.2 cores takes
 // the job at 1.12 only while its row advertises h264.

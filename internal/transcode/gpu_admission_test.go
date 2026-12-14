@@ -21,6 +21,22 @@ func gpuPriceTestJob(t *testing.T, start int) capJob {
 	job.Start = start
 	job.Decode = playback.DecodeH264
 	job.GPUCost = film.GPUCost(playback.DecodeH264)
+	job.RestartGPUCost = film.RestartGPUCost(playback.DecodeH264)
+	return job
+}
+
+func gpuRestartTestJob(t *testing.T, start int) capJob {
+	t.Helper()
+	film := playback.Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080, ToneMap: playback.PQ,
+		VideoBitrate: 8_000_000, AudioBitrate: 128_000}
+	job, err := capOf(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Start = start
+	job.Decode = playback.DecodeHEVC10
+	job.GPUCost = film.GPUCost(playback.DecodeHEVC10)
+	job.RestartGPUCost = film.RestartGPUCost(playback.DecodeHEVC10)
 	return job
 }
 
@@ -54,13 +70,39 @@ func TestGPUPriceIsUsedOnlyOnAWorkerThatCanDecode(t *testing.T) {
 		t.Errorf("a CPU worker admitted a job that fits only at the GPU price: %+v", got)
 	}
 
-	// A restart stays on the CPU even when the worker can decode the profile.
+	// A 1080p restart saves nothing beyond noise, so it keeps the CPU price
+	// even when the worker can decode the profile.
 	restart := gpuPriceTestJob(t, 5)
 	if got := restart.costFor(gpu); got != 1.4 {
 		t.Errorf("a restart on a GPU worker cost %v cores, want 1.4", got)
 	}
 	if got := judge([]capNode{gpu}, nil, restart); got.Reason == "" {
-		t.Errorf("a restart was admitted at the GPU price: %+v", got)
+		t.Errorf("a restart was admitted below the CPU price: %+v", got)
+	}
+}
+
+// A restart on a GPU worker is decoded on the device and charged the smaller
+// restart price, while a from-start job keeps the larger measured price.
+func TestGPURestartIsPricedAtTheRestartFraction(t *testing.T) {
+	gpu := gpuPriceNode("gpu", 2.8, playback.DecodeHEVC10)
+	cpu := gpuPriceNode("cpu", 2.8)
+	restart := gpuRestartTestJob(t, 5)
+	start := gpuRestartTestJob(t, 0)
+
+	if got := restart.costFor(cpu); !gpuPriceNear(got, 3.6) {
+		t.Errorf("a CPU worker priced a restart at %v cores, want 3.6", got)
+	}
+	if got := restart.costFor(gpu); !gpuPriceNear(got, 2.7) {
+		t.Errorf("a GPU worker priced a restart at %v cores, want 2.7", got)
+	}
+	if got := start.costFor(gpu); !gpuPriceNear(got, 3.6*0.56) {
+		t.Errorf("a GPU worker priced a from-start job at %v cores, want %v", got, 3.6*0.56)
+	}
+	if got := judge([]capNode{gpu}, nil, restart); got.Reason != "" || !gpuPriceNear(got.Cost, 2.7) {
+		t.Errorf("the GPU worker did not admit the restart at the restart price: %+v", got)
+	}
+	if got := judge([]capNode{cpu}, nil, restart); got.Reason == "" {
+		t.Errorf("a CPU worker admitted a restart at the GPU price: %+v", got)
 	}
 }
 

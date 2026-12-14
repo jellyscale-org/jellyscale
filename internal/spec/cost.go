@@ -55,26 +55,40 @@ func (s Spec) Cost() float64 {
 	return cost + extra
 }
 
-// The two end-to-end savings JEL-107 measured, as the fraction of the CPU price
-// a job keeps when GPU decode handles it. Fractions are rounded up so a job is
-// never charged less than the measurement supports; the existing capacity
-// learning lowers a worker whose GPU in fact saves less.
+// The savings measured with the GPU decoding, as the fraction of the CPU price
+// a job keeps. Fractions are rounded up so a job is never charged less than the
+// measurement supports; the existing capacity learning lowers a worker whose
+// GPU in fact saves less. A restart seeks before the input and discards frames
+// before the cut, so it saves less than a run from the start.
 const (
-	gpuH264Fraction   = 0.80 // 1.28 / 1.62 on a 1080p H.264 rung, measured ~0.79.
-	gpuHEVC10Fraction = 0.56 // 3.03 / 5.45 on a 4K HEVC Main 10 HDR tone map, measured ~0.556.
+	gpuH264Fraction          = 0.80 // 1.28 / 1.62 from a 1080p H.264 rung, measured ~0.79.
+	gpuHEVC10Fraction        = 0.56 // 3.03 / 5.45 from a 4K HEVC Main 10 tone map, measured ~0.556.
+	gpuRestartH264Fraction   = 1.0  // A 1080p restart's saving (0.1 to 0.3 CPU-s/film-s) is inside run-to-run noise.
+	gpuRestartHEVC10Fraction = 0.75 // 26.5% at a 4K HDR restart (6.428 to 4.725 CPU-s/film-s), rounded up.
 )
 
-// GPUCost is the price of a job whose picture is decoded on the GPU. Only the
-// two shapes measured end to end are discounted, and only at the price row
+// GPUCost is the price of a job decoded on the GPU from the film's start. Only
+// the shapes measured end to end are discounted, and only at the price row
 // they were measured at: the saving covers the picture's work, so the sound's
 // price is unchanged. Every other job keeps Cost.
 func (s Spec) GPUCost(profile DecodeProfile) float64 {
+	return s.gpuCost(profile, gpuH264Fraction, gpuHEVC10Fraction)
+}
+
+// RestartGPUCost is the price when the GPU decodes a job that seeks before its
+// input. The restart measurements found about a quarter saved on 4K HDR and a
+// saving inside noise on 1080p, so only the 4K row is discounted.
+func (s Spec) RestartGPUCost(profile DecodeProfile) float64 {
+	return s.gpuCost(profile, gpuRestartH264Fraction, gpuRestartHEVC10Fraction)
+}
+
+func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
 	switch {
 	case profile == DecodeH264 && s.Recode == "" && !s.Copy && s.SourceCodec == "h264" && !fourK && s.ToneMap == "":
-		return s.encodeCost()*gpuH264Fraction + s.audioEncodeCost()
+		return s.encodeCost()*h264 + s.audioEncodeCost()
 	case profile == DecodeHEVC10 && s.Recode == "" && !s.Copy && s.SourceCodec == "hevc" && fourK && s.ToneMap != "":
-		return s.encodeCost()*gpuHEVC10Fraction + s.audioEncodeCost()
+		return s.encodeCost()*hevc10 + s.audioEncodeCost()
 	}
 	return s.Cost()
 }
