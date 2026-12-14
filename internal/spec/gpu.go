@@ -16,12 +16,13 @@ const (
 // not one of the proved shapes. It changes no bytes and is no part of a spec's
 // hash: it says how the picture is decoded, not what is made.
 func (s Source) DecodeProfile() DecodeProfile {
-	for _, stream := range s.Streams {
-		if profile := VideoProfile(stream); profile != "" {
-			return profile
-		}
+	// The job decodes the source's first video stream (ffmpeg's 0:v:0), so a
+	// proved profile on a later stream must not advertise a GPU for this film.
+	video, ok := s.video()
+	if !ok {
+		return ""
 	}
-	return ""
+	return VideoProfile(video)
 }
 
 // VideoProfile is DecodeProfile of one probed stream.

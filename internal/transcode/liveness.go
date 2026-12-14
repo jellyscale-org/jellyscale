@@ -743,9 +743,19 @@ func (w *Worker) refreshRow(held context.Context, look *lookConn, seen *time.Tim
 	if err != nil {
 		return
 	}
-	if _, err := q.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now() WHERE id = $1", w.ID); err == nil {
+	// Publish the profiles still usable now: a profile that failed a job is
+	// disabled in this process, and admission on an api replica reads the row,
+	// not our memory. Until this refresh, our own claims use the live list in claimIn.
+	if err := w.publishGPUProfiles(ctx, q); err == nil {
 		*seen = time.Now()
 	}
+}
+
+// publishGPUProfiles writes the profiles still usable, including none after a
+// failure disables them, into the worker's row.
+func (w *Worker) publishGPUProfiles(ctx context.Context, conn execer) error {
+	_, err := conn.Exec(ctx, "UPDATE transcode_nodes SET seen_at = now(), gpu_decode_profiles = $2 WHERE id = $1", w.ID, w.gpuProfiles())
+	return err
 }
 
 // setHeld says which context the worker's jobs run in, and the lock it holds:

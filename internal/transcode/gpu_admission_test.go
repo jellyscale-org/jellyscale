@@ -1,7 +1,12 @@
 package transcode
 
 import (
+	"context"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	playback "jellyscale/internal/spec"
 )
@@ -56,6 +61,55 @@ func TestGPUPriceIsUsedOnlyOnAWorkerThatCanDecode(t *testing.T) {
 	}
 	if got := judge([]capNode{gpu}, nil, restart); got.Reason == "" {
 		t.Errorf("a restart was admitted at the GPU price: %+v", got)
+	}
+}
+
+type gpuRowExec struct {
+	sql  string
+	args []any
+}
+
+func (e *gpuRowExec) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	e.sql, e.args = sql, args
+	return pgconn.CommandTag{}, nil
+}
+
+// A profile that failed a job is dropped from the row at the next refresh, so
+// admission on an api replica stops paying the GPU price for it.
+func TestRefreshPublishesLiveGPUProfiles(t *testing.T) {
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
+	w := &Worker{ID: "gpu", GPU: gpu}
+	row := &gpuRowExec{}
+	if err := w.publishGPUProfiles(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(row.sql, "gpu_decode_profiles") {
+		t.Fatalf("the refresh did not write the profiles: %s", row.sql)
+	}
+	published, ok := row.args[1].([]string)
+	if !ok || !slices.Contains(published, string(DecodeH264)) {
+		t.Fatalf("the row published %v, want h264", row.args[1])
+	}
+	gpu.disable(DecodeH264)
+	if err := w.publishGPUProfiles(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	published, ok = row.args[1].([]string)
+	if !ok || len(published) != 0 {
+		t.Fatalf("after a failure the row published %v, want no profiles", row.args[1])
+	}
+}
+
+// Until that refresh, the worker's own claim must use the live list, not the
+// profile its row still advertises, or it would claim CPU work at GPU prices.
+func TestWorkerClaimUsesLiveGPUProfiles(t *testing.T) {
+	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{}}
+	w := &Worker{ID: "gpu", GPU: gpu}
+	nodes := []capNode{gpuPriceNode("gpu", 1.2, playback.DecodeH264)} // The row is still stale.
+	w.liveGPUProfiles(nodes)
+	job := gpuPriceTestJob(t, 0)
+	if got := job.costFor(nodes[0]); got != 1.4 {
+		t.Errorf("a stale row priced the job at %v cores, want the CPU price 1.4", got)
 	}
 }
 

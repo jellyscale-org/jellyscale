@@ -39,6 +39,8 @@ const (
 // slots if it is a row of the release before.
 const nodeCores = `(CASE WHEN cores > 0 THEN cores ELSE slots END)::float8`
 
+// capNode is the worker row as admission sees it. readCapacity scans these
+// fields by position, in declaration order: changing either must change both.
 type capNode struct {
 	ID    string
 	Cores float64

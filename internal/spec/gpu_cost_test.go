@@ -3,6 +3,8 @@ package spec
 import (
 	"strings"
 	"testing"
+
+	"jellyscale/internal/media"
 )
 
 // Only the two shapes measured end to end in JEL-107 are discounted. The
@@ -40,6 +42,17 @@ func TestGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
 	withSound.AudioEncode, withSound.AudioEncodeChannels = "aac", 6
 	if got, want := withSound.GPUCost(DecodeHEVC10), 3.6*0.56+0.02; !near(got, want) {
 		t.Errorf("a job with converted sound costs %v cores on a GPU, want %v", got, want)
+	}
+}
+
+// Only the stream the job decodes (the first video, ffmpeg's 0:v:0) decides
+// the profile; a proved shape on a later video stream advertises nothing.
+func TestDecodeProfileUsesOnlyTheFirstVideoStream(t *testing.T) {
+	source := film("mkv", "h264")
+	source.Streams[0].Profile = "Baseline"
+	source.Streams = append(source.Streams, media.MediaStream{Index: 2, Type: "Video", Codec: "h264", Profile: "High", BitDepth: 8})
+	if got := source.DecodeProfile(); got != "" {
+		t.Errorf("a later video stream advertised %q, want no GPU profile", got)
 	}
 }
 
