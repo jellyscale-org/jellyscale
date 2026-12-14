@@ -45,6 +45,10 @@ spec:
               periodSeconds: 60
   triggers:
     - type: postgresql
+      # AverageValue is the default and what this query needs: the HPA's desired
+      # replica count is ceil(query value / targetQueryValue), independent of
+      # how many replicas run now.
+      metricType: AverageValue
       authenticationRef:
         name: jellyscale-worker-scale
       metadata:
