@@ -45,7 +45,7 @@ var specSerial atomic.Int64
 
 // costKinds are the sources the table in docs/transcoding.md prices, and the
 // cost of a re-encode of each; "copy" is a copy, which costs almost nothing.
-var costKinds = map[string]float64{"sdr1080": 0.8, "sdr4k": 1.6, "hdr1080": 2.0, "hdr4k": 3.2}
+var costKinds = map[string]float64{"sdr1080": 0.8, "sdr4k": 1.6, "hdr1080": 2.0, "hdr4k": 3.6}
 
 // costSpec is a spec of the kind that no other spec of the test equals, as the
 // rig's film is played: through NewSpec from a source of the size and range the
@@ -251,8 +251,8 @@ func TestPlaybackInfoOffersATranscodeWhereTheJobsCostIsFree(t *testing.T) {
 			}
 			r.wantOffered(t, r.costSpec(t, "sdr1080"))
 		},
-		"a 4 core worker holding a 4K tone mapped re-encode takes a 1080p SDR one": func(t *testing.T, r *rig) {
-			r.addNode(t, "w", 4, playback.OutputVersion)
+		"a 5 core worker holding a 4K tone mapped re-encode takes a 1080p SDR one": func(t *testing.T, r *rig) {
+			r.addNode(t, "w", 5, playback.OutputVersion) // 3.6 and 0.8; on 4 cores they no longer fit together.
 			r.running(t, "hdr4k", "w")
 			r.wantOffered(t, r.costSpec(t, "sdr1080"))
 		},
@@ -288,12 +288,12 @@ func TestPlaybackInfoOffersATranscodeWhereTheJobsCostIsFree(t *testing.T) {
 			r.wantOffered(t, r.costSpec(t, "sdr1080"))
 		},
 		"several viewers of one spec cost one job": func(t *testing.T, r *rig) {
-			r.addNode(t, "w", 4, playback.OutputVersion)
+			r.addNode(t, "w", 5, playback.OutputVersion)
 			spec, _ := r.running(t, "hdr4k", "w")
 			for range 3 {
 				r.watchedBy(t, spec, "another device")
 			}
-			r.wantOffered(t, r.costSpec(t, "sdr1080")) // 3.2 and 0.8: three viewers at 3.2 each would not fit.
+			r.wantOffered(t, r.costSpec(t, "sdr1080")) // 3.6 and 0.8 of 5: three viewers at 3.6 each would not fit.
 		},
 		"a worker of the release before, with slots and no cores, is offered a re-encode": func(t *testing.T, r *rig) {
 			r.addOldNode(t, "old", 2, playback.OutputVersion)
@@ -337,23 +337,23 @@ func TestPlaybackInfoRefusesWhereNoWorkerHasTheJobsCostFree(t *testing.T) {
 			r.running(t, "sdr1080", "w")
 			r.wantRefused(t, r.costSpec(t, "sdr1080"), []string{"cores", "0.8"}, "no transcode worker")
 		},
-		// 2 + 2 free cores are more than 3.2, and no one worker has 3.2.
-		"two 4 core workers each holding a 2.0 re-encode refuse a 3.2 one": func(t *testing.T, r *rig) {
+		// 2 + 2 free cores are more than 3.6, and no one worker has 3.6.
+		"two 4 core workers each holding a 2.0 re-encode refuse a 3.6 one": func(t *testing.T, r *rig) {
 			for _, id := range []string{"a", "b"} {
 				r.addNode(t, id, 4, playback.OutputVersion)
 				r.running(t, "hdr1080", id)
 			}
-			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2"})
+			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.6"})
 		},
 		"a job that costs more than every worker has gives its cost and the most cores any has": func(t *testing.T, r *rig) {
 			r.addNode(t, "small", 2, playback.OutputVersion)
 			r.addNode(t, "bigger", 3, playback.OutputVersion)
-			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2", `re:(^|[^.\d])3([^.\d]|\.\s|$)`})
+			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.6", `re:(^|[^.\d])3([^.\d]|\.\s|$)`})
 		},
 		"a queued job not yet claimed counts": func(t *testing.T, r *rig) {
 			r.addNode(t, "w", 4, playback.OutputVersion)
 			r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, 0)
-			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.2"})
+			r.wantRefused(t, r.costSpec(t, "hdr4k"), []string{"cores", "3.6"})
 		},
 		"a queued job of the release before counts at its cost, above zero": func(t *testing.T, r *rig) {
 			r.addNode(t, "w", 1, playback.OutputVersion)
@@ -417,13 +417,13 @@ func TestANewViewerStopsAsManyHelpersAsItTakesOnOneWorker(t *testing.T) {
 	}
 	t.Run("several helpers when one is not enough", func(t *testing.T) {
 		r := newRig(t, nil)
-		r.addNode(t, "w", 4, playback.OutputVersion)
+		r.addNode(t, "w", 5, playback.OutputVersion)
 		_, viewer := r.running(t, "sdr1080", "w")
 		h1 := r.addJob(t, r.costSpec(t, "sdr4k"), "running", "w", true, 0)
 		h2 := r.addJob(t, r.costSpec(t, "sdr4k"), "running", "w", true, 0)
-		ask(t, r, r.costSpec(t, "hdr4k")) // 0.8 + 1.6 + 1.6 = 4.0 held; 3.2 needs both helpers gone.
+		ask(t, r, r.costSpec(t, "hdr4k")) // 0.8 + 1.6 + 1.6 = 4.0 of 5 held; 3.6 needs both helpers gone.
 		if n := cancelled(t, r, h1, h2); n != 2 {
-			t.Errorf("%d of the two helpers were stopped for a 3.2 core job", n)
+			t.Errorf("%d of the two helpers were stopped for a 3.6 core job", n)
 		}
 		if r.state(t, viewer) != "running" {
 			t.Errorf("a viewer's job is %s", r.state(t, viewer))
@@ -447,7 +447,7 @@ func TestANewViewerStopsAsManyHelpersAsItTakesOnOneWorker(t *testing.T) {
 		r := newRig(t, nil)
 		var helpers []int64
 		for _, id := range []string{"a", "b"} {
-			r.addNode(t, id, 4, playback.OutputVersion)
+			r.addNode(t, id, 5, playback.OutputVersion) // 0.8 + 3.6 held; 3.6 fits once the helper is gone.
 			r.running(t, "sdr1080", id)
 			helpers = append(helpers, r.addJob(t, r.costSpec(t, "hdr4k"), "running", id, true, 0))
 		}
@@ -461,7 +461,7 @@ func TestANewViewerStopsAsManyHelpersAsItTakesOnOneWorker(t *testing.T) {
 		r.addNode(t, "w", 4, playback.OutputVersion)
 		r.running(t, "hdr4k", "w")
 		helper := r.addJob(t, r.costSpec(t, "sdr1080"), "running", "w", true, 0)
-		// 3.2 viewer + 0.8 helper = 4.0 held; a 1.6 job needs more than the helper frees.
+		// 3.6 viewer + 0.8 helper = 4.4 held of 4; a 1.6 job needs more than the helper frees.
 		r.wantRefused(t, r.costSpec(t, "sdr4k"), []string{"cores", "1.6"})
 		asked := r.costSpec(t, "sdr4k")
 		if _, _, err := r.jobs(t).ensure(context.Background(), asked, asked.Hash(), psid(0), 0, 0); err != nil {
@@ -537,7 +537,7 @@ func TestAWorkerClaimsOnlyWhatItsCoresHold(t *testing.T) {
 			t.Fatalf("the first claim is %d, %v; want job %d", id, ok, first)
 		}
 		if id, ok := claim(t, r, "a", 4); ok {
-			t.Fatalf("a worker of 4 cores claimed a second 3.2 core job, %d", id)
+			t.Fatalf("a worker of 4 cores claimed a second 3.6 core job, %d", id)
 		}
 		if r.state(t, second) != "queued" {
 			t.Errorf("the second job is %s", r.state(t, second))
@@ -550,11 +550,11 @@ func TestAWorkerClaimsOnlyWhatItsCoresHold(t *testing.T) {
 	})
 	t.Run("a worker with too few cores free for the oldest job claims a later one that fits, at once", func(t *testing.T) {
 		r := newRig(t, nil)
-		r.addNode(t, "a", 4, playback.OutputVersion)
+		r.addNode(t, "a", 5, playback.OutputVersion) // 3.6 held: 1.4 free, under the oldest's 3.6 and above the later's 0.8.
 		r.running(t, "hdr4k", "a")
 		oldest := r.addJob(t, r.costSpec(t, "hdr4k"), "queued", "", false, 3*time.Second)
 		later := r.addJob(t, r.costSpec(t, "sdr1080"), "queued", "", false, time.Second)
-		if id, ok := claim(t, r, "a", 4); !ok || id != later {
+		if id, ok := claim(t, r, "a", 5); !ok || id != later {
 			t.Fatalf("claimed %d, %v; want the later job %d that fits", id, ok, later)
 		}
 		if r.state(t, oldest) != "queued" {
@@ -702,7 +702,7 @@ func TestTwo4KToneMappedJobsOnOneFourCoreWorkerRunOneAndRefuseTheOther(t *testin
 		t.Errorf("the refused job ran on a worker %d times", n)
 	}
 	if procs := r.ffmpegProcesses(); len(procs) != 1 {
-		t.Errorf("%d ffmpeg processes on a worker of 4 cores with one 3.2 core job", len(procs))
+		t.Errorf("%d ffmpeg processes on a worker of 4 cores with one 3.6 core job", len(procs))
 	}
 }
 
@@ -714,7 +714,7 @@ func TestAFailingOverJobIsNotStartedOverAWorkersCores(t *testing.T) {
 	r := newRig(t, nil)
 	var survivor *Worker
 	r.worker(t, func(w *Worker) { survivor, w.Cores, w.NoHelpers = w, 4, true })
-	r.running(t, "hdr4k", survivor.ID) // Its own 3.2 cores, held.
+	r.running(t, "hdr4k", survivor.ID) // Its own 3.6 cores, held.
 	spec := r.costSpec(t, "hdr4k")
 	if _, err := r.pool.Exec(context.Background(), "INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, cores, locked) VALUES (1099511627776, 1099511627776, 'dead', 'worker', 4, true)"); err != nil {
 		t.Fatal(err)

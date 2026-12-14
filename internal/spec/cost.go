@@ -70,10 +70,11 @@ func (s Spec) audioEncodeCost() float64 {
 
 func (s Spec) encodeCost() float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
-	// A re-encode made for a device is priced from its own film, measured on a
-	// hard film: 1.36 cores for a 1080p SDR H.264 or HEVC source. A codec that
-	// has not been measured is priced high on purpose, and its samples teach a
-	// worker nothing (Provisional).
+	// A re-encode made for a device is priced from its own film, in reference
+	// cores: 1.36 cores for a hard 1080p SDR H.264 or HEVC film, and a hard 4K
+	// HDR film tone mapped, saturated (docs/engine/workers.md), 3.43 to 3.57. A
+	// codec that has not been measured is priced high on purpose, and its
+	// samples teach a worker nothing (Provisional).
 	if s.SourceCodec != "" {
 		if s.Provisional() {
 			if fourK {
@@ -83,7 +84,7 @@ func (s Spec) encodeCost() float64 {
 		}
 		switch {
 		case s.ToneMap != "" && fourK:
-			return 3.2
+			return 3.6
 		case s.ToneMap != "":
 			return 2.0
 		case fourK:
@@ -93,7 +94,7 @@ func (s Spec) encodeCost() float64 {
 	}
 	switch {
 	case s.ToneMap != "" && fourK:
-		return 3.2
+		return 3.6
 	case s.ToneMap != "":
 		return 2.0
 	case fourK:

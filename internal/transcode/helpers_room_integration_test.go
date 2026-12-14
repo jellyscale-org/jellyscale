@@ -674,11 +674,11 @@ func TestAWorkerWithHelpersOffClaimsAHelperAnotherWorkerAskedFor(t *testing.T) {
 }
 
 // With one worker nothing changes: a lone worker that holds no second job of the
-// cost beside the viewer's queues no helper row (the measured 2-CPU worker counted at
-// 3.2 cores holding a 4K tone mapped job; a 4 core worker holding one), and runs
+// cost beside the viewer's queues no helper row (a worker of exactly the 3.6 cores of a 4K tone mapped job holding
+// one; a 4 core worker holding one), and runs
 // one ffmpeg. Passes today.
 func TestALoneWorkerWithNoRoomBesideTheViewersJobQueuesNoHelper(t *testing.T) {
-	for _, cores := range []float64{3.2, 4} {
+	for _, cores := range []float64{3.6, 4} {
 		t.Run(strconv.FormatFloat(cores, 'f', -1, 64)+" cores, a 4K tone mapped job", func(t *testing.T) {
 			r := newRig(t, nil)
 			r.addNode(t, "a", cores, playback.OutputVersion)
@@ -687,7 +687,7 @@ func TestALoneWorkerWithNoRoomBesideTheViewersJobQueuesNoHelper(t *testing.T) {
 			r.watchedBy(t, spec, "device")
 			r.askHelpers(t, &Worker{Pool: r.pool, ID: "a", Cores: cores}, spec, id, 5)
 			if n := r.helperRowsAll(t); n != 0 {
-				t.Errorf("%d helper rows on a lone %v core worker holding a 3.2 core job", n, cores)
+				t.Errorf("%d helper rows on a lone %v core worker holding a 3.6 core job", n, cores)
 			}
 		})
 	}

@@ -45,7 +45,7 @@ func cappedAt(width, height, level int) map[string]any {
 // takes, and the answer and the master playlist say so: the film's own size
 // beside it, the loss of range and, where it applies, of lines.
 func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Tall Tide (2004).mp4": hdr1080(t, "navy", 3)}, withWorkerCores("2"))
+	deploy := started(t, map[string][]byte{"Tall Tide (2004).mp4": hdr1080(t, "navy", 3)})
 	titleID := deploy.filmID("Tall Tide")
 
 	for _, c := range []struct {
@@ -181,7 +181,7 @@ func TestA4KHevcFilmInHDR10OrHLGIsReEncodedAndToneMappedToSDR(t *testing.T) {
 		{"hlg", "Hazy Tide (2004).mp4", "Hazy", "arib-std-b67"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.2 the job costs.
+			// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.6 the job costs.
 			deploy := started(t, map[string][]byte{c.film: films[c.film]},
 				withOptions(rigOptions{maxProcs: 8, workerCores: 4}))
 			titleID := deploy.filmID(c.title + " Tide")
@@ -413,7 +413,7 @@ func TestAnEstimatedLengthEndingEightSecondsEarlyIsANormalEnd(t *testing.T) {
 // another when the re-encode never played on, and is sent one again once a
 // playback played past the start.
 func TestADeviceThatFailedOnAReEncodedPictureIsNotSentAnother(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Warm Tide (2004).mp4": hdr1080(t, "maroon", 20)}, withWorkerCores("2"))
+	deploy := started(t, map[string][]byte{"Warm Tide (2004).mp4": hdr1080(t, "maroon", 20)})
 	titleID := deploy.filmID("Warm Tide")
 	version := deploy.onlyVersion(titleID).ID
 	named := with(mp4Browser(), "cannotPlay", []map[string]any{{"versionId": version, "trackId": nil}})
@@ -470,7 +470,7 @@ func TestAReEncodesFilmIsReadOnlyThroughItsOwnInput(t *testing.T) {
 	t.Cleanup(func() { listener.Close() })
 
 	const key = "Tall Tide (2004).mp4"
-	deploy := started(t, map[string][]byte{key: hdr1080(t, "navy", 4)}, withWorkerCores("2"))
+	deploy := started(t, map[string][]byte{key: hdr1080(t, "navy", 4)})
 	titleID := deploy.filmID("Tall Tide")
 	playing := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 

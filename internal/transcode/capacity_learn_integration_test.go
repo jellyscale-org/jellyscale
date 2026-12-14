@@ -60,7 +60,7 @@ import (
 // (the timed rise's check, 2 s, so that its first gap is 60 s and not 5 minutes). No check passes or fails on how long
 // something took, but for a lower bound that a slow machine cannot break: a timed rise does not come before its gap.
 
-// i5Speed is the i5-6500's speed on the 3.2 row, as measured: what a job makes on a worker throttled to it.
+// i5Speed is the i5-6500's speed on the 4K HDR row, as measured: what a job makes on a worker throttled to it.
 const i5Speed = 0.88
 
 // learnHang bounds the wait for a figure to move: 120 s, 2.7 times the design's 45 s from a job's claim to the figure's move
@@ -233,7 +233,7 @@ func watchFigure(t *testing.T, r *rig, w *Worker, want float64, d time.Duration)
 	}
 }
 
-// Criteria 6, 7, 8 and 14 in one run (each guarantee costs the same convergence of about 25 s, so they share it): a lone undeclared worker throttled to the i5-6500's speed (the 3.2 row at
+// Criteria 6, 7, 8 and 14 in one run (each guarantee costs the same convergence of about 25 s, so they share it): a lone undeclared worker throttled to the i5-6500's speed (the 4K HDR row at
 // 0.88x) learns what it holds from its first 4K HDR job: its figure falls from its start of 4 to the job's price times its
 // speed over 1.2, within a fifth, while the job goes on (the same row, the same running ffmpeg, no job ended); the row,
 // /metrics and the log all say it, with the source; and nothing ran a benchmark to find out. Mutants: a figure that lives
@@ -259,7 +259,7 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 		t.Fatal("the worker shows no job speed")
 	}
 	cores, slots, _, _ := r.nodeRow(t, w.ID)
-	holds := 3.2 * speed / 1.2
+	holds := 3.6 * speed / 1.2
 	if math.Abs(cores-holds) > holds/5 {
 		t.Errorf("the row says %.3f cores and the job at %.3fx holds %.3f: want it within a fifth", cores, speed, holds)
 	}
@@ -294,7 +294,7 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 
 	// Criterion 7 (and the claim of 8): once converged, a second 4K HDR play on the lone worker is refused at PlaybackInfo,
 	// with the job's cost and the learned capacity in the words and no job queued, for every ask; a play the worker holds
-	// (the 1.4 row) is admitted; and the worker claims no 3.2 job from the queue, because every claim counts the figure the
+	// (a 1080p SDR re-encode) is admitted; and the worker claims no 3.6 job from the queue, because every claim counts the figure the
 	// worker learned (a claim that counted the start of 4 takes it).
 	learned := r.rowCores(t, w.ID)
 	other := r.costSpec(t, "hdr4k")
@@ -303,26 +303,26 @@ func TestALoneWorkerThrottledToTheI5LearnsItsFigureAndIsRefusedWhatItCannotHold(
 		if reason != playback.NoWorkerHoldsIt {
 			t.Fatalf("ask %d: reason %q (%s), want %s", i, reason, text, playback.NoWorkerHoldsIt)
 		}
-		if !strings.Contains(text, "3.2") || !strings.Contains(text, strconv.FormatFloat(learned, 'g', -1, 64)[:3]) {
-			t.Errorf("ask %d: the refusal %q gives the job's cost (3.2) and the capacity the worker learned (%.3f)", i, text, learned)
+		if !strings.Contains(text, "3.6") || !strings.Contains(text, strconv.FormatFloat(learned, 'g', -1, 64)[:3]) {
+			t.Errorf("ask %d: the refusal %q gives the job's cost (3.6) and the capacity the worker learned (%.3f)", i, text, learned)
 		}
 	}
 	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1", other.Hash()); n != 0 {
 		t.Errorf("%d jobs were queued for the refused play", n)
 	}
 	if reason, text := r.refusal(t, r.costSpec(t, "sdr1080"), deviceOf(0)); reason != "" {
-		t.Errorf("the 1.4 core play that the worker holds is refused (%s): %s", reason, text)
+		t.Errorf("the 1080p SDR play that the worker holds is refused (%s): %s", reason, text)
 	}
-	// A 3.2 job that stands in the queue, for a viewer of another device, stays unclaimed on a worker that holds 2.3.
+	// A 3.6 job that stands in the queue, for a viewer of another device, stays unclaimed on a worker that holds 2.64.
 	stop()
 	queued := r.addJob(t, other, "queued", "", false, 0)
 	r.watchedBy(t, other, "another device")
 	time.Sleep(3 * time.Second) // A queued job is dead after 6 s; the worker looks every second and at each hint.
 	if got := r.state(t, queued); got == "running" {
-		t.Errorf("the worker claimed a 3.2 core job at a figure of %.2f", r.rowCores(t, w.ID))
+		t.Errorf("the worker claimed a 3.6 core job at a figure of %.2f", r.rowCores(t, w.ID))
 	}
 	// The queued job above is the test's own artefact: a play admitted before convergence whose job was never claimed. At the
-	// 0.65 share a learned 2.3 can host a shared play, so a queued 3.2 job still counts on the lone worker until it is dead,
+	// 0.65 share a learned 2.64 can host a shared play, so a queued 3.6 job still counts on the lone worker until it is dead,
 	// which it is after the queue timeout; a 0.8 play asked for inside that window would be refused for its cores. So wait,
 	// with a hang bound and no sleep, until the job has ended; the criterion's meaning (a play the worker holds is admitted)
 	// is the check above and the next play's.

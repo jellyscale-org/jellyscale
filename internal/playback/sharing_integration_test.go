@@ -210,7 +210,7 @@ func (deploy *rig) playedConvertedAs(credential string, request map[string]any) 
 	return got
 }
 
-// Two 2.72-core workers admit a 4K HDR re-encode (cost 3.2) as shared, answer
+// Two 2.72-core workers admit a 4K HDR re-encode (cost 3.6) as shared, answer
 // the exact same Play JSON shape as a single-worker re-encode, log the shared
 // decision and capacities, survive a forward seek past the made end, and play
 // all the way through the last 20 seconds without a false fall-behind end.
@@ -229,7 +229,7 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Shared pair: two 2.72-core workers (each below 3.2 alone, above 2.08 together).
+	// Shared pair: two 2.72-core workers (each below 3.6 alone, each above the 2.34 share).
 	deploy := started(t, map[string][]byte{"Shared Tide (2004).mp4": film},
 		withOptions(rigOptions{maxProcs: 8, workerCores: 2.72}))
 	deploy.anotherWorker(workerOptions{maxProcs: 8, cores: 2.72})
