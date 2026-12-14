@@ -22,9 +22,10 @@ type Kernel interface {
 	Busiest(pid int) (share float64, ok bool)
 	// CPU is the seconds pid has spent on a CPU since it started, its ended threads included; ok is false when unread.
 	CPU(pid int) (seconds float64, ok bool)
-	// Probe is the CPU-seconds per film-second of the start-up probe run on cpus CPUs (probe.go). Asked once, at the
-	// worker's start, and only of a worker whose start is assumed from its CPUs.
-	Probe(ctx context.Context, cpus float64) (float64, error)
+	// Probe is the CPU-seconds per film-second of the probe (probe.go) on one saturated SMT sibling pair of the CPUs the
+	// worker may use. Asked at the worker's start, and again while it is idle, only of a worker whose start is assumed
+	// from its CPUs.
+	Probe(ctx context.Context) (float64, error)
 	// Memory is the bytes the worker may use: the smallest memory.max of its cgroups; 0 when it has none.
 	Memory() int64
 	// FreeSpace is the bytes free for the worker on the filesystem of dir; 0 when it cannot be read.

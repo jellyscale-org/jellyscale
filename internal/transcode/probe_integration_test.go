@@ -15,7 +15,7 @@ import (
 // machine, so only that it reads something a speed can be made of is asserted; the speed's arithmetic is the unit tier's.
 func TestTheProbeRunsFFmpegAndCountsItsCPU(t *testing.T) {
 	testenv.FFmpeg(t)
-	perFilmSecond, err := (&osKernel{}).Probe(context.Background(), 2)
+	perFilmSecond, err := (&osKernel{}).Probe(context.Background())
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestTheProbeRunsFFmpegAndCountsItsCPU(t *testing.T) {
 
 func TestTheProbeFailsWithoutFFmpeg(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	if _, err := (&osKernel{}).Probe(context.Background(), 1); err == nil {
+	if _, err := (&osKernel{}).Probe(context.Background()); err == nil {
 		t.Fatal("a probe with no ffmpeg on PATH succeeded")
 	}
 }

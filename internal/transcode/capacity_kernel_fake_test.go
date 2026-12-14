@@ -29,7 +29,7 @@ type fakeKernel struct {
 	cpu      map[int]float64
 }
 
-func (k *fakeKernel) Probe(context.Context, float64) (float64, error) {
+func (k *fakeKernel) Probe(context.Context) (float64, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.probe == 0 {

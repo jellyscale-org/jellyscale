@@ -21,6 +21,8 @@ const (
 	starvedThread = 0.5
 	// evidenceStarved is what a lowering learned from the slow jobs' own threads says, in the worker's log.
 	evidenceStarved = "per-job CPU starvation"
+	// evidencePaused is what a lowering learned from jobs paused at their lead says.
+	evidencePaused = "paused jobs' CPU per film-second"
 	// deadBand is the margin either way inside which a sample neither lowers nor raises the figure: E repeats to 3% from run
 	// to run, and the x264 rows sit within 14% of their median.
 	deadBand = 0.1
@@ -102,6 +104,7 @@ type streak struct {
 	n          int
 	sum, least float64
 	starved    bool // A sample of it counted only by the slow jobs' own threads.
+	paused     bool // A sample of it priced jobs paused at their lead by their CPU.
 }
 
 func (s *streak) add(estimate float64) {
@@ -151,6 +154,19 @@ func newCapacityEstimator(start float64, source string, lease time.Duration, at 
 func (e *capacityEstimator) AllowUpTo(most float64) {
 	if most > e.most {
 		e.most = most
+	}
+}
+
+// Restart moves the start up to what a later probe found, and the floor with it: a figure nothing has moved goes there
+// at once, and a lowered one returns to it by time as it would to its start.
+func (e *capacityEstimator) Restart(start, floor float64) {
+	if start <= e.start {
+		return
+	}
+	e.start, e.floor = start, floor
+	e.high = max(e.high, start)
+	if !e.moved {
+		e.figure = start
 	}
 }
 
@@ -345,6 +361,7 @@ func (e *capacityEstimator) observePaused(jobs []learnJob, s learnSample) (void 
 	}
 	e.rise.reset()
 	e.low.add(held)
+	e.low.paused = true
 	if e.low.n >= samplesToLower {
 		e.lower(e.low.mean(), s)
 	}
@@ -352,7 +369,7 @@ func (e *capacityEstimator) observePaused(jobs []learnJob, s learnSample) (void 
 }
 
 func (e *capacityEstimator) lower(mean float64, s learnSample) {
-	starved := e.low.starved
+	starved, paused := e.low.starved, e.low.paused
 	e.low.reset()
 	figure := max(mean, e.floor)
 	if figure >= e.figure {
@@ -369,7 +386,10 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 	e.figure, e.moved, e.anchor = figure, true, s.At
 	e.settled = e.settled || !s.Extraction
 	e.evidence = ""
-	if starved {
+	switch {
+	case paused:
+		e.evidence = evidencePaused
+	case starved:
 		e.evidence = evidenceStarved
 	}
 }

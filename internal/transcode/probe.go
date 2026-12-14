@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -14,20 +13,17 @@ import (
 
 // A worker's start in reference cores (docs/engine/workers.md, "What a job costs"). A reference core is one saturated
 // logical CPU of the reference machine, its SMT sibling busy too, since a worker that admission fills is saturated. The
-// probe encodes a synthetic picture once per CPU the worker may use, all at once, so that siblings are busy as they are
-// under load, and is scored in CPU-seconds per film-second. Another tenant's load on the same CPUs makes it read slow
-// (1.03 against 0.65 on three i5 CPUs beside a 4K re-encode), so it sets a start and never a ceiling.
+// probe encodes a synthetic picture on one such pair of the worker's CPUs, a process pinned to each, and is scored in
+// CPU-seconds per film-second. Another tenant's load on the same CPUs makes it read slow (1.03 against 0.65 on i5 CPUs
+// beside a 4K re-encode), so it sets a start and never a ceiling, and the worker keeps the lowest score it has seen.
 const (
-	// probeReference is the probe's CPU-seconds per film-second on the reference machine with a sibling pair saturated:
-	// 0.497 to 0.570 over six runs on a 7800X3D, ffmpeg 9.1, their mean 0.53. On an i5-10500T it read 0.87 on
-	// two sibling pairs, where the hard 4K HDR and 1080p re-encodes cost 1.76 and 1.70 times the reference's.
+	// probeReference is the probe's CPU-seconds per film-second on a 7800X3D sibling pair, ffmpeg 9.1: 0.497 to 0.570
+	// over six runs, their mean 0.53. Unpinned on the whole machine it read 0.69 at 16 processes (all-core clocks, other
+	// load) and 0.45 at 4 (idle siblings), which is why it is pinned to one pair.
 	probeReference = 0.53
-	// probeFrames is the film each process encodes: 4 s at 24 fps, about 2 to 3 s of wall time on either machine.
-	probeFrames = 96
-	// probeMostProcesses bounds the processes and their memory on a large machine (shortcut: a machine of more CPUs is
-	// probed on 16 of them, unsaturated, so it reads faster; its speed is capped at the reference's anyway).
-	probeMostProcesses = 16
-	probeTimeout       = 30 * time.Second
+	// probeFrames is the film each process encodes: 4 s at 24 fps, about 2 to 3 s of wall time.
+	probeFrames  = 96
+	probeTimeout = 30 * time.Second
 )
 
 // probeArgs is the probe's ffmpeg: the engine's own x264 settings on a 1080p testsrc2, one thread, nothing written.
@@ -36,11 +32,12 @@ var probeArgs = []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsr
 	"-profile:v", "high", "-crf", "23", "-threads", "1",
 	"-x264-params", "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000", "-f", "null", "-"}
 
-// probeCPU runs the probe on cpus CPUs and says its CPU-seconds per film-second.
-func probeCPU(ctx context.Context, cpus float64) (float64, error) {
+// probeCPU runs the probe once per CPU in cpus, each process pinned to its CPU by pin (none when pin is nil), and says
+// its CPU-seconds per film-second.
+func probeCPU(ctx context.Context, cpus []int, pin func(pid, cpu int) error) (float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	n := min(max(int(math.Ceil(cpus)), 1), probeMostProcesses)
+	n := len(cpus)
 	used := make([]float64, n)
 	errs := make([]error, n)
 	var wg sync.WaitGroup
@@ -49,6 +46,14 @@ func probeCPU(ctx context.Context, cpus float64) (float64, error) {
 			cmd := mediatool.Command(ctx, "ffmpeg", probeArgs...)
 			if errs[i] = mediatool.Start(cmd); errs[i] != nil {
 				return
+			}
+			if pin != nil {
+				// Pinned as it starts: the few milliseconds before count with the rest.
+				if errs[i] = pin(cmd.Process.Pid, cpus[i]); errs[i] != nil {
+					cmd.Process.Kill() //nolint:errcheck
+					cmd.Wait()         //nolint:errcheck
+					return
+				}
 			}
 			if errs[i] = cmd.Wait(); errs[i] != nil {
 				return

@@ -38,6 +38,8 @@ func (w *Worker) start() (float64, string) {
 
 // cpuSpeed is reference cores per CPU the start-up probe found, 1 when it has not run or could not.
 func (w *Worker) cpuSpeed() float64 {
+	w.capacity.mu.Lock()
+	defer w.capacity.mu.Unlock()
 	if w.capacity.speed > 0 {
 		return w.capacity.speed
 	}
@@ -102,8 +104,11 @@ func (w *Worker) SayCapacity() {
 		note = assumedNote(w.Cores, w.kernel().Bound())
 	}
 	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment)), "quota", w.quota(), "bound", w.bound()}
-	if w.capacity.probed > 0 {
-		attrs = append(attrs, "speed", w.cpuSpeed(), "probe", w.capacity.probed)
+	w.capacity.mu.Lock()
+	probed := w.capacity.probed
+	w.capacity.mu.Unlock()
+	if probed > 0 {
+		attrs = append(attrs, "speed", w.cpuSpeed(), "probe", probed)
 	}
 	if note != "" {
 		attrs = append(attrs, "note", note)

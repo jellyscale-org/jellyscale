@@ -29,10 +29,13 @@ const voidSummaryEvery = 5 * time.Minute
 type capacityLearning struct {
 	estimator  *capacityEstimator
 	unreadable bool
-	// speed is reference cores per CPU, from the start-up probe; 0 until it has run, and when it could not, which probeErr
-	// says. probed is the probe's CPU-seconds per film-second.
+	// speed is reference cores per CPU, from the lowest probe score seen (probed, CPU-seconds per film-second); 0 until a
+	// probe has run, and while none could, which probeErr says. probes says the worker probes at all, and probedAt when
+	// it last did. speed is under mu once the worker runs; the rest is the sampler's.
 	speed, probed float64
 	probeErr      error
+	probes        bool
+	probedAt      time.Time
 
 	mu      sync.Mutex
 	held    float64
@@ -60,7 +63,8 @@ func (w *Worker) initCapacity() {
 	// A worker that transcodes and counts its CPUs probes them once, before its row is written, so that admission never
 	// counts it at the reference speed it may not have.
 	if _, source := w.start(); source == sourceAssumed && w.Segments != nil {
-		w.capacity.probed, w.capacity.probeErr = w.kernel().Probe(context.Background(), w.kernel().Allotment())
+		w.capacity.probes, w.capacity.probedAt = true, time.Now()
+		w.capacity.probed, w.capacity.probeErr = w.kernel().Probe(context.Background())
 		if w.capacity.probeErr == nil {
 			w.capacity.speed = speedOf(w.capacity.probed)
 		}
@@ -111,6 +115,7 @@ func (w *Worker) learnCapacity(ctx context.Context) {
 	for {
 		select {
 		case now := <-ticker.C:
+			w.reprobe(ctx, now)
 			w.sampleCapacity(ctx, now)
 		case <-ctx.Done():
 			return
@@ -132,6 +137,47 @@ func (w *Worker) sampleCapacity(ctx context.Context, now time.Time) {
 		}
 		w.Log.Warn("transcode capacity timed rise failed", attrs...)
 	}
+	w.publishCapacity(ctx, now)
+}
+
+// Load beside a probe only makes it read slow, so the worker probes again while it is idle and keeps the lowest score:
+// at most once an hour, and only when it runs no job and has run none for a minute, so it takes no job's CPU.
+const (
+	reprobeEvery = time.Hour
+	reprobeIdle  = time.Minute
+)
+
+// reprobe probes the worker's CPUs again if it is due and the worker is idle, and raises its start if the probe reads
+// faster than any before.
+func (w *Worker) reprobe(ctx context.Context, now time.Time) {
+	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < reprobeEvery {
+		return
+	}
+	w.liveMu.Lock()
+	idle := len(w.live) == 0 && now.Sub(w.endedAt) >= reprobeIdle
+	w.liveMu.Unlock()
+	if !idle {
+		return
+	}
+	w.capacity.probedAt = now
+	score, err := w.kernel().Probe(ctx)
+	if err != nil {
+		w.Log.Warn("transcode capacity probe failed", "error", err, "kept", w.capacity.probed)
+		return
+	}
+	kept := w.capacity.probed
+	if kept <= 0 || score < kept {
+		kept = score
+	}
+	w.Log.Info("transcode capacity probed", "probe", score, "kept", kept, "speed", speedOf(kept))
+	if kept == w.capacity.probed {
+		return
+	}
+	w.capacity.mu.Lock()
+	w.capacity.probed, w.capacity.probeErr, w.capacity.speed = kept, nil, speedOf(kept)
+	w.capacity.mu.Unlock()
+	start, _ := w.start()
+	w.capacity.estimator.Restart(start, w.least())
 	w.publishCapacity(ctx, now)
 }
 

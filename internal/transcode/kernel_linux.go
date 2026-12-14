@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // osKernel reads cgroup v2's cpu.max, the process's CPU affinity against the machine's online CPUs, and each thread's
@@ -110,12 +112,15 @@ func cgroupLimit(file, root string) (limit float64, found bool) {
 }
 
 // cpuCount is how many CPUs a kernel CPU list ("0,4-5,9-11") in file names; 0 when it cannot be read.
-func cpuCount(file string) int {
+func cpuCount(file string) int { return len(cpuList(file)) }
+
+// cpuList is the CPUs a kernel CPU list in file names; none when it cannot be read.
+func cpuList(file string) []int {
 	raw, err := os.ReadFile(file)
 	if err != nil {
-		return 0
+		return nil
 	}
-	count := 0
+	var cpus []int
 	for _, span := range strings.Split(strings.TrimSpace(string(raw)), ",") {
 		first, last, isRange := strings.Cut(span, "-")
 		if !isRange {
@@ -124,11 +129,13 @@ func cpuCount(file string) int {
 		low, lowErr := strconv.Atoi(first)
 		high, highErr := strconv.Atoi(last)
 		if lowErr != nil || highErr != nil || high < low {
-			return 0
+			return nil
 		}
-		count += high - low + 1
+		for cpu := low; cpu <= high; cpu++ {
+			cpus = append(cpus, cpu)
+		}
 	}
-	return count
+	return cpus
 }
 
 // readCPUMax reads "<quota> <period>", or "max <period>" for no limit.
@@ -247,8 +254,35 @@ func (k *osKernel) CPU(pid int) (float64, bool) {
 	return float64(user+system) / 100, true
 }
 
-func (k *osKernel) Probe(ctx context.Context, cpus float64) (float64, error) {
-	return probeCPU(ctx, cpus)
+// Probe runs on the first CPU the process may use and its SMT sibling, one process pinned to each, so the pair is
+// saturated as a reference core is; on a CPU whose sibling it may not use, or that has none, on that CPU alone.
+func (k *osKernel) Probe(ctx context.Context) (float64, error) {
+	var allowed unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &allowed); err != nil {
+		return 0, fmt.Errorf("reading the CPUs this process may use: %w", err)
+	}
+	first := -1
+	for cpu := range 1024 {
+		if allowed.IsSet(cpu) {
+			first = cpu
+			break
+		}
+	}
+	if first < 0 {
+		return 0, errors.New("this process may use no CPU")
+	}
+	pins := []int{first}
+	for _, sibling := range cpuList(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", first)) {
+		if sibling != first && allowed.IsSet(sibling) {
+			pins = append(pins, sibling)
+			break
+		}
+	}
+	return probeCPU(ctx, pins, func(pid, cpu int) error {
+		var one unix.CPUSet
+		one.Set(cpu)
+		return unix.SchedSetaffinity(pid, &one)
+	})
 }
 
 // trimReadings keeps the newest reading that is at least a window old, and every one after it.

@@ -98,6 +98,75 @@ func TestSevenPausedSamplesLowerAFigureTheirJobsCPUCannotHold(t *testing.T) {
 	if tl.e.Source() != "learned" {
 		t.Errorf("source %q, want learned", tl.e.Source())
 	}
+	if tl.e.Evidence() != "paused jobs' CPU per film-second" {
+		t.Errorf("evidence %q, want the paused jobs' CPU", tl.e.Evidence())
+	}
+}
+
+// On a 4-CPU reference worker a typical 1080p film (1.26 CPU-seconds per film-second, saturated) holds the start, and the
+// hard 4K HDR film (3.5 against its 3.2 price) lowers it to what that film shows.
+func TestAReferenceWorkerKeepsItsStartForATypicalFilmAndLowersForAHardOne(t *testing.T) {
+	on := func(price, cpu float64) func(time.Time) learnSample {
+		job := jobAt(price, 1.5)
+		job.Paused, job.Film, job.CPU = true, 20, 20*cpu
+		return func(at time.Time) learnSample { return learnSample{At: at, Allotment: 4, Jobs: []learnJob{job}} }
+	}
+	typical := newSampleRun(4)
+	typical.feed(20, on(1.4, 1.26))
+	if got := typical.e.Figure(); got != 4 {
+		t.Errorf("a typical 1080p film moved the figure to %v, want 4", got)
+	}
+	hard := newSampleRun(4)
+	hard.feed(7, on(3.2, 3.5))
+	wantNear(t, "after the hard 4K film", hard.e.Figure(), 4*3.2/3.5/1.2, 1e-9)
+}
+
+func TestALaterProbeRaisesTheStartAndAnUnmovedFigureWithIt(t *testing.T) {
+	e := newCapacityEstimator(1.8, sourceAssumed, defaultLease, learnEpoch)
+	e.Restart(1.5, 0.2) // A slower reading never lowers it.
+	if e.Figure() != 1.8 {
+		t.Fatalf("a slower probe moved the figure to %v", e.Figure())
+	}
+	e.Restart(2.4, 0.3)
+	if e.Figure() != 2.4 || e.floor != 0.3 || e.high != 2.4 {
+		t.Errorf("figure %v floor %v high %v, want 2.4, 0.3 and 2.4", e.Figure(), e.floor, e.high)
+	}
+}
+
+func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScore(t *testing.T) {
+	var log bytes.Buffer
+	kernel := &fakeKernel{cpus: 3, bound: boundCPUSet, probe: 1.03} // Probed first beside another tenant's load.
+	w := probedWorker(kernel, &log)
+	before, _ := w.heldCapacity()
+	start := w.capacity.probedAt
+	kernel.probe = 0.65
+	w.reprobe(t.Context(), start.Add(59*time.Minute))
+	if w.capacity.probed != 1.03 {
+		t.Fatalf("probed again within the hour")
+	}
+	w.live = map[int64]liveJob{1: {}}
+	w.reprobe(t.Context(), start.Add(2*time.Hour))
+	if w.capacity.probed != 1.03 {
+		t.Fatalf("probed again beside a running job")
+	}
+	w.live, w.endedAt = nil, start.Add(2*time.Hour)
+	w.reprobe(t.Context(), start.Add(2*time.Hour+30*time.Second))
+	if w.capacity.probed != 1.03 {
+		t.Fatalf("probed again 30 s after a job ended")
+	}
+	w.reprobe(t.Context(), start.Add(2*time.Hour+time.Minute))
+	if w.capacity.probed != 0.65 {
+		t.Fatalf("kept %v, want the idle reading 0.65", w.capacity.probed)
+	}
+	wantNear(t, "the figure", w.capacity.estimator.Figure(), 3*probeReference/0.65, 1e-9)
+	if w.capacity.estimator.Figure() <= before {
+		t.Errorf("the figure did not rise from %v", before)
+	}
+	kernel.probe = 0.9 // A later reading beside load is not kept.
+	w.reprobe(t.Context(), start.Add(4*time.Hour))
+	if w.capacity.probed != 0.65 || !strings.Contains(log.String(), "transcode capacity probed") {
+		t.Errorf("kept %v, want 0.65, and each probe logged: %s", w.capacity.probed, log.String())
+	}
 }
 
 func TestAPausedSampleNeverRaisesTheFigure(t *testing.T) {
