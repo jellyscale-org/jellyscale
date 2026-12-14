@@ -76,7 +76,7 @@ To give workers cores of their own on Kubernetes, run each worker's node with th
 
 Use the `Recreate` strategy: an upgrade that changes the database needs every old pod stopped first. Films playing then stop, and the apps play them again from where the viewer was.
 
-This release adds database migration 31, which only adds the playback failure trace table: no schema is removed or changed, so older releases keep working against a migrated database — but they neither write nor delete failure records, so during a rollback those records wait until a new pod runs again. It needs no stop-first upgrade for the schema's sake, though the `Recreate` strategy above still applies to upgrades that change the database in a later release. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
+This release adds database migration 31, which only adds the playback failure trace table, and migration 32, which only adds the worker's GPU decode profile column: no schema is removed or changed, so older releases keep working against a migrated database — but they neither write nor delete failure records, so during a rollback those records wait until a new pod runs again, and a release before migration 32 advertises no GPU profiles and prices every job on the CPU. Neither needs a stop-first upgrade for the schema's sake, though the `Recreate` strategy above still applies to upgrades that change the database in a later release. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
 
 ## Metrics
 
@@ -170,16 +170,20 @@ Nothing in it is highly available: not the database, the storage or the identity
 
 ### GPU decode (optional)
 
-The reference install requests no GPU. Each worker probes the render devices it finds at start and decodes on the GPU only the profiles that pass a real decode test ([workers.md](../engine/workers.md)); with no usable device it logs one line and runs as before. Pricing and admission do not change.
+The reference install requests no GPU. Each worker probes the render devices it finds at start and decodes on the GPU only the profiles that pass a real decode test ([workers.md](../engine/workers.md)); with no usable device it logs one line and runs as before. A job the worker will GPU-decode is priced at the measured saving, so admission counts what that worker really holds; a worker with no GPU, or a job that restarts partway through a film, keeps the CPU price.
 
-To let workers use a GPU, install a device plugin on your cluster and set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to one it advertises. `gpu.intel.com/i915` there is only an example; no part of jellyscale reads that name. Then add the component to your storage overlay's `kustomization.yaml`:
+**Homelab Intel (the tested example).** Install a device plugin that advertises your i915 render node, set the resource name in `deploy/kustomize/components/gpu/worker-gpu.yaml` to that name (`gpu.intel.com/i915` is only an example; no part of jellyscale reads it), then add the component to your storage overlay's `kustomization.yaml`:
 
 ```yaml
 components:
   - ../../components/gpu
 ```
 
-The component adds a device request and limit to the worker container and leaves its CPU, memory and scratch settings alone. The render node must be readable by the worker's user (UID 1000 in the reference manifests), which the device plugin must arrange. The image includes the free VAAPI driver for Intel on amd64; another vendor needs its own VAAPI driver in the image, or the worker silently takes the CPU path with one info line at start. Check a worker's start-up line and `jellyscale_worker_gpu_decode_profile{profile}` to see what it actually found.
+The component adds a device request and limit to the worker container and leaves its CPU, memory and scratch settings alone. This is the path the reference manifests and the free VAAPI driver were tested on.
+
+**Other clusters and vendors.** The component is only an example patch: any device plugin works as long as the worker pod gets a VAAPI render node (a `/dev/dri/renderD*` device) readable by UID 1000, the user every role runs as, and the image carries the matching free VAAPI driver. A different vendor needs its own driver added to the image; without both a readable node and its driver, the worker logs one line at start and takes the CPU path. Nothing here assumes a node label, a particular device-plugin resource name, a fixed render-node number, k3s, or an Intel GPU. Jellyscale advertises the profiles it actually found in the worker's row and in `jellyscale_worker_gpu_decode_profile{profile}`; check those to see what a worker can decode.
+
+The portable parts — device discovery, CPU fallback, pricing and admission — are the same on every Kubernetes. The device-plugin setup, driver image and node preparation for EKS and GKE are **not tested** by this project; the homelab i915 component above is the only tested overlay. Treat managed Kubernetes as your own setup: confirm the render node is present and readable in the worker container before relying on a GPU price.
 
 ### Before you install
 

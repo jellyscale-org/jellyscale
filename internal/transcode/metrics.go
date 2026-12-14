@@ -146,7 +146,13 @@ func (w *Worker) track(job claimed) *progress {
 	}
 	p := &progress{now: time.Now, began: time.Now()}
 	memory, scratch, _ := job.Spec.Price() // A job that cannot be priced was never admitted, and holds nothing here.
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: job.Spec.Cost(),
+	cost := job.Spec.Cost()
+	// A job this worker will decode on the GPU holds the smaller price: the
+	// learner and the busy gauge must read the same cost admission counted.
+	if decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start); decode.on() {
+		cost = job.Spec.GPUCost(decode.profile)
+	}
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: cost,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }

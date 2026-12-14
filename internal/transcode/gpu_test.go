@@ -233,7 +233,7 @@ func TestSourceProfileOnlyUsesProvedShapes(t *testing.T) {
 				t.Fatalf("profile %q, want %q", got, tc.want)
 			}
 			gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true, DecodeHEVC: true, DecodeHEVC10: true}}
-			if got := gpuForJob(gpu, film, tc.codec, 0); (got.profile != "") != (tc.want != "") {
+			if got := gpuForJob(gpu, sourceProfile(film, tc.codec), 0); (got.profile != "") != (tc.want != "") {
 				t.Fatalf("job decode %+v for a source profile %q", got, tc.want)
 			}
 		})
@@ -245,10 +245,10 @@ func TestSourceProfileOnlyUsesProvedShapes(t *testing.T) {
 func TestGPUIsNotUsedForARestart(t *testing.T) {
 	film := playback.Source{Streams: []playback.Stream{{Codec: "h264", Profile: "High", BitDepth: 8}}}
 	gpu := &GPUDecode{Device: "/dev/dri/renderD128", Profiles: map[DecodeProfile]bool{DecodeH264: true}}
-	if got := gpuForJob(gpu, film, "h264", 0); !got.on() {
+	if got := gpuForJob(gpu, sourceProfile(film, "h264"), 0); !got.on() {
 		t.Fatal("a run from the start did not get the GPU decode")
 	}
-	if got := gpuForJob(gpu, film, "h264", 5); got.on() {
+	if got := gpuForJob(gpu, sourceProfile(film, "h264"), 5); got.on() {
 		t.Fatalf("a restart got a GPU decode: %+v", got)
 	}
 }

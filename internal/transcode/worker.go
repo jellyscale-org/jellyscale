@@ -1243,9 +1243,16 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}
 	}
 
-	decode := gpuForJob(w.GPU, film, job.Spec.SourceCodec, job.Start)
+	decode := gpuForJob(w.GPU, DecodeProfile(job.Spec.GPUDecode), job.Start)
 	err = run(job.Start, decode)
 	if w.retryCPU(ctx, decode, err, log) {
+		// The retry is on the CPU, so the learner and the busy gauge must switch
+		// back to the CPU price: the GPU saving did not happen for this job.
+		w.liveMu.Lock()
+		if live, ok := w.live[job.ID]; ok {
+			live.cost = job.Spec.Cost()
+		}
+		w.liveMu.Unlock()
 		err = run(job.Start, gpuDecode{})
 	}
 	if cut := read.failure(); err != nil && cut != nil && ctx.Err() == nil {
