@@ -1,0 +1,158 @@
+package transcode
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A worker's capacity is in reference cores, a saturated logical CPU of the reference machine. The start-up probe says how
+// many a CPU of this machine is worth, and a job paused at its lead teaches it from the CPU its ffmpeg spent per film-second.
+// The probe readings are the measured ones: 0.53 CPU-seconds per film-second on the reference, 0.87 on an i5-10500T's
+// two sibling pairs; the CPU a film-second costs there is the measured 1.78 of a 1080p re-encode on three of its CPUs.
+
+const i5Probe = 0.87
+
+func probedWorker(kernel *fakeKernel, log *bytes.Buffer) *Worker {
+	return &Worker{Kernel: kernel, Segments: resettingStore{}, Log: slog.New(slog.NewTextHandler(log, nil))}
+}
+
+func TestASlowCPUStartsAtWhatItsProbeSaysItIsWorth(t *testing.T) {
+	var log bytes.Buffer
+	w := probedWorker(&fakeKernel{cpus: 3, bound: boundCPUSet, probe: i5Probe}, &log)
+	cores, source := w.heldCapacity()
+	wantNear(t, "a 3-CPU i5 worker's start", cores, 3*probeReference/i5Probe, 1e-9)
+	if source != sourceAssumed {
+		t.Errorf("source %q, want assumed", source)
+	}
+	// Its jobs' speed may still show it holds up to its CPUs: a probe beside another tenant's load reads slow. It learns no
+	// lower than a quarter of the probed start (of half a whole set's).
+	wantNear(t, "its ceiling", w.capacity.estimator.most, 3, 1e-9)
+	wantNear(t, "its floor", w.capacity.estimator.floor, cores/4/2, 1e-9)
+	w.SayCapacity()
+	if !strings.Contains(log.String(), "speed=0.6") || !strings.Contains(log.String(), "probe=0.87") {
+		t.Errorf("the start line does not say the probe and the speed it gave: %s", log.String())
+	}
+}
+
+func TestAReferenceCPUKeepsItsStartWhateverItsProbeReadsWithinTheDeadBand(t *testing.T) {
+	// The reference read 0.497 to 0.570 over six runs: none of them moves its start.
+	for _, probe := range []float64{0.40, 0.497, probeReference, 0.570} {
+		w := probedWorker(&fakeKernel{cpus: 4, bound: boundQuota, probe: probe}, &bytes.Buffer{})
+		if cores, _ := w.heldCapacity(); cores != 4 {
+			t.Errorf("a 4-CPU reference worker whose probe read %v starts at %v, want 4", probe, cores)
+		}
+	}
+	// Without a limit it is half its processors, as before.
+	w := probedWorker(&fakeKernel{cpus: 16}, &bytes.Buffer{})
+	if cores, _ := w.heldCapacity(); cores != 8 {
+		t.Errorf("a 16-processor reference worker starts at %v, want 8", cores)
+	}
+}
+
+func TestAWorkerWhoseProbeFailsStartsAsBeforeAndSaysSo(t *testing.T) {
+	var log bytes.Buffer
+	w := probedWorker(&fakeKernel{cpus: 3, bound: boundCPUSet, probe: i5Probe, probeErr: errors.New("no ffmpeg")}, &log)
+	if cores, _ := w.heldCapacity(); cores != 3 {
+		t.Errorf("start %v, want the whole CPU set, 3", cores)
+	}
+	w.SayCapacity()
+	if !strings.Contains(log.String(), "transcode capacity probe failed") || !strings.Contains(log.String(), "no ffmpeg") {
+		t.Errorf("the failed probe is not in the log: %s", log.String())
+	}
+}
+
+func TestACeilingIsCountedAsWrittenAndNotProbed(t *testing.T) {
+	w := probedWorker(&fakeKernel{cpus: 8, bound: boundCPUSet, probe: i5Probe}, &bytes.Buffer{})
+	w.Cores = 2
+	if cores, source := w.heldCapacity(); cores != 2 || source != sourceCeiling {
+		t.Errorf("start %v (%s), want the ceiling 2", cores, source)
+	}
+	if w.capacity.probed != 0 {
+		t.Errorf("a worker held by its ceiling was probed")
+	}
+}
+
+// pausedAt is a 1080p job (1.4) waiting at its lead whose ffmpeg spent cpu seconds per film-second it made, 20 s of film.
+func pausedAt(cpu float64) learnJob {
+	job := jobAt(1.4, 1.5)
+	job.Paused, job.Film, job.CPU = true, 20, 20*cpu
+	return job
+}
+
+func pausedSample(jobs ...learnJob) func(time.Time) learnSample {
+	return func(at time.Time) learnSample { return learnSample{At: at, Allotment: 3, Demand: 0.5, Jobs: jobs} }
+}
+
+func TestSevenPausedSamplesLowerAFigureTheirJobsCPUCannotHold(t *testing.T) {
+	tl := newSampleRun(2.4) // The probe's start on three i5 CPUs, 15% above what real films show.
+	held := 3 * 1.4 / 1.78 / 1.2
+	if void := tl.feed(6, pausedSample(pausedAt(1.78))); void != "" || tl.e.Figure() != 2.4 {
+		t.Fatalf("six paused samples: void %q, figure %v; want nothing void and 2.4", void, tl.e.Figure())
+	}
+	tl.feed(1, pausedSample(pausedAt(1.78)))
+	wantNear(t, "the figure after seven", tl.e.Figure(), held, 1e-9)
+	if tl.e.Source() != "learned" {
+		t.Errorf("source %q, want learned", tl.e.Source())
+	}
+}
+
+func TestAPausedSampleNeverRaisesTheFigure(t *testing.T) {
+	tl := newSampleRun(1.5)
+	tl.e.AllowUpTo(3)
+	// An easy film, 0.9 CPU-seconds a film-second, would show 3.9: a light load costs less than a full one.
+	tl.feed(20, pausedSample(pausedAt(0.9)))
+	if got := tl.e.Figure(); got != 1.5 {
+		t.Errorf("paused samples of an easy film moved the figure to %v, want 1.5", got)
+	}
+}
+
+func TestAPausedSampleIsVoidWithTooLittleFilmOrNoCPUReadOrBesideAnExtraction(t *testing.T) {
+	short := pausedAt(1.78)
+	short.Film, short.CPU = 9, 9*1.78
+	unread := pausedAt(1.78)
+	unread.CPU = 0
+	for name, sample := range map[string]func(time.Time) learnSample{
+		"9 s of film":   pausedSample(short),
+		"no CPU read":   pausedSample(unread),
+		"an extraction": func(at time.Time) learnSample { s := pausedSample(pausedAt(1.78))(at); s.Extraction = true; return s },
+		"a young job":   pausedSample(func() learnJob { j := pausedAt(1.78); j.Age = time.Second; return j }()),
+		"a provisional": pausedSample(func() learnJob { j := pausedAt(1.78); j.Provisional = true; return j }()),
+	} {
+		tl := newSampleRun(2.4)
+		if void := tl.feed(20, sample); void == "" || tl.e.Figure() != 2.4 {
+			t.Errorf("%s: void %q, figure %v; want void and 2.4", name, void, tl.e.Figure())
+		}
+	}
+}
+
+func TestAJobsCPUAndFilmCountFromWhenItsProcessWasFirstSeen(t *testing.T) {
+	kernel := &fakeKernel{cpus: 3, cpu: map[int]float64{10: 5}}
+	w := &Worker{}
+	jobs := []learnJob{{}}
+	w.usedSince(kernel, []int64{1}, []int{10}, []float64{100}, jobs)
+	if jobs[0].CPU != 0 || jobs[0].Film != 0 {
+		t.Errorf("first sight: %+v, want nothing used yet", jobs[0])
+	}
+	kernel.cpu[10] = 41
+	w.usedSince(kernel, []int64{1}, []int{10}, []float64{120}, jobs)
+	if jobs[0].CPU != 36 || jobs[0].Film != 20 {
+		t.Errorf("after 20 s of film: %+v, want CPU 36 and film 20", jobs[0])
+	}
+	// The next chunk's ffmpeg starts the count again.
+	kernel.cpu[11] = 2
+	w.usedSince(kernel, []int64{1}, []int{11}, []float64{124}, jobs)
+	if jobs[0].CPU != 0 || jobs[0].Film != 0 {
+		t.Errorf("a new process: %+v, want its count started again", jobs[0])
+	}
+}
+
+func TestTheProbeSpeedIsNeverAboveOne(t *testing.T) {
+	wantNear(t, "an i5's", speedOf(i5Probe), probeReference/i5Probe, 1e-9)
+	if got := speedOf(0.2); got != 1 {
+		t.Errorf("a CPU faster than the reference: %v, want 1", got)
+	}
+}

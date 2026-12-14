@@ -6,18 +6,18 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/transcoding.md),
-// and each worker advertises its capacity in those units. It starts from its CPU quota or restricted CPU set, each CPU at the
-// reference speed, half its processors when it has neither, or transcodeCores if that is fewer, and learns what it holds from the jobs it runs (capacity_learn.go,
-// capacity_sampler.go). It measures nothing of its own: a benchmark at the start moved with the host's load and delayed the
-// row a rolling restart's replacement is waited for by.
+// D-044, D-062, D-064: the price table is in cores of one named reference machine (docs/engine/workers.md), and each
+// worker advertises its capacity in those units. It starts from its CPU quota or restricted CPU set, half its processors
+// when it has neither, each CPU at the speed its start-up probe found (probe.go), or transcodeCores if that is fewer, and
+// learns what it holds from the jobs it runs (capacity_learn.go, capacity_sampler.go). Load beside the probe makes it read
+// slow, so the probe sets the start and never the ceiling a job's speed may raise the figure to.
 
 // dearestRow is the price of the dearest non-provisional job in the table, the HEVC fallback of a 4K source (4.0 cores).
 var dearestRow = playback.Spec{Recode: "hevc", Width: 1920, Height: 1080, SourceHeight: 2160}.Cost()
 
 // Where a worker's capacity comes from, as the log and the labels of /metrics say it.
 const (
-	sourceAssumed = "assumed" // The CPUs it may use, each at the reference speed.
+	sourceAssumed = "assumed" // The CPUs it may use, each at the speed its probe found.
 	sourceCeiling = "ceiling" // transcodeCores, or transcodeSlots, holds it below them.
 	sourceLearned = "learned" // Moved by what its jobs showed.
 )
@@ -29,7 +29,19 @@ func (w *Worker) start() (float64, string) {
 		return float64(w.Slots), sourceCeiling
 	}
 	kernel := w.kernel()
-	return startFigure(kernel.Allotment(), w.Cores, kernel.Bound() != boundNone)
+	figure, source := startFigure(kernel.Allotment(), w.Cores, kernel.Bound() != boundNone)
+	if source == sourceAssumed {
+		figure *= w.cpuSpeed()
+	}
+	return figure, source
+}
+
+// cpuSpeed is reference cores per CPU the start-up probe found, 1 when it has not run or could not.
+func (w *Worker) cpuSpeed() float64 {
+	if w.capacity.speed > 0 {
+		return w.capacity.speed
+	}
+	return 1
 }
 
 // most is the highest figure the worker may learn up to: the CPUs it may use, or an operator's ceiling below them.
@@ -42,6 +54,8 @@ func (w *Worker) most() float64 {
 	if w.Cores > 0 && w.Cores < allotment {
 		return w.Cores
 	}
+	// Not scaled by the probe: one taken beside another tenant's load reads slow (1.03 against 0.65 CPU-seconds per
+	// film-second on the same three CPUs), and only a job's evidence, never a paused sample, raises the figure.
 	return allotment
 }
 
@@ -88,10 +102,17 @@ func (w *Worker) SayCapacity() {
 		note = assumedNote(w.Cores, w.kernel().Bound())
 	}
 	attrs := []any{"cores", cores, "source", source, "processors", int(math.Ceil(allotment)), "quota", w.quota(), "bound", w.bound()}
+	if w.capacity.probed > 0 {
+		attrs = append(attrs, "speed", w.cpuSpeed(), "probe", w.capacity.probed)
+	}
 	if note != "" {
 		attrs = append(attrs, "note", note)
 	}
 	w.Log.Info("transcode capacity", attrs...)
+	if w.capacity.probeErr != nil {
+		w.Log.Warn("transcode capacity probe failed", "error", w.capacity.probeErr, "cores", cores,
+			"note", "the worker counts each CPU at the reference speed, which overstates a slower CPU, until its jobs show what it holds; the probe needs ffmpeg on PATH")
+	}
 	if w.belowDearest() {
 		w.Log.Warn("transcode capacity below the dearest row", "cost", dearestRow, "cores", cores,
 			"note", "plays that cost more than its cores are refused or shared with a second worker")
@@ -104,13 +125,13 @@ func assumedNote(ceiling float64, bound string) string {
 	limit := map[string]string{boundQuota: "CPU limit", boundCPUSet: "CPU set"}[bound]
 	switch {
 	case ceiling > 0 && bound != boundNone:
-		return "transcodeCores is at or above the " + limit + ", so it is not counted as written: the worker starts from its " + limit + ", each CPU at the reference speed, and learns what it holds from its jobs"
+		return "transcodeCores is at or above the " + limit + ", so it is not counted as written: the worker starts from its " + limit + ", each CPU at the speed its probe found, and learns what it holds from its jobs"
 	case ceiling > 0:
-		return "transcodeCores is at or above the processors, so it is not counted as written: the worker starts from half its processors, each at the reference speed, and learns what it holds from its jobs"
+		return "transcodeCores is at or above the processors, so it is not counted as written: the worker starts from half its processors, each at the speed its probe found, and learns what it holds from its jobs"
 	case bound != boundNone:
-		return "the " + limit + " is counted whole, each CPU at the reference speed, which overstates a slower CPU or SMT threads, until the worker's jobs show what it holds; set transcodeCores to cap it"
+		return "the " + limit + " is counted whole, each CPU at the speed its probe found, until the worker's jobs show what it holds; set transcodeCores to cap it"
 	}
-	return "no CPU limit at or below the processors bounds it: half the processors are counted, each at the reference speed, until the worker's jobs show what it holds; set transcodeCores to cap it"
+	return "no CPU limit at or below the processors bounds it: half the processors are counted, each at the speed its probe found, until the worker's jobs show what it holds; set transcodeCores to cap it"
 }
 
 // slotsNote is what the start line tells the operator whose figure comes from transcodeSlots (which counts when transcodeCores

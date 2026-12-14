@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -220,6 +221,34 @@ func (k *osKernel) Busiest(pid int) (float64, bool) {
 	defer k.mu.Unlock()
 	share, ok := k.busiest[pid]
 	return share, ok
+}
+
+// CPU reads the process's own and its ended threads' time on a CPU from /proc/<pid>/stat (utime and stime, fields 14 and
+// 15, in clock ticks of 1/100 s on Linux).
+func (k *osKernel) CPU(pid int) (float64, bool) {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0, false
+	}
+	// The command name, field 2, may hold spaces; the fields after it follow its closing parenthesis.
+	at := strings.LastIndexByte(string(raw), ')')
+	if at < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(string(raw[at+1:]))
+	if len(fields) < 13 {
+		return 0, false
+	}
+	user, userErr := strconv.ParseInt(fields[11], 10, 64)
+	system, systemErr := strconv.ParseInt(fields[12], 10, 64)
+	if userErr != nil || systemErr != nil {
+		return 0, false
+	}
+	return float64(user+system) / 100, true
+}
+
+func (k *osKernel) Probe(ctx context.Context, cpus float64) (float64, error) {
+	return probeCPU(ctx, cpus)
 }
 
 // trimReadings keeps the newest reading that is at least a window old, and every one after it.

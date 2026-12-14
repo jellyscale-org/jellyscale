@@ -29,6 +29,10 @@ const voidSummaryEvery = 5 * time.Minute
 type capacityLearning struct {
 	estimator  *capacityEstimator
 	unreadable bool
+	// speed is reference cores per CPU, from the start-up probe; 0 until it has run, and when it could not, which probeErr
+	// says. probed is the probe's CPU-seconds per film-second.
+	speed, probed float64
+	probeErr      error
 
 	mu      sync.Mutex
 	held    float64
@@ -40,10 +44,27 @@ type capacityLearning struct {
 	voidReason string
 	voidCount  int
 	voidAt     time.Time
+
+	// since is, by job, the ffmpeg process the sampler saw last and its CPU and film when first seen. The sampler's alone.
+	since map[int64]usage
+}
+
+// usage is a job's ffmpeg process and what it had used and made.
+type usage struct {
+	pid       int
+	cpu, film float64
 }
 
 // initCapacity sets the start figure, once, as the worker's ID is set.
 func (w *Worker) initCapacity() {
+	// A worker that transcodes and counts its CPUs probes them once, before its row is written, so that admission never
+	// counts it at the reference speed it may not have.
+	if _, source := w.start(); source == sourceAssumed && w.Segments != nil {
+		w.capacity.probed, w.capacity.probeErr = w.kernel().Probe(context.Background(), w.kernel().Allotment())
+		if w.capacity.probeErr == nil {
+			w.capacity.speed = speedOf(w.capacity.probed)
+		}
+	}
 	start, source := w.start()
 	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
 	w.capacity.estimator.AllowUpTo(w.most())
@@ -167,11 +188,15 @@ func (w *Worker) noteVoid(void string, now time.Time) {
 func (w *Worker) sample(now time.Time) (learnSample, bool) {
 	var jobs []learnJob
 	var pids, jobPIDs []int
+	var films []float64
+	var ids []int64
 	w.liveMu.Lock()
-	for _, job := range w.live {
+	for id, job := range w.live {
 		speed, age, paused, pid := job.progress.forLearning(now)
 		jobs = append(jobs, learnJob{Price: job.cost, Speed: speed, Age: age, Paused: paused, Copy: job.copied, Fallback: job.fallback, Provisional: job.provisional})
 		jobPIDs = append(jobPIDs, pid)
+		films = append(films, job.progress.filmSeconds())
+		ids = append(ids, id)
 		if pid != 0 {
 			pids = append(pids, pid)
 		}
@@ -194,7 +219,28 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 			}
 		}
 	}
+	w.usedSince(kernel, ids, jobPIDs, films, jobs)
 	return sample, true
+}
+
+// usedSince fills each job's CPU and film since the sampler first saw its ffmpeg process, and forgets jobs that ended. A
+// new process (a seek, the next chunk) starts the count again, as does one whose CPU cannot be read.
+func (w *Worker) usedSince(kernel Kernel, ids []int64, pids []int, films []float64, jobs []learnJob) {
+	seen := make(map[int64]usage, len(ids))
+	for i, id := range ids {
+		cpu, ok := kernel.CPU(pids[i])
+		if pids[i] == 0 || !ok {
+			continue
+		}
+		now := usage{pids[i], cpu, films[i]}
+		first, known := w.capacity.since[id]
+		if !known || first.pid != now.pid {
+			first = now
+		}
+		seen[id] = first
+		jobs[i].CPU, jobs[i].Film = now.cpu-first.cpu, now.film-first.film
+	}
+	w.capacity.since = seen
 }
 
 // publishCapacity writes the figure the estimator holds to the worker's row, if it has moved and the last write was not

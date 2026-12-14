@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -21,6 +22,27 @@ type fakeKernel struct {
 	// memory and free are the cgroup memory limit and the free scratch; zero shows plenty of both, as cpus shows 64,
 	// and a negative memory shows no limit.
 	memory, free int64
+	// probe is the start-up probe's CPU-seconds per film-second, the reference's when 0; cpu is every process's time on a
+	// CPU, none read when nil.
+	probe    float64
+	probeErr error
+	cpu      map[int]float64
+}
+
+func (k *fakeKernel) Probe(context.Context, float64) (float64, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.probe == 0 {
+		return probeReference, k.probeErr
+	}
+	return k.probe, k.probeErr
+}
+
+func (k *fakeKernel) CPU(pid int) (float64, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	seconds, ok := k.cpu[pid]
+	return seconds, ok
 }
 
 func (k *fakeKernel) Memory() int64 {
