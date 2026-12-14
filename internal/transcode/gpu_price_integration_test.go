@@ -86,7 +86,7 @@ func TestGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
 func TestRestartGPUPriceIsReadFromTheWorkerRow(t *testing.T) {
 	r := newRig(t, nil)
 	film := playback.Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080,
-		ToneMap: playback.PQ, VideoBitrate: 8_000_000, AudioBitrate: 128_000}
+		ToneMap: playback.PQ, VideoBitrate: 8_000_000, AudioBitrate: 128_000, GPUDecode: playback.DecodeHEVC10}
 	raw, err := json.Marshal(film)
 	if err != nil {
 		t.Fatal(err)
