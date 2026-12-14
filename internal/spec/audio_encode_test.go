@@ -57,8 +57,9 @@ func TestEncodedAudioIsNamedInThePlaylist(t *testing.T) {
 	}
 }
 
-// Encoding converted sound costs what it was measured to cost, on top of a
-// copy's own price; a copied track and an unchosen encode add nothing.
+// Encoding converted sound costs what it was measured to cost, past what a
+// copy's price already covers: AAC surround adds its measured excess over
+// stereo AAC, and E-AC-3, AC-3 and stereo AAC add nothing.
 func TestEncodedAudioCostsAreInThePrice(t *testing.T) {
 	copyWith := func(encode string, channels int) Spec {
 		return Spec{Copy: true, AudioEncode: encode, AudioEncodeChannels: channels}
@@ -70,10 +71,10 @@ func TestEncodedAudioCostsAreInThePrice(t *testing.T) {
 	}{
 		{"copied audio", Spec{Copy: true, AudioCopy: "ac3"}, CopyCost},
 		{"no choice recorded", Spec{Copy: true}, CopyCost},
-		{"eac3", copyWith("eac3", 6), CopyCost + 0.01},
-		{"ac3", copyWith("ac3", 6), CopyCost + 0.01},
-		{"aac surround", copyWith("aac", 6), CopyCost + 0.04},
-		{"stereo aac", copyWith("aac", 2), CopyCost + 0.02},
+		{"eac3", copyWith("eac3", 6), CopyCost},
+		{"ac3", copyWith("ac3", 6), CopyCost},
+		{"aac surround", copyWith("aac", 6), CopyCost + 0.02},
+		{"stereo aac", copyWith("aac", 2), CopyCost},
 	} {
 		if got := c.spec.Cost(); !near(got, c.want) {
 			t.Errorf("%s costs %v, want %v", c.name, got, c.want)
