@@ -82,6 +82,8 @@ Set `metricsListen` (a host and port, as `listen`) and every role serves Prometh
 
 **The listener has no authentication.** Port 9091 is unauthenticated and must never be published through an Ingress, a Service of type LoadBalancer or NodePort, or a tunnel; bind it only to a trusted operator network, and nothing in it carries a title or a file path. The reference install sets `metricsListen = 0.0.0.0:9091` and, in the same overlays, declares the `metrics` container port on each role and annotates each pod `prometheus.io/scrape: "true"`, `prometheus.io/path: /metrics`, `prometheus.io/port: "9091"`, for a Prometheus that scrapes pods by those annotations; no Service or Ingress in it exposes the port. Off the reference install, set the key and declare the port and annotations the same way where you want a scrape.
 
+Limiting who may scrape is opt-in: the reference install applies no NetworkPolicy. [An example NetworkPolicy](../../deploy/networkpolicy-metrics.yaml) allows only port 9091 from a namespace selected by `kubernetes.io/metadata.name: monitoring` — change that value to your monitoring namespace's name — applied only by you, with `kubectl -n jellyscale apply -f deploy/networkpolicy-metrics.yaml`, together with a second policy in the same file that keeps the client port 8420 open from anywhere on `api` and `stream`, as it is without any policy, so applying the file changes nothing except who may reach 9091. Change 9091 in it to match your `metricsListen` port and 8420 to match your `listen` port where those differ. It needs a CNI that enforces NetworkPolicy; one that does not silently allows everything.
+
 To read one pod without a Prometheus server, forward the pod's port (not the Deployment's, which would land on an arbitrary pod):
 
 ```sh
