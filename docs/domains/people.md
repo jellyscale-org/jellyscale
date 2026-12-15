@@ -29,3 +29,4 @@ Query titles. Put a credential in a link, or where page scripts can read it. Let
 9. Hiding tracks is per profile and removes nothing: a hidden track still plays when named, and a film is never left without sound.
 10. One person's limits and history never show in a group.
 11. A fresh proof is made at the provider for one TV code, and is used once, by that person, in that browser, within 5 minutes of the provider's return to the server. A web sign-in started from a TV's code may carry that code's proof. A proof never approves without the person's own Approve.
+12. A profile's language preferences are read and written only by a device signed in as that profile: no other viewer and no operator command reaches them. The server keeps the facts; it never turns them into a Play pick.

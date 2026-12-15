@@ -74,7 +74,7 @@ func (w *Worker) Sweep(ctx context.Context) error { return w.sweep(ctx, true, tr
 // is this worker's turn.
 func (w *Worker) sweep(ctx context.Context, segments, assets bool) error {
 	w.clearScratch()
-	if err := expireQueued(ctx, w.Pool, orDefault(w.QueueTimeout, queueTimeout)); err != nil {
+	if err := expireQueued(ctx, w.Pool, orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout)); err != nil {
 		return err
 	}
 	for _, statement := range []string{

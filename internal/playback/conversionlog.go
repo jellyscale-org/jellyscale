@@ -21,7 +21,7 @@ func (service *Service) log() *slog.Logger {
 // logConversion says, once per Play of a converted version, why it converts and
 // whether its delivery is made already, in progress or new. The playback, title,
 // version, item and spec name it; no viewer, device or link does.
-func (service *Service) logConversion(ctx context.Context, playbackID, titleID string, chosen candidate, startMs int64) {
+func (service *Service) logConversion(ctx context.Context, playbackID, titleID string, chosen candidate, startMs int64, delivery string) {
 	converted := chosen.conversion
 	if converted == nil || service.Making == nil {
 		return
@@ -34,10 +34,13 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 	}
 	attrs := []any{"playback", playbackID, "title", titleID, "version", chosen.version.ID, "item", converted.made.Item,
 		"spec", hash, "output_version", spec.OutputVersion, "kind", kind, "cause", converted.why}
-	delivery, err := service.Making.Delivery(ctx, hash, start, converted.layout.Count())
-	if err != nil {
-		service.log().Warn("whether a playback's delivery is made already could not be read", append(attrs, "error", err)...)
-		return
+	if delivery == "" {
+		var err error
+		delivery, err = service.Making.Delivery(ctx, hash, start, converted.layout.Count())
+		if err != nil {
+			service.log().Warn("whether a playback's delivery is made already could not be read", append(attrs, "error", err)...)
+			return
+		}
 	}
 	switch delivery {
 	case transcode.DeliveryMade:
