@@ -56,9 +56,9 @@ func TestAPlayAnswersRetryAfterWhileCapacityIsJoining(t *testing.T) {
 }
 
 // A Play has one bounded wait for joining capacity for the whole decision: a
-// worker taking its liveness lock again, and several versions of the title,
-// never start another. The clock is injected, so the polls left prove the bound
-// without measuring the host's speed.
+// dead worker row that makes AdmitAt look again, and several versions of the
+// title, never start another. The clock is injected, so the polls left prove
+// the bound without measuring the host's speed.
 func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.T) {
 	const polls = 8 // 2 s at 250 ms a poll
 	clock := joinClock(2 * polls)
@@ -70,13 +70,16 @@ func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()
 
-	// A worker whose lock is gone is taking it again: AdmitAt's first look
-	// waits out its grace, and no later look may start that grace again.
+	// A worker whose lock is gone makes AdmitAt's first look wait out its grace;
+	// no later look may start that grace again. Only the pre-publish worker below
+	// is a genuine join, so the wait answers machines-busy with Retry-After.
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, cores, locked, output_version)
-		VALUES (1099511627776, 1099511627776, 'relocking', 'worker', '', 2, 2, true, $1)`, spec.OutputVersion)
+		VALUES (1099511627776, 1099511627776, 'dead', 'worker', '', 2, 2, true, $1)`, spec.OutputVersion)
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
 
 	got := deploy.play(deploy.credential, request)
-	wantRefused(t, "a worker taking its lock again, two versions asked", got,
+	wantRefused(t, "a dead worker row and a genuine join, two versions asked", got,
 		http.StatusServiceUnavailable, "machines-busy", "retry")
 	if got.header.Get("Retry-After") == "" {
 		t.Error("a Play refused while capacity joins has no Retry-After")

@@ -11,10 +11,11 @@ import (
 )
 
 // Only capacity known to be joining is reported: a worker that has registered
-// but not published its capacity, a worker taking its lock again, or a helper
-// queued for this spec. A stale row, another role's row, a queued viewer job and
-// a helper of another film are not a join to wait for. The states are written
-// explicitly, so the answer never depends on the runner's timing.
+// but not published its capacity, or a helper queued for this spec. A stale,
+// stopped, lockless or zero-capacity worker row, another role's row, a queued
+// viewer job and a helper of another film are not a join to wait for. The
+// states are written explicitly, so the answer never depends on the runner's
+// timing.
 func TestJoiningCapacityIsOnlyARealJoinInProgress(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
@@ -54,7 +55,7 @@ func TestJoiningCapacityIsOnlyARealJoinInProgress(t *testing.T) {
 	r.exec(t, "UPDATE transcode_nodes SET cores = 2, slots = 2 WHERE id = 'registering'")
 	want("a worker whose capacity arrived", false)
 	r.exec(t, "UPDATE transcode_nodes SET locked = true WHERE id = 'registering'")
-	want("a worker taking its liveness lock again", true)
+	want("a stopped worker whose liveness lock is gone", false)
 	r.exec(t, "UPDATE transcode_nodes SET locked = false WHERE id = 'registering'")
 	want("a worker whose lock came back", false)
 	r.exec(t, "UPDATE transcode_nodes SET seen_at = now() - interval '1 minute' WHERE id = 'registering'")
