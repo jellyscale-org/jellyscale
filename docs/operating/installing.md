@@ -144,7 +144,7 @@ The worker's own gauges, `worker` only:
 | `jellyscale_transcode_capacity_below_dearest_row` | 1 when capacity is below the dearest row of the price table (4.0 cores). |
 | `jellyscale_transcode_unhelped_jobs_total{reason,capacity}` | Re-encodes under 1.2 times real time that got no helper, by reason and capacity source. |
 | `jellyscale_transcode_cores_busy` | Cores the jobs this worker runs cost, paused jobs included. |
-| `jellyscale_transcode_queue_cores` | Cores the queued jobs cost in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on. |
+| `jellyscale_transcode_queue_cores` | Cores the queued jobs cost in the whole cluster: every worker reports the same number, so take one, not a sum. The signal [the optional autoscaler](#add-workers-as-viewing-grows-optional) scales workers on. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
 | `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |
 
@@ -184,6 +184,40 @@ The component adds a device request and limit to the worker container and leaves
 **Other clusters and vendors.** The component is only an example patch: any device plugin works as long as the worker pod gets a VAAPI render node (a `/dev/dri/renderD*` device) readable by UID 1000, the user every role runs as, and the image carries the matching free VAAPI driver. A different vendor needs its own driver added to the image, which means rebuilding it — the reference `Dockerfile` installs `intel-media-va-driver` on amd64 only. Without both a readable node and its driver, the worker logs one line at start and takes the CPU path. Nothing here assumes a node label, a particular device-plugin resource name, a fixed render-node number, k3s, or an Intel GPU. Jellyscale advertises the profiles it actually found in the worker's row and in `jellyscale_worker_gpu_decode_profile{profile}`; check those to see what a worker can decode.
 
 The portable parts — device discovery, CPU fallback, pricing and admission — are the same on every Kubernetes. The device-plugin setup, driver image and node preparation for EKS and GKE are **not tested** by this project; the homelab i915 component above is the only tested overlay. Treat managed Kubernetes as your own setup: confirm the render node is present and readable in the worker container before relying on a GPU price.
+
+### Add workers as viewing grows (optional)
+
+The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on), then add the opt-in component to your storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](#deploy) says:
+
+```yaml
+components:
+  - ../../components/autoscaling
+```
+
+Nothing else in the install changes, and no jellyscale process knows about KEDA: its operator reads the same Postgres the roles use, through a `postgresql` trigger on the worker `ScaledObject`. The query returns one number and no title, viewer or device leaves the database. No extra service, metrics scraper or cloud API is needed, so the same component applies on a homelab, EKS or GKE. Leaving the component out, or a cluster without KEDA, runs exactly as before: KEDA is optional cluster tooling, not a jellyscale dependency. The trigger uses the password in `jellyscale-db-app`, the secret CloudNativePG made for the roles; no credential is written into a manifest. Its `sslmode: require` encrypts KEDA's connection but does not check the database's CA, because the scaler has no CA-file parameter. Where that is not acceptable, give the `TriggerAuthentication` a full `connection` auth parameter instead, with a CA mounted into the KEDA operator as your own setup.
+
+**The signal.** The query in `deploy/kustomize/components/autoscaling/scaledobject.yaml` returns the number of workers wanted: the two warm replicas plus one for each worker's worth of demand, which is read in reference cores:
+
+- the stored cost of queued jobs in `transcode_jobs` within the queue's 6-second window and of running jobs whose lease lives — the figure behind [`jellyscale_transcode_queue_cores`](#metrics) plus the room admitted jobs occupy, so scale-down cannot take a worker that is still transcoding;
+- a warned playback (`playbacks.behind_warned_at`) with no store-caused running job on its spec;
+- a machine-caused fall-behind record (`spec_generations.slow_cause = 'machine'`), never a store-caused one;
+- a refused Play (`playback_failures`) whose reason is `machines-busy` or `machines-too-slow` — cores, memory, scratch or copy-bound capacity.
+
+Each of the last three asks for one worker's capacity, taken from the live workers' own `transcode_nodes.cores`: the figure admission counts and [`jellyscale_transcode_cores`](#metrics) reports, which starts from the CPUs a worker was given. A worker given more CPUs is worth more, with no `worker.cores` hand tuning and no cores withheld from a new viewer. With no live worker row the query falls back to the reference install's 4 CPUs, so it still answers while workers start. The reasons are a fixed vocabulary: a slow made location, a viewer's cap, a database outage, `cannot-convert-now` and every other viewer or network health cause adds nothing, so the signal is meant to ask for capacity where the machines, not the made location or the viewer, are the bottleneck. That is intent, not a guarantee: repeated refusals and a too-slow job that cannot be shared can still ask for more workers. Queued work is read in the queue's 6-second window, running work while its lease lives, and the other terms in a 60-second one, so demand that ends decays and the HPA scales back down. This is a scaling signal, not a capacity promise: it says nothing about how many streams one worker holds.
+
+`targetQueryValue: 1` makes the query's value the HPA's desired replica count (the trigger's `metricType: AverageValue` is what makes that independent of how many replicas run now), and `minReplicaCount: 2` keeps the warm spare and is what prevents scale-to-zero: KEDA's activation threshold is ignored when `minReplicaCount` is set. Scale-up has no stabilization delay and scale-down has a five-minute one, one pod per minute. A new pod cannot be scheduled and ready inside the 20-second fall-behind window; the warm spare and the slow scale-down are the headroom that protects active playbacks, and the autoscaler replaces that spare after demand grew. Scale-to-zero and node autoscaling are out of scope: a new worker stays Pending until its node has the CPUs the manifest asks for, which is the cluster's own concern.
+
+`maxReplicaCount: 3` is the connection budget of a stock Postgres (`max_connections=100`), and the sum is an estimate: each worker pod opens up to its pool's 16 connections plus three direct ones (its liveness lock, its lease keeper, and its liveness looks), and takes further direct connections intermittently for sweep locks and outage probes. The `api` and `stream` pools take 16 each, and each of those roles may open a failure writer's connection of its own — `stream` builds a `playback.Service` too — beside KEDA's query connection. To go higher, raise `spec.postgresql.parameters.max_connections` on the CNPG cluster first and leave headroom for the intermittent connections when recomputing; a worker that cannot take its lock or lease-keeper connection says so in its log and claims nothing.
+
+**Check it.** Read the scaler and the HPA it owns, then the workers themselves:
+
+```sh
+kubectl -n jellyscale get scaledobject jellyscale-worker
+kubectl -n jellyscale describe hpa keda-hpa-jellyscale-worker   # the external metric and desired replicas
+kubectl -n jellyscale get pods -l app.kubernetes.io/component=worker
+```
+
+A new worker says `Ready: jellyscale worker.` and logs one `transcode capacity` line with its `cores`, `source`, `bound`, `quota` and `speed` — the capacity it found from its CPU allotment, also served as `jellyscale_transcode_cores`. That it takes load shows in its own `transcode started` lines naming jobs, `jellyscale_transcode_jobs_started_total`, `jellyscale_transcode_jobs_running{kind}` and `jellyscale_transcode_cores_busy` rising, while the cluster-wide `jellyscale_transcode_queue_cores` and `jellyscale_transcode_queue_depth` fall (take one worker's queue figures, never a sum). `a Play was refused` with `reason=machines-busy` or `machines-too-slow` should stop recurring, and `jellyscale_playback_fall_behind_total{cause="machine"}` should not rise. Where a playback does fall behind, the warning `a conversion is falling behind real time; its playback ends if it stays behind` and the end line's `cause`, plus `a Play was refused`'s `cause` and `fix`, say whether the machines or the made location are at fault: only `machine` is an add-worker instruction. A store-caused `cause` on `jellyscale_playback_fall_behind_total` or in those logs is a reason to investigate the made location, not to grow the worker count.
 
 ### Before you install
 
