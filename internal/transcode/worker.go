@@ -388,11 +388,12 @@ func (w *Worker) admissionGuard() bool {
 }
 
 // jobsAtRealTime says whether every running job with a measured speed makes at least one film-second a second.
+// Copies and prepare jobs are not CPU-bound: a slow one must not lock out a transcode claim.
 func (w *Worker) jobsAtRealTime() bool {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
-		if job.progress == nil {
+		if job.progress == nil || job.copied || job.prepare {
 			continue
 		}
 		if speed, ok := job.progress.speed(); ok && speed < 1 {
@@ -416,7 +417,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds()).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
 	}
-	if _, from := declaredCPU(); from == "request" && !w.admissionGuard() {
+	if _, from := declaredCPU(w.kernel().Allotment()); from == "request" && !w.admissionGuard() {
 		return job, false, nil // A shared node's CPUs are wanted: leave the queued job for a worker with room.
 	}
 	nodes, jobs, err := readCapacity(ctx, w.Pool, capQuery{Filter: "true", Queue: queue, Reserve: reserve, Self: w.ID})

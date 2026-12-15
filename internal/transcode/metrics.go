@@ -128,6 +128,7 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 // liveJob is what a worker knows of a job it is running, for /metrics.
 type liveJob struct {
 	copied      bool
+	prepare     bool // A lowest-class prepare job: its speed is not an admission guard.
 	fallback    bool // An HEVC or AV1 fallback of a copy (Spec.Recode): its speed is never a sample of the capacity.
 	provisional bool // A price guessed for an unmeasured source: its speed is never a sample of the capacity.
 	cost        float64
@@ -162,7 +163,7 @@ func (w *Worker) track(job claimed) *progress {
 	if job.Prepare && registeredCores > 0 {
 		cost = min(cost, registeredCores)
 	}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, cost: cost,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, prepare: job.Prepare, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, cost: cost,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
@@ -193,13 +194,13 @@ var (
 	jobsRunningDesc  = prometheus.NewDesc("jellyscale_transcode_jobs_running", "Transcode jobs this worker runs, paused ones included, by kind (reencode, copy).", []string{"kind"}, nil)
 	speedDesc        = prometheus.NewDesc("jellyscale_transcode_job_speed_ratio", "Seconds of film a running job encodes per second of its own running time, over its last 10 seconds. Time paused at the lead limit does not count. Absent until the job has run for a second.", []string{"job", "kind"}, nil)
 	pausedDesc       = prometheus.NewDesc("jellyscale_transcode_job_paused", "1 while a job's ffmpeg is paused at its lead limit.", []string{"job"}, nil)
-	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's capacity, in the reference machine's cores the jobs' prices are in, exactly as admission counts it (the figure its row holds): what it learned from its jobs, starting from its CPU limit (half its processors without one) times its probed speed, or worker.cores, whichever is less.", nil, nil)
-	assumedDesc      = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is its start, its CPU limit or half its processors without one, each CPU at the speed its start-up probe found, and nothing has moved it, 0 when it is held by worker.cores or learned.", nil, nil)
-	sourceDesc       = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: assumed (its CPU limit, or half its processors without one, times the speed its start-up probe found), ceiling (worker.cores holds it below them, or Worker.Slots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
+	coresDesc        = prometheus.NewDesc("jellyscale_transcode_cores", "This worker's capacity, in the reference machine's cores the jobs' prices are in, exactly as admission counts it (the figure its row holds): what it learned from its jobs, starting from its pod's declared CPU request (half its processors without one) times its probed speed, or worker.cores, whichever is less.", nil, nil)
+	assumedDesc      = prometheus.NewDesc("jellyscale_transcode_capacity_assumed", "1 while this worker's capacity is its start, its pod's declared CPU request or half its processors without one, each CPU at the speed its start-up probe found, and nothing has moved it, 0 when it is declared, held by worker.cores or learned.", nil, nil)
+	sourceDesc       = prometheus.NewDesc("jellyscale_transcode_capacity_source", "1 for where this worker's capacity comes from, 0 for the others: declared (the pod's CPU request in millicores from the Downward API, capped at the CPUs the process may use and times the speed its start-up probe found), assumed (half its processors, or a CPU quota or set, times that speed), ceiling (worker.cores holds it below them, or Worker.Slots is set: those count as that many cores even above them) or learned (moved by what its jobs showed).", []string{"source"}, nil)
 	quotaDesc        = prometheus.NewDesc("jellyscale_transcode_capacity_quota_cores", "The CPUs that bound this worker, which an assumed start counts whole times its probed speed: its CPU quota (cgroup v2 cpu.max) or its CPU set when that is smaller than the machine's CPUs, whichever is less; 0 when neither bounds it, and an assumed start is then half its processors times that speed. The start line's bound says which.", nil, nil)
 	unreadableDesc   = prometheus.NewDesc("jellyscale_transcode_capacity_unreadable", "1 when this worker cannot read the kernel's scheduler figures and so learns nothing: its capacity stays what it started as.", nil, nil)
 	belowDearestDesc = prometheus.NewDesc("jellyscale_transcode_capacity_below_dearest_row", "1 when this worker's capacity is below the dearest row of the price table (4.0 cores), 0 when not.", nil, nil)
-	unhelpedDesc     = prometheus.NewDesc("jellyscale_transcode_unhelped_jobs_total", "Re-encodes of this worker that ran under 1.2 times real time and got no helper, counted once for each job and reason: lone_worker, helpers_off, no_room (no worker has the helper's cost free) or not_chunked (an HEVC or AV1 fallback, which is not cut into chunks); own_extraction counts a re-encode under real time beside the worker's own extraction, whether or not it got a helper. The capacity label is the source of the worker's capacity: assumed, ceiling or learned.", []string{"reason", "capacity"}, nil)
+	unhelpedDesc     = prometheus.NewDesc("jellyscale_transcode_unhelped_jobs_total", "Re-encodes of this worker that ran under 1.2 times real time and got no helper, counted once for each job and reason: lone_worker, helpers_off, no_room (no worker has the helper's cost free) or not_chunked (an HEVC or AV1 fallback, which is not cut into chunks); own_extraction counts a re-encode under real time beside the worker's own extraction, whether or not it got a helper. The capacity label is the source of the worker's capacity: declared, assumed, ceiling or learned.", []string{"reason", "capacity"}, nil)
 	busyDesc         = prometheus.NewDesc("jellyscale_transcode_cores_busy", "Cores the jobs this worker runs cost, paused jobs included (docs/transcoding.md has the costs).", nil, nil)
 	queueCoresDesc   = prometheus.NewDesc("jellyscale_transcode_queue_cores", "Cores the queued jobs cost, in the whole cluster: every worker reports the same number, so take one, not a sum. The signal to scale workers on.", nil, nil)
 	storeBytesDesc   = prometheus.NewDesc("jellyscale_transcode_store_bytes", "Bytes the transcode store held when a worker's sweep last listed it, in the whole cluster: every worker reports the same number, so take one, not a sum. Absent until a sweep has listed it; a listing that fails leaves the last number.", nil, nil)

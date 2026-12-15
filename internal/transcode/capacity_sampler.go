@@ -78,7 +78,7 @@ func (w *Worker) initCapacity() {
 	start, source := w.start()
 	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
 	if source == sourceDeclared {
-		declared, _ := declaredCPU()
+		declared, _ := declaredCPU(w.kernel().Allotment())
 		w.capacity.estimator.Declare(declared)
 	} else {
 		w.capacity.estimator.AllowUpTo(w.most())
@@ -86,9 +86,9 @@ func (w *Worker) initCapacity() {
 	w.capacity.estimator.AllowDownTo(w.least())
 	w.capacity.estimator.SetFirstGap(w.RiseGap)
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
-	if _, from := declaredCPU(); from == "" && w.kernel().Bound() == boundNone && w.Segments != nil && w.Log != nil {
+	if source == sourceAssumed && w.kernel().Bound() == boundNone && w.Segments != nil && w.Log != nil {
 		w.Log.Warn("transcode capacity is assumed from the processors", "cores", start,
-			"note", "no CPU limit or request is declared: set requests.cpu or limits.cpu on the worker pod, or worker.cores in reference cores, so admission counts what it was given and not half a shared node")
+			"note", "no CPU request is declared: set requests.cpu on the worker pod, or worker.cores in reference cores, so admission counts what it was given and not half a shared node")
 	}
 	if err := w.kernel().Readable(); err != nil {
 		w.capacity.unreadable = true
@@ -277,7 +277,13 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 		return learnSample{}, false
 	}
 	kernel := w.kernel()
-	sample := learnSample{At: now, Allotment: kernel.Allotment(), Quota: kernel.Bound() == boundQuota, Jobs: jobs, JobEnded: ended,
+	// A declared worker may use no more than its request, even on a larger node: price its jobs
+	// against that share, not the host's allotment.
+	allotment := kernel.Allotment()
+	if declared, _ := declaredCPU(allotment); declared > 0 {
+		allotment = declared
+	}
+	sample := learnSample{At: now, Allotment: allotment, Quota: kernel.Bound() == boundQuota, Jobs: jobs, JobEnded: ended,
 		Extraction: mediatool.Extracting(speedWindow * time.Second), Unreadable: w.capacity.unreadable}
 	if !sample.Unreadable {
 		var err error

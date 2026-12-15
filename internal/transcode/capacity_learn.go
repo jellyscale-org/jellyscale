@@ -129,7 +129,7 @@ type capacityEstimator struct {
 	source string
 	// moved is whether a sample has moved the figure, and settled whether one with no extraction in its window has:
 	// only a figure that has not been settled is lowered beside an extraction. lowerOnly says a declared figure may
-	// be lowered by jobs but never raised by them; declared is the figure an idle gap may return up to.
+	// be lowered by jobs but never raised by them; declared is the pod's request, an upper bound for a timed rise.
 	moved, settled, lowerOnly bool
 	declared                  float64
 
@@ -160,11 +160,11 @@ func (e *capacityEstimator) AllowUpTo(most float64) {
 }
 
 // Declare makes the figure a pod's declared CPU capacity: jobs may only lower it, and an idle gap may
-// return it to at most declared, never to a figure jobs never confirmed.
+// return it to the calibrated start, never to a figure jobs never confirmed.
 func (e *capacityEstimator) Declare(declared float64) {
 	e.lowerOnly, e.declared = true, declared
 	e.most = e.figure
-	e.high = declared
+	e.high = e.start
 }
 
 // Restart moves the start to what a later probe found, and the floor with it: up only, unless first, the first probe
@@ -182,7 +182,9 @@ func (e *capacityEstimator) Restart(start, floor float64, first bool) {
 		e.high = max(e.high, start)
 	}
 	if e.lowerOnly {
-		e.high = e.declared
+		// A first reprobe after a failed start probe has just set high to its calibrated start; keep it.
+		// Otherwise a reprobe may rise toward the request, but never past what the pod declared.
+		e.high = min(e.high, e.declared)
 	}
 }
 

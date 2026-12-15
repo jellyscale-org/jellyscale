@@ -1,43 +1,42 @@
 package transcode
 
 import (
+	"math"
 	"os"
 	"strconv"
 	"strings"
 )
 
-// The Downward API writes the pod's declared CPU into these, as the reference
-// manifest does. cpu.weight is a proportional share of a contended node, not an
-// allotment, so it is never read as a capacity figure.
-const (
-	cpuLimitEnv   = "JELLYSCALE_CPU_LIMIT"
-	cpuRequestEnv = "JELLYSCALE_CPU_REQUEST"
-)
+// The Downward API writes the pod's CPU request into this, as the reference
+// manifest does. A CPU limit is deliberately not read: the kubelet fills an
+// absent limit with the node's allocatable CPU, which is not what the pod was
+// given, and with divisor 1 it rounds a fractional request up to whole cores.
+const cpuRequestEnv = "JELLYSCALE_CPU_REQUEST"
 
-// declaredCPU is what Kubernetes gave the worker: its CPU limit when set, else
-// its CPU request, in cores. from says which declared it; 0 and "" when neither
-// is set, where the worker keeps the conservative start from its processors.
-func declaredCPU() (cores float64, from string) {
-	for _, env := range []struct{ name, from string }{{cpuLimitEnv, "limit"}, {cpuRequestEnv, "request"}} {
-		if cores, ok := parseCPU(os.Getenv(env.name)); ok {
-			return cores, env.from
-		}
+// maxDeclaredCores bounds a malformed declaration before it reaches a row or int(math.Ceil).
+const maxDeclaredCores = 1 << 20
+
+// declaredCPU is what Kubernetes guarantees the worker: its CPU request, in
+// cores, never more than the CPUs the process may use. from is "request" or ""
+// when nothing valid is declared, where the worker keeps its conservative start.
+func declaredCPU(allotment float64) (cores float64, from string) {
+	if cores, ok := parseCPU(os.Getenv(cpuRequestEnv)); ok {
+		return min(cores, allotment), "request"
 	}
 	return 0, ""
 }
 
-// parseCPU reads a Downward API CPU value: whole or fractional cores, or milliCPU
-// ("500m"). A divisor of 1 makes requests under a core read as 1, so whole cores
-// are what the manifest declares.
+// parseCPU reads a Downward API value written with divisor 1m: "1500" is 1.5
+// cores. The quantity form "1500m" is accepted for an operator writing it by hand.
 func parseCPU(value string) (float64, bool) {
-	value = strings.TrimSpace(value)
-	milli := strings.HasSuffix(value, "m")
-	cores, err := strconv.ParseFloat(strings.TrimSuffix(value, "m"), 64)
-	if err != nil || cores <= 0 {
+	millicores, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(value), "m"), 64)
+	if err != nil {
 		return 0, false
 	}
-	if milli {
-		cores /= 1000
+	cores := millicores / 1000
+	// Kubernetes cannot express CPU finer than 1m, so anything smaller is an underflow.
+	if math.IsNaN(cores) || math.IsInf(cores, 0) || cores < 0.001 || cores > maxDeclaredCores {
+		return 0, false
 	}
 	return cores, true
 }

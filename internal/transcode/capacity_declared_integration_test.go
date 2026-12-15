@@ -3,18 +3,18 @@
 package transcode
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	playback "jellyscale/internal/spec"
 )
 
-// A pod that requests 2 CPUs on a host with 12 runs its worker at 2 declared cores: not half the processors,
+// A pod that requests 2000m on a host with 12 runs its worker at 2 declared cores: not half the processors,
 // not the whole CPU set. The refusal split is unchanged: machines-too-slow only where no worker or pair could
 // ever hold the play, machines-busy where a capable pair has no room now.
 func TestAWorkerWithTwoDeclaredCoresOnALargerHostStartsAtTwo(t *testing.T) {
-	t.Setenv(cpuLimitEnv, "")
-	t.Setenv(cpuRequestEnv, "2")
+	t.Setenv(cpuRequestEnv, "2000")
 	r := newRig(t, nil)
 	w, _ := r.learner(t, &fakeKernel{cpus: 12}, nil)
 	waitFor(t, "the worker's row to carry its declared capacity", 30*time.Second, func() bool {
@@ -41,5 +41,66 @@ func TestAWorkerWithTwoDeclaredCoresOnALargerHostStartsAtTwo(t *testing.T) {
 	r.exec(t, "DELETE FROM transcode_jobs WHERE id = $1", busy)
 	if reason, text := r.refusal(t, spec, "device"); reason != "" {
 		t.Errorf("the play stayed refused once the room returned (%s): %s", reason, text)
+	}
+}
+
+// claimIn, not just admissionGuard: removing the guard from claimIn lets a pressured request-only
+// worker take a queued job, which fails this test. A worker whose CPUs are reserved by a cgroup
+// limit (no Downward API request) keeps the old claim rule.
+func TestTheClaimGuardSkipsARequestOnlyWorkerWithWantedCPUs(t *testing.T) {
+	r := newRig(t, nil)
+	spec := r.costSpec(t, "sdr1080") // 0.8 cores, well within a 2-core worker.
+	kernel := &fakeKernel{cpus: 12}
+	w := &Worker{Pool: r.pool, ID: "w", Kernel: kernel, Log: r.log, QueueTimeout: 5 * time.Second}
+	r.addNode(t, w.ID, 2, playback.OutputVersion)
+
+	liveAt := func(speed float64) map[int64]liveJob {
+		if speed == 0 {
+			return nil
+		}
+		now := time.Now()
+		return map[int64]liveJob{1: {cost: 0.8, progress: &progress{
+			now: func() time.Time { return now }, began: now.Add(-2 * time.Second),
+			samples: []sample{{0, 0}, {speed * 2, 2}},
+		}}}
+	}
+	setLive := func(jobs map[int64]liveJob) {
+		w.liveMu.Lock()
+		w.live = jobs
+		w.liveMu.Unlock()
+	}
+	// Each case starts from one queued job and no in-memory job; a claim that happens is put back.
+	claim := func(pressure float64, psi bool, speed float64) bool {
+		t.Helper()
+		kernel.pressure, kernel.pressureOK = pressure, psi
+		setLive(liveAt(speed))
+		id := r.addJob(t, spec, "queued", "", false, 0)
+		job, ok, err := w.claimIn(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok && job.ID != id {
+			t.Fatalf("claimed job %d, want the queued %d", job.ID, id)
+		}
+		r.exec(t, "DELETE FROM transcode_jobs WHERE id = $1", id)
+		setLive(nil)
+		return ok
+	}
+
+	t.Setenv(cpuRequestEnv, "2000")
+	if claim(20, true, 0) {
+		t.Error("a request-only worker claimed under PSI some avg10 of 20")
+	}
+	if claim(5, true, 0.5) {
+		t.Error("a request-only worker claimed with a job at 0.5x while PSI was below the limit")
+	}
+	if !claim(5, true, 1.5) {
+		t.Error("a request-only worker with room did not claim")
+	}
+	// No declaration: a CPU-limited worker from its cgroup is not guarded by PSI or job speeds.
+	t.Setenv(cpuRequestEnv, "")
+	kernel.bound, kernel.cpus = boundQuota, 2
+	if !claim(20, true, 0.5) {
+		t.Error("a CPU-limited worker with no request was guarded")
 	}
 }

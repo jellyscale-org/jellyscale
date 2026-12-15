@@ -37,20 +37,15 @@ spec:
                 secretKeyRef:
                   name: jellyscale-db-app
                   key: password
-            # What the pod was given, so the worker counts that and not the host's CPUs: the limit wins, else
-            # the request. A divisor of 1 gives whole cores, which the manifest declares.
-            - name: JELLYSCALE_CPU_LIMIT
-              valueFrom:
-                resourceFieldRef:
-                  containerName: jellyscale
-                  resource: limits.cpu
-                  divisor: 1
+            # The request is the share the kubelet reserves and, when set without a request,
+            # what Kubernetes copies a limit into. A limit is not read: kubelet fills an absent
+            # limit with the node's allocatable CPU. Divisor 1m keeps fractional requests exact.
             - name: JELLYSCALE_CPU_REQUEST
               valueFrom:
                 resourceFieldRef:
                   containerName: jellyscale
                   resource: requests.cpu
-                  divisor: 1
+                  divisor: 1m
           # Whole CPUs, request equal to limit, for CPU and memory alike: the pod is
           # Guaranteed, so a static CPU manager gives it CPUs of its own.
           resources:
