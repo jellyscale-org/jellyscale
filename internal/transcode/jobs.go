@@ -376,6 +376,9 @@ type Reservation struct {
 	// UserID and DeviceID name whose own jobs do not count as busy (empty
 	// DeviceID when each playback counts on its own).
 	UserID, DeviceID string
+	// GraceUntil is the absolute end of the lockless-worker grace shared by one
+	// Play decision. Zero starts a fresh grace of AdmissionGrace.
+	GraceUntil time.Time
 }
 
 // judgeInTx evaluates cluster workers, remembered failures, and capacity for
@@ -456,7 +459,10 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 	if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
 		return admission, err
 	}
-	deadline := time.Now().Add(liveTiming("grace"))
+	deadline := req.GraceUntil
+	if deadline.IsZero() {
+		deadline = time.Now().Add(liveTiming("grace"))
+	}
 	for {
 		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
@@ -532,16 +538,31 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
 			return admission, nil
 		case workers == 0:
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion)
 			tx.Rollback(ctx) //nolint:errcheck
+			if joinErr != nil {
+				return admission, joinErr
+			}
 			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
+			admission.Joining = joiningNow
 			return admission, nil
 		case versionWorkers == 0:
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion)
 			tx.Rollback(ctx) //nolint:errcheck
+			if joinErr != nil {
+				return admission, joinErr
+			}
 			admission.Reason = playback.NoWorkerOfThisOutputVersion
 			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
+			admission.Joining = joiningNow
 			return admission, nil
 		case judged.Reason != "":
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion)
 			tx.Rollback(ctx) //nolint:errcheck
+			if joinErr != nil {
+				return admission, joinErr
+			}
+			judged.Joining = joiningNow
 			return judged, nil
 		}
 		alreadyMade := false
@@ -585,6 +606,11 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 	}
 }
 
+// AdmissionGrace is how long one admission look waits for a worker's liveness
+// lock to be retaken. A Play decision shares one deadline of this length, so
+// only its first look can wait at all.
+func AdmissionGrace() time.Duration { return liveTiming("grace") }
+
 // AdmitAt is Admit for a play that starts at segment start: a live job is
 // joined only if it serves that segment, as the play's first request would join
 // it; otherwise the play needs room of its own.
@@ -607,7 +633,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	}
 	// A refusal that rests on a worker whose lock is gone is looked at again for
 	// a grace: it is either taking its lock again, or never will.
-	deadline := time.Now().Add(liveTiming("grace"))
+	deadline := time.Now().Add(AdmissionGrace())
 	for {
 		// One snapshot for the live-job check and the count of cores: a replacement queued between two reads
 		// would be seen by the second and not the first, and refuse its own spec for the cores it will take.
@@ -620,10 +646,19 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 			return admission, err // A live job is joined, whatever failed before.
 		}
 		judged, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job)
-		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 		if err != nil {
+			tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 			return admission, err
 		}
+		var joiningNow bool
+		if failure == nil && (workers == 0 || judged.Text != "" || versionWorkers == 0) {
+			joiningNow, err = joining(ctx, tx, hash, playback.OutputVersion)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+		}
+		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 		if failure == nil && (workers == 0 || judged.Text != "") && lockless > 0 && time.Now().Before(deadline) {
 			select {
 			case <-ctx.Done():
@@ -639,16 +674,16 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		switch {
 		case failure != nil:
 			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
-			return admission, nil
 		case workers == 0:
 			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
-			return admission, nil
 		case versionWorkers > 0:
-			return judged, nil
+			admission = judged
+		default:
+			// A job would wait for a worker of this output version and fail.
+			admission.Reason = playback.NoWorkerOfThisOutputVersion
+			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
 		}
-		// A job would wait for a worker of this output version and fail.
-		admission.Reason = playback.NoWorkerOfThisOutputVersion
-		admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
+		admission.Joining = joiningNow && admission.Reason != ""
 		return admission, nil
 	}
 }

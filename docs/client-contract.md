@@ -24,7 +24,7 @@ Generated documentation of the published contract: every reason, action and oper
 | invalid-range | 416 | update-app | The range asked for is not in the file. Content-Range gives the file's size. |
 | invalid-request | 400 | update-app | The app sent a value this server won't accept as sent. |
 | list-changed | 400 | reload | The list's order changed since this cursor was given. Read the list again from its start. |
-| machines-busy | 503 | retry | Every machine that converts films is busy. Try again in a few minutes, or play a version that needs no converting. |
+| machines-busy | 503 | retry | Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting. |
 | machines-too-slow | 422 | choose-another | No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one. |
 | no-access | 302 | ask-operator | This person may not use jellyscale. The person who runs it can let them in. |
 | not-offered | 404 | ask-operator | Under /api, this release doesn't offer that operation or method, or this part of the server doesn't serve it: an address that sends /api/stream/ and the rest of /api to the same part is set up wrong. |

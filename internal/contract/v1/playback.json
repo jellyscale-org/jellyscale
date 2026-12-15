@@ -117,7 +117,7 @@
       "status": 503,
       "action": "retry",
       "owner": "Playback",
-      "meaning": "Every machine that converts films is busy. Try again in a few minutes, or play a version that needs no converting.",
+      "meaning": "Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting.",
       "example": {
         "service": "jellyscale",
         "reason": "machines-busy",
