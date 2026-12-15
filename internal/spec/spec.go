@@ -14,7 +14,7 @@ import (
 // hash includes them: bump OutputVersion with any change to the ffmpeg
 // settings, and old segments simply stop being found.
 const (
-	OutputVersion  = 13
+	OutputVersion  = 14
 	SegmentSeconds = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
@@ -235,7 +235,16 @@ type Spec struct {
 	// Copied is the hash of the copy a fallback goes on from, whose stored segments a player is sent before the
 	// fallback's own. No part of the hash; "" in a fallback recorded before it was.
 	Copied string `json:",omitempty"`
+	// Prepared marks the 1080p SDR rendition made ahead of any viewer for a library that asked for it, encoded
+	// with PreparedPreset and PreparedCRF in place of a live re-encode's: the bytes differ, so it is part of the hash.
+	Prepared bool `json:",omitempty"`
 }
+
+// PreparedPreset and PreparedCRF are the x264 preset and CRF of a prepared rendition, which no viewer waits on.
+const (
+	PreparedPreset = "faster"
+	PreparedCRF    = "20"
+)
 
 // NewSpec turns validated parameters into the output they ask for.
 func NewSpec(item string, p Params, source Source) (Spec, error) {
@@ -366,6 +375,9 @@ func (s Spec) Hash() string {
 	}
 	if s.AudioEncode != "" {
 		text += fmt.Sprintf("|aenc%s%d", s.AudioEncode, s.AudioEncodeChannels)
+	}
+	if s.Prepared {
+		text += "|prepared"
 	}
 	sum := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", sum[:16])

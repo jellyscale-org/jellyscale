@@ -277,6 +277,7 @@ func (deploy *rig) scan() {
 				cores:      deploy.opts.workerCores,
 				maxProcs:   deploy.opts.maxProcs,
 				ffmpegRate: deploy.opts.ffmpegRate,
+				sweepEvery: deploy.opts.sweepEvery,
 			}, true)
 		} else {
 			proc := servertest.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))

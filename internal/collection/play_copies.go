@@ -78,6 +78,56 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	return copies, checking, err
 }
 
+// KeptCopy is the copy a version plays from, with the version's length.
+type KeptCopy struct {
+	Copy
+	LengthMs *int64
+}
+
+// CopiesIn are the copies that read versions play from, the earliest added present copy of each as Play takes it,
+// where that copy is kept in one of the locations.
+func CopiesIn(ctx context.Context, pool *pgxpool.Pool, locations []string) ([]KeptCopy, error) {
+	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size,
+			COALESCE(container, ''), COALESCE(start_ms, 0), tracks, length_ms
+		FROM (SELECT DISTINCT ON (reading_id) * FROM checked_sources WHERE state = 'present' AND reading_state = 'read'
+			ORDER BY reading_id, added_at, id) AS played
+		WHERE location = ANY($1) ORDER BY added_at, id`, locations)
+	if err != nil {
+		return nil, err
+	}
+	var copies []KeptCopy
+	var found KeptCopy
+	var tracks []byte
+	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size,
+		&found.Container, &found.StartMs, &tracks, &found.LengthMs}, func() error {
+		each := found
+		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
+			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
+			return nil
+		}
+		copies = append(copies, each)
+		return nil
+	})
+	return copies, err
+}
+
+// PictureLength is what a re-encode of the version is cut over: where its picture starts and how long it is, in
+// ticks on the file's clock. measured says the reading measured them from the packets; otherwise the length is
+// what the picture, else the version, says (0 when neither does). overLimit is as PictureEnd's.
+func PictureLength(ctx context.Context, pool *pgxpool.Pool, versionID string, picture *media.Picture, versionLengthMs *int64) (start, length int64, measured, overLimit bool, err error) {
+	start, end, measured, overLimit, err := PictureEnd(ctx, pool, versionID)
+	if err != nil || measured {
+		return start, end - start, measured, overLimit, err
+	}
+	switch {
+	case picture != nil && picture.LengthMs > 0:
+		length = picture.LengthMs * 10_000
+	case versionLengthMs != nil:
+		length = *versionLengthMs * 10_000
+	}
+	return start, length, false, overLimit, nil
+}
+
 // KeyframeIndex is a version's keyframe index, in ticks on its own clock, and
 // where its picture ends on the same clock: none when its file has no index that
 // was read.

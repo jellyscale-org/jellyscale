@@ -12,7 +12,7 @@ $$;
 GRANT USAGE ON SCHEMA public TO jellyscale_scaler;
 
 GRANT SELECT (cores, slots, seen_at) ON transcode_nodes TO jellyscale_scaler;
-GRANT SELECT (cost, state, created_at, lease_expires_at, spec_hash, slow_cause) ON transcode_jobs TO jellyscale_scaler;
+GRANT SELECT (cost, state, created_at, lease_expires_at, spec_hash, slow_cause, prepare) ON transcode_jobs TO jellyscale_scaler;
 GRANT SELECT (id, ended_at, behind_warned_at) ON playbacks TO jellyscale_scaler;
 GRANT SELECT (spec_hash, play_session_id) ON transcode_viewers TO jellyscale_scaler;
 GRANT SELECT (slow_cause, slow_at) ON spec_generations TO jellyscale_scaler;

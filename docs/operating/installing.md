@@ -66,6 +66,10 @@ A worker takes transcodes up to two budgets it reads at its start and logs as `t
 | `worker.memory` | The worker's memory in whole MiB, less 800 MiB it keeps for subtitle, picture and chapter jobs. | Its container memory limit, less the same 800 MiB. With no limit either, 0. |
 | `worker.scratch` | The scratch space its transcodes may hold, in whole MiB. | The space free in `/tmp` at its start. |
 
+`made.budget` is the made location's storage budget in whole MiB above 0; unset, the sweep removes made pieces only by age, and **it is required whenever any films location sets `prepare`** so preparation never fills the made location unboundedly.
+
+`location.<name>.prepare = 1080p` is optional, on a films location only (and requires `made.budget`): its 4K and HDR films are made ahead, one at a time on a worker that is otherwise idle, as 1080p SDR renditions that a phone, browser or TV then plays without a re-encode while it waits. A rendition is kept 30 days from when it was made or last played, and counts in the made location's store like everything made; one removed by 30-day expiry or budget eviction is not re-prepared while unwatched, and is prepared again only when a Play asks for it or the film file changes. When the next due film's bitrate ceiling does not fit inside `made.budget`, the worker logs a warning with `due_waiting_behind` and waits for room to free. Unset, nothing is prepared. The film files are never written.
+
 `worker.cores` is optional: what the worker holds, in reference cores (one saturated logical CPU of the reference machine), such as `2.5`. Set below the CPUs the worker may use, it is counted as written and the start-up probe does not run; unset, the worker counts its CPUs at the speed it probes them. Set it for a worker that is never idle for a minute, whose start reading load beside it may have made slow.
 
 A 4K re-encode needs 1.9 GiB of memory, so the 4 Gi limit above holds one 4K and one 1080p re-encode at once. A budget of 0 holds nothing: the worker takes no transcode and logs an error, so a worker with no memory limit (on bare metal, say) needs `worker.memory`. Workers that share one filesystem each count its whole free space, so each must set `worker.scratch` to its share.
@@ -76,7 +80,7 @@ To give workers cores of their own on Kubernetes, run each worker's node with th
 
 Use the `Recreate` strategy: an upgrade that changes the database needs every old pod stopped first. Films playing then stop, and the apps play them again from where the viewer was.
 
-This release adds database migration 31, which only adds the playback failure trace table, and migration 32, which only adds the worker's GPU decode profile column: no schema is removed or changed, so older releases keep working against a migrated database — but they neither write nor delete failure records, so during a rollback those records wait until a new pod runs again, and a row a release before migration 32 creates advertises no GPU profiles and prices every job on the CPU. An older release's upsert does not name the new column, so a worker ID reused with profiles from the newer release keeps advertising them until that row is deleted; use a fresh ID on rollback if the old price is wanted. Neither needs a stop-first upgrade for the schema's sake, though the `Recreate` strategy above still applies to upgrades that change the database in a later release. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
+Database migration 35 (prepared renditions) raises `minimum_revision` to 35, so no older release starts against the upgraded database, and requires every old pod stopped first: `minimum_revision` is checked only at start, so an already-running old worker or sweep is not stopped by that check and must be stopped before applying the new image (see [Deploy](#deploy) below). The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
 
 ## Metrics
 
@@ -313,7 +317,7 @@ These manifests don't serve Octave Web. To serve it, run your Octave Web release
    for role in api worker stream; do kubectl -n jellyscale rollout status deploy/jellyscale-$role --timeout=10m; done
    ```
 
-To upgrade, stop every old pod first, then apply the new image. `Recreate` stops only a Deployment's own old pods, so applying while another role's old pods still run would let a new `api` pod migrate the database under them, and migration 26 makes older releases refuse a database it has upgraded (see [Roles](#roles)):
+To upgrade, stop every old pod first, then apply the new image. `Recreate` stops only a Deployment's own old pods, so applying while another role's old pods still run would let a new `api` pod migrate the database under them; migrations 26, 29 and 35 raise `minimum_revision` so older releases refuse the upgraded database at start, but an already-running old pod is not stopped by that check (see [Roles](#roles)):
 
 ```sh
 kubectl -n jellyscale scale deployment/jellyscale-api deployment/jellyscale-worker deployment/jellyscale-stream --replicas=0

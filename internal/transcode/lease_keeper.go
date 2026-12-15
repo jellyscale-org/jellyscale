@@ -615,7 +615,7 @@ func (k *leaseKeeper) closeConn(conn **pgx.Conn) {
 // renewTranscodes extends transcode jobs' leases and stores their measured speed
 // for GET /Sessions; a paused job keeps the speed it had, since it is idle by
 // design. It gives, for each job still the worker's, whether a viewer has asked
-// for its spec lately.
+// for its spec lately; a prepared rendition's job is wanted with none.
 func (k *leaseKeeper) renewTranscodes(ctx context.Context, q queryer, jobs []*leasedJob, skipLocked bool) (map[leaseID]bool, error) {
 	w := k.w
 	ids, speeds, causes := make([]int64, len(jobs)), make([]float64, len(jobs)), make([]string, len(jobs))
@@ -637,7 +637,7 @@ func (k *leaseKeeper) renewTranscodes(ctx context.Context, q queryer, jobs []*le
 			WHERE id = ANY($1::bigint[]) AND worker = $2 AND state = 'running' AND lease_expires_at > now() AND `+registeredAs("$2")+`
 			`+lockClause(skipLocked)+`) mine, unnest($1::bigint[], $5::float8[], $6::text[]) AS s(id, speed, cause)
 		WHERE j.id = mine.id AND s.id = mine.id
-		RETURNING j.id, EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
+		RETURNING j.id, j.prepare OR EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
 			AND v.last_seen_at > now() - make_interval(secs => $4))`,
 		pgx.QueryExecModeExec, ids, w.ID, w.lease().Seconds(), w.idle().Seconds(), speeds, causes)
 	if err != nil {

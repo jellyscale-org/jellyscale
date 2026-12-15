@@ -94,6 +94,11 @@ type Worker struct {
 	NoAssetSweep bool
 	// Retention is how long a spec's segments stay after its last request.
 	Retention time.Duration
+	// PreparedKeep is how long a prepared rendition stays after it was made or last selected; zero is 30 days.
+	PreparedKeep time.Duration
+	// Prepare names the films locations whose 4K and HDR versions are prepared ahead as 1080p SDR renditions
+	// (prepared.go); none by default.
+	Prepare []string
 	// Budget is the most bytes the transcode store may hold, and 0 is no budget
 	// (sweep.go). SweepEvery is the sweep period; zero is a minute.
 	Budget     int64
@@ -250,6 +255,9 @@ type claimed struct {
 	// Helper says the job is a helper (helpers.go): it belongs to all the
 	// spec's viewers, and its limit follows the furthest of them.
 	Helper bool
+	// Prepare says the job makes a prepared rendition (prepared.go). It is a helper no viewer bounds: it runs to the
+	// film's end at the lowest priority, and gives way to every viewer's job as a helper does.
+	Prepare bool
 	// lockEpoch is the worker's liveness-lock epoch when the job began, so a
 	// stall can tell a worker that held its lock throughout from one that lost
 	// it while its job went on.
@@ -388,9 +396,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, memory, scratch := w.holding()
+	local, copies, memory, scratch, live := w.holding()
 	mine.free[w.ID] = min(mine.free[w.ID], mine.cores[w.ID]-local)
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
+	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	for _, n := range nodes {
 		if n.ID == w.ID {
@@ -406,7 +415,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// one who has goes before any helper. A job of another output version is not
 	// here, as if it were not there; one that does not fit is left for a worker
 	// that has the cores, and a later one that fits goes first.
-	sort.SliceStable(jobs, func(i, j int) bool { return !jobs[i].Helper && jobs[j].Helper })
+	// A prepared rendition waits behind the helpers too: no viewer waits on it.
+	sort.SliceStable(jobs, func(i, j int) bool {
+		return !jobs[i].Helper && jobs[j].Helper || jobs[i].Helper == jobs[j].Helper && !jobs[i].Prepare && jobs[j].Prepare
+	})
 	for _, queued := range jobs {
 		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
@@ -425,9 +437,15 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))
 					AND q.memory <= $8 AND q.scratch <= $9))
-			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction,
+				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
+				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+						AND q.created_at > now() - make_interval(secs => $4)
+						AND (q.cost IS NULL OR q.cost <= $6 OR q.cost * $7 <= $6)
+						AND q.memory <= $8 AND q.scratch <= $9)))
+			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction,
 			budgetMemory, budgetScratch).
-			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion)
+			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // Another worker took it first.
 		}
@@ -473,6 +491,16 @@ func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob) *
 // room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers
 // (D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
+	if queued.Prepare {
+		if !mine.fits(w.ID, queued) {
+			return false
+		}
+		// A prepare job runs only on an idle worker: if placing queued viewer
+		// jobs (reserved included) or helpers uses this worker, leave it for them.
+		others := newLedger(nodes, jobs, func(capJob) bool { return true })
+		others.placeQueued(jobs, func(j capJob) bool { return !j.Prepare })
+		return others.fits(w.ID, queued)
+	}
 	reserved := w.reservedLedger(nodes, jobs, queued)
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
 		return true
@@ -521,7 +549,7 @@ func (w *Worker) failUndecodable(ctx context.Context, id int64, cause error) {
 // cancelled or replaced keeps that state.
 func (w *Worker) run(ctx context.Context, job claimed) {
 	log := w.Log.With("job", job.ID, "worker", w.ID, "spec", job.Hash, "item", job.Spec.Item, "source", job.Spec.Source, "start", job.Start)
-	log.Info("transcode started", "state", "active", "copy", job.Spec.Copy, "helper", job.Helper, "output_version", job.outputVersion())
+	log.Info("transcode started", "state", "active", "copy", job.Spec.Copy, "helper", job.Helper, "prepare", job.Prepare, "output_version", job.outputVersion())
 	// A helper cancelled for a new viewer (preemptHelper) renews at once, so it
 	// gives its cores back now rather than at its next heartbeat. The first
 	// renewal is at once too, for a cancel that came before the job listened (a
@@ -544,6 +572,8 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	err := w.encode(ctx, job, log)
 	// Read before cause: the keeper may have cancelled ctx on seeing the row cancelled.
 	left := errors.Is(err, errHelperLeft)
+	var stalled *stallFault
+	starved := job.Prepare && errors.As(err, &stalled)
 	err = cause(ctx, err)
 	if errors.Is(err, errNoViewer) {
 		// Nobody watches: the slot is given back and the job is no failure.
@@ -568,9 +598,18 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		state = "cancelled"
 		jobsEnded.WithLabelValues(resultHelperLeft).Inc()
 		log.Info("transcode ended", "reason", resultHelperLeft, "elapsed", time.Since(began).Round(time.Millisecond))
+	case starved:
+		// A prepared rendition runs at the lowest priority, so the viewers' jobs beside it may take every core it
+		// had: a stall is no evidence of the film or the machine. What it stored stays, and the next pass goes on.
+		state, reason = "cancelled", "the viewers' jobs beside it took its cores"
+		jobsEnded.WithLabelValues("interrupted").Inc()
+		log.Info("transcode interrupted", "reason", reason)
 	case err == nil:
 		jobsEnded.WithLabelValues("done").Inc()
 		log.Info("transcode ended", "elapsed", time.Since(began).Round(time.Millisecond))
+		if job.Prepare {
+			log.Info("a prepare job reached the film's end; Play selects its rendition in place of a re-encode while it is kept")
+		}
 	default:
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
@@ -616,6 +655,9 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		if err := rememberCopyFailure(finish, w.Pool, job, reason); err != nil {
 			log.Error("remembering a film's failure failed", "error", err)
 		}
+	}
+	if job.Prepare && state == "failed" {
+		w.preparationFailed(finish, job, reason, log)
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
 }
@@ -823,8 +865,18 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	// limit is the first segment this job may not store yet. It, and the lead
 	// state beside it, outlive one ffmpeg: a job goes on into the next chunk
 	// with a new one.
+	prepareLimit := func(from int) int {
+		// Keep a prepare job's scratch within the priced scratch budget (at most
+		// defaultLead = 60 s ahead of the next unuploaded segment, inside the 90 s
+		// price), leaving at least two segments of headroom so segment `from`
+		// finishes before ffmpeg pauses on `(limit-1).m4s`.
+		return min(max(limitFor(layout, from, min(w.lead(), defaultLead)), from+2), layout.Count())
+	}
 	limit := limitFor(layout, job.Start, w.lead())
-	if job.Helper {
+	switch {
+	case job.Prepare:
+		limit = prepareLimit(job.Start)
+	case job.Helper:
 		// Ahead of its viewers, a helper is bounded by the furthest of them.
 		switch at, served, free, err := w.furthest(ctx, job, job.Start); {
 		case err == nil && free:
@@ -842,7 +894,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	// paused here.
 	unbounded := limit >= layout.Count()
 	limitAt := time.Now()
-	chunked, size := w.chunked(job), w.chunkSize()
+	chunked, size := w.chunked(job) && !job.Prepare, w.chunkSize()
 	// A track inside the film that is stored: a run that begins mid-film
 	// draws the cue showing at its cut from the stored file, read as a second
 	// input, and opens the film at its cut and no earlier. The read of the file
@@ -916,6 +968,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		if err != nil {
 			return err
 		}
+		if job.Prepare && !lowest(cmd) {
+			log.Warn("nice was not found, so this prepare job runs at the priority of the viewers' jobs; install coreutils on the worker")
+		}
 		// Stopped by hand below so the log says why. CommandContext's kill is the
 		// backstop, so no path leaves ffmpeg running.
 		var stderr tail
@@ -938,11 +993,77 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}()
 
 		// paused says whether ffmpeg is stopped at the limit.
+		// For a prepare job, a small guard goroutine also checks the scratch
+		// limit while upload() may be blocked on a slow made store, so pauseMu
+		// serializes pause/resume transitions and stopGuard joins it before kill.
+		var pauseMu sync.Mutex
 		paused := false
+		var atomicLimit atomic.Int64
+		atomicLimit.Store(int64(limit))
+		checkPreparePause := func() {
+			pauseMu.Lock()
+			defer pauseMu.Unlock()
+			lim := int(atomicLimit.Load())
+			wait := lim < layout.Count()
+			if wait {
+				_, err := os.Stat(filepath.Join(dir, strconv.Itoa(lim-1)+".m4s"))
+				wait = err == nil
+			}
+			switch {
+			case wait && !paused:
+				if err := pauseProcess(cmd.Process, true); err != nil {
+					if !errors.Is(err, os.ErrProcessDone) {
+						log.Warn("ffmpeg cannot be paused here, so this prepare job runs without a scratch limit", "error", err)
+						atomicLimit.Store(int64(layout.Count()))
+					}
+					return
+				}
+				paused = true
+				job.progress.pause(true)
+				log.Debug("pausing prepare ffmpeg at its scratch limit", "limit", lim)
+			case !wait && paused:
+				if err := pauseProcess(cmd.Process, false); err != nil {
+					if !errors.Is(err, os.ErrProcessDone) {
+						log.Error("resuming prepare ffmpeg failed", "error", err)
+					}
+					return
+				}
+				paused = false
+				job.progress.pause(false)
+				log.Debug("resuming prepare ffmpeg", "limit", lim)
+			}
+		}
+		var stopGuardOnce sync.Once
+		guardDone, guardExited := make(chan struct{}), make(chan struct{})
+		if job.Prepare && !unbounded {
+			go func() {
+				defer close(guardExited)
+				tick := time.NewTicker(50 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-guardDone:
+						return
+					case <-tick.C:
+						checkPreparePause()
+					}
+				}
+			}()
+		} else {
+			close(guardExited)
+		}
+		stopGuard := func() {
+			stopGuardOnce.Do(func() {
+				close(guardDone)
+				<-guardExited
+			})
+		}
+		defer stopGuard()
 		// chunkDone is set when the segment stored last ended a chunk another
 		// job has.
 		chunkDone := false
 		stop := func(reason string) {
+			stopGuard()
 			log.Info("stopping ffmpeg", "reason", reason)
 			cmd.Process.Kill() //nolint:errcheck
 			if feed != nil {
@@ -1008,12 +1129,22 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				w.noteMade(job, next)
 				next++
+				if job.Prepare {
+					limit = prepareLimit(next)
+					atomicLimit.Store(int64(limit))
+					if !unbounded {
+						checkPreparePause()
+					}
+				}
 				if estimatedEnd {
 					// The playlist lists segments the picture never reached: this
 					// is the film's own end, so nothing more is waited for.
 					return true, nil
 				}
-				if w.stored(ctx, job.Hash, job.Generation, next) {
+				// A prepare job writes through any segments a viewer or earlier restore left in
+				// the generation so every segment and init.mp4 are freshly written in one run
+				// and prepared_renditions.made advances without stopping on each stored piece.
+				if !job.Prepare && w.stored(ctx, job.Hash, job.Generation, next) {
 					return true, nil
 				}
 				// At a chunk start the same ffmpeg goes on unless another job has
@@ -1047,6 +1178,10 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		// slot is better given back than held for them.
 		gate := func() bool {
 			if unbounded {
+				return true
+			}
+			if job.Prepare {
+				checkPreparePause()
 				return true
 			}
 			// Segment limit-1 is made when it is in scratch (a copy: when its
@@ -1114,6 +1249,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				stop("the stored track could not be read")
 				return fromStore(source.AssetStoreURI, feed.cause())
 			case err := <-exited:
+				stopGuard()
 				if feed != nil && feed.cause() != nil {
 					return fromStore(source.AssetStoreURI, feed.cause())
 				}
@@ -1211,7 +1347,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 							source := w.countUnhelped(reasonOwnExtraction)
 							log.Warn("slow job beside its worker's own extraction", "reason", reasonOwnExtraction, "speed", speed, "worker", w.ID, "capacity", source)
 						}
-						if w.needsHelp(job) {
+						if !job.Prepare && w.needsHelp(job) {
 							reason, err := w.askForHelp(ctx, job, chunked, next, layout)
 							if err != nil && ctx.Err() == nil {
 								log.Warn("starting a helper job failed", "error", err)
@@ -1228,7 +1364,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						}
 					}
 				}
-				if paused {
+				if !job.Prepare && paused {
 					// A stopped ffmpeg makes no segment, which the stall check would read as a hang.
 					progressAt = time.Now()
 				}
@@ -1240,7 +1376,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					// is not retried: each retry would be another stall for the viewer.
 					now := time.Now()
 					counted, waiting, forHow, slowest := false, false, time.Duration(0), time.Duration(0)
-					if job.Spec.Level > 0 {
+					if job.Spec.Level > 0 && !job.Prepare {
 						// Only a re-encode made for a device is counted against a
 						// film at a place on the version's clock.
 						counted, waiting, forHow, slowest = w.stallEvidence(job, next, read, decode, orDefault(w.Stall, 30*time.Second), now)
@@ -1257,7 +1393,9 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						"last_progress_s", job.progress.filmSeconds(), "input_waiting", waiting,
 						"input_waiting_s", forHow.Round(time.Millisecond), "slowest_read_s", slowest.Round(time.Millisecond),
 						"counted", counted)
-					w.noteStall(ctx, job, next, counted, log)
+					if !job.Prepare {
+						w.noteStall(ctx, job, next, counted, log)
+					}
 					stop("ffmpeg has stalled")
 					return &stallFault{err: fmt.Errorf("ffmpeg made no segment in %s: %s", since.Round(time.Second), stderr.String())}
 				}
@@ -1541,6 +1679,9 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 func (w *Worker) recordSegment(ctx context.Context, job claimed, n int) (bool, error) {
 	tag, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET next_segment = $2
 		WHERE id = $1 AND worker = $3 AND state = 'running'`, job.ID, n+1, w.ID)
+	if err == nil && job.Prepare && tag.RowsAffected() > 0 {
+		err = recordPrepared(ctx, w.Pool, job, n)
+	}
 	if db.IsAway(err) || abortedForAnother(err) {
 		return false, fmt.Errorf("%w: recording the segment: %v", errWaiting, err)
 	}

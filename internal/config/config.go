@@ -24,6 +24,10 @@ type Config struct {
 	// the one for what the server makes; the others are for films.
 	Locations []Location
 	Made      string
+	// MadeBudget is the made location's storage budget in bytes, from
+	// made.budget (whole MiB); 0 where not set. Required when any films
+	// location sets prepare.
+	MadeBudget int64
 	// WorkerMemory and WorkerScratch are a worker's memory and scratch space in bytes, from worker.memory and
 	// worker.scratch (whole MiB); 0 where not set.
 	WorkerMemory, WorkerScratch int64
@@ -41,7 +45,7 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey})
 }
 
 // mebibytes is a key set as a whole number of MiB above 0.
@@ -169,6 +173,7 @@ func Read(path string) (Config, error) {
 		Identity:      identityFrom(values),
 		Locations:     locations,
 		Made:          values[madeKey],
+		MadeBudget:    bytesOf(values[madeBudgetKey]),
 		WorkerMemory:  bytesOf(values["worker.memory"]),
 		WorkerScratch: bytesOf(values["worker.scratch"]),
 		WorkerCores:   coresOf(values["worker.cores"]),

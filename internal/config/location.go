@@ -23,6 +23,9 @@ type Location struct {
 	Bucket   string
 	Region   string
 	Prefix   string
+	// Prepare is "1080p" for a films location whose 4K and HDR versions are prepared ahead as 1080p SDR
+	// renditions, and "" (the default) for one that has none.
+	Prepare string
 }
 
 // Credentials are the key pair of one object-storage location, which is sent
@@ -32,6 +35,7 @@ type Credentials struct{ AccessKeyID, SecretAccessKey string }
 const (
 	locationPrefix = "location."
 	madeKey        = "made.location"
+	madeBudgetKey  = "made.budget"
 )
 
 // locationAttributes are the settings a location has, in the order they are reported.
@@ -48,6 +52,7 @@ var locationAttributes = []struct {
 	{name: "bucket", kind: "s3", rule: "3 to 63 lowercase letters, digits, - or ., starting and ending with a letter or digit", valid: bucketName.MatchString},
 	{name: "region", kind: "s3", rule: "1 to 32 lowercase letters, digits or -", valid: regionName.MatchString},
 	{name: "prefix", kind: "s3", optional: true, rule: "parts joined by /, none empty, . or ..; no leading or trailing /", valid: validPrefix},
+	{name: "prepare", optional: true, rule: "1080p", valid: func(value string) bool { return value == "1080p" }},
 }
 
 var (
@@ -132,6 +137,7 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 		locations = append(locations, Location{
 			Name: name, Kind: kind, Path: values[prefix+"path"], Endpoint: values[prefix+"endpoint"],
 			Bucket: values[prefix+"bucket"], Region: values[prefix+"region"], Prefix: values[prefix+"prefix"],
+			Prepare: values[prefix+"prepare"],
 		})
 	}
 	line, set := seen[madeKey]
@@ -144,6 +150,16 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 		problems = append(problems, missing(madeKey, path))
 	case !slices.Contains(names, made):
 		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s must name a declared location.", madeKey, line, path))
+	}
+	if line, set := seen[locationPrefix+made+".prepare"]; set && made != "" {
+		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s applies only to a location for films, and %s is the made location.",
+			locationPrefix+made+".prepare", line, path, made))
+	}
+	if slices.ContainsFunc(locations, func(loc Location) bool { return loc.Name != made && loc.Prepare != "" }) {
+		if _, hasBudget := seen[madeBudgetKey]; !hasBudget {
+			problems = append(problems, fmt.Sprintf("Not started: setting %s is missing from %s (required when a films location sets prepare; set a whole number of MiB above 0).",
+				madeBudgetKey, path))
+		}
 	}
 	if !slices.ContainsFunc(names, func(name string) bool { return name != made }) {
 		problems = append(problems, noFilmsLocation)

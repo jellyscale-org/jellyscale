@@ -190,7 +190,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 		}
 	}
 	// A test's subtests share its database (ownDatabase), so a rig starts from no rows of an earlier one.
-	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images, spec_generations CASCADE")
+	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images, spec_generations, prepared_renditions CASCADE")
 	item := uuid.NewString()
 	r.user = uuid.NewString()
 	r.setMade(t, "file://"+dir)
