@@ -52,6 +52,7 @@ func (tl *sampleRun) failedRise(gap time.Duration) (refuted int, failed bool) {
 // `failedRises++` removed.
 func TestEachRefutedTimedRiseIsCountedSinceTheLastConfirmedOne(t *testing.T) {
 	tl := newSampleRun(4)
+	tl.confirmedStart()
 	tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 	if _, failed := tl.e.TakeFailedRise(); failed {
 		t.Fatal("the first lowering was a refuted rise")
@@ -77,6 +78,7 @@ func TestTwoConfirmingSamplesDoNotConfirmARiseAndThreeDo(t *testing.T) {
 		gap     time.Duration // The wait before the next rise.
 	}{{2, true, 10 * time.Minute}, {3, false, 5 * time.Minute}} {
 		tl := newSampleRun(4)
+		tl.confirmedStart()
 		tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 		tl.now = tl.now.Add(5 * time.Minute)
 		if !tl.e.Tick(tl.now) {
@@ -115,7 +117,10 @@ func TestATimedRiseWaitsOutAnExtractionBesideARunningJob(t *testing.T) {
 		name  string
 		start func(tl *sampleRun) // Leaves the figure lowered.
 	}{
-		{"a figure learned from clean samples", func(tl *sampleRun) { tl.feedJobs(7, starvedSample, jobAt(3.2, i5)) }},
+		{"a figure learned from clean samples", func(tl *sampleRun) {
+			tl.confirmedStart()
+			tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
+		}},
 		{"a figure lowered beside an extraction", func(tl *sampleRun) { tl.feed(7, besideExtraction(starvedSample, jobAt(3.2, i5))) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,6 +159,7 @@ func TestSamplesVoidForOtherReasonsDoNotHoldTheTimedRise(t *testing.T) {
 	paused := jobAt(3.2, i5)
 	paused.Paused = true
 	tl := newSampleRun(4)
+	tl.confirmedStart()
 	tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 	for range 120 { // 6 minutes, longer than the gap.
 		tl.feedJobs(1, starvedSample, paused)
