@@ -564,7 +564,7 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}
-			if err := recordViewer(ctx, tx, req.Viewer, hash, jobID, startSeg); err != nil {
+			if err := recordViewer(ctx, tx, req.Viewer, hash, jobID, -1); err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err
 			}

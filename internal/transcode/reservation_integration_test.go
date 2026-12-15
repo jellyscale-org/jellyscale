@@ -309,8 +309,8 @@ func TestReserveLeaseSurvivesQueueTimeoutRefreshesAndExpiresAtReserveTimeout(t *
 	if err != nil || a1.Reason != "" || a1.JobID == 0 {
 		t.Fatalf("first reserve = %+v, %v", a1, err)
 	}
-	if seg := r.count(t, "SELECT segment FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2", v1.PlaySessionID, first.Hash()); seg != 0 {
-		t.Errorf("owner viewer segment = %d, want 0", seg)
+	if seg := r.count(t, "SELECT segment FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2", v1.PlaySessionID, first.Hash()); seg != -1 {
+		t.Errorf("owner viewer segment before media fetch = %d, want -1", seg)
 	}
 
 	// Aging past the 6 s queueTimeout but inside the 30 s reserveTimeout keeps the reservation live.
