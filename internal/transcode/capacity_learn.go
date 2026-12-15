@@ -128,8 +128,10 @@ type capacityEstimator struct {
 	high   float64 // The highest figure jobs have confirmed, which a timed rise returns to.
 	source string
 	// moved is whether a sample has moved the figure, and settled whether one with no extraction in its window has:
-	// only a figure that has not been settled is lowered beside an extraction.
-	moved, settled bool
+	// only a figure that has not been settled is lowered beside an extraction. lowerOnly says a declared figure may
+	// be lowered by jobs but never raised by them; declared is the pod's request, an upper bound for a timed rise.
+	moved, settled, lowerOnly bool
+	declared                  float64
 
 	low, rise streak
 	confirmed int // Consecutive samples at or above 0.9 of the figure since a timed rise.
@@ -157,6 +159,14 @@ func (e *capacityEstimator) AllowUpTo(most float64) {
 	}
 }
 
+// Declare makes the figure a pod's declared CPU capacity: jobs may only lower it, and an idle gap may
+// return it to the calibrated start, never to a figure jobs never confirmed.
+func (e *capacityEstimator) Declare(declared float64) {
+	e.lowerOnly, e.declared = true, declared
+	e.most = e.figure
+	e.high = e.start
+}
+
 // Restart moves the start to what a later probe found, and the floor with it: up only, unless first, the first probe
 // that ran after the start's failed, which replaces a start counted at the reference speed either way. A figure nothing
 // has moved goes to the new start at once; a lowered one returns to it by time as it would to its start.
@@ -170,6 +180,11 @@ func (e *capacityEstimator) Restart(start, floor float64, first bool) {
 		e.figure, e.high = start, start
 	default:
 		e.high = max(e.high, start)
+	}
+	if e.lowerOnly {
+		// A first reprobe after a failed start probe has just set high to its calibrated start; keep it.
+		// Otherwise a reprobe may rise toward the request, but never past what the pod declared.
+		e.high = min(e.high, e.declared)
 	}
 }
 
@@ -399,6 +414,9 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 
 func (e *capacityEstimator) raise(least float64, at time.Time) {
 	e.rise.reset()
+	if e.lowerOnly {
+		return
+	}
 	figure := min(least, e.most)
 	if figure <= e.figure {
 		return

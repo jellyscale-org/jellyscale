@@ -63,7 +63,7 @@ type usage struct {
 func (w *Worker) initCapacity() {
 	// A worker that transcodes and counts its CPUs probes them once, before its row is written, so that admission never
 	// counts it at the reference speed it may not have.
-	if _, source := w.start(); source == sourceAssumed && w.Segments != nil {
+	if _, source := w.start(); (source == sourceAssumed || source == sourceDeclared) && w.Segments != nil {
 		w.capacity.probes, w.capacity.probedAt = true, time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 		w.capacity.probed, w.capacity.probeHow, w.capacity.probeErr = w.kernel().Probe(ctx)
@@ -77,10 +77,19 @@ func (w *Worker) initCapacity() {
 	}
 	start, source := w.start()
 	w.capacity.estimator = newCapacityEstimator(start, source, w.lease(), time.Now())
-	w.capacity.estimator.AllowUpTo(w.most())
+	if source == sourceDeclared {
+		declared, _ := declaredCPU(w.kernel().Allotment())
+		w.capacity.estimator.Declare(declared)
+	} else {
+		w.capacity.estimator.AllowUpTo(w.most())
+	}
 	w.capacity.estimator.AllowDownTo(w.least())
 	w.capacity.estimator.SetFirstGap(w.RiseGap)
 	w.capacity.held, w.capacity.source, w.capacity.logged = start, source, start
+	if source == sourceAssumed && w.kernel().Bound() == boundNone && w.Segments != nil && w.Log != nil {
+		w.Log.Warn("transcode capacity is assumed from the processors", "cores", start,
+			"note", "no CPU request is declared: set requests.cpu on the worker pod, or worker.cores in reference cores, so admission counts what it was given and not half a shared node")
+	}
 	if err := w.kernel().Readable(); err != nil {
 		w.capacity.unreadable = true
 		if w.Segments != nil && w.Log != nil {
@@ -268,7 +277,13 @@ func (w *Worker) sample(now time.Time) (learnSample, bool) {
 		return learnSample{}, false
 	}
 	kernel := w.kernel()
-	sample := learnSample{At: now, Allotment: kernel.Allotment(), Quota: kernel.Bound() == boundQuota, Jobs: jobs, JobEnded: ended,
+	// A declared worker may use no more than its request, even on a larger node: price its jobs
+	// against that share, not the host's allotment.
+	allotment := kernel.Allotment()
+	if declared, _ := declaredCPU(allotment); declared > 0 {
+		allotment = declared
+	}
+	sample := learnSample{At: now, Allotment: allotment, Quota: kernel.Bound() == boundQuota, Jobs: jobs, JobEnded: ended,
 		Extraction: mediatool.Extracting(speedWindow * time.Second), Unreadable: w.capacity.unreadable}
 	if !sample.Unreadable {
 		var err error

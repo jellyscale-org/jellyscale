@@ -37,6 +37,15 @@ spec:
                 secretKeyRef:
                   name: jellyscale-db-app
                   key: password
+            # The request is the share the kubelet reserves and, when set without a request,
+            # what Kubernetes copies a limit into. A limit is not read: kubelet fills an absent
+            # limit with the node's allocatable CPU. Divisor 1m keeps fractional requests exact.
+            - name: JELLYSCALE_CPU_REQUEST
+              valueFrom:
+                resourceFieldRef:
+                  containerName: jellyscale
+                  resource: requests.cpu
+                  divisor: 1m
           # Whole CPUs, request equal to limit, for CPU and memory alike: the pod is
           # Guaranteed, so a static CPU manager gives it CPUs of its own.
           resources:
