@@ -4,8 +4,9 @@
 # install keeps its two worker replicas with this file left out.
 #
 # KEDA's operator runs outside this namespace, so the Postgres host is a fully
-# qualified service name. The password stays in the secret CloudNativePG made
-# for the roles; no credential belongs in a ScaledObject.
+# qualified service name. KEDA logs in as jellyscale_scaler, the read-only role
+# in databaserole.yaml, never as the database owner; its password stays in the
+# secret CloudNativePG generated for that role.
 apiVersion: keda.sh/v1alpha1
 kind: TriggerAuthentication
 metadata:
@@ -13,7 +14,7 @@ metadata:
 spec:
   secretTargetRef:
     - parameter: password
-      name: jellyscale-db-app
+      name: jellyscale-scaler-password
       key: password
 ---
 apiVersion: keda.sh/v1alpha1
@@ -55,11 +56,12 @@ spec:
       metadata:
         host: jellyscale-db-rw.jellyscale.svc
         port: "5432"
-        userName: jellyscale
+        userName: jellyscale_scaler
         dbName: jellyscale
-        # The scaler has no CA-file parameter. This encrypts its connection but
-        # does not check the database's certificate; see the install docs.
-        sslmode: require
+        # Checks the database's certificate and name against the CA in the KEDA
+        # operator's PGSSLROOTCERT file: the scaler takes no CA of its own. Until
+        # the operator has that file the trigger fails; see the install docs.
+        sslmode: verify-full
         # The value is the number of workers wanted: the two warm replicas plus
         # one per worker's worth of demand. targetQueryValue 1 makes that the
         # HPA's desired replica count. Demand is in reference cores:

@@ -6,10 +6,13 @@
 #   components:
 #     - ../../components/autoscaling
 #
-# KEDA's PostgreSQL scaler reads the same Postgres the roles use: no extra
-# service, no metrics scraper and no cloud API. See docs/operating/installing.md.
+# KEDA's PostgreSQL scaler reads the same Postgres the roles use, as a read-only
+# role of its own: no extra service, no metrics scraper and no cloud API. The
+# role's column grants (scaler-grants.sql) and the CA KEDA checks the database
+# with are two steps of the operator's; see docs/operating/installing.md.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
 resources:
+  - databaserole.yaml
   - scaledobject.yaml
