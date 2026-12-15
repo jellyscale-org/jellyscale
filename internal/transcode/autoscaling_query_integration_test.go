@@ -4,11 +4,17 @@ package transcode
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"jellyscale/internal/dbtest"
+	"jellyscale/internal/testenv"
 )
 
 // scaleQuery is the folded query of the optional KEDA component. Reading the
@@ -81,5 +87,116 @@ func TestTheScalingQueryKeepsBusyWorkers(t *testing.T) {
 	exec(`DELETE FROM transcode_jobs`)
 	if got := workersWanted(); got != 2 {
 		t.Errorf("the same workers with no running jobs want %d replicas, want 2", got)
+	}
+}
+
+// KEDA logs in as jellyscale_scaler, never as the database owner. With only the
+// grants of scaler-grants.sql, on a database whose PUBLIC may neither connect nor
+// use the schema (CloudNativePG revokes CONNECT on the databases it makes), the
+// role runs the query and gets the warm floor; every column it holds is one the
+// query needs; and it can write nothing and read nothing else.
+func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
+	ctx := context.Background()
+	shared := testenv.DatabaseURL(t)
+	// Roles belong to the server, so this one is made before the test's database
+	// and dropped after the database's cleanup has removed its grants.
+	superuser(t, shared, "CREATE ROLE jellyscale_scaler LOGIN PASSWORD 'scaler'")
+	t.Cleanup(func() { superuser(t, shared, "DROP ROLE jellyscale_scaler") })
+	own := ownDatabase(t)
+
+	owner, err := pgx.Connect(ctx, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { owner.Close(ctx) })
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := owner.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec("DO $$ BEGIN EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database()); END $$")
+	exec("REVOKE USAGE ON SCHEMA public FROM PUBLIC")
+	grants, err := os.ReadFile("../../deploy/kustomize/components/autoscaling/scaler-grants.sql")
+	if err != nil {
+		t.Fatalf("read the scaler's grants: %v", err)
+	}
+	exec(string(grants))
+	exec(string(grants)) // The operator runs it again after upgrades.
+
+	config, err := pgx.ParseConfig(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.User, config.Password = "jellyscale_scaler", "scaler"
+	scaler, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("the scaler role cannot connect: %v", err)
+	}
+	t.Cleanup(func() { scaler.Close(ctx) })
+	query := scaleQuery(t)
+	var wanted float64
+	if err := scaler.QueryRow(ctx, query).Scan(&wanted); err != nil {
+		t.Fatalf("the scaler role cannot run the scaling query: %v", err)
+	}
+	if wanted != 2 {
+		t.Errorf("an idle install wants %v workers as the scaler role, want the warm 2", wanted)
+	}
+
+	denied := func(what string, err error) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Errorf("%s as the scaler role: got %v, want permission denied", what, err)
+		}
+	}
+	for _, write := range []string{
+		`INSERT INTO transcode_nodes (id, cores) VALUES ('scaler', 4)`,
+		`UPDATE playbacks SET ended_at = now()`,
+		`DELETE FROM playback_failures`,
+		`TRUNCATE transcode_jobs`,
+		`CREATE TABLE scaler_owned (id int)`,
+	} {
+		_, err := scaler.Exec(ctx, write)
+		denied(write, err)
+	}
+	for _, read := range []string{`SELECT * FROM transcode_jobs`, `SELECT count(*) FROM profiles`} {
+		_, err := scaler.Exec(ctx, read)
+		denied(read, err)
+	}
+
+	// Nothing beyond column SELECTs: no table-wide right and no membership.
+	var extra int
+	if err := owner.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM information_schema.table_privileges WHERE grantee = 'jellyscale_scaler')
+		+ (SELECT count(*) FROM information_schema.column_privileges WHERE grantee = 'jellyscale_scaler' AND privilege_type <> 'SELECT')
+		+ (SELECT count(*) FROM pg_auth_members WHERE member = 'jellyscale_scaler'::regrole)`).Scan(&extra); err != nil {
+		t.Fatal(err)
+	}
+	if extra != 0 {
+		t.Errorf("the scaler role holds %d rights beyond column SELECTs", extra)
+	}
+	// Each column it may read is one the query needs: without it the query fails.
+	rows, err := owner.Query(ctx, `SELECT table_name, column_name FROM information_schema.column_privileges
+		WHERE grantee = 'jellyscale_scaler' ORDER BY table_name, column_name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var column [2]string
+		return column, row.Scan(&column[0], &column[1])
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(columns) == 0 {
+		t.Fatal("the scaler role holds no column")
+	}
+	for _, column := range columns {
+		on := fmt.Sprintf("(%s) ON %s", pgx.Identifier{column[1]}.Sanitize(), pgx.Identifier{column[0]}.Sanitize())
+		exec("REVOKE SELECT " + on + " FROM jellyscale_scaler")
+		_, err := scaler.Exec(ctx, query)
+		denied("the query without "+column[0]+"."+column[1], err)
+		exec("GRANT SELECT " + on + " TO jellyscale_scaler")
 	}
 }

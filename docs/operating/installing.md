@@ -194,7 +194,50 @@ components:
   - ../../components/autoscaling
 ```
 
-Nothing else in the install changes, and no jellyscale process knows about KEDA: its operator reads the same Postgres the roles use, through a `postgresql` trigger on the worker `ScaledObject`. The query returns one number and no title, viewer or device leaves the database. No extra service, metrics scraper or cloud API is needed, so the same component applies on a homelab, EKS or GKE. Leaving the component out, or a cluster without KEDA, runs exactly as before: KEDA is optional cluster tooling, not a jellyscale dependency. The trigger uses the password in `jellyscale-db-app`, the secret CloudNativePG made for the roles; no credential is written into a manifest. Its `sslmode: require` encrypts KEDA's connection but does not check the database's CA, because the scaler has no CA-file parameter. Where that is not acceptable, give the `TriggerAuthentication` a full `connection` auth parameter instead, with a CA mounted into the KEDA operator as your own setup.
+Nothing else in the install changes, and no jellyscale process knows about KEDA: its operator reads the same Postgres the roles use, through a `postgresql` trigger on the worker `ScaledObject`. The query returns one number and no title, viewer or device leaves the database. No extra service, metrics scraper or cloud API is needed, so the same component applies on a homelab, EKS or GKE. Leaving the component out, or a cluster without KEDA, runs exactly as before: KEDA is optional cluster tooling, not a jellyscale dependency.
+
+**KEDA's login and TLS.** KEDA never uses the database owner's secret `jellyscale-db-app`. The component adds a CloudNativePG `DatabaseRole` that makes the login role `jellyscale_scaler`, generates its password into the secret `jellyscale-scaler-password` and caps it at three connections; no credential is written into a manifest. The role reads only the columns the query reads, and writes nothing. The trigger uses `sslmode: verify-full`, so KEDA checks the database's certificate and its `jellyscale-db-rw.jellyscale.svc` name against the CloudNativePG CA. KEDA's `postgresql` scaler has no CA parameter of its own: it hands its connection string to pgx, which reads the CA file named by `PGSSLROOTCERT` in the KEDA operator's own environment. Until both steps below are done the trigger cannot read its number, and `kubectl -n jellyscale describe scaledobject jellyscale-worker` says why.
+
+1. Before applying the component, give the KEDA operator the CA certificate. Copy `ca.crt` alone: `jellyscale-db-ca` also holds `ca.key`, the key that signs the database's certificates, which must not leave the namespace.
+
+   ```sh
+   kubectl -n keda create secret generic jellyscale-db-ca-cert \
+     --from-file=ca.crt=<(kubectl -n jellyscale get secret jellyscale-db-ca -o jsonpath='{.data.ca\.crt}' | base64 -d)
+   ```
+
+   Mount it in the `keda-operator` container and point `PGSSLROOTCERT` at it. With KEDA's Helm chart these values do that; installed from its YAML, add the same volume, mount and variable to the `keda-operator` Deployment.
+
+   ```yaml
+   operator:
+     env:
+       - name: PGSSLROOTCERT
+         value: /etc/jellyscale-db-ca/ca.crt
+   volumes:
+     keda:
+       extraVolumes:
+         - name: jellyscale-db-ca
+           secret:
+             secretName: jellyscale-db-ca-cert
+       extraVolumeMounts:
+         - name: jellyscale-db-ca
+           mountPath: /etc/jellyscale-db-ca
+           readOnly: true
+   ```
+
+2. After applying the component, grant the role its columns once CloudNativePG has made it. `scaler-grants.sql` grants `CONNECT` on the database and `SELECT` on the query's columns of `transcode_nodes`, `transcode_jobs`, `playbacks`, `transcode_viewers`, `spec_generations` and `playback_failures`, and nothing else. It is idempotent; run it again after an upgrade that changes the query. The database owner cannot create roles, which is why the role is CloudNativePG's and this step is yours rather than a migration's.
+
+   ```sh
+   kubectl -n jellyscale wait databaserole/jellyscale-scaler --for=jsonpath='{.status.applied}'=true
+   kubectl -n jellyscale exec -i -c postgres \
+     "$(kubectl -n jellyscale get pod -l cnpg.io/cluster=jellyscale-db,cnpg.io/instanceRole=primary -o name)" \
+     -- psql -v ON_ERROR_STOP=1 -d jellyscale < deploy/kustomize/components/autoscaling/scaler-grants.sql
+   ```
+
+What is left to you:
+
+- `PGSSLROOTCERT` applies to every `postgresql` trigger in that KEDA install that names no CA of its own. On a KEDA shared with other databases, put all their CAs in the one file, or give this trigger a full `connection` string with its own `sslrootcert` in a secret you compose from the generated password.
+- The copy in `keda` is yours to refresh. CloudNativePG renews its CA 7 days before the end of its 90-day validity; once the CA in the copy expires, KEDA stops trusting the database until you copy `ca.crt` again. A long-lived CA of your own in the cluster's `spec.certificates` avoids that.
+- A query that reads a new column fails with `permission denied` until `scaler-grants.sql` from that release has run.
 
 **The signal.** The query in `deploy/kustomize/components/autoscaling/scaledobject.yaml` returns the number of workers wanted: the two warm replicas plus one for each worker's worth of demand, which is read in reference cores:
 
