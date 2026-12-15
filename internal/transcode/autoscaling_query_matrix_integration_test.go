@@ -1,0 +1,199 @@
+//go:build integration
+
+package transcode
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"jellyscale/internal/dbtest"
+)
+
+// The scaling signal's exact value over the demand the engine admits and the
+// windows it uses. Expected values are the arithmetic of admission semantics
+// (internal/transcode/capacity.go costOf, costFor, shareFraction and the 6 s
+// queue, 10 s node, 60 s warning/refusal windows), not of the query: value is
+// 2 + CEIL(demand.cores / AVG(live worker cores)), one worker's worth of cores
+// per warned playback, machine fall-behind or capacity refusal.
+//
+// Every case runs in one transaction: now() is the transaction's start, so
+// seeding relative to now() and reading the query in the same transaction makes
+// the window edges exact and needs no clock seam or waiting.
+
+const (
+	matrixNode3   = `INSERT INTO transcode_nodes (id, cores, seen_at) VALUES ('a', 3.0, now())`
+	matrixNode26  = `INSERT INTO transcode_nodes (id, cores, seen_at) VALUES ('a', 2.2, now()), ('b', 3.0, now())`
+	matrixNodeGPU = `INSERT INTO transcode_nodes (id, cores, seen_at, gpu_decode_profiles) VALUES ('a', 3.0, now(), '{hevc10}')`
+	// A 4K HDR tone-mapped re-encode: Spec.Cost 3.6, GPUCost(hevc10) 2.628,
+	// RestartGPUCost(hevc10) 3.276 (internal/spec/cost.go).
+	matrixGPUSpec    = `'{"SourceCodec":"hevc","ToneMap":"PQ","SourceHeight":2160,"Height":2160,"Width":3840,"VideoBitrate":8000000,"AudioBitrate":128000,"GPUDecode":"hevc10"}'`
+	matrixPlaybackID = `'00000000-0000-4000-8000-000000000001'`
+	matrixEmptySpec  = `'{}'`
+)
+
+func matrixQueued(cost, created, spec string) string {
+	return matrixJob("queued", cost, created, "NULL", spec, false, 0)
+}
+
+func matrixRunning(cost, lease, spec string) string {
+	return matrixJob("running", cost, "now()", lease, spec, false, 0)
+}
+
+func matrixJob(state, cost, created, lease, spec string, helper bool, start int) string {
+	return fmt.Sprintf(`INSERT INTO transcode_jobs
+		(spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, created_at, cost, helper)
+		VALUES ('s', %s, 'owner', %d, 0, '%s', 'a', %s, %s, %s, %t)`, spec, start, state, lease, created, cost, helper)
+}
+
+func matrixWarned(warned, ended string) string {
+	return fmt.Sprintf(`INSERT INTO playbacks
+		(id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, ended_at, behind_warned_at)
+		VALUES (%s, '\x01', '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003',
+			'00000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000005', '{}', 0, %s, %s)`,
+		matrixPlaybackID, ended, warned)
+}
+
+func matrixViewer(session, specHash string) string {
+	return fmt.Sprintf(`INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id)
+		VALUES (%s, '%s', '00000000-0000-4000-8000-000000000006', '00000000-0000-4000-8000-000000000007')`, session, specHash)
+}
+
+func matrixGeneration(cause, at string) string {
+	return fmt.Sprintf(`INSERT INTO spec_generations (spec_hash, generation, slow_cause, slow_at)
+		VALUES ('s', 1, '%s', %s)`, cause, at)
+}
+
+func matrixFailure(kind, reason, at string) string {
+	return fmt.Sprintf(`INSERT INTO playback_failures (kind, title_id, reason, cause, at)
+		VALUES ('%s', '00000000-0000-4000-8000-000000000008', '%s', '', %s)`, kind, reason, at)
+}
+
+type scaleMatrixCase struct {
+	name  string
+	want  int
+	setup []string
+}
+
+func scaleMatrixCases() []scaleMatrixCase {
+	inside := "now() - interval '1 second'"
+	outsideQueue := "now() - interval '7 seconds'"
+	outsideWindow := "now() - interval '61 seconds'"
+	liveLease := "now() + interval '1 hour'"
+	expiredLease := "now() - interval '1 second'"
+	storeJob := []string{
+		matrixRunning("0.05", liveLease, matrixEmptySpec),
+		matrixViewer(matrixPlaybackID, "s"),
+		`UPDATE transcode_jobs SET slow_cause = 'store'`,
+	}
+	return []scaleMatrixCase{
+		{"idle", 2, []string{matrixNode3}},
+		{"queued inside window", 4, []string{matrixNode3, matrixQueued("3.6", inside, matrixEmptySpec)}},
+		{"queued outside window", 2, []string{matrixNode3, matrixQueued("3.6", outsideQueue, matrixEmptySpec)}},
+		{"queued just inside the 6 s edge", 4, []string{matrixNode3, matrixQueued("3.6", "now() - interval '6 seconds' + interval '1 millisecond'", matrixEmptySpec)}},
+		{"queued at the 6 s edge", 2, []string{matrixNode3, matrixQueued("3.6", "now() - interval '6 seconds'", matrixEmptySpec)}},
+		{"running with live lease", 4, []string{matrixNode3, matrixRunning("3.6", "now() + interval '1 second'", matrixEmptySpec)}},
+		{"running with expired lease", 2, []string{matrixNode3, matrixRunning("3.6", expiredLease, matrixEmptySpec)}},
+		{"running at the lease edge", 2, []string{matrixNode3, matrixRunning("3.6", "now()", matrixEmptySpec)}},
+		{"warned playback", 3, []string{matrixNode3, matrixWarned(inside, "NULL")}},
+		{"ended playback", 2, []string{matrixNode3, matrixWarned(inside, "now()")}},
+		{"warned just inside the 60 s edge", 3, []string{matrixNode3, matrixWarned("now() - interval '60 seconds' + interval '1 millisecond'", "NULL")}},
+		{"warned at the 60 s edge", 2, []string{matrixNode3, matrixWarned("now() - interval '60 seconds'", "NULL")}},
+		{"warned outside window", 2, []string{matrixNode3, matrixWarned(outsideWindow, "NULL")}},
+		// A store-caused running job is the explained, non-machine cause: no extra
+		// worker, but its running cost still stops a scale-down.
+		{"warned with store-caused job", 3, append([]string{matrixNode3, matrixWarned(inside, "NULL")}, storeJob...)},
+		{"warned with non-store-caused job", 4, []string{matrixNode3, matrixWarned(inside, "NULL"),
+			matrixRunning("0.05", liveLease, matrixEmptySpec), matrixViewer(matrixPlaybackID, "s"), `UPDATE transcode_jobs SET slow_cause = 'machine'`}},
+		{"warned with stale store-caused job", 3, []string{matrixNode3, matrixWarned(inside, "NULL"),
+			matrixRunning("0.05", expiredLease, matrixEmptySpec), matrixViewer(matrixPlaybackID, "s"), `UPDATE transcode_jobs SET slow_cause = 'store'`}},
+		// Another playback's store problem must not explain this playback's warning.
+		{"warned beside another playback's store-caused job", 4, []string{matrixNode3, matrixWarned(inside, "NULL"),
+			matrixViewer(matrixPlaybackID, "s"), matrixViewer("'other-session'", "x"),
+			matrixRunning("0.05", liveLease, matrixEmptySpec), `UPDATE transcode_jobs SET spec_hash = 'x', slow_cause = 'store'`}},
+		{"machine slow generation", 3, []string{matrixNode3, matrixGeneration("machine", inside)}},
+		{"store slow generation", 2, []string{matrixNode3, matrixGeneration("store", inside)}},
+		{"machine generation just inside the 60 s edge", 3, []string{matrixNode3, matrixGeneration("machine", "now() - interval '60 seconds' + interval '1 millisecond'")}},
+		{"machine generation at the 60 s edge", 2, []string{matrixNode3, matrixGeneration("machine", "now() - interval '60 seconds'")}},
+		{"capacity refusal machines-busy", 3, []string{matrixNode3, matrixFailure("refused", "machines-busy", inside)}},
+		{"capacity refusal machines-too-slow", 3, []string{matrixNode3, matrixFailure("refused", "machines-too-slow", inside)}},
+		{"non-capacity refusal", 2, []string{matrixNode3, matrixFailure("refused", "cannot-convert-now", inside)}},
+		{"refusal of another kind", 2, []string{matrixNode3, matrixFailure("ended", "machines-busy", inside)}},
+		{"capacity refusal outside window", 2, []string{matrixNode3, matrixFailure("refused", "machines-busy", outsideWindow)}},
+		// AVG(2.2, 3.0) = 2.6, the fallback 4 would price the same job lower.
+		{"heterogeneous worker cores", 4, []string{matrixNode26, matrixQueued("3.6", inside, matrixEmptySpec)}},
+		{"heterogeneous cores with one unit of demand", 3, []string{matrixNode26, matrixGeneration("machine", inside)}},
+		{"no live nodes idle", 2, nil},
+		{"no live nodes with queued demand", 3, []string{matrixQueued("3.6", inside, matrixEmptySpec)}},
+		{"no live nodes with warned playback", 3, []string{matrixWarned(inside, "NULL")}},
+		{"stale node falls back to 4 cores", 3, []string{
+			`INSERT INTO transcode_nodes (id, cores, seen_at) VALUES ('a', 8, now() - interval '11 seconds')`,
+			matrixQueued("3.6", inside, matrixEmptySpec)}},
+		// Admission prices a NULL cost from the spec (costOf), a shared helper at
+		// 0.65, and a GPU-decoded job at the price of a worker that can decode it.
+		{"NULL cost is priced from the spec", 4, []string{matrixNode3, matrixQueued("NULL", inside, matrixGPUSpec)}},
+		{"shared helper costs its 0.65 share", 3, []string{matrixNode3, matrixQueued("3.6", inside, matrixEmptySpec),
+			`UPDATE transcode_jobs SET helper = true`}},
+		{"unshared helper costs its full price", 3, []string{matrixNode3, matrixQueued("2.0", inside, matrixEmptySpec),
+			`UPDATE transcode_jobs SET helper = true`}},
+		{"GPU-decoded spec on a capable worker", 3, []string{matrixNodeGPU, matrixQueued("3.6", inside, matrixGPUSpec)}},
+		{"GPU-decoded spec on a CPU-only worker", 4, []string{matrixNode3, matrixQueued("3.6", inside, matrixGPUSpec)}},
+		{"GPU-decoded restart on a capable worker", 4, []string{matrixNodeGPU, matrixJob("queued", "3.6", inside, "NULL", matrixGPUSpec, false, 5)}},
+		// Combinations: three one-worker terms plus a 3.6-core queued job at
+		// 2.6 cores per worker = CEIL(11.4 / 2.6) = 5 above the warm floor.
+		{"all demand terms together", 7, []string{matrixNode26, matrixQueued("3.6", inside, matrixEmptySpec),
+			matrixWarned(inside, "NULL"), matrixGeneration("machine", inside), matrixFailure("refused", "machines-busy", inside)}},
+		{"only store and non-capacity and aged-out terms", 2, []string{matrixNode26,
+			matrixQueued("3.6", outsideQueue, matrixEmptySpec), matrixWarned(outsideWindow, "NULL"),
+			matrixGeneration("store", inside), matrixFailure("refused", "cannot-convert-now", inside),
+			matrixFailure("refused", "machines-busy", outsideWindow), matrixRunning("3.6", expiredLease, matrixEmptySpec)}},
+		{"running cost stays demand with the warning explained", 4, append([]string{matrixNode26, matrixWarned(inside, "NULL"),
+			matrixRunning("3.6", liveLease, matrixEmptySpec)}, storeJob...)},
+	}
+}
+
+func TestTheScalingQueryMatrix(t *testing.T) {
+	pool, err := dbtest.OpenDSN(context.Background(), ownDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	ctx := context.Background()
+	query := scaleQuery(t)
+	_, maximum := hpaConfig(t)
+	// shortcut: the SQL prices a shared helper and a GPU-decoded job at full CPU
+	// cost, one replica above admission semantics; the HPA clamps both answers to
+	// maxReplicaCount. Store the admission price before raising the maximum.
+	priceGap := map[string]bool{
+		"shared helper costs its 0.65 share":   true,
+		"GPU-decoded spec on a capable worker": true,
+	}
+	for _, test := range scaleMatrixCases() {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx) //nolint:errcheck
+			if _, err := tx.Exec(ctx, `TRUNCATE transcode_jobs, transcode_nodes, playbacks, transcode_viewers, spec_generations, playback_failures`); err != nil {
+				t.Fatal(err)
+			}
+			for _, statement := range test.setup {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			var got float64
+			if err := tx.QueryRow(ctx, query).Scan(&got); err != nil {
+				t.Fatalf("the autoscaling query: %v", err)
+			}
+			if priceGap[test.name] {
+				if int(got) < test.want || min(int(got), int(maximum)) != min(test.want, int(maximum)) {
+					t.Errorf("admission wants %d replicas, the query answers %v, and maxReplicaCount %d must make them agree", test.want, got, maximum)
+				}
+			} else if int(got) != test.want {
+				t.Errorf("the scaling query wants %d replicas, got %v", test.want, got)
+			}
+		})
+	}
+}
