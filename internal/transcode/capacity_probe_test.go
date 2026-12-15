@@ -187,8 +187,8 @@ func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScoreOnceJobsConfir
 	if w.capacity.probed != 0.65 {
 		t.Fatalf("a faster idle reading was not kept: %v", w.capacity.probed)
 	}
-	w.capacity.estimator.moved = true // Jobs have since confirmed the figure.
-	kernel.probe = 0.9                // A later reading beside load is not kept.
+	w.capacity.estimator.settled = true // Clean job samples have since confirmed the figure.
+	kernel.probe = 0.9                  // A later reading beside load is not kept.
 	w.reprobe(t.Context(), start.Add(7*time.Hour), notExtracting)
 	if w.capacity.probed != 0.65 || !strings.Contains(log.String(), "transcode capacity probed") {
 		t.Errorf("kept %v, want 0.65, and each probe logged: %s", w.capacity.probed, log.String())

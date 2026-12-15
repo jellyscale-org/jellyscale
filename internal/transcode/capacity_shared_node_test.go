@@ -139,7 +139,7 @@ func TestAnIdleReprobeCanLowerAnUnconfirmedStart(t *testing.T) {
 	if w.capacity.estimator.Figure() >= before {
 		t.Errorf("the figure did not fall from %v", before)
 	}
-	w.capacity.estimator.moved = true // Jobs have since confirmed the figure.
+	w.capacity.estimator.settled = true // Clean job samples have since confirmed the figure.
 	kernel.probe = 1.4
 	w.reprobe(t.Context(), start.Add(4*time.Hour), notExtracting)
 	if w.capacity.probed != 1.2 {

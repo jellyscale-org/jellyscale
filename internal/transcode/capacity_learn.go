@@ -171,22 +171,44 @@ func (e *capacityEstimator) Declare(declared float64) {
 	e.high = e.start
 }
 
-// Restart moves the start to what a later probe found, and the floor with it: up only, unless first, the first probe
-// that ran after the start's failed, or the start has no job's evidence yet, which may be lowered by a busier node.
-// A figure nothing has moved or settled goes to the new start at once; a confirmed one is left alone, so an idle
-// probe never raises the figure above what jobs showed.
+// Restart moves the start to what a later probe found, and the floor with it. A declared worker's ceiling is its
+// calibrated declared start: before clean job evidence it follows the reading either way, and a faster reading after
+// jobs ran raises the ceiling again (the figure with it, unless a clean job lowered it). An assumed worker keeps a
+// settled figure against a slower reading; the first probe after a failed start replaces the reference-speed start,
+// capping the rise target so an unconfirmed worker cannot snap back to it.
 func (e *capacityEstimator) Restart(start, floor float64, first bool) {
-	if start <= e.start && !first && (e.moved || e.settled) {
+	if e.lowerOnly {
+		cal := min(start, e.declared)
+		switch {
+		case first || !e.settled:
+			// No clean job has settled the figure: follow the calibration, as on the first probe. A figure a
+			// genuine job lowered stays; one above the new calibration, from the failed probe's raw start, does not.
+			e.start, e.floor, e.high = cal, floor, cal
+			if !e.moved || (first && e.figure > cal) {
+				e.figure = cal
+			}
+		case cal > e.start:
+			// A faster idle probe after jobs ran: raise the start and the ceiling to what the CPUs now read.
+			// Jobs never raise a declared figure, so raise it only if no clean job lowered it.
+			e.start, e.floor = cal, floor
+			e.high = max(e.high, cal)
+			if !e.moved {
+				e.figure = cal
+			}
+		}
+		return
+	}
+	if start <= e.start && !first && e.settled {
 		return
 	}
 	e.start, e.floor = start, floor
-	if !e.moved && !e.settled {
+	switch {
+	case !e.settled && !e.moved:
 		e.figure, e.high = start, start
-	}
-	if e.lowerOnly {
-		// A first reprobe after a failed start probe has just set high to its calibrated start; keep it.
-		// Otherwise a reprobe may rise toward the request, but never past what the pod declared.
-		e.high = min(e.high, e.declared)
+	case first:
+		// The failed start probe counted the CPUs at the reference speed; a job may have lowered the figure since.
+		// Keep what jobs confirmed, but not the raw start an unconfirmed worker would snap back to.
+		e.high = max(min(e.high, start), e.confirmedHigh)
 	}
 }
 
@@ -413,7 +435,7 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 	if !extraction && !e.lowerOnly {
 		e.high = max(figure, e.confirmedHigh)
 	}
-	e.settled = e.settled || !s.Extraction
+	e.settled = e.settled || !extraction
 	e.evidence = ""
 	switch {
 	case paused:

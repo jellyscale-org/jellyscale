@@ -192,7 +192,7 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	}
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept := w.capacity.probed
-	evidence := w.capacity.estimator.moved || w.capacity.estimator.settled
+	evidence := w.capacity.estimator.settled
 	if first || !evidence || score < kept {
 		kept = score
 	}
