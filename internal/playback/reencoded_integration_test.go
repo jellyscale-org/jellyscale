@@ -60,6 +60,7 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got struct {
+				ID       string `json:"id"`
 				Delivery string `json:"delivery"`
 				Link     string `json:"link"`
 				How      struct {
@@ -89,6 +90,12 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 				if !strings.Contains(string(master.body), want) {
 					t.Errorf("the master playlist lacks %q: %s", want, master.body)
 				}
+			}
+			// End this subtest's unfetched playback so its reserved worker
+			// capacity is freed before the next subtest starts another spec on
+			// a 2-core runner.
+			if ended := deploy.end(deploy.credential, got.ID); ended.status != http.StatusNoContent {
+				t.Fatalf("end playback: %d %s", ended.status, ended.body)
 			}
 		})
 	}
