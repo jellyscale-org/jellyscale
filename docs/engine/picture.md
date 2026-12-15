@@ -19,6 +19,17 @@ Measured in `spikes/picture-quality` (one workstation, relative numbers):
 - x264 `faster` gains about 2.5 VMAF on average and 3.5 to 5 on the worst frames over `veryfast`, for 1.2 to 1.6 times the CPU and about 45% longer to the first segment. `medium` adds about 0.5 more for 2.2 times the CPU.
 - **Two presets cannot share a stream.** Segments of two presets under one init segment failed to decode in Chromium. A preset would have to be part of the spec.
 
+## Prepared renditions
+
+A films location the operator sets to prepare (`location.<name>.prepare = 1080p`) has each 4K or HDR version made ahead of any viewer as a 1080p SDR rendition, which a Play that would re-encode the picture plays from its stored segments instead (`internal/transcode/prepared.go`).
+
+- **Candidates:** a version over 1080 lines or in HDR, whose picture length the reading measured from its packets, and not Dolby Vision without a base layer. A 1080p SDR version, and any location not set, are never prepared. The file is never written.
+- **It is an ordinary spec** with `Prepared` set: the re-encode a device of 1920×1080 or more asks for, with the copy's default sound as stereo AAC, copied when it is already that and converted otherwise. `Prepared` is part of the hash, so its segments never mix with a live re-encode's, and the file's version (ETag) is too, so a changed file's rendition is another spec.
+- **Made with x264 `faster` at CRF 20** where a live re-encode is `veryfast` at CRF 23, under the same bitrate ceiling. Priced at 1.25 times a live re-encode's cost.
+- **Play selects it only when it is exactly the spec Play would have had made, apart from `Prepared`, and made whole in the spec's current generation.** No cap, no other sound track, no sound the device takes as it is other than stereo AAC. Anything else plays as before. A selected rendition asks for no job and no admission, and its stream is not checked for falling behind. Selecting it starts its keep again.
+- **The preparer queues one rendition at a time**, on the pass of the one worker whose turn the `prepare` sweep is (a sweep period, a minute), and only when some worker has nothing else running or queued ([workers.md](workers.md)); idle workers may each be making one. A rendition that failed three times is not tried again until its file changes; a cancelled or stalled one is.
+- **Disabling a location stops new preparation.** Renditions already made stay selectable until their keep runs out ([stores.md](stores.md)).
+
 ## Tone mapping
 
 An HDR picture that is re-encoded is mapped to SDR, so it doesn't look washed out.

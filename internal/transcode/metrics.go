@@ -155,7 +155,7 @@ func (w *Worker) track(job claimed) *progress {
 			cost = job.Spec.RestartGPUCost(decode.profile)
 		}
 	}
-	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional(), cost: cost,
+	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, cost: cost,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }

@@ -65,19 +65,11 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		// not offered; the as-it-is fact says why the picture can't be sent.
 		return nil, nil
 	}
-	start, end, measured, overLimit, err := collection.PictureEnd(ctx, service.Pool, version.ID)
+	start, lengthTicks, measured, overLimit, err := collection.PictureLength(ctx, service.Pool, version.ID, picture, version.LengthMs)
 	if err != nil {
 		return nil, err
 	}
-	lengthTicks := end - start
 	estimated := !measured
-	if !measured {
-		if picture.LengthMs > 0 {
-			lengthTicks = picture.LengthMs * ticksPerMs
-		} else if version.LengthMs != nil {
-			lengthTicks = *version.LengthMs * ticksPerMs
-		}
-	}
 	if lengthTicks <= 0 {
 		return nil, nil
 	}
@@ -98,9 +90,13 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	made = made.Framed(width, height, level, picture.Codec)
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
+	prepared, err := service.prepared(ctx, version, found, &made, lengthTicks, measured, capWidth)
+	if err != nil {
+		return nil, err
+	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		streamStartMs: start / ticksPerMs, reencoded: true, lengthMs: made.LengthMs, estimated: estimated,
-		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID,
+		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID, prepared: prepared,
 		picture: PictureSent{Codec: "h264", Width: width, Height: height, HDR: picture.HDR(), Shown: "sdr",
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
@@ -128,7 +124,8 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		converted.why = append(converted.why, "standard-range")
 	}
 	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
-		"level", level, "cap_box_height", capHeight, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why)
+		"level", level, "cap_box_height", capHeight, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
+		"prepared", prepared)
 	if !hasSound {
 		converted.sound = SoundSent{Sent: "as-it-is"}
 		return converted, nil
@@ -143,6 +140,28 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		converted.why = append(converted.why, "fewer-channels")
 	}
 	return converted, nil
+}
+
+// prepared puts the version's prepared rendition in place of the re-encode made, when it is exactly what this Play
+// would have had made, with the slower preset that prepared it: the same picture size and level, the same sound
+// converted to stereo AAC, no cap. Only a rendition made whole from the copy's current version is selected, and
+// selecting it keeps it 30 days more. Anything else, a picked track the rendition lacks or a sound copied as it is
+// among them, plays as it did.
+func (service *Service) prepared(ctx context.Context, version collection.Version, found collection.Copy, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (bool, error) {
+	if capWidth > 0 {
+		return false, nil // A cap is a rate ceiling the rendition was not made under.
+	}
+	rendition, ok := transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
+	asked := *made
+	asked.Prepared = true
+	if !ok || asked.Hash() != rendition.Hash() {
+		return false, nil
+	}
+	selected, err := transcode.SelectPrepared(ctx, service.Pool, rendition.Hash())
+	if selected {
+		*made = rendition
+	}
+	return selected, err
 }
 
 // reencodeHistory says whether this device may be sent a re-encode of the

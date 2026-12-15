@@ -75,6 +75,7 @@ type rigOptions struct {
 	maxProcs     int
 	ffmpegRate   string
 	workerAlive  func(context.Context) (bool, error)
+	sweepEvery   time.Duration
 }
 
 func (o rigOptions) hasAPI() bool {
@@ -86,7 +87,7 @@ func (o rigOptions) hasStream() bool {
 }
 
 func (o rigOptions) hasWorker() bool {
-	return o.workerCores > 0 || o.maxProcs > 0 || o.ffmpegRate != ""
+	return o.workerCores > 0 || o.maxProcs > 0 || o.ffmpegRate != "" || o.sweepEvery > 0
 }
 
 // withOptions configures a rig with Go-level role options instead of test
@@ -103,6 +104,7 @@ type workerOptions struct {
 	cores      float64
 	maxProcs   int
 	ffmpegRate string
+	sweepEvery time.Duration
 }
 
 // workerHandle abstracts both subprocess workers (*servertest.Process) and
@@ -436,6 +438,8 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		ScratchBudget: 1 << 40,
 		Locations:     node.Films,
 		NoAssetSweep:  true,
+		SweepEvery:    opts.sweepEvery,
+		Prepare:       cfg.Prepared(),
 		Media: func(name string) (store.Store, error) {
 			files, ok := stores[name]
 			if !ok {

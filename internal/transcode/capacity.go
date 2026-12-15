@@ -98,6 +98,9 @@ type capJob struct {
 	// media request to promote it; workers do not claim it yet, and must not
 	// spend the room it holds.
 	Reserved bool
+	// Prepare: a helper that makes a prepared rendition, which no viewer waits on. It never needs more than a whole
+	// worker, so a worker too small to keep it at real time still makes it, slower, when it has nothing else to do.
+	Prepare bool
 }
 
 // costFor is what the job costs on this worker. A job whose profile this worker
@@ -164,7 +167,7 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved)
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare
 		FROM transcode_jobs WHERE output_version = $1
 			AND (`+queuedLiveSQL("", "$2", "$7")+`
 				OR (state = 'running' AND lease_expires_at > now()))
@@ -179,7 +182,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -203,9 +206,10 @@ func readCapacity(ctx context.Context, q interface {
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	// A helper of a play that runs on more than one worker needs only its share free.
+	// A helper of a play that runs on more than one worker needs only its share free. A prepare job is no share of
+	// a play: it holds its whole worker (need).
 	for i, j := range jobs {
-		jobs[i].Share = j.Helper && sharedSpec(nodes, jobs, j.Spec, j.Cost)
+		jobs[i].Share = j.Helper && !j.Prepare && sharedSpec(nodes, jobs, j.Spec, j.Cost)
 	}
 	return nodes, jobs, keepHelpers(ctx, q, jobs)
 }
@@ -303,6 +307,9 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 // price: a shareable job asks for its share.
 func (l *ledger) need(worker string, job capJob) float64 {
 	cost := job.costFor(l.byID[worker])
+	if job.Prepare {
+		cost = min(cost, l.cores[worker])
+	}
 	if job.Share {
 		return cost * shareFraction
 	}

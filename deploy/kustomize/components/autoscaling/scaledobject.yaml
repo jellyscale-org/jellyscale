@@ -67,6 +67,7 @@ spec:
         # HPA's desired replica count. Demand is in reference cores:
         #   - queued and running jobs' cost, the queue figure plus the room
         #     admitted jobs occupy, so scale-down cannot take a busy worker;
+        #     a prepared rendition's job is not demand: it waits for spare room;
         #   - a warned playback whose spec has no store-caused running job;
         #   - a machine-caused fall-behind record (never a store-caused one);
         #   - a refused Play with a capacity or budget reason.
@@ -86,8 +87,8 @@ spec:
           ), demand AS (
             SELECT
               (SELECT COALESCE(SUM(COALESCE(cost::float8, 4.8)), 0) FROM transcode_jobs
-                WHERE (state = 'queued' AND created_at > now() - interval '6 seconds')
-                  OR (state = 'running' AND lease_expires_at > now()))
+                WHERE NOT prepare AND ((state = 'queued' AND created_at > now() - interval '6 seconds')
+                  OR (state = 'running' AND lease_expires_at > now())))
               + ((SELECT count(*) FROM playbacks p
                    WHERE p.ended_at IS NULL AND p.behind_warned_at > now() - interval '60 seconds'
                      AND NOT EXISTS (SELECT 1 FROM transcode_viewers v

@@ -147,6 +147,11 @@ func scaleMatrixCases() []scaleMatrixCase {
 			matrixQueued("3.6", outsideQueue, matrixEmptySpec), matrixWarned(outsideWindow, "NULL"),
 			matrixGeneration("store", inside), matrixFailure("refused", "cannot-convert-now", inside),
 			matrixFailure("refused", "machines-busy", outsideWindow), matrixRunning("3.6", expiredLease, matrixEmptySpec)}},
+		// A prepared rendition's job waits for room no viewer uses, so it never asks for a worker, queued or running.
+		{"queued prepare job is no demand", 2, []string{matrixNode3, matrixQueued("3.6", inside, matrixEmptySpec),
+			`UPDATE transcode_jobs SET helper = true, prepare = true`}},
+		{"running prepare job is no demand", 2, []string{matrixNode3, matrixRunning("3.6", liveLease, matrixEmptySpec),
+			`UPDATE transcode_jobs SET helper = true, prepare = true`}},
 		{"running cost stays demand with the warning explained", 4, append([]string{matrixNode26, matrixWarned(inside, "NULL"),
 			matrixRunning("3.6", liveLease, matrixEmptySpec)}, storeJob...)},
 	}

@@ -19,6 +19,11 @@ const (
 	x265Extra = 2.4
 )
 
+// preparedCostFactor is what PreparedPreset at PreparedCRF costs over a live re-encode's veryfast at CRF 23 from the same
+// source: 1.23 from a 4K 10-bit HEVC source and up to 1.5 from 1080p (spikes/picture-quality, cost-crf20.csv), rounded
+// up for a 4K source, which is the only one prepared. A worker never needs more than all its cores for one (capacity.go).
+const preparedCostFactor = 1.25
+
 // What an AV1 fallback costs, with headroom above the CPU its single-process SVT-AV1 4.3.0 run used per second
 // of film on ffmpeg 9.1 (0.66, 0.99, 1.00 and 1.63 cores for 1080p/4K SDR and 1080p/4K HDR on 16 threads).
 var av1Cost = struct{ sdr, sdr4K, toneMap, toneMap4K float64 }{1.2, 1.6, 1.8, 2.6}
@@ -48,6 +53,9 @@ func (s Spec) Cost() float64 {
 		return av1Cost.sdr + extra
 	}
 	cost := s.encodeCost()
+	if s.Prepared {
+		cost *= preparedCostFactor
+	}
 	if s.Recode == "hevc" {
 		// The encoder's work follows the output's pixels, which the x264 rows do not.
 		cost += x265Extra * float64(min(s.Width*s.Height, hdPixels)) / hdPixels

@@ -59,6 +59,18 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	if !ok || !stream.Reencoded || service.Making == nil {
 		return madeSample{}, false
 	}
+	if stream.Spec.Prepared {
+		// A prepared rendition stored whole is made already, so it never falls behind; one the sweep removed is made
+		// again while the viewer waits, and is judged as any re-encode.
+		whole, err := transcode.PreparedWhole(ctx, tx, stream.Hash)
+		if err != nil {
+			slog.Warn("reading whether a prepared rendition is whole failed; the playback is not judged this report", "error", err)
+			return madeSample{}, false
+		}
+		if whole {
+			return madeSample{}, false
+		}
+	}
 	layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
 	position := max(positionMs-stream.StreamStartMs, 0)
 	from := int(position / (spec.SegmentSeconds * 1000))

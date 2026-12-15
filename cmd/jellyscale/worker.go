@@ -82,6 +82,9 @@ func runWorker(args []string) {
 			}
 			return files, nil
 		}}
+	if worker.Prepare = cfg.Prepared(); len(worker.Prepare) > 0 {
+		slog.Info("4K and HDR films are prepared ahead as 1080p SDR renditions", "locations", worker.Prepare)
+	}
 	serveMetrics(ctx, cfg, pool, append(append(store.Collectors(), transcode.Collectors()...), worker)...)
 
 	queued, err := collection.RequestAtStart(ctx, pool)

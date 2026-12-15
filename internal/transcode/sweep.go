@@ -40,6 +40,11 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 		if err := w.sweep(ctx, segments, assets); err != nil && ctx.Err() == nil {
 			w.Log.Error("transcode sweep failed", "error", err)
 		}
+		if len(w.Prepare) > 0 && w.claimSweep(ctx, "prepare", every) {
+			if err := w.prepare(ctx); err != nil && ctx.Err() == nil {
+				w.Log.Error("preparing 1080p renditions failed; the next pass tries again", "error", err)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -135,6 +140,8 @@ type specUse struct {
 	// unreadable says some of the spec's folder could not be listed: what is in
 	// it is not known, so nothing of the spec is removed or forgotten.
 	unreadable bool
+	// prepared says the spec is a prepared rendition's, which the budget removes first.
+	prepared bool
 }
 
 // sweepSegments removes from the transcode store the specs nobody asked for in
@@ -240,10 +247,15 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	}
 
 	// By age: the specs of viewers none of whom has asked for Retention, which
-	// may have no objects any more (their rows go too).
+	// may have no objects any more (their rows go too), but a prepared rendition
+	// only once its own keep has passed, whether a viewer ever asked for it or not.
 	retention := orDefault(w.Retention, 24*time.Hour).Seconds()
-	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM transcode_viewers GROUP BY spec_hash
-		HAVING max(last_seen_at) < now() - make_interval(secs => $1)`, retention)
+	keep := orDefault(w.PreparedKeep, preparedKeep).Seconds()
+	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM transcode_viewers v GROUP BY spec_hash
+		HAVING max(last_seen_at) < now() - make_interval(secs => $1)
+			AND NOT EXISTS (SELECT 1 FROM prepared_renditions p WHERE p.spec_hash = v.spec_hash)
+		UNION
+		SELECT spec_hash FROM prepared_renditions WHERE kept_at < now() - make_interval(secs => $2)`, retention, keep)
 	if err != nil {
 		return err
 	}
@@ -257,7 +269,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 			spec = &specUse{hash: hash}
 		}
 		objects := len(spec.objects)
-		freed, done, err := w.evict(ctx, spec, retention, true)
+		freed, done, err := w.evict(ctx, spec, retention, keep, true)
 		*total -= freed
 		if err != nil {
 			return err
@@ -272,12 +284,26 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	if w.Budget <= 0 || *total <= w.Budget {
 		return nil
 	}
+	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM prepared_renditions`)
+	if err != nil {
+		return err
+	}
+	prepared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
 	order := make([]*specUse, 0, len(specs))
 	for _, spec := range specs {
+		spec.prepared = slices.Contains(prepared, spec.hash)
 		order = append(order, spec)
 	}
+	// Versions made ahead go first (Making's rule 5), then the least recently asked for.
 	slices.SortFunc(order, func(a, b *specUse) int {
 		switch {
+		case a.prepared && !b.prepared:
+			return -1
+		case !a.prepared && b.prepared:
+			return 1
 		case a.idle > b.idle:
 			return -1
 		case a.idle < b.idle:
@@ -293,7 +319,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 			continue
 		}
 		objects, size := len(spec.objects), spec.size
-		freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), false)
+		freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), watchedWindow.Seconds(), false)
 		*total -= freed
 		if err != nil {
 			return err
@@ -322,7 +348,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 // (removeOldGenerations). For the age sweep (ageOnly) a stopped viewer's request
 // counts too, and the viewers' rows go with the spec. It returns the bytes freed
 // and whether the whole spec went.
-func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOnly bool) (freed int64, done bool, err error) {
+func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64, ageOnly bool) (freed int64, done bool, err error) {
 	if spec.unreadable {
 		return 0, false, nil
 	}
@@ -335,8 +361,9 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOn
 			var unused bool
 			err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM transcode_viewers WHERE spec_hash = $1
 					AND last_seen_at >= now() - make_interval(secs => $2) AND (NOT stopped OR $3))
-				AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running'))`,
-				spec.hash, window, ageOnly).Scan(&unused)
+				AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running'))
+				AND NOT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND kept_at >= now() - make_interval(secs => $4))`,
+				spec.hash, window, ageOnly, keep).Scan(&unused)
 			if err != nil || !unused {
 				return err
 			}
@@ -357,6 +384,9 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOn
 			if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions (spec_hash, generation) VALUES ($1, $2) ON CONFLICT DO NOTHING", spec.hash, left); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, "DELETE FROM prepared_renditions WHERE spec_hash = $1", spec.hash); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
 				WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, spec.hash)
 			return err
@@ -370,6 +400,9 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window float64, ageOn
 	}
 	if ageOnly {
 		ok, err := locked(func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "DELETE FROM prepared_renditions WHERE spec_hash = $1", spec.hash); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, "DELETE FROM transcode_viewers WHERE spec_hash = $1", spec.hash)
 			return err
 		})
@@ -463,7 +496,7 @@ func (w *Worker) removeOldGenerations(ctx context.Context, specs map[string]*spe
 		// A removal begun before generations left the spec where it was: it is finished as one begun now.
 		if spec != nil && !spec.watched && spec.holds(each.Generation) && current[each.Hash] <= each.Generation {
 			objects := len(spec.objects)
-			freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), false)
+			freed, done, err := w.evict(ctx, spec, watchedWindow.Seconds(), watchedWindow.Seconds(), false)
 			*total -= freed
 			if err != nil {
 				return err

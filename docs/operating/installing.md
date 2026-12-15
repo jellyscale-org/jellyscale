@@ -66,6 +66,8 @@ A worker takes transcodes up to two budgets it reads at its start and logs as `t
 | `worker.memory` | The worker's memory in whole MiB, less 800 MiB it keeps for subtitle, picture and chapter jobs. | Its container memory limit, less the same 800 MiB. With no limit either, 0. |
 | `worker.scratch` | The scratch space its transcodes may hold, in whole MiB. | The space free in `/tmp` at its start. |
 
+`location.<name>.prepare = 1080p` is optional, on a films location only: its 4K and HDR films are made ahead, one at a time on a worker that is otherwise idle, as 1080p SDR renditions that a phone or browser then plays without a re-encode while it waits. A rendition is kept 30 days from when it was made or last played, and counts in the made location's store like everything made. Unset, nothing is prepared. The film files are never written.
+
 `worker.cores` is optional: what the worker holds, in reference cores (one saturated logical CPU of the reference machine), such as `2.5`. Set below the CPUs the worker may use, it is counted as written and the start-up probe does not run; unset, the worker counts its CPUs at the speed it probes them. Set it for a worker that is never idle for a minute, whose start reading load beside it may have made slow.
 
 A 4K re-encode needs 1.9 GiB of memory, so the 4 Gi limit above holds one 4K and one 1080p re-encode at once. A budget of 0 holds nothing: the worker takes no transcode and logs an error, so a worker with no memory limit (on bare metal, say) needs `worker.memory`. Workers that share one filesystem each count its whole free space, so each must set `worker.scratch` to its share.

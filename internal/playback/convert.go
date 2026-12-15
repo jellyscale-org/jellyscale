@@ -196,6 +196,9 @@ type conversion struct {
 	estimated bool
 	picture   PictureSent
 	cause     string // Why a measured length was not available, for the operator.
+	// prepared says the re-encode is a prepared rendition, made whole before Play: its segments are sent as they
+	// are stored, and no job is asked for.
+	prepared bool
 }
 
 // converts says whether the version plays on the device with its picture as it
@@ -309,6 +312,13 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // playback starts: a live job covering that start is joined, and any other
 // reserves room of its own.
 func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx) error) (string, Refusal, cause, error) {
+	if converted.prepared {
+		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
+		if err := pgx.BeginFunc(ctx, service.Pool, onAdmit); err != nil {
+			return "", "", cause{}, err
+		}
+		return transcode.DeliveryMade, "", cause{}, nil
+	}
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
 		return "", CannotConvertNow, noRoleConverts, nil
