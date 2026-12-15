@@ -65,9 +65,11 @@ type Jobs struct {
 	// Replica names this process in the log of a job it queues.
 	Replica string
 	Hub     *Hub
-	// QueueTimeout is how long a job may wait for a worker. WaitTimeout bounds
-	// a request. Zero means the defaults, 6 and 90 seconds.
-	QueueTimeout, WaitTimeout time.Duration
+	// QueueTimeout is how long a job may wait for a worker. ReserveTimeout is
+	// how long an unfetched Play's reserved job holds its room without a segment
+	// request or live Report refreshing it. WaitTimeout bounds a request. Zero
+	// means the defaults: 6, 30, and 90 seconds.
+	QueueTimeout, ReserveTimeout, WaitTimeout time.Duration
 	// StoreFailing is how long a store-caused fall-behind refuses Play: 20 s
 	// unless a role or check sets another.
 	StoreFailing time.Duration
@@ -81,25 +83,51 @@ type Jobs struct {
 // live.
 const queueTimeout = 6 * time.Second
 
-// expireQueued cancels jobs that waited longer than timeout for a worker. A
-// viewer who gave up on one must not keep PlaybackInfo offering a transcode
-// nobody runs, nor get a stale job started when a worker returns.
-func expireQueued(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) error {
-	_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'no worker took the job', ended_at = now()
-		WHERE state = 'queued' AND created_at < now() - make_interval(secs => $1)`, timeout.Seconds())
+// reserveTimeout is how long an unfetched Play's reserved job row holds its
+// room without a segment request or live Report refreshing it. It outlives a
+// segment Hold (7 s), ReportEvery (10 s), and StoreFailing (20 s), and matches
+// Retry-After (30 s) so an abandoned Play frees its room without dropping a
+// live viewer delayed by a transient store failure.
+const reserveTimeout = 30 * time.Second
+
+// queuedLiveSQL is SQL true for a queued transcode_jobs row that has not timed
+// out: unreserved rows wait queueExpr seconds for a worker, while reserved rows
+// wait reserveExpr seconds for the playback's first media request (refreshed by
+// WatchFirst and live Reports).
+func queuedLiveSQL(alias, queueExpr, reserveExpr string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	return `(` + p + `state = 'queued' AND ((NOT ` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + queueExpr + `))
+		OR (` + p + `reserved AND ` + p + `created_at > now() - make_interval(secs => ` + reserveExpr + `))))`
+}
+
+// expireQueued cancels queued jobs that waited longer than queue for a worker
+// or reserved jobs that went longer than reserve without a media request or
+// live report.
+func expireQueued(ctx context.Context, pool *pgxpool.Pool, queue, reserve time.Duration) error {
+	_, err := pool.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled',
+		error = CASE WHEN reserved THEN 'reservation expired' ELSE 'no worker took the job' END,
+		ended_at = now()
+		WHERE state = 'queued' AND (
+			(NOT reserved AND created_at < now() - make_interval(secs => $1))
+			OR (reserved AND created_at < now() - make_interval(secs => $2)))`, queue.Seconds(), reserve.Seconds())
 	return err
 }
 
 // expireStale is expireQueued for a request that is not to write when there is
 // nothing to cancel, which is nearly always.
-func expireStale(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) error {
+func expireStale(ctx context.Context, pool *pgxpool.Pool, queue, reserve time.Duration) error {
 	var stale bool
 	err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
-		WHERE state = 'queued' AND created_at < now() - make_interval(secs => $1))`, timeout.Seconds()).Scan(&stale)
+		WHERE state = 'queued' AND (
+			(NOT reserved AND created_at < now() - make_interval(secs => $1))
+			OR (reserved AND created_at < now() - make_interval(secs => $2))))`, queue.Seconds(), reserve.Seconds()).Scan(&stale)
 	if err != nil || !stale {
 		return err
 	}
-	return expireQueued(ctx, pool, timeout)
+	return expireQueued(ctx, pool, queue, reserve)
 }
 
 // StoreMismatch says why the running processes can't share segments, or
@@ -109,7 +137,13 @@ func expireStale(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration)
 // holds no secret and no target, so it can be named. A process that is only a worker and has no store just extracts
 // subtitles: it shares no segments, so it doesn't count.
 func StoreMismatch(ctx context.Context, pool *pgxpool.Pool) (string, error) {
-	rows, err := pool.Query(ctx, `SELECT DISTINCT ON (store) roles, store FROM transcode_nodes
+	return storeMismatch(ctx, pool)
+}
+
+func storeMismatch(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}) (string, error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT ON (store) roles, store FROM transcode_nodes
 		WHERE seen_at > now() - make_interval(secs => $1) AND NOT (store = '' AND roles = 'worker')
 		ORDER BY store, id LIMIT 2`, liveTiming("counted").Seconds())
 	if err != nil {
@@ -142,12 +176,26 @@ func LiveJob(ctx context.Context, pool interface {
 func liveJobAt(ctx context.Context, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, hash string, start int) (live bool, err error) {
-	err = pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1
-		AND ((state = 'queued' AND created_at > now() - make_interval(secs => $2))
-			OR (state = 'running' AND lease_expires_at > now()))
-		AND ($3 < 0 OR (start_segment <= $3 AND $3 < next_segment + $4)))`,
-		hash, queueTimeout.Seconds(), start, catchUpSegments).Scan(&live)
+	_, live, err = liveJobAtID(ctx, pool, hash, start, queueTimeout, reserveTimeout)
 	return live, err
+}
+
+// liveJobAtID is liveJobAt returning the matched job's ID, preferring a
+// viewer's job over a helper.
+func liveJobAtID(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash string, start int, queue, reserve time.Duration) (int64, bool, error) {
+	var id int64
+	err := q.QueryRow(ctx, `SELECT id FROM transcode_jobs WHERE spec_hash = $1
+		AND (`+queuedLiveSQL("", "$2", "$5")+`
+			OR (state = 'running' AND lease_expires_at > now()))
+		AND ($3 < 0 OR (start_segment <= $3 AND $3 < next_segment + $4))
+		ORDER BY helper ASC, id LIMIT 1`,
+		hash, queue.Seconds(), start, catchUpSegments, reserve.Seconds()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return id, err == nil, err
 }
 
 // Register records this process in transcode_nodes until ctx ends, and then
@@ -217,16 +265,28 @@ func (j *Jobs) WatchFirst(ctx context.Context, v Viewer, hash string, segment in
 				return err
 			}
 			// xmax is 0 in the row an insert wrote, and a conflict's update sets it.
+			var watchedJob int64
 			err := tx.QueryRow(ctx, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, item_id, segment)
 				VALUES ($1, $2, $3::uuid, $4, $5, $6)
 				ON CONFLICT (play_session_id, spec_hash) DO UPDATE SET last_seen_at = now(),
 					segment = CASE WHEN EXCLUDED.segment >= 0 THEN EXCLUDED.segment ELSE transcode_viewers.segment END
 					WHERE NOT transcode_viewers.stopped AND transcode_viewers.user_id = EXCLUDED.user_id
-				RETURNING xmax = 0, `+currentGeneration("$2"), v.PlaySessionID, hash, v.UserID, v.DeviceID, v.Item, segment).Scan(&first, &generation)
+				RETURNING xmax = 0, job_id, `+currentGeneration("$2"), v.PlaySessionID, hash, v.UserID, v.DeviceID, v.Item, segment).Scan(&first, &watchedJob, &generation)
 			stopped = errors.Is(err, pgx.ErrNoRows)
 			if stopped {
 				return nil
 			}
+			if err != nil {
+				return err
+			}
+			// Keep a still-live reserved Play alive while the viewer is actively
+			// requesting or retrying segments (e.g., during a transient store failure).
+			// Never revive a reservation that already lapsed past ReserveTimeout.
+			_, err = tx.Exec(ctx, `UPDATE transcode_jobs SET created_at = now()
+				WHERE spec_hash = $1 AND state = 'queued' AND reserved
+					AND created_at > now() - make_interval(secs => $4)
+					AND (owner = $2 OR ($3 > 0 AND id = $3))`,
+				hash, v.PlaySessionID, watchedJob, orDefault(j.ReserveTimeout, reserveTimeout).Seconds())
 			return err
 		})
 	})
@@ -234,6 +294,29 @@ func (j *Jobs) WatchFirst(ctx context.Context, v Viewer, hash string, segment in
 		return false, 0, refusedAsStopped()
 	}
 	return first, generation, err
+}
+
+// TouchReservation refreshes the reservation timestamp for a live playback that
+// is still reporting before its first media request arrives. When no live
+// reserved job exists for the playback it writes nothing and never revives a
+// reservation that already lapsed past ReserveTimeout.
+func (j *Jobs) TouchReservation(ctx context.Context, playSessionID string) error {
+	if playSessionID == "" {
+		return nil
+	}
+	tag, err := j.Pool.Exec(ctx, `UPDATE transcode_jobs j SET created_at = now()
+		WHERE j.state = 'queued' AND j.reserved
+			AND j.created_at > now() - make_interval(secs => $2)
+			AND (j.owner = $1 OR EXISTS (
+				SELECT 1 FROM transcode_viewers v
+				WHERE v.play_session_id = $1 AND v.spec_hash = j.spec_hash AND NOT v.stopped AND v.job_id = j.id
+			))`, playSessionID, orDefault(j.ReserveTimeout, reserveTimeout).Seconds())
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	_, err = j.Pool.Exec(ctx, `UPDATE transcode_viewers SET last_seen_at = now()
+		WHERE play_session_id = $1 AND NOT stopped`, playSessionID)
+	return err
 }
 
 // defaultIdle is how long a spec may go without a request before its jobs stop.
@@ -280,6 +363,227 @@ func (j *Jobs) Admit(ctx context.Context, spec playback.Spec, userID, deviceID s
 	return j.AdmitAt(ctx, spec, -1, userID, deviceID)
 }
 
+// Reservation describes a playback asking Making to admit and transactionally
+// reserve capacity for its conversion before Play answers.
+type Reservation struct {
+	Spec playback.Spec
+	// Start is the segment where playback starts (< 0 matches any live job).
+	Start int
+	// Segments is the total number of segments in the stream's layout (0 when unknown).
+	Segments int
+	Viewer   Viewer
+	// UserID and DeviceID name whose own jobs do not count as busy (empty
+	// DeviceID when each playback counts on its own).
+	UserID, DeviceID string
+}
+
+// judgeInTx evaluates cluster workers, remembered failures, and capacity for
+// job of output version version within an open transaction.
+func (j *Jobs) judgeInTx(ctx context.Context, tx pgx.Tx, hash string, version int, queue, reserve time.Duration, userID, deviceID string, job capJob) (judged Admission, workers, versionWorkers, lockless int, failure *string, err error) {
+	if version == 0 {
+		version = playback.OutputVersion
+	}
+	// Only the cores of this output version count: a worker of another version
+	// may not take the job. With no worker of the version at all the job is
+	// refused: it would wait queueTimeout and fail.
+	err = tx.QueryRow(ctx, `WITH counted AS (
+			SELECT id, output_version FROM transcode_nodes WHERE seen_at > now() - make_interval(secs => $2)
+				AND (slots > 0 OR cores > 0) AND (NOT locked OR `+lockHeld("id")+`))
+		SELECT
+			(SELECT count(*) FROM counted),
+			(SELECT count(*) FROM counted WHERE output_version = $4),
+			-- Only a failure that is nobody's is remembered here: a worker's own fault never refuses a play, and a
+			-- film's is counted against the film (copy_failures).
+			(SELECT error FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed' AND NOT helper AND fault IS NULL
+				AND (NOT again OR (SELECT count(*) FROM transcode_jobs fresh WHERE fresh.spec_hash = transcode_jobs.spec_hash
+					AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again AND fresh.fault IS NULL
+					AND fresh.ended_at > now() - make_interval(secs => $3)) >= $5)
+				AND ended_at > now() - make_interval(secs => $3) ORDER BY id DESC LIMIT 1),
+			(SELECT count(*) FROM transcode_nodes WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $2)
+				AND locked AND NOT `+lockHeld("transcode_nodes.id")+`)`,
+		hash, liveTiming("counted").Seconds(), failureMemory.Seconds(), version, maxRestarts+1).Scan(&workers, &versionWorkers, &failure, &lockless)
+	if err != nil {
+		return judged, 0, 0, 0, nil, err
+	}
+	if versionWorkers > 0 {
+		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "NOT locked OR " + lockHeld("id"), Queue: queue, Reserve: reserve, OutputVersion: version, UserID: userID, DeviceID: deviceID})
+		if err != nil {
+			return judged, 0, 0, 0, nil, err
+		}
+		judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, job))
+	}
+	return judged, workers, versionWorkers, lockless, failure, nil
+}
+
+// recordViewer inserts or refreshes a viewer's row for a reserved or joined job
+// inside the admission transaction so Stop cancels the job if the playback ends
+// before its first media request, and keeps a shared job alive for other joiners.
+func recordViewer(ctx context.Context, tx pgx.Tx, v Viewer, hash string, jobID int64, segment int) error {
+	if v.PlaySessionID == "" || v.UserID == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, item_id, job_id, segment)
+		VALUES ($1, $2, $3::uuid, $4, $5, $6, $7)
+		ON CONFLICT (play_session_id, spec_hash) DO UPDATE SET last_seen_at = now(), job_id = EXCLUDED.job_id,
+			segment = CASE WHEN EXCLUDED.segment >= 0 THEN EXCLUDED.segment ELSE transcode_viewers.segment END
+		WHERE NOT transcode_viewers.stopped AND transcode_viewers.user_id = EXCLUDED.user_id`,
+		v.PlaySessionID, hash, v.UserID, v.DeviceID, v.Item, jobID, segment)
+	return err
+}
+
+// Reserve is AdmitAt that holds the cluster placement lock and, on admission,
+// inserts a reserved transcode_jobs row (or joins an existing live job) in the
+// same transaction as onAdmit. Concurrent Plays serialize on the placement lock
+// so the second sees the first's reserved row and is refused before it answers.
+// A reserved row is promoted in place when the playback's first media request
+// arrives, kept alive by WatchFirst and live Reports, cancelled on End, or
+// expired after ReserveTimeout if abandoned.
+func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx.Tx) error) (admission Admission, err error) {
+	queue, reserve, hash := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout), req.Spec.Hash()
+	admission.Cost = req.Spec.Cost()
+	job, err := capOf(req.Spec)
+	job.Start = req.Start
+	admission.Memory, admission.Scratch = job.Memory, job.Scratch
+	if err != nil {
+		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
+		return admission, nil
+	}
+	raw, err := json.Marshal(req.Spec)
+	if err != nil {
+		return admission, err
+	}
+	if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
+		return admission, err
+	}
+	deadline := time.Now().Add(liveTiming("grace"))
+	for {
+		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			return admission, err
+		}
+		// Acquire the same locks in the same order as ensureVersion and tryHelper
+		// so concurrent admissions and job insertions cannot spend the same room.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
+			tx.Rollback(ctx) //nolint:errcheck
+			return admission, err
+		}
+		liveID, live, err := liveJobAtID(ctx, tx, hash, req.Start, queue, reserve)
+		if err != nil {
+			tx.Rollback(ctx) //nolint:errcheck
+			return admission, err
+		}
+		if live {
+			delivery := DeliveryInProgress
+			if req.Segments > 0 {
+				if end, made, err := madeRun(ctx, tx, hash, max(req.Start, 0)); err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return admission, err
+				} else if made && end >= req.Segments {
+					delivery = DeliveryMade
+				}
+			}
+			// Joining an unfetched reserved job refreshes its reservation window
+			// so the joining viewer gets the full reserveTimeout before its first
+			// media request arrives.
+			if _, err := tx.Exec(ctx, `UPDATE transcode_jobs SET created_at = now() WHERE id = $1 AND state = 'queued' AND reserved`, liveID); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			admission.Delivery = delivery
+			admission.JobID = liveID
+			if err := recordViewer(ctx, tx, req.Viewer, hash, liveID, req.Start); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			if onAdmit != nil {
+				if err := onAdmit(tx); err != nil {
+					tx.Rollback(ctx) //nolint:errcheck
+					return admission, err
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return admission, err
+			}
+			return admission, nil
+		}
+		judged, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, req.UserID, req.DeviceID, job)
+		if err != nil {
+			tx.Rollback(ctx) //nolint:errcheck
+			return admission, err
+		}
+		if failure == nil && (workers == 0 || judged.Text != "") && lockless > 0 && time.Now().Before(deadline) {
+			tx.Rollback(ctx) //nolint:errcheck
+			select {
+			case <-ctx.Done():
+				return admission, fmt.Errorf("%w: %w", ErrLockWaitExpired, ctx.Err())
+			case <-time.After(liveTiming("refusalPoll")):
+			}
+			continue
+		}
+		if text, err := storeMismatch(ctx, tx); err != nil || text != "" {
+			tx.Rollback(ctx) //nolint:errcheck
+			admission.Reason, admission.Text = playback.TranscodeStoreMismatch, text
+			return admission, err
+		}
+		switch {
+		case failure != nil:
+			tx.Rollback(ctx) //nolint:errcheck
+			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
+			return admission, nil
+		case workers == 0:
+			tx.Rollback(ctx) //nolint:errcheck
+			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
+			return admission, nil
+		case versionWorkers == 0:
+			tx.Rollback(ctx) //nolint:errcheck
+			admission.Reason = playback.NoWorkerOfThisOutputVersion
+			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
+			return admission, nil
+		case judged.Reason != "":
+			tx.Rollback(ctx) //nolint:errcheck
+			return judged, nil
+		}
+		alreadyMade := false
+		if req.Segments > 0 {
+			end, made, err := madeRun(ctx, tx, hash, max(req.Start, 0))
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			alreadyMade = made && end >= req.Segments
+		}
+		if alreadyMade {
+			judged.Delivery = DeliveryMade
+		} else {
+			startSeg := max(req.Start, 0)
+			var jobID int64
+			err = tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, output_version, cost, memory, scratch, generation, reserved)
+				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, `+currentGeneration("$1")+`, true) RETURNING id`,
+				hash, raw, req.Viewer.PlaySessionID, startSeg, playback.OutputVersion, req.Spec.Cost(), job.Memory, job.Scratch).Scan(&jobID)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			if err := recordViewer(ctx, tx, req.Viewer, hash, jobID, -1); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+			judged.Delivery = DeliveryNew
+			judged.JobID = jobID
+		}
+		if onAdmit != nil {
+			if err := onAdmit(tx); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return admission, err
+		}
+		return judged, nil
+	}
+}
+
 // AdmitAt is Admit for a play that starts at segment start: a live job is
 // joined only if it serves that segment, as the play's first request would join
 // it; otherwise the play needs room of its own.
@@ -288,7 +592,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	// liveness lock, so it may have missed an outage altogether, and would
 	// forget live workers still taking their lock again. It counts a worker
 	// only while its lock is held, and writes nothing.
-	queue, hash := orDefault(j.QueueTimeout, queueTimeout), spec.Hash()
+	queue, reserve, hash := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout), spec.Hash()
 	admission.Cost = spec.Cost()
 	job, err := capOf(spec)
 	job.Start = start
@@ -297,60 +601,29 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		admission.Reason, admission.Text = playback.JobNotPriced, "the job cannot be priced: "+err.Error()
 		return admission, nil
 	}
-	if err := expireStale(ctx, j.Pool, queue); err != nil {
+	if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
 		return admission, err
 	}
 	// A refusal that rests on a worker whose lock is gone is looked at again for
 	// a grace: it is either taking its lock again, or never will.
 	deadline := time.Now().Add(liveTiming("grace"))
 	for {
-		var workers, versionWorkers, lockless int
-		var failure *string
 		// One snapshot for the live-job check and the count of cores: a replacement queued between two reads
 		// would be seen by the second and not the first, and refuse its own spec for the cores it will take.
 		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			return admission, err
 		}
-		if live, err := liveJobAt(ctx, tx, hash, start); err != nil || live {
+		if _, live, err := liveJobAtID(ctx, tx, hash, start, queue, reserve); err != nil || live {
 			tx.Rollback(ctx)      //nolint:errcheck
 			return admission, err // A live job is joined, whatever failed before.
 		}
-		// Only the cores of this replica's output version count: a worker of
-		// another version may not take the job. With no worker of the version
-		// at all the job is refused: it would wait queueTimeout and fail.
-		err = tx.QueryRow(ctx, `WITH counted AS (
-				SELECT id, output_version FROM transcode_nodes WHERE seen_at > now() - make_interval(secs => $2)
-					AND (slots > 0 OR cores > 0) AND (NOT locked OR `+lockHeld("id")+`))
-			SELECT
-				(SELECT count(*) FROM counted),
-				(SELECT count(*) FROM counted WHERE output_version = $4),
-				-- Only a failure that is nobody's is remembered here: a worker's own fault never refuses a play, and a
-				-- film's is counted against the film (copy_failures).
-				(SELECT error FROM transcode_jobs WHERE spec_hash = $1 AND state = 'failed' AND NOT helper AND fault IS NULL
-					AND (NOT again OR (SELECT count(*) FROM transcode_jobs fresh WHERE fresh.spec_hash = transcode_jobs.spec_hash
-						AND fresh.state = 'failed' AND NOT fresh.helper AND fresh.again AND fresh.fault IS NULL
-						AND fresh.ended_at > now() - make_interval(secs => $3)) >= $5)
-					AND ended_at > now() - make_interval(secs => $3) ORDER BY id DESC LIMIT 1),
-				(SELECT count(*) FROM transcode_nodes WHERE (slots > 0 OR cores > 0) AND seen_at > now() - make_interval(secs => $2)
-					AND locked AND NOT `+lockHeld("transcode_nodes.id")+`)`,
-			hash, liveTiming("counted").Seconds(), failureMemory.Seconds(), playback.OutputVersion, maxRestarts+1).Scan(&workers, &versionWorkers, &failure, &lockless)
+		judged, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job)
+		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 		if err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
 			return admission, err
 		}
-		short, judged := "", Admission{}
-		if versionWorkers > 0 {
-			nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "NOT locked OR " + lockHeld("id"), Queue: queue, UserID: userID, DeviceID: deviceID})
-			if err != nil {
-				tx.Rollback(ctx) //nolint:errcheck
-				return admission, err
-			}
-			judged = j.applySlow(ctx, tx, hash, judge(nodes, jobs, job))
-			short = judged.Text
-		}
-		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
-		if failure == nil && (workers == 0 || short != "") && lockless > 0 && time.Now().Before(deadline) {
+		if failure == nil && (workers == 0 || judged.Text != "") && lockless > 0 && time.Now().Before(deadline) {
 			select {
 			case <-ctx.Done():
 				return admission, fmt.Errorf("%w: %w", ErrLockWaitExpired, ctx.Err())
@@ -679,7 +952,7 @@ func (j *Jobs) makeRoom(ctx context.Context, job int64) error {
 		if err := tx.QueryRow(ctx, "SELECT COALESCE((spec->>'Copy')::boolean, false), COALESCE(spec->>'Recode', '') <> '', spec_hash, output_version FROM transcode_jobs WHERE id = $1", job).Scan(&copied, &whole, &hash, &version); err != nil {
 			return err
 		}
-		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), OutputVersion: version})
+		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), Reserve: orDefault(j.ReserveTimeout, reserveTimeout), OutputVersion: version})
 		if err != nil {
 			return err
 		}
@@ -723,13 +996,17 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 	if err != nil {
 		return 0, false, false, err
 	}
-	if err := expireQueued(ctx, j.Pool, orDefault(j.QueueTimeout, queueTimeout)); err != nil {
+	queue, reserve := orDefault(j.QueueTimeout, queueTimeout), orDefault(j.ReserveTimeout, reserveTimeout)
+	if err := expireQueued(ctx, j.Pool, queue, reserve); err != nil {
 		return 0, false, false, err
 	}
 	var id int64
 	var failure, foundState string
+	var foundReserved bool
+	var foundStart int
 	var watched *int64 // The job the viewer's row named before this request.
 	created, preempted := false, false
+	loggedStart := start
 	err = pgx.BeginFunc(ctx, j.Pool, func(tx pgx.Tx) error {
 		// The helpers lock first, as insertHelper takes them, so that free cores
 		// are not counted twice.
@@ -750,15 +1027,26 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// The init segment (n < 0) comes with any job's first segment. Prefer a
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
-		err = tx.QueryRow(ctx, `SELECT id, state FROM transcode_jobs WHERE spec_hash = $1
-			AND (state = 'queued' OR (state = 'running' AND lease_expires_at > now()))
+		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment FROM transcode_jobs WHERE spec_hash = $1
+			AND (`+queuedLiveSQL("", "$5", "$6")+` OR (state = 'running' AND lease_expires_at > now()))
 			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
-			ORDER BY helper ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner).Scan(&id, &foundState)
+			ORDER BY helper ASC, reserved ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner, queue.Seconds(), reserve.Seconds()).Scan(&id, &foundState, &foundReserved, &foundStart)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if found && n < 0 {
+		// A reserved row is promotable only while still queued. If an older
+		// worker during a mixed-version rollout already claimed it and left
+		// reserved = true on a running row, clear the stale flag and join it
+		// without logging a phantom queue or preempting helpers.
+		promotable := found && foundState == "queued" && foundReserved
+		if found && foundState == "running" && foundReserved {
+			if _, err := tx.Exec(ctx, `UPDATE transcode_jobs SET reserved = false WHERE id = $1 AND reserved`, id); err != nil {
+				return err
+			}
+			foundReserved = false
+		}
+		if found && !promotable && n < 0 {
 			return namesJob(ctx, tx, owner, hash, id)
 		}
 		if !found {
@@ -798,19 +1086,79 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 			hash, owner, id, defaultIdle.Seconds()); err != nil {
 			return err
 		}
-		if found {
+		if found && !promotable {
 			return namesJob(ctx, tx, owner, hash, id)
-		}
-		created = true
-		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: orDefault(j.QueueTimeout, queueTimeout), OutputVersion: version, UserID: userID, DeviceID: deviceID, Session: owner})
-		if err != nil {
-			return err
 		}
 		// A waiting viewer takes room from helpers if needed, never from another
 		// viewer's own job.
 		job, err := capOf(spec)
 		if err != nil {
 			return FailedError{"the job cannot be priced: " + err.Error()}
+		}
+		if !found && watched != nil && *watched != 0 {
+			// If this playback's Play reservation expired before its first
+			// media request arrived, re-admit under the placement lock instead
+			// of inserting a queued job no worker can claim.
+			var expiredReservation bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE id = $1 AND reserved AND state = 'cancelled')`, *watched).Scan(&expiredReservation); err != nil {
+				return err
+			}
+			if expiredReservation {
+				job.Start = start
+				judged, workers, versionWorkers, lockless, remembered, err := j.judgeInTx(ctx, tx, hash, version, queue, reserve, userID, deviceID, job)
+				if err != nil {
+					return err
+				}
+				switch {
+				case remembered != nil:
+					return FailedError{"the last attempt failed: " + *remembered}
+				case workers == 0 && lockless == 0:
+					return ErrNoWorker
+				case workers > 0 && versionWorkers == 0 && lockless == 0:
+					return ErrOtherVersion
+				case versionWorkers > 0 && judged.Reason == playback.StoreCannotKeepUp:
+					return FailedError{judged.Text}
+				case versionWorkers > 0 && judged.Reason != "" && lockless == 0:
+					return ErrBusy
+				}
+			}
+		}
+		created = true
+		nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve, OutputVersion: version, UserID: userID, DeviceID: deviceID, Session: owner})
+		if err != nil {
+			return err
+		}
+		if promotable {
+			job.ID = id
+			job.Start = foundStart
+			loggedStart = foundStart
+			// Promote the reserved job in place so admission and media startup
+			// share the same row. Only the reserving playback may update the
+			// output version; a joining viewer promotes it without stealing it.
+			tag, err := tx.Exec(ctx, `UPDATE transcode_jobs SET reserved = false, created_at = now(),
+				output_version = CASE WHEN owner = $2 THEN $3 ELSE output_version END
+				WHERE id = $1 AND state = 'queued' AND reserved`, id, owner, version)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				// Another transition (e.g., an older worker claiming the row)
+				// already moved it out of queued+reserved; clear the stale flag
+				// only if it is running (leaving a cancelled reservation marked
+				// so the next loop re-admits) and join cleanly without phantom
+				// queue logs or preemption.
+				if err := tx.QueryRow(ctx, `UPDATE transcode_jobs
+					SET reserved = CASE WHEN state = 'running' THEN false ELSE reserved END
+					WHERE id = $1 RETURNING state`, id).Scan(&foundState); err != nil {
+					return err
+				}
+				created = false
+				return namesJob(ctx, tx, owner, hash, id)
+			}
+			if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
+				return err
+			}
+			return namesJob(ctx, tx, owner, hash, id)
 		}
 		job.Start = start
 		if preempted, err = preemptHelpers(ctx, tx, nodes, jobs, job, false); err != nil {
@@ -834,7 +1182,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 	switch {
 	case created:
 		Notify(ctx, j.Pool, jobHint)
-		j.log().Info("a conversion job was queued", append(attrs, "state", "queued", "start", start)...)
+		j.log().Info("a conversion job was queued", append(attrs, "state", "queued", "start", loggedStart)...)
 	case watched == nil || *watched != id:
 		j.log().Info("a playback joined a conversion job", append(attrs, "state", jobStateWord(foundState))...)
 	}

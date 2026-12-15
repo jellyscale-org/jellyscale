@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
 	"jellyscale/internal/spec"
@@ -301,51 +303,62 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 	})
 }
 
-// admit asks Making whether the conversion can start now, and says why not as
-// the viewer is told it and as the operator's log tells it. The operator's log
-// also says what Making found.
-// fromMs, on the version's clock, is where the playback would start: a job
-// already running there is joined, and any other needs room.
-func (service *Service) admit(ctx context.Context, who Who, converted *conversion, fromMs int64) (Refusal, cause, error) {
+// reserve asks Making to admit and transactionally reserve capacity for the
+// conversion alongside onAdmit, and says why not as the viewer is told it and
+// as the operator's log tells it. fromMs, on the version's clock, is where the
+// playback starts: a live job covering that start is joined, and any other
+// reserves room of its own.
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx) error) (string, Refusal, cause, error) {
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
-		return CannotConvertNow, noRoleConverts, nil
+		return "", CannotConvertNow, noRoleConverts, nil
 	}
 	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
-	admission, err := service.Making.AdmitAt(ctx, converted.made, start, who.ProfileID, "")
+	admission, err := service.Making.Reserve(ctx, transcode.Reservation{
+		Spec:     converted.made,
+		Start:    start,
+		Segments: converted.layout.Count(),
+		Viewer: transcode.Viewer{
+			PlaySessionID: playbackID,
+			UserID:        who.ProfileID,
+			DeviceID:      playbackID,
+			Item:          converted.made.Item,
+		},
+		UserID: who.ProfileID,
+	}, onAdmit)
 	if err != nil {
-		return "", cause{}, err
+		return "", "", cause{}, err
 	}
 	if admission.Reason == "" {
 		if admission.How != "" {
 			slog.Info("a conversion was admitted", "how", admission.How, "cost", admission.Cost, "capacities", admission.Capacities)
 		}
-		return "", cause{}, nil
+		return admission.Delivery, "", cause{}, nil
 	}
 	why := admissionCause(admission.Reason)
 	switch admission.Reason {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
 			"memory", admission.Memory, "scratch", admission.Scratch)
-		return MachinesBusy, why, nil
+		return "", MachinesBusy, why, nil
 	case spec.NoWorkerHoldsIt:
 		// No worker could hold it alone, and no pair together for a shareable
 		// re-encode, even with nothing else on them: waiting for room would not
 		// help.
 		slog.Warn("a conversion was refused: no machine is fast enough to make it as fast as it is watched",
 			"reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines, "memory", admission.Memory, "scratch", admission.Scratch, "why", admission.Text)
-		return MachinesTooSlow, why, nil
+		return "", MachinesTooSlow, why, nil
 	case spec.StoreCannotKeepUp:
 		slog.Warn("a conversion was refused: the made location could not keep up with its last playback",
 			"reason", admission.Reason, "made_location", service.Making.SegmentsURI, "why", admission.Text)
-		return CannotConvertNow, why, nil
+		return "", CannotConvertNow, why, nil
 	case spec.RememberedFailure:
 		// Neither the film's own failure nor a worker's fault: Making remembers neither here.
 		slog.Warn("a conversion was refused for a while: its last attempt failed, and neither the film nor a worker was found at fault",
 			"reason", admission.Reason, "why", admission.Text)
-		return CannotConvertNow, why, nil
+		return "", CannotConvertNow, why, nil
 	}
 	slog.Warn("a conversion was refused: no worker can make it", "reason", admission.Reason, "why", admission.Text)
-	return CannotConvertNow, why, nil
+	return "", CannotConvertNow, why, nil
 }

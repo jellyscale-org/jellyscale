@@ -102,8 +102,9 @@ type Worker struct {
 	// defaults to one made from the process ID.
 	ID string
 	// Lease and Heartbeat default to 10 and 3 seconds. A job waits QueueTimeout
-	// (default 6) for a worker; later, nobody is waiting for it.
-	Lease, Heartbeat, QueueTimeout time.Duration
+	// (default 6) for a worker; an unfetched Play reservation waits
+	// ReserveTimeout (default 30) for its first media request or live report.
+	Lease, Heartbeat, QueueTimeout, ReserveTimeout time.Duration
 	// RiseGap and CapacityWriteEvery are optional test seams for timed capacity
 	// rises and row updates; zero uses production defaults (30 * lease, 15 s).
 	RiseGap, CapacityWriteEvery time.Duration
@@ -366,14 +367,14 @@ func (w *Worker) claim(ctx context.Context) (claimed, bool, error) {
 // the row is still of the session it was sent in, so it is left for the new one.
 func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, error) {
 	var job claimed
-	queue := orDefault(w.QueueTimeout, queueTimeout)
+	queue, reserve := orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout)
 	// Most looks find nothing queued, and read one indexed row to say so.
 	var waiting bool
-	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE state = 'queued' AND output_version = $1
+	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE state = 'queued' AND NOT reserved AND output_version = $1
 		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds()).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
 	}
-	nodes, jobs, err := readCapacity(ctx, w.Pool, capQuery{Filter: "true", Queue: queue, Self: w.ID})
+	nodes, jobs, err := readCapacity(ctx, w.Pool, capQuery{Filter: "true", Queue: queue, Reserve: reserve, Self: w.ID})
 	if err != nil {
 		return job, false, err
 	}
@@ -407,19 +408,20 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// that has the cores, and a later one that fits goes first.
 	sort.SliceStable(jobs, func(i, j int) bool { return !jobs[i].Helper && jobs[j].Helper })
 	for _, queued := range jobs {
-		if queued.Worker != "" || !w.mayClaim(mine, nodes, jobs, queued) {
+		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
 		}
 		var raw []byte
 		err := w.Pool.QueryRow(ctx, `UPDATE transcode_jobs SET state = 'running', worker = $1,
 				lease_expires_at = now() + make_interval(secs => $2)
-			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND created_at > now() - make_interval(secs => $4)
+			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND NOT reserved AND created_at > now() - make_interval(secs => $4)
 				AND (NOT helper OR (NOT EXISTS (SELECT 1 FROM transcode_jobs v WHERE v.spec_hash = transcode_jobs.spec_hash AND v.worker = $1 AND v.state = 'running' AND NOT v.helper)
 					AND (created_at < now() - make_interval(secs => 1)
 						OR NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.spec_hash = transcode_jobs.spec_hash AND o.worker = $1 AND o.state = 'running'))))
-				-- A helper waits while a viewer's job is queued that this worker could take: the viewer who has asked goes first,
-				-- whatever this worker read earlier. A queued job that this worker is too small for holds nothing back here.
-				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+				-- A helper waits while a claimable viewer's job is queued that this worker could take: the viewer who has asked goes first,
+				-- whatever this worker read earlier. Reserved rows are already protected on the capacity ledger in mayClaim, so they do not
+				-- delay a live playback's helper on a worker that has room for both.
+				AND (NOT helper OR NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE NOT q.helper AND NOT q.reserved AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))
 					AND q.memory <= $8 AND q.scratch <= $9))
@@ -443,12 +445,36 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	return job, false, nil
 }
 
+// reservedLedger places queued reservations that take precedence over queued on
+// the cluster ledger so claiming queued cannot steal room a reserved Play
+// depends on. A helper yields to every reserved Play; a viewer job yields to
+// reservations admitted before it (j.ID < queued.ID). Nil when none exists.
+func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob) *ledger {
+	protects := func(j capJob) bool {
+		return j.Worker == "" && j.Reserved && (queued.Helper || j.ID < queued.ID)
+	}
+	hasReserved := false
+	for _, j := range jobs {
+		if protects(j) {
+			hasReserved = true
+			break
+		}
+	}
+	if !hasReserved {
+		return nil
+	}
+	l := newLedger(nodes, jobs, func(j capJob) bool { return j.Kept || !j.Helper })
+	l.placeQueued(jobs, protects)
+	return l
+}
+
 // mayClaim says whether this worker takes the queued job. A helper goes where its cost, or its share of it when its play
 // runs on more than one worker, is free. A viewer's job goes to a worker that holds it alone; and only where none has
 // room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers
 // (D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
-	if mine.fits(w.ID, queued) {
+	reserved := w.reservedLedger(nodes, jobs, queued)
+	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
 		return true
 	}
 	if queued.Helper || !queued.shareable() || w.NoHelpers {
@@ -456,11 +482,14 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 	}
 	share := queued
 	share.Share = true
-	if !mine.fits(w.ID, share) {
+	if !mine.fits(w.ID, share) || (reserved != nil && !reserved.fits(w.ID, share)) {
 		return false
 	}
 	// The play's own helpers are not another job's cores: a seek's new job has them beside it.
 	others := newLedger(nodes, jobs, func(j capJob) bool { return !(j.Helper && j.Spec == queued.Spec) })
+	if reserved != nil {
+		others.placeQueued(jobs, func(j capJob) bool { return j.Reserved && j.ID < queued.ID })
+	}
 	partner := false
 	helper := share
 	helper.Helper = true
