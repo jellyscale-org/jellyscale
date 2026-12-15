@@ -396,9 +396,10 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	if _, registered := mine.free[w.ID]; !registered {
 		return job, false, nil
 	}
-	local, copies, memory, scratch := w.holding()
+	local, copies, memory, scratch, live := w.holding()
 	mine.free[w.ID] = min(mine.free[w.ID], mine.cores[w.ID]-local)
 	mine.copies[w.ID] = max(mine.copies[w.ID], copies)
+	mine.busy[w.ID] = max(mine.busy[w.ID], live)
 	var budgetMemory, budgetScratch int64 // As its row says, which every replica reads.
 	for _, n := range nodes {
 		if n.ID == w.ID {
@@ -436,6 +437,12 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 					AND q.created_at > now() - make_interval(secs => $4)
 					AND (q.cost IS NULL OR q.cost <= $6 OR (COALESCE(q.spec->>'Copy', 'false') <> 'true' AND COALESCE(q.spec->>'Recode', '') = '' AND q.cost * $7 <= $6))
 					AND q.memory <= $8 AND q.scratch <= $9))
+				-- A prepare job runs only on an idle worker and waits behind queued helpers too.
+				AND (NOT prepare OR (NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.worker = $1 AND o.state = 'running' AND o.lease_expires_at > now())
+					AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.helper AND NOT q.prepare AND q.state = 'queued' AND q.output_version = transcode_jobs.output_version
+						AND q.created_at > now() - make_interval(secs => $4)
+						AND (q.cost IS NULL OR q.cost <= $6 OR q.cost * $7 <= $6)
+						AND q.memory <= $8 AND q.scratch <= $9)))
 			RETURNING id, spec_hash, spec, start_segment, helper, generation, output_version, prepare`, w.ID, (w.lease()+startup).Seconds(), queued.ID, queue.Seconds(), session, mine.cores[w.ID], shareFraction,
 			budgetMemory, budgetScratch).
 			Scan(&job.ID, &job.Hash, &raw, &job.Start, &job.Helper, &job.Generation, &job.OutputVersion, &job.Prepare)
@@ -484,6 +491,16 @@ func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, queued capJob) *
 // room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers
 // (D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
+	if queued.Prepare {
+		if !mine.fits(w.ID, queued) {
+			return false
+		}
+		// A prepare job runs only on an idle worker: if placing queued viewer
+		// jobs (reserved included) or helpers uses this worker, leave it for them.
+		others := newLedger(nodes, jobs, func(capJob) bool { return true })
+		others.placeQueued(jobs, func(j capJob) bool { return !j.Prepare })
+		return others.fits(w.ID, queued)
+	}
 	reserved := w.reservedLedger(nodes, jobs, queued)
 	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
 		return true
@@ -1044,7 +1061,10 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 					// is the film's own end, so nothing more is waited for.
 					return true, nil
 				}
-				if w.stored(ctx, job.Hash, job.Generation, next) {
+				// A prepare job writes through any segments a viewer or earlier restore left in
+				// the generation so every segment and init.mp4 are freshly written in one run
+				// and prepared_renditions.made advances without stopping on each stored piece.
+				if !job.Prepare && w.stored(ctx, job.Hash, job.Generation, next) {
 					return true, nil
 				}
 				// At a chunk start the same ffmpeg goes on unless another job has

@@ -69,6 +69,24 @@ func TestRestartGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
 	}
 }
 
+// Prepared renditions use a slower preset and lower CRF, so their GPU-decoded
+// prices carry preparedCostFactor just as Cost does (e.g. when a viewer resumes
+// an evicted prepared rendition on a GPU worker).
+func TestPreparedGPUCostIncludesPreparedFactor(t *testing.T) {
+	hdr4K := Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080, ToneMap: PQ, Prepared: true}
+	if got, want := hdr4K.GPUCost(DecodeHEVC10), 3.6*preparedCostFactor*0.73; !near(got, want) {
+		t.Errorf("prepared 4K HDR GPUCost = %v, want %v", got, want)
+	}
+	if got, want := hdr4K.RestartGPUCost(DecodeHEVC10), 3.6*preparedCostFactor*0.91; !near(got, want) {
+		t.Errorf("prepared 4K HDR RestartGPUCost = %v, want %v", got, want)
+	}
+	withSound := hdr4K
+	withSound.AudioEncode, withSound.AudioEncodeChannels = "aac", 6
+	if got, want := withSound.GPUCost(DecodeHEVC10), 3.6*preparedCostFactor*0.73+0.02; !near(got, want) {
+		t.Errorf("prepared 4K HDR with 5.1 AAC GPUCost = %v, want %v", got, want)
+	}
+}
+
 // Only the stream the job decodes (the first video, ffmpeg's 0:v:0) decides
 // the profile; a proved shape on a later video stream advertises nothing.
 func TestDecodeProfileUsesOnlyTheFirstVideoStream(t *testing.T) {

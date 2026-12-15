@@ -131,6 +131,26 @@ func TestAPrepareJobNeedsAtMostAWholeWorker(t *testing.T) {
 	if busy.fits("w", prepare) {
 		t.Errorf("a prepare job fits beside a running job")
 	}
+	// Even on a large worker with plenty of free cores beside a cheap viewer job, a prepare job requires an idle worker.
+	largeNodes := []capNode{{ID: "big", Cores: 8, Start: 8}}
+	largeBusy := newLedger(largeNodes, []capJob{{Worker: "big", Cost: playback.CopyCost, Copy: true}}, func(capJob) bool { return true })
+	if largeBusy.fits("big", prepare) {
+		t.Errorf("a prepare job fits on an 8-core worker running a copy")
+	}
+	w := &Worker{ID: "big"}
+	// A queued viewer job on a lone idle worker also bars mayClaim from taking a prepare job.
+	queuedJobs := []capJob{{ID: 1, Cost: 0.8}, {ID: 2, Cost: made.Cost(), Helper: true, Prepare: true}}
+	idleMine := newLedger(largeNodes, queuedJobs, func(j capJob) bool { return j.Worker == w.ID })
+	if w.mayClaim(idleMine, largeNodes, queuedJobs, queuedJobs[1]) {
+		t.Errorf("mayClaim took a prepare job on a lone worker while a viewer job was queued")
+	}
+	// With a second idle worker, one holds the queued viewer job and the other may claim the prepare job.
+	twoNodes := []capNode{{ID: "a", Cores: 8, Start: 8}, {ID: "b", Cores: 8, Start: 8}}
+	wb := &Worker{ID: "b"}
+	bMine := newLedger(twoNodes, queuedJobs, func(j capJob) bool { return j.Worker == wb.ID })
+	if !wb.mayClaim(bMine, twoNodes, queuedJobs, queuedJobs[1]) {
+		t.Errorf("mayClaim refused a prepare job on a second idle worker")
+	}
 }
 
 // The rendition's sound is the one Play sends a phone or a browser: a stereo AAC default track as it is, any other

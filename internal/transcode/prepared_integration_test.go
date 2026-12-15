@@ -3,6 +3,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"jellyscale/internal/collection"
 	"jellyscale/internal/db"
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
@@ -405,4 +407,433 @@ func TestAViewerStopsARunningPrepareJobWhichGoesOnLater(t *testing.T) {
 	waitFor(t, "a prepare job that went on from the first segment it lacked to end", time.Minute, func() bool {
 		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare AND start_segment = $1 AND state = 'done'", made) == 1
 	})
+}
+
+// preparedSpecFor returns the prepared Spec for the first copy in the rig's location.
+func (r *rig) preparedSpecFor(t *testing.T, sourceID string) playback.Spec {
+	t.Helper()
+	copies, err := collection.CopiesIn(context.Background(), r.pool, []string{r.location(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, found := range copies {
+		if db.CompactID(found.ID) != db.CompactID(sourceID) {
+			continue
+		}
+		_, length, measured, _, err := collection.PictureLength(context.Background(), r.pool, found.VersionID, found.Reading.Picture, found.LengthMs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		made, ok := PreparedSpec(found.VersionID, found.Copy, length, measured)
+		if !ok {
+			t.Fatalf("source %s is not a prepared candidate", sourceID)
+		}
+		return made
+	}
+	t.Fatalf("source %s not found in %s", sourceID, r.location(t))
+	return playback.Spec{}
+}
+
+// When no worker is free, or when the rendition already has a live job, queuePrepared must not commit a phantom
+// prepared_renditions row.
+func TestNoPreparedRowIsCommittedWhenNoWorkerIsFreeOrTaken(t *testing.T) {
+	r := newRig(t, nil)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	w := r.preparer(r.location(t))
+
+	// No worker registered at all.
+	r.pass(t, w)
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared_renditions rows committed with no worker registered", n)
+	}
+
+	// Only worker is busy with a viewer job.
+	node := r.preparingNode(t)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost)
+		VALUES ('viewer', '{}', 'owner', 0, 0, 'running', $1, now() + interval '1 hour', $2, 0.8)`, node, playback.OutputVersion)
+	r.pass(t, w)
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared_renditions rows committed with no free worker", n)
+	}
+
+	// Worker is free, but a live viewer job already exists for the prepared hash.
+	made := r.preparedSpecFor(t, r.spec.Source)
+	r.exec(t, "DELETE FROM transcode_jobs WHERE spec_hash = 'viewer'")
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost)
+		VALUES ($1, '{}', 'owner', 0, 0, 'running', $2, now() + interval '1 hour', $3, 3.6)`, made.Hash(), node, playback.OutputVersion)
+	r.pass(t, w)
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared_renditions rows committed when the hash already had a live job", n)
+	}
+}
+
+// A prepared_renditions row whose generation lags spec_generations is due again (even if ready_at was set or
+// attempts reached the cap) and resets generation, made, ready_at, kept_at, attempts and error to resume from 0.
+func TestStaleGenerationIsDueAndResumesFromZero(t *testing.T) {
+	for name, ready := range map[string]bool{"ready row": true, "partial row": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.preparingNode(t)
+			r.readAs(t, r.spec.Source, uhdHDR)
+			made := r.preparedSpecFor(t, r.spec.Source)
+			hash := made.Hash()
+			layout := playback.EncodedLayout(made.LengthMs * 10_000)
+
+			if ready {
+				r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at, attempts, error)
+					VALUES ($1, $2, 0, $3, $3, now() - interval '10 days', now() - interval '10 days', $4, 'old error')`,
+					hash, made.Source, layout.Count(), preparedAttempts)
+			} else {
+				r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at, attempts, error)
+					VALUES ($1, $2, 0, $3, 5, NULL, now() - interval '10 days', 2, 'old error')`,
+					hash, made.Source, layout.Count())
+			}
+			r.exec(t, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)`, hash)
+
+			r.pass(t, r.preparer(r.location(t)))
+			if jobs := r.prepareJobs(t); len(jobs) != 1 || jobs[0] != hash {
+				t.Fatalf("prepare jobs = %v, want [%s]", jobs, hash)
+			}
+			var start, jobGen int
+			if err := r.pool.QueryRow(context.Background(), `SELECT start_segment, generation FROM transcode_jobs WHERE prepare AND spec_hash = $1`, hash).Scan(&start, &jobGen); err != nil {
+				t.Fatal(err)
+			}
+			if start != 0 || jobGen != 1 {
+				t.Errorf("queued prepare job at start=%d gen=%d, want start=0 gen=1", start, jobGen)
+			}
+			var rowGen, rowMade, attempts int
+			var readyAt *time.Time
+			var keptAt time.Time
+			var rowErr *string
+			if err := r.pool.QueryRow(context.Background(), `SELECT generation, made, ready_at, kept_at, attempts, error FROM prepared_renditions WHERE spec_hash = $1`, hash).
+				Scan(&rowGen, &rowMade, &readyAt, &keptAt, &attempts, &rowErr); err != nil {
+				t.Fatal(err)
+			}
+			if rowGen != 1 || rowMade != 0 || readyAt != nil || attempts != 0 || rowErr != nil || time.Since(keptAt) > time.Minute {
+				t.Errorf("stale row not reset: gen=%d made=%d ready=%v attempts=%d err=%v kept=%v", rowGen, rowMade, readyAt, attempts, rowErr, keptAt)
+			}
+		})
+	}
+}
+
+// If a rendition's segment count shrinks to or below made while ready_at is NULL, queuePrepared marks it ready,
+// updates segments and kept_at, and moves on to the next due film instead of starving the queue.
+func TestShrunkenSegmentCountBecomesReadyAndQueuesNextFilm(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	second := uuid.NewString()
+	r.addFilm(t, second, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, second, hdHDR)
+
+	first := r.preparedSpecFor(t, r.spec.Source)
+	next := r.preparedSpecFor(t, second)
+	segments := playback.EncodedLayout(first.LengthMs * 10_000).Count()
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, $3, $4, NULL, now() - interval '20 days')`, first.Hash(), first.Source, segments+5, segments)
+
+	r.pass(t, r.preparer(r.location(t)))
+	var gotSegments int
+	var readyAt *time.Time
+	var keptAt time.Time
+	if err := r.pool.QueryRow(context.Background(), `SELECT segments, ready_at, kept_at FROM prepared_renditions WHERE spec_hash = $1`, first.Hash()).
+		Scan(&gotSegments, &readyAt, &keptAt); err != nil {
+		t.Fatal(err)
+	}
+	if gotSegments != segments || readyAt == nil || time.Since(keptAt) > time.Minute {
+		t.Errorf("shrunken rendition not marked ready: segments=%d ready=%v kept=%v", gotSegments, readyAt, keptAt)
+	}
+	if jobs := r.prepareJobs(t); len(jobs) != 1 || jobs[0] != next.Hash() {
+		t.Errorf("prepare jobs = %v, want next film [%s]", jobs, next.Hash())
+	}
+}
+
+// Resuming an unready rendition refreshes kept_at so it does not age out while being completed.
+func TestResumingUnreadyRenditionRefreshesKeptAt(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+		VALUES ($1, $2, 0, $3, 3, NULL, now() - interval '25 days')`, made.Hash(), made.Source, segments)
+
+	r.pass(t, r.preparer(r.location(t)))
+	if n := r.count(t, `SELECT count(*) FROM transcode_jobs WHERE prepare AND spec_hash = $1 AND start_segment = 3`, made.Hash()); n != 1 {
+		t.Fatalf("did not resume unready rendition at segment 3: count=%d", n)
+	}
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND kept_at > now() - interval '1 minute'`, made.Hash()); n != 1 {
+		t.Errorf("kept_at was not refreshed when resuming unready rendition")
+	}
+}
+
+// A prepare job crossing pre-existing segments in the store writes through them in one ffmpeg run instead of
+// stopping on w.stored and thrashing one segment per pass.
+func TestAPrepareJobWritesThroughPreexistingSegmentsInOneRun(t *testing.T) {
+	r := newRig(t, nil)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	// Seed pre-existing segments in generation 0 (as if a viewer played a range after eviction, or after DB restore).
+	for _, seg := range []int{2, 3, 4} {
+		if err := r.segments.Put(context.Background(), pieceKey(made.Hash(), 0, seg), bytes.NewReader([]byte("stale"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	location := r.location(t)
+	r.worker(t, func(w *Worker) { w.Prepare, w.SweepEvery = []string{location}, 200*time.Millisecond })
+	waitFor(t, "the prepare job to finish the whole rendition", 2*time.Minute, func() bool {
+		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()) == 1
+	})
+	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE prepare AND spec_hash = $1", made.Hash()); n != 1 {
+		t.Errorf("%d prepare jobs ran across pre-existing segments, want 1", n)
+	}
+	var state string
+	if err := r.pool.QueryRow(context.Background(), "SELECT state FROM transcode_jobs WHERE prepare AND spec_hash = $1", made.Hash()).Scan(&state); err != nil || state != "done" {
+		t.Errorf("prepare job state = %s (%v), want done", state, err)
+	}
+}
+
+// A struggling viewer's helper preempts a running prepare job when no other worker has room, notifying preemptHint,
+// and leaves the prepare job alone when an idle worker already has room.
+func TestAHelperPreemptsARunningPrepareJob(t *testing.T) {
+	t.Run("preempts prepare job on the only partner worker and notifies preemptHint", func(t *testing.T) {
+		r := newRig(t, nil)
+		ctx := context.Background()
+		r.addNode(t, "a", 4, playback.OutputVersion)
+		r.addNode(t, "b", 4, playback.OutputVersion)
+		spec := r.costSpec(t, "hdr4k")
+		mainID := r.addJob(t, spec, "running", "a", false, 0)
+		r.watchedBy(t, spec, "device")
+		var prepID int64
+		if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at,
+				output_version, cost, helper, prepare)
+			VALUES ('rendition', '{}', 'prepare', 0, 0, 'running', 'b', now() + interval '1 hour', $1, 4.5, true, true) RETURNING id`, playback.OutputVersion).Scan(&prepID); err != nil {
+			t.Fatal(err)
+		}
+
+		conn, err := r.pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
+			t.Fatal(err)
+		}
+
+		wa := &Worker{Pool: r.pool, ID: "a", Cores: 4}
+		done, noRoom, err := wa.tryHelper(ctx, claimed{ID: mainID, Hash: spec.Hash(), Spec: spec}, 3, 12)
+		if err != nil || !done || noRoom {
+			t.Fatalf("tryHelper = (done=%v, noRoom=%v, err=%v), want (true, false, nil)", done, noRoom, err)
+		}
+		if got := r.state(t, prepID); got != "cancelled" {
+			t.Errorf("prepare job state = %s, want cancelled", got)
+		}
+		if n := r.count(t, `SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND helper AND NOT prepare AND state = 'queued'`, spec.Hash()); n != 1 {
+			t.Errorf("%d helper jobs queued, want 1", n)
+		}
+		// Verify preemptHint was sent.
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		gotPreempt := false
+		for !gotPreempt {
+			n, err := conn.Conn().WaitForNotification(waitCtx)
+			if err != nil {
+				t.Fatalf("did not receive preemptHint notification: %v", err)
+			}
+			if n.Payload == preemptHint {
+				gotPreempt = true
+			}
+		}
+	})
+
+	t.Run("keeps prepare job when another idle worker holds the helper", func(t *testing.T) {
+		r := newRig(t, nil)
+		ctx := context.Background()
+		r.addNode(t, "a", 4, playback.OutputVersion)
+		r.addNode(t, "b", 4, playback.OutputVersion)
+		r.addNode(t, "c", 4, playback.OutputVersion)
+		spec := r.costSpec(t, "hdr4k")
+		mainID := r.addJob(t, spec, "running", "a", false, 0)
+		r.watchedBy(t, spec, "device")
+		var prepID int64
+		if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at,
+				output_version, cost, helper, prepare)
+			VALUES ('rendition', '{}', 'prepare', 0, 0, 'running', 'b', now() + interval '1 hour', $1, 4.5, true, true) RETURNING id`, playback.OutputVersion).Scan(&prepID); err != nil {
+			t.Fatal(err)
+		}
+		wa := &Worker{Pool: r.pool, ID: "a", Cores: 4}
+		done, noRoom, err := wa.tryHelper(ctx, claimed{ID: mainID, Hash: spec.Hash(), Spec: spec}, 3, 12)
+		if err != nil || !done || noRoom {
+			t.Fatalf("tryHelper = (done=%v, noRoom=%v, err=%v), want (true, false, nil)", done, noRoom, err)
+		}
+		if got := r.state(t, prepID); got != "running" {
+			t.Errorf("prepare job state = %s, want running when idle worker c was free", got)
+		}
+	})
+}
+
+// Even on a large worker with plenty of spare cores beside a cheap viewer copy, a prepare job is neither queued
+// nor claimed on a busy worker.
+func TestAPrepareJobNeverColocatesOnALargeBusyWorker(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.addNode(t, "big", 8, playback.OutputVersion)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost)
+		VALUES ('viewer-copy', '{"Copy":true}', 'owner', 0, 0, 'running', 'big', now() + interval '1 hour', $1, $2)`, playback.OutputVersion, playback.CopyCost)
+
+	w := r.preparer(r.location(t))
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("prepare job queued on busy 8-core worker: %v", jobs)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared_renditions rows committed on busy worker", n)
+	}
+
+	// Even if a prepare job is already queued, the busy 8-core worker must refuse to claim it.
+	made := r.preparedSpecFor(t, r.spec.Source)
+	raw, err := json.Marshal(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, helper, prepare, output_version, cost, memory, scratch)
+		VALUES ($1, $2, 'prepare', 0, 0, 'queued', true, true, $3, $4, 1, 1)`, made.Hash(), raw, playback.OutputVersion, made.Cost())
+	if _, ok, err := (&Worker{Pool: r.pool, ID: "big", Cores: 8}).claim(ctx); err != nil || ok {
+		t.Errorf("busy 8-core worker claimed queued prepare job: ok=%v err=%v", ok, err)
+	}
+}
+
+// A viewer resuming an evicted prepared spec is isolated from a running prepare job of the same hash:
+// ensureVersion does not join it, keepHelpers never marks it kept, preemptHelpers preempts it immediately,
+// and Jobs.Stop does not cancel a prepare job.
+func TestAViewerResumingAnEvictedPreparedSpecIsIsolatedFromPrepareJobs(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.addNode(t, "a", 6, playback.OutputVersion)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	hash := made.Hash()
+	raw, err := json.Marshal(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	insertPrepare := func(worker string) int64 {
+		t.Helper()
+		var id int64
+		if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at,
+				output_version, cost, helper, prepare)
+			VALUES ($1, $2, 'prepare', 0, 1, 'running', $3, now() + interval '1 hour', $4, $5, true, true) RETURNING id`,
+			hash, raw, worker, playback.OutputVersion, made.Cost()).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	prepID := insertPrepare("a")
+	j := r.jobs(t)
+	v := r.viewer(psid(0))
+	if err := j.Watch(ctx, v, hash, 0); err != nil {
+		t.Fatal(err)
+	}
+	// keepHelpers must not mark the prepare job as kept even though a viewer is watching hash at segment 0.
+	_, capJobs, err := readCapacity(ctx, r.pool, capQuery{Filter: "true", Queue: queueTimeout, OutputVersion: playback.OutputVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cj := range capJobs {
+		if cj.ID == prepID && cj.Kept {
+			t.Errorf("keepHelpers marked prepare job %d as Kept", prepID)
+		}
+	}
+	// ensure for init (-1) must not join the prepare job; it queues a viewer job and preempts the prepare job of the same spec.
+	viewerJob, created, err := j.ensure(ctx, made, hash, psid(0), -1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || viewerJob == prepID {
+		t.Fatalf("ensure(-1) joined prepare job %d instead of creating a viewer job (got id=%d created=%v)", prepID, viewerJob, created)
+	}
+	if got := r.state(t, prepID); got != "cancelled" {
+		t.Errorf("prepare job of same spec state = %s, want cancelled immediately", got)
+	}
+
+	// Stopping the viewer cancels its own job but must not cancel another running prepare job of the same hash.
+	r.addNode(t, "b", 6, playback.OutputVersion)
+	prep2 := insertPrepare("b")
+	if err := j.Stop(ctx, r.user, psid(0), "device", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.state(t, viewerJob); got != "cancelled" {
+		t.Errorf("viewer job state after Stop = %s, want cancelled", got)
+	}
+	if got := r.state(t, prep2); got != "running" {
+		t.Errorf("prepare job state after viewer Stop = %s, want running", got)
+	}
+
+	// A new viewer asking for segment 0 must also not join prep2.
+	v2 := r.viewer(psid(1))
+	if err := j.Watch(ctx, v2, hash, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, "DELETE FROM transcode_nodes WHERE id = 'a'")
+	viewerJob2, created2, err := j.ensure(ctx, made, hash, psid(1), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created2 || viewerJob2 == prep2 {
+		t.Fatalf("ensure(0) joined prepare job %d instead of creating a viewer job (got id=%d created=%v)", prep2, viewerJob2, created2)
+	}
+	if got := r.state(t, prep2); got != "cancelled" {
+		t.Errorf("prepare job 2 state = %s, want cancelled immediately", got)
+	}
+}
+
+// Queued prepare jobs are not scaling demand and must be excluded from Prometheus queue metrics; a running
+// prepare job's busy cores must not exceed the worker's registered cores.
+func TestQueuedPrepareJobIsExcludedFromQueueMetrics(t *testing.T) {
+	r := newRig(t, nil)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	raw, err := json.Marshal(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, helper, prepare, output_version, cost)
+		VALUES ($1, $2, 'prepare', 0, 0, 'queued', true, true, $3, $4)`, made.Hash(), raw, playback.OutputVersion, made.Cost())
+
+	w := &Worker{Pool: r.pool, ID: "small", Cores: 2, Segments: r.segments, Log: r.log}
+	text := scrape(t, w)
+	if got := value(text, "jellyscale_transcode_queue_depth"); got != 0 {
+		t.Errorf("jellyscale_transcode_queue_depth = %v with only a prepare job queued, want 0", got)
+	}
+	if got := value(text, "jellyscale_transcode_queue_cores"); got != 0 {
+		t.Errorf("jellyscale_transcode_queue_cores = %v with only a prepare job queued, want 0", got)
+	}
+	w.track(claimed{ID: 42, Prepare: true, Helper: true, Spec: made})
+	text = scrape(t, w)
+	if got := value(text, "jellyscale_transcode_cores_busy"); got > 2 {
+		t.Errorf("jellyscale_transcode_cores_busy = %v on a 2-core worker running a prepare job, want <= 2", got)
+	}
+}
+
+// The database enforces prepared-rendition invariants at the schema level.
+func TestPreparedSchemaCheckConstraints(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	bad := map[string]string{
+		"prepare without helper": `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version)
+			VALUES ('h', '{}', 'prepare', 0, 0, false, true, 14)`,
+		"zero segments": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ('h1', 's', 0, 0)`,
+		"negative made": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made) VALUES ('h2', 's', 0, 5, -1)`,
+		"negative attempts": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, attempts) VALUES ('h3', 's', 0, 5, -1)`,
+		"negative generation": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ('h4', 's', -1, 5)`,
+		"ready with made < segments": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at) VALUES ('h5', 's', 0, 5, 3, now())`,
+	}
+	for name, sql := range bad {
+		if _, err := r.pool.Exec(ctx, sql); err == nil {
+			t.Errorf("%s: invalid row was accepted by the database", name)
+		}
+	}
 }

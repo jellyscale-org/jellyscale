@@ -232,7 +232,7 @@ func keepHelpers(ctx context.Context, q interface {
 	type need struct{ at, end int } // From the segment asked for last to the end of the film made from it.
 	near, read := map[string][]need{}, map[string]bool{}
 	for i, j := range jobs {
-		if !j.Helper || j.Worker == "" {
+		if !j.Helper || j.Prepare || j.Worker == "" {
 			continue
 		}
 		if !read[j.Spec] {
@@ -281,6 +281,7 @@ type ledger struct {
 	cores     map[string]float64
 	free      map[string]float64
 	copies    map[string]int
+	busy      map[string]int
 	noHelpers map[string]bool
 	// memory and scratch are what each worker has free of its budgets.
 	memory, scratch map[string]int64
@@ -288,7 +289,7 @@ type ledger struct {
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, noHelpers: map[string]bool{},
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{}, noHelpers: map[string]bool{},
 		memory: map[string]int64{}, scratch: map[string]int64{}}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
@@ -304,12 +305,14 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 }
 
 // need is the cores a worker must have free to take the job, at that worker's
-// price: a shareable job asks for its share.
+// price: a shareable job asks for its share, and a prepare job holds the whole
+// worker (it runs only on an idle worker and gives way when any viewer's job
+// needs the worker).
 func (l *ledger) need(worker string, job capJob) float64 {
-	cost := job.costFor(l.byID[worker])
 	if job.Prepare {
-		cost = min(cost, l.cores[worker])
+		return l.cores[worker]
 	}
+	cost := job.costFor(l.byID[worker])
 	if job.Share {
 		return cost * shareFraction
 	}
@@ -320,12 +323,16 @@ func (l *ledger) take(worker string, job capJob) {
 	l.free[worker] -= l.need(worker, job)
 	l.memory[worker] -= job.Memory
 	l.scratch[worker] -= job.Scratch
+	l.busy[worker]++
 	if job.Copy {
 		l.copies[worker]++
 	}
 }
 
 func (l *ledger) fits(worker string, job capJob) bool {
+	if job.Prepare && (l.busy[worker] > 0 || l.cores[worker] <= 0) {
+		return false
+	}
 	// The viewer's job of a shared play asks for the helpers, so it runs where they are asked for.
 	if job.Share && !job.Helper && l.noHelpers[worker] {
 		return false
@@ -605,12 +612,20 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	}
 	helpersByWorker := map[string][]capJob{}
 	for _, held := range jobs {
-		if held.Worker != "" && held.Helper && !held.Kept && (held.Spec != job.Spec || stuck) {
+		if held.Worker != "" && held.Helper && !held.Kept && (held.Spec != job.Spec || held.Prepare || stuck) {
 			helpersByWorker[held.Worker] = append(helpersByWorker[held.Worker], held)
 		}
 	}
 	for id, helpers := range helpersByWorker {
-		slices.SortFunc(helpers, func(a, b capJob) int { return cmp.Or(cmp.Compare(b.Start, a.Start), cmp.Compare(b.ID, a.ID)) })
+		slices.SortFunc(helpers, func(a, b capJob) int {
+			if a.Prepare != b.Prepare {
+				if a.Prepare {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Or(cmp.Compare(b.Start, a.Start), cmp.Compare(b.ID, a.ID))
+		})
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {

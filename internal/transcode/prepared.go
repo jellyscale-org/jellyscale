@@ -119,7 +119,7 @@ func recordPrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, n int)
 func (w *Worker) preparationFailed(ctx context.Context, job claimed, reason string, log *slog.Logger) {
 	var attempts int
 	err := w.Pool.QueryRow(ctx, `UPDATE prepared_renditions SET attempts = attempts + 1, error = NULLIF($2, '')
-		WHERE spec_hash = $1 RETURNING attempts`, job.Hash, reason).Scan(&attempts)
+		WHERE spec_hash = $1 AND generation = $3 RETURNING attempts`, job.Hash, reason, job.Generation).Scan(&attempts)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		log.Error("counting a failed preparation failed", "error", err)
 		return
@@ -177,7 +177,9 @@ func (w *Worker) prepare(ctx context.Context) error {
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[]) WITH ORDINALITY AS h(hash, at)
 		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
-		WHERE p.ready_at IS NULL AND COALESCE(p.attempts, 0) < $2
+		WHERE (p.spec_hash IS NULL
+				OR p.generation <> `+currentGeneration("h.hash")+`
+				OR (p.ready_at IS NULL AND p.attempts < $2))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
 		ORDER BY h.at`, hashes, preparedAttempts)
@@ -199,76 +201,134 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		queued, err := w.queuePrepared(ctx, made)
-		if err != nil || queued {
+		outcome, err := w.queuePrepared(ctx, made)
+		if err != nil || outcome == prepareQueued {
 			return err
+		}
+		if outcome == prepareSkipped {
+			continue
 		}
 		return nil // The first due rendition waits for room; the ones after it wait behind it.
 	}
 	return nil
 }
 
-// queuePrepared queues a prepare job of the rendition at the first segment it lacks, when a worker has room for it
-// beside what it runs and what is queued, and the made location's budget has room for the whole rendition at its
-// bitrate ceiling (beside what it holds now), so that preparing never fills the store only to have the budget remove
-// what was prepared. It says whether it queued one.
-func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (bool, error) {
+type prepareOutcome int
+
+const (
+	prepareWait prepareOutcome = iota
+	prepareQueued
+	prepareSkipped
+)
+
+// queuePrepared queues a prepare job of the rendition at the first segment it lacks, when an idle worker has room for
+// it and the made location's budget has room for the whole rendition at its bitrate ceiling (beside what it holds now),
+// so that preparing never fills the store only to have the budget remove what was prepared.
+func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepareOutcome, error) {
 	hash := made.Hash()
 	layout := playback.EncodedLayout(made.LengthMs * 10_000)
+	segments := layout.Count()
 	if w.Budget > 0 {
 		var held int64
 		err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held)
 		if err != nil {
-			return false, err
+			return prepareWait, err
 		}
 		if ceiling := (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000; held+ceiling > w.Budget {
 			w.Log.Info("a 1080p rendition is not prepared: the made location's budget has no room for it",
 				"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", ceiling, "budget", w.Budget)
-			return false, nil
+			return prepareWait, nil
 		}
 	}
-	memory, scratch, err := made.Price()
+	priced, err := capOf(made)
 	if err != nil {
-		return false, err
+		return prepareWait, err
 	}
+	priced.Helper, priced.Prepare = true, true
 	raw, err := json.Marshal(made)
 	if err != nil {
-		return false, err
+		return prepareWait, err
 	}
 	queue := orDefault(w.QueueTimeout, queueTimeout)
 	var job int64
 	var start int
+	outcome := prepareWait
 	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments)
-			VALUES ($1, $2, `+currentGeneration("$1")+`, $3)
-			ON CONFLICT (spec_hash) DO UPDATE SET segments = EXCLUDED.segments
-			RETURNING made`, hash, made.Source, layout.Count()).Scan(&start)
-		if err != nil || start >= layout.Count() {
+		var gen int
+		if err := tx.QueryRow(ctx, "SELECT "+currentGeneration("$1"), hash).Scan(&gen); err != nil {
 			return err
+		}
+		var existingGen, existingMade, existingAttempts int
+		var existingReady *time.Time
+		err := tx.QueryRow(ctx, `SELECT generation, made, ready_at, attempts FROM prepared_renditions WHERE spec_hash = $1`, hash).
+			Scan(&existingGen, &existingMade, &existingReady, &existingAttempts)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			start = 0
+		case err != nil:
+			return err
+		case existingGen != gen:
+			start = 0
+		case existingReady != nil || existingAttempts >= preparedAttempts:
+			outcome = prepareSkipped
+			return nil
+		case existingMade >= segments:
+			// The measured length shrank to or below what is already stored in this generation: mark it whole.
+			if _, err := tx.Exec(ctx, `UPDATE prepared_renditions
+				SET segments = $2, ready_at = COALESCE(ready_at, now()), kept_at = now()
+				WHERE spec_hash = $1 AND generation = $3`, hash, segments, gen); err != nil {
+				return err
+			}
+			outcome = prepareSkipped
+			return nil
+		default:
+			start = existingMade
 		}
 		var taken bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND `+live("j")+`)`, hash).Scan(&taken); err != nil || taken {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND `+live("j")+`)`, hash).Scan(&taken); err != nil {
 			return err
 		}
-		priced := capJob{Cost: made.Cost(), Helper: true, Prepare: true, Memory: memory, Scratch: scratch}
+		if taken {
+			outcome = prepareSkipped
+			return nil
+		}
+		priced.Start = start
 		if fits, err := roomToPrepare(ctx, tx, queue, priced); err != nil || !fits {
+			outcome = prepareWait
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare,
+		if _, err := tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (spec_hash) DO UPDATE SET
+				segments = EXCLUDED.segments,
+				generation = EXCLUDED.generation,
+				made = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.made END,
+				ready_at = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.ready_at END,
+				kept_at = now(),
+				attempts = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.attempts END,
+				error = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.error END`,
+			hash, made.Source, gen, segments); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare,
 				output_version, cost, memory, scratch, generation)
-			VALUES ($1, $2, 'prepare', $3, $3, true, true, $4, $5, $6, $7, `+currentGeneration("$1")+`) RETURNING id`,
-			hash, raw, start, playback.OutputVersion, made.Cost(), memory, scratch).Scan(&job)
+			VALUES ($1, $2, 'prepare', $3, $3, true, true, $4, $5, $6, $7, $8) RETURNING id`,
+			hash, raw, start, playback.OutputVersion, made.Cost(), priced.Memory, priced.Scratch, gen).Scan(&job); err != nil {
+			return err
+		}
+		outcome = prepareQueued
+		return nil
 	})
-	if err != nil || job == 0 {
-		return false, err
+	if err != nil || outcome != prepareQueued {
+		return outcome, err
 	}
 	Notify(ctx, w.Pool, jobHint)
 	w.Log.Info("a 1080p rendition was queued to be prepared", "job", job, "spec", hash, "item", made.Item,
-		"source", made.Source, "start", start, "segments", layout.Count())
-	return true, nil
+		"source", made.Source, "start", start, "segments", segments)
+	return prepareQueued, nil
 }
 
 // roomToPrepare says whether a prepare job fits on some worker beside the jobs it runs and those queued, each

@@ -96,11 +96,15 @@ func (s Spec) RestartGPUCost(profile DecodeProfile) float64 {
 
 func (s Spec) gpuCost(profile DecodeProfile, h264, hevc10 float64) float64 {
 	fourK := max(s.SourceHeight, s.Height) > fourKFrom
+	factor := 1.0
+	if s.Prepared {
+		factor = preparedCostFactor
+	}
 	switch {
 	case profile == DecodeH264 && s.Recode == "" && !s.Copy && s.SourceCodec == "h264" && !fourK && s.ToneMap == "":
-		return s.encodeCost()*h264 + s.audioEncodeCost()
+		return s.encodeCost()*factor*h264 + s.audioEncodeCost()
 	case profile == DecodeHEVC10 && s.Recode == "" && !s.Copy && s.SourceCodec == "hevc" && fourK && s.ToneMap != "":
-		return s.encodeCost()*hevc10 + s.audioEncodeCost()
+		return s.encodeCost()*factor*hevc10 + s.audioEncodeCost()
 	}
 	return s.Cost()
 }

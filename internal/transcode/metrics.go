@@ -139,6 +139,10 @@ type liveJob struct {
 // track notes that the worker runs the job, from the moment it claims it
 // until untrack, and returns where ffmpeg's progress goes.
 func (w *Worker) track(job claimed) *progress {
+	var registeredCores float64
+	if job.Prepare {
+		registeredCores, _ = w.registered()
+	}
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	if w.live == nil {
@@ -155,13 +159,16 @@ func (w *Worker) track(job claimed) *progress {
 			cost = job.Spec.RestartGPUCost(decode.profile)
 		}
 	}
+	if job.Prepare && registeredCores > 0 {
+		cost = min(cost, registeredCores)
+	}
 	w.live[job.ID] = liveJob{copied: job.Spec.Copy, fallback: job.Spec.Recode != "", provisional: job.Spec.Provisional() || job.Prepare, cost: cost,
 		memory: memory, scratch: scratch, progress: p}
 	return p
 }
 
-// holding is the cores, the copies, the memory and the scratch of the jobs the worker runs now.
-func (w *Worker) holding() (cores float64, copies int, memory, scratch int64) {
+// holding is the cores, the copies, the memory, the scratch and the count of the jobs the worker runs now.
+func (w *Worker) holding() (cores float64, copies int, memory, scratch int64, live int) {
 	w.liveMu.Lock()
 	defer w.liveMu.Unlock()
 	for _, job := range w.live {
@@ -172,7 +179,7 @@ func (w *Worker) holding() (cores float64, copies int, memory, scratch int64) {
 			copies++
 		}
 	}
-	return cores, copies, memory, scratch
+	return cores, copies, memory, scratch, len(w.live)
 }
 
 func (w *Worker) untrack(id int64) {
@@ -234,7 +241,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(pausedDesc, prometheus.GaugeValue, job.progress.pausedValue(), name)
 	}
 	w.liveMu.Unlock()
-	busy, _, _, _ := w.holding()
+	busy, _, _, _, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}
@@ -256,6 +263,7 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(storeBytesDesc, prometheus.GaugeValue, float64(*storeBytes))
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT cost::float8, CASE WHEN cost IS NULL THEN spec END FROM transcode_jobs WHERE state = 'queued'
+		AND NOT prepare
 		AND created_at > now() - make_interval(secs => $1)`, orDefault(w.QueueTimeout, queueTimeout).Seconds())
 	if err != nil {
 		return

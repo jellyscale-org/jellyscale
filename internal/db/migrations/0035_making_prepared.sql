@@ -5,7 +5,9 @@
 -- A prepare job is a helper job (helper = true) that belongs to no viewer: it is
 -- claimed after every viewer's job, gives way to a viewer's as a helper does,
 -- and runs to the end of the film without a viewer to bound it.
-ALTER TABLE transcode_jobs ADD COLUMN prepare boolean NOT NULL DEFAULT false;
+ALTER TABLE transcode_jobs
+    ADD COLUMN prepare boolean NOT NULL DEFAULT false,
+    ADD CONSTRAINT transcode_jobs_prepare_helper CHECK (NOT prepare OR helper);
 
 -- One row per rendition, by the spec hash of its segments. made counts the
 -- segments stored from the first without a gap, in generation; ready_at is
@@ -15,13 +17,14 @@ ALTER TABLE transcode_jobs ADD COLUMN prepare boolean NOT NULL DEFAULT false;
 CREATE TABLE prepared_renditions (
     spec_hash text PRIMARY KEY,
     source_id text NOT NULL,
-    generation integer NOT NULL,
-    segments integer NOT NULL,
-    made integer NOT NULL DEFAULT 0,
+    generation integer NOT NULL CHECK (generation >= 0),
+    segments integer NOT NULL CHECK (segments > 0),
+    made integer NOT NULL DEFAULT 0 CHECK (made >= 0),
     ready_at timestamptz,
     kept_at timestamptz NOT NULL DEFAULT now(),
-    attempts integer NOT NULL DEFAULT 0,
-    error text
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    error text,
+    CHECK (ready_at IS NULL OR made >= segments)
 );
 CREATE INDEX prepared_renditions_source_idx ON prepared_renditions (source_id);
 
@@ -29,4 +32,4 @@ CREATE INDEX prepared_renditions_source_idx ON prepared_renditions (source_id);
 -- end it, or store a live re-encode's picture under the prepared hash; an older
 -- sweep would remove a kept rendition after a day. No older binary starts against
 -- the database.
-UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 34);
+UPDATE public.jellyscale_schema SET minimum_revision = GREATEST(minimum_revision, 35);

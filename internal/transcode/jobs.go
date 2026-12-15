@@ -187,6 +187,7 @@ func liveJobAtID(ctx context.Context, q interface {
 }, hash string, start int, queue, reserve time.Duration) (int64, bool, error) {
 	var id int64
 	err := q.QueryRow(ctx, `SELECT id FROM transcode_jobs WHERE spec_hash = $1
+		AND NOT prepare
 		AND (`+queuedLiveSQL("", "$2", "$5")+`
 			OR (state = 'running' AND lease_expires_at > now()))
 		AND ($3 < 0 OR (start_segment <= $3 AND $3 < next_segment + $4))
@@ -674,6 +675,7 @@ func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item s
 	}
 	// Only the stopped viewers' specs: another spec's viewer may be between two jobs.
 	_, err = j.Pool.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running')
+		AND NOT j.prepare
 		AND spec_hash = ANY($1)
 		AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
 			AND (j.helper OR v.job_id IN (j.id, 0)))`, specs)
@@ -1028,6 +1030,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
 		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment FROM transcode_jobs WHERE spec_hash = $1
+			AND NOT prepare
 			AND (`+queuedLiveSQL("", "$5", "$6")+` OR (state = 'running' AND lease_expires_at > now()))
 			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
 			ORDER BY helper ASC, reserved ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner, queue.Seconds(), reserve.Seconds()).Scan(&id, &foundState, &foundReserved, &foundStart)
