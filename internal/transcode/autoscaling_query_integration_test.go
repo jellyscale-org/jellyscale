@@ -100,8 +100,10 @@ func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 	shared := testenv.DatabaseURL(t)
 	// Roles belong to the server, so this one is made before the test's database
 	// and dropped after the database's cleanup has removed its grants.
-	superuser(t, shared, "CREATE ROLE jellyscale_scaler LOGIN PASSWORD 'scaler'")
-	t.Cleanup(func() { superuser(t, shared, "DROP ROLE jellyscale_scaler") })
+	// The role the component's DatabaseRole makes; scaler-grants.sql names it too.
+	role := pgx.Identifier{scalerRole(t)}.Sanitize()
+	superuser(t, shared, "CREATE ROLE "+role+" LOGIN PASSWORD 'scaler'")
+	t.Cleanup(func() { superuser(t, shared, "DROP ROLE "+role) })
 	own := ownDatabase(t)
 
 	owner, err := pgx.Connect(ctx, own)
@@ -128,7 +130,8 @@ func TestTheScalerRoleReadsOnlyWhatTheQueryNeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.User, config.Password = "jellyscale_scaler", "scaler"
+	// The user the trigger logs in as, which the manifest test ties to the role.
+	config.User, config.Password = scalerRole(t), "scaler"
 	scaler, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("the scaler role cannot connect: %v", err)

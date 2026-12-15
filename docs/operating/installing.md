@@ -187,7 +187,7 @@ The portable parts — device discovery, CPU fallback, pricing and admission —
 
 ### Add workers as viewing grows (optional)
 
-The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on), then add the opt-in component to your storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](#deploy) says:
+The reference install runs two fixed worker replicas. [KEDA](https://keda.sh) can size that Deployment from demand: install its released operator and CRDs (the `postgresql` scaler is part of it, no add-on; tested with 2.21.1), then add the opt-in component to your storage overlay's `kustomization.yaml` and apply the overlay as [Deploy](#deploy) says:
 
 ```yaml
 components:
@@ -196,7 +196,7 @@ components:
 
 Nothing else in the install changes, and no jellyscale process knows about KEDA: its operator reads the same Postgres the roles use, through a `postgresql` trigger on the worker `ScaledObject`. The query returns one number and no title, viewer or device leaves the database. No extra service, metrics scraper or cloud API is needed, so the same component applies on a homelab, EKS or GKE. Leaving the component out, or a cluster without KEDA, runs exactly as before: KEDA is optional cluster tooling, not a jellyscale dependency.
 
-**KEDA's login and TLS.** KEDA never uses the database owner's secret `jellyscale-db-app`. The component adds a CloudNativePG `DatabaseRole` that makes the login role `jellyscale_scaler`, generates its password into the secret `jellyscale-scaler-password` and caps it at three connections; no credential is written into a manifest. The role reads only the columns the query reads, and writes nothing. The trigger uses `sslmode: verify-full`, so KEDA checks the database's certificate and its `jellyscale-db-rw.jellyscale.svc` name against the CloudNativePG CA. KEDA's `postgresql` scaler has no CA parameter of its own: it hands its connection string to pgx, which reads the CA file named by `PGSSLROOTCERT` in the KEDA operator's own environment. Until both steps below are done the trigger cannot read its number, and `kubectl -n jellyscale describe scaledobject jellyscale-worker` says why.
+**KEDA's login and TLS.** KEDA never uses the database owner's secret `jellyscale-db-app`. The component adds a CloudNativePG `DatabaseRole` that makes the login role `jellyscale_scaler`, generates its password into the secret `jellyscale-scaler-password` and caps it at three connections; no credential is written into a manifest. The role reads only the columns the query reads, and writes nothing. The trigger uses `sslmode: verify-full`, so KEDA checks the database's certificate and its `jellyscale-db-rw.jellyscale.svc` name against the CloudNativePG CA. KEDA's `postgresql` scaler has no CA parameter of its own: it hands its connection string to pgx, which reads the CA file named by `PGSSLROOTCERT` in the KEDA operator's own environment. That is how KEDA 2.21.1 and its pgx 5.13 behave; check it again before running another KEDA release. Until both steps below are done the trigger cannot read its number, and `kubectl -n jellyscale describe scaledobject jellyscale-worker` says why.
 
 1. Before applying the component, give the KEDA operator the CA certificate. Copy `ca.crt` alone: `jellyscale-db-ca` also holds `ca.key`, the key that signs the database's certificates, which must not leave the namespace.
 
@@ -224,7 +224,7 @@ Nothing else in the install changes, and no jellyscale process knows about KEDA:
            readOnly: true
    ```
 
-2. After applying the component, grant the role its columns once CloudNativePG has made it. `scaler-grants.sql` grants `CONNECT` on the database and `SELECT` on the query's columns of `transcode_nodes`, `transcode_jobs`, `playbacks`, `transcode_viewers`, `spec_generations` and `playback_failures`, and nothing else. It is idempotent; run it again after an upgrade that changes the query. The database owner cannot create roles, which is why the role is CloudNativePG's and this step is yours rather than a migration's.
+2. After applying the component, grant the role its columns once CloudNativePG has made it. `scaler-grants.sql` grants `CONNECT` on the database, `USAGE` on the `public` schema and `SELECT` on the query's columns of `transcode_nodes`, `transcode_jobs`, `playbacks`, `transcode_viewers`, `spec_generations` and `playback_failures`, and nothing else. It is idempotent; run it again after an upgrade that changes the query. The database owner cannot create roles, which is why the role is CloudNativePG's and this step is yours rather than a migration's.
 
    ```sh
    kubectl -n jellyscale wait databaserole/jellyscale-scaler --for=jsonpath='{.status.applied}'=true
@@ -238,6 +238,7 @@ What is left to you:
 - `PGSSLROOTCERT` applies to every `postgresql` trigger in that KEDA install that names no CA of its own. On a KEDA shared with other databases, put all their CAs in the one file, or give this trigger a full `connection` string with its own `sslrootcert` in a secret you compose from the generated password.
 - The copy in `keda` is yours to refresh. CloudNativePG renews its CA 7 days before the end of its 90-day validity; once the CA in the copy expires, KEDA stops trusting the database until you copy `ca.crt` again. A long-lived CA of your own in the cluster's `spec.certificates` avoids that.
 - A query that reads a new column fails with `permission denied` until `scaler-grants.sql` from that release has run.
+- The generated password never changes: with no `password.duration`, CloudNativePG 1.31 generates it once. If it leaks, `kubectl -n jellyscale annotate databaserole jellyscale-scaler cnpg.io/rotatePassword=true` has CloudNativePG generate a new one; then `kubectl -n keda rollout restart deployment/keda-operator`, since KEDA 2.21.1 does not watch the secret and reads it again only when it builds the trigger anew.
 
 **The signal.** The query in `deploy/kustomize/components/autoscaling/scaledobject.yaml` returns the number of workers wanted: the two warm replicas plus one for each worker's worth of demand, which is read in reference cores:
 
