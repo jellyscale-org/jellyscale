@@ -150,6 +150,9 @@ func TestAFilmWhoseOnlyMachineStopsEndsItsPlaybackAndPlaySaysWhy(t *testing.T) {
 	deploy.worker.Kill()
 	wantRefused(t, "a segment no machine makes", deploy.segment(playing, names[len(names)-1]), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 0), http.StatusGone, "conversion-stopped", "play-again")
+	// A killed worker's row still counts as a worker taking its liveness lock
+	// again until it is forgotten, so forget it before asking what none can do.
+	deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
 	wantRefused(t, "Play again", deploy.play(deploy.credential, request), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
 }
 
