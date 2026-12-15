@@ -143,7 +143,7 @@ The worker's own gauges, `worker` only:
 | `jellyscale_transcode_job_speed_ratio{job,kind}` | Seconds of film a running job encodes per second of its own running time, over its last 10 seconds; absent until the job has run a second, gone when it ends. |
 | `jellyscale_transcode_job_paused{job}` | 1 while a job's ffmpeg is paused at its lead limit. |
 | `jellyscale_transcode_cores` | This worker's capacity, exactly as admission counts it. |
-| `jellyscale_transcode_capacity_assumed` | 1 while capacity is its start and nothing has moved it. |
+| `jellyscale_transcode_capacity_assumed` | 1 while capacity is its assumed start (whole CPU quota or CPU set, or half the processors without one) and nothing has moved it. |
 | `jellyscale_transcode_capacity_source{source}` | 1 for where capacity comes from: `declared`, `assumed`, `ceiling` or `learned`. |
 | `jellyscale_transcode_capacity_quota_cores` | The CPUs that bound this worker: its CPU quota (cgroup v2 `cpu.max`) or its CPU set when that is smaller, whichever is less; 0 when neither bounds it. The start line's `bound` says which. |
 | `jellyscale_transcode_capacity_unreadable` | 1 when the kernel's scheduler figures cannot be read and capacity stays at its start. |

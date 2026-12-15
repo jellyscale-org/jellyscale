@@ -44,9 +44,9 @@ func TestAWorkerWithTwoDeclaredCoresOnALargerHostStartsAtTwo(t *testing.T) {
 	}
 }
 
-// claimIn, not just admissionGuard: removing the guard from claimIn lets a pressured request-only
-// worker take a queued job, which fails this test. A worker whose CPUs are reserved by a cgroup
-// limit (no Downward API request) keeps the old claim rule.
+// claimIn, not just admissionGuard: removing the guard from claimIn lets a pressured, unbound
+// request-only worker take a queued job, which fails this test. A cgroup limit reserves its CPUs,
+// so a quota- or cpuset-bound worker keeps the old claim rule even with a request.
 func TestTheClaimGuardSkipsARequestOnlyWorkerWithWantedCPUs(t *testing.T) {
 	r := newRig(t, nil)
 	spec := r.costSpec(t, "sdr1080") // 0.8 cores, well within a 2-core worker.
@@ -89,18 +89,24 @@ func TestTheClaimGuardSkipsARequestOnlyWorkerWithWantedCPUs(t *testing.T) {
 
 	t.Setenv(cpuRequestEnv, "2000")
 	if claim(20, true, 0) {
-		t.Error("a request-only worker claimed under PSI some avg10 of 20")
+		t.Error("an unbound request-only worker claimed under PSI some avg10 of 20")
 	}
 	if claim(5, true, 0.5) {
-		t.Error("a request-only worker claimed with a job at 0.5x while PSI was below the limit")
+		t.Error("an unbound request-only worker claimed with a job at 0.5x while PSI was below the limit")
 	}
 	if !claim(5, true, 1.5) {
-		t.Error("a request-only worker with room did not claim")
+		t.Error("an unbound request-only worker with room did not claim")
 	}
-	// No declaration: a CPU-limited worker from its cgroup is not guarded by PSI or job speeds.
-	t.Setenv(cpuRequestEnv, "")
-	kernel.bound, kernel.cpus = boundQuota, 2
-	if !claim(20, true, 0.5) {
-		t.Error("a CPU-limited worker with no request was guarded")
+	// A cgroup limit reserves its CPUs, so the guard does not apply even with a request.
+	for _, bound := range []string{boundQuota, boundCPUSet} {
+		kernel.bound, kernel.cpus = bound, 2
+		if !claim(20, true, 0.5) {
+			t.Errorf("a %s worker with a request was guarded", bound)
+		}
+	}
+	// Without a limit the declared request is all the worker has, so it is guarded again.
+	kernel.bound, kernel.cpus = boundNone, 12
+	if claim(20, true, 0.5) {
+		t.Error("an unbound request-only worker claimed under PSI some avg10 of 20")
 	}
 }
