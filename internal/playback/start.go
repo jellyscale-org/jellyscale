@@ -244,20 +244,26 @@ func (service *Service) startFrom(ctx context.Context, who Who, request Request,
 // begins at started_at, so a playback with no report yet counts by its start.
 // The device lock keeps a report from refreshing one between the count and the
 // end, and two Plays on the device from counting the same playbacks.
-func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string) error {
+type evictedPlayback struct{ ID, ProfileID string }
+
+func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string) ([]evictedPlayback, error) {
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
-		return err
+		return nil, err
 	}
 	var clock time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := tx.Exec(ctx, `UPDATE playbacks SET ended_at = $4::timestamptz, ended_because = 'replaced'
+	rows, err := tx.Query(ctx, `UPDATE playbacks SET ended_at = $4::timestamptz, ended_because = 'replaced'
 		WHERE id IN (
 			SELECT id FROM playbacks WHERE device_id = $1::uuid AND `+liveAtSQL(4, 3)+`
-			ORDER BY reported_at DESC, id DESC OFFSET $2)`,
+			ORDER BY reported_at DESC, id DESC OFFSET $2)
+		RETURNING id::text, profile_id::text`,
 		deviceID, perDevice-1, service.silenceMs(), clock)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[evictedPlayback])
 }
 
 // candidates are the title's versions, as its details list them, then those
@@ -499,8 +505,11 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 	if err != nil {
 		return Started{}, "", false, err
 	}
+	var evicted []evictedPlayback
 	insertPlayback := func(tx pgx.Tx) error {
-		if err := service.makeRoom(ctx, tx, who.DeviceID); err != nil {
+		var err error
+		evicted, err = service.makeRoom(ctx, tx, who.DeviceID)
+		if err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
@@ -510,6 +519,11 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 	started.Secret = secret
 	if each.conversion == nil {
 		err = pgx.BeginFunc(ctx, service.Pool, insertPlayback)
+		if err == nil {
+			for _, old := range evicted {
+				service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
+			}
+		}
 		return started, "", err == nil, err
 	}
 	delivery, refusal, why, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback)
@@ -519,6 +533,9 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 	if refusal != "" {
 		each.refusal, each.cause = refusal, why
 		return Started{}, "", false, nil
+	}
+	for _, old := range evicted {
+		service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
 	}
 	return started, delivery, true, nil
 }

@@ -123,8 +123,9 @@ func (j capJob) shareable() bool { return !j.Copy && !j.Whole }
 type capQuery struct {
 	// Filter is SQL over transcode_nodes that a worker must pass to count.
 	Filter string
-	// Queue is how long a queued job counts for.
-	Queue time.Duration
+	// Queue is how long an unreserved queued job counts for. Reserve is how
+	// long a reserved job counts for; zero means reserveTimeout.
+	Queue, Reserve time.Duration
 	// Self is a worker that counts whenever it is registered, however long ago
 	// it was seen: the one that asks.
 	Self string
@@ -156,17 +157,18 @@ func readCapacity(ctx context.Context, q interface {
 	if err != nil {
 		return nil, nil, err
 	}
+	reserve := orDefault(c.Reserve, reserveTimeout)
 	rows, err = q.Query(ctx, `SELECT id, COALESCE(worker, ''), helper, start_segment, next_segment, spec_hash,
 			owner IN (SELECT play_session_id FROM transcode_viewers WHERE user_id::text = $3 AND device_id = $4),
 			COALESCE((spec->>'Copy')::boolean, false), cost::float8, spec,
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), reserved
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved)
 		FROM transcode_jobs WHERE output_version = $1
-			AND ((state = 'queued' AND created_at > now() - make_interval(secs => $2))
+			AND (`+queuedLiveSQL("", "$2", "$7")+`
 				OR (state = 'running' AND lease_expires_at > now()))
-		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session)
+		ORDER BY id`, version, c.Queue.Seconds(), c.UserID, c.DeviceID, defaultIdle.Seconds(), c.Session, reserve.Seconds())
 	if err != nil {
 		return nil, nil, err
 	}

@@ -61,6 +61,11 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	if refusal != "" {
 		return "", refusal
 	}
+	if service.Making != nil {
+		if err := service.Making.TouchReservation(ctx, playbackID); err != nil {
+			slog.Warn("refreshing an unfetched playback's reservation failed", "playback", playbackID, "error", err)
+		}
+	}
 	return endsSoon, nil
 }
 

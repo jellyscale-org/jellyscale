@@ -68,4 +68,40 @@ func TestMayClaimProtectsEarlierReservedRoomWithoutBlockingEarlierJobs(t *testin
 			t.Error("worker a refused copy job 3 (0.05 cores) that fits beside the 2.34-core shared reservation")
 		}
 	})
+
+	t.Run("helper fits beside a reserved viewer job when the worker holds both", func(t *testing.T) {
+		nodes := []capNode{
+			{ID: "a", Cores: 4, Memory: budget, Scratch: budget},
+			{ID: "b", Cores: 4, Memory: budget, Scratch: budget},
+		}
+		jobs := []capJob{
+			{ID: 1, Worker: "a", Spec: "live", Cost: 1.4},
+			{ID: 2, Spec: "live", Cost: 1.4, Helper: true},
+			{ID: 3, Spec: "waiting", Cost: 1.4, Reserved: true},
+		}
+		wb := &Worker{ID: "b", Cores: 4}
+		mineB := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == "b" })
+
+		if !wb.mayClaim(mineB, nodes, jobs, jobs[1]) {
+			t.Error("worker b refused helper job 2 even though it holds both the helper and reserved job 3")
+		}
+	})
+
+	t.Run("helper yields to a reserved viewer job even when the helper has a lower ID", func(t *testing.T) {
+		nodes := []capNode{
+			{ID: "a", Cores: 2, Memory: budget, Scratch: budget},
+			{ID: "b", Cores: 2, Memory: budget, Scratch: budget},
+		}
+		jobs := []capJob{
+			{ID: 1, Worker: "a", Spec: "live", Cost: 1.4},
+			{ID: 2, Spec: "live", Cost: 1.4, Helper: true},
+			{ID: 3, Spec: "waiting", Cost: 1.4, Reserved: true},
+		}
+		wb := &Worker{ID: "b", Cores: 2}
+		mineB := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == "b" })
+
+		if wb.mayClaim(mineB, nodes, jobs, jobs[1]) {
+			t.Error("worker b claimed helper job 2, stealing the room reserved for viewer job 3")
+		}
+	})
 }

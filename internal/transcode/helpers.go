@@ -51,7 +51,7 @@ func (w *Worker) helpBelow() float64 {
 
 // live is SQL for a job someone is working on or has yet to claim.
 func live(j string) string {
-	return `(` + j + `.state = 'queued' AND ` + j + `.created_at > now() - make_interval(secs => ` + fmt.Sprint(queueTimeout.Seconds()) + `)
+	return `(` + queuedLiveSQL(j, fmt.Sprint(queueTimeout.Seconds()), fmt.Sprint(reserveTimeout.Seconds())) + `
 		OR ` + j + `.state = 'running' AND ` + j + `.lease_expires_at > now())`
 }
 
@@ -222,7 +222,7 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 		if err != nil {
 			return err
 		}
-		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), priced, version)
+		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout), priced, version)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
@@ -264,9 +264,9 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 // for it, nor for the spec's queued helpers. No room is kept for a viewer who has
 // not asked (D-046): the operator and the autoscaler keep it. Under the helpers
 // lock, so that helpers decided at once do not each see the room the others take.
-func roomForHelper(ctx context.Context, tx pgx.Tx, queue time.Duration, helper capJob, version int) (bool, error) {
+func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int) (bool, error) {
 	spec, cost := helper.Spec, helper.Cost
-	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, OutputVersion: version})
+	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve, OutputVersion: version})
 	if err != nil {
 		return false, err
 	}
