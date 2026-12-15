@@ -120,3 +120,59 @@ func TestTheSamplerLogsWhyItsSamplesAreIgnored(t *testing.T) {
 		t.Fatalf("ten samples of a job in its warm-up, then counting: lines %v, want one line, reason=warm_up", lines)
 	}
 }
+
+// Each lowering that refutes a timed rise is logged once by sampleCapacity, and from the second the line names
+// worker.cores as the way to end the retries. Mutant: sampleCapacity that drops TakeFailedRise's warning.
+func TestTheSamplerLogsEachFailedTimedRiseAndNamesTheCeilingFromTheSecond(t *testing.T) {
+	var text bytes.Buffer
+	w := voidWorker(&text)
+	w.Kernel = starvedKernelOn(8)
+	w.initCapacity() // A 4-core assumed start whose timed rise returns to 4.
+	at := learnEpoch
+	learningJob := func(speed float64) liveJob {
+		p := &progress{
+			now:     func() time.Time { return at },
+			began:   at.Add(-100 * time.Second),
+			firstAt: at.Add(-time.Hour),
+			samples: []sample{{0, 0}, {speed * 100, 100}},
+		}
+		return liveJob{cost: 3.2, progress: p}
+	}
+	feed := func(speed float64, n int) {
+		for range n {
+			at = at.Add(sampleEvery)
+			w.live = map[int64]liveJob{1: learningJob(speed)}
+			w.sampleCapacity(context.Background(), at)
+		}
+	}
+	failedLines := func() []string {
+		var lines []string
+		for _, line := range strings.Split(text.String(), "\n") {
+			if strings.Contains(line, "transcode capacity timed rise failed") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	feed(1.5, samplesToRise)  // Three clean samples hold 4, so the timed rise has a confirmed ceiling of 4.
+	feed(0.5, samplesToLower) // Seven slow samples lower the figure to 1.333; the ceiling stays 4.
+	w.live = nil
+	at = at.Add(6 * time.Minute) // Past the first gap: the rise returns to 4 and waits for a job.
+	w.sampleCapacity(context.Background(), at)
+	if got := w.capacity.estimator.Figure(); got != 4 {
+		t.Fatalf("the timed rise did not return to 4: %v", got)
+	}
+	feed(0.5, samplesToLower) // The job refutes the rise: one line, no note yet.
+	if lines := failedLines(); len(lines) != 1 || strings.Contains(lines[0], "worker.cores") {
+		t.Fatalf("the first failed rise: %v", lines)
+	}
+	w.live = nil
+	at = at.Add(48 * time.Hour) // Past the doubled gap: another rise, another refutation.
+	w.sampleCapacity(context.Background(), at)
+	feed(0.5, samplesToLower)
+	lines := failedLines()
+	if len(lines) != 2 || !strings.Contains(lines[1], "worker.cores") {
+		t.Fatalf("the second failed rise did not name worker.cores: %v", lines)
+	}
+}

@@ -105,6 +105,7 @@ type streak struct {
 	sum, least float64
 	starved    bool // A sample of it counted only by the slow jobs' own threads.
 	paused     bool // A sample of it priced jobs paused at their lead by their CPU.
+	extraction bool // A sample of it had the worker's own extraction in its window.
 }
 
 func (s *streak) add(estimate float64) {
@@ -125,11 +126,14 @@ type capacityEstimator struct {
 	// use, which a start below them leaves room to learn up to.
 	most   float64
 	floor  float64 // The lowest figure a sample may lower to.
-	high   float64 // The highest figure jobs have confirmed, which a timed rise returns to.
+	high   float64 // The figure a timed rise returns to: what jobs confirmed, or an unrefuted start.
 	source string
-	// moved is whether a sample has moved the figure, and settled whether one with no extraction in its window has:
-	// only a figure that has not been settled is lowered beside an extraction. lowerOnly says a declared figure may
-	// be lowered by jobs but never raised by them; declared is the pod's request, an upper bound for a timed rise.
+	// confirmedHigh is the highest figure clean samples or a rise from evidence have confirmed; a timed rise
+	// never returns above it. lowerOnly says a declared figure may be lowered by jobs but never raised by them;
+	// declared is the pod's request, an upper bound for a timed rise. moved is whether a sample has moved the
+	// figure, and settled whether one with no extraction in its window has: only a figure that has not been
+	// settled is lowered beside an extraction.
+	confirmedHigh             float64
 	moved, settled, lowerOnly bool
 	declared                  float64
 
@@ -167,24 +171,44 @@ func (e *capacityEstimator) Declare(declared float64) {
 	e.high = e.start
 }
 
-// Restart moves the start to what a later probe found, and the floor with it: up only, unless first, the first probe
-// that ran after the start's failed, which replaces a start counted at the reference speed either way. A figure nothing
-// has moved goes to the new start at once; a lowered one returns to it by time as it would to its start.
+// Restart moves the start to what a later probe found, and the floor with it. A declared worker's ceiling is its
+// calibrated declared start: before clean job evidence it follows the reading either way, and a faster reading after
+// jobs ran raises the ceiling again (the figure with it, unless a clean job lowered it). An assumed worker keeps a
+// settled figure against a slower reading; the first probe after a failed start replaces the reference-speed start,
+// capping the rise target so an unconfirmed worker cannot snap back to it.
 func (e *capacityEstimator) Restart(start, floor float64, first bool) {
-	if start <= e.start && !first {
+	if e.lowerOnly {
+		cal := min(start, e.declared)
+		switch {
+		case first || !e.settled:
+			// No clean job has settled the figure: follow the calibration, as on the first probe. A figure a
+			// genuine job lowered stays; one above the new calibration, from the failed probe's raw start, does not.
+			e.start, e.floor, e.high = cal, floor, cal
+			if !e.moved || (first && e.figure > cal) {
+				e.figure = cal
+			}
+		case cal > e.start:
+			// A faster idle probe after jobs ran: raise the start and the ceiling to what the CPUs now read.
+			// Jobs never raise a declared figure, so raise it only if no clean job lowered it.
+			e.start, e.floor = cal, floor
+			e.high = max(e.high, cal)
+			if !e.moved {
+				e.figure = cal
+			}
+		}
+		return
+	}
+	if start <= e.start && !first && e.settled {
 		return
 	}
 	e.start, e.floor = start, floor
 	switch {
-	case !e.moved:
+	case !e.settled && !e.moved:
 		e.figure, e.high = start, start
-	default:
-		e.high = max(e.high, start)
-	}
-	if e.lowerOnly {
-		// A first reprobe after a failed start probe has just set high to its calibrated start; keep it.
-		// Otherwise a reprobe may rise toward the request, but never past what the pod declared.
-		e.high = min(e.high, e.declared)
+	case first:
+		// The failed start probe counted the CPUs at the reference speed; a job may have lowered the figure since.
+		// Keep what jobs confirmed, but not the raw start an unconfirmed worker would snap back to.
+		e.high = max(min(e.high, start), e.confirmedHigh)
 	}
 }
 
@@ -284,15 +308,18 @@ func (e *capacityEstimator) Observe(s learnSample) (void string) {
 	} else {
 		e.confirmed = 0
 	}
-	// Three clean samples that hold the figure settle it, a start too: from then on an extraction cannot move it.
+	// Three clean samples that hold the figure settle it, a start too: from then on an extraction cannot move it,
+	// and a timed rise may return to it after a lowering.
 	if e.confirmed >= samplesToRise {
 		e.settled = true
+		e.confirmedHigh = max(e.confirmedHigh, e.figure)
 	}
 	switch {
 	case lowers:
 		e.rise.reset()
 		e.low.add(held)
 		e.low.starved = e.low.starved || starved
+		e.low.extraction = e.low.extraction || s.Extraction
 		if e.low.n >= samplesToLower {
 			e.lower(e.low.mean(), s)
 		}
@@ -387,7 +414,7 @@ func (e *capacityEstimator) observePaused(jobs []learnJob, s learnSample) (void 
 }
 
 func (e *capacityEstimator) lower(mean float64, s learnSample) {
-	starved, paused := e.low.starved, e.low.paused
+	starved, paused, extraction := e.low.starved, e.low.paused, e.low.extraction
 	e.low.reset()
 	figure := max(mean, e.floor)
 	if figure >= e.figure {
@@ -402,7 +429,13 @@ func (e *capacityEstimator) lower(mean float64, s learnSample) {
 	}
 	e.pendingRise = false
 	e.figure, e.moved, e.anchor = figure, true, s.At
-	e.settled = e.settled || !s.Extraction
+	// A lowering from job evidence bounds an assumed figure's timed rise to what jobs confirmed, never to a start
+	// they refuted. One whose window had the worker's own extraction is not job evidence: leave the rise to the
+	// unrefuted figure. A declared figure keeps its calibrated start as the ceiling jobs may only lower from.
+	if !extraction && !e.lowerOnly {
+		e.high = max(figure, e.confirmedHigh)
+	}
+	e.settled = e.settled || !extraction
 	e.evidence = ""
 	switch {
 	case paused:
@@ -424,6 +457,7 @@ func (e *capacityEstimator) raise(least float64, at time.Time) {
 	e.figure, e.moved, e.settled, e.anchor = figure, true, true, at
 	e.evidence = ""
 	e.high = max(e.high, figure)
+	e.confirmedHigh = max(e.confirmedHigh, figure)
 	e.confirmRise()
 }
 

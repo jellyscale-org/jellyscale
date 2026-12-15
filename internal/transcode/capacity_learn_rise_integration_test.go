@@ -108,21 +108,10 @@ func TestTheSamplerTakesOneSampleEveryHeartbeat(t *testing.T) {
 	t.Logf("five asks of the kernel in %v", span)
 }
 
-// Criteria 12 and 15, and the part of 3 that says nothing starts an ffmpeg to raise or lower the figure: the WIRING of the
-// timed rise and its failures, with lower bounds. The schedule itself (5 minutes, doubling, no cap under a day, the reset)
-// is the unit test's, with explicit times. A lone worker throttled to the i5's speed, with a lease of 2 s so that the first gap
-// is 30 leases, 60 s, and the next 120 s, is asked for the 4K HDR job over and over: the viewer's leaving lets the figure
-// rise by time to its start, not before the first gap; the play admitted above it lowers it again, and that failed rise is
-// logged with the figure before and after; the next rise comes after at least twice the gap; the second failed rise also
-// names worker.cores as the ceiling that ends the retries. No ffmpeg ran but the jobs' own. Mutants: a rise with no backoff
-// (the second gap is 60 s); a failed rise that is not logged, or that names worker.cores from the first.
-//
-// What the shorter lease could hide: the cut margin is the cluster's 500 ms, so a job with a lease of 2 s is given up when
-// no renewal is answered for 1.5 s, which a runner whose Postgres stalls meets; the viewer's next segment request then
-// starts its replacement (converge), which must again run 15 s before its samples count, so a runner that stalls that often
-// for the whole of learnHang still fails this test and not the build; and a gap tied to a constant 5 minutes and not to the
-// lease would make the test wait out its bound and fail, which is the point. The sampler's cadence at the production heartbeat is the burst check's and the real starved worker's, not this one.
-func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecond(t *testing.T) {
+// A lowering from job evidence bounds the figure a timed rise returns to: a lone worker throttled to the i5's speed
+// keeps what its 4K HDR job showed through an idle gap far longer than the rise's gap, and no failed rise is logged.
+// Only the jobs' own ffmpeg runs. Mutant: lower() that leaves the rise's target at the assumed start of 4.
+func TestAConfirmedFigureIsNotRestoredByAnIdleGap(t *testing.T) {
 	_, runs := paced(t, i5Speed)
 	r := newRig(t, nil)
 	const gap = 3 * time.Second
@@ -136,34 +125,29 @@ func TestATimedRiseBacksOffAndEachFailedRiseIsLoggedNamingTheCeilingFromTheSecon
 			t.Logf("the worker's log:\n%s\njobs of the last spec played: %+v", logs.String(), r.jobsOf(t, r.hash))
 		}
 	})
-	stop, lowered := r.converge(t, w, 0)
+	stop, _ := r.converge(t, w, 0)
 	stop()
-	waitFor(t, "the first timed rise", 2*gap, func() bool { return r.rowCores(t, w.ID) == 4 })
-	if since := time.Since(lowered); since < gap-time.Second {
-		t.Errorf("the figure rose %v after it was lowered, before the first gap of %v", since, gap)
+	lowered := r.rowCores(t, w.ID)
+	if lowered >= 4 {
+		t.Fatalf("the first play did not lower the figure from 4: %v", lowered)
+	}
+	// Three rise gaps of heartbeats, read from the worker's own row: the wait ends on DB state, not a test clock.
+	readSeen := func() time.Time {
+		var at time.Time
+		if err := r.pool.QueryRow(context.Background(), "SELECT seen_at FROM transcode_nodes WHERE id = $1", w.ID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	seen := readSeen()
+	waitFor(t, "three rise gaps of heartbeats on the idle worker", learnHang, func() bool {
+		return readSeen().Sub(seen) >= 3*gap
+	})
+	if got := r.rowCores(t, w.ID); got != lowered {
+		t.Fatalf("an idle gap restored the assumed start: %v to %v", lowered, got)
 	}
 	if got := logLinesWith(logs.String(), "timed rise failed"); len(got) != 0 {
-		t.Fatalf("a rise that no job has tested is logged as failed: %v", got)
-	}
-	// The play admitted above the figure shows it wrong: the figure is lowered again, and the failed rise is logged.
-	stop, lowered = r.converge(t, w, 1)
-	first := waitLogLines(t, logs, "timed rise failed", 1)
-	if len(first) != 1 || !strings.Contains(first[0], "before=") || !strings.Contains(first[0], "after=") {
-		t.Fatalf("the first failed rise: %d lines, want one with the figure before and after: %v", len(first), first)
-	}
-	if strings.Contains(first[0], "worker.cores") {
-		t.Errorf("the first failed rise names the ceiling: %s", first[0])
-	}
-	stop()
-	waitFor(t, "the second timed rise", 3*gap, func() bool { return r.rowCores(t, w.ID) == 4 })
-	if since := time.Since(lowered); since < 2*gap-time.Second {
-		t.Errorf("the second rise came %v after the figure was lowered again, before twice the first gap, %v", since, 2*gap)
-	}
-	stop, _ = r.converge(t, w, 2)
-	defer stop()
-	second := waitLogLines(t, logs, "timed rise failed", 2)
-	if len(second) != 2 || !strings.Contains(second[1], "worker.cores") || !strings.Contains(second[1], "before=") || !strings.Contains(second[1], "after=") {
-		t.Fatalf("the second failed rise: %d lines; want two, the second naming worker.cores with the figure before and after: %v", len(second), second)
+		t.Errorf("a rise that never happened is logged as failed: %v", got)
 	}
 	for _, run := range logLinesWith(runs(), "") {
 		if strings.Contains(run, "lavfi") || strings.Contains(run, "testsrc") || strings.Contains(run, "nullsrc") {

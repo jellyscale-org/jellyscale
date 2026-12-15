@@ -162,8 +162,10 @@ const (
 	reprobeIdle  = time.Minute
 )
 
-// reprobe probes the worker's CPUs again if it is due and the worker is idle, and raises its start if the probe reads
-// faster than any before. extracting says whether the process ran an extraction within a window (mediatool.Extracting).
+// reprobe probes the worker's CPUs again if it is due and the worker is idle, and moves its start to what the reading
+// shows: a start no job has confirmed or settled follows the newest reading, slower or faster; jobs' evidence then
+// keeps the fastest reading, so a busy neighbour cannot undo what they showed. extracting says whether the process
+// ran an extraction within a window (mediatool.Extracting).
 func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(window time.Duration) bool) {
 	if !w.capacity.probes || now.Sub(w.capacity.probedAt) < reprobeEvery {
 		return
@@ -190,7 +192,8 @@ func (w *Worker) reprobe(ctx context.Context, now time.Time, extracting func(win
 	}
 	first := w.capacity.probed <= 0 // Every probe before failed, so the start is still counted at the reference speed.
 	kept := w.capacity.probed
-	if first || score < kept {
+	evidence := w.capacity.estimator.settled
+	if first || !evidence || score < kept {
 		kept = score
 	}
 	w.Log.Info("transcode capacity probed", "probe", score, "how", how, "kept", kept, "speed", speedOf(kept))

@@ -100,6 +100,12 @@ func (tl *sampleRun) feedJobs(n int, cpu func(time.Time, ...learnJob) learnSampl
 	return tl.feed(n, func(at time.Time) learnSample { return cpu(at, jobs...) })
 }
 
+// confirmedStart holds a start of 4 with three clean samples, as a worker whose jobs ran at its figure does.
+// The timed rise may then return to a figure jobs confirmed, never to a start they refuted.
+func (tl *sampleRun) confirmedStart() {
+	tl.feedJobs(samplesToRise, starvedSample, jobAt(3.2, 3.9*admissionBound/3.2)) // E = 3.9, inside the band of 4.
+}
+
 func wantNear(t *testing.T, what string, got, want, within float64) {
 	t.Helper()
 	if math.Abs(got-want) > within {
@@ -559,6 +565,7 @@ func TestAFigureNotYetLearnedIsLoweredBesideAnExtractionNeverRaisedThereAndRepla
 // seven samples, 21 s.
 func TestATimedRiseBacksOffByDoublingFromFiveMinutesAndNeverUnderADay(t *testing.T) {
 	tl := newSampleRun(4)
+	tl.confirmedStart()
 	tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 	if tl.e.Figure() >= 4 {
 		t.Fatal("the first lowering did not happen")
@@ -589,6 +596,7 @@ func TestATimedRiseBacksOffByDoublingFromFiveMinutesAndNeverUnderADay(t *testing
 // value, and so does a lowering that was not a failed rise.
 func TestAConfirmedRiseResetsTheGap(t *testing.T) {
 	tl := newSampleRun(4)
+	tl.confirmedStart()
 	tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 	for _, gap := range []time.Duration{5 * time.Minute, 10 * time.Minute} { // Two failed rises: the gap is 20 minutes now.
 		tl.now = tl.now.Add(gap)
