@@ -74,6 +74,8 @@ spec:
         # term decays in the window it names so idle demand scales back down.
         # With no live worker row the capacity falls back to the reference
         # install's 4 CPUs, so the query still answers while workers start.
+        # A legacy row with no measured cost gets the highest measured 4K CPU
+        # price (4.8), a positive price so its demand holds a worker.
         query: >-
           WITH worker_cores AS (
             SELECT COALESCE(NULLIF(AVG((CASE WHEN cores > 0 THEN cores ELSE slots END)::float8), 0), 4) AS cores
@@ -81,13 +83,13 @@ spec:
             WHERE seen_at > now() - interval '10 seconds' AND (slots > 0 OR cores > 0)
           ), demand AS (
             SELECT
-              (SELECT COALESCE(SUM(cost::float8), 0) FROM transcode_jobs
+              (SELECT COALESCE(SUM(COALESCE(cost::float8, 4.8)), 0) FROM transcode_jobs
                 WHERE (state = 'queued' AND created_at > now() - interval '6 seconds')
                   OR (state = 'running' AND lease_expires_at > now()))
               + ((SELECT count(*) FROM playbacks p
                    WHERE p.ended_at IS NULL AND p.behind_warned_at > now() - interval '60 seconds'
                      AND NOT EXISTS (SELECT 1 FROM transcode_viewers v
-                       JOIN transcode_jobs j ON j.spec_hash = v.spec_hash AND j.state = 'running' AND j.slow_cause = 'store'
+                       JOIN transcode_jobs j ON j.spec_hash = v.spec_hash AND j.state = 'running' AND j.slow_cause = 'store' AND j.lease_expires_at > now()
                        WHERE v.play_session_id = p.id::text))
                  + (SELECT count(*) FROM spec_generations
                      WHERE slow_cause = 'machine' AND slow_at > now() - interval '60 seconds')
