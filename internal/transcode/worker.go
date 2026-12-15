@@ -865,10 +865,17 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	// limit is the first segment this job may not store yet. It, and the lead
 	// state beside it, outlive one ffmpeg: a job goes on into the next chunk
 	// with a new one.
+	prepareLimit := func(from int) int {
+		// Keep a prepare job's scratch within the priced scratch budget (at most
+		// defaultLead = 60 s ahead of the next unuploaded segment, inside the 90 s
+		// price), leaving at least two segments of headroom so segment `from`
+		// finishes before ffmpeg pauses on `(limit-1).m4s`.
+		return min(max(limitFor(layout, from, min(w.lead(), defaultLead)), from+2), layout.Count())
+	}
 	limit := limitFor(layout, job.Start, w.lead())
 	switch {
 	case job.Prepare:
-		limit = layout.Count() // No viewer waits on it, and none bounds it.
+		limit = prepareLimit(job.Start)
 	case job.Helper:
 		// Ahead of its viewers, a helper is bounded by the furthest of them.
 		switch at, served, free, err := w.furthest(ctx, job, job.Start); {
@@ -986,11 +993,77 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		}()
 
 		// paused says whether ffmpeg is stopped at the limit.
+		// For a prepare job, a small guard goroutine also checks the scratch
+		// limit while upload() may be blocked on a slow made store, so pauseMu
+		// serializes pause/resume transitions and stopGuard joins it before kill.
+		var pauseMu sync.Mutex
 		paused := false
+		var atomicLimit atomic.Int64
+		atomicLimit.Store(int64(limit))
+		checkPreparePause := func() {
+			pauseMu.Lock()
+			defer pauseMu.Unlock()
+			lim := int(atomicLimit.Load())
+			wait := lim < layout.Count()
+			if wait {
+				_, err := os.Stat(filepath.Join(dir, strconv.Itoa(lim-1)+".m4s"))
+				wait = err == nil
+			}
+			switch {
+			case wait && !paused:
+				if err := pauseProcess(cmd.Process, true); err != nil {
+					if !errors.Is(err, os.ErrProcessDone) {
+						log.Warn("ffmpeg cannot be paused here, so this prepare job runs without a scratch limit", "error", err)
+						atomicLimit.Store(int64(layout.Count()))
+					}
+					return
+				}
+				paused = true
+				job.progress.pause(true)
+				log.Debug("pausing prepare ffmpeg at its scratch limit", "limit", lim)
+			case !wait && paused:
+				if err := pauseProcess(cmd.Process, false); err != nil {
+					if !errors.Is(err, os.ErrProcessDone) {
+						log.Error("resuming prepare ffmpeg failed", "error", err)
+					}
+					return
+				}
+				paused = false
+				job.progress.pause(false)
+				log.Debug("resuming prepare ffmpeg", "limit", lim)
+			}
+		}
+		var stopGuardOnce sync.Once
+		guardDone, guardExited := make(chan struct{}), make(chan struct{})
+		if job.Prepare && !unbounded {
+			go func() {
+				defer close(guardExited)
+				tick := time.NewTicker(50 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-guardDone:
+						return
+					case <-tick.C:
+						checkPreparePause()
+					}
+				}
+			}()
+		} else {
+			close(guardExited)
+		}
+		stopGuard := func() {
+			stopGuardOnce.Do(func() {
+				close(guardDone)
+				<-guardExited
+			})
+		}
+		defer stopGuard()
 		// chunkDone is set when the segment stored last ended a chunk another
 		// job has.
 		chunkDone := false
 		stop := func(reason string) {
+			stopGuard()
 			log.Info("stopping ffmpeg", "reason", reason)
 			cmd.Process.Kill() //nolint:errcheck
 			if feed != nil {
@@ -1056,6 +1129,13 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				}
 				w.noteMade(job, next)
 				next++
+				if job.Prepare {
+					limit = prepareLimit(next)
+					atomicLimit.Store(int64(limit))
+					if !unbounded {
+						checkPreparePause()
+					}
+				}
 				if estimatedEnd {
 					// The playlist lists segments the picture never reached: this
 					// is the film's own end, so nothing more is waited for.
@@ -1098,6 +1178,10 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 		// slot is better given back than held for them.
 		gate := func() bool {
 			if unbounded {
+				return true
+			}
+			if job.Prepare {
+				checkPreparePause()
 				return true
 			}
 			// Segment limit-1 is made when it is in scratch (a copy: when its
@@ -1165,6 +1249,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				stop("the stored track could not be read")
 				return fromStore(source.AssetStoreURI, feed.cause())
 			case err := <-exited:
+				stopGuard()
 				if feed != nil && feed.cause() != nil {
 					return fromStore(source.AssetStoreURI, feed.cause())
 				}
@@ -1279,7 +1364,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 						}
 					}
 				}
-				if paused {
+				if !job.Prepare && paused {
 					// A stopped ffmpeg makes no segment, which the stall check would read as a hang.
 					progressAt = time.Now()
 				}

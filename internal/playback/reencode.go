@@ -90,9 +90,14 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	made = made.Framed(width, height, level, picture.Codec)
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
-	prepared, err := service.prepared(ctx, version, found, &made, lengthTicks, measured, capWidth)
+	prepared, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, capWidth)
 	if err != nil {
 		return nil, err
+	}
+	if prepared {
+		// The prepared rendition always carries the default audio track (copied if stereo AAC, else converted to stereo
+		// AAC); report that track and its actual sound rather than a compatibility track soundToSend may have picked.
+		sound, hasSound = picks.sound(version)
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
 		streamStartMs: start / ticksPerMs, reencoded: true, lengthMs: made.LengthMs, estimated: estimated,
@@ -132,7 +137,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
 	if made.AudioCopy == "" {
-		if capWidth == 0 || !choice.copied {
+		if (capWidth == 0 && !prepared) || device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
 			converted.why = append(converted.why, "sound-not-played")
 		}
 	}
@@ -142,19 +147,39 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	return converted, nil
 }
 
-// prepared puts the version's prepared rendition in place of the re-encode made, when it is exactly what this Play
-// would have had made, with the slower preset that prepared it: the same picture size and level, the same sound
-// converted to stereo AAC, no cap. Only a rendition made whole from the copy's current version is selected, and
-// selecting it keeps it 30 days more. Anything else, a picked track the rendition lacks or a sound copied as it is
-// among them, plays as it did.
-func (service *Service) prepared(ctx context.Context, version collection.Version, found collection.Copy, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (bool, error) {
+// prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
+// subtitle match, no data cap is set, no non-default audio track was explicitly picked, and the device plays stereo
+// AAC over HLS. A device that would otherwise copy AC-3 or E-AC-3 (such as Safari or Android TV) still selects the
+// prepared stereo-AAC rendition rather than falling back to a live re-encode, and how.sound reports stereo AAC
+// truthfully. Only a rendition made whole from the copy's current version is selected, and selecting it keeps it 30
+// days more.
+func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (bool, error) {
 	if capWidth > 0 {
 		return false, nil // A cap is a rate ceiling the rendition was not made under.
 	}
 	rendition, ok := transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
+	if !ok {
+		return false, nil
+	}
+	if picks.audio.ID != "" && picks.audioIndex != rendition.AudioIndex {
+		return false, nil // An explicit pick of another track keeps its own live re-encode.
+	}
+	if rendition.AudioIndex >= 0 {
+		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+			return false, nil
+		}
+		if defaultTrack, ok := picks.sound(version); ok && rendition.AudioCopy != "" && device.cannot(version.ID, defaultTrack.ID) {
+			return false, nil
+		}
+	}
 	asked := *made
 	asked.Prepared = true
-	if !ok || asked.Hash() != rendition.Hash() {
+	asked.AudioIndex = rendition.AudioIndex
+	asked.AudioCopy = rendition.AudioCopy
+	asked.AudioBitrate = rendition.AudioBitrate
+	asked.AudioEncode = rendition.AudioEncode
+	asked.AudioEncodeChannels = rendition.AudioEncodeChannels
+	if asked.Hash() != rendition.Hash() {
 		return false, nil
 	}
 	selected, err := transcode.SelectPrepared(ctx, service.Pool, rendition.Hash())

@@ -35,6 +35,7 @@ type Credentials struct{ AccessKeyID, SecretAccessKey string }
 const (
 	locationPrefix = "location."
 	madeKey        = "made.location"
+	madeBudgetKey  = "made.budget"
 )
 
 // locationAttributes are the settings a location has, in the order they are reported.
@@ -153,6 +154,12 @@ func readLocations(path string, names []string, seen map[string]int, values map[
 	if line, set := seen[locationPrefix+made+".prepare"]; set && made != "" {
 		problems = append(problems, fmt.Sprintf("Not started: setting %s at line %d of %s applies only to a location for films, and %s is the made location.",
 			locationPrefix+made+".prepare", line, path, made))
+	}
+	if slices.ContainsFunc(locations, func(loc Location) bool { return loc.Name != made && loc.Prepare != "" }) {
+		if _, hasBudget := seen[madeBudgetKey]; !hasBudget {
+			problems = append(problems, fmt.Sprintf("Not started: setting %s is missing from %s (required when a films location sets prepare; set a whole number of MiB above 0).",
+				madeBudgetKey, path))
+		}
 	}
 	if !slices.ContainsFunc(names, func(name string) bool { return name != made }) {
 		problems = append(problems, noFilmsLocation)

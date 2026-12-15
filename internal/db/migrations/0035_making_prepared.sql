@@ -12,8 +12,11 @@ ALTER TABLE transcode_jobs
 -- One row per rendition, by the spec hash of its segments. made counts the
 -- segments stored from the first without a gap, in generation; ready_at is
 -- when the last was. kept_at starts the 30-day clock and moves when Play
--- selects it; a removal of the spec's segments deletes the row in the same
--- transaction. attempts counts the prepare jobs of it that failed.
+-- selects it. When the sweep removes a rendition for 30-day expiry or budget
+-- eviction, evicted_at records the tombstone so the preparer does not
+-- immediately re-encode an unwatched film; genuine Play demand clears
+-- evicted_at, and a changed file gets a new spec_hash while the old version's
+-- row is deleted. attempts counts the prepare jobs of it that failed.
 CREATE TABLE prepared_renditions (
     spec_hash text PRIMARY KEY,
     source_id text NOT NULL,
@@ -22,9 +25,11 @@ CREATE TABLE prepared_renditions (
     made integer NOT NULL DEFAULT 0 CHECK (made >= 0),
     ready_at timestamptz,
     kept_at timestamptz NOT NULL DEFAULT now(),
+    evicted_at timestamptz,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     error text,
-    CHECK (ready_at IS NULL OR made >= segments)
+    CHECK (ready_at IS NULL OR made >= segments),
+    CHECK (evicted_at IS NULL OR ready_at IS NULL)
 );
 CREATE INDEX prepared_renditions_source_idx ON prepared_renditions (source_id);
 

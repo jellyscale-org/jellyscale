@@ -253,9 +253,9 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	keep := orDefault(w.PreparedKeep, preparedKeep).Seconds()
 	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM transcode_viewers v GROUP BY spec_hash
 		HAVING max(last_seen_at) < now() - make_interval(secs => $1)
-			AND NOT EXISTS (SELECT 1 FROM prepared_renditions p WHERE p.spec_hash = v.spec_hash)
+			AND NOT EXISTS (SELECT 1 FROM prepared_renditions p WHERE p.spec_hash = v.spec_hash AND p.evicted_at IS NULL)
 		UNION
-		SELECT spec_hash FROM prepared_renditions WHERE kept_at < now() - make_interval(secs => $2)`, retention, keep)
+		SELECT spec_hash FROM prepared_renditions WHERE evicted_at IS NULL AND kept_at < now() - make_interval(secs => $2)`, retention, keep)
 	if err != nil {
 		return err
 	}
@@ -284,7 +284,7 @@ func (w *Worker) sweepSpecs(ctx context.Context, specs map[string]*specUse, tota
 	if w.Budget <= 0 || *total <= w.Budget {
 		return nil
 	}
-	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM prepared_renditions`)
+	rows, err = w.Pool.Query(ctx, `SELECT spec_hash FROM prepared_renditions WHERE evicted_at IS NULL`)
 	if err != nil {
 		return err
 	}
@@ -362,7 +362,7 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 			err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM transcode_viewers WHERE spec_hash = $1
 					AND last_seen_at >= now() - make_interval(secs => $2) AND (NOT stopped OR $3))
 				AND NOT EXISTS (SELECT 1 FROM transcode_jobs WHERE spec_hash = $1 AND state IN ('queued', 'running'))
-				AND NOT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND kept_at >= now() - make_interval(secs => $4))`,
+				AND NOT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND kept_at >= now() - make_interval(secs => $4))`,
 				spec.hash, window, ageOnly, keep).Scan(&unused)
 			if err != nil || !unused {
 				return err
@@ -384,7 +384,7 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 			if _, err := tx.Exec(ctx, "INSERT INTO sweep_evictions (spec_hash, generation) VALUES ($1, $2) ON CONFLICT DO NOTHING", spec.hash, left); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, "DELETE FROM prepared_renditions WHERE spec_hash = $1", spec.hash); err != nil {
+			if err := evictPrepared(ctx, tx, spec.hash); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
@@ -400,7 +400,7 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 	}
 	if ageOnly {
 		ok, err := locked(func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, "DELETE FROM prepared_renditions WHERE spec_hash = $1", spec.hash); err != nil {
+			if err := evictPrepared(ctx, tx, spec.hash); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, "DELETE FROM transcode_viewers WHERE spec_hash = $1", spec.hash)
@@ -409,6 +409,17 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 		return freed, ok, err
 	}
 	return freed, true, nil
+}
+
+// evictPrepared removes a gone file version's prepared_renditions row (kept_at = '-infinity') and tombstones an
+// expired or budget-evicted rendition so the preparer does not immediately re-encode an unwatched film.
+func evictPrepared(ctx context.Context, tx pgx.Tx, hash string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM prepared_renditions WHERE spec_hash = $1 AND kept_at = '-infinity'`, hash); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE prepared_renditions SET made = 0, ready_at = NULL, evicted_at = now()
+		WHERE spec_hash = $1 AND evicted_at IS NULL`, hash)
+	return err
 }
 
 // deleteGenerations deletes the spec's objects of generation upTo and those before, which no request reads and no

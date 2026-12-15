@@ -75,8 +75,10 @@ func PreparedSpec(versionID string, found collection.Copy, lengthTicks int64, me
 func compact(id string) string { return strings.ReplaceAll(strings.ToLower(id), "-", "") }
 
 // SelectPrepared says whether the rendition of the hash is made whole in the spec's current generation, and if so
-// starts its keep again, as a Play that selects it does. Under the spec's lock, taken shared as a viewer's request
-// takes it, so a removal either finds it just kept or has already deleted it.
+// starts its keep again, as a Play that selects it does. If the rendition was tombstoned by 30-day expiry or budget
+// eviction, genuine Play demand clears its tombstone so the preparer makes this version again on an idle pass.
+// Under the spec's lock, taken shared as a viewer's request takes it, so a removal either finds it just kept or has
+// already evicted it.
 func SelectPrepared(ctx context.Context, pool *pgxpool.Pool, hash string) (bool, error) {
 	kept := false
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -84,10 +86,16 @@ func SelectPrepared(ctx context.Context, pool *pgxpool.Pool, hash string) (bool,
 			return err
 		}
 		err := tx.QueryRow(ctx, `UPDATE prepared_renditions SET kept_at = now()
-			WHERE spec_hash = $1 AND ready_at IS NOT NULL AND generation = `+currentGeneration("$1")+` RETURNING true`, hash).Scan(&kept)
-		if errors.Is(err, pgx.ErrNoRows) {
+			WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+` RETURNING true`, hash).Scan(&kept)
+		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE prepared_renditions
+			SET evicted_at = NULL, kept_at = now(), attempts = 0, error = NULL
+			WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash)
 		return err
 	})
 	return kept, err
@@ -100,7 +108,7 @@ func PreparedWhole(ctx context.Context, q interface {
 }, hash string) (bool, error) {
 	var whole bool
 	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
-		AND generation = `+currentGeneration("$1")+`)`, hash).Scan(&whole)
+		AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+`)`, hash).Scan(&whole)
 	return whole, err
 }
 
@@ -110,7 +118,7 @@ func recordPrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, n int)
 	_, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $3 + 1,
 			ready_at = CASE WHEN $3 + 1 >= segments THEN now() END,
 			kept_at = CASE WHEN $3 + 1 >= segments THEN now() ELSE kept_at END
-		WHERE spec_hash = $1 AND generation = $2 AND made = $3`, job.Hash, job.Generation, n)
+		WHERE spec_hash = $1 AND generation = $2 AND made = $3 AND evicted_at IS NULL`, job.Hash, job.Generation, n)
 	return err
 }
 
@@ -167,19 +175,28 @@ func (w *Worker) prepare(ctx context.Context) error {
 		candidates = append(candidates, candidate{found, made.Hash()})
 		hashes = append(hashes, made.Hash())
 	}
-	// A rendition of a file's earlier version is never selected again: let the sweep remove it now.
+	// A rendition of a file's earlier version is never selected again: drop any evicted tombstone at once and let the
+	// sweep remove any remaining segments and row.
+	if _, err := w.Pool.Exec(ctx, `DELETE FROM prepared_renditions
+		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NOT NULL`, sources, hashes); err != nil {
+		return err
+	}
 	if _, err := w.Pool.Exec(ctx, `UPDATE prepared_renditions SET kept_at = '-infinity'
-		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND kept_at > '-infinity'`, sources, hashes); err != nil {
+		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NULL AND kept_at > '-infinity'`, sources, hashes); err != nil {
 		return err
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
+	if w.Budget <= 0 {
+		w.Log.Warn("1080p preparation is paused: made.budget is not set", "locations", w.Prepare)
+		return nil
+	}
 	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[]) WITH ORDINALITY AS h(hash, at)
 		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
 		WHERE (p.spec_hash IS NULL
-				OR p.generation <> `+currentGeneration("h.hash")+`
-				OR (p.ready_at IS NULL AND p.attempts < $2))
+				OR (p.evicted_at IS NULL AND (p.generation <> `+currentGeneration("h.hash")+`
+					OR (p.ready_at IS NULL AND p.attempts < $2))))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
 		ORDER BY h.at`, hashes, preparedAttempts)
@@ -190,7 +207,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, hash := range due {
+	for i, hash := range due {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
 		found := candidates[at].found
 		_, length, measured, _, err := collection.PictureLength(ctx, w.Pool, found.VersionID, found.Reading.Picture, found.LengthMs)
@@ -201,7 +218,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		outcome, err := w.queuePrepared(ctx, made)
+		outcome, err := w.queuePrepared(ctx, made, len(due)-i-1)
 		if err != nil || outcome == prepareQueued {
 			return err
 		}
@@ -224,21 +241,21 @@ const (
 // queuePrepared queues a prepare job of the rendition at the first segment it lacks, when an idle worker has room for
 // it and the made location's budget has room for the whole rendition at its bitrate ceiling (beside what it holds now),
 // so that preparing never fills the store only to have the budget remove what was prepared.
-func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepareOutcome, error) {
+func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingBehind int) (prepareOutcome, error) {
+	if w.Budget <= 0 {
+		return prepareWait, nil
+	}
 	hash := made.Hash()
 	layout := playback.EncodedLayout(made.LengthMs * 10_000)
 	segments := layout.Count()
-	if w.Budget > 0 {
-		var held int64
-		err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held)
-		if err != nil {
-			return prepareWait, err
-		}
-		if ceiling := (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000; held+ceiling > w.Budget {
-			w.Log.Info("a 1080p rendition is not prepared: the made location's budget has no room for it",
-				"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", ceiling, "budget", w.Budget)
-			return prepareWait, nil
-		}
+	var held int64
+	if err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held); err != nil {
+		return prepareWait, err
+	}
+	if ceiling := (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000; held+ceiling > w.Budget {
+		w.Log.Warn("a 1080p rendition is not prepared: the made location's budget has no room for it; renditions behind it wait until room frees",
+			"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", ceiling, "budget", w.Budget, "due_waiting_behind", waitingBehind)
+		return prepareWait, nil
 	}
 	priced, err := capOf(made)
 	if err != nil {
@@ -249,7 +266,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepare
 	if err != nil {
 		return prepareWait, err
 	}
-	queue := orDefault(w.QueueTimeout, queueTimeout)
+	queue, reserve := orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout)
 	var job int64
 	var start int
 	outcome := prepareWait
@@ -262,14 +279,17 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepare
 			return err
 		}
 		var existingGen, existingMade, existingAttempts int
-		var existingReady *time.Time
-		err := tx.QueryRow(ctx, `SELECT generation, made, ready_at, attempts FROM prepared_renditions WHERE spec_hash = $1`, hash).
-			Scan(&existingGen, &existingMade, &existingReady, &existingAttempts)
+		var existingReady, existingEvicted *time.Time
+		err := tx.QueryRow(ctx, `SELECT generation, made, ready_at, evicted_at, attempts FROM prepared_renditions WHERE spec_hash = $1`, hash).
+			Scan(&existingGen, &existingMade, &existingReady, &existingEvicted, &existingAttempts)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			start = 0
 		case err != nil:
 			return err
+		case existingEvicted != nil:
+			outcome = prepareSkipped
+			return nil
 		case existingGen != gen:
 			start = 0
 		case existingReady != nil || existingAttempts >= preparedAttempts:
@@ -279,7 +299,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepare
 			// The measured length shrank to or below what is already stored in this generation: mark it whole.
 			if _, err := tx.Exec(ctx, `UPDATE prepared_renditions
 				SET segments = $2, ready_at = COALESCE(ready_at, now()), kept_at = now()
-				WHERE spec_hash = $1 AND generation = $3`, hash, segments, gen); err != nil {
+				WHERE spec_hash = $1 AND generation = $3 AND evicted_at IS NULL`, hash, segments, gen); err != nil {
 				return err
 			}
 			outcome = prepareSkipped
@@ -296,7 +316,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepare
 			return nil
 		}
 		priced.Start = start
-		if fits, err := roomToPrepare(ctx, tx, queue, priced); err != nil || !fits {
+		if fits, err := roomToPrepare(ctx, tx, queue, reserve, priced); err != nil || !fits {
 			outcome = prepareWait
 			return err
 		}
@@ -308,6 +328,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepare
 				made = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.made END,
 				ready_at = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.ready_at END,
 				kept_at = now(),
+				evicted_at = NULL,
 				attempts = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.attempts END,
 				error = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.error END`,
 			hash, made.Source, gen, segments); err != nil {
@@ -333,8 +354,8 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec) (prepare
 
 // roomToPrepare says whether a prepare job fits on some worker beside the jobs it runs and those queued, each
 // placed where it would go. A prepare job needs at most a whole worker (ledger.need).
-func roomToPrepare(ctx context.Context, tx pgx.Tx, queue time.Duration, job capJob) (bool, error) {
-	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue})
+func roomToPrepare(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, job capJob) (bool, error) {
+	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve})
 	if err != nil {
 		return false, err
 	}

@@ -439,6 +439,7 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		Locations:     node.Films,
 		NoAssetSweep:  true,
 		SweepEvery:    opts.sweepEvery,
+		Budget:        cfg.MadeBudget,
 		Prepare:       cfg.Prepared(),
 		Media: func(name string) (store.Store, error) {
 			files, ok := stores[name]

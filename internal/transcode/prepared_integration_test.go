@@ -6,7 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,9 +50,9 @@ func (r *rig) preparingNode(t *testing.T) string {
 	return "preparing-worker"
 }
 
-// preparer is a worker that only runs the preparer's passes, for the locations given.
+// preparer is a worker that only runs the preparer's passes, for the locations given, with a generous default budget.
 func (r *rig) preparer(locations ...string) *Worker {
-	return &Worker{Pool: r.pool, Log: r.log, Prepare: locations}
+	return &Worker{Pool: r.pool, Log: r.log, Prepare: locations, Budget: 1 << 40}
 }
 
 func (r *rig) pass(t *testing.T, w *Worker) {
@@ -279,8 +283,11 @@ func TestTheSweepKeepsAPreparedRenditionForItsOwnTime(t *testing.T) {
 			t.Errorf("spec %.1s was to go and keeps %v", hash, left)
 		}
 	}
-	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash IN ($1, $2)", old, changed); n != 0 {
-		t.Errorf("%d rows of removed renditions are left", n)
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1", changed); n != 0 {
+		t.Errorf("gone file version's row is still present: %d", n)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL AND ready_at IS NULL AND made = 0", old); n != 1 {
+		t.Errorf("30-day expired rendition was not tombstoned (count=%d)", n)
 	}
 }
 
@@ -380,7 +387,7 @@ func TestAViewerStopsARunningPrepareJobWhichGoesOnLater(t *testing.T) {
 	r := newRig(t, nil)
 	r.readAs(t, r.spec.Source, uhdHDR)
 	location := r.location(t)
-	r.worker(t, func(w *Worker) { w.Prepare, w.SweepEvery = []string{location}, 200*time.Millisecond })
+	r.worker(t, func(w *Worker) { w.Prepare, w.Budget, w.SweepEvery = []string{location}, 1<<40, 200*time.Millisecond })
 	waitFor(t, "the prepare job to have made a segment", 2*time.Minute, func() bool {
 		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE made >= 1") == 1
 	})
@@ -580,7 +587,7 @@ func TestAPrepareJobWritesThroughPreexistingSegmentsInOneRun(t *testing.T) {
 		}
 	}
 	location := r.location(t)
-	r.worker(t, func(w *Worker) { w.Prepare, w.SweepEvery = []string{location}, 200*time.Millisecond })
+	r.worker(t, func(w *Worker) { w.Prepare, w.Budget, w.SweepEvery = []string{location}, 1<<40, 200*time.Millisecond })
 	waitFor(t, "the prepare job to finish the whole rendition", 2*time.Minute, func() bool {
 		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()) == 1
 	})
@@ -825,15 +832,255 @@ func TestPreparedSchemaCheckConstraints(t *testing.T) {
 	bad := map[string]string{
 		"prepare without helper": `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version)
 			VALUES ('h', '{}', 'prepare', 0, 0, false, true, 14)`,
-		"zero segments": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ('h1', 's', 0, 0)`,
-		"negative made": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made) VALUES ('h2', 's', 0, 5, -1)`,
-		"negative attempts": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, attempts) VALUES ('h3', 's', 0, 5, -1)`,
-		"negative generation": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ('h4', 's', -1, 5)`,
+		"zero segments":              `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ('h1', 's', 0, 0)`,
+		"negative made":              `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made) VALUES ('h2', 's', 0, 5, -1)`,
+		"negative attempts":          `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, attempts) VALUES ('h3', 's', 0, 5, -1)`,
+		"negative generation":        `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments) VALUES ('h4', 's', -1, 5)`,
 		"ready with made < segments": `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at) VALUES ('h5', 's', 0, 5, 3, now())`,
+		"evicted and ready at once":  `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, evicted_at) VALUES ('h6', 's', 0, 5, 5, now(), now())`,
 	}
 	for name, sql := range bad {
 		if _, err := r.pool.Exec(ctx, sql); err == nil {
 			t.Errorf("%s: invalid row was accepted by the database", name)
 		}
 	}
+}
+
+// Preparation refuses to queue anything when Worker.Budget is 0, so a misconfigured worker never prepares unboundedly.
+func TestPreparingRefusesToQueueWithoutBudget(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	log, buf := newLogs()
+	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 0}
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("queued prepare jobs with Budget == 0: %v", jobs)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared_renditions rows committed with Budget == 0", n)
+	}
+	if !strings.Contains(buf.String(), "made.budget is not set") {
+		t.Errorf("expected operator warning about missing made.budget, got: %s", buf.String())
+	}
+}
+
+// 30-day expiry and budget eviction tombstone prepared_renditions instead of deleting it so prepare() does not
+// immediately re-encode unwatched films. Re-preparation resumes only on genuine Play demand (SelectPrepared) or
+// when the film file changes.
+func TestEvictedPreparedRenditionDoesNotChurnAndRepreparesOnlyOnDemandOrFileChange(t *testing.T) {
+	t.Run("30-day expiry tombstones and stops churn until genuine Play demand", func(t *testing.T) {
+		st := store.NewPosix(t.TempDir())
+		r := newRig(t, st)
+		r.preparingNode(t)
+		r.readAs(t, r.spec.Source, uhdHDR)
+		made := r.preparedSpecFor(t, r.spec.Source)
+		hash := made.Hash()
+		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
+
+		r.seedSpec(t, st, hash, []int64{1000, 1000}, -1)
+		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, 0, $3, $3, now() - interval '31 days', now() - interval '31 days')`, hash, made.Source, segments)
+
+		log, _ := newLogs()
+		if err := r.sweeper(st, 0, log).Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if left := keysUnder(t, st, "segments/"+hash); len(left) != 0 {
+			t.Fatalf("expired rendition kept objects: %v", left)
+		}
+		if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL AND ready_at IS NULL AND made = 0`, hash); n != 1 {
+			t.Fatalf("expired rendition was not tombstoned")
+		}
+
+		// Subsequent preparer passes must not re-encode the unwatched film.
+		w := r.preparer(r.location(t))
+		r.pass(t, w)
+		r.pass(t, w)
+		if jobs := r.prepareJobs(t); len(jobs) != 0 {
+			t.Fatalf("expired rendition was immediately re-prepared without demand: %v", jobs)
+		}
+
+		// Genuine Play demand clears the tombstone (returning false since it is not ready yet) and lets the next pass re-prepare it.
+		selected, err := SelectPrepared(context.Background(), r.pool, hash)
+		if err != nil || selected {
+			t.Fatalf("SelectPrepared on tombstoned rendition = (%v, %v), want (false, nil)", selected, err)
+		}
+		r.pass(t, w)
+		if jobs := r.prepareJobs(t); len(jobs) != 1 || jobs[0] != hash {
+			t.Fatalf("after genuine demand, prepare jobs = %v, want [%s]", jobs, hash)
+		}
+		var start, gen int
+		if err := r.pool.QueryRow(context.Background(), `SELECT start_segment, generation FROM transcode_jobs WHERE prepare AND spec_hash = $1`, hash).Scan(&start, &gen); err != nil {
+			t.Fatal(err)
+		}
+		if start != 0 || gen != 1 {
+			t.Errorf("re-prepared job at start=%d gen=%d, want start=0 gen=1", start, gen)
+		}
+	})
+
+	t.Run("budget eviction tombstones and stops churn; changed file cleans tombstone and prepares fresh", func(t *testing.T) {
+		st := store.NewPosix(t.TempDir())
+		r := newRig(t, st)
+		r.preparingNode(t)
+		r.readAs(t, r.spec.Source, uhdHDR)
+		made := r.preparedSpecFor(t, r.spec.Source)
+		hash := made.Hash()
+		segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
+
+		r.seedSpec(t, st, hash, []int64{1000, 1000, 1000}, time.Hour)
+		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, 0, $3, $3, now() - interval '1 hour', now() - interval '1 hour')`, hash, made.Source, segments)
+
+		log, _ := newLogs()
+		if err := r.sweeper(st, 1000, log).Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if left := keysUnder(t, st, "segments/"+hash); len(left) != 0 {
+			t.Fatalf("budget-evicted rendition kept objects: %v", left)
+		}
+		if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash); n != 1 {
+			t.Fatalf("budget-evicted rendition was not tombstoned")
+		}
+
+		// Even with plenty of budget now, the evicted unwatched film is not re-prepared.
+		w := r.preparer(r.location(t))
+		r.pass(t, w)
+		if jobs := r.prepareJobs(t); len(jobs) != 0 {
+			t.Fatalf("budget-evicted rendition was re-prepared without demand: %v", jobs)
+		}
+
+		// A changed file has a new hash: the old tombstone is deleted and the new file version is prepared.
+		r.refile(t)
+		r.pass(t, w)
+		if jobs := r.prepareJobs(t); len(jobs) != 1 || jobs[0] == hash {
+			t.Fatalf("changed file was not prepared under its new hash: %v", jobs)
+		}
+		if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1`, hash); n != 0 {
+			t.Errorf("old file version's tombstone was not deleted")
+		}
+	})
+}
+
+// When the first due rendition's ceiling exceeds remaining budget, shorter films behind it wait without phantom rows
+// or failed attempts, the worker logs due_waiting_behind for operator visibility, and once budget frees up every
+// film is prepared without loss.
+func TestBudgetBlockedPreparationLogsWaitingBehindWithoutLosingShorterFilms(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	r.readAs(t, r.spec.Source, uhdHDR) // 90 s (~142 MB ceiling)
+	shorter := uuid.NewString()
+	r.addFilm(t, shorter, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, shorter, hdHDR)
+	r.exec(t, `UPDATE readings SET length_ms = 20000, video_end = 200000000
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, shorter) // 20 s (~31 MB ceiling)
+
+	log, buf := newLogs()
+	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 50_000_000} // holds 20 s film, not 90 s film
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("queued prepare job over budget: %v", jobs)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared_renditions rows committed while blocked on budget", n)
+	}
+	logged := buf.String()
+	for _, want := range []string{"due_waiting_behind=1", "held_bytes=", "budget=50000000"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("budget block log missing %q:\n%s", want, logged)
+		}
+	}
+
+	// Raising the budget unblocks both films in order with neither lost.
+	w.Budget = 1 << 40
+	r.pass(t, w)
+	first := r.prepareJobs(t)
+	if len(first) != 1 {
+		t.Fatalf("first film not queued after budget raised: %v", first)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+	r.pass(t, w)
+	next := r.prepareJobs(t)
+	if len(next) != 1 || next[0] == first[0] {
+		t.Fatalf("shorter film behind blocked candidate was lost: %v", next)
+	}
+}
+
+type blockedSegmentStore struct {
+	store.Store
+	target  string
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockedSegmentStore) Put(ctx context.Context, key string, body io.Reader) error {
+	if strings.HasSuffix(key, "/"+s.target) {
+		s.once.Do(func() { close(s.started) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.Store.Put(ctx, key, body)
+}
+
+// Under a slow made store, a prepare job pauses ffmpeg at its lead bound rather than encoding the entire film into
+// /tmp scratch unchecked, and resumes to completion once uploads proceed.
+func TestAPrepareJobPausesFFmpegToBoundScratchUnderSlowStore(t *testing.T) {
+	r := newRig(t, nil)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	scratchDir := t.TempDir()
+	blocked := &blockedSegmentStore{
+		Store:   r.segments,
+		target:  "0.mp4",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	t.Cleanup(func() {
+		select {
+		case <-blocked.release:
+		default:
+			close(blocked.release)
+		}
+	})
+	location := r.location(t)
+	var worker *Worker
+	r.worker(t, func(w *Worker) {
+		worker = w
+		w.Segments = blocked
+		w.Scratch = scratchDir
+		w.Prepare = []string{location}
+		w.Budget = 1 << 40
+		w.Lead = 8 * time.Second // 2 segments ahead of next, out of 23 total
+		w.SweepEvery = 200 * time.Millisecond
+	})
+
+	select {
+	case <-blocked.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("prepare job never reached Put of segment 0")
+	}
+
+	// While Put(0.mp4) is blocked, ffmpeg must pause at the scratch limit instead of writing all 23 segments to /tmp.
+	waitFor(t, "prepare ffmpeg to pause at its scratch limit", 30*time.Second, func() bool {
+		text := scrape(t, worker)
+		return strings.Contains(text, "jellyscale_transcode_job_paused{") && strings.Contains(text, "} 1\n")
+	})
+	files, err := filepath.Glob(filepath.Join(scratchDir, "job-*", "*.m4s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) >= 12 {
+		t.Errorf("prepare job wrote %d segments to scratch while Put(0) was blocked (lead=2 segments, total=23); scratch was not bounded", len(files))
+	}
+
+	// Releasing Put(0.mp4) lets ffmpeg resume and finish the whole rendition.
+	close(blocked.release)
+	waitFor(t, "prepare rendition to finish after store resumes", 2*time.Minute, func() bool {
+		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()) == 1
+	})
 }

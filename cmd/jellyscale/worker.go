@@ -74,7 +74,7 @@ func runWorker(args []string) {
 	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
-		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
+		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -83,7 +83,7 @@ func runWorker(args []string) {
 			return files, nil
 		}}
 	if worker.Prepare = cfg.Prepared(); len(worker.Prepare) > 0 {
-		slog.Info("4K and HDR films are prepared ahead as 1080p SDR renditions", "locations", worker.Prepare)
+		slog.Info("4K and HDR films are prepared ahead as 1080p SDR renditions", "locations", worker.Prepare, "budget_mib", cfg.MadeBudget>>20)
 	}
 	serveMetrics(ctx, cfg, pool, append(append(store.Collectors(), transcode.Collectors()...), worker)...)
 
