@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
@@ -204,54 +205,28 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	if err != nil {
 		return Started{}, err
 	}
-	chosen, asked, err := service.choose(ctx, who, request, all)
+	chosen, started, delivery, err := service.chooseAndStart(ctx, who, request, &all)
 	if err != nil {
 		return Started{}, err
 	}
-	fileStart := chosen.copy.StartMs
+	service.logConversion(ctx, started.ID, request.TitleID, chosen, started.StartMs, delivery)
+	return started, nil
+}
+
+// startFor is where the playback starts on the version's clock, clamped to its
+// bounds.
+func (service *Service) startFor(ctx context.Context, who Who, request Request, each candidate) (int64, error) {
+	fileStart := each.copy.StartMs
 	from, err := service.startFrom(ctx, who, request, fileStart)
 	if err != nil {
-		return Started{}, err
+		return 0, err
 	}
 	start := max(from, fileStart)
 	// A version of unknown length has no end to hold the start to.
-	if length := chosen.version.LengthMs; length != nil {
+	if length := each.version.LengthMs; length != nil {
 		start = min(start, fileStart+*length)
 	}
-	if chosen.webVTT != nil {
-		alive, err := service.workerAlive(ctx)
-		noDelivery := !alive || err != nil
-		if noDelivery && chosen.hintWebVTT {
-			// A hint never refuses: without a worker, or with its liveness
-			// unreadable, the subtitle hint is simply unmet.
-			chosen.clearHintSubtitle()
-		} else if noDelivery {
-			all = []candidate{{version: chosen.version, refusal: CannotConvertNow, cause: noWorker}}
-			return Started{}, CannotConvertNow
-		}
-	}
-	started := answer(request, chosen, asked, start)
-	secret, hash, err := newSecret()
-	if err != nil {
-		return Started{}, err
-	}
-	plan, err := json.Marshal(planOf(chosen, started))
-	if err != nil {
-		return Started{}, err
-	}
-	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
-		if err := service.makeRoom(ctx, tx, who.DeviceID); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
-			hash, who.DeviceID, who.ProfileID, request.TitleID, chosen.version.ID, plan, fileStart, start, chosen.version.LengthMs).Scan(&started.ID)
-	})
-	if err == nil {
-		service.logConversion(ctx, started.ID, request.TitleID, chosen, start)
-	}
-	started.Secret = secret
-	return started, err
+	return start, nil
 }
 
 // startFrom is where the app asks to start, else the viewer's place on the
@@ -429,95 +404,123 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 	return each
 }
 
-// choose is the asked version when it can start now, as it is or converted;
-// otherwise the version that plays as it is with the largest picture, then the
-// one that starts converted with the largest, the earliest listed first, and
-// what the asked one was refused for; otherwise the refusal. A conversion that
-// can't start now is refused why.
-func (service *Service) choose(ctx context.Context, who Who, request Request, all []candidate) (candidate, *Chosen, error) {
+// chooseAndStart picks the version that plays and records its playback (and,
+// for a conversion, reserves its capacity in the same transaction). A candidate
+// that cannot start now records its refusal and cause on its entry in *all so
+// another version can be tried or the operator's log can report why.
+func (service *Service) chooseAndStart(ctx context.Context, who Who, request Request, all *[]candidate) (candidate, Started, string, error) {
+	candidates := *all
 	var asked *candidate
 	if askedID := request.VersionID; askedID != "" {
-		at := slices.IndexFunc(all, func(each candidate) bool { return each.version.ID != "" && strings.EqualFold(each.version.ID, askedID) })
+		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.version.ID != "" && strings.EqualFold(each.version.ID, askedID) })
 		if at < 0 {
-			return candidate{}, nil, VersionNotFound
+			return candidate{}, Started{}, "", VersionNotFound
 		}
-		asked = &all[at]
-		if err := service.startable(ctx, who, request, asked); err != nil {
-			return candidate{}, nil, err
-		}
+		asked = &candidates[at]
 		if asked.refusal == "" {
-			return *asked, nil, nil
+			started, delivery, ok, err := service.commitCandidate(ctx, who, request, asked, nil, all)
+			if err != nil || ok {
+				return *asked, started, delivery, err
+			}
 		}
 		if request.hasTrackPicks() {
-			return candidate{}, nil, asked.refusal
+			return candidate{}, Started{}, "", asked.refusal
 		}
 	}
-	best, err := service.best(ctx, who, request, all)
-	if err != nil {
-		return candidate{}, nil, err
+	var askedInfo *Chosen
+	if asked != nil {
+		askedInfo = &Chosen{Asked: asked.version.ID, Because: asked.refusal}
 	}
-	switch {
-	case best != nil && asked != nil:
-		return *best, &Chosen{Asked: asked.version.ID, Because: asked.refusal}, nil
-	case best != nil:
-		return *best, nil, nil
-	case asked != nil:
-		return candidate{}, nil, asked.refusal
-	}
-	for _, refusal := range refusalOrder {
-		if slices.ContainsFunc(all, func(each candidate) bool { return each.refusal == refusal }) {
-			return candidate{}, nil, refusal
+	var plain *candidate
+	for index, each := range candidates {
+		if each.refusal == "" && each.conversion == nil && (plain == nil || pixels(each) > pixels(*plain)) {
+			plain = &candidates[index]
 		}
 	}
-	if request.hasTrackPicks() {
-		return candidate{}, nil, TrackNotFound
+	if plain != nil {
+		started, delivery, _, err := service.commitCandidate(ctx, who, request, plain, askedInfo, all)
+		return *plain, started, delivery, err
 	}
-	return candidate{}, nil, NotReady
-}
-
-// best is the version that plays as it is with the largest picture, else the
-// one with the largest picture whose conversion starts now. Each conversion
-// asked about and refused keeps why.
-func (service *Service) best(ctx context.Context, who Who, request Request, all []candidate) (*candidate, error) {
-	var best *candidate
-	for index, each := range all {
-		if each.refusal == "" && each.conversion == nil && (best == nil || pixels(each) > pixels(*best)) {
-			best = &all[index]
-		}
-	}
-	if best != nil {
-		return best, nil
-	}
-	order := make([]int, 0, len(all))
-	for index, each := range all {
+	order := make([]int, 0, len(candidates))
+	for index, each := range candidates {
 		if each.refusal == "" {
 			order = append(order, index)
 		}
 	}
-	slices.SortStableFunc(order, func(left, right int) int { return pixels(all[right]) - pixels(all[left]) })
+	slices.SortStableFunc(order, func(left, right int) int { return pixels(candidates[right]) - pixels(candidates[left]) })
 	for _, index := range order {
-		if err := service.startable(ctx, who, request, &all[index]); err != nil {
-			return nil, err
-		}
-		if all[index].refusal == "" {
-			return &all[index], nil
+		started, delivery, ok, err := service.commitCandidate(ctx, who, request, &candidates[index], askedInfo, all)
+		if err != nil || ok {
+			return candidates[index], started, delivery, err
 		}
 	}
-	return nil, nil
+	if asked != nil {
+		return candidate{}, Started{}, "", asked.refusal
+	}
+	for _, refusal := range refusalOrder {
+		if slices.ContainsFunc(candidates, func(each candidate) bool { return each.refusal == refusal }) {
+			return candidate{}, Started{}, "", refusal
+		}
+	}
+	if request.hasTrackPicks() {
+		return candidate{}, Started{}, "", TrackNotFound
+	}
+	return candidate{}, Started{}, "", NotReady
 }
 
-// startable refuses a conversion that can't start now, with why.
-func (service *Service) startable(ctx context.Context, who Who, request Request, each *candidate) error {
-	if each.refusal != "" || each.conversion == nil {
-		return nil
-	}
-	from, err := service.startFrom(ctx, who, request, each.copy.StartMs)
+// commitCandidate records a chosen playback, reserving conversion capacity in
+// the same transaction when each needs conversion. It returns ok=false when the
+// conversion was refused for capacity or worker state, with each.refusal and
+// each.cause populated so the caller can try another version or refuse Play.
+func (service *Service) commitCandidate(ctx context.Context, who Who, request Request, each *candidate, asked *Chosen, all *[]candidate) (Started, string, bool, error) {
+	start, err := service.startFor(ctx, who, request, *each)
 	if err != nil {
-		return err
+		return Started{}, "", false, err
 	}
-	refusal, why, err := service.admit(ctx, who, each.conversion, from)
-	each.refusal, each.cause = refusal, why
-	return err
+	if each.webVTT != nil {
+		alive, err := service.workerAlive(ctx)
+		noDelivery := !alive || err != nil
+		if noDelivery && each.hintWebVTT {
+			// A hint never refuses: without a worker, or with its liveness
+			// unreadable, the subtitle hint is simply unmet.
+			each.clearHintSubtitle()
+		} else if noDelivery {
+			*all = []candidate{{version: each.version, refusal: CannotConvertNow, cause: noWorker}}
+			return Started{}, "", false, CannotConvertNow
+		}
+	}
+	started := answer(request, *each, asked, start)
+	playbackID := uuid.NewString()
+	secret, hash, err := newSecret()
+	if err != nil {
+		return Started{}, "", false, err
+	}
+	plan, err := json.Marshal(planOf(*each, started))
+	if err != nil {
+		return Started{}, "", false, err
+	}
+	insertPlayback := func(tx pgx.Tx) error {
+		if err := service.makeRoom(ctx, tx, who.DeviceID); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
+			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, each.version.LengthMs).Scan(&started.ID)
+	}
+	started.Secret = secret
+	if each.conversion == nil {
+		err = pgx.BeginFunc(ctx, service.Pool, insertPlayback)
+		return started, "", err == nil, err
+	}
+	delivery, refusal, why, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback)
+	if err != nil {
+		return Started{}, "", false, err
+	}
+	if refusal != "" {
+		each.refusal, each.cause = refusal, why
+		return Started{}, "", false, nil
+	}
+	return started, delivery, true, nil
 }
 
 func pixels(each candidate) int {

@@ -94,6 +94,10 @@ type capJob struct {
 	// Kept: a helper a live viewer's next fall-behind window depends on, which no
 	// new viewer takes the room of.
 	Kept bool
+	// Reserved: placed by admission at Play and waiting for the playback's first
+	// media request to promote it; workers do not claim it yet, and must not
+	// spend the room it holds.
+	Reserved bool
 }
 
 // costFor is what the job costs on this worker. A job whose profile this worker
@@ -158,7 +162,7 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
-			memory, scratch, COALESCE(spec->>'GPUDecode', '')
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), reserved
 		FROM transcode_jobs WHERE output_version = $1
 			AND ((state = 'queued' AND created_at > now() - make_interval(secs => $2))
 				OR (state = 'running' AND lease_expires_at > now()))
@@ -173,7 +177,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -471,6 +475,12 @@ type Admission struct {
 	// a refusal's line: the operator sees whether the machines are small or
 	// have been learned slow.
 	Machines []Machine
+	// Delivery says how an admitted reservation gets its pieces: DeliveryMade,
+	// DeliveryInProgress (joined a live job), or DeliveryNew (reserved a new job).
+	Delivery string
+	// JobID is the live or newly reserved job's ID when Delivery is
+	// DeliveryInProgress or DeliveryNew.
+	JobID int64
 }
 
 // Machine is one worker's capacity now and what it started from, in reference cores.

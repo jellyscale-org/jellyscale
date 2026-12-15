@@ -369,7 +369,7 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	queue := orDefault(w.QueueTimeout, queueTimeout)
 	// Most looks find nothing queued, and read one indexed row to say so.
 	var waiting bool
-	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE state = 'queued' AND output_version = $1
+	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs WHERE state = 'queued' AND NOT reserved AND output_version = $1
 		AND created_at > now() - make_interval(secs => $2))`, playback.OutputVersion, queue.Seconds()).Scan(&waiting); err != nil || !waiting {
 		return job, false, err
 	}
@@ -407,13 +407,13 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	// that has the cores, and a later one that fits goes first.
 	sort.SliceStable(jobs, func(i, j int) bool { return !jobs[i].Helper && jobs[j].Helper })
 	for _, queued := range jobs {
-		if queued.Worker != "" || !w.mayClaim(mine, nodes, jobs, queued) {
+		if queued.Worker != "" || queued.Reserved || !w.mayClaim(mine, nodes, jobs, queued) {
 			continue
 		}
 		var raw []byte
 		err := w.Pool.QueryRow(ctx, `UPDATE transcode_jobs SET state = 'running', worker = $1,
 				lease_expires_at = now() + make_interval(secs => $2)
-			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND created_at > now() - make_interval(secs => $4)
+			WHERE `+registeredIn("$1", "$5::text")+` AND id = $3 AND state = 'queued' AND NOT reserved AND created_at > now() - make_interval(secs => $4)
 				AND (NOT helper OR (NOT EXISTS (SELECT 1 FROM transcode_jobs v WHERE v.spec_hash = transcode_jobs.spec_hash AND v.worker = $1 AND v.state = 'running' AND NOT v.helper)
 					AND (created_at < now() - make_interval(secs => 1)
 						OR NOT EXISTS (SELECT 1 FROM transcode_jobs o WHERE o.spec_hash = transcode_jobs.spec_hash AND o.worker = $1 AND o.state = 'running'))))
@@ -443,12 +443,32 @@ func (w *Worker) claimIn(ctx context.Context, session string) (claimed, bool, er
 	return job, false, nil
 }
 
+// reservedLedger places queued reservations admitted before beforeID on the
+// cluster ledger so a later job promoted out of order cannot claim a worker
+// whose room an earlier reservation still depends on. Nil when none exists.
+func (w *Worker) reservedLedger(nodes []capNode, jobs []capJob, beforeID int64) *ledger {
+	hasReserved := false
+	for _, j := range jobs {
+		if j.Worker == "" && j.Reserved && j.ID < beforeID {
+			hasReserved = true
+			break
+		}
+	}
+	if !hasReserved {
+		return nil
+	}
+	l := newLedger(nodes, jobs, func(j capJob) bool { return j.Kept || !j.Helper })
+	l.placeQueued(jobs, func(j capJob) bool { return j.Reserved && j.ID < beforeID })
+	return l
+}
+
 // mayClaim says whether this worker takes the queued job. A helper goes where its cost, or its share of it when its play
 // runs on more than one worker, is free. A viewer's job goes to a worker that holds it alone; and only where none has
 // room to, to one that asks for helpers and has its share free beside a second worker with the same for the helpers
 // (D-046). A worker that cannot hold a job never takes it from one that can, whichever looks first.
 func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued capJob) bool {
-	if mine.fits(w.ID, queued) {
+	reserved := w.reservedLedger(nodes, jobs, queued.ID)
+	if mine.fits(w.ID, queued) && (reserved == nil || reserved.fits(w.ID, queued)) {
 		return true
 	}
 	if queued.Helper || !queued.shareable() || w.NoHelpers {
@@ -456,11 +476,14 @@ func (w *Worker) mayClaim(mine *ledger, nodes []capNode, jobs []capJob, queued c
 	}
 	share := queued
 	share.Share = true
-	if !mine.fits(w.ID, share) {
+	if !mine.fits(w.ID, share) || (reserved != nil && !reserved.fits(w.ID, share)) {
 		return false
 	}
 	// The play's own helpers are not another job's cores: a seek's new job has them beside it.
 	others := newLedger(nodes, jobs, func(j capJob) bool { return !(j.Helper && j.Spec == queued.Spec) })
+	if reserved != nil {
+		others.placeQueued(jobs, func(j capJob) bool { return j.Reserved && j.ID < queued.ID })
+	}
 	partner := false
 	helper := share
 	helper.Helper = true
