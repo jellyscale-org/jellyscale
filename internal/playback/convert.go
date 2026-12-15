@@ -396,6 +396,7 @@ func logAdmission(admission transcode.Admission, segmentsURI string) {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
 			"memory", admission.Memory, "scratch", admission.Scratch)
+		return
 	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
 		if admission.Joining {
 			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)

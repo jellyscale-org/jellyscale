@@ -33,56 +33,92 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	var refusal Refusal
-	var profileID string
-	var ended *fellBehindEnd
-	var notice *fallBehindNotice
-	var behind *behindNotice
+	var out reportOutcome
 	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
-		var err error
-		refusal, profileID, ended, notice, behind, endsSoon, err = service.report(ctx, tx, deviceID, playbackID, positionMs, paused)
-		return err
+		var reportErr error
+		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, joinCheck)
+		return reportErr
 	})
 	if err != nil {
 		return "", err
 	}
-	service.emitBehind(behind)
-	if ended != nil {
-		service.emitFallBehind(notice)
+	if out.hold != nil {
+		// A falling sample with capacity joining leaves the first transaction
+		// without writing: polling must not hold the device lock, the playbacks
+		// row lock or a frozen transaction clock. Every poll reads the pool with
+		// its own now(), so stale joins age out and no cluster-wide lock chains.
+		end := true
+		if !out.hold.failed && service.Making != nil {
+			end = service.joiningEnd(ctx, func() (bool, error) {
+				return service.Making.JoiningIn(ctx, service.Pool, out.hold.sample.hash, out.hold.sample.version)
+			})
+		}
+		decision := joinExpired
+		if !end {
+			decision = joinSpared // The join resolved: give it one report to prove itself.
+		}
+		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+			var reportErr error
+			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, decision)
+			return reportErr
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	service.emitBehind(out.behind)
+	if out.ended != nil {
+		service.emitFallBehind(out.notice)
 		why := fellBehindMachines
-		if notice != nil && notice.cause == "store" {
+		if out.notice != nil && out.notice.cause == "store" {
 			why = fellBehindStore
 		}
-		service.logEnded(playbackID, ended.titleID, ended.versionID, ended.positionMs, ConversionStopped, why)
+		service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why)
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
-		service.stopWork(ctx, playbackID, profileID, deviceID)
+		service.stopWork(ctx, playbackID, out.profileID, deviceID)
 	}
-	if refusal != "" {
-		return "", refusal
+	if out.refusal != "" {
+		return "", out.refusal
 	}
 	if service.Making != nil {
 		if err := service.Making.TouchReservation(ctx, playbackID); err != nil {
 			slog.Warn("refreshing an unfetched playback's reservation failed", "playback", playbackID, "error", err)
 		}
 	}
-	return endsSoon, nil
+	return out.endsSoon, nil
 }
 
-// report is Report's one transaction. The device lock comes before the row is
-// read, so a report cannot refresh a playback a Play is counting or evicting.
-// The clock is read after the lock too: now() is the transaction's start, which
-// can be before a lock wait and would move reported_at backwards.
+// reportOutcome is what one report found and wrote, after its transaction ends.
+// hold means the end needs a bounded wait on the pool before the outcome is
+// written in a fresh transaction.
+type reportOutcome struct {
+	refusal   Refusal
+	profileID string
+	ended     *fellBehindEnd
+	notice    *fallBehindNotice
+	behind    *behindNotice
+	endsSoon  Refusal
+	hold      *joinHold
+}
+
+// report is one of Report's short transactions. The device lock comes before
+// the row is read, so a report cannot refresh a playback a Play is counting or
+// evicting. The clock is read after the lock too: now() is the transaction's
+// start, which can be before a lock wait and would move reported_at backwards.
+// A falling sample with capacity joining returns a hold and writes nothing, so
+// the bounded wait runs between transactions, not inside either one.
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, *fellBehindEnd, *fallBehindNotice, *behindNotice, Refusal, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, decision joinDecision) (reportOutcome, error) {
+	var out reportOutcome
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	var clock time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	var move place.Move
 	var versionID string
@@ -98,13 +134,15 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
 		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Ended, "", nil, nil, nil, "", nil
+		out.refusal = Ended
+		return out, nil
 	}
 	if err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
-		return Invalid, "", nil, nil, nil, "", nil
+		out.refusal = Invalid
+		return out, nil
 	}
 	// A player counting from zero reports a film whose clock starts before zero
 	// as before its first moment; that is its beginning.
@@ -118,10 +156,26 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 
 	var sample madeSample
 	var nearing, fellBehind bool
-	var behind *behindNotice
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, clock, madeBefore, madeAtBefore)
-		behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
+		// One quick read inside this transaction, never a poll loop: a wait
+		// would hold the device lock and freeze now() for the whole cluster.
+		if fellBehind && decision == joinCheck {
+			joiningNow, joinErr := service.Making.JoiningIn(ctx, tx, sample.hash, sample.version)
+			if joinErr != nil {
+				slog.Warn("reading joining capacity failed; the playback is judged on its own", "error", joinErr)
+				out.hold = &joinHold{sample: sample, failed: true}
+				return out, nil
+			}
+			if joiningNow {
+				out.hold = &joinHold{sample: sample}
+				return out, nil
+			}
+		}
+		if decision == joinSpared {
+			fellBehind = false
+		}
+		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.endsSoon()
 	}
 
@@ -145,30 +199,28 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
 		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock).Scan(&live, &because, &move.At)
 	if err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	if moved {
 		if err := place.Record(ctx, tx, move); err != nil {
-			return "", "", nil, nil, nil, "", err
+			return out, err
 		}
 	}
 	endedNow := wasLive && fellBehind && !live
-	var notice *fallBehindNotice
 	if endedNow {
-		notice = service.recordFallBehind(ctx, tx, sample, madeAtBefore)
+		out.notice = service.recordFallBehind(ctx, tx, sample, madeAtBefore)
 	}
 	if live {
-		var endsSoon Refusal
 		if nearing {
-			endsSoon = ConversionStopped
+			out.endsSoon = ConversionStopped
 		}
-		return "", "", nil, nil, behind, endsSoon, nil
+		return out, nil
 	}
-	var ended *fellBehindEnd
 	if endedNow {
-		ended = &fellBehindEnd{titleID: move.TitleID, versionID: versionID, positionMs: positionMs}
+		out.ended = &fellBehindEnd{titleID: move.TitleID, versionID: versionID, positionMs: positionMs}
 	}
-	return endedBecause(because), move.ProfileID, ended, notice, behind, "", nil
+	out.refusal, out.profileID = endedBecause(because), move.ProfileID
+	return out, nil
 }
 
 // fellBehindEnd is the playback a report ended as fallen behind, for the operator's log.

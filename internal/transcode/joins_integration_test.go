@@ -101,6 +101,85 @@ func TestJoiningCapacityIsOnlyARealJoinInProgress(t *testing.T) {
 	wantVersion("a worker joining the plan's output version", playback.OutputVersion+1, true)
 }
 
+// Reserve takes the shared absolute grace from one Play decision: a past
+// GraceUntil never restarts the lockless-worker poll, and a pre-publish worker
+// is reported as joining with the refusal so Play can wait on the pool.
+func TestReserveHonorsAnExplicitGraceAndReportsJoining(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	j := r.jobs(t)
+	spec := r.costSpec(t, "hdr4k")
+	// A worker whose capacity is known but whose liveness lock is gone: without
+	// the explicit past deadline Reserve would poll here for a whole grace.
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version, slots, cores, locked)
+		VALUES (1099511627776, 1099511627776, 'dead', 'worker', '', $1, 2, 2, true)`, playback.OutputVersion)
+	// A worker that registered but has not published capacity is a real join.
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, playback.OutputVersion)
+
+	admission, err := j.Reserve(ctx, Reservation{Spec: spec, Start: -1, GraceUntil: time.Now().Add(-time.Second)}, nil)
+	if err != nil {
+		t.Fatalf("Reserve with a past grace: %v", err)
+	}
+	if admission.Reason != playback.NoWorkerRunning || !admission.Joining {
+		t.Fatalf("with capacity joining: %+v, want %s and joining", admission, playback.NoWorkerRunning)
+	}
+}
+
+// Two Plays that reach the reserving path while capacity is joining serialize
+// on the placement lock: only the winner holds a reserved job, the loser is
+// refused machines-busy with no playback or job of its own.
+func TestTwoReservationsRaceAJoinThatMakesRoomForOne(t *testing.T) {
+	r := newRig(t, nil)
+	j := r.jobs(t)
+	spec := r.costSpec(t, "hdr4k")
+	// One worker already holds enough capacity for one job, and a second has
+	// registered but not published: the join is real, and only one fits.
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version, slots, cores)
+		VALUES (1099511627776, 1099511627776, 'holder', 'worker', '', $1, 4, 4)`, playback.OutputVersion)
+	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, playback.OutputVersion)
+
+	start := make(chan struct{})
+	answers := make(chan Admission, 2)
+	for range 2 {
+		go func() {
+			<-start
+			admission, err := j.Reserve(context.Background(), Reservation{
+				Spec: spec, Viewer: Viewer{PlaySessionID: "race", UserID: r.user, DeviceID: "device"},
+			}, nil)
+			if err != nil {
+				answers <- Admission{Reason: err.Error()}
+				return
+			}
+			answers <- admission
+		}()
+	}
+	close(start)
+	first, second := <-answers, <-answers
+	admitted, refused := 0, 0
+	for _, each := range []Admission{first, second} {
+		switch {
+		case each.Reason == "":
+			admitted++
+			if each.Delivery != DeliveryNew || each.JobID == 0 {
+				t.Errorf("admitted reservation %+v, want a new reserved job", each)
+			}
+		case each.Reason == playback.NoWorkerRunning, each.Reason == playback.NoWorkerOfThisOutputVersion,
+			each.Reason == playback.NoWorkerWithFreeCores:
+			refused++
+		default:
+			t.Errorf("reservation refused for %q, want a joining-capacity refusal", each.Reason)
+		}
+	}
+	if admitted != 1 || refused != 1 {
+		t.Fatalf("%d admitted and %d refused, want one of each", admitted, refused)
+	}
+	if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs"); jobs != 1 {
+		t.Errorf("%d reserved jobs, want one", jobs)
+	}
+}
+
 // Making reports that capacity is joining with a refusal, so Play can wait or
 // answer machines-busy with Retry-After instead of starting a doomed playback;
 // once the worker publishes its capacity the same Play is admitted.

@@ -18,7 +18,9 @@ const (
 
 // joinBudget is one decision's wait for joining capacity. Every look shares its
 // grace deadline, so only the first can wait for a worker's lock; every version
-// shares its ticks, clock and wall-clock deadline, so none starts a new wait.
+// shares its ticks and clock, so none starts a new wait. With real ticks the
+// wall-clock deadline bounds a slow consumer; with injected ticks the clock
+// alone decides, so a slow test runner cannot cut the poll sequence short.
 type joinBudget struct {
 	ticks    <-chan time.Time
 	ticker   *time.Ticker
@@ -60,7 +62,12 @@ func (budget *joinBudget) advance(reading time.Time) {
 }
 
 func (budget *joinBudget) done() bool {
-	return budget.polls <= 0 || !budget.clock.Before(budget.start.Add(budget.wait)) || !time.Now().Before(budget.deadline)
+	if budget.polls <= 0 || !budget.clock.Before(budget.start.Add(budget.wait)) {
+		return true
+	}
+	// An injected clock decides the bound alone. Checking the real deadline too
+	// would make a slow CI runner cut an injected poll sequence short.
+	return budget.ticker != nil && !time.Now().Before(budget.deadline)
 }
 
 // joiningRefusal says whether a real join could change this admission now.
@@ -80,9 +87,10 @@ func (service *Service) admission(ctx context.Context, budget *joinBudget, check
 }
 
 // waitForJoin polls Making on the decision's clock while its answer is a
-// joining refusal. Every poll, the last 250 ms included, is read; at the bound
-// it re-checks once and returns the latest admission. A request that runs out
-// keeps its truthful joining refusal, never an error the app sees as unavailable.
+// joining refusal. Every poll, the last 250 ms included, is read; the last look
+// is the check that reaches the bound, so there is no second back-to-back call
+// whose error could be dropped. A request that runs out keeps its truthful
+// joining refusal, never an error the app sees as unavailable.
 func (service *Service) waitForJoin(ctx context.Context, budget *joinBudget, answer transcode.Admission, check func() (transcode.Admission, error)) (transcode.Admission, error) {
 	for !budget.done() {
 		select {
@@ -102,9 +110,6 @@ func (service *Service) waitForJoin(ctx context.Context, budget *joinBudget, ans
 		if !joiningRefusal(answer) {
 			return answer, nil
 		}
-	}
-	if looked, err := check(); err == nil {
-		answer = looked
 	}
 	return answer, nil
 }

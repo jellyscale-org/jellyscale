@@ -432,6 +432,11 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 				return *asked, started, delivery, err
 			}
 		}
+		// A truthful joining refusal already spent this request's time. Running
+		// another candidate on an expired context would answer unavailable.
+		if ctx.Err() != nil && asked.refusal == MachinesBusy {
+			return candidate{}, Started{}, "", MachinesBusy
+		}
 		if request.hasTrackPicks() {
 			return candidate{}, Started{}, "", asked.refusal
 		}
@@ -461,6 +466,9 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		started, delivery, ok, err := service.commitCandidate(ctx, who, request, &candidates[index], askedInfo, all, join)
 		if err != nil || ok {
 			return candidates[index], started, delivery, err
+		}
+		if ctx.Err() != nil && candidates[index].refusal == MachinesBusy {
+			return candidate{}, Started{}, "", MachinesBusy
 		}
 	}
 	if asked != nil {

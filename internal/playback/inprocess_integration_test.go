@@ -258,6 +258,7 @@ func (deploy *rig) startAPIInProcess() string {
 		Log:          log,
 		WorkerAlive:  deploy.opts.workerAlive,
 	}
+	deploy.apiService = svc
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,
 		People:        signIns,

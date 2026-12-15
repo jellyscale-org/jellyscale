@@ -3,11 +3,19 @@
 package playback_test
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"jellyscale/internal/finding"
+	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/spec"
+	"jellyscale/internal/testenv/servertest"
 )
 
 // joinClock is a Play decision's injected clock: each reading is one poll,
@@ -56,7 +64,7 @@ func TestAPlayAnswersRetryAfterWhileCapacityIsJoining(t *testing.T) {
 }
 
 // A Play has one bounded wait for joining capacity for the whole decision: a
-// dead worker row that makes AdmitAt look again, and several versions of the
+// dead worker row that makes Reserve look again, and several versions of the
 // title, never start another. The clock is injected, so the polls left prove
 // the bound without measuring the host's speed.
 func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.T) {
@@ -70,7 +78,7 @@ func TestAPlayRefusesRetryAfterWithinOneBoundedWaitForADeadWorkerRow(t *testing.
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()
 
-	// A worker whose lock is gone makes AdmitAt's first look wait out its grace;
+	// A worker whose lock is gone makes Reserve's first look wait out its grace;
 	// no later look may start that grace again. Only the pre-publish worker below
 	// is a genuine join, so the wait answers machines-busy with Retry-After.
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, slots, cores, locked, output_version)
@@ -161,4 +169,103 @@ func TestAFallingBehindReportWaitsForJoiningCapacity(t *testing.T) {
 	deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
 	wantRefused(t, "report after the join resolved", deploy.report(deploy.credential, playing.ID, position+1000),
 		http.StatusGone, "conversion-stopped", "play-again")
+}
+
+// A whole prepared rendition bypasses Making entirely: a worker row with
+// figures still coming neither makes it wait nor starts a viewer job.
+func TestAPreparedPlayIgnoresAJoiningWorker(t *testing.T) {
+	clock := make(chan time.Time, 2)
+	deploy := started(t, map[string][]byte{
+		"Prepared Join (2004).mp4": uhd(t, "teal", 9, false),
+	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond, joinTicks: clock}), preparing)
+	servertest.WaitUntil(t, "the rendition to be prepared", func() bool {
+		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
+	})
+	deploy.worker.Terminate()
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+	deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Prepared Join"), "device": mp4Browser()})
+	if jobs := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare"); jobs != 0 {
+		t.Errorf("%d viewer jobs for a prepared Play, want none", jobs)
+	}
+	if left := len(clock); left != 2 {
+		t.Errorf("%d join ticks left of two: the prepared Play consumed %d", left, 2-left)
+	}
+}
+
+// A fall-behind report whose joining wait runs out on a cancelled context
+// returns the error rather than ending on a poisoned transaction: leaving the
+// first transaction never by itself ends the playback.
+func TestAFallingBehindJoiningWaitEndsOnAnExpiredContext(t *testing.T) {
+	clock := make(chan time.Time)
+	deploy := started(t, map[string][]byte{
+		"Joining End (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, joinTicks: clock}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Joining End"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 15_000)
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var deviceID string
+	if err := conn.QueryRow(context.Background(), `SELECT device_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&deviceID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		clock <- time.Time{}.Add(250 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := deploy.apiService.Report(ctx, deviceID, playing.ID, position, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("report on an expired context: %v, want context.Canceled", err)
+	}
+	if live := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL`, playing.ID); live != 1 {
+		t.Errorf("%d live playbacks after the expired wait, want 1", live)
+	}
+}
+
+// With two convertible versions, an expired context during the first one's
+// joining wait keeps the truthful machines-busy answer instead of trying the
+// second version on a dead context and answering unavailable.
+func TestMultiVersionPlayKeepsMachinesBusyWhenItsContextExpiresDuringTheWait(t *testing.T) {
+	clock := make(chan time.Time)
+	deploy := started(t, map[string][]byte{
+		"Bound Tide (2004) - 360p.mkv": clip(t, ".mkv", "maroon", 360),
+		"Bound Tide (2004) - 180p.mkv": clip(t, ".mkv", "teal", 180),
+	}, withOptions(rigOptions{joinWait: 2 * time.Second, joinTicks: clock}))
+	deploy.worker.Terminate()
+	deploy.waitForNoWorker()
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+
+	titleID := deploy.filmID("Bound Tide")
+	details, err := finding.Title(context.Background(), deploy.apiService.Pool, finding.Viewer{}, titleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.Film == nil || len(details.Film.Versions) != 2 {
+		t.Fatalf("the title has no two versions: %+v", details.Film)
+	}
+	raw, err := json.Marshal(mp4Browser())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var device playbacks.Device
+	if err := json.Unmarshal(raw, &device); err != nil {
+		t.Fatal(err)
+	}
+	startMs := int64(0)
+	request := playbacks.Request{TitleID: titleID, Versions: details.Film.Versions, Device: device, StartMs: &startMs}
+	who := playbacks.Who{DeviceID: uuid.NewString(), ProfileID: uuid.NewString()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		clock <- time.Time{}.Add(250 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := deploy.apiService.Start(ctx, who, request); err != playbacks.MachinesBusy {
+		t.Fatalf("Play with an expired context during the wait: %v, want %s", err, playbacks.MachinesBusy)
+	}
 }

@@ -538,7 +538,7 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
 			return admission, nil
 		case workers == 0:
-			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion)
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			tx.Rollback(ctx) //nolint:errcheck
 			if joinErr != nil {
 				return admission, joinErr
@@ -547,7 +547,7 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			admission.Joining = joiningNow
 			return admission, nil
 		case versionWorkers == 0:
-			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion)
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			tx.Rollback(ctx) //nolint:errcheck
 			if joinErr != nil {
 				return admission, joinErr
@@ -557,7 +557,7 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			admission.Joining = joiningNow
 			return admission, nil
 		case judged.Reason != "":
-			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion)
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			tx.Rollback(ctx) //nolint:errcheck
 			if joinErr != nil {
 				return admission, joinErr
@@ -652,7 +652,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		}
 		var joiningNow bool
 		if failure == nil && (workers == 0 || judged.Text != "" || versionWorkers == 0) {
-			joiningNow, err = joining(ctx, tx, hash, playback.OutputVersion)
+			joiningNow, err = joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			if err != nil {
 				tx.Rollback(ctx) //nolint:errcheck
 				return admission, err

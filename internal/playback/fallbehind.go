@@ -26,15 +26,37 @@ const madeSlackMs = 3 * spec.SegmentSeconds * 1000
 // ahead of the reported position, and whether the film as a whole kept up over
 // the span anchored on the playback row.
 type madeSample struct {
-	valid  bool
-	hash   string
-	item   string
-	write  bool // Starts or rolls the span anchor on the playback row.
-	madeMs int64
-	at     time.Time
+	valid   bool
+	hash    string
+	version int // Output version the plan was made on, for joining capacity.
+	item    string
+	write   bool // Starts or rolls the span anchor on the playback row.
+	madeMs  int64
+	at      time.Time
 
 	aheadMs, acrossMs, shortfallMs int64
 	spanned                        bool // The span reached the window, so across and shortfall were judged.
+}
+
+// joinDecision says how a report treats joining capacity. joinCheck makes one
+// quick read and may hold the end for a wait outside the transaction;
+// joinSpared follows a join that resolved, so this report cannot end the
+// playback; joinExpired follows a wait that ran out or a read that failed, so
+// the sample alone decides the end.
+type joinDecision int
+
+const (
+	joinCheck joinDecision = iota
+	joinSpared
+	joinExpired
+)
+
+// joinHold is a falling sample with capacity still joining. Its report left the
+// transaction without writing, so the bounded wait runs on the pool and the
+// outcome is written in a fresh short transaction.
+type joinHold struct {
+	sample madeSample
+	failed bool // The joining read failed; judge on the sample alone.
 }
 
 // fallBehind samples a live re-encode from Postgres alone (no film or store
@@ -95,7 +117,7 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		}
 		return int64(segment) * spec.SegmentSeconds * 1000
 	}
-	sample := madeSample{valid: true, hash: stream.Hash, item: stream.Spec.Item, madeMs: atMs(end), at: now}
+	sample := madeSample{valid: true, hash: stream.Hash, version: stream.OutputVersion, item: stream.Spec.Item, madeMs: atMs(end), at: now}
 	sample.aheadMs = max(sample.madeMs-position, 0)
 	// A film already made to its last segment can never fall behind.
 	if layout.Count() > 0 && end >= layout.Count() {
@@ -119,13 +141,9 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	if !sample.fell() {
 		return sample, false
 	}
-	// A real join is capacity that may save this playback: hold its end for a
-	// bounded wait, and give the arrived capacity one report to prove itself.
-	if service.Making != nil && !service.joiningEnd(ctx, func() (bool, error) {
-		return service.Making.JoiningIn(ctx, tx, stream.Hash, stream.OutputVersion)
-	}) {
-		return sample, false
-	}
+	// Whether capacity is joining is read once by report, outside this sample.
+	// A wait belongs on the pool, never inside Report's transaction: it would
+	// hold the device lock, freeze now() and poison later writes on a read error.
 	// Record the final made frontier on the ended playback row.
 	sample.write = true
 	return sample, true

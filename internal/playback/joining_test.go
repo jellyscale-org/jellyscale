@@ -51,7 +51,7 @@ func TestAPlayWaitsForJoiningCapacityAndAnswersByWhatItFinds(t *testing.T) {
 	}{
 		{"no capacity joining is refused at once", []transcode.Admission{joiningAdmission(spec.NoWorkerRunning, false)}, spec.NoWorkerRunning, 1},
 		{"joining capacity is waited on, then refused when the wait runs out",
-			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true)}, spec.NoWorkerRunning, 5},
+			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true)}, spec.NoWorkerRunning, 4},
 		{"capacity arrives during the wait and the Play starts",
 			[]transcode.Admission{joiningAdmission(spec.NoWorkerRunning, true), joiningAdmission(spec.NoWorkerWithFreeCores, true), admitted}, "", 3},
 		{"a join that gives up is refused by its new reason",
@@ -126,8 +126,8 @@ func TestOnePlayDecisionSharesOneJoinBudget(t *testing.T) {
 	if left := len(service.JoinTicks); left != 3 {
 		t.Errorf("%d polls left of six, want three: every version consumed the same budget", left)
 	}
-	if script.calls != 7 { // Three polls and the bound's re-check, then one look and the bound's re-check.
-		t.Errorf("%d looks at capacity, want 7", script.calls)
+	if script.calls != 5 { // Three polls on the first version, one look on the second: no back-to-back re-check.
+		t.Errorf("%d looks at capacity, want 5", script.calls)
 	}
 }
 
@@ -179,6 +179,61 @@ func TestAJoiningCapacityWaitEndsOnTheRequestsOwnBoundAndOnFailure(t *testing.T)
 			t.Errorf("admission error %v, want %v", err, failed)
 		}
 	})
+}
+
+// A Reserve or commit error on the look that reaches the bound is returned,
+// never swallowed into a stale machines-busy answer. The last in-loop look is
+// the bound's look, so no second back-to-back check follows it.
+func TestABoundCheckErrorIsNeverMasked(t *testing.T) {
+	failed := errors.New("reserving capacity failed at the bound")
+	calls := 0
+	check := func() (transcode.Admission, error) {
+		calls++
+		if calls == 4 { // The last of three injected polls.
+			return transcode.Admission{}, failed
+		}
+		return joiningAdmission(spec.NoWorkerRunning, true), nil
+	}
+	service := &Service{JoinWait: 3 * joinPoll, JoinTicks: joiningTicks(3)}
+	budget := service.newJoinBudget()
+	defer budget.stop()
+	answer, err := service.admission(context.Background(), budget, check)
+	if !errors.Is(err, failed) {
+		t.Errorf("admission error %v, want %v", err, failed)
+	}
+	if answer.Reason != spec.NoWorkerRunning {
+		t.Errorf("admission kept the last truthful refusal %q", answer.Reason)
+	}
+	if calls != 4 {
+		t.Errorf("%d looks at capacity, want 4: no re-check after the bound", calls)
+	}
+}
+
+// logAdmission writes one line for each refusal: a busy refusal's INFO must not
+// be followed by a WARN claiming no worker can make the film.
+func TestLogAdmissionWritesOneLineForEveryRefusal(t *testing.T) {
+	for _, each := range []struct {
+		name      string
+		admission transcode.Admission
+		level     string
+	}{
+		{"busy", transcode.Admission{Reason: spec.NoWorkerWithFreeCores}, "INFO"},
+		{"joining", joiningAdmission(spec.NoWorkerRunning, true), "INFO"},
+		{"too slow", transcode.Admission{Reason: spec.NoWorkerHoldsIt}, "WARN"},
+		{"store slow", transcode.Admission{Reason: spec.StoreCannotKeepUp}, "WARN"},
+		{"remembered failure", transcode.Admission{Reason: spec.RememberedFailure}, "WARN"},
+		{"permanent refusal", transcode.Admission{Reason: spec.JobNotPriced}, "WARN"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			lines := logged(t, func() { logAdmission(each.admission, "s3://made") })
+			if len(lines) != 1 {
+				t.Fatalf("%d log lines, want 1: %v", len(lines), lines)
+			}
+			if lines[0]["level"] != each.level {
+				t.Errorf("log level %v, want %s", lines[0]["level"], each.level)
+			}
+		})
+	}
 }
 
 // The refusal of a Play whose capacity is joining is machines-busy, which the
@@ -256,7 +311,7 @@ func TestAFallingBehindPlaybackWaitsForJoiningCapacity(t *testing.T) {
 		calls   int
 	}{
 		{"no capacity joining ends at once", []bool{false}, true, 1},
-		{"a join in progress holds the end", []bool{true, true}, true, 5},
+		{"a join in progress holds the end", []bool{true, true}, true, 4},
 		{"capacity arrives and the playback goes on", []bool{true, true, false}, false, 3},
 	} {
 		t.Run(each.name, func(t *testing.T) {
