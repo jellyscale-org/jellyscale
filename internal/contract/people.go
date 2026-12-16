@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,8 @@ func init() {
 	registerIn("people.json", "signOut", (*Server).signOut)
 	registerIn("people.json", "getLanguagePreferences", (*Server).getLanguagePreferences)
 	registerIn("people.json", "setLanguagePreferences", (*Server).setLanguagePreferences)
+	registerIn("people.json", "listProfiles", (*Server).listProfiles)
+	registerIn("people.json", "selectProfile", (*Server).selectProfile)
 }
 
 type viewerKey struct{}
@@ -544,4 +547,105 @@ func (server *Server) signOut(writer http.ResponseWriter, request *http.Request,
 		server.expireWebSessionCookie(writer)
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func profileAnswer(profile people.Profile) map[string]any {
+	return map[string]any{
+		"id":      profile.ID,
+		"name":    profile.Name,
+		"current": profile.Current,
+	}
+}
+
+func (server *Server) listProfiles(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	profiles, err := server.deps.People.Profiles(request.Context(), viewerOf(request))
+	if err != nil {
+		server.refuseError(writer, "listProfiles", err)
+		return
+	}
+	answer := make([]map[string]any, len(profiles))
+	for index, profile := range profiles {
+		answer[index] = profileAnswer(profile)
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"profiles": answer})
+}
+
+func (server *Server) selectProfile(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, bodyLimit))
+	if isReadTimeout(err) {
+		server.logFailure("selectProfile", "a request timed out")
+		writer.Header().Set("Connection", "close")
+		server.refuse(writer, "request-timed-out", "")
+		return
+	}
+	if err != nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	profileID, ok := declaredProfileSelection(raw)
+	if !ok {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	err = server.deps.People.SelectProfile(request.Context(), viewerOf(request), profileID)
+	if errors.Is(err, people.ErrProfileNotAvailable) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if err != nil {
+		server.refuseError(writer, "selectProfile", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+// declaredProfileSelection reads only profileId from a selectProfile body.
+// Unknown fields are ignored; a repeated profileId, malformed JSON or a value
+// that is not a string is invalid-request, so a parser difference cannot make
+// two owners see different selections.
+func declaredProfileSelection(raw []byte) (string, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	opening, err := decoder.Token()
+	if err != nil || opening != json.Delim('{') {
+		return "", false
+	}
+	var profileID string
+	found := false
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return "", false
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return "", false
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return "", false
+		}
+		if !strings.EqualFold(key, "profileId") {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		var decoded any
+		if err := json.Unmarshal(value, &decoded); err != nil {
+			return "", false
+		}
+		text, ok := decoded.(string)
+		if !ok {
+			return "", false
+		}
+		profileID, found = text, true
+	}
+	if _, err := decoder.Token(); err != nil {
+		return "", false
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	return profileID, found
 }

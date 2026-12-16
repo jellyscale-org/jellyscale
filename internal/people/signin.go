@@ -324,7 +324,9 @@ func (service *Service) issueCode(ctx context.Context, pending Pending, person s
 		if state == "off" {
 			return AccountOff
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO profiles (account_id) SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE account_id = $1)`, accountID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO profiles (account_id, name)
+			SELECT accounts.id, accounts.name FROM accounts
+			WHERE accounts.id = $1 AND NOT EXISTS (SELECT 1 FROM profiles WHERE account_id = $1)`, accountID); err != nil {
 			return err
 		}
 		sealed := service.seal([]byte(person.refreshToken), service.grantPurpose(accountID)...)

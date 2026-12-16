@@ -20,7 +20,7 @@ const (
 	signedInPredicate = `accounts.id = devices.account_id AND accounts.state = 'active' AND ` + liveDeviceSQL
 )
 
-var deviceIDShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // Viewer is who a request's credential names.
 type Viewer struct {
@@ -125,7 +125,7 @@ func (service *Service) SignOut(ctx context.Context, viewer Viewer) error {
 
 // SignOutDevice ends one device of the viewer's account.
 func (service *Service) SignOutDevice(ctx context.Context, viewer Viewer, deviceID string) error {
-	if !deviceIDShape.MatchString(deviceID) {
+	if !idShape.MatchString(deviceID) {
 		return DeviceNotFound
 	}
 	return service.signOut(ctx, viewer, deviceID, DeviceNotFound)

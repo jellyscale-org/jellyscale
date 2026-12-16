@@ -99,7 +99,7 @@ func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, e
 
 // AccountDevices lists one account's devices, newest sign-in first.
 func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) ([]Device, error) {
-	if !deviceIDShape.MatchString(accountID) {
+	if !idShape.MatchString(accountID) {
 		return nil, ErrNoAccount
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
@@ -117,7 +117,7 @@ func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) (
 
 // SignOutOne ends one device of an account and leaves the account on.
 func SignOutOne(ctx context.Context, pool *pgxpool.Pool, accountID, deviceID string) error {
-	if !deviceIDShape.MatchString(deviceID) {
+	if !idShape.MatchString(deviceID) {
 		return DeviceNotFound
 	}
 	_, err := changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
@@ -143,7 +143,7 @@ func SignOutAll(ctx context.Context, pool *pgxpool.Pool, accountID string) (int6
 // changeAccount runs change with the account locked, and returns how many
 // devices it ended.
 func changeAccount(ctx context.Context, pool *pgxpool.Pool, accountID string, change func(context.Context, pgx.Tx, string) (int64, error)) (int64, error) {
-	if !deviceIDShape.MatchString(accountID) {
+	if !idShape.MatchString(accountID) {
 		return 0, ErrNoAccount
 	}
 	var ended int64
