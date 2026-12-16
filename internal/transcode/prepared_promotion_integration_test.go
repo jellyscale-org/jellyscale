@@ -4,7 +4,10 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	playback "jellyscale/internal/spec"
 )
@@ -15,11 +18,16 @@ func onDemandJob(hash string, generation, segments int) claimed {
 	return claimed{ID: 1, Hash: hash, Spec: spec, Generation: generation, Start: 0}
 }
 
-// cover inserts a job row whose stored run is [start, next) in the given generation.
-func (r *rig) cover(t *testing.T, hash string, generation, start, next int) {
+// cover inserts a job row whose stored run is [start, next) in the given generation, in state.
+func (r *rig) coverInState(t *testing.T, hash string, generation, start, next int, state string) {
 	t.Helper()
 	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, generation, output_version)
-		VALUES ($1, '{}', 'owner', $2, $3, 'done', $4, $5)`, hash, start, next, generation, playback.OutputVersion)
+		VALUES ($1, '{}', 'owner', $2, $3, $4, $5, $6)`, hash, start, next, state, generation, playback.OutputVersion)
+}
+
+func (r *rig) cover(t *testing.T, hash string, generation, start, next int) {
+	t.Helper()
+	r.coverInState(t, hash, generation, start, next, "done")
 }
 
 // Promotion needs a whole, contiguous, current-generation run from segment 0 of a prepared job. Anything partial,
@@ -59,6 +67,14 @@ func TestOnDemandPreparedIsPromotedOnlyWhenWholeAndCurrent(t *testing.T) {
 	if ready() != 0 {
 		t.Fatal("a stale generation was promoted")
 	}
+	// A stale job cannot promote complete coverage in the current generation: the job's generation is checked too.
+	r.cover(t, hash, 1, 0, 3)
+	if err := promotePrepared(ctx, r.pool, job, 3); err != nil {
+		t.Fatal(err)
+	}
+	if ready() != 0 {
+		t.Fatal("a stale job promoted complete current-generation coverage")
+	}
 	// A live conversion of the same spec is never promoted.
 	live := job
 	live.Spec.Prepared = false
@@ -72,7 +88,6 @@ func TestOnDemandPreparedIsPromotedOnlyWhenWholeAndCurrent(t *testing.T) {
 	// Whole contiguous coverage in the current generation promotes exactly once, with a fresh 30-day keep and no
 	// tombstone or failure count.
 	current := onDemandJob(hash, 1, 3)
-	r.cover(t, hash, 1, 0, 3)
 	if err := promotePrepared(ctx, r.pool, current, 3); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +121,7 @@ func TestFailedOnDemandPreparedJobIsCountedAndNeverPromoted(t *testing.T) {
 	if err := TrackPrepared(ctx, r.pool, hash, "source", 3); err != nil {
 		t.Fatal(err)
 	}
-	r.cover(t, hash, 0, 0, 1)
+	r.coverInState(t, hash, 0, 0, 1, "failed")
 	if err := promotePrepared(ctx, r.pool, job, 3); err != nil {
 		t.Fatal(err)
 	}
@@ -173,32 +188,83 @@ func TestOnDemandPreparedRowAndBudgetRoom(t *testing.T) {
 	}
 }
 
-// A viewer job that completes the contiguous run from 0 only by storing an earlier segment promotes even when that
-// segment is not the film's last, as when a mid-film job already stored the end.
-func TestOnDemandPreparedPromotesWhenAnotherJobCompletesTheRun(t *testing.T) {
+// Failed, cancelled and still-running jobs never contribute coverage, even when their recorded span covers the film;
+// the rendition promotes only once successfully completed jobs cover it contiguously from segment 0.
+func TestOnDemandPreparedIgnoresUnsuccessfulAndUnfinishedCoverage(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
-	hash := hex32("union")
-	r.cover(t, hash, 0, 2, 3)
-	var id int64
-	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, generation, output_version)
-		VALUES ($1, '{}', 'owner', 0, 0, 'running', 'worker-1', 0, $2) RETURNING id`, hash, playback.OutputVersion).Scan(&id); err != nil {
+	hash := hex32("states")
+	job := onDemandJob(hash, 0, 3)
+	ready := func() int { return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") }
+
+	for _, state := range []string{"failed", "cancelled", "running"} {
+		r.exec(t, "DELETE FROM transcode_jobs WHERE spec_hash = $1", hash)
+		r.coverInState(t, hash, 0, 0, 3, state)
+		if err := promotePrepared(ctx, r.pool, job, 3); err != nil {
+			t.Fatal(err)
+		}
+		if ready() != 0 {
+			t.Fatalf("a %s job's coverage promoted the rendition", state)
+		}
+	}
+
+	r.exec(t, "DELETE FROM transcode_jobs WHERE spec_hash = $1", hash)
+	r.coverInState(t, hash, 0, 0, 2, "done")
+	r.coverInState(t, hash, 0, 2, 3, "running")
+	if err := promotePrepared(ctx, r.pool, job, 3); err != nil {
 		t.Fatal(err)
 	}
-	job := onDemandJob(hash, 0, 3)
-	job.ID = id
-	w := &Worker{Pool: r.pool, ID: "worker-1", Log: r.log}
-	if ok, err := w.recordSegment(ctx, job, 0); err != nil || !ok {
-		t.Fatalf("recording segment 0: ok=%v err=%v", ok, err)
+	if ready() != 0 {
+		t.Fatal("a still-running job's coverage completed the rendition")
 	}
-	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL"); n != 0 {
-		t.Fatal("a rendition with a gap was promoted")
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE spec_hash = $1 AND state = 'running'", hash)
+	if err := promotePrepared(ctx, r.pool, job, 3); err != nil {
+		t.Fatal(err)
 	}
-	if ok, err := w.recordSegment(ctx, job, 1); err != nil || !ok {
-		t.Fatalf("recording segment 1: ok=%v err=%v", ok, err)
+	if ready() != 1 {
+		t.Fatal("completed contiguous coverage was not promoted")
 	}
-	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL AND made = 3
-		AND segments = 3 AND generation = 0 AND kept_at > now() - interval '1 minute'`, hash); n != 1 {
-		t.Fatal("the union of two jobs covering the whole film was not promoted")
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 1 {
+		t.Fatalf("promotion wrote %d rows, want one", n)
+	}
+}
+
+// TrackPrepared writes in its caller's transaction, so admission rolls the prepared row back with the job when
+// admission fails and commits it together with the job otherwise.
+func TestTrackPreparedRollsBackWithAdmission(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.addNode(t, "w", 4, playback.OutputVersion)
+	j := r.jobs(t)
+	hash := r.spec.Hash()
+	viewer := Viewer{PlaySessionID: psid(0), DeviceID: "device", UserID: r.user}
+	abort := errors.New("abort admission")
+	_, err := j.Reserve(ctx, Reservation{Spec: r.spec, Start: 0, Segments: 3, Viewer: viewer}, func(tx pgx.Tx) error {
+		if err := TrackPrepared(ctx, tx, hash, "source", 3); err != nil {
+			return err
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatalf("Reserve error = %v, want the onAdmit error", err)
+	}
+	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1", hash); n != 0 {
+		t.Fatalf("%d jobs committed after a rolled-back admission", n)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1", hash); n != 0 {
+		t.Fatalf("%d prepared rows committed after a rolled-back admission", n)
+	}
+
+	admission, err := j.Reserve(ctx, Reservation{Spec: r.spec, Start: 0, Segments: 3, Viewer: viewer}, func(tx pgx.Tx) error {
+		return TrackPrepared(ctx, tx, hash, "source", 3)
+	})
+	if err != nil || admission.Reason != "" {
+		t.Fatalf("Reserve = %+v, %v; want admitted", admission, err)
+	}
+	if n := r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'queued' AND reserved", hash); n != 1 {
+		t.Fatalf("%d reserved jobs after admission, want one", n)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND segments = 3 AND ready_at IS NULL", hash); n != 1 {
+		t.Fatalf("%d prepared rows after admission, want one", n)
 	}
 }

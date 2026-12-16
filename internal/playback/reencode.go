@@ -187,8 +187,9 @@ type preparedOption struct {
 // AAC over HLS. A device that would otherwise copy AC-3 or E-AC-3 (such as Safari or Android TV) still selects the
 // prepared stereo-AAC rendition rather than falling back to a live re-encode, and how.sound reports stereo AAC
 // truthfully. Only a rendition made whole from the copy's current version is selected, and selecting it keeps it 30
-// days more. A version that is eligible but not whole is offered as an on-demand job only when its location opted in
-// and the shared made budget has room; Play then makes the rendition itself and promotes it once complete.
+// days more. A version that is eligible but not whole is offered as an on-demand job whenever its location opted in;
+// Play then makes the rendition itself and promotes it once complete, leaving budget admission to the sweep and the
+// background preparer.
 func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (preparedOption, error) {
 	var option preparedOption
 	if capWidth > 0 {
@@ -231,13 +232,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if !slices.Contains(service.Prepare, found.Location) {
 		return option, nil
 	}
-	fits, _, err := transcode.RoomForPrepared(ctx, service.Pool, service.Budget, rendition)
-	if err != nil {
-		return option, err
-	}
-	if fits {
-		option.onDemand, option.offered = rendition, true
-	}
+	option.onDemand, option.offered = rendition, true
 	return option, nil
 }
 

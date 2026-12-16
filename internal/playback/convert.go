@@ -343,7 +343,18 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 			},
 			UserID:     who.ProfileID,
 			GraceUntil: join.grace,
-		}, func(tx pgx.Tx) error { return onAdmit(tx, candidate) })
+		}, func(tx pgx.Tx) error {
+			if err := onAdmit(tx, candidate); err != nil {
+				return err
+			}
+			if candidate == converted || !candidate.made.Prepared {
+				return nil
+			}
+			// The rendition is now being made on demand: start or refresh its unready row in the same transaction as
+			// the playback and job, before any worker can claim it, so partial work is not aged out while watched and a
+			// later failure counts toward the preparer's attempts.
+			return transcode.TrackPrepared(ctx, tx, candidate.made.Hash(), candidate.made.Source, candidate.layout.Count())
+		})
 	}
 	candidate := converted
 	if converted.onDemand != nil {
@@ -367,13 +378,6 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 	if admission.Reason == "" {
 		if admission.How != "" {
 			slog.Info("a conversion was admitted", "how", admission.How, "cost", admission.Cost, "capacities", admission.Capacities)
-		}
-		if candidate != converted && candidate.made.Prepared {
-			// The rendition is now being made on demand: start or refresh its unready row so partial work is not aged
-			// out while watched, and so a later failure counts toward the preparer's attempts.
-			if err := transcode.TrackPrepared(ctx, service.Pool, candidate.made.Hash(), candidate.made.Source, candidate.layout.Count()); err != nil {
-				slog.Warn("tracking an on-demand prepared rendition failed; the preparer finishes it on a later pass", "error", err)
-			}
 		}
 		return admission.Delivery, "", cause{}, nil
 	}

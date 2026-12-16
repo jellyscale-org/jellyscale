@@ -108,11 +108,10 @@ type Service struct {
 	// link; nil uses transcode.WorkerAlive against Pool.
 	WorkerAlive func(context.Context) (bool, error)
 	// Prepare names the films locations whose renditions Play may make on demand when none is whole; empty means none
-	// is opted in. Budget is the shared made-store budget a rendition must fit; zero means no room. Both are read from
-	// the same config workers use (cfg.Prepared and cfg.MadeBudget), so an unready rendition asks for exactly the spec
-	// the preparer would make and is promoted into the same row.
+	// is opted in. It is read from the same config the worker's preparer uses (cfg.Prepared), so an unready rendition
+	// asks for exactly the spec the preparer would make and is promoted into the same row; the shared made budget is
+	// enforced by the sweep and the background preparer, not at Play.
 	Prepare []string
-	Budget  int64
 	// JoinWait bounds a wait for capacity known to be joining; zero uses
 	// joinWait. JoinTicks is the clock that wait polls on; nil uses a ticker at
 	// joinPoll.

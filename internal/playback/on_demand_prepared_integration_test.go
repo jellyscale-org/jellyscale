@@ -12,12 +12,11 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// optInOnDemand makes only the API believe the films location prepares with a shared budget. The worker in these
-// rigs declares no prepare location, so no background rendition is made before Play: whatever is built is what the
-// viewer's on-demand job builds.
+// optInOnDemand makes only the API believe the films location prepares. The worker in these rigs declares no prepare
+// location, so no background rendition is made before Play: whatever is built is what the viewer's on-demand job
+// builds.
 func optInOnDemand(deploy *rig) {
 	deploy.apiService.Prepare = []string{"films"}
-	deploy.apiService.Budget = 20 << 30
 }
 
 func onDemandOptions(cores float64) []rigOption {
@@ -134,27 +133,80 @@ func TestExpiredPreparedRenditionResumesOnDemand(t *testing.T) {
 	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE evicted_at IS NULL AND kept_at > now() - interval '1 minute'`); n != 1 {
 		t.Fatal("demand did not clear the expired rendition's tombstone")
 	}
-	if got := probed(t, deploy.whole(playing), "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
+	// Request only the init and the segment the resume starts on, so the job stays the current generation's partial
+	// run from segment 1 rather than making a separate run from segment 0.
+	names := deploy.segmentNames(playing)
+	init := deploy.segment(playing, names[0])
+	seg := deploy.segment(playing, names[2])
+	if init.status != http.StatusOK || seg.status != http.StatusOK {
+		t.Fatalf("the resumed rendition's first requested pieces: init %d %s, segment %d %s", init.status, init.body, seg.status, seg.body)
+	}
+	if got := probed(t, append(append([]byte{}, init.body...), seg.body...), "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
 		t.Errorf("the resumed rendition's picture is %q, want h264,1920,1080", got)
+	}
+	servertest.WaitUntil(t, "the resumed generation's job to finish", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean
+			AND start_segment = 1 AND generation = 1 AND state = 'done'`) == 1
+	})
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 1 AND made = 0
+		AND ready_at IS NULL AND evicted_at IS NULL`); n != 1 {
+		t.Fatal("a partial resume promoted or altered the unready current-generation rendition")
+	}
+
+	// A ready rendition of an earlier generation is not served: the current generation starts its own job and the
+	// old row is reset to unready current-generation work. The generation moves on so the new job's segments are not
+	// the previous job's stored ones.
+	deploy.sql(`UPDATE prepared_renditions SET generation = 0, made = segments, ready_at = now(), evicted_at = NULL, kept_at = now()`)
+	deploy.sql(`UPDATE spec_generations SET generation = 2`)
+	deploy.sql("DELETE FROM transcode_jobs")
+	again := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "startMs": 4000, "device": mp4Browser()})
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean
+		AND start_segment = 1 AND generation = 2`); n != 1 {
+		t.Fatalf("a ready old-generation rendition was served instead of starting current-generation work: %d", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 2 AND made = 0
+		AND ready_at IS NULL AND evicted_at IS NULL`); n != 1 {
+		t.Fatal("demand did not reset the old-generation rendition row to unready current-generation work")
+	}
+	againNames := deploy.segmentNames(again)
+	againInit := deploy.segment(again, againNames[0])
+	againSeg := deploy.segment(again, againNames[2])
+	if againInit.status != http.StatusOK || againSeg.status != http.StatusOK {
+		t.Fatalf("the current generation's first requested pieces: init %d %s, segment %d %s", againInit.status, againInit.body, againSeg.status, againSeg.body)
+	}
+	servertest.WaitUntil(t, "the current generation's job to finish", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean
+			AND start_segment = 1 AND generation = 2 AND state = 'done'`) == 1
+	})
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE generation = 2 AND made = 0
+		AND ready_at IS NULL AND evicted_at IS NULL`); n != 1 {
+		t.Fatal("the partial current-generation job promoted the rendition")
 	}
 }
 
-// With no room in the shared made budget, Play does not start a prepared job: it streams the ordinary conversion.
-func TestPlayFallsBackToLiveWhenTheSharedBudgetHasNoRoom(t *testing.T) {
+// The shared made budget is enforced by the sweep and the background preparer, not at Play: even with the last
+// sweep's stored size far over budget, Play still offers the on-demand prepared rendition and promotes it when made.
+func TestPlayOffersOnDemandPreparedWhenStoredBudgetIsFull(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Quiet Harbour (2004).mp4": uhd(t, "teal", 9, false),
 	}, onDemandOptions(2)...)
-	deploy.apiService.Prepare = []string{"films"}
-	deploy.apiService.Budget = 1
+	optInOnDemand(deploy)
+	servertest.WaitUntil(t, "the first sweep to record the stored size", func() bool {
+		return deploy.count("SELECT count(*) FROM sweeps WHERE name = 'segments' AND store_bytes IS NOT NULL") == 1
+	})
+	deploy.sql(`UPDATE sweeps SET store_bytes = 1000000000000 WHERE name = 'segments'`)
 
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Quiet Harbour"), "device": mp4Browser()})
-	if deploy.preparedPlan(playing.ID) {
-		t.Fatal("a rendition was offered with no budget room")
+	if !deploy.preparedPlan(playing.ID) {
+		t.Fatal("Play did not offer the prepared rendition while the stored size was over budget")
 	}
-	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean`); n != 0 {
-		t.Fatal("a prepared job was started with no budget room")
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean`); n != 1 {
+		t.Fatalf("%d on-demand prepared jobs, want one", n)
 	}
 	_ = deploy.whole(playing)
+	servertest.WaitUntil(t, "the on-demand rendition to be promoted", func() bool {
+		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
+	})
 }
 
 // A capacity refusal is still told with the published reason: a worker that can hold neither spec answers

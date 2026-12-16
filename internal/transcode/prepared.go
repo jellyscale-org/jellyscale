@@ -118,8 +118,8 @@ func preparedCeiling(made playback.Spec) int64 {
 }
 
 // RoomForPrepared says whether the made store can hold one more rendition of made at its bitrate ceiling beside what
-// it holds now. Play asks before starting a rendition on demand, and the preparer asks before queueing one, so the two
-// paths share one ceiling. held is the bytes the last sweep listed, for the operator's log.
+// it holds now. The preparer asks before queueing one, at the same ceiling budget eviction uses. held is the bytes the
+// last sweep listed, for the operator's log.
 func RoomForPrepared(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, budget int64, made playback.Spec) (fits bool, held int64, err error) {
@@ -135,8 +135,8 @@ func RoomForPrepared(ctx context.Context, q interface {
 // TrackPrepared records that Play is making this rendition on demand. It starts or refreshes an unready row's keep so
 // partial work is not aged out while watched, clears a budget or expiry tombstone on genuine demand, and leaves a whole
 // rendition of the current generation alone. A changed file has another hash and another row.
-func TrackPrepared(ctx context.Context, pool *pgxpool.Pool, hash, source string, segments int) error {
-	_, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, kept_at)
+func TrackPrepared(ctx context.Context, conn execer, hash, source string, segments int) error {
+	_, err := conn.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, kept_at)
 		VALUES ($1, $2, `+currentGeneration("$1")+`, $3, now())
 		ON CONFLICT (spec_hash) DO UPDATE SET
 			kept_at = now(),
@@ -152,9 +152,10 @@ func TrackPrepared(ctx context.Context, pool *pgxpool.Pool, hash, source string,
 	return err
 }
 
-// promotePrepared marks a whole rendition made during Play ready, under the spec's lock so a sweep cannot evict it in
-// between the check and the write. Only the job's own current generation counts, and only a contiguous stored run from
-// segment 0 to the film's end: a resume that reaches the end is partial on its own, a failed or cancelled job has no
+// promotePrepared marks a whole rendition made during Play ready after its job completes successfully, under the
+// spec's lock so a sweep cannot evict it in between the check and the write. Only the job's own current generation
+// counts, and only the contiguous stored run from segment 0 to the film's end of successfully completed jobs in that
+// generation: a resume that reaches the end is partial on its own, a failed, cancelled or still-running job has no
 // complete run, and an ordinary conversion never has Prepared set. The row it writes is a normal prepared row, so the
 // 30-day keep, budget eviction and Play selection all apply unchanged.
 func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segments int) error {
@@ -173,7 +174,7 @@ func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segme
 			return nil
 		}
 		rows, err := tx.Query(ctx, `SELECT start_segment, next_segment FROM transcode_jobs
-			WHERE spec_hash = $1 AND generation = $2 AND next_segment > start_segment`, job.Hash, generation)
+			WHERE spec_hash = $1 AND generation = $2 AND state = 'done' AND next_segment > start_segment`, job.Hash, generation)
 		if err != nil {
 			return err
 		}

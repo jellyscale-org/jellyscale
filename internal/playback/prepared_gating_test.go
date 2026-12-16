@@ -40,7 +40,7 @@ func TestOnDemandPreparedIsOfferedOnlyForEligibleVersions(t *testing.T) {
 	}
 	live := rendition
 	live.Prepared = false
-	service := &Service{Prepare: []string{"films"}, Budget: 1 << 30}
+	service := &Service{Prepare: []string{"films"}}
 
 	for _, each := range []struct {
 		name string
