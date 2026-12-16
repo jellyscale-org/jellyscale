@@ -21,6 +21,7 @@ import (
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 )
 
 // Preparing a rendition ahead: which versions the preparer queues, when it waits, how its job gives way to a viewer,
@@ -1089,9 +1090,13 @@ func TestAPrepareJobPausesFFmpegToBoundScratchUnderSlowStore(t *testing.T) {
 // and no failure count.
 func TestOnDemandPreparedJobPromotesOnWorkerCompletion(t *testing.T) {
 	r := newRig(t, nil)
-	r.readAs(t, r.spec.Source, uhdHDR)
-	r.exec(t, `UPDATE readings SET length_ms = 12000, video_end = 120000000
-		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source)
+	const name = "prepared-on-demand.mp4"
+	if err := testenv.MakeHDRFilm(filepath.Join(film(t), name), testenv.HDRFilm{Base: "pq", Seconds: 12}); err != nil {
+		t.Fatal(err)
+	}
+	source := r.useFile(t, name)
+	r.exec(t, `UPDATE readings SET video_end = $2
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source, source.RunTimeTicks)
 	made := r.preparedSpecFor(t, r.spec.Source)
 	segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
 	if segments != 3 {
