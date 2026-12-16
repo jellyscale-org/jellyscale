@@ -43,16 +43,15 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 		return "", err
 	}
 	if out.hold != nil {
-		// A falling sample with capacity joining leaves the first transaction
-		// without writing: polling must not hold the device lock, the playbacks
-		// row lock or a frozen transaction clock. Every poll reads the pool with
-		// its own now(), so stale joins age out and no cluster-wide lock chains.
-		end := true
-		if !out.hold.failed && service.Making != nil {
-			end = service.joiningEnd(ctx, func() (bool, error) {
-				return service.Making.JoiningIn(ctx, service.Pool, out.hold.sample.hash, out.hold.sample.version)
-			})
-		}
+		// A sample that fell behind leaves the first transaction without writing:
+		// joining capacity is read and waited for on the pool, never while the
+		// device lock, the playbacks row lock or a frozen transaction clock is
+		// held, and a failed read cannot poison the write. Only the verdict
+		// crosses to the second transaction, which samples afresh under both locks.
+		hold := *out.hold
+		end := service.joiningEnd(ctx, func() (bool, error) {
+			return service.Making.JoiningIn(ctx, service.Pool, hold.hash, hold.version)
+		})
 		decision := joinExpired
 		if !end {
 			decision = joinSpared // The join resolved: give it one report to prove itself.
@@ -90,8 +89,9 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 }
 
 // reportOutcome is what one report found and wrote, after its transaction ends.
-// hold means the end needs a bounded wait on the pool before the outcome is
-// written in a fresh transaction.
+// hold is the sample that fell behind on a first pass, which wrote nothing: the
+// end waits for joining capacity on the pool, and the verdict is written in a
+// fresh transaction.
 type reportOutcome struct {
 	refusal   Refusal
 	profileID string
@@ -99,15 +99,15 @@ type reportOutcome struct {
 	notice    *fallBehindNotice
 	behind    *behindNotice
 	endsSoon  Refusal
-	hold      *joinHold
+	hold      *madeSample
 }
 
 // report is one of Report's short transactions. The device lock comes before
 // the row is read, so a report cannot refresh a playback a Play is counting or
 // evicting. The clock is read after the lock too: now() is the transaction's
 // start, which can be before a lock wait and would move reported_at backwards.
-// A falling sample with capacity joining returns a hold and writes nothing, so
-// the bounded wait runs between transactions, not inside either one.
+// On the first pass a sample that fell behind returns a hold and writes nothing,
+// so the bounded wait runs between transactions, not inside either one.
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
@@ -158,22 +158,18 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var nearing, fellBehind bool
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, clock, madeBefore, madeAtBefore)
-		// One quick read inside this transaction, never a poll loop: a wait
-		// would hold the device lock and freeze now() for the whole cluster.
-		if fellBehind && decision == joinCheck {
-			joiningNow, joinErr := service.Making.JoiningIn(ctx, tx, sample.hash, sample.version)
-			if joinErr != nil {
-				slog.Warn("reading joining capacity failed; the playback is judged on its own", "error", joinErr)
-				out.hold = &joinHold{sample: sample, failed: true}
-				return out, nil
-			}
-			if joiningNow {
-				out.hold = &joinHold{sample: sample}
-				return out, nil
-			}
-		}
-		if decision == joinSpared {
+		switch {
+		case fellBehind && decision == joinCheck:
+			// Nothing is written: joining capacity is read on the pool, never
+			// inside this transaction, whose locks and clock a wait would hold.
+			out.hold = &sample
+			return out, nil
+		case fellBehind && decision == joinSpared:
+			// The join resolved. The span is kept, so the next report shows
+			// whether the new capacity saved the film.
 			fellBehind = false
+		case fellBehind:
+			sample.write = true // The final made frontier goes on the ended row.
 		}
 		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.endsSoon()

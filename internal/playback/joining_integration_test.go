@@ -129,8 +129,8 @@ func TestAPlayAnswersRetryAfterWhenABudgetShortRefusalJoins(t *testing.T) {
 
 // A report that would end a fallen-behind playback holds its end while real
 // capacity joins, and is spared for one report when that join resolves. The
-// guard is wired into fallBehind, not only joiningEnd: taking its call out ends
-// the playback on this very report.
+// spared report keeps the span it was judged on, so the next spanned report
+// ends the playback unless the new capacity saved the film.
 func TestAFallingBehindReportWaitsForJoiningCapacity(t *testing.T) {
 	clock := make(chan time.Time)
 	deploy := started(t, map[string][]byte{
@@ -174,7 +174,7 @@ func TestAFallingBehindReportWaitsForJoiningCapacity(t *testing.T) {
 // A whole prepared rendition bypasses Making entirely: a worker row with
 // figures still coming neither makes it wait nor starts a viewer job.
 func TestAPreparedPlayIgnoresAJoiningWorker(t *testing.T) {
-	clock := make(chan time.Time, 2)
+	clock := joinClock(2)
 	deploy := started(t, map[string][]byte{
 		"Prepared Join (2004).mp4": uhd(t, "teal", 9, false),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond, joinTicks: clock}), preparing)

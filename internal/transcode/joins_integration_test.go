@@ -4,8 +4,11 @@ package transcode
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	playback "jellyscale/internal/spec"
 )
@@ -126,28 +129,39 @@ func TestReserveHonorsAnExplicitGraceAndReportsJoining(t *testing.T) {
 	}
 }
 
-// Two Plays that reach the reserving path while capacity is joining serialize
-// on the placement lock: only the winner holds a reserved job, the loser is
-// refused machines-busy with no playback or job of its own.
+// Two Plays that need jobs of their own and reach the reserving path while
+// capacity is joining serialize on the placement lock: the winner holds a
+// reserved job and its playback is written in the same transaction, the loser
+// is refused for the room the winner took, with no playback or job of its own.
+// (Two Plays of one spec covering the same start share one job instead: the
+// second joins the first's reservation and reserves nothing.)
 func TestTwoReservationsRaceAJoinThatMakesRoomForOne(t *testing.T) {
 	r := newRig(t, nil)
 	j := r.jobs(t)
-	spec := r.costSpec(t, "hdr4k")
-	// One worker already holds enough capacity for one job, and a second has
-	// registered but not published: the join is real, and only one fits.
+	heavy, light := r.costSpec(t, "hdr4k"), r.costSpec(t, "sdr1080")
+	// One worker holds either job alone but not both, and a second has
+	// registered without publishing: the join is real, and only one fits.
+	const cores = 4
+	if heavy.Cost() > cores || light.Cost() > cores || heavy.Cost()+light.Cost() <= cores {
+		t.Fatalf("costs %.2f and %.2f on %d cores: want each to fit alone and not together", heavy.Cost(), light.Cost(), cores)
+	}
 	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version, slots, cores)
-		VALUES (1099511627776, 1099511627776, 'holder', 'worker', '', $1, 4, 4)`, playback.OutputVersion)
+		VALUES (1099511627776, 1099511627776, 'holder', 'worker', '', $1, $2::int, $2::int)`, playback.OutputVersion, cores)
 	r.exec(t, `INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, playback.OutputVersion)
 
 	start := make(chan struct{})
 	answers := make(chan Admission, 2)
-	for range 2 {
+	var playbacks atomic.Int32
+	for _, each := range []struct {
+		session string
+		spec    playback.Spec
+	}{{"heavy", heavy}, {"light", light}} {
 		go func() {
 			<-start
 			admission, err := j.Reserve(context.Background(), Reservation{
-				Spec: spec, Viewer: Viewer{PlaySessionID: "race", UserID: r.user, DeviceID: "device"},
-			}, nil)
+				Spec: each.spec, Viewer: Viewer{PlaySessionID: each.session, UserID: r.user, DeviceID: each.session},
+			}, func(pgx.Tx) error { playbacks.Add(1); return nil })
 			if err != nil {
 				answers <- Admission{Reason: err.Error()}
 				return
@@ -165,11 +179,13 @@ func TestTwoReservationsRaceAJoinThatMakesRoomForOne(t *testing.T) {
 			if each.Delivery != DeliveryNew || each.JobID == 0 {
 				t.Errorf("admitted reservation %+v, want a new reserved job", each)
 			}
-		case each.Reason == playback.NoWorkerRunning, each.Reason == playback.NoWorkerOfThisOutputVersion,
-			each.Reason == playback.NoWorkerWithFreeCores:
+		case each.Reason == playback.NoWorkerWithFreeCores:
 			refused++
+			if !each.Joining {
+				t.Errorf("refused reservation %+v, want the join reported with it", each)
+			}
 		default:
-			t.Errorf("reservation refused for %q, want a joining-capacity refusal", each.Reason)
+			t.Errorf("reservation refused for %q, want %s", each.Reason, playback.NoWorkerWithFreeCores)
 		}
 	}
 	if admitted != 1 || refused != 1 {
@@ -177,6 +193,9 @@ func TestTwoReservationsRaceAJoinThatMakesRoomForOne(t *testing.T) {
 	}
 	if jobs := r.count(t, "SELECT count(*) FROM transcode_jobs"); jobs != 1 {
 		t.Errorf("%d reserved jobs, want one", jobs)
+	}
+	if written := playbacks.Load(); written != 1 {
+		t.Errorf("%d playbacks written, want only the winner's", written)
 	}
 }
 

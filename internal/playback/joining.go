@@ -18,18 +18,15 @@ const (
 
 // joinBudget is one decision's wait for joining capacity. Every look shares its
 // grace deadline, so only the first can wait for a worker's lock; every version
-// shares its ticks and clock, so none starts a new wait. With real ticks the
-// wall-clock deadline bounds a slow consumer; with injected ticks the clock
-// alone decides, so a slow test runner cannot cut the poll sequence short.
+// shares its polls, so none starts a new wait. An injected clock is bounded by
+// its polls alone, so a slow test runner cannot cut a poll sequence short; a
+// real ticker is bounded by the wall clock too, for a slow consumer.
 type joinBudget struct {
 	ticks    <-chan time.Time
-	ticker   *time.Ticker
+	ticker   *time.Ticker // nil with an injected clock.
 	deadline time.Time
 	grace    time.Time
-	clock    time.Time // The injected clock's latest reading.
-	start    time.Time // Its reading when the decision began.
-	wait     time.Duration
-	polls    int64
+	polls    int
 }
 
 func (service *Service) newJoinBudget() *joinBudget {
@@ -38,12 +35,9 @@ func (service *Service) newJoinBudget() *joinBudget {
 		wait = joinWait
 	}
 	now := time.Now()
-	budget := &joinBudget{deadline: now.Add(wait), grace: now.Add(min(wait, transcode.AdmissionGrace())),
-		start: now, clock: now, wait: wait, polls: max(1, int64(wait/joinPoll))}
-	if service.JoinTicks != nil {
-		budget.ticks = service.JoinTicks
-		budget.start, budget.clock = time.Time{}, time.Time{}
-	} else {
+	budget := &joinBudget{ticks: service.JoinTicks, deadline: now.Add(wait),
+		grace: now.Add(min(wait, transcode.AdmissionGrace())), polls: max(1, int(wait/joinPoll))}
+	if budget.ticks == nil {
 		budget.ticker = time.NewTicker(joinPoll)
 		budget.ticks = budget.ticker.C
 	}
@@ -56,18 +50,8 @@ func (budget *joinBudget) stop() {
 	}
 }
 
-func (budget *joinBudget) advance(reading time.Time) {
-	budget.clock = reading
-	budget.polls--
-}
-
 func (budget *joinBudget) done() bool {
-	if budget.polls <= 0 || !budget.clock.Before(budget.start.Add(budget.wait)) {
-		return true
-	}
-	// An injected clock decides the bound alone. Checking the real deadline too
-	// would make a slow CI runner cut an injected poll sequence short.
-	return budget.ticker != nil && !time.Now().Before(budget.deadline)
+	return budget.polls <= 0 || (budget.ticker != nil && !time.Now().Before(budget.deadline))
 }
 
 // joiningRefusal says whether a real join could change this admission now.
@@ -96,8 +80,8 @@ func (service *Service) waitForJoin(ctx context.Context, budget *joinBudget, ans
 		select {
 		case <-ctx.Done():
 			return answer, nil
-		case reading := <-budget.ticks:
-			budget.advance(reading)
+		case <-budget.ticks:
+			budget.polls--
 		}
 		looked, err := check()
 		if err != nil {

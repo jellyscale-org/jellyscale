@@ -38,11 +38,11 @@ type madeSample struct {
 	spanned                        bool // The span reached the window, so across and shortfall were judged.
 }
 
-// joinDecision says how a report treats joining capacity. joinCheck makes one
-// quick read and may hold the end for a wait outside the transaction;
-// joinSpared follows a join that resolved, so this report cannot end the
-// playback; joinExpired follows a wait that ran out or a read that failed, so
-// the sample alone decides the end.
+// joinDecision says how a report treats a sample that fell behind. joinCheck
+// holds the end: the report leaves its transaction without writing, so joining
+// capacity is read and waited for on the pool; joinSpared follows a join that
+// resolved, so this report cannot end the playback; joinExpired follows no
+// join, a wait that ran out or a read that failed, so the sample alone decides.
 type joinDecision int
 
 const (
@@ -50,14 +50,6 @@ const (
 	joinSpared
 	joinExpired
 )
-
-// joinHold is a falling sample with capacity still joining. Its report left the
-// transaction without writing, so the bounded wait runs on the pool and the
-// outcome is written in a fresh short transaction.
-type joinHold struct {
-	sample madeSample
-	failed bool // The joining read failed; judge on the sample alone.
-}
 
 // fallBehind samples a live re-encode from Postgres alone (no film or store
 // reads) and reports whether it fell behind real time. now is Postgres's clock
@@ -138,15 +130,9 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		sample.write = true
 		return sample, false
 	}
-	if !sample.fell() {
-		return sample, false
-	}
-	// Whether capacity is joining is read once by report, outside this sample.
-	// A wait belongs on the pool, never inside Report's transaction: it would
-	// hold the device lock, freeze now() and poison later writes on a read error.
-	// Record the final made frontier on the ended playback row.
-	sample.write = true
-	return sample, true
+	// A fallen sample keeps its span: report decides whether this one ends the
+	// playback, and only an end writes the final made frontier to the row.
+	return sample, sample.fell()
 }
 
 // fell says a judged sample ends its playback: less than the window made ahead
