@@ -166,8 +166,39 @@ func TestOnDemandPreparedRowAndBudgetRoom(t *testing.T) {
 	if err := TrackPrepared(ctx, r.pool, hash, "source", 3); err != nil {
 		t.Fatal(err)
 	}
+	// A whole current rendition is left alone: Play refreshes its keep through SelectPrepared, not on-demand tracking.
 	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
-		AND kept_at > now() - interval '1 minute'`, hash); n != 1 {
-		t.Fatal("a whole rendition was made unready by on-demand tracking")
+		AND kept_at < now() - interval '10 days'`, hash); n != 1 {
+		t.Fatal("on-demand tracking changed a whole current rendition")
+	}
+}
+
+// A viewer job that completes the contiguous run from 0 only by storing an earlier segment promotes even when that
+// segment is not the film's last, as when a mid-film job already stored the end.
+func TestOnDemandPreparedPromotesWhenAnotherJobCompletesTheRun(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	hash := hex32("union")
+	r.cover(t, hash, 0, 2, 3)
+	var id int64
+	if err := r.pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, generation, output_version)
+		VALUES ($1, '{}', 'owner', 0, 0, 'running', 'worker-1', 0, $2) RETURNING id`, hash, playback.OutputVersion).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	job := onDemandJob(hash, 0, 3)
+	job.ID = id
+	w := &Worker{Pool: r.pool, ID: "worker-1", Log: r.log}
+	if ok, err := w.recordSegment(ctx, job, 0); err != nil || !ok {
+		t.Fatalf("recording segment 0: ok=%v err=%v", ok, err)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL"); n != 0 {
+		t.Fatal("a rendition with a gap was promoted")
+	}
+	if ok, err := w.recordSegment(ctx, job, 1); err != nil || !ok {
+		t.Fatalf("recording segment 1: ok=%v err=%v", ok, err)
+	}
+	if n := r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL AND made = 3
+		AND segments = 3 AND generation = 0 AND kept_at > now() - interval '1 minute'`, hash); n != 1 {
+		t.Fatal("the union of two jobs covering the whole film was not promoted")
 	}
 }

@@ -1724,13 +1724,11 @@ func (w *Worker) recordSegment(ctx context.Context, job claimed, n int) (bool, e
 		if job.Prepare {
 			err = recordPrepared(ctx, w.Pool, job, n)
 		} else if job.Spec.Prepared {
-			// Only the last segment can complete a contiguous run from 0. A prepared job Play started on demand is
-			// an ordinary viewer job, so it promotes here; a failed promotion leaves the row unready for the preparer.
+			// A prepared job Play started on demand is an ordinary viewer job: promote when its stored segments and any
+			// earlier jobs' form a contiguous run from segment 0, which need not be this job's last segment.
 			segments := playback.EncodedLayout(job.Spec.LengthMs * (ticksPerSecond / 1000)).Count()
-			if n == segments-1 {
-				if promoteErr := promotePrepared(ctx, w.Pool, job, segments); promoteErr != nil {
-					w.Log.Warn("promoting a rendition made during playback failed; the preparer finishes it on a later pass", "error", promoteErr)
-				}
+			if promoteErr := promotePrepared(ctx, w.Pool, job, segments); promoteErr != nil {
+				w.Log.Warn("promoting a rendition made during playback failed; the preparer finishes it on a later pass", "error", promoteErr)
 			}
 		}
 	}
