@@ -83,7 +83,7 @@ Generated documentation of the published contract: every reason, action and oper
 | getPlaybackStreamPlaylist | GET | /api/stream/{version}/playbacks/{link}/{stream}/index.m3u8 | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | getPlaybackSubtitle | GET | /api/stream/{version}/playbacks/{link}/subtitles/selected.vtt | playback-link | playback-ended, not-offered, version-not-served, too-busy, unavailable, failed, track-unavailable | - |
 | getPoster | GET | /api/stream/{version}/pictures/{titleId}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
-| getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device |
 | headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | identity | GET | /api | anyone-with-address | unavailable, failed | - |
 | listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |

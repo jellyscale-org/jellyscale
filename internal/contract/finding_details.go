@@ -90,13 +90,14 @@ func enrichmentOf(titleID string, enrichment collection.Enrichment, withStill bo
 
 // versionAnswer's facts are null unless it is ready.
 type versionAnswer struct {
-	ID       string          `json:"id"`
-	State    string          `json:"state"`
-	Reason   string          `json:"reason,omitempty"`
-	LengthMs *int64          `json:"lengthMs"`
-	Picture  *pictureAnswer  `json:"picture"`
-	Tracks   []trackAnswer   `json:"tracks"`
-	Chapters []chapterAnswer `json:"chapters"`
+	ID           string              `json:"id"`
+	State        string              `json:"state"`
+	Reason       string              `json:"reason,omitempty"`
+	LengthMs     *int64              `json:"lengthMs"`
+	Picture      *pictureAnswer      `json:"picture"`
+	Tracks       []trackAnswer       `json:"tracks"`
+	Chapters     []chapterAnswer     `json:"chapters"`
+	PlayableHere *playableHereAnswer `json:"playableHere,omitempty"`
 }
 
 type pictureAnswer struct {
@@ -136,10 +137,26 @@ func (server *Server) getTitle(writer http.ResponseWriter, request *http.Request
 		server.refuseFinding(writer, "getTitle", err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, detailsAnswer(details))
+	playable := map[string]playableHereAnswer{}
+	if device, ok := deviceQueryOf(request); ok && server.deps.Playback != nil {
+		titleID, versions, isPlayableTitle := playableTitle(details)
+		if isPlayableTitle && len(versions) > 0 {
+			results, err := server.deps.Playback.PlayableHere(request.Context(), titleID, versions, device)
+			if err != nil {
+				server.refuseFinding(writer, "getTitle", err)
+				return
+			}
+			playable = server.playableAnswersOf(results)
+		}
+	}
+	writeJSON(writer, http.StatusOK, detailsAnswerWithPlayable(details, playable))
 }
 
 func detailsAnswer(details finding.Details) any {
+	return detailsAnswerWithPlayable(details, nil)
+}
+
+func detailsAnswerWithPlayable(details finding.Details, playable map[string]playableHereAnswer) any {
 	switch {
 	case details.Show != nil:
 		found := details.Show
@@ -154,12 +171,12 @@ func detailsAnswer(details finding.Details) any {
 	case details.Episode != nil:
 		found := details.Episode
 		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
-			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions),
+			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions, playable),
 			factsAnswer: enrichmentOf(found.ID, found.Enrichment, true)}
 	}
 	found := details.Film
 	return filmDetails{Kind: "film", film: filmOf(found.Entry),
-		Ready: found.Ready, Versions: versionsOf(found.Versions),
+		Ready: found.Ready, Versions: versionsOf(found.Versions, playable),
 		factsAnswer: enrichmentOf(found.ID, found.Enrichment, false)}
 }
 
@@ -178,10 +195,13 @@ func episodeOf(episode finding.Episode) episodeAnswer {
 		ShowName: episode.ShowName, Ready: episode.Ready}
 }
 
-func versionsOf(versions []collection.Version) []versionAnswer {
+func versionsOf(versions []collection.Version, playable map[string]playableHereAnswer) []versionAnswer {
 	answers := make([]versionAnswer, len(versions))
 	for index, version := range versions {
 		answers[index] = versionOf(version)
+		if answer, ok := playable[version.ID]; ok {
+			answers[index].PlayableHere = &answer
+		}
 	}
 	return answers
 }

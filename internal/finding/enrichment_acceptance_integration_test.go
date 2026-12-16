@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,14 @@ func viewerPathsAnswer(t *testing.T, deploy *deployment, fake *fakeTMDB, filmID,
 				t.Errorf("enrichment-off getTitle carries %s: %v", field, details)
 			}
 		}
+	}
+	device, err := json.Marshal(testPlayer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	withDevice := getAt(t, deploy.base, deploy.credential, "/api/v1/titles/"+filmID+"?device="+url.QueryEscape(string(device)))
+	if withDevice.status != http.StatusOK {
+		t.Fatalf("getTitle with device query: %d %s, want 200", withDevice.status, withDevice.body)
 	}
 	play := postJSON(t, deploy.base, deploy.credential, "/api/v1/playbacks", map[string]any{
 		"titleId": filmID, "device": testPlayer(),
