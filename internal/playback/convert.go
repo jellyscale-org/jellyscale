@@ -199,6 +199,9 @@ type conversion struct {
 	// prepared says the re-encode is a prepared rendition, made whole before Play: its segments are sent as they
 	// are stored, and no job is asked for.
 	prepared bool
+	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
+	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
+	onDemand *conversion
 }
 
 // converts says whether the version plays on the device with its picture as it
@@ -311,10 +314,12 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // as the operator's log tells it. fromMs, on the version's clock, is where the
 // playback starts: a live job covering that start is joined, and any other
 // reserves room of its own. join is the one wait shared by this Play decision.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx) error, join *joinBudget) (string, Refusal, cause, error) {
+// onAdmit is given the candidate that won admission, so the playback's plan and
+// answer describe the spec actually reserved, not the one first offered.
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, error) {
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
-		if err := pgx.BeginFunc(ctx, service.Pool, onAdmit); err != nil {
+		if err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return onAdmit(tx, converted) }); err != nil {
 			return "", "", cause{}, err
 		}
 		return transcode.DeliveryMade, "", cause{}, nil
@@ -325,23 +330,50 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 	}
 	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
-	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) {
+	ask := func(candidate *conversion) (transcode.Admission, error) {
 		return service.Making.Reserve(ctx, transcode.Reservation{
-			Spec:     converted.made,
+			Spec:     candidate.made,
 			Start:    start,
-			Segments: converted.layout.Count(),
+			Segments: candidate.layout.Count(),
 			Viewer: transcode.Viewer{
 				PlaySessionID: playbackID,
 				UserID:        who.ProfileID,
 				DeviceID:      playbackID,
-				Item:          converted.made.Item,
+				Item:          candidate.made.Item,
 			},
 			UserID:     who.ProfileID,
 			GraceUntil: join.grace,
-		}, onAdmit)
-	})
+		}, func(tx pgx.Tx) error {
+			if err := onAdmit(tx, candidate); err != nil {
+				return err
+			}
+			if candidate == converted || !candidate.made.Prepared {
+				return nil
+			}
+			// The rendition is now being made on demand: start or refresh its unready row in the same transaction as
+			// the playback and job, before any worker can claim it, so partial work is not aged out while watched and a
+			// later failure counts toward the preparer's attempts.
+			return transcode.TrackPrepared(ctx, tx, candidate.made.Hash(), candidate.made.Source, candidate.layout.Count())
+		})
+	}
+	candidate := converted
+	if converted.onDemand != nil {
+		candidate = converted.onDemand
+	}
+	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 	if err != nil {
 		return "", "", cause{}, err
+	}
+	if fallsBackToLive(admission, candidate != converted) {
+		// No machine or pair can hold the prepared spec even empty: the slow-worker case. Capacity that is merely
+		// busy or joining is told truthfully instead of being silently downgraded. Stream the ordinary 1080p
+		// conversion and leave the 30-day rendition to the background preparer; its segments are never promoted.
+		slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidate.made.Hash(), "cost", admission.Cost)
+		candidate = converted
+		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
+		if err != nil {
+			return "", "", cause{}, err
+		}
 	}
 	if admission.Reason == "" {
 		if admission.How != "" {
@@ -351,6 +383,13 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 	}
 	logAdmission(admission, service.Making.SegmentsURI)
 	return "", admissionRefusal(admission), admissionWhy(admission), nil
+}
+
+// fallsBackToLive says whether a refused prepared on-demand job should stream the ordinary 1080p conversion instead.
+// Only a final, non-waitable "no machine or pair can hold it" qualifies: a slow worker. Busy, joining and spec-local
+// refusals stay truthful, and the published reason always comes from the attempt that wins.
+func fallsBackToLive(admission transcode.Admission, hasOnDemand bool) bool {
+	return hasOnDemand && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining
 }
 
 // admissionWhy is why the operator's log says Making refused. A refusal the

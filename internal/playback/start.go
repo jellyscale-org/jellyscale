@@ -506,30 +506,39 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 			return Started{}, "", false, CannotConvertNow
 		}
 	}
-	started := answer(request, *each, asked, start)
 	playbackID := uuid.NewString()
 	secret, hash, err := newSecret()
 	if err != nil {
 		return Started{}, "", false, err
 	}
-	plan, err := json.Marshal(planOf(*each, started))
-	if err != nil {
-		return Started{}, "", false, err
-	}
 	var evicted []evictedPlayback
-	insertPlayback := func(tx pgx.Tx) error {
-		var err error
+	var started Started
+	// The plan and answer are built from the conversion that actually won admission: a prepared candidate may fall
+	// back to the live one on a slow worker, and neither the stored plan nor how may describe the other.
+	insertPlayback := func(tx pgx.Tx, final *conversion) error {
+		chosen := *each
+		chosen.conversion = final
+		started = answer(request, chosen, asked, start)
+		started.Secret = secret
+		plan, err := json.Marshal(planOf(chosen, started))
+		if err != nil {
+			return err
+		}
 		evicted, err = service.makeRoom(ctx, tx, who.DeviceID)
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
+		if err := tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
-			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, each.version.LengthMs).Scan(&started.ID)
+			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, each.version.LengthMs).Scan(&started.ID); err != nil {
+			return err
+		}
+		// The operator's log reads the candidate afterwards: let it name the spec that was actually reserved.
+		each.conversion = final
+		return nil
 	}
-	started.Secret = secret
 	if each.conversion == nil {
-		err = pgx.BeginFunc(ctx, service.Pool, insertPlayback)
+		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return insertPlayback(tx, nil) })
 		if err == nil {
 			for _, old := range evicted {
 				service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)

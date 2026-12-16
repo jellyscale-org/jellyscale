@@ -21,6 +21,7 @@ import (
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
+	"jellyscale/internal/testenv"
 )
 
 // Preparing a rendition ahead: which versions the preparer queues, when it waits, how its job gives way to a viewer,
@@ -1083,4 +1084,90 @@ func TestAPrepareJobPausesFFmpegToBoundScratchUnderSlowStore(t *testing.T) {
 	waitFor(t, "prepare rendition to finish after store resumes", 2*time.Minute, func() bool {
 		return r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()) == 1
 	})
+}
+
+// An on-demand prepared job promotes its rendition when the worker records successful completion, with a fresh keep
+// and no failure count.
+func TestOnDemandPreparedJobPromotesOnWorkerCompletion(t *testing.T) {
+	r := newRig(t, nil)
+	const name = "prepared-on-demand.mp4"
+	if err := testenv.MakeHDRFilm(filepath.Join(film(t), name), testenv.HDRFilm{Base: "pq", Seconds: 12}); err != nil {
+		t.Fatal(err)
+	}
+	source := r.useFile(t, name)
+	r.exec(t, `UPDATE readings SET video_end = $2
+		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, r.spec.Source, source.RunTimeTicks)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
+	if segments != 3 {
+		t.Fatalf("the shortened fixture has %d segments, want 3", segments)
+	}
+	if err := TrackPrepared(context.Background(), r.pool, made.Hash(), made.Source, segments); err != nil {
+		t.Fatal(err)
+	}
+	r.spec, r.hash = made, made.Hash()
+	r.worker(t, nil)
+	j := r.jobs(t)
+	if _, err := r.fetch(t, j, psid(0), 0); err != nil {
+		t.Fatalf("the viewer was not served by the on-demand prepared job: %v", err)
+	}
+	waitFor(t, "the on-demand prepared job to complete", 2*time.Minute, func() bool {
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND NOT prepare AND state = 'done'", made.Hash()) == 1
+	})
+	waitFor(t, "the completed rendition to be promoted", 30*time.Second, func() bool {
+		return r.count(t, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
+			AND generation = 0 AND made = $2 AND segments = $2 AND evicted_at IS NULL AND attempts = 0`, made.Hash(), segments) == 1
+	})
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 1 {
+		t.Fatalf("%d prepared rows after promotion, want one", n)
+	}
+}
+
+// A watched on-demand prepared job that stalls is cancelled like a background prepare stall: it does not count
+// toward the rendition's failed attempts.
+func TestStalledOnDemandPreparedJobDoesNotCountAsAFailure(t *testing.T) {
+	r := newRig(t, nil)
+	r.readAs(t, r.spec.Source, uhdHDR)
+	made := r.preparedSpecFor(t, r.spec.Source)
+	segments := playback.EncodedLayout(made.LengthMs * 10_000).Count()
+	if err := TrackPrepared(context.Background(), r.pool, made.Hash(), made.Source, segments); err != nil {
+		t.Fatal(err)
+	}
+	j := r.jobs(t)
+	if err := j.Watch(context.Background(), r.viewerOf(0), made.Hash(), 0); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priced, err := capOf(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := r.pool.QueryRow(context.Background(), `INSERT INTO transcode_jobs
+		(spec_hash, spec, owner, start_segment, next_segment, state, output_version, cost, memory, scratch, generation)
+		VALUES ($1, $2, $3, 0, 0, 'queued', $4, $5, $6, $7, 0) RETURNING id`,
+		made.Hash(), raw, psid(0), playback.OutputVersion, made.Cost(), priced.Memory, priced.Scratch).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nexec sleep 600\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r.spec, r.hash = made, made.Hash()
+	r.worker(t, func(w *Worker) { w.Stall = time.Second })
+
+	waitFor(t, "the watched on-demand prepared job to stall and end", 30*time.Second, func() bool {
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE id = $1 AND state = 'cancelled'", id) == 1
+	})
+	if attempts := r.count(t, "SELECT attempts FROM prepared_renditions WHERE spec_hash = $1", made.Hash()); attempts != 0 {
+		t.Errorf("a stalled on-demand prepared job counted %d failed attempts", attempts)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()); n != 0 {
+		t.Error("a stalled on-demand prepared job promoted its rendition")
+	}
 }

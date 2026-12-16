@@ -611,7 +611,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	// Read before cause: the keeper may have cancelled ctx on seeing the row cancelled.
 	left := errors.Is(err, errHelperLeft)
 	var stalled *stallFault
-	starved := job.Prepare && errors.As(err, &stalled)
+	starved := (job.Prepare || job.Spec.Prepared) && errors.As(err, &stalled)
 	err = cause(ctx, err)
 	if errors.Is(err, errNoViewer) {
 		// Nobody watches: the slot is given back and the job is no failure.
@@ -680,11 +680,20 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	}
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
-	if _, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
+	tag, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
 		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, ''),
 			slow_cause = CASE WHEN $7 <> '' THEN $7 ELSE slow_cause END
-		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault, slow); err != nil {
+		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault, slow)
+	if err != nil {
 		log.Error("recording the end of a transcode job failed", "error", err)
+	}
+	// An on-demand prepared job promotes only after its successful completion is recorded: failed, cancelled or
+	// still-running work never makes a rendition selectable, while the union of completed runs may finish it.
+	if err == nil && state == "done" && tag.RowsAffected() > 0 && job.Spec.Prepared && !job.Prepare {
+		segments := playback.EncodedLayout(job.Spec.LengthMs * (ticksPerSecond / 1000)).Count()
+		if promoteErr := promotePrepared(finish, w.Pool, job, segments); promoteErr != nil {
+			log.Warn("promoting a rendition made during playback failed; the preparer finishes it on a later pass", "error", promoteErr)
+		}
 	}
 	// A copy or re-encode that fails for the film's own reason is counted against
 	// this version of the film, and refused at Play from FilmAttempts. Any other
@@ -694,7 +703,10 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 			log.Error("remembering a film's failure failed", "error", err)
 		}
 	}
-	if job.Prepare && state == "failed" {
+	// A failed on-demand prepared job counts toward its rendition's attempts just as a background prepare job does,
+	// so repeated viewer failures stop the preparer retrying a film its file has not changed. Cancelled and stalled
+	// work never reaches this branch and never counts.
+	if state == "failed" && (job.Prepare || job.Spec.Prepared) {
 		w.preparationFailed(finish, job, reason, log)
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
@@ -1717,7 +1729,7 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 func (w *Worker) recordSegment(ctx context.Context, job claimed, n int) (bool, error) {
 	tag, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET next_segment = $2
 		WHERE id = $1 AND worker = $3 AND state = 'running'`, job.ID, n+1, w.ID)
-	if err == nil && job.Prepare && tag.RowsAffected() > 0 {
+	if err == nil && tag.RowsAffected() > 0 && job.Prepare {
 		err = recordPrepared(ctx, w.Pool, job, n)
 	}
 	if db.IsAway(err) || abortedForAnother(err) {
