@@ -135,6 +135,14 @@ A changed or new wide picture is seen at the next scan. The scan reads the start
 
 A rejected file is reported at every scan until it is fixed, renamed or removed. The first scan after an upgrade makes one small read of each wide picture (about 64 KiB each).
 
+## TMDB facts and episode stills
+
+Metadata enrichment is off by default. Set `JELLYSCALE_TMDB_API_KEY` in the worker's environment — not in the configuration file, where a `metadata.tmdbKey` line is refused without showing its value. With a key, the worker asks TMDB for optional film and episode facts (description, genres, director, cast, rating, studio) and caches them in Postgres; an episode's still is cached in the made location under `metadata/stills/` and served from a versioned link that changes with its bytes. The worker needs outbound HTTPS to `api.themoviedb.org` and `image.tmdb.org`. Local titles, files, posters and wide pictures are never changed or replaced, and no viewer path calls TMDB: lists, titles, Play and still delivery read only the cache. A missing or refused key, a timeout, outage or bad answer leaves cached facts and stills usable.
+
+Matching sends only the title's name and year, and for an episode its show's name and year plus the season and episode numbers. It sends no file paths, viewer identities or history. A match stays cached for 7 days; a title that matches nothing is checked again at the next refresh. Failed calls and refreshes are retried after a minute, doubling up to once a day, and a `429` waits at least its `Retry-After` (1 second to 24 hours). Refreshes and retries share a budget of at most 4 requests per second, each with a 10-second timeout.
+
+The worker reports one state in `jellyscale_metadata_enrichment_state{state}` and in its log: `disabled` without a key (no calls are made), `enabled` while enrichment works, or `unavailable` when the last attempt failed. The key never appears in the configuration file, database rows, logs, metrics or the published contract.
+
 ## Moving, renaming and replacing files
 
 A file moved or renamed, between disk and object storage too, keeps its history when its content is unchanged. So does one copied first and removed later. A new location must be declared before the scan.

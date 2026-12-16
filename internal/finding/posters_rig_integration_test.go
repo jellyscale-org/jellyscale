@@ -163,7 +163,7 @@ func (deploy *deployment) startStream(options ...streamOptions) string {
 		DB:            pool,
 		PublicAddress: deploy.base,
 		Role:          "stream",
-		Stores:        map[string]store.Store{"films": files},
+		Stores:        map[string]store.Store{"films": files, "made": store.NewPosix(deploy.made)},
 		SendProgress:  cmp.Or(opts.sendProgress, 30*time.Second),
 		Posters:       contract.NewPosterLimits(opts.posterSends, opts.posterWait),
 	})

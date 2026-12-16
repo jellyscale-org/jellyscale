@@ -25,6 +25,29 @@ func Wide(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.P
 	return artwork(ctx, pool, titleID, "t.wide_location, t.wide_key, t.wide_version")
 }
 
+// Still is the cached still of a listed episode, read as its poster is.
+func Still(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.PictureFile, error) {
+	if !idShape.MatchString(titleID) {
+		return collection.PictureFile{}, ErrNoPicture
+	}
+	var location, key, version *string
+	err := pool.QueryRow(ctx, `SELECT n.still_location, n.still_key, n.still_version
+		FROM items t
+		JOIN items p ON p.id = t.parent_id
+		JOIN items g ON g.id = p.parent_id
+		JOIN title_enrichment n ON n.item_id = t.id
+		WHERE t.id = $1::uuid AND t.kind = 'episode' AND t.hidden_since IS NULL AND t.merged_into IS NULL
+			AND p.kind = 'season' AND p.hidden_since IS NULL AND p.merged_into IS NULL
+			AND g.kind = 'show' AND g.hidden_since IS NULL AND g.merged_into IS NULL`, titleID).Scan(&location, &key, &version)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (location == nil || key == nil || version == nil) {
+		return collection.PictureFile{}, ErrNoPicture
+	}
+	if err != nil {
+		return collection.PictureFile{}, err
+	}
+	return collection.PictureFile{Location: *location, Key: *key, Version: *version}, nil
+}
+
 // artwork reads one picture's place, key and version; columns is never a
 // client's.
 func artwork(ctx context.Context, pool *pgxpool.Pool, titleID, columns string) (collection.PictureFile, error) {

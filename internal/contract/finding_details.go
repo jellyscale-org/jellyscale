@@ -15,6 +15,7 @@ type filmDetails struct {
 	film
 	Ready    bool            `json:"ready"`
 	Versions []versionAnswer `json:"versions"`
+	factsAnswer
 }
 
 type showDetails struct {
@@ -56,6 +57,35 @@ type episodeDetails struct {
 	ShowID   string          `json:"showId"`
 	SeasonID string          `json:"seasonId"`
 	Versions []versionAnswer `json:"versions"`
+	factsAnswer
+}
+
+// factsAnswer are a title's optional TMDB facts, omitted when not known. still
+// is given for an episode alone when one is cached.
+type factsAnswer struct {
+	Description *string  `json:"description,omitempty"`
+	Genres      []string `json:"genres,omitempty"`
+	Director    *string  `json:"director,omitempty"`
+	Cast        []string `json:"cast,omitempty"`
+	Rating      *float64 `json:"rating,omitempty"`
+	Studio      *string  `json:"studio,omitempty"`
+	Still       *string  `json:"still,omitempty"`
+}
+
+func enrichmentOf(titleID string, enrichment collection.Enrichment, withStill bool) factsAnswer {
+	answer := factsAnswer{
+		Description: enrichment.Facts.Description,
+		Genres:      enrichment.Facts.Genres,
+		Director:    enrichment.Facts.Director,
+		Cast:        enrichment.Facts.Cast,
+		Rating:      enrichment.Facts.Rating,
+		Studio:      enrichment.Facts.Studio,
+	}
+	if withStill && enrichment.Still.Key != "" {
+		link := picturePath(titleID, stillKind+"/"+enrichment.Still.Digest())
+		answer.Still = &link
+	}
+	return answer
 }
 
 // versionAnswer's facts are null unless it is ready.
@@ -124,11 +154,13 @@ func detailsAnswer(details finding.Details) any {
 	case details.Episode != nil:
 		found := details.Episode
 		return episodeDetails{Kind: "episode", episodeAnswer: episodeOf(found.Episode), ShowID: found.ShowID,
-			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions)}
+			SeasonID: found.SeasonID, Versions: versionsOf(found.Versions),
+			factsAnswer: enrichmentOf(found.ID, found.Enrichment, true)}
 	}
 	found := details.Film
 	return filmDetails{Kind: "film", film: filmOf(found.Entry),
-		Ready: found.Ready, Versions: versionsOf(found.Versions)}
+		Ready: found.Ready, Versions: versionsOf(found.Versions),
+		factsAnswer: enrichmentOf(found.ID, found.Enrichment, false)}
 }
 
 // Season 0 holds the specials.

@@ -1,0 +1,54 @@
+package collection
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Facts are what TMDB adds to a locally found title. They never replace a fact
+// read from the file or its name; an absent fact is omitted.
+type Facts struct {
+	Description *string  `json:"description,omitempty"`
+	Genres      []string `json:"genres,omitempty"`
+	Director    *string  `json:"director,omitempty"`
+	Cast        []string `json:"cast,omitempty"`
+	Rating      *float64 `json:"rating,omitempty"`
+	Studio      *string  `json:"studio,omitempty"`
+}
+
+// Enrichment is a title's cached enrichment: the facts TMDB gave, and for an
+// episode the still cached in the made location.
+type Enrichment struct {
+	Facts Facts
+	Still PictureFile
+}
+
+// EnrichmentOf reads the cached enrichment of a title, zero when it has none.
+func EnrichmentOf(ctx context.Context, pool *pgxpool.Pool, itemID string) (Enrichment, error) {
+	var factsText *string
+	var location, key, version *string
+	err := pool.QueryRow(ctx, `SELECT facts::text, still_location, still_key, still_version
+		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(&factsText, &location, &key, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Enrichment{}, nil
+	}
+	if err != nil {
+		return Enrichment{}, err
+	}
+	var found Enrichment
+	if factsText != nil && *factsText != "null" {
+		if err := json.Unmarshal([]byte(*factsText), &found.Facts); err != nil {
+			slog.Warn("a title's stored enrichment facts do not decode", "error", err)
+			found.Facts = Facts{}
+		}
+	}
+	if location != nil && key != nil && version != nil {
+		found.Still = PictureFile{Location: *location, Key: *key, Version: *version}
+	}
+	return found, nil
+}

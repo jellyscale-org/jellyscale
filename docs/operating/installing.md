@@ -46,6 +46,9 @@ Secrets come from the environment only:
 | `JELLYSCALE_DATABASE_PASSWORD` | all |
 | `JELLYSCALE_IDENTITY_CLIENT_SECRET`, `JELLYSCALE_IDENTITY_SEAL_KEY` | `api` |
 | `JELLYSCALE_LOCATION_<NAME>_ACCESS_KEY_ID`, `..._SECRET_ACCESS_KEY` | `worker`, `stream` |
+| `JELLYSCALE_TMDB_API_KEY` (optional) | `worker` |
+
+`JELLYSCALE_TMDB_API_KEY` is never read from the configuration file; a `metadata.tmdbKey` line is refused. Set, it lets the worker cache TMDB facts for films and episodes and episode stills in the made location under `metadata/stills/` ([collection.md](collection.md#tmdb-facts-and-episode-stills)); the worker then needs outbound HTTPS to `api.themoviedb.org` and `image.tmdb.org`. Unset, enrichment stays disabled and makes no calls.
 
 ## Roles
 
@@ -82,7 +85,7 @@ To give workers cores of their own on Kubernetes, run each worker's node with th
 
 Use the `Recreate` strategy: an upgrade that changes the database needs every old pod stopped first. Films playing then stop, and the apps play them again from where the viewer was.
 
-Database migration 35 (prepared renditions) raises `minimum_revision` to 35, so no older release starts against the upgraded database, and requires every old pod stopped first: `minimum_revision` is checked only at start, so an already-running old worker or sweep is not stopped by that check and must be stopped before applying the new image (see [Deploy](#deploy) below). The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
+Database migration 35 (prepared renditions) raises `minimum_revision` to 35, so no older release starts against the upgraded database, and requires every old pod stopped first: `minimum_revision` is checked only at start, so an already-running old worker or sweep is not stopped by that check and must be stopped before applying the new image (see [Deploy](#deploy) below). Database migration 36 (cached TMDB enrichment) adds only the `title_enrichment` table, which older binaries ignore, so it does not raise `minimum_revision`; stop old pods before applying it like any migration. Cached stills use space in the made location under `metadata/stills/`, which the asset sweep leaves alone. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
 
 ## Metrics
 
@@ -151,6 +154,7 @@ The worker's own gauges, `worker` only:
 | `jellyscale_transcode_unhelped_jobs_total{reason,capacity}` | Re-encodes under 1.2 times real time that got no helper, by reason and capacity source. |
 | `jellyscale_transcode_cores_busy` | Cores the jobs this worker runs cost, paused jobs included. |
 | `jellyscale_transcode_queue_cores` | Cores the queued jobs cost in the whole cluster: every worker reports the same number, so take one, not a sum. The signal [the optional autoscaler](#add-workers-as-viewing-grows-optional) scales workers on. |
+| `jellyscale_metadata_enrichment_state{state}` | TMDB enrichment state: `disabled` without `JELLYSCALE_TMDB_API_KEY`, `enabled` while working, or `unavailable` when the last attempt failed. The key is never a label. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |
 | `jellyscale_transcode_queue_depth` | Transcode jobs waiting for a worker in the whole cluster; every worker reports the same number. |
 
