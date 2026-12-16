@@ -390,6 +390,92 @@
         }
       }
     },
+    "/api/{version}/profiles": {
+      "get": {
+        "operationId": "listProfiles",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "The profiles the signed-in credential's account holds, and only those: each with a server-supplied opaque id, its own display label and whether this device is signed in as it. No separate history, preferences, playback position, email, account id or other account field is exposed, and an unauthenticated or malformed request returns a refusal with no profiles, identifiers or labels. A fresh native or web sign-in starts its device on the account's first profile; a TV signed in by approval starts on the approving device's currently selected profile of the same account. A TV can then list and select profiles independently of the approving device. A device's selection is per signed-in device (native credential or web session), persists in shared storage so every replica resolves it, and may be changed freely without re-authentication or a password. By invariant, profiles lists this account's profiles oldest first, at least one for a normal signed-in account, and exactly one marked current for this signed-in device; clients should still decode defensively, tolerating an empty list or zero or multiple current entries without crashing, because this schema adds no minItems or oneOf enforcement. A playback keeps the profile it started with. The display label is a snapshot initialized from the provider account's name at a new sign-in or from the account's name by migration, may be empty or provider-supplied, and is sanitized and bounded when read. Additive in v1: an app calls this only when identity lists it, and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The credential account's profiles, oldest first, with this device's selected profile marked current. By invariant a normal signed-in account lists at least one profile with exactly one current; clients should decode defensively if the list is empty or current is absent or repeated.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileList" }, "example": { "profiles": [{ "id": "1f8f7c2a-4a63-4b8e-9fd4-6b7f9b4e2a10", "name": "Ada", "current": true }, { "id": "8c2d5e31-7b9a-4c6d-8e2f-1a3b5c7d9e02", "name": "Guest", "current": false }] } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/profiles/selected": {
+      "put": {
+        "operationId": "selectProfile",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Selects the profile this signed-in device acts as for later requests. profileId is a UUID accepted in any letter case, treated as opaque; clients must send the id verbatim without case-folding it. The selection is validated against the credential's own account: only a server-supplied opaque profile id from listProfiles that belongs to that account is accepted. An unknown id, another account's profile id and a malformed id all receive the same invalid-request refusal and change no account's or device's selection, so the answer never reveals whether a profile exists. Only profileId is read; unknown request fields, including any client-supplied account or ownership claim, are ignored, while malformed JSON, a value that is not a string or a repeated profileId is invalid-request. Selecting is a free pick for any signed-in device or web session, requiring no re-authentication, password or provider proof, and is written to shared storage so every replica resolves it for later requests; it changes no other device's selection and does not move a playback already started. Idempotent: selecting the current profile succeeds with 204. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProfileSelection" },
+              "example": { "profileId": "8c2d5e31-7b9a-4c6d-8e2f-1a3b5c7d9e02" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "204": { "description": "Selected: later requests from this credential or web session resolve to that profile on every replica." },
+          "400": {
+            "description": "invalid-request: the body is malformed or names an unknown, malformed or other account's profile id; nothing changes.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
     "/api/{version}/preferences/languages": {
       "get": {
         "operationId": "getLanguagePreferences",
@@ -669,7 +755,7 @@
         "operationId": "approveTvSignIn",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Signs the TV waiting with this code in as the person approving it, once the TV collects it with finishTvSignIn, until the code's own end. A phone app (android-mobile, apple-mobile) approves with no proof and any proof it sends is ignored. A web sign-in must send a proof from webSignIn's approve or proveFor trip, from the same browser with its web pending cookie and page key. A proof lasts 5 minutes from the provider's return to the server, is used once, only for its own code, by the person who made it, in the browser that made it. A proof that matches is used up by the request, whatever it then answers: approved, proof-other-person or code-ended. It is not used up when the request is refused before the proof is looked at: a code that isn't eight of its letters (code-ended), too-many-codes or not-signed-in. A missing, used, ended or mismatched proof is sign-in-ended. Any other app is cannot-approve. The code and the misses are as findTvApproval's. Approving the same code twice is code-ended. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Signs the TV waiting with this code in as the person approving it, once the TV collects it with finishTvSignIn, until the code's own end. The TV inherits the approving device's currently selected profile of the same account as its starting profile, then lists and selects profiles independently of the approving device. A phone app (android-mobile, apple-mobile) approves with no proof and any proof it sends is ignored. A web sign-in must send a proof from webSignIn's approve or proveFor trip, from the same browser with its web pending cookie and page key. A proof lasts 5 minutes from the provider's return to the server, is used once, only for its own code, by the person who made it, in the browser that made it. A proof that matches is used up by the request, whatever it then answers: approved, proof-other-person or code-ended. It is not used up when the request is refused before the proof is looked at: a code that isn't eight of its letters (code-ended), too-many-codes or not-signed-in. A missing, used, ended or mismatched proof is sign-in-ended. Any other app is cannot-approve. The code and the misses are as findTvApproval's. Approving the same code twice is code-ended. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "code", "in": "path", "required": true, "schema": { "type": "string" }, "example": "BDFG-HJKL" }
@@ -685,7 +771,7 @@
         },
         "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "sign-in-ended", "proof-other-person", "cannot-approve", "code-ended", "too-many-codes", "request-timed-out", "version-not-served", "unavailable", "failed"],
         "responses": {
-          "204": { "description": "Approved. The TV's next finishTvSignIn is signed in." },
+          "204": { "description": "Approved. The TV's next finishTvSignIn is signed in on the approving device's currently selected profile." },
           "400": {
             "description": "invalid-request",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
@@ -800,6 +886,32 @@
         "type": "object",
         "required": ["isOperator"],
         "properties": { "isOperator": { "type": "boolean" } }
+      },
+      "Profile": {
+        "type": "object",
+        "description": "One profile of the signed-in credential's account. Only a server-supplied opaque id, the profile's own display label and whether this device is signed in as it; no separate email, account id, history, preferences or playback position field is exposed. The label is a snapshot initialized from the provider account's name at a new sign-in or from the account's name by migration, may be empty or provider-supplied, and is sanitized and bounded when read.",
+        "required": ["id", "name", "current"],
+        "properties": {
+          "id": { "type": "string", "description": "Server-supplied opaque profile identifier (a UUID). Treat it as opaque; never derive account or device identity from it." },
+          "name": { "type": "string", "description": "The profile's own display label, possibly empty. It is a snapshot initialized from the provider account's name at a new sign-in or from the account's name by migration, may be provider-supplied, and is sanitized and bounded when read. It is not a separate email, account id, history, preferences or playback position field. No avatar is published in this version." },
+          "current": { "type": "boolean", "description": "Whether this signed-in device is currently acting as this profile." }
+        }
+      },
+      "ProfileList": {
+        "type": "object",
+        "description": "The account's profiles oldest first. By server invariant a normal signed-in account has at least one profile and exactly one is marked current for this signed-in device; clients should still decode defensively, tolerating an empty list or zero or multiple current entries without crashing, because this schema adds no minItems or oneOf enforcement.",
+        "required": ["profiles"],
+        "properties": {
+          "profiles": { "type": "array", "items": { "$ref": "#/components/schemas/Profile" } }
+        }
+      },
+      "ProfileSelection": {
+        "type": "object",
+        "description": "The one field selectProfile reads. profileId is a UUID accepted in any letter case and treated as opaque; clients must send the id verbatim without case-folding it. Unknown fields are ignored, a repeated profileId is invalid-request, and no client-supplied account or ownership claim is accepted.",
+        "required": ["profileId"],
+        "properties": {
+          "profileId": { "type": "string", "description": "A server-supplied opaque profile UUID from listProfiles that belongs to the credential's account; accepted in any letter case, but clients must send the id verbatim without case-folding it. A malformed, unknown or other account's id is invalid-request with the same answer." }
+        }
       },
       "LanguagePreferences": {
         "type": "object",
