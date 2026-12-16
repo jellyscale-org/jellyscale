@@ -16,8 +16,8 @@ import (
 
 // gpuShim stands in for ffmpeg on PATH. It says which profiles decode and logs
 // every call, so discovery is tested with no device and no ffmpeg installed.
-const gpuShim = `#!/bin/sh
-printf '%s\n' "$*" >> "$GPU_SHIM_LOG"
+const gpuShim = `printf '%s\n' "$*" >> "$GPU_SHIM_LOG"
+. "$GPU_SHIM_CONF"
 case " $* " in
   *"format=p010le"*) p=hevc10 ;;
   *" -f h264 "*) p=h264 ;;
@@ -35,13 +35,11 @@ esac
 `
 
 // stubGPU puts the stand-in first on PATH and makes a directory with the named
-// render nodes. It returns the log path.
+// render nodes. It returns the device directory and log path; setGPUConfig
+// changes what the stand-in answers.
 func stubGPU(t *testing.T, nodes []string) (string, string) {
 	t.Helper()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(gpuShim), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	for _, node := range nodes {
 		if err := os.WriteFile(filepath.Join(dir, node), nil, 0o600); err != nil {
@@ -49,12 +47,25 @@ func stubGPU(t *testing.T, nodes []string) (string, string) {
 		}
 	}
 	log := filepath.Join(t.TempDir(), "calls")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GPU_SHIM_LOG", log)
-	for _, name := range []string{"GPU_SHIM_H264_OK", "GPU_SHIM_HEVC_OK", "GPU_SHIM_HEVC10_OK", "GPU_SHIM_HANG", "GPU_SHIM_BAD_DEVICE"} {
-		t.Setenv(name, "")
+	conf := log + ".conf"
+	script := "#!/bin/sh\nGPU_SHIM_LOG=" + shellQuote(log) + "\nGPU_SHIM_CONF=" + shellQuote(conf) + "\n" + gpuShim
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	setGPUConfig(t, log, nil)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return dir, log
+}
+
+func setGPUConfig(t *testing.T, log string, values map[string]string) {
+	t.Helper()
+	var b strings.Builder
+	for name, value := range values {
+		b.WriteString(name + "=" + shellQuote(value) + "\n")
+	}
+	if err := os.WriteFile(log+".conf", []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func gpuCalls(t *testing.T, log string) []string {
@@ -92,9 +103,8 @@ func TestGPUDiscoveryNoUsableProfile(t *testing.T) {
 }
 
 func TestGPUDiscoveryPartialProfiles(t *testing.T) {
-	dir, _ := stubGPU(t, []string{"renderD129"})
-	t.Setenv("GPU_SHIM_H264_OK", "1")
-	t.Setenv("GPU_SHIM_HEVC10_OK", "1")
+	dir, log := stubGPU(t, []string{"renderD129"})
+	setGPUConfig(t, log, map[string]string{"GPU_SHIM_H264_OK": "1", "GPU_SHIM_HEVC10_OK": "1"})
 	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir})
 	if got.Device != filepath.Join(dir, "renderD129") {
 		t.Fatalf("device %q, want the render node", got.Device)
@@ -112,9 +122,8 @@ func TestGPUDiscoveryPartialProfiles(t *testing.T) {
 }
 
 func TestGPUDiscoveryUsesAnotherNodeWhenTheFirstHasNoProfile(t *testing.T) {
-	dir, _ := stubGPU(t, []string{"renderD128", "renderD129"})
-	t.Setenv("GPU_SHIM_H264_OK", "1")
-	t.Setenv("GPU_SHIM_BAD_DEVICE", filepath.Join(dir, "renderD128"))
+	dir, log := stubGPU(t, []string{"renderD128", "renderD129"})
+	setGPUConfig(t, log, map[string]string{"GPU_SHIM_H264_OK": "1", "GPU_SHIM_BAD_DEVICE": filepath.Join(dir, "renderD128")})
 	got := DiscoverGPU(context.Background(), GPUProbe{Dir: dir})
 	if got.Device != filepath.Join(dir, "renderD129") {
 		t.Fatalf("device %q, want the second render node", got.Device)
@@ -122,8 +131,8 @@ func TestGPUDiscoveryUsesAnotherNodeWhenTheFirstHasNoProfile(t *testing.T) {
 }
 
 func TestGPUDiscoveryDeadline(t *testing.T) {
-	dir, _ := stubGPU(t, []string{"renderD128"})
-	t.Setenv("GPU_SHIM_HANG", "1")
+	dir, log := stubGPU(t, []string{"renderD128"})
+	setGPUConfig(t, log, map[string]string{"GPU_SHIM_HANG": "1"})
 	done := make(chan *GPUDecode, 1)
 	go func() { done <- DiscoverGPU(context.Background(), GPUProbe{Dir: dir, Timeout: 100 * time.Millisecond}) }()
 	select {

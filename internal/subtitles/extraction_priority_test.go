@@ -2,6 +2,7 @@ package subtitles
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,8 +19,7 @@ import (
 // Today it runs at its parent's. Not covered: memory bandwidth, which no priority gives back.
 func TestAnExtractionRunsBehindTheJobsOfItsWorker(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "priority")
-	t.Setenv("PRIORITY_OUT", out)
-	testenv.Shims(t, map[string]string{"ffmpeg": `awk '{print $19, $41}' /proc/$$/stat > "$PRIORITY_OUT"`})
+	testenv.Shims(t, map[string]string{"ffmpeg": fmt.Sprintf(`awk '{print $19, $41}' /proc/$$/stat > %q`, out)})
 	if err := runFFmpeg(context.Background(), []string{"-i", "in"}); err != nil {
 		t.Fatal(err)
 	}

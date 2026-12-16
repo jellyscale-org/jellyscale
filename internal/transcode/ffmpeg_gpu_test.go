@@ -10,6 +10,33 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
+// A GPU job reaches ffmpeg through mediatool.Command, so it keeps the VAAPI
+// driver variables and none of the worker's secrets.
+func TestGPUCommandCarriesTheDriverEnvironmentAndNoWorkerSecret(t *testing.T) {
+	t.Setenv("LIBVA_DRIVER_NAME", "iHD")
+	t.Setenv("LIBVA_DRIVERS_PATH", "/usr/lib/x86_64-linux-gnu/dri")
+	t.Setenv("JELLYSCALE_DATABASE_PASSWORD", "sentinel-database-password")
+	spec := playback.Spec{AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000,
+		Width: 640, Height: 360, Level: 40, SourceCodec: "hevc"}
+	cmd, err := Command(context.Background(), "/media/film.mkv", spec, 0, t.TempDir(), "", nil, x264,
+		gpuDecode{device: "/dev/dri/renderD128", profile: DecodeHEVC10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(name string) bool {
+		prefix := name + "="
+		return slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, prefix) })
+	}
+	for _, name := range []string{"LIBVA_DRIVER_NAME", "LIBVA_DRIVERS_PATH"} {
+		if !has(name) {
+			t.Errorf("the GPU command's environment lacks %s", name)
+		}
+	}
+	if has("JELLYSCALE_DATABASE_PASSWORD") {
+		t.Error("the GPU command's environment carries the worker's database password")
+	}
+}
+
 // withGPU is the CPU command's arguments with exactly the two things a GPU
 // decode changes: options on the film input, and the download prefix of the
 // picture chain. Everything else, including the spec and the encoder, is put
