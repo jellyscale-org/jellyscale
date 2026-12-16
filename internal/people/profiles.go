@@ -32,8 +32,11 @@ func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile,
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Profile, error) {
 		var profile Profile
-		err := row.Scan(&profile.ID, &profile.Name, &profile.Current)
-		return profile, err
+		if err := row.Scan(&profile.ID, &profile.Name, &profile.Current); err != nil {
+			return Profile{}, err
+		}
+		profile.Name = cleanAccountText(profile.Name, maxAccountNameRunes)
+		return profile, nil
 	})
 }
 
@@ -50,12 +53,17 @@ func (service *Service) SelectProfile(ctx context.Context, viewer Viewer, profil
 		if err := lockAccount(ctx, tx, viewer.AccountID); err != nil {
 			return err
 		}
-		signedIn, err := deviceSignedIn(ctx, tx, viewer.DeviceID)
+		// Lock the device after its account, as sign-out does, so a delete
+		// before the update answers not-signed-in instead of an unknown profile.
+		var lockedDevice string
+		err := tx.QueryRow(ctx, `SELECT devices.id FROM devices JOIN accounts ON `+signedInPredicate+`
+			WHERE devices.id = $1::uuid AND devices.account_id = $2::uuid
+			FOR UPDATE OF devices`, viewer.DeviceID, viewer.AccountID).Scan(&lockedDevice)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NotSignedIn
+		}
 		if err != nil {
 			return err
-		}
-		if !signedIn {
-			return NotSignedIn
 		}
 		changed, err := tx.Exec(ctx, `UPDATE devices SET profile_id = profiles.id
 			FROM profiles

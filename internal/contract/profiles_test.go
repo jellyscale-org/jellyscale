@@ -1,12 +1,15 @@
 package contract
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/people"
 )
 
 // identity advertises the profile operations so a client calls them only when
@@ -127,8 +130,12 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 
 	contract := answer.Body.String()
 	for _, phrase := range []string{
-		"No listing exposes history, preferences, playback position",
+		"No separate history, preferences, playback position, email, account id or other account field is exposed",
 		"unauthenticated or malformed request returns a refusal with no profiles, identifiers or labels",
+		"a TV signed in by approval starts on the approving device's currently selected profile of the same account",
+		"The TV inherits the approving device's currently selected profile of the same account as its starting profile",
+		"may be empty or provider-supplied, and is sanitized and bounded when read",
+		"snapshot initialized from the provider account's name at a new sign-in",
 		"same invalid-request refusal",
 		"another account's profile id and a malformed id",
 		"unknown request fields, including any client-supplied account or ownership claim, are ignored",
@@ -140,5 +147,83 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 		if !strings.Contains(contract, phrase) {
 			t.Errorf("the contract does not state %q", phrase)
 		}
+	}
+	for _, stale := range []string{
+		"never history, preferences, playback position, account id, email or account name",
+		"never an email address or another account fact",
+		"No listing exposes history, preferences, playback position, email or any account fact",
+	} {
+		if strings.Contains(contract, stale) {
+			t.Errorf("the contract still says %q", stale)
+		}
+	}
+}
+
+// declaredProfileSelection reads only one string profileId, ignoring unknown
+// fields and refusing duplicates regardless of key case or trailing data.
+func TestDeclaredProfileSelectionReadsOnlyOneProfileId(t *testing.T) {
+	const profileID = "1f8f7c2a-4a63-4b8e-9fd4-6b7f9b4e2a10"
+	cases := []struct {
+		name   string
+		body   string
+		wantID string
+		wantOK bool
+	}{
+		{"one profileId", `{"profileId":"` + profileID + `"}`, profileID, true},
+		{"case-folded key", `{"ProfileId":"` + profileID + `"}`, profileID, true},
+		{"unknown fields ignored", `{"accountId":"other","profileId":"` + profileID + `","note":{"any":"thing"}}`, profileID, true},
+		{"unknown field after profileId", `{"profileId":"` + profileID + `","unknown":null}`, profileID, true},
+		{"empty string is read then refused by id shape", `{"profileId":""}`, "", true},
+		{"duplicate keys", `{"profileId":"` + profileID + `","profileId":"other"}`, "", false},
+		{"duplicate keys differing by case", `{"profileId":"` + profileID + `","PROFILEID":"other"}`, "", false},
+		{"trailing object", `{"profileId":"` + profileID + `"} {}`, "", false},
+		{"trailing token", `{"profileId":"` + profileID + `"} leftover`, "", false},
+		{"comma after object", `{"profileId":"` + profileID + `"},`, "", false},
+		{"null value", `{"profileId":null}`, "", false},
+		{"number value", `{"profileId":123}`, "", false},
+		{"boolean value", `{"profileId":true}`, "", false},
+		{"array value", `{"profileId":["` + profileID + `"]}`, "", false},
+		{"object value", `{"profileId":{"id":"` + profileID + `"}}`, "", false},
+		{"missing profileId", `{}`, "", false},
+		{"unknown fields only", `{"accountId":"other"}`, "", false},
+		{"malformed JSON", `{"profileId":"` + profileID + `"`, "", false},
+		{"not an object", `["` + profileID + `"]`, "", false},
+		{"empty body", ``, "", false},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			got, ok := declaredProfileSelection([]byte(row.body))
+			if ok != row.wantOK || got != row.wantID {
+				t.Fatalf("declaredProfileSelection(%q) = %q, %v; want %q, %v", row.body, got, ok, row.wantID, row.wantOK)
+			}
+		})
+	}
+}
+
+// An oversized selection body is refused as invalid-request before the people
+// service is touched.
+func TestSelectProfileRefusesAnOversizedBody(t *testing.T) {
+	server, err := New(&Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Ready()
+	const profileID = "1f8f7c2a-4a63-4b8e-9fd4-6b7f9b4e2a10"
+	body := `{"profileId":"` + profileID + `","padding":"` + strings.Repeat("x", bodyLimit) + `"}`
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/profiles/selected", strings.NewReader(body))
+	request = request.WithContext(context.WithValue(request.Context(), viewerKey{}, people.Viewer{
+		AccountID: profileID, DeviceID: profileID, ProfileID: profileID,
+	}))
+	answer := httptest.NewRecorder()
+	server.selectProfile(answer, request, nil)
+	if answer.Code != http.StatusBadRequest {
+		t.Fatalf("an oversized selection body: status %d, want 400: %s", answer.Code, answer.Body.String())
+	}
+	var document map[string]any
+	if err := json.Unmarshal(answer.Body.Bytes(), &document); err != nil {
+		t.Fatalf("an oversized selection body's refusal: %v: %s", err, answer.Body.String())
+	}
+	if document["service"] != "jellyscale" || document["reason"] != "invalid-request" || document["action"] != "update-app" {
+		t.Fatalf("an oversized selection body's refusal is %s, want invalid-request", answer.Body.String())
 	}
 }

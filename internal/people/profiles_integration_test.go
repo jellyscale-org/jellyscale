@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -141,26 +142,31 @@ func selectProfileAt(t *testing.T, base, credential, profileID string) reply {
 		map[string]any{"profileId": profileID})
 }
 
-func sendProfileSelectionBody(t *testing.T, base, credential, body string) reply {
+func sendProfileSelectionBody(t *testing.T, base, credential, body string) webReply {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPut, base+"/api/v1/profiles/selected", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
 	if credential != "" {
-		request.Header.Set("Authorization", "Bearer "+credential)
+		header.Set("Authorization", "Bearer "+credential)
 	}
-	response, err := appClient.Do(request)
-	if err != nil {
-		t.Fatalf("PUT profile selection: no answer: %v", err)
+	return webSend(t, appClient, http.MethodPut, base+"/api/v1/profiles/selected", header, []byte(body))
+}
+
+// refusalHeaders is the answer's headers except Date, sorted, for proving two
+// refusals are indistinguishable.
+func refusalHeaders(header http.Header) string {
+	names := make([]string, 0, len(header))
+	for name := range header {
+		if !strings.EqualFold(name, "Date") {
+			names = append(names, name)
+		}
 	}
-	defer response.Body.Close()
-	data := new(bytes.Buffer)
-	if _, err := data.ReadFrom(response.Body); err != nil {
-		t.Fatalf("reading the selection answer: %v", err)
+	slices.Sort(names)
+	var text strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&text, "%s: %q\n", name, header.Values(name))
 	}
-	return reply{status: response.StatusCode, body: data.Bytes()}
+	return text.String()
 }
 
 func setProfilePreferences(t *testing.T, base, credential, language string) {
@@ -355,15 +361,25 @@ func TestSelectingOutsideTheCredentialAccountRefusesIdenticallyAndChangesNothing
 		{"sql injection id", `{"profileId":"' OR 1=1--"}`},
 	}
 	var firstRefusal []byte
+	var firstHeaders string
 	for _, row := range cases {
 		answer := sendProfileSelectionBody(t, base2, credentialA, row.body)
-		wantRefusal(t, row.name, answer, http.StatusBadRequest, "invalid-request", "update-app")
+		wantRefusal(t, row.name, answer.reply, http.StatusBadRequest, "invalid-request", "update-app")
+		wantUncached(t, row.name, answer)
+		wantNoCookies(t, row.name, answer)
+		headers := refusalHeaders(answer.header)
 		if firstRefusal == nil {
 			firstRefusal = append([]byte(nil), answer.body...)
-		} else if !bytes.Equal(firstRefusal, answer.body) {
-			t.Fatalf("%s: refusal %s differs from the first refusal %s", row.name, answer.body, firstRefusal)
+			firstHeaders = headers
+		} else {
+			if !bytes.Equal(firstRefusal, answer.body) {
+				t.Fatalf("%s: refusal %s differs from the first refusal %s", row.name, answer.body, firstRefusal)
+			}
+			if headers != firstHeaders {
+				t.Fatalf("%s: refusal headers differ from the first refusal:\n%s\nwant:\n%s", row.name, headers, firstHeaders)
+			}
 		}
-		wantNoProfileSecrets(t, row.name, answer, a1, a2, b1, b2, "Account A", "A Second", "Account B", "B Second")
+		wantNoProfileSecrets(t, row.name, answer.reply, a1, a2, b1, b2, "Account A", "A Second", "Account B", "B Second")
 	}
 	wantOnlyCurrentProfile(t, "the selecting device after every refusal", listProfilesAt(t, base1, credentialA), a2)
 	wantOnlyCurrentProfile(t, "another device of the selecting account after every refusal", listProfilesAt(t, base1, credentialA2), a1)
@@ -381,7 +397,7 @@ func TestSelectingOutsideTheCredentialAccountRefusesIdenticallyAndChangesNothing
 	// account's own profile.
 	duplicateOwn := sendProfileSelectionBody(t, base2, credentialA,
 		fmt.Sprintf(`{"profileId":%q,"profileId":%q}`, b2, a1))
-	wantRefusal(t, "a duplicate field whose last value is this account's profile", duplicateOwn,
+	wantRefusal(t, "a duplicate field whose last value is this account's profile", duplicateOwn.reply,
 		http.StatusBadRequest, "invalid-request", "update-app")
 	wantOnlyCurrentProfile(t, "the selection after a duplicate field", listProfilesAt(t, base1, credentialA), a1)
 	wantOnlyCurrentProfile(t, "the other account after a duplicate field", listProfilesAt(t, base1, credentialB), b2)
