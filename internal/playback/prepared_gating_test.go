@@ -53,7 +53,7 @@ func TestOnDemandPreparedIsOfferedOnlyForEligibleVersions(t *testing.T) {
 			small, copy, ticks, _ := preparedCopy(1080, "")
 			return service.prepared(nil, aacDevice(), small, copy, trackPicks{}, &live, ticks, true, 0)
 		}},
-		{"explicit pick of another track", func() (preparedOption, error) {
+		{"pick with no matching in-file track", func() (preparedOption, error) {
 			picks := trackPicks{audio: collection.Track{ID: "other", Kind: "audio"}, audioIndex: 2}
 			return service.prepared(nil, aacDevice(), version, found, picks, &live, lengthTicks, true, 0)
 		}},
