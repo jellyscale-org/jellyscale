@@ -143,6 +143,38 @@
         }
       }
     },
+    "/api/{version}/titles/{titleId}/playability": {
+      "post": {
+        "operationId": "getTitlePlayability",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "Which of this title's versions can play on the declared device here, before Play. The request body is a JSON object whose required device is the same DeviceStatement startPlayback takes, in a body of at most 65,536 bytes; an empty, malformed, oversized body or one without device is invalid-request. A film or episode answers one entry for each ready version with a present copy, in getTitle's version order; a version that is not ready or has no present copy is omitted, and a show or season answers an empty versions list. Omission is unknown, never playable or cannot-play. Each entry's playableHere uses the same device and static picture-copyability rules as Play, evaluated from the declared device statement and the version's own facts only, and a Firefox User-Agent is read as Play reads it; a cannot-play answer uses device-cannot-play and its action, and a playable answer is not a promise: Play decides again and remains authoritative. It creates no playback, reservation, job, store read or provider request. getTitle does not take a device query. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key. Call this only when identity lists getTitlePlayability; an old server answers 404 not-offered and the app treats the answer as unknown.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": {"type": "string"}, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/PlayabilityRequest"},
+              "example": {"device": {"delivery": ["file", "hls"], "file": {"containers": ["mp4", "mkv"], "choosesAudio": true, "subtitles": ["subrip", "ass"]}, "video": [{"codec": "h264", "profiles": ["high"], "maxLevel": 52, "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60, "interlaced": false, "ranges": ["sdr"], "dolbyVisionProfiles": []}], "audio": [{"codec": "aac", "maxChannels": 2}], "cannotPlay": [{"versionId": "c41e8a2b-7f3d-4c6e-9a5b-1d2e3f4a5b6c", "trackId": null}]}}
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "title-not-found", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "Per-version playability answers, with versions lacking a known answer omitted.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PlayabilityAnswer"}, "example": {"versions": [{"id": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69", "playableHere": {"playable": true}}, {"id": "8e3b5021-6d4f-4c0b-9a72-1f3e4d5c6b7a", "playableHere": {"playable": false, "reason": "device-cannot-play", "action": "choose-another"}}]}}}},
+          "400": {"description": "invalid-request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}},
+          "404": {"description": "title-not-found or version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"title-not-found": {"value": {"service": "jellyscale", "reason": "title-not-found", "action": "reload"}}, "version-not-served": {"value": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}}}},
+          "408": {"description": "request-timed-out", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "request-timed-out", "action": "retry"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
     "/api/stream/{version}/pictures/{titleId}/{pictureVersion}": {
       "get": {
         "operationId": "getPoster",
@@ -257,6 +289,43 @@
         "properties": {
           "letters": {"type": "array", "items": {"type": "object", "required": ["letter", "from"], "properties": {"letter": {"type": "string", "description": "#, A to Z, or other."}, "from": {"type": "string", "description": "An opaque cursor."}}}}
         }
+      },
+      "PlayabilityRequest": {
+        "type": "object",
+        "required": ["device"],
+        "properties": {
+          "device": {"$ref": "#/components/schemas/DeviceStatement"}
+        }
+      },
+      "PlayabilityAnswer": {
+        "type": "object",
+        "required": ["versions"],
+        "properties": {
+          "versions": {"type": "array", "items": {"$ref": "#/components/schemas/PlayableVersion"}, "description": "One entry for each ready version with a present copy, in getTitle's version order; versions without a known answer are omitted."}
+        }
+      },
+      "PlayableVersion": {
+        "type": "object",
+        "required": ["id", "playableHere"],
+        "properties": {
+          "id": {"type": "string", "description": "A version's id, as getTitle gives it."},
+          "playableHere": {"$ref": "#/components/schemas/PlayableHere"}
+        }
+      },
+      "PlayableHere": {
+        "type": "object",
+        "required": ["playable"],
+        "description": "Whether this version can play on the declared device. Present in getTitlePlayability's answer only for a ready version with a present copy, and omitted otherwise; omission is unknown, never playable or cannot-play. Evaluated from the declared device statement and the version's own facts only, never capacity, machines, jobs, history, stores or providers; Play decides again and remains authoritative.",
+        "properties": {
+          "playable": {"type": "boolean", "description": "true when the device can play the version here, as it is, converted with its picture as is, or re-encoded; false otherwise."},
+          "reason": {"type": "string", "const": "device-cannot-play", "description": "Present exactly when playable is false: the published reason Playback uses when the device cannot play the version as it is, converted, or re-encoded."},
+          "action": {"type": "string", "const": "choose-another", "description": "Present exactly when playable is false: the published action for device-cannot-play."}
+        },
+        "oneOf": [
+          {"required": ["playable"], "properties": {"playable": {"const": true}}, "not": {"anyOf": [{"required": ["reason"]}, {"required": ["action"]}]}},
+          {"required": ["playable", "reason", "action"], "properties": {"playable": {"const": false}, "reason": {"const": "device-cannot-play"}, "action": {"const": "choose-another"}}}
+        ],
+        "example": {"playable": false, "reason": "device-cannot-play", "action": "choose-another"}
       },
       "Version": {"type": "object", "required": ["id", "state", "lengthMs", "picture", "tracks", "chapters"], "description": "One content and description of a film's or an episode's files. Only a ready version has facts: lengthMs, picture, tracks and chapters are null for any other.", "properties": {"id": {"type": "string"}, "state": {"type": "string", "description": "ready; waiting: queued or being read; failed: reason says why; unsupported: a disc image or folder."}, "reason": {"type": "string", "description": "Given only for failed. unreadable: it could not be read, and the server tries again; limit: a server limit stopped the read, and the file is not damaged for that; not-a-video or no-picture: the file is refused, and is not read again until it changes."}, "lengthMs": {"type": ["integer", "null"]}, "picture": {"oneOf": [{"$ref": "#/components/schemas/Picture"}, {"type": "null"}]}, "tracks": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/Track"}, "description": "Every audio and subtitle track as itself, in file order, with the files beside the film last."}, "chapters": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/Chapter"}, "description": "In the order they start. Empty for a ready version without chapters, null for a version not read."}}},
       "Picture": {"type": "object", "required": ["codec", "width", "height", "hdr"], "properties": {"codec": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "hdr": {"type": "string", "description": "sdr, hdr10, hdr10-plus, hlg or dolby-vision."}}},

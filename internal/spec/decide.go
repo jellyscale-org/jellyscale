@@ -178,13 +178,25 @@ func (s Source) VideoCodec() string {
 	return video.Codec
 }
 
+// CanCopyPicture reports whether the picture itself can be copied: a video of
+// at least 2x2 in a copyable codec whose profile and range the master playlist
+// can state. It is the static part of CanCopy, shared with Play's playability
+// answer so a copy is never offered without keyframes or refused after it.
+func (s Source) CanCopyPicture() bool {
+	video, ok := s.video()
+	return ok && video.Width >= 2 && video.Height >= 2 && s.Copyable() && s.codecs() != "" && s.copyableRange()
+}
+
 // CanCopy reports whether Decide may offer the video as it is: a copyable
-// stream (canServeCopy) whose picture is SDR, HDR10, HDR10+ or HLG, or a Dolby
-// Vision file whose base layer is a picture of its own. Whether the client can
-// show the range is the profile's say (Decide). A source scanned before the
-// range was recorded is re-encoded until a rescan fills it in, and so is
-// H.264 in HDR, which the api never offered a copy of.
-func (s Source) CanCopy() bool { return s.canServeCopy() && s.copyableRange() }
+// picture (CanCopyPicture) with a keyframe layout, whose picture is SDR, HDR10,
+// HDR10+ or HLG, or a Dolby Vision file whose base layer is a picture of its
+// own. Whether the client can show the range is the profile's say (Decide). A
+// source scanned before the range was recorded is re-encoded until a rescan
+// fills it in, and so is H.264 in HDR, which the api never offered a copy of.
+func (s Source) CanCopy() bool {
+	_, cut := s.copyLayout()
+	return cut && s.CanCopyPicture()
+}
 
 // copyableRange is the range test of CanCopy.
 func (s Source) copyableRange() bool {

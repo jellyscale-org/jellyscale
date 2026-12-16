@@ -67,6 +67,13 @@ type CannotPlay struct {
 	Picture   string  `json:"picture"`
 }
 
+// LearnFromUserAgent sets what the server knows of the player from its
+// User-Agent. Firefox reads an MP4's empty edit in the track's timescale, not
+// the movie's (Mozilla bug 2071559), so plays such a file out of step.
+func (device *Device) LearnFromUserAgent(userAgent string) {
+	device.MisplacesMP4EmptyEdits = strings.Contains(userAgent, "Firefox/")
+}
+
 // A frame rate stated as 60 covers a picture of 59.94 and of 60.
 const frameRateSlack = 0.01
 

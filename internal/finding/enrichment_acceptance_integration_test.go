@@ -111,6 +111,22 @@ func viewerPathsAnswer(t *testing.T, deploy *deployment, fake *fakeTMDB, filmID,
 			}
 		}
 	}
+	playability := postJSON(t, deploy.base, deploy.credential, "/api/v1/titles/"+filmID+"/playability", map[string]any{
+		"device": testPlayer(),
+	})
+	if playability.status != http.StatusOK {
+		t.Fatalf("getTitlePlayability: %d %s, want 200", playability.status, playability.body)
+	}
+	var playable struct {
+		Versions []struct {
+			PlayableHere struct {
+				Playable bool `json:"playable"`
+			} `json:"playableHere"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(playability.body, &playable); err != nil || len(playable.Versions) != 1 || !playable.Versions[0].PlayableHere.Playable {
+		t.Errorf("getTitlePlayability answer = %s, %v; want one playable version", playability.body, err)
+	}
 	play := postJSON(t, deploy.base, deploy.credential, "/api/v1/playbacks", map[string]any{
 		"titleId": filmID, "device": testPlayer(),
 	})
