@@ -96,9 +96,10 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	prepared := option.whole
 	if prepared {
-		// The whole prepared rendition always carries the default audio track (copied if stereo AAC, else converted to
-		// stereo AAC); report that track and its actual sound rather than a compatibility track soundToSend may have
-		// picked. An on-demand candidate derives its own sound below, leaving the live fallback's sound untouched.
+		// The whole prepared rendition carries the selected track (the explicit pick, else the default), as stereo
+		// AAC: copied if already that and converted otherwise. Report that track and its actual sound rather than a
+		// compatibility track soundToSend may have picked. An on-demand candidate derives its own sound below,
+		// leaving the live fallback's sound untouched.
 		sound, hasSound = picks.sound(version)
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
@@ -142,17 +143,17 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	if option.offered {
 		// Play makes the prepared spec itself while the viewer watches. Its plan and answer report that spec and the
-		// default track's stereo AAC; the live conversion stays as the fallback a slow worker forces us to use.
+		// selected track's stereo AAC; the live conversion stays as the fallback a slow worker forces us to use.
 		candidate := *converted
 		candidate.made = option.onDemand
 		candidate.variant = spec.StreamInf(option.onDemand, source)
 		candidate.prepared = false
 		candidate.why = slices.Clone(pictureWhy)
 		candidate.sound, candidate.soundID = SoundSent{Sent: "as-it-is"}, ""
-		if defaultSound, has := picks.sound(version); has {
-			candidate.sound = soundSentOf(defaultSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
-			candidate.soundID = defaultSound.ID
-			candidate.why = soundWhy(candidate.why, defaultSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
+		if selectedSound, has := picks.sound(version); has {
+			candidate.sound = soundSentOf(selectedSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
+			candidate.soundID = selectedSound.ID
+			candidate.why = soundWhy(candidate.why, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
 		}
 		converted.onDemand = &candidate
 	}
@@ -183,30 +184,37 @@ type preparedOption struct {
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
-// subtitle match, no data cap is set, no non-default audio track was explicitly picked, and the device plays stereo
-// AAC over HLS. A device that would otherwise copy AC-3 or E-AC-3 (such as Safari or Android TV) still selects the
-// prepared stereo-AAC rendition rather than falling back to a live re-encode, and how.sound reports stereo AAC
-// truthfully. Only a rendition made whole from the copy's current version is selected, and selecting it keeps it 30
-// days more. A version that is eligible but not whole is offered as an on-demand job whenever its location opted in;
-// Play then makes the rendition itself and promotes it once complete, leaving budget admission to the sweep and the
-// background preparer.
+// subtitle match, no data cap is set, and the device plays stereo AAC over HLS. The rendition is of the selected
+// in-file audio track: the explicit pick when there is one, else the default. A device that would otherwise copy
+// AC-3 or E-AC-3 (such as Safari or Android TV) still selects the prepared stereo-AAC rendition rather than
+// falling back to a live re-encode, and how.sound reports that track's stereo AAC truthfully. Only a rendition made
+// whole from the copy's current version and that track is selected; an explicit pick never selects another track's
+// rendition. Selecting it keeps it 30 days more. A version that is eligible but not whole is offered as an
+// on-demand job whenever its location opted in; Play then makes the rendition itself and promotes it once complete,
+// leaving budget admission to the sweep and the background preparer.
 func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (preparedOption, error) {
 	var option preparedOption
 	if capWidth > 0 {
 		return option, nil // A cap is a rate ceiling the rendition was not made under.
 	}
-	rendition, ok := transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
+	var rendition spec.Spec
+	var ok bool
+	if picks.audio.ID != "" {
+		rendition, ok = transcode.PreparedSpecForAudio(version.ID, found, lengthTicks, measured, picks.audioIndex)
+		if ok && rendition.AudioIndex != picks.audioIndex {
+			ok = false
+		}
+	} else {
+		rendition, ok = transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
+	}
 	if !ok {
 		return option, nil
-	}
-	if picks.audio.ID != "" && picks.audioIndex != rendition.AudioIndex {
-		return option, nil // An explicit pick of another track keeps its own live re-encode.
 	}
 	if rendition.AudioIndex >= 0 {
 		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
 			return option, nil
 		}
-		if defaultTrack, ok := picks.sound(version); ok && rendition.AudioCopy != "" && device.cannot(version.ID, defaultTrack.ID) {
+		if selectedTrack, ok := picks.sound(version); ok && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
 			return option, nil
 		}
 	}

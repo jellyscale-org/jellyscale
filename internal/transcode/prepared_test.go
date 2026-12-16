@@ -173,6 +173,61 @@ func TestARenditionsSoundIsWhatAPhoneIsSent(t *testing.T) {
 	}
 }
 
+// A prepared rendition is made for every in-file audio track, with that track's sound as stereo AAC: copied when it
+// is already stereo AAC and converted otherwise. Each track has its own spec hash, and a track the file does not
+// hold has no rendition.
+func TestAPreparedRenditionSoundsLikeEachInFileAudioTrack(t *testing.T) {
+	found := copyOf(uhdHDR)
+	found.Reading.Tracks = []media.Track{
+		{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, Default: true},
+		{Index: 2, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, BitRate: 128_000, Language: "fra"},
+		{Index: 3, Kind: "audio", Codec: "flac", Channels: 6, Language: "deu"},
+		{Index: 4, Kind: "subtitle", Codec: "subrip", Text: true},
+	}
+	if got := preparedAudioIndexes(found); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("prepared audio indexes = %v, want default then every audio track [1 2 3]", got)
+	}
+	defaultRendition, ok := PreparedSpec("v", found, tenMinutes, true)
+	if !ok {
+		t.Fatal("the default track has no rendition")
+	}
+	hashes := map[string]string{}
+	for _, c := range []struct {
+		name      string
+		index     int
+		copyCodec string
+		bitrate   int64
+		want      bool
+	}{
+		{"default 5.1 AC-3", 1, "", preparedAudioBitrate, true},
+		{"stereo AAC French", 2, "aac", 128_000, true},
+		{"5.1 FLAC", 3, "", preparedAudioBitrate, true},
+		{"not an audio track", 4, "", 0, false},
+		{"missing track", 9, "", 0, false},
+	} {
+		made, ok := PreparedSpecForAudio("v", found, tenMinutes, true, c.index)
+		if ok != c.want {
+			t.Errorf("%s: prepared %v, want %v", c.name, ok, c.want)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if made.AudioIndex != c.index || made.AudioCopy != c.copyCodec || made.AudioBitrate != c.bitrate || !made.Prepared {
+			t.Errorf("%s: audio index %d copied %q at %d (prepared %v), want index %d copied %q at %d",
+				c.name, made.AudioIndex, made.AudioCopy, made.AudioBitrate, made.Prepared, c.index, c.copyCodec, c.bitrate)
+		}
+		if other, seen := hashes[made.Hash()]; seen {
+			t.Errorf("%s shares its hash with %s", c.name, other)
+		}
+		hashes[made.Hash()] = c.name
+	}
+	explicitDefault, _ := PreparedSpecForAudio("v", found, tenMinutes, true, 1)
+	if explicitDefault.Hash() != defaultRendition.Hash() {
+		t.Error("the default track's explicit rendition differs from PreparedSpec's default")
+	}
+}
+
 // A prepare job's ffmpeg runs under nice at the lowest priority, with its own arguments unchanged.
 func TestAPrepareJobsFFmpegRunsAtTheLowestPriority(t *testing.T) {
 	cmd := exec.Command("ffmpeg", "-i", "film.mkv", "out.mp4")

@@ -473,10 +473,11 @@ type version struct {
 		Height int `json:"height"`
 	} `json:"picture"`
 	Tracks []struct {
-		ID      string `json:"id"`
-		Kind    string `json:"kind"`
-		Default bool   `json:"default"`
-		Beside  bool   `json:"beside"`
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Language string `json:"language"`
+		Default  bool   `json:"default"`
+		Beside   bool   `json:"beside"`
 	} `json:"tracks"`
 }
 

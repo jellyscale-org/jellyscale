@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 )
 
@@ -32,14 +33,23 @@ const (
 	preparedAudioBitrate = 192_000
 )
 
-// PreparedSpec is the rendition a version's copy is prepared as: its picture fitted into 1920x1080 at the H.264 level
-// that takes it, mapped to SDR when it is HDR, with the copy's default sound as stereo AAC: as it is when it is
-// already, converted when not. ok is false for a version
+// PreparedSpec is the rendition a version's copy is prepared as for its default sound: its picture fitted into
+// 1920x1080 at the H.264 level that takes it, mapped to SDR when it is HDR, with the sound as stereo AAC: as it is
+// when it is already, converted when not. ok is false for a version
 // that is no candidate: 1080 lines or fewer in standard range, a Dolby Vision picture with no base layer of its own
 // (never re-encoded), or a length the reading did not measure from the packets. lengthTicks, from
 // collection.PictureLength, is no part of the hash. Play asks for the same spec, so a rendition is found only for
 // the version of the file it was made from.
 func PreparedSpec(versionID string, found collection.Copy, lengthTicks int64, measured bool) (playback.Spec, bool) {
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	return PreparedSpecForAudio(versionID, found, lengthTicks, measured, source.DefaultAudio())
+}
+
+// PreparedSpecForAudio is PreparedSpec for the in-file audio track at audioIndex, which an explicit pick can select:
+// its sound is stereo AAC, copied when the track already is and converted otherwise. A version with no such track
+// is not offered a rendition.
+func PreparedSpecForAudio(versionID string, found collection.Copy, lengthTicks int64, measured bool, audioIndex int) (playback.Spec, bool) {
 	picture := found.Reading.Picture
 	if picture == nil || !measured || lengthTicks <= 0 {
 		return playback.Spec{}, false
@@ -49,14 +59,15 @@ func PreparedSpec(versionID string, found collection.Copy, lengthTicks int64, me
 	}
 	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
 		Streams: found.Reading.Streams()}
-	params := playback.Params{SourceID: source.ID, AudioIndex: source.DefaultAudio(),
+	if audioIndex >= 0 && !preparedAudioTrack(found, audioIndex) {
+		return playback.Spec{}, false
+	}
+	params := playback.Params{SourceID: source.ID, AudioIndex: audioIndex,
 		VideoBitrate: playback.Unlimited - preparedAudioBitrate, AudioBitrate: preparedAudioBitrate}
 	// The phones and browsers a 4K or HDR picture is re-encoded for take stereo AAC as it is, and Play copies such a
 	// sound: so does the rendition, or no Play would select it. Any other sound is converted to stereo AAC.
-	for _, track := range found.Reading.Tracks {
-		if track.Index == params.AudioIndex && track.Kind == "audio" && track.Codec == "aac" && track.Channels <= 2 {
-			params.AudioCodecs, params.MaxAudioChannels = []string{track.Codec}, track.Channels
-		}
+	if track, ok := audioTrack(found, audioIndex); ok && track.Codec == "aac" && track.Channels <= 2 {
+		params.AudioCodecs, params.MaxAudioChannels = []string{track.Codec}, track.Channels
 	}
 	made, err := playback.NewSpec(compact(versionID), params, source)
 	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight {
@@ -70,6 +81,34 @@ func PreparedSpec(versionID string, found collection.Copy, lengthTicks int64, me
 	made = made.Framed(width, height, level, picture.Codec)
 	made.LengthMs, made.Prepared = lengthTicks/10_000, true
 	return made, true
+}
+
+// preparedAudioIndexes are the in-file audio tracks whose renditions the preparer makes for a copy: its default
+// sound, then every other audio track in file order. An explicit pick of any of them can then select its rendition.
+func preparedAudioIndexes(found collection.Copy) []int {
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	indexes := []int{source.DefaultAudio()}
+	for _, track := range found.Reading.Tracks {
+		if track.Kind == "audio" && !slices.Contains(indexes, track.Index) {
+			indexes = append(indexes, track.Index)
+		}
+	}
+	return indexes
+}
+
+func preparedAudioTrack(found collection.Copy, audioIndex int) bool {
+	_, ok := audioTrack(found, audioIndex)
+	return ok
+}
+
+func audioTrack(found collection.Copy, audioIndex int) (media.Track, bool) {
+	for _, track := range found.Reading.Tracks {
+		if track.Index == audioIndex && track.Kind == "audio" {
+			return track, true
+		}
+	}
+	return media.Track{}, false
 }
 
 func compact(id string) string { return strings.ReplaceAll(strings.ToLower(id), "-", "") }
@@ -271,21 +310,24 @@ func (w *Worker) prepare(ctx context.Context) error {
 		return err
 	}
 	type candidate struct {
-		found collection.KeptCopy
-		hash  string
+		found      collection.KeptCopy
+		hash       string
+		audioIndex int
 	}
 	var candidates []candidate
 	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
 	hashes, sources := []string{}, []string{}
 	for _, found := range copies {
 		sources = append(sources, compact(found.ID))
-		// The hash holds no length, so any length finds it.
-		made, ok := PreparedSpec(found.VersionID, found.Copy, 1, true)
-		if !ok {
-			continue
+		for _, audioIndex := range preparedAudioIndexes(found.Copy) {
+			// The hash holds no length, so any length finds it.
+			made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex)
+			if !ok {
+				continue
+			}
+			candidates = append(candidates, candidate{found, made.Hash(), audioIndex})
+			hashes = append(hashes, made.Hash())
 		}
-		candidates = append(candidates, candidate{found, made.Hash()})
-		hashes = append(hashes, made.Hash())
 	}
 	// A rendition of a file's earlier version is never selected again: drop any evicted tombstone at once and let the
 	// sweep remove any remaining segments and row.
@@ -326,7 +368,7 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		made, ok := PreparedSpec(found.VersionID, found.Copy, length, measured)
+		made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, candidates[at].audioIndex)
 		if !ok {
 			continue
 		}
