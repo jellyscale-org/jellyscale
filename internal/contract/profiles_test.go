@@ -114,9 +114,18 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 		}
 	}
 	listSchema := document.Components.Schemas["ProfileList"]
+	if _, present := listSchema["minItems"]; present {
+		t.Errorf("ProfileList adds minItems: %v", listSchema)
+	}
+	if _, present := listSchema["oneOf"]; present {
+		t.Errorf("ProfileList adds oneOf: %v", listSchema)
+	}
 	listProperties, _ := listSchema["properties"].(map[string]any)
-	if _, ok := listProperties["profiles"]; !ok {
+	profilesProperty, ok := listProperties["profiles"].(map[string]any)
+	if !ok {
 		t.Errorf("ProfileList does not publish profiles: %v", listSchema)
+	} else if _, present := profilesProperty["minItems"]; present {
+		t.Errorf("ProfileList.profiles adds minItems: %v", profilesProperty)
 	}
 	selection := document.Components.Schemas["ProfileSelection"]
 	selectionRequired, _ := selection["required"].([]any)
@@ -136,6 +145,10 @@ func TestContractPublishesProfilesForSignedInDevices(t *testing.T) {
 		"The TV inherits the approving device's currently selected profile of the same account as its starting profile",
 		"may be empty or provider-supplied, and is sanitized and bounded when read",
 		"snapshot initialized from the provider account's name at a new sign-in",
+		"profileId is a UUID accepted in any letter case, treated as opaque; clients must send the id verbatim without case-folding it",
+		"profiles lists this account's profiles oldest first, at least one for a normal signed-in account, and exactly one marked current for this signed-in device",
+		"clients should still decode defensively, tolerating an empty list or zero or multiple current entries without crashing",
+		"schema adds no minItems or oneOf enforcement",
 		"same invalid-request refusal",
 		"another account's profile id and a malformed id",
 		"unknown request fields, including any client-supplied account or ownership claim, are ignored",

@@ -149,3 +149,49 @@ func TestApprovedTVStartsWithTheApproversSelectedProfileAndSelectsIndependently(
 	wantOnlyCurrentProfile(t, "the TV after selecting its starting profile back", listProfilesAt(t, web.base, tvCredential), second)
 	wantOnlyCurrentProfile(t, "the approving phone after the TV selected back", listProfilesAt(t, web.base, phone), second)
 }
+
+// A profile UUID is accepted in any letter case and resolves to the same
+// profile, changing only the selecting device's selection and leaving other
+// devices of the account and other accounts unchanged.
+func TestSelectingOwnProfileInUppercaseSucceedsAndLeavesOtherDevicesAndAccountsUnchanged(t *testing.T) {
+	provider := newFakeProvider(t)
+	deploy := newFakeDeployment(t, provider)
+	base1, _ := deploy.serve()
+	base2, _ := deploy.replica()
+	credentialA := signInNamed(t, provider, base1, "uppercase-account-a", "Account A", "android-mobile")
+	credentialA2 := signInNamed(t, provider, base1, "uppercase-account-a", "Account A", "apple-mobile")
+	credentialB := signInNamed(t, provider, base1, "uppercase-account-b", "Account B", "android-mobile")
+	accountA := deploy.accountOf("uppercase-account-a")["id"]
+	firstA := currentProfileScope(t, deploy, credentialA)
+	firstB := currentProfileScope(t, deploy, credentialB)
+	const secondA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+	conn := servertest.Connect(t, deploy.db.Name)
+	if _, err := conn.Exec(context.Background(),
+		`INSERT INTO profiles (id, account_id, name) VALUES ($1::uuid, $2::uuid, $3)`, secondA, accountA, "Upper Guest"); err != nil {
+		conn.Close(context.Background())
+		t.Fatalf("inserting the second profile: %v", err)
+	}
+	conn.Close(context.Background())
+	uppercaseA := strings.ToUpper(secondA)
+	if uppercaseA == secondA {
+		t.Fatal("the fixture's profile id has no lower-case letters")
+	}
+	chosen := selectProfileAt(t, base1, credentialA, uppercaseA)
+	if chosen.status != http.StatusNoContent {
+		t.Fatalf("selecting the own profile in uppercase: status %d, want 204: %s", chosen.status, chosen.body)
+	}
+	listedA := listProfilesAt(t, base2, credentialA)
+	if len(listedA) != 2 {
+		t.Fatalf("the uppercase selection's account lists %d profiles, want 2: %v", len(listedA), listedA)
+	}
+	wantProfileNamed(t, "the uppercase selection target", listedA, secondA, "Upper Guest")
+	wantOnlyCurrentProfile(t, "the selecting device after its uppercase selection", listedA, secondA)
+	wantOnlyCurrentProfile(t, "another device of the same account", listProfilesAt(t, base2, credentialA2), firstA)
+	listedB := listProfilesAt(t, base2, credentialB)
+	wantOnlyCurrentProfile(t, "the other account", listedB, firstB)
+	for _, profile := range listedB {
+		if profile.id == secondA {
+			t.Fatalf("the other account lists this account's profile %s", profile.id)
+		}
+	}
+}
