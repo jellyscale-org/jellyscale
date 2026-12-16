@@ -17,6 +17,7 @@ package mediatool_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -258,8 +259,7 @@ func TestACommandKeepsItsParentsPriority(t *testing.T) {
 		return fields[16] // The nice value: field 19 of the line, 17th after the name.
 	}
 	out := filepath.Join(t.TempDir(), "nice")
-	t.Setenv("PRIORITY_OUT", out)
-	testenv.Shims(t, map[string]string{"ffmpeg": `awk '{print $19}' /proc/$$/stat > "$PRIORITY_OUT"`})
+	testenv.Shims(t, map[string]string{"ffmpeg": fmt.Sprintf(`awk '{print $19}' /proc/$$/stat > %q`, out)})
 	cmd := mediatool.Command(context.Background(), "ffmpeg", "-i", "in")
 	if err := mediatool.Start(cmd); err != nil {
 		t.Fatal(err)
