@@ -31,7 +31,7 @@ func Still(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.
 		return collection.PictureFile{}, ErrNoPicture
 	}
 	var location, key, version *string
-	err := pool.QueryRow(ctx, `SELECT n.still_location, n.still_key, n.still_version
+	err := pool.QueryRow(ctx, `SELECT n.still_location, n.still_key, n.still_sha256
 		FROM items t
 		JOIN items p ON p.id = t.parent_id
 		JOIN items g ON g.id = p.parent_id

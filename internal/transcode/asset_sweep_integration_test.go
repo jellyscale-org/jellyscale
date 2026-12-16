@@ -498,3 +498,69 @@ func perObject(sql string) bool {
 	}
 	return false
 }
+
+// The asset sweep collects unreferenced cached stills and stills whose title
+// has been hidden past the 30-day removal window; it keeps stills of live or
+// recently hidden titles, stills still referenced by their enrichment row,
+// and unknown files under metadata/.
+func TestTheAssetSweepCollectsRetiredStillsAndKeepsLiveOnes(t *testing.T) {
+	for _, tg := range targets(t) {
+		t.Run(tg.name, func(t *testing.T) {
+			tg := tg.fresh(t)
+			e := newAssetEnv(t, tg)
+			insertStillItem := func(parent *string, hiddenDays int) string {
+				e.t.Helper()
+				id := uuid.NewString()
+				var hidden any
+				if hiddenDays > 0 {
+					hidden = time.Now().Add(-time.Duration(hiddenDays) * 24 * time.Hour)
+				}
+				if parent == nil {
+					e.exec(`INSERT INTO items (id, hidden_since) VALUES ($1, $2)`, id, hidden)
+				} else {
+					e.exec(`INSERT INTO items (id, parent_id, hidden_since) VALUES ($1, $2, $3)`, id, *parent, hidden)
+				}
+				return id
+			}
+			referenceStill := func(itemID, key string) {
+				e.t.Helper()
+				e.exec(`INSERT INTO title_enrichment
+					(item_id, provider, still_location, still_key, still_version, still_sha256, still_at)
+					VALUES ($1, 'tmdb', 'made', $2, 'sha', 'sha', now())`, itemID, key)
+			}
+			stillKey := func(itemID, sum string) string {
+				return "metadata/stills/" + itemID + "/" + sum + ".png"
+			}
+			liveID := insertStillItem(nil, 0)
+			liveKey := stillKey(liveID, strings.Repeat("a", 64))
+			referenceStill(liveID, liveKey)
+			hiddenOldID := insertStillItem(nil, 31)
+			hiddenOldKey := stillKey(hiddenOldID, strings.Repeat("b", 64))
+			referenceStill(hiddenOldID, hiddenOldKey)
+			hiddenRecentID := insertStillItem(nil, 10)
+			hiddenRecentKey := stillKey(hiddenRecentID, strings.Repeat("c", 64))
+			referenceStill(hiddenRecentID, hiddenRecentKey)
+			showID := insertStillItem(nil, 31)
+			childID := insertStillItem(&showID, 0)
+			parentHiddenKey := stillKey(childID, strings.Repeat("d", 64))
+			referenceStill(childID, parentHiddenKey)
+			orphanKey := stillKey(uuid.NewString(), strings.Repeat("e", 64))
+			replacedOldKey := stillKey(uuid.NewString(), strings.Repeat("f", 64))
+			replacedNewID := insertStillItem(nil, 0)
+			replacedNewKey := stillKey(replacedNewID, strings.Repeat("0", 64))
+			referenceStill(replacedNewID, replacedNewKey)
+			otherKey := "metadata/notes/keep.txt"
+			for _, key := range []string{liveKey, hiddenOldKey, hiddenRecentKey, parentHiddenKey, orphanKey, replacedOldKey, replacedNewKey, otherKey} {
+				putSized(t, e.st, key, 16)
+			}
+			if err := e.sweep(); err != nil {
+				t.Fatal(err)
+			}
+			e.expect([]string{liveKey, hiddenRecentKey, replacedNewKey, otherKey}, true, "a still a live or recent enrichment references, and an operator metadata file")
+			e.expect([]string{hiddenOldKey, parentHiddenKey, orphanKey, replacedOldKey}, false, "a still of a removed title, an unreferenced still, or a replaced still")
+			if !strings.Contains(e.logged.String(), "stills") {
+				t.Errorf("the sweep log does not report stills:\n%s", e.logged)
+			}
+		})
+	}
+}

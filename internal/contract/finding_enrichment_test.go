@@ -194,3 +194,65 @@ func TestGetTitleAnswersEnrichmentWhenPresent(t *testing.T) {
 		}
 	}
 }
+
+// A subset of facts is published as only those fields: no null or placeholder
+// stands in for a fact TMDB did not give.
+func TestGetTitleOmitsAbsentFactsInAPartialSubset(t *testing.T) {
+	facts := collection.Facts{Description: pointer("Only a synopsis.")}
+	answer := JSONOf(t, detailsAnswer(finding.Details{Film: &finding.Film{
+		Entry:      finding.Entry{ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f", Name: "Quiet Coast"},
+		Enrichment: collection.Enrichment{Facts: facts},
+	}}))
+	if answer["description"] != "Only a synopsis." {
+		t.Errorf("partial description = %v", answer["description"])
+	}
+	for _, field := range []string{"genres", "director", "cast", "rating", "studio", "still"} {
+		if _, present := answer[field]; present {
+			t.Errorf("a partial film answer carries absent %s: %v", field, answer)
+		}
+	}
+	episode := JSONOf(t, detailsAnswer(finding.Details{Episode: &finding.EpisodeDetails{
+		Episode:    finding.Episode{ID: "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12", ShowName: "The Harbour"},
+		Enrichment: collection.Enrichment{Facts: facts},
+	}}))
+	if episode["description"] != "Only a synopsis." {
+		t.Errorf("partial episode description = %v", episode["description"])
+	}
+	for _, field := range []string{"genres", "director", "cast", "rating", "studio", "still"} {
+		if _, present := episode[field]; present {
+			t.Errorf("a partial episode answer carries absent %s: %v", field, episode)
+		}
+	}
+}
+
+// An old client that knows none of the added optional fields still decodes a
+// film and an episode answer whole.
+func TestOldClientDecodeIgnoresAdditiveEnrichmentFields(t *testing.T) {
+	type oldDetails struct {
+		Kind     string            `json:"kind"`
+		ID       string            `json:"id"`
+		Name     string            `json:"name"`
+		ShowName string            `json:"showName"`
+		Ready    bool              `json:"ready"`
+		Versions []json.RawMessage `json:"versions"`
+	}
+	rating := 7.8
+	facts := collection.Facts{
+		Description: pointer("A synopsis."), Genres: []string{"Drama"}, Director: pointer("Director A"),
+		Cast: []string{"Performer A"}, Rating: &rating, Studio: pointer("Studio One"),
+	}
+	encoded, err := json.Marshal(detailsAnswer(finding.Details{Episode: &finding.EpisodeDetails{
+		Episode:    finding.Episode{ID: "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12", ShowName: "The Harbour", Ready: true},
+		Enrichment: collection.Enrichment{Facts: facts, Still: collection.PictureFile{Location: "made", Key: "metadata/stills/e/sha.png", Version: "sha"}},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old oldDetails
+	if err := json.Unmarshal(encoded, &old); err != nil {
+		t.Fatalf("an old client could not decode the enriched episode: %v", err)
+	}
+	if old.Kind != "episode" || old.ID != "9a1c2e4f-6b7d-4c88-9d3e-2f4a6b8c0d12" || old.ShowName != "The Harbour" || !old.Ready || old.Versions == nil {
+		t.Errorf("the old client decoded %+v", old)
+	}
+}

@@ -32,7 +32,9 @@ type Enrichment struct {
 func EnrichmentOf(ctx context.Context, pool *pgxpool.Pool, itemID string) (Enrichment, error) {
 	var factsText *string
 	var location, key, version *string
-	err := pool.QueryRow(ctx, `SELECT facts::text, still_location, still_key, still_version
+	// The still's version is its content digest, so an unchanged still keeps its
+	// link across mtime-only migrations and a changed one always changes it.
+	err := pool.QueryRow(ctx, `SELECT facts::text, still_location, still_key, still_sha256
 		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(&factsText, &location, &key, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrichment{}, nil

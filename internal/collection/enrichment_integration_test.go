@@ -175,7 +175,13 @@ func TestEnrichmentCachesFactsAndStillAndBacksOffWithExponentialRetry(t *testing
 		t.Fatalf("episode enrichment = key %q version %q facts %s", firstStillKey, firstStillVersion, firstFacts)
 	}
 
-	// A failure after the refresh is due leaves facts and still in place.
+	// A failure after the refresh is due leaves facts and still in place. Keep
+	// the episode's normal refresh out of the way so the film's backoff is
+	// observed on its own.
+	if _, err := pool.Exec(context.Background(), `UPDATE title_enrichment
+		SET next_refresh_at = next_refresh_at + interval '2 days' WHERE item_id = $1::uuid`, episodeID); err != nil {
+		t.Fatal(err)
+	}
 	clock = clock.Add(7*24*time.Hour + time.Hour)
 	failureAt := clock
 	fake.set("fail")
@@ -241,6 +247,10 @@ func TestEnrichmentCachesFactsAndStillAndBacksOffWithExponentialRetry(t *testing
 	fake.set("updated")
 	if !step() {
 		t.Fatal("the film did not refresh after its retry was due")
+	}
+	if _, err := pool.Exec(context.Background(), `UPDATE title_enrichment
+		SET next_refresh_at = $2 WHERE item_id = $1::uuid`, episodeID, clock.Add(-time.Second)); err != nil {
+		t.Fatal(err)
 	}
 	if !step() {
 		t.Fatal("the episode did not refresh after the film")

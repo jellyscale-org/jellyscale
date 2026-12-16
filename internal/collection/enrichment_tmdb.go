@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/image/webp"
 )
 
 const (
@@ -25,6 +27,12 @@ const (
 	defaultImageBase = "https://image.tmdb.org/t/p/w500"
 	tmdbJSONLimit    = 2 << 20
 	tmdbImageLimit   = 10 << 20
+
+	maxDescriptionBytes = 2000
+	maxNameBytes        = 200
+	maxGenreCount       = 32
+	maxCastCount        = 10
+	maxDirectorCount    = 10
 )
 
 // Fixed failure reasons, safe to store or log: never provider text, a URL or a
@@ -53,23 +61,31 @@ func isNotFound(err error) bool {
 }
 
 type tmdbClient struct {
-	key         string
-	apiBase     string
-	imageBase   string
-	http        *http.Client
-	minInterval time.Duration
-	timeout     time.Duration
-	now         func() time.Time
-	mu          sync.Mutex
-	next        time.Time
+	key           string
+	apiBase       string
+	imageBase     string
+	http          *http.Client
+	minInterval   time.Duration
+	timeout       time.Duration
+	now           func() time.Time
+	sharedReserve func(context.Context) error
+	mu            sync.Mutex
+	next          time.Time
 }
 
 func bearerToken(key string) bool {
 	return strings.HasPrefix(key, "eyJ") && strings.Count(key, ".") == 2
 }
 
-// reserve waits for this client's next outbound request slot.
+// reserve waits for the cluster's next outbound request slot.
 func (client *tmdbClient) reserve(ctx context.Context) error {
+	if client.sharedReserve != nil {
+		return client.sharedReserve(ctx)
+	}
+	return client.reserveLocal(ctx)
+}
+
+func (client *tmdbClient) reserveLocal(ctx context.Context) error {
 	client.mu.Lock()
 	now := client.now()
 	at := client.next
@@ -108,7 +124,7 @@ func (client *tmdbClient) deferFor(delay time.Duration) {
 	}
 }
 
-func (client *tmdbClient) request(ctx context.Context, address string) (*http.Response, context.Context, func(), error) {
+func (client *tmdbClient) request(ctx context.Context, address string, apiCall bool) (*http.Response, context.Context, func(), error) {
 	if err := client.reserve(ctx); err != nil {
 		return nil, nil, nil, err
 	}
@@ -118,7 +134,8 @@ func (client *tmdbClient) request(ctx context.Context, address string) (*http.Re
 		cancel()
 		return nil, nil, nil, &providerError{reason: failureBadResponse}
 	}
-	if bearerToken(client.key) {
+	// The CDN never sees the credential: a v4 token must not reach image.tmdb.org.
+	if apiCall && bearerToken(client.key) {
 		request.Header.Set("Authorization", "Bearer "+client.key)
 	}
 	response, err := client.http.Do(request)
@@ -204,7 +221,7 @@ func (client *tmdbClient) getJSON(ctx context.Context, path string, query url.Va
 		values.Set("api_key", client.key)
 	}
 	endpoint.RawQuery = values.Encode()
-	response, requestCtx, cleanup, err := client.request(ctx, endpoint.String())
+	response, requestCtx, cleanup, err := client.request(ctx, endpoint.String(), true)
 	if err != nil {
 		return err
 	}
@@ -216,7 +233,11 @@ func (client *tmdbClient) getJSON(ctx context.Context, path string, query url.Va
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, into); err != nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return &providerError{reason: failureBadResponse}
+	}
+	if err := json.Unmarshal(trimmed, into); err != nil {
 		return &providerError{reason: failureBadResponse}
 	}
 	return nil
@@ -254,6 +275,10 @@ func imageExtension(data []byte) (string, bool) {
 		}
 		return ".jpg", true
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		config, err := webp.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width <= 0 || config.Height <= 0 {
+			return "", false
+		}
 		return ".webp", true
 	}
 	return "", false
@@ -263,7 +288,7 @@ func (client *tmdbClient) image(ctx context.Context, path string) (stillBytes, e
 	if !validImagePath(path) {
 		return stillBytes{}, &providerError{reason: failureBadResponse}
 	}
-	response, requestCtx, cleanup, err := client.request(ctx, strings.TrimRight(client.imageBase, "/")+path)
+	response, requestCtx, cleanup, err := client.request(ctx, strings.TrimRight(client.imageBase, "/")+path, false)
 	if err != nil {
 		return stillBytes{}, err
 	}
@@ -411,18 +436,44 @@ func uniqueMatch(results []searchResult, name string, year int, show bool) (int6
 }
 
 func textPointer(value string) *string {
+	return boundedText(value, maxDescriptionBytes)
+}
+
+func boundedText(value string, limit int) *string {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil
 	}
+	if len(value) > limit {
+		cut := limit
+		for cut > 0 && value[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		value = strings.TrimSpace(value[:cut])
+		if value == "" {
+			return nil
+		}
+	}
 	return &value
+}
+
+func clipName(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if len(value) > limit {
+		cut := limit
+		for cut > 0 && value[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		value = strings.TrimSpace(value[:cut])
+	}
+	return value
 }
 
 func namesOf(values []named, limit int) []string {
 	var names []string
 	seen := map[string]bool{}
 	for _, value := range values {
-		name := strings.TrimSpace(value.Name)
+		name := clipName(value.Name, maxNameBytes)
 		key := strings.ToLower(name)
 		if name == "" || seen[key] {
 			continue
@@ -440,7 +491,7 @@ func namesOfCast(values []castMember, limit int) []string {
 	var names []string
 	seen := map[string]bool{}
 	for _, value := range values {
-		name := strings.TrimSpace(value.Name)
+		name := clipName(value.Name, maxNameBytes)
 		key := strings.ToLower(name)
 		if name == "" || seen[key] {
 			continue
@@ -461,25 +512,28 @@ func directorOf(crew []crewMember) *string {
 		if !strings.EqualFold(strings.TrimSpace(member.Job), "Director") {
 			continue
 		}
-		name := strings.TrimSpace(member.Name)
+		name := clipName(member.Name, maxNameBytes)
 		key := strings.ToLower(name)
 		if name == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
 		names = append(names, name)
+		if len(names) == maxDirectorCount {
+			break
+		}
 	}
 	if len(names) == 0 {
 		return nil
 	}
 	joined := strings.Join(names, ", ")
-	return &joined
+	return boundedText(joined, maxDescriptionBytes)
 }
 
 func studioOf(companies ...[]named) *string {
 	for _, group := range companies {
 		for _, company := range group {
-			name := strings.TrimSpace(company.Name)
+			name := clipName(company.Name, maxNameBytes)
 			if name != "" {
 				return &name
 			}
@@ -500,9 +554,12 @@ func ratingOf(value *float64) *float64 {
 }
 
 func (client *tmdbClient) movie(ctx context.Context, name string, year int) (providerResult, error) {
+	if strings.TrimSpace(name) == "" {
+		return providerResult{NoMatch: true}, nil
+	}
 	query := url.Values{"query": {name}}
 	if year != 0 {
-		query.Set("year", strconv.Itoa(year))
+		query.Set("primary_release_year", strconv.Itoa(year))
 	}
 	var answer searchAnswer
 	if err := client.getJSON(ctx, "/3/search/movie", query, &answer); err != nil {
@@ -527,9 +584,9 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 	return providerResult{
 		Facts: Facts{
 			Description: textPointer(details.Overview),
-			Genres:      namesOf(details.Genres, 32),
+			Genres:      namesOf(details.Genres, maxGenreCount),
 			Director:    directorOf(details.Credits.Crew),
-			Cast:        namesOfCast(details.Credits.Cast, 10),
+			Cast:        namesOfCast(details.Credits.Cast, maxCastCount),
 			Rating:      ratingOf(details.VoteAverage),
 			Studio:      studioOf(details.ProductionCompanies),
 		},
@@ -565,8 +622,8 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 	return providerResult{
 		Facts: Facts{
 			Description: textPointer(details.Overview),
-			Genres:      namesOf(details.Genres, 32),
-			Cast:        namesOfCast(details.AggregateCredits.Cast, 10),
+			Genres:      namesOf(details.Genres, maxGenreCount),
+			Cast:        namesOfCast(details.AggregateCredits.Cast, maxCastCount),
 			Rating:      ratingOf(details.VoteAverage),
 			Studio:      studioOf(details.ProductionCompanies, details.Networks),
 		},
@@ -593,7 +650,7 @@ func (client *tmdbClient) episode(ctx context.Context, seriesID int64, season, n
 		Facts: Facts{
 			Description: textPointer(details.Overview),
 			Director:    directorOf(details.Crew),
-			Cast:        namesOfCast(details.GuestStars, 10),
+			Cast:        namesOfCast(details.GuestStars, maxCastCount),
 			Rating:      ratingOf(details.VoteAverage),
 		},
 		ProviderID: providerID,
@@ -618,7 +675,7 @@ func mergeShowFacts(episode, show Facts) Facts {
 		}
 		seen[key] = true
 		cast = append(cast, name)
-		if len(cast) == 10 {
+		if len(cast) == maxCastCount {
 			break
 		}
 	}

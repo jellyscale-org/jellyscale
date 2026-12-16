@@ -182,7 +182,13 @@ func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster 
 		return nil, nil, store.Object{}, err
 	}
 	defer release()
-	body, object, err := files.Open(ctx, poster.Key, 0, poster.Version)
+	version := poster.Version
+	if strings.HasPrefix(poster.Key, "metadata/stills/") {
+		// Cached stills are content-addressed and immutable, so a restored copy's
+		// changed mtime must not turn a valid still into picture-not-found.
+		version = ""
+	}
+	body, object, err := files.Open(ctx, poster.Key, 0, version)
 	if err != nil {
 		return nil, nil, store.Object{}, err
 	}

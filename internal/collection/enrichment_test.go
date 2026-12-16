@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -181,11 +182,11 @@ func TestMovieEnrichmentSendsOnlyNameAndYearAndExtractsBoundedFacts(t *testing.T
 	if search.path != "/3/search/movie" {
 		t.Errorf("first path = %q", search.path)
 	}
-	if search.query.Get("query") != "Quiet Coast" || search.query.Get("year") != "1961" {
+	if search.query.Get("query") != "Quiet Coast" || search.query.Get("primary_release_year") != "1961" {
 		t.Errorf("search query = %v, want only the local name and year", search.query)
 	}
 	if len(search.query) != 3 || search.query.Get("api_key") != "v3-key-not-logged" {
-		t.Errorf("search query = %v, want query, year and authentication only", search.query)
+		t.Errorf("search query = %v, want query, primary_release_year and authentication only", search.query)
 	}
 	details := requests[1]
 	if details.path != "/3/movie/123" {
@@ -576,3 +577,168 @@ func TestRatingFactsAreBoundedAndRounded(t *testing.T) {
 }
 
 func ptrFloat(value float64) *float64 { return &value }
+
+// A JWT-shaped key authorizes API calls only: an image request carries neither
+// Authorization nor api_key.
+func TestImageRequestsCarryNeitherBearerNorAPIKey(t *testing.T) {
+	const key = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.super-secret-signature"
+	recorder := &providerRecorder{}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		recorder.add(request)
+		if strings.HasPrefix(request.URL.Path, "/image/") {
+			writer.Write(stillPNG(t, 40))
+			return
+		}
+		io.WriteString(writer, `{"results":[]}`)
+	}))
+	defer server.Close()
+	enricher := newEnricherForTest(server, key)
+	fetched, err := enricher.client.image(context.Background(), "/still.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetched.extension != ".png" || len(fetched.bytes) == 0 {
+		t.Fatalf("fetched still = %+v", fetched)
+	}
+	requests := recorder.all()
+	if len(requests) != 1 {
+		t.Fatalf("image made %d requests, want 1", len(requests))
+	}
+	if requests[0].auth != "" {
+		t.Errorf("image request carried Authorization %q", requests[0].auth)
+	}
+	if requesting := requests[0].path; requesting != "/image/still.png" {
+		t.Errorf("image path = %q", requesting)
+	}
+	if len(requests[0].query) != 0 {
+		t.Errorf("image query = %v, want none", requests[0].query)
+	}
+	// The same key still authorizes an API call as a bearer token out of the URL.
+	if _, err := enricher.client.movie(context.Background(), "No Such Film", 2000); err != nil {
+		t.Fatal(err)
+	}
+	all := recorder.all()
+	if len(all) != 2 || all[1].auth != "Bearer "+key || all[1].query.Has("api_key") {
+		t.Errorf("API request after image = %+v", all)
+	}
+}
+
+// Provider answers must be JSON objects, real images and bounded facts.
+func TestProviderAnswersRejectNullForgedWebPAndBoundFacts(t *testing.T) {
+	var mode string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/movie":
+			switch mode {
+			case "null":
+				io.WriteString(writer, "null")
+			case "array":
+				io.WriteString(writer, "[]")
+			case "details-ready":
+				io.WriteString(writer, `{"results":[{"id":7,"title":"Quiet Coast","release_date":"1961-01-01"}]}`)
+			default:
+				io.WriteString(writer, `{"results":[]}`)
+			}
+		case "/3/movie/7":
+			if mode == "details-null" {
+				io.WriteString(writer, "null")
+				return
+			}
+			io.WriteString(writer, `{}`)
+		case "/image/forged.webp":
+			writer.Write([]byte("RIFF0000WEBP<html><body>not a webp image at all</body></html>"))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	enricher := newEnricherForTest(server, "v3-key-not-logged")
+
+	for _, kind := range []string{"null", "array"} {
+		mode = kind
+		if _, err := enricher.client.movie(context.Background(), "Quiet Coast", 1961); !errors.As(err, new(*providerError)) {
+			t.Errorf("%s search answer error = %v, want providerError", kind, err)
+		}
+	}
+	mode = "details-ready"
+	enricher = newEnricherForTest(server, "v3-key-not-logged")
+	// Turn the details answer into null by overwriting the handler's mode choice
+	// through a server that answers null on the details path.
+	nullServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/3/search/movie" {
+			io.WriteString(writer, `{"results":[{"id":7,"title":"Quiet Coast","release_date":"1961-01-01"}]}`)
+			return
+		}
+		io.WriteString(writer, "null")
+	}))
+	defer nullServer.Close()
+	if _, err := newEnricherForTest(nullServer, "v3-key-not-logged").client.movie(context.Background(), "Quiet Coast", 1961); !errors.As(err, new(*providerError)) {
+		t.Errorf("null details answer error = %v, want providerError", err)
+	}
+
+	if _, err := enricher.client.image(context.Background(), "/forged.webp"); !errors.As(err, new(*providerError)) {
+		t.Errorf("forged WebP error = %v, want providerError", err)
+	}
+
+	long := strings.Repeat("x", 50000)
+	if got := textPointer("  " + long + "  "); got == nil || len(*got) != maxDescriptionBytes {
+		t.Errorf("bounded description length = %d, want %d", len(valueOf(got)), maxDescriptionBytes)
+	}
+	genres := make([]named, 100)
+	for index := range genres {
+		genres[index] = named{Name: strconv.Itoa(index) + strings.Repeat("g", 1000)}
+	}
+	boundedGenres := namesOf(genres, maxGenreCount)
+	if len(boundedGenres) != maxGenreCount || len(boundedGenres[0]) != maxNameBytes {
+		t.Errorf("bounded genres = %d entries, first %d bytes", len(boundedGenres), len(boundedGenres[0]))
+	}
+	cast := make([]castMember, 100)
+	for index := range cast {
+		cast[index] = castMember{Name: strconv.Itoa(index) + strings.Repeat("c", 1000)}
+	}
+	boundedCast := namesOfCast(cast, maxCastCount)
+	if len(boundedCast) != maxCastCount || len(boundedCast[0]) != maxNameBytes {
+		t.Errorf("bounded cast = %d entries, first %d bytes", len(boundedCast), len(boundedCast[0]))
+	}
+	crew := make([]crewMember, 300)
+	for index := range crew {
+		crew[index] = crewMember{Job: "Director", Name: "Director " + strconv.Itoa(index) + long}
+	}
+	director := directorOf(crew)
+	if director == nil || len(*director) > maxDescriptionBytes || strings.Count(*director, ", ") != maxDirectorCount-1 {
+		t.Errorf("bounded director %q: %d bytes, %d names", valueOf(director), len(valueOf(director)), strings.Count(valueOf(director), ", ")+1)
+	}
+	studio := studioOf([]named{{Name: " " + long}})
+	if studio == nil || len(*studio) != maxNameBytes {
+		t.Errorf("bounded studio length = %d, want %d", len(valueOf(studio)), maxNameBytes)
+	}
+}
+
+func valueOf(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// A blank film name is no match without contacting the provider, and the
+// search filters by primary release year.
+func TestBlankMovieNameSkipsProviderAndSearchUsesPrimaryYear(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		io.WriteString(writer, `{"results":[]}`)
+	}))
+	defer server.Close()
+	enricher := newEnricherForTest(server, "key")
+	result, err := enricher.client.movie(context.Background(), "   ", 1961)
+	if err != nil || !result.NoMatch || requests != 0 {
+		t.Fatalf("blank movie = %+v, %v, requests %d", result, err, requests)
+	}
+	if _, err := enricher.client.movie(context.Background(), "Quiet Coast", 1961); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 {
+		t.Fatalf("search made %d requests", requests)
+	}
+}

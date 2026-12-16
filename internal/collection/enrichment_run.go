@@ -3,10 +3,13 @@ package collection
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"jellyscale/internal/db"
 	"jellyscale/internal/store"
 )
 
@@ -22,13 +26,15 @@ const (
 	stateDisabled    = "disabled"
 	stateEnabled     = "enabled"
 	stateUnavailable = "unavailable"
+
+	enrichmentLock = "metadata-enrichment:tmdb"
 )
 
 var enrichmentStates = []string{stateDisabled, stateEnabled, stateUnavailable}
 
 var enrichmentStateDesc = prometheus.NewDesc(
 	"jellyscale_metadata_enrichment_state",
-	"The worker's TMDB metadata enrichment state: 1 for the current state. disabled when JELLYSCALE_TMDB_API_KEY is not set, enabled when it is working, unavailable when it is configured but the last attempt failed.",
+	"The worker's TMDB metadata enrichment state: 1 for the current state. disabled when JELLYSCALE_TMDB_API_KEY is not set, enabled when it is working, unavailable when the provider is unavailable.",
 	[]string{"state"}, nil)
 
 // Enricher fills cached metadata from TMDB for the collection's films and
@@ -109,6 +115,9 @@ func (enricher *Enricher) prepare() {
 			timeout:     enricher.RequestTimeout,
 			now:         enricher.Now,
 		}
+		if enricher.Pool != nil {
+			enricher.client.sharedReserve = enricher.sharedReserve
+		}
 	})
 }
 
@@ -183,8 +192,9 @@ func (enricher *Enricher) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-// Run enriches due titles until ctx ends. With no key it stays disabled and
-// makes no calls.
+// Run enriches due titles until ctx ends. One worker at a time holds the
+// cluster's session advisory lock; standby workers wait and take it over if the
+// leader stops. With no key it stays disabled and makes no calls.
 func (enricher *Enricher) Run(ctx context.Context) {
 	enricher.prepare()
 	if strings.TrimSpace(enricher.Key) == "" {
@@ -193,8 +203,45 @@ func (enricher *Enricher) Run(ctx context.Context) {
 		return
 	}
 	enricher.setState(stateEnabled, "")
+	var lock *db.Lock
+	defer func() {
+		if lock != nil {
+			lock.Release()
+		}
+	}()
 	for {
-		worked, err := enricher.runOnce(ctx)
+		if lock == nil {
+			acquired, held, err := db.TryLock(ctx, enricher.Pool, enrichmentLock)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				enricher.log().Warn("metadata enrichment could not reach its lock", "reason", "database-unavailable")
+				if !sleepContext(ctx, enricher.Poll) {
+					return
+				}
+				continue
+			}
+			if !held {
+				enricher.observeSharedState(ctx)
+				if !sleepContext(ctx, enricher.Poll) {
+					return
+				}
+				continue
+			}
+			lock = acquired
+			enricher.setState(stateEnabled, "")
+			enricher.log().Info("metadata enrichment leads", "provider", "tmdb")
+		}
+		if err := lock.Conn().Ping(ctx); err != nil {
+			lock.Release()
+			lock = nil
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		worked, err := enricher.runOnceLocked(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -204,6 +251,7 @@ func (enricher *Enricher) Run(ctx context.Context) {
 		if worked {
 			continue
 		}
+		enricher.observeSharedState(ctx)
 		if !sleepContext(ctx, enricher.Poll) {
 			return
 		}
@@ -224,17 +272,138 @@ func sleepContext(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
+func (enricher *Enricher) observeSharedState(ctx context.Context) {
+	if enricher.Pool == nil {
+		return
+	}
+	now := enricher.now()
+	var until *time.Time
+	var reason *string
+	err := enricher.Pool.QueryRow(ctx, `SELECT cooldown_until, last_failure FROM enrichment_provider
+		WHERE provider = 'tmdb'`).Scan(&until, &reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		enricher.setState(stateEnabled, "")
+		return
+	}
+	if err != nil {
+		return
+	}
+	if until != nil && until.After(now) {
+		text := failureProvider
+		if reason != nil && *reason != "" {
+			text = *reason
+		}
+		enricher.setState(stateUnavailable, text)
+		return
+	}
+	enricher.setState(stateEnabled, "")
+}
+
+func (enricher *Enricher) providerCooldown(ctx context.Context) (time.Time, string, error) {
+	if enricher.Pool == nil {
+		return time.Time{}, "", nil
+	}
+	var until *time.Time
+	var reason *string
+	err := enricher.Pool.QueryRow(ctx, `SELECT cooldown_until, last_failure FROM enrichment_provider
+		WHERE provider = 'tmdb'`).Scan(&until, &reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, "", nil
+	}
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	if until == nil {
+		return time.Time{}, "", nil
+	}
+	text := failureProvider
+	if reason != nil && *reason != "" {
+		text = *reason
+	}
+	return *until, text, nil
+}
+
 func (enricher *Enricher) runOnce(ctx context.Context) (bool, error) {
 	enricher.prepare()
+	if strings.TrimSpace(enricher.Key) == "" {
+		return false, nil
+	}
+	if enricher.Pool == nil {
+		return enricher.runOnceLocked(ctx)
+	}
+	lock, held, err := db.TryLock(ctx, enricher.Pool, enrichmentLock)
+	if err != nil {
+		return false, err
+	}
+	if !held {
+		enricher.observeSharedState(ctx)
+		return false, nil
+	}
+	defer lock.Release()
+	return enricher.runOnceLocked(ctx)
+}
+
+func (enricher *Enricher) runOnceLocked(ctx context.Context) (bool, error) {
+	enricher.prepare()
 	now := enricher.now()
+	until, reason, err := enricher.providerCooldown(ctx)
+	if err != nil {
+		return false, err
+	}
+	if until.After(now) {
+		enricher.setState(stateUnavailable, reason)
+		return false, nil
+	}
 	if enricher.inCooldown(now) {
 		return false, nil
 	}
+	enricher.setState(stateEnabled, "")
 	item, found, err := enricher.nextDue(ctx, now)
 	if err != nil || !found {
 		return false, err
 	}
-	return enricher.enrichItem(ctx, item, now)
+	return enricher.enrichItem(ctx, item)
+}
+
+func (enricher *Enricher) sharedReserve(ctx context.Context) error {
+	now := enricher.now()
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `INSERT INTO enrichment_provider (provider, updated_at)
+		VALUES ('tmdb', $1) ON CONFLICT (provider) DO NOTHING`, now); err != nil {
+		return err
+	}
+	var next *time.Time
+	if err := tx.QueryRow(ctx, `SELECT next_request_at FROM enrichment_provider
+		WHERE provider = 'tmdb' FOR UPDATE`).Scan(&next); err != nil {
+		return err
+	}
+	at := now
+	if next != nil && next.After(at) {
+		at = *next
+	}
+	if _, err := tx.Exec(ctx, `UPDATE enrichment_provider SET next_request_at = $1, updated_at = $2
+		WHERE provider = 'tmdb'`, at.Add(enricher.MinInterval), now); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	delay := at.Sub(now)
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 type dueItem struct {
@@ -243,31 +412,69 @@ type dueItem struct {
 	showID, showName string
 	showYear         *int
 	season, episode  *int
+	queryFingerprint string
+}
+
+const localFingerprintSQL = `encode(sha256(convert_to(concat_ws(chr(31),
+	i.kind, i.name, COALESCE(i.year::text, ''),
+	CASE WHEN i.kind = 'episode' THEN COALESCE(g.name, '') ELSE '' END,
+	CASE WHEN i.kind = 'episode' THEN COALESCE(g.year::text, '') ELSE '' END,
+	CASE WHEN i.kind = 'episode' THEN COALESCE(i.season::text, '') ELSE '' END,
+	CASE WHEN i.kind = 'episode' THEN COALESCE(i.episode::text, '') ELSE '' END
+), 'UTF8')), 'hex')`
+
+func intText(value *int) string {
+	if value == nil {
+		return ""
+	}
+	return strconv.Itoa(*value)
+}
+
+func queryFingerprint(kind, name string, year *int, showName string, showYear *int, season, episode *int) string {
+	if kind != kindEpisode {
+		showName, showYear, season, episode = "", nil, nil, nil
+	}
+	parts := []string{kind, name, intText(year), showName, intText(showYear), intText(season), intText(episode)}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
+	return hex.EncodeToString(sum[:])
 }
 
 func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, bool, error) {
 	var item dueItem
-	err := enricher.Pool.QueryRow(ctx, `SELECT i.id::text, i.kind, i.name, i.year,
-			COALESCE(g.id::text, ''), COALESCE(g.name, ''), g.year, i.season, i.episode
-		FROM items i
-		LEFT JOIN items p ON i.kind = 'episode' AND p.id = i.parent_id
-		LEFT JOIN items g ON g.id = p.parent_id
-		LEFT JOIN title_enrichment e ON e.item_id = i.id
-		WHERE i.hidden_since IS NULL AND i.merged_into IS NULL
-			AND (
-				i.kind = 'film'
-				OR (i.kind = 'episode'
-					AND p.id IS NOT NULL AND p.kind = 'season' AND p.hidden_since IS NULL AND p.merged_into IS NULL
-					AND g.id IS NOT NULL AND g.kind = 'show' AND g.hidden_since IS NULL AND g.merged_into IS NULL)
-			)
-			AND (
-				e.item_id IS NULL
-				OR (e.retry_at IS NOT NULL AND e.retry_at <= $1)
-				OR (e.retry_at IS NULL AND (e.next_refresh_at IS NULL OR e.next_refresh_at <= $1))
-			)
-		ORDER BY i.created, i.id
+	err := enricher.Pool.QueryRow(ctx, `WITH candidates AS (
+			SELECT i.id, i.kind, i.name, i.year, i.created,
+				COALESCE(g.id::text, '') AS show_id, COALESCE(g.name, '') AS show_name, g.year AS show_year,
+				i.season, i.episode,
+				`+localFingerprintSQL+` AS fingerprint,
+				e.item_id IS NOT NULL AS tried,
+				e.retry_at, e.next_refresh_at, e.failure_count, e.query_fingerprint
+			FROM items i
+			LEFT JOIN items p ON i.kind = 'episode' AND p.id = i.parent_id
+			LEFT JOIN items g ON g.id = p.parent_id
+			LEFT JOIN title_enrichment e ON e.item_id = i.id
+			WHERE i.hidden_since IS NULL AND i.merged_into IS NULL
+				AND (
+					i.kind = 'film'
+					OR (i.kind = 'episode'
+						AND p.id IS NOT NULL AND p.kind = 'season' AND p.hidden_since IS NULL AND p.merged_into IS NULL
+						AND g.id IS NOT NULL AND g.kind = 'show' AND g.hidden_since IS NULL AND g.merged_into IS NULL)
+				)
+		)
+		SELECT id::text, kind, name, year, show_id, show_name, show_year, season, episode, fingerprint
+		FROM candidates
+		WHERE NOT tried
+			OR (retry_at IS NOT NULL AND retry_at <= $1)
+			OR (retry_at IS NULL AND (
+				next_refresh_at IS NULL OR next_refresh_at <= $1
+				OR query_fingerprint IS DISTINCT FROM fingerprint
+			))
+		ORDER BY
+			CASE WHEN NOT tried OR retry_at IS NULL THEN 0 ELSE 1 END,
+			CASE WHEN tried AND retry_at IS NOT NULL THEN retry_at END ASC NULLS LAST,
+			CASE WHEN tried AND retry_at IS NOT NULL THEN failure_count END ASC NULLS LAST,
+			created, id
 		LIMIT 1`, now).Scan(&item.id, &item.kind, &item.name, &item.year,
-		&item.showID, &item.showName, &item.showYear, &item.season, &item.episode)
+		&item.showID, &item.showName, &item.showYear, &item.season, &item.episode, &item.queryFingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dueItem{}, false, nil
 	}
@@ -277,35 +484,35 @@ func (enricher *Enricher) nextDue(ctx context.Context, now time.Time) (dueItem, 
 	return item, true, nil
 }
 
-func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem, now time.Time) (bool, error) {
+func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, error) {
 	switch item.kind {
 	case kindFilm:
 		result, err := enricher.client.movie(ctx, item.name, intValue(item.year))
 		if err != nil {
-			return enricher.handleFailure(ctx, item.id, err, now)
+			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if result.NoMatch {
-			if err := enricher.saveNoMatch(ctx, item.id, now); err != nil {
+			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
-		return enricher.saveResult(ctx, item.id, result, nil, now)
+		return enricher.saveResult(ctx, item.id, result, nil, item.queryFingerprint)
 	case kindEpisode:
 		if item.season == nil || item.episode == nil {
-			if err := enricher.saveNoMatch(ctx, item.id, now); err != nil {
+			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
 			return true, nil
 		}
-		show, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear), now)
+		show, err := enricher.ensureShow(ctx, item.showID, item.showName, intValue(item.showYear))
 		if err != nil {
-			return enricher.handleFailure(ctx, item.id, err, now)
+			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if show.ProviderID == nil {
-			if err := enricher.saveNoMatch(ctx, item.id, now); err != nil {
+			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -313,10 +520,10 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem, now time
 		}
 		result, err := enricher.client.episode(ctx, *show.ProviderID, *item.season, *item.episode)
 		if err != nil {
-			return enricher.handleFailure(ctx, item.id, err, now)
+			return enricher.handleFailure(ctx, item.id, err)
 		}
 		if result.NoMatch {
-			if err := enricher.saveNoMatch(ctx, item.id, now); err != nil {
+			if err := enricher.saveNoMatch(ctx, item.id, item.queryFingerprint, enricher.now()); err != nil {
 				return false, err
 			}
 			enricher.setState(stateEnabled, "")
@@ -325,16 +532,28 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem, now time
 		result.Facts = mergeShowFacts(result.Facts, show.Facts)
 		var still *stillBytes
 		if result.StillPath != "" {
-			fetched, err := enricher.client.image(ctx, result.StillPath)
-			if err != nil {
-				return enricher.handleFailure(ctx, item.id, err, now)
+			fetched, imageErr := enricher.client.image(ctx, result.StillPath)
+			switch {
+			case imageErr == nil:
+				prepared := fetched.forItem(item.id)
+				still = &prepared
+			case stillUnavailable(imageErr):
+				enricher.log().Warn("an episode still is unavailable; its facts are kept", "item_id", item.id, "reason", imageErr.Error())
+			default:
+				return enricher.handleFailure(ctx, item.id, imageErr)
 			}
-			prepared := fetched.forItem(item.id)
-			still = &prepared
 		}
-		return enricher.saveResult(ctx, item.id, result, still, now)
+		return enricher.saveResult(ctx, item.id, result, still, item.queryFingerprint)
 	}
 	return false, nil
+}
+
+func stillUnavailable(err error) bool {
+	if isNotFound(err) {
+		return true
+	}
+	var failed *providerError
+	return errors.As(err, &failed) && failed.reason == failureBadResponse
 }
 
 func intValue(value *int) int {
@@ -344,7 +563,15 @@ func intValue(value *int) int {
 	return *value
 }
 
-func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err error, now time.Time) (bool, error) {
+func providerWideFailure(reason string) bool {
+	switch reason {
+	case failureRejected, failureRateLimited, failureProvider, failureTimeout, failureUnreachable:
+		return true
+	}
+	return false
+}
+
+func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err error) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -352,25 +579,53 @@ func (enricher *Enricher) handleFailure(ctx context.Context, itemID string, err 
 	if !errors.As(err, &failed) {
 		return false, err
 	}
+	now := enricher.now()
 	delay, recordErr := enricher.recordFailure(ctx, itemID, failed.reason, failed.retryAfter, now)
 	if recordErr != nil {
 		return false, recordErr
+	}
+	if !providerWideFailure(failed.reason) {
+		enricher.setState(stateEnabled, "")
+		return false, nil
+	}
+	if err := enricher.setProviderCooldown(ctx, failed.reason, now.Add(delay), now); err != nil {
+		return false, err
 	}
 	enricher.setCooldown(now.Add(delay))
 	enricher.setState(stateUnavailable, failed.reason)
 	return false, nil
 }
 
-func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, year int, now time.Time) (providerResult, error) {
+func (enricher *Enricher) setProviderCooldown(ctx context.Context, reason string, until, now time.Time) error {
+	_, err := enricher.Pool.Exec(ctx, `INSERT INTO enrichment_provider
+			(provider, cooldown_until, last_failure, updated_at)
+		VALUES ('tmdb', $1, $2, $3)
+		ON CONFLICT (provider) DO UPDATE SET
+			cooldown_until = GREATEST(COALESCE(enrichment_provider.cooldown_until, $1), $1),
+			last_failure = CASE WHEN $1 >= COALESCE(enrichment_provider.cooldown_until, $1)
+				THEN $2 ELSE enrichment_provider.last_failure END,
+			updated_at = $3`,
+		until, reason, now)
+	return err
+}
+
+func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, year int) (providerResult, error) {
 	if showID == "" || name == "" {
 		return providerResult{NoMatch: true}, nil
 	}
+	var yearValue *int
+	if year != 0 {
+		yearValue = &year
+	}
+	fingerprint := queryFingerprint(kindShow, name, yearValue, "", nil, nil, nil)
+	now := enricher.now()
 	row, exists, err := enricher.readRow(ctx, showID)
 	if err != nil {
 		return providerResult{}, err
 	}
 	if exists {
-		if row.RetryAt != nil && row.RetryAt.After(now) {
+		changed := row.QueryFingerprint != fingerprint
+		if !changed && row.RetryAt != nil && row.RetryAt.After(now) {
 			if row.FetchedAt != nil {
 				return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
 					NoMatch: row.ProviderID == nil && factsEmpty(row.Facts)}, nil
@@ -381,9 +636,16 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 			}
 			return providerResult{}, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
-		if row.RetryAt == nil && row.NextRefreshAt != nil && row.NextRefreshAt.After(now) {
+		if !changed && row.RetryAt == nil && row.NextRefreshAt != nil && row.NextRefreshAt.After(now) {
 			return providerResult{Facts: row.Facts, ProviderID: row.ProviderID,
 				NoMatch: row.ProviderID == nil && factsEmpty(row.Facts)}, nil
+		}
+		if changed && row.RetryAt != nil && row.RetryAt.After(now) {
+			reason := row.LastFailure
+			if reason == "" {
+				reason = failureUnreachable
+			}
+			return providerResult{}, &providerError{reason: reason, retryAfter: row.RetryAt.Sub(now)}
 		}
 	}
 	result, err := enricher.client.show(ctx, name, year)
@@ -393,29 +655,29 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		}
 		var failed *providerError
 		if errors.As(err, &failed) {
-			if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, now); recordErr != nil {
+			if _, recordErr := enricher.recordFailure(ctx, showID, failed.reason, failed.retryAfter, enricher.now()); recordErr != nil {
 				return providerResult{}, recordErr
 			}
 		}
 		return providerResult{}, err
 	}
 	if result.NoMatch {
-		if err := enricher.saveNoMatch(ctx, showID, now); err != nil {
+		if err := enricher.saveNoMatch(ctx, showID, fingerprint, enricher.now()); err != nil {
 			return providerResult{}, err
 		}
 		return result, nil
 	}
-	if _, err := enricher.saveResult(ctx, showID, result, nil, now); err != nil {
+	if err := enricher.persistResult(ctx, showID, result.ProviderID, result.Facts, nil, fingerprint); err != nil {
 		return providerResult{}, err
 	}
 	return result, nil
 }
 
-func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, now time.Time) (bool, error) {
-	if err := enricher.persistResult(ctx, itemID, result.ProviderID, result.Facts, still, now); err != nil {
+func (enricher *Enricher) saveResult(ctx context.Context, itemID string, result providerResult, still *stillBytes, fingerprint string) (bool, error) {
+	if err := enricher.persistResult(ctx, itemID, result.ProviderID, result.Facts, still, fingerprint); err != nil {
 		var failed *providerError
 		if errors.As(err, &failed) {
-			return enricher.handleFailure(ctx, itemID, err, now)
+			return enricher.handleFailure(ctx, itemID, err)
 		}
 		return false, err
 	}
@@ -428,47 +690,87 @@ func factsEmpty(facts Facts) bool {
 		len(facts.Cast) == 0 && facts.Rating == nil && facts.Studio == nil
 }
 
-func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID string, now time.Time) error {
-	_, err := enricher.Pool.Exec(ctx, `INSERT INTO title_enrichment (item_id, provider, fetched_at, next_refresh_at, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3, $2)
-		ON CONFLICT (item_id) DO UPDATE SET
-			fetched_at = EXCLUDED.fetched_at,
-			next_refresh_at = EXCLUDED.next_refresh_at,
-			failure_count = 0,
-			retry_at = NULL,
-			last_failure = NULL,
-			updated_at = EXCLUDED.updated_at`,
-		itemID, now, now.Add(enricher.Refresh))
-	return err
+func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint string, now time.Time) error {
+	tx, err := enricher.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))`, itemID); err != nil {
+		return err
+	}
+	var oldFingerprint, oldLocation, oldKey *string
+	err = tx.QueryRow(ctx, `SELECT query_fingerprint, still_location, still_key
+		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(&oldFingerprint, &oldLocation, &oldKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment
+				(item_id, provider, query_fingerprint, fetched_at, next_refresh_at, updated_at)
+			VALUES ($1::uuid, 'tmdb', $2, $3, $4, $3)`,
+			itemID, fingerprint, now, now.Add(enricher.Refresh)); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	cleared := oldFingerprint == nil || *oldFingerprint != fingerprint
+	if cleared {
+		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
+				query_fingerprint = $2, provider_id = NULL, facts = NULL,
+				fetched_at = $3, next_refresh_at = $4, failure_count = 0, retry_at = NULL,
+				last_failure = NULL, still_location = NULL, still_key = NULL, still_version = NULL,
+				still_sha256 = NULL, still_at = NULL, updated_at = $3
+			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh))
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE title_enrichment SET
+				query_fingerprint = $2, fetched_at = $3, next_refresh_at = $4,
+				failure_count = 0, retry_at = NULL, last_failure = NULL, updated_at = $3
+			WHERE item_id = $1::uuid`, itemID, fingerprint, now, now.Add(enricher.Refresh))
+	}
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if cleared && oldKey != nil {
+		enricher.deleteRetiredStill(ctx, *oldKey)
+	}
+	return nil
 }
 
 type enrichmentRow struct {
-	ProviderID    *int64
-	Facts         Facts
-	FetchedAt     *time.Time
-	NextRefreshAt *time.Time
-	FailureCount  int
-	RetryAt       *time.Time
-	LastFailure   string
-	Still         PictureFile
-	StillSHA      string
-	StillAt       *time.Time
+	ProviderID       *int64
+	QueryFingerprint string
+	Facts            Facts
+	FetchedAt        *time.Time
+	NextRefreshAt    *time.Time
+	FailureCount     int
+	RetryAt          *time.Time
+	LastFailure      string
+	Still            PictureFile
+	StillSHA         string
+	StillAt          *time.Time
 }
 
 func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmentRow, bool, error) {
 	var row enrichmentRow
-	var factsText, lastFailure *string
+	var factsText, lastFailure, fingerprint *string
 	var location, key, version, sha *string
-	err := enricher.Pool.QueryRow(ctx, `SELECT provider_id, facts::text, fetched_at, next_refresh_at,
+	err := enricher.Pool.QueryRow(ctx, `SELECT provider_id, query_fingerprint, facts::text, fetched_at, next_refresh_at,
 			failure_count, retry_at, last_failure, still_location, still_key, still_version, still_sha256, still_at
 		FROM title_enrichment WHERE item_id = $1::uuid`, itemID).Scan(
-		&row.ProviderID, &factsText, &row.FetchedAt, &row.NextRefreshAt,
+		&row.ProviderID, &fingerprint, &factsText, &row.FetchedAt, &row.NextRefreshAt,
 		&row.FailureCount, &row.RetryAt, &lastFailure, &location, &key, &version, &sha, &row.StillAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return enrichmentRow{}, false, nil
 	}
 	if err != nil {
 		return enrichmentRow{}, false, err
+	}
+	if fingerprint != nil {
+		row.QueryFingerprint = *fingerprint
 	}
 	if lastFailure != nil {
 		row.LastFailure = *lastFailure
@@ -487,9 +789,15 @@ func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmen
 	return row, true, nil
 }
 
-func (enricher *Enricher) persistResult(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, now time.Time) error {
+func (enricher *Enricher) deleteRetiredStill(ctx context.Context, key string) {
+	if err := enricher.Made.Delete(ctx, key); err != nil {
+		enricher.log().Warn("a retired still object could not be deleted", "key", key, "error", err)
+	}
+}
+
+func (enricher *Enricher) persistResult(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint string) error {
 	var factsValue *string
-	if providerID != nil {
+	if providerID != nil || !factsEmpty(facts) {
 		encoded, err := json.Marshal(facts)
 		if err != nil {
 			return err
@@ -497,12 +805,18 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 		value := string(encoded)
 		factsValue = &value
 	}
+	if still != nil {
+		if err := ensureStillObject(ctx, enricher.Made, still.key, still.bytes); err != nil {
+			return &providerError{reason: failureStore}
+		}
+	}
+	now := enricher.now()
 	tx, err := enricher.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", itemID); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
 		return err
 	}
 	var oldLocation, oldKey, oldVersion, oldSHA *string
@@ -515,46 +829,25 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 	}
 	newLocation, newKey, newVersion, newSHA, newAt := oldLocation, oldKey, oldVersion, oldSHA, oldAt
 	if still != nil {
+		location := enricher.MadeLocation
 		key := still.key
-		if oldKey != nil && *oldKey == key && oldVersion != nil && *oldVersion != "" {
-			object, statErr := enricher.Made.Stat(ctx, key)
-			switch {
-			case statErr == nil && object.ETag != "":
-				location := enricher.MadeLocation
-				if oldLocation != nil {
-					location = *oldLocation
-				}
-				newLocation, newKey, newVersion, newSHA = &location, &key, &object.ETag, &still.sha256
-				if oldVersion != nil && *oldVersion == object.ETag && oldAt != nil {
-					newAt = oldAt
-				} else {
-					newAt = &now
-				}
-			case errors.Is(statErr, store.ErrNotFound):
-				version, putErr := putIfAbsent(ctx, enricher.Made, key, still.bytes)
-				if putErr != nil {
-					return &providerError{reason: failureStore}
-				}
-				location := enricher.MadeLocation
-				newLocation, newKey, newVersion, newSHA, newAt = &location, &key, &version, &still.sha256, &now
-			default:
-				return &providerError{reason: failureStore}
-			}
+		sha := still.sha256
+		newLocation, newKey, newVersion, newSHA = &location, &key, &sha, &sha
+		if oldKey != nil && *oldKey == key && oldSHA != nil && *oldSHA == sha && oldAt != nil {
+			newAt = oldAt
 		} else {
-			version, putErr := putIfAbsent(ctx, enricher.Made, key, still.bytes)
-			if putErr != nil {
-				return &providerError{reason: failureStore}
-			}
-			location := enricher.MadeLocation
-			newLocation, newKey, newVersion, newSHA, newAt = &location, &key, &version, &still.sha256, &now
+			at := now
+			newAt = &at
 		}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO title_enrichment
-			(item_id, provider, provider_id, facts, fetched_at, next_refresh_at, failure_count, retry_at, last_failure,
+			(item_id, provider, query_fingerprint, provider_id, facts, fetched_at, next_refresh_at,
+			 failure_count, retry_at, last_failure,
 			 still_location, still_key, still_version, still_sha256, still_at, updated_at)
-		VALUES ($1::uuid, 'tmdb', $2, $3::jsonb, $4, $5, 0, NULL, NULL, $6, $7, $8, $9, $10, $4)
+		VALUES ($1::uuid, 'tmdb', $2, $3, $4::jsonb, $5, $6, 0, NULL, NULL, $7, $8, $9, $10, $11, $5)
 		ON CONFLICT (item_id) DO UPDATE SET
 			provider = EXCLUDED.provider,
+			query_fingerprint = EXCLUDED.query_fingerprint,
 			provider_id = EXCLUDED.provider_id,
 			facts = EXCLUDED.facts,
 			fetched_at = EXCLUDED.fetched_at,
@@ -568,7 +861,7 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 			still_sha256 = EXCLUDED.still_sha256,
 			still_at = EXCLUDED.still_at,
 			updated_at = EXCLUDED.updated_at`,
-		itemID, providerID, factsValue, now, now.Add(enricher.Refresh),
+		itemID, fingerprint, providerID, factsValue, now, now.Add(enricher.Refresh),
 		newLocation, newKey, newVersion, newSHA, newAt)
 	if err != nil {
 		return err
@@ -576,33 +869,19 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	if oldKey != nil && oldLocation != nil && *oldLocation == enricher.MadeLocation &&
-		(newKey == nil || *newKey != *oldKey) {
-		_ = enricher.Made.Delete(ctx, *oldKey)
+	if oldKey != nil && (newKey == nil || *newKey != *oldKey) {
+		enricher.deleteRetiredStill(ctx, *oldKey)
 	}
 	return nil
 }
 
-func putIfAbsent(ctx context.Context, files store.Store, key string, body []byte) (string, error) {
-	if object, err := files.Stat(ctx, key); err == nil {
-		if object.ETag == "" {
-			return "", errors.New("made store gave no version")
-		}
-		return object.ETag, nil
+func ensureStillObject(ctx context.Context, files store.Store, key string, body []byte) error {
+	if _, err := files.Stat(ctx, key); err == nil {
+		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
-		return "", err
+		return err
 	}
-	if err := files.Put(ctx, key, bytes.NewReader(body)); err != nil {
-		return "", err
-	}
-	object, err := files.Stat(ctx, key)
-	if err != nil {
-		return "", err
-	}
-	if object.ETag == "" {
-		return "", errors.New("made store gave no version")
-	}
-	return object.ETag, nil
+	return files.Put(ctx, key, bytes.NewReader(body))
 }
 
 func (enricher *Enricher) recordFailure(ctx context.Context, itemID, reason string, retryAfter time.Duration, now time.Time) (time.Duration, error) {
@@ -611,6 +890,9 @@ func (enricher *Enricher) recordFailure(ctx context.Context, itemID, reason stri
 		return 0, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO title_enrichment (item_id, provider, updated_at)
 		VALUES ($1::uuid, 'tmdb', $2) ON CONFLICT (item_id) DO NOTHING`, itemID, now); err != nil {
 		return 0, err

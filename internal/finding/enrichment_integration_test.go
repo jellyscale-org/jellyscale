@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +66,10 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 		})
 		mode := fake.mode
 		fake.mu.Unlock()
+		if mode == "timeout" {
+			<-request.Context().Done()
+			return
+		}
 		if strings.HasPrefix(request.URL.Path, "/image/") {
 			if mode == "fail" || mode == "reject" {
 				writer.WriteHeader(http.StatusServiceUnavailable)
@@ -99,6 +105,10 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				io.WriteString(writer, `{"results":[]}`)
 			}
 		case "/3/movie/11":
+			if mode == "partial" {
+				io.WriteString(writer, `{"id":11,"overview":"Only a synopsis."}`)
+				return
+			}
 			overview := "A keeper returns to a coast lashed by storms."
 			if mode == "updated" {
 				overview = "A keeper returns again to a quieter coast."
@@ -167,13 +177,18 @@ func testPool(t *testing.T, deploy *deployment) *pgxpool.Pool {
 
 func startEnricher(t *testing.T, pool *pgxpool.Pool, deploy *deployment, fake *fakeTMDB, clock *fakeClock, key string, log io.Writer) (*collection.Enricher, func()) {
 	t.Helper()
+	return startEnricherWithTimeout(t, pool, deploy, fake, clock, key, log, 5*time.Second)
+}
+
+func startEnricherWithTimeout(t *testing.T, pool *pgxpool.Pool, deploy *deployment, fake *fakeTMDB, clock *fakeClock, key string, log io.Writer, timeout time.Duration) (*collection.Enricher, func()) {
+	t.Helper()
 	enricher := &collection.Enricher{
 		Pool: pool, Made: store.NewPosix(deploy.made), MadeLocation: "made",
 		Key: key, APIBase: fake.server.URL, ImageBase: fake.server.URL + "/image",
 		HTTPClient: fake.server.Client(), Now: clock.Now,
 		Poll: time.Millisecond, Refresh: 7 * 24 * time.Hour,
 		FailureBase: time.Minute, FailureMax: 24 * time.Hour,
-		MinInterval: time.Nanosecond, RequestTimeout: 5 * time.Second,
+		MinInterval: time.Nanosecond, RequestTimeout: timeout,
 		Log: slog.New(slog.NewJSONHandler(log, nil)),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -342,7 +357,7 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 		for name := range call.query {
 			switch call.path {
 			case "/3/search/movie":
-				if name != "query" && name != "year" && name != "api_key" {
+				if name != "query" && name != "primary_release_year" && name != "api_key" {
 					t.Errorf("movie search sent %s: %v", name, call.query)
 				}
 			case "/3/search/tv":
@@ -379,6 +394,16 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	}
 	if oldStillKey == "" {
 		t.Fatal("episode has no cached still key")
+	}
+	// A restored volume changes the file's mtime only; the content-addressed
+	// still link keeps serving its cached bytes.
+	stillPath := filepath.Join(deploy.made, oldStillKey)
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(stillPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if touched := getAt(t, stream, "", stillLink); touched.status != http.StatusOK || !bytes.Equal(touched.body, fake.stillOne) {
+		t.Errorf("a still after an mtime-only restore = status %d, %d bytes, want the cached still", touched.status, len(touched.body))
 	}
 	clock.Add(7*24*time.Hour + time.Hour)
 	fake.setMode("fail")
