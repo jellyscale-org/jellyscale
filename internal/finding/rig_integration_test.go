@@ -41,6 +41,7 @@ type deployment struct {
 	lines      []string
 	env        []string
 	films      string // The folder the films are kept in.
+	made       string // The folder made files, cached stills included, are kept in.
 	provider   *pocketid.Provider
 	person     string
 	public     *servertest.Address
@@ -61,7 +62,8 @@ func newDeployment(t *testing.T) *deployment {
 	public := servertest.HoldPublicAddress(t)
 	client, secret := provider.CreateClient(public.URL+"/api/v1/sign-in/return", group)
 
-	deploy := &deployment{t: t, db: db, provider: provider, person: person, public: public, base: public.URL, films: t.TempDir()}
+	deploy := &deployment{t: t, db: db, provider: provider, person: person, public: public, base: public.URL,
+		films: t.TempDir(), made: t.TempDir()}
 	deploy.env = servertest.WithEnv(t, servertest.Env(db.Password), "JELLYSCALE_IDENTITY_CLIENT_SECRET", secret)
 	deploy.lines = servertest.Settings(t, db, "127.0.0.1:0")
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "publicAddress", public.URL)
@@ -69,7 +71,7 @@ func newDeployment(t *testing.T) *deployment {
 	deploy.lines = servertest.WithSetting(t, deploy.lines, "identity.clientId", client)
 	deploy.lines = append(deploy.lines,
 		"location.films.kind = disk", "location.films.path = "+deploy.films,
-		"location.made.kind = disk", "location.made.path = "+t.TempDir(),
+		"location.made.kind = disk", "location.made.path = "+deploy.made,
 		"made.location = made")
 	return deploy
 }

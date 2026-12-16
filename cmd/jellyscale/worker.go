@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/config"
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
@@ -85,7 +86,11 @@ func runWorker(args []string) {
 	if worker.Prepare = cfg.Prepared(); len(worker.Prepare) > 0 {
 		slog.Info("4K and HDR films are prepared ahead as 1080p SDR renditions", "locations", worker.Prepare, "budget_mib", cfg.MadeBudget>>20)
 	}
-	serveMetrics(ctx, cfg, pool, append(append(store.Collectors(), transcode.Collectors()...), worker)...)
+	enricher := &collection.Enricher{
+		Pool: pool, Made: opened[cfg.Made], MadeLocation: cfg.Made,
+		Key: config.TMDBKey(), Log: slog.Default(),
+	}
+	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher)...)
 
 	queued, err := collection.RequestAtStart(ctx, pool)
 	if err != nil {
@@ -111,9 +116,15 @@ func runWorker(args []string) {
 		defer close(making)
 		runMaking(ctx, node, hub, worker)
 	}()
+	enriching := make(chan struct{})
+	go func() {
+		defer close(enriching)
+		enricher.Run(ctx)
+	}()
 	scanner.Run(ctx)
 	<-reading
 	<-making
+	<-enriching
 
 	leaving, cancel := context.WithTimeout(context.Background(), removeBound)
 	defer cancel()

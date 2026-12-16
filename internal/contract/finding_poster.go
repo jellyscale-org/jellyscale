@@ -23,8 +23,11 @@ func init() {
 	registerIn("finding.json", "getPicture", (*Server).getPicture)
 }
 
-// wideKind is the one kind of picture getPicture sends.
-const wideKind = "wide"
+// wideKind and stillKind are the kinds of picture getPicture sends.
+const (
+	wideKind  = "wide"
+	stillKind = "still"
+)
 
 // The bounds on the posters and wide pictures one stream replica sends, counted
 // together. A read slot is held only
@@ -79,12 +82,18 @@ func (server *Server) getPoster(writer http.ResponseWriter, request *http.Reques
 // getPicture sends a title's picture of the kind named, as getPoster sends its
 // poster.
 func (server *Server) getPicture(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	// Refused before a lookup slot is taken, so it costs the database nothing.
-	if params["kind"] != wideKind {
+	var lookup pictureLookup
+	switch params["kind"] {
+	case wideKind:
+		lookup = finding.Wide
+	case stillKind:
+		lookup = finding.Still
+	default:
+		// Refused before a lookup slot is taken, so it costs the database nothing.
 		server.refuse(writer, "picture-not-found", "")
 		return
 	}
-	server.sendPicture(writer, request, "getPicture", params, finding.Wide)
+	server.sendPicture(writer, request, "getPicture", params, lookup)
 }
 
 type pictureLookup func(context.Context, *pgxpool.Pool, string) (collection.PictureFile, error)
@@ -173,7 +182,13 @@ func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster 
 		return nil, nil, store.Object{}, err
 	}
 	defer release()
-	body, object, err := files.Open(ctx, poster.Key, 0, poster.Version)
+	version := poster.Version
+	if strings.HasPrefix(poster.Key, "metadata/stills/") {
+		// Cached stills are content-addressed and immutable, so a restored copy's
+		// changed mtime must not turn a valid still into picture-not-found.
+		version = ""
+	}
+	body, object, err := files.Open(ctx, poster.Key, 0, version)
 	if err != nil {
 		return nil, nil, store.Object{}, err
 	}

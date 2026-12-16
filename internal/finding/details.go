@@ -26,8 +26,9 @@ type Details struct {
 // Film is a film, cut or part with its versions.
 type Film struct {
 	Entry
-	Ready    bool // A version was read.
-	Versions []collection.Version
+	Ready      bool // A version was read.
+	Versions   []collection.Version
+	Enrichment collection.Enrichment
 }
 
 // Show is a show with its listed seasons.
@@ -67,6 +68,7 @@ type EpisodeDetails struct {
 	Episode
 	ShowID, SeasonID string
 	Versions         []collection.Version
+	Enrichment       collection.Enrichment
 }
 
 // uuid.Parse also takes forms no answer gives.
@@ -143,7 +145,12 @@ func filmDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Details,
 	if err != nil {
 		return Details{}, err
 	}
-	return Details{Film: &Film{Entry: found.entry(), Ready: anyRead(versions), Versions: versions}}, nil
+	enrichment, err := collection.EnrichmentOf(ctx, pool, found.id)
+	if err != nil {
+		return Details{}, err
+	}
+	return Details{Film: &Film{Entry: found.entry(), Ready: anyRead(versions), Versions: versions,
+		Enrichment: enrichment}}, nil
 }
 
 func anyRead(versions []collection.Version) bool {
@@ -244,12 +251,16 @@ func episodeDetails(ctx context.Context, pool *pgxpool.Pool, found title) (Detai
 	if err != nil {
 		return Details{}, err
 	}
+	enrichment, err := collection.EnrichmentOf(ctx, pool, found.id)
+	if err != nil {
+		return Details{}, err
+	}
 	return Details{Episode: &EpisodeDetails{
 		Episode: Episode{
 			ID: found.id, Number: found.number, LastNumber: lastNumber(found.number, found.last), Name: nameOf(found.name),
 			SeasonNumber: found.parentSeason, SeasonName: nameOf(found.parentName),
 			ShowName: found.grandparentName, Ready: anyRead(versions),
 		},
-		ShowID: found.grandparentID, SeasonID: found.parentID, Versions: versions,
+		ShowID: found.grandparentID, SeasonID: found.parentID, Versions: versions, Enrichment: enrichment,
 	}}, nil
 }

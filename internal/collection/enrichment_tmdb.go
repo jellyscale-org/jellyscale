@@ -1,0 +1,684 @@
+package collection
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/image/webp"
+)
+
+const (
+	defaultAPIBase   = "https://api.themoviedb.org"
+	defaultImageBase = "https://image.tmdb.org/t/p/w500"
+	tmdbJSONLimit    = 2 << 20
+	tmdbImageLimit   = 10 << 20
+
+	maxDescriptionBytes = 2000
+	maxNameBytes        = 200
+	maxGenreCount       = 32
+	maxCastCount        = 10
+	maxDirectorCount    = 10
+)
+
+// Fixed failure reasons, safe to store or log: never provider text, a URL or a
+// key.
+const (
+	failureUnreachable = "provider-unreachable"
+	failureTimeout     = "timeout"
+	failureRateLimited = "rate-limited"
+	failureRejected    = "provider-rejected"
+	failureProvider    = "provider-failed"
+	failureBadResponse = "bad-response"
+	failureStore       = "made-store-failed"
+)
+
+type providerError struct {
+	reason     string
+	retryAfter time.Duration
+	notFound   bool
+}
+
+func (failed *providerError) Error() string { return failed.reason }
+
+func isNotFound(err error) bool {
+	var failed *providerError
+	return errors.As(err, &failed) && failed.notFound
+}
+
+type tmdbClient struct {
+	key           string
+	apiBase       string
+	imageBase     string
+	http          *http.Client
+	minInterval   time.Duration
+	timeout       time.Duration
+	now           func() time.Time
+	sharedReserve func(context.Context) error
+	mu            sync.Mutex
+	next          time.Time
+}
+
+func bearerToken(key string) bool {
+	return strings.HasPrefix(key, "eyJ") && strings.Count(key, ".") == 2
+}
+
+// reserve waits for the cluster's next outbound request slot.
+func (client *tmdbClient) reserve(ctx context.Context) error {
+	if client.sharedReserve != nil {
+		return client.sharedReserve(ctx)
+	}
+	return client.reserveLocal(ctx)
+}
+
+func (client *tmdbClient) reserveLocal(ctx context.Context) error {
+	client.mu.Lock()
+	now := client.now()
+	at := client.next
+	if at.Before(now) {
+		at = now
+	}
+	next := at
+	if client.minInterval > 0 {
+		next = at.Add(client.minInterval)
+	}
+	client.next = next
+	client.mu.Unlock()
+	delay := at.Sub(now)
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (client *tmdbClient) deferFor(delay time.Duration) {
+	if delay <= 0 {
+		return
+	}
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	at := client.now().Add(delay)
+	if at.After(client.next) {
+		client.next = at
+	}
+}
+
+func (client *tmdbClient) request(ctx context.Context, address string, apiCall bool) (*http.Response, context.Context, func(), error) {
+	if err := client.reserve(ctx); err != nil {
+		return nil, nil, nil, err
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, client.timeout)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, address, nil)
+	if err != nil {
+		cancel()
+		return nil, nil, nil, &providerError{reason: failureBadResponse}
+	}
+	// The CDN never sees the credential: a v4 token must not reach image.tmdb.org.
+	if apiCall && bearerToken(client.key) {
+		request.Header.Set("Authorization", "Bearer "+client.key)
+	}
+	response, err := client.http.Do(request)
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, nil, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+			return nil, nil, nil, &providerError{reason: failureTimeout}
+		}
+		return nil, nil, nil, &providerError{reason: failureUnreachable}
+	}
+	cleanup := func() {
+		_ = response.Body.Close()
+		cancel()
+	}
+	return response, requestCtx, cleanup, nil
+}
+
+func (client *tmdbClient) read(ctx context.Context, body io.Reader, limit int64, requestCtx context.Context) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+			return nil, &providerError{reason: failureTimeout}
+		}
+		return nil, &providerError{reason: failureUnreachable}
+	}
+	if int64(len(data)) > limit {
+		return nil, &providerError{reason: failureBadResponse}
+	}
+	return data, nil
+}
+
+func (client *tmdbClient) statusError(response *http.Response) error {
+	switch {
+	case response.StatusCode == http.StatusOK:
+		return nil
+	case response.StatusCode == http.StatusTooManyRequests:
+		delay := parseRetryAfter(response.Header.Get("Retry-After"), client.now())
+		client.deferFor(delay)
+		return &providerError{reason: failureRateLimited, retryAfter: delay}
+	case response.StatusCode == http.StatusUnauthorized, response.StatusCode == http.StatusForbidden:
+		return &providerError{reason: failureRejected}
+	case response.StatusCode == http.StatusNotFound:
+		return &providerError{reason: "not-found", notFound: true}
+	case response.StatusCode >= http.StatusInternalServerError:
+		return &providerError{reason: failureProvider}
+	}
+	return &providerError{reason: failureBadResponse}
+}
+
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	delay := time.Second
+	if seconds, err := strconv.Atoi(value); err == nil {
+		delay = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil {
+		delay = at.Sub(now)
+	}
+	if delay < time.Second {
+		delay = time.Second
+	}
+	if delay > 24*time.Hour {
+		delay = 24 * time.Hour
+	}
+	return delay
+}
+
+func (client *tmdbClient) getJSON(ctx context.Context, path string, query url.Values, into any) error {
+	endpoint, err := url.Parse(strings.TrimRight(client.apiBase, "/") + path)
+	if err != nil {
+		return &providerError{reason: failureBadResponse}
+	}
+	values := url.Values{}
+	for name, given := range query {
+		values[name] = append([]string(nil), given...)
+	}
+	if !bearerToken(client.key) {
+		values.Set("api_key", client.key)
+	}
+	endpoint.RawQuery = values.Encode()
+	response, requestCtx, cleanup, err := client.request(ctx, endpoint.String(), true)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if err := client.statusError(response); err != nil {
+		return err
+	}
+	data, err := client.read(ctx, response.Body, tmdbJSONLimit, requestCtx)
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return &providerError{reason: failureBadResponse}
+	}
+	if err := json.Unmarshal(trimmed, into); err != nil {
+		return &providerError{reason: failureBadResponse}
+	}
+	return nil
+}
+
+func validImagePath(path string) bool {
+	if len(path) < 2 || len(path) > 512 || path[0] != '/' || strings.Contains(path, "//") || strings.Contains(path, "..") {
+		return false
+	}
+	for _, char := range path {
+		switch {
+		case char == '/' || char == '.' || char == '_' || char == '-':
+		case char >= '0' && char <= '9':
+		case char >= 'a' && char <= 'z':
+		case char >= 'A' && char <= 'Z':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func imageExtension(data []byte) (string, bool) {
+	switch {
+	case len(data) >= 8 && bytes.Equal(data[:8], []byte("\x89PNG\r\n\x1a\n")):
+		config, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width <= 0 || config.Height <= 0 {
+			return "", false
+		}
+		return ".png", true
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		config, err := jpeg.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width <= 0 || config.Height <= 0 {
+			return "", false
+		}
+		return ".jpg", true
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		config, err := webp.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width <= 0 || config.Height <= 0 {
+			return "", false
+		}
+		return ".webp", true
+	}
+	return "", false
+}
+
+func (client *tmdbClient) image(ctx context.Context, path string) (stillBytes, error) {
+	if !validImagePath(path) {
+		return stillBytes{}, &providerError{reason: failureBadResponse}
+	}
+	response, requestCtx, cleanup, err := client.request(ctx, strings.TrimRight(client.imageBase, "/")+path, false)
+	if err != nil {
+		return stillBytes{}, err
+	}
+	defer cleanup()
+	if err := client.statusError(response); err != nil {
+		return stillBytes{}, err
+	}
+	data, err := client.read(ctx, response.Body, tmdbImageLimit, requestCtx)
+	if err != nil {
+		return stillBytes{}, err
+	}
+	extension, ok := imageExtension(data)
+	if !ok {
+		return stillBytes{}, &providerError{reason: failureBadResponse}
+	}
+	return makeStill(data, extension), nil
+}
+
+type stillBytes struct {
+	bytes     []byte
+	key       string
+	sha256    string
+	extension string
+}
+
+func makeStill(data []byte, extension string) stillBytes {
+	sum := sha256.Sum256(data)
+	return stillBytes{bytes: data, sha256: hex.EncodeToString(sum[:]), extension: extension}
+}
+
+// forItem names the still by its episode's id and its content, so one title
+// can never take another's file and an unchanged still keeps its key.
+func (still stillBytes) forItem(itemID string) stillBytes {
+	still.key = "metadata/stills/" + itemID + "/" + still.sha256 + still.extension
+	return still
+}
+
+type named struct {
+	Name string `json:"name"`
+}
+
+type castMember struct {
+	Name string `json:"name"`
+}
+
+type crewMember struct {
+	Job  string `json:"job"`
+	Name string `json:"name"`
+}
+
+type searchResult struct {
+	ID           int64  `json:"id"`
+	Title        string `json:"title"`
+	Name         string `json:"name"`
+	ReleaseDate  string `json:"release_date"`
+	FirstAirDate string `json:"first_air_date"`
+}
+
+type searchAnswer struct {
+	Results []searchResult `json:"results"`
+}
+
+type movieDetails struct {
+	ID                  int64        `json:"id"`
+	Overview            string       `json:"overview"`
+	Genres              []named      `json:"genres"`
+	ProductionCompanies []named      `json:"production_companies"`
+	VoteAverage         *float64     `json:"vote_average"`
+	Credits             movieCredits `json:"credits"`
+}
+
+type movieCredits struct {
+	Cast []castMember `json:"cast"`
+	Crew []crewMember `json:"crew"`
+}
+
+type showDetails struct {
+	ID                  int64       `json:"id"`
+	Overview            string      `json:"overview"`
+	Genres              []named     `json:"genres"`
+	ProductionCompanies []named     `json:"production_companies"`
+	Networks            []named     `json:"networks"`
+	VoteAverage         *float64    `json:"vote_average"`
+	AggregateCredits    showCredits `json:"aggregate_credits"`
+}
+
+type showCredits struct {
+	Cast []castMember `json:"cast"`
+}
+
+type episodeDetails struct {
+	ID          int64        `json:"id"`
+	Overview    string       `json:"overview"`
+	StillPath   string       `json:"still_path"`
+	VoteAverage *float64     `json:"vote_average"`
+	Crew        []crewMember `json:"crew"`
+	GuestStars  []castMember `json:"guest_stars"`
+}
+
+type providerResult struct {
+	Facts      Facts
+	ProviderID *int64
+	NoMatch    bool
+	StillPath  string
+}
+
+func releaseYear(date string) int {
+	date = strings.TrimSpace(date)
+	if len(date) < 4 {
+		return 0
+	}
+	year, err := strconv.Atoi(date[:4])
+	if err != nil || year < 1000 {
+		return 0
+	}
+	return year
+}
+
+func uniqueMatch(results []searchResult, name string, year int, show bool) (int64, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, false
+	}
+	var ids []int64
+	for _, result := range results {
+		title, date := result.Title, result.ReleaseDate
+		if show {
+			title, date = result.Name, result.FirstAirDate
+		}
+		if !strings.EqualFold(strings.TrimSpace(title), name) {
+			continue
+		}
+		if year != 0 && releaseYear(date) != year {
+			continue
+		}
+		if result.ID <= 0 || slices.Contains(ids, result.ID) {
+			continue
+		}
+		ids = append(ids, result.ID)
+	}
+	if len(ids) != 1 {
+		return 0, false
+	}
+	return ids[0], true
+}
+
+func textPointer(value string) *string {
+	return boundedText(value, maxDescriptionBytes)
+}
+
+func boundedText(value string, limit int) *string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	if len(value) > limit {
+		cut := limit
+		for cut > 0 && value[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		value = strings.TrimSpace(value[:cut])
+		if value == "" {
+			return nil
+		}
+	}
+	return &value
+}
+
+func clipName(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if len(value) > limit {
+		cut := limit
+		for cut > 0 && value[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		value = strings.TrimSpace(value[:cut])
+	}
+	return value
+}
+
+func namesOf(values []named, limit int) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, value := range values {
+		name := clipName(value.Name, maxNameBytes)
+		key := strings.ToLower(name)
+		if name == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		names = append(names, name)
+		if limit > 0 && len(names) == limit {
+			break
+		}
+	}
+	return names
+}
+
+func namesOfCast(values []castMember, limit int) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, value := range values {
+		name := clipName(value.Name, maxNameBytes)
+		key := strings.ToLower(name)
+		if name == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		names = append(names, name)
+		if limit > 0 && len(names) == limit {
+			break
+		}
+	}
+	return names
+}
+
+func directorOf(crew []crewMember) *string {
+	var names []string
+	seen := map[string]bool{}
+	for _, member := range crew {
+		if !strings.EqualFold(strings.TrimSpace(member.Job), "Director") {
+			continue
+		}
+		name := clipName(member.Name, maxNameBytes)
+		key := strings.ToLower(name)
+		if name == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		names = append(names, name)
+		if len(names) == maxDirectorCount {
+			break
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	joined := strings.Join(names, ", ")
+	return boundedText(joined, maxDescriptionBytes)
+}
+
+func studioOf(companies ...[]named) *string {
+	for _, group := range companies {
+		for _, company := range group {
+			name := clipName(company.Name, maxNameBytes)
+			if name != "" {
+				return &name
+			}
+		}
+	}
+	return nil
+}
+
+func ratingOf(value *float64) *float64 {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 || *value > 10 {
+		return nil
+	}
+	rounded := math.Round(*value*10) / 10
+	if rounded <= 0 {
+		return nil
+	}
+	return &rounded
+}
+
+func (client *tmdbClient) movie(ctx context.Context, name string, year int) (providerResult, error) {
+	if strings.TrimSpace(name) == "" {
+		return providerResult{NoMatch: true}, nil
+	}
+	query := url.Values{"query": {name}}
+	if year != 0 {
+		query.Set("primary_release_year", strconv.Itoa(year))
+	}
+	var answer searchAnswer
+	if err := client.getJSON(ctx, "/3/search/movie", query, &answer); err != nil {
+		return providerResult{}, err
+	}
+	id, matched := uniqueMatch(answer.Results, name, year, false)
+	if !matched {
+		return providerResult{NoMatch: true}, nil
+	}
+	var details movieDetails
+	err := client.getJSON(ctx, "/3/movie/"+strconv.FormatInt(id, 10), url.Values{"append_to_response": {"credits"}}, &details)
+	if isNotFound(err) {
+		return providerResult{NoMatch: true}, nil
+	}
+	if err != nil {
+		return providerResult{}, err
+	}
+	providerID := id
+	if details.ID > 0 {
+		providerID = details.ID
+	}
+	return providerResult{
+		Facts: Facts{
+			Description: textPointer(details.Overview),
+			Genres:      namesOf(details.Genres, maxGenreCount),
+			Director:    directorOf(details.Credits.Crew),
+			Cast:        namesOfCast(details.Credits.Cast, maxCastCount),
+			Rating:      ratingOf(details.VoteAverage),
+			Studio:      studioOf(details.ProductionCompanies),
+		},
+		ProviderID: &providerID,
+	}, nil
+}
+
+func (client *tmdbClient) show(ctx context.Context, name string, year int) (providerResult, error) {
+	query := url.Values{"query": {name}}
+	if year != 0 {
+		query.Set("first_air_date_year", strconv.Itoa(year))
+	}
+	var answer searchAnswer
+	if err := client.getJSON(ctx, "/3/search/tv", query, &answer); err != nil {
+		return providerResult{}, err
+	}
+	id, matched := uniqueMatch(answer.Results, name, year, true)
+	if !matched {
+		return providerResult{NoMatch: true}, nil
+	}
+	var details showDetails
+	err := client.getJSON(ctx, "/3/tv/"+strconv.FormatInt(id, 10), url.Values{"append_to_response": {"aggregate_credits"}}, &details)
+	if isNotFound(err) {
+		return providerResult{NoMatch: true}, nil
+	}
+	if err != nil {
+		return providerResult{}, err
+	}
+	providerID := id
+	if details.ID > 0 {
+		providerID = details.ID
+	}
+	return providerResult{
+		Facts: Facts{
+			Description: textPointer(details.Overview),
+			Genres:      namesOf(details.Genres, maxGenreCount),
+			Cast:        namesOfCast(details.AggregateCredits.Cast, maxCastCount),
+			Rating:      ratingOf(details.VoteAverage),
+			Studio:      studioOf(details.ProductionCompanies, details.Networks),
+		},
+		ProviderID: &providerID,
+	}, nil
+}
+
+func (client *tmdbClient) episode(ctx context.Context, seriesID int64, season, number int) (providerResult, error) {
+	path := "/3/tv/" + strconv.FormatInt(seriesID, 10) + "/season/" + strconv.Itoa(season) + "/episode/" + strconv.Itoa(number)
+	var details episodeDetails
+	err := client.getJSON(ctx, path, nil, &details)
+	if isNotFound(err) {
+		return providerResult{NoMatch: true}, nil
+	}
+	if err != nil {
+		return providerResult{}, err
+	}
+	var providerID *int64
+	if details.ID > 0 {
+		id := details.ID
+		providerID = &id
+	}
+	return providerResult{
+		Facts: Facts{
+			Description: textPointer(details.Overview),
+			Director:    directorOf(details.Crew),
+			Cast:        namesOfCast(details.GuestStars, maxCastCount),
+			Rating:      ratingOf(details.VoteAverage),
+		},
+		ProviderID: providerID,
+		StillPath:  details.StillPath,
+	}, nil
+}
+
+func mergeShowFacts(episode, show Facts) Facts {
+	if len(episode.Genres) == 0 {
+		episode.Genres = slices.Clone(show.Genres)
+	}
+	if episode.Studio == nil && show.Studio != nil {
+		value := *show.Studio
+		episode.Studio = &value
+	}
+	seen := map[string]bool{}
+	var cast []string
+	for _, name := range slices.Concat(show.Cast, episode.Cast) {
+		key := strings.ToLower(name)
+		if name == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		cast = append(cast, name)
+		if len(cast) == maxCastCount {
+			break
+		}
+	}
+	episode.Cast = cast
+	return episode
+}

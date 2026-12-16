@@ -80,6 +80,13 @@ var secretVariables = map[string]string{
 	"database.password":     "JELLYSCALE_DATABASE_PASSWORD",
 	"identity.clientSecret": "JELLYSCALE_IDENTITY_CLIENT_SECRET",
 	"identity.sealKey":      "JELLYSCALE_IDENTITY_SEAL_KEY",
+	"metadata.tmdbKey":      "JELLYSCALE_TMDB_API_KEY",
+}
+
+// TMDBKey is the operator's TMDB credential, taken only from the environment.
+// Empty leaves metadata enrichment off.
+func TMDBKey() string {
+	return strings.TrimSpace(os.Getenv("JELLYSCALE_TMDB_API_KEY"))
 }
 
 // Read reads path and checks every line. All problems are reported in one run.
