@@ -230,7 +230,7 @@ func (enricher *Enricher) Run(ctx context.Context) {
 				continue
 			}
 			lock = acquired
-			enricher.setState(stateEnabled, "")
+			enricher.observeSharedState(ctx)
 			enricher.log().Info("metadata enrichment leads", "provider", "tmdb")
 		}
 		if err := lock.Conn().Ping(ctx); err != nil {
@@ -790,9 +790,34 @@ func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmen
 }
 
 func (enricher *Enricher) deleteRetiredStill(ctx context.Context, key string) {
-	if err := enricher.Made.Delete(ctx, key); err != nil {
+	if err := enricher.Made.Delete(ctx, key); err != nil && !errors.Is(err, store.ErrNotFound) {
 		enricher.log().Warn("a retired still object could not be deleted", "key", key, "error", err)
 	}
+}
+
+// lockAssetShared holds the shared asset lock of one item on a pooled
+// connection, outside any transaction, so the sweep cannot delete a still
+// between its Put and the commit that names it.
+func (enricher *Enricher) lockAssetShared(ctx context.Context, itemID string) (*pgxpool.Conn, error) {
+	conn, err := enricher.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock_shared(hashtextextended($1, 0))", "asset:"+itemID); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// unlockAssetShared releases the connection with no session lock held; one that
+// cannot unlock is closed, which releases it.
+func unlockAssetShared(ctx context.Context, conn *pgxpool.Conn) {
+	ctx = context.WithoutCancel(ctx)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock_all()"); err != nil {
+		conn.Conn().Close(ctx) //nolint:errcheck
+	}
+	conn.Release()
 }
 
 func (enricher *Enricher) persistResult(ctx context.Context, itemID string, providerID *int64, facts Facts, still *stillBytes, fingerprint string) error {
@@ -805,7 +830,18 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 		value := string(encoded)
 		factsValue = &value
 	}
+	var lockConn *pgxpool.Conn
 	if still != nil {
+		conn, err := enricher.lockAssetShared(ctx, itemID)
+		if err != nil {
+			return err
+		}
+		lockConn = conn
+		defer func() {
+			if lockConn != nil {
+				unlockAssetShared(ctx, lockConn)
+			}
+		}()
 		if err := ensureStillObject(ctx, enricher.Made, still.key, still.bytes); err != nil {
 			return &providerError{reason: failureStore}
 		}
@@ -819,15 +855,16 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('enrichment:' || $1::uuid::text, 0))", itemID); err != nil {
 		return err
 	}
-	var oldLocation, oldKey, oldVersion, oldSHA *string
+	var oldFingerprint, oldLocation, oldKey, oldVersion, oldSHA *string
 	var oldAt *time.Time
-	err = tx.QueryRow(ctx, `SELECT still_location, still_key, still_version, still_sha256, still_at
+	err = tx.QueryRow(ctx, `SELECT query_fingerprint, still_location, still_key, still_version, still_sha256, still_at
 		FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE`, itemID).Scan(
-		&oldLocation, &oldKey, &oldVersion, &oldSHA, &oldAt)
+		&oldFingerprint, &oldLocation, &oldKey, &oldVersion, &oldSHA, &oldAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	newLocation, newKey, newVersion, newSHA, newAt := oldLocation, oldKey, oldVersion, oldSHA, oldAt
+	inputsChanged := oldFingerprint == nil || *oldFingerprint != fingerprint
 	if still != nil {
 		location := enricher.MadeLocation
 		key := still.key
@@ -839,6 +876,8 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 			at := now
 			newAt = &at
 		}
+	} else if inputsChanged {
+		newLocation, newKey, newVersion, newSHA, newAt = nil, nil, nil, nil, nil
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO title_enrichment
 			(item_id, provider, query_fingerprint, provider_id, facts, fetched_at, next_refresh_at,
@@ -868,6 +907,10 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
+	}
+	if lockConn != nil {
+		unlockAssetShared(ctx, lockConn)
+		lockConn = nil
 	}
 	if oldKey != nil && (newKey == nil || *newKey != *oldKey) {
 		enricher.deleteRetiredStill(ctx, *oldKey)

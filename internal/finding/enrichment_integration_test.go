@@ -23,8 +23,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/library"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv/servertest"
+	"jellyscale/internal/transcode"
 )
 
 type fakeClock struct {
@@ -488,4 +490,126 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	deploy.remove("Harbour (2012)/Season 01/Harbour (2012) - S01E01.mkv")
 	deploy.scan()
 	wantRefused(t, "a hidden episode's still", getAt(t, stream, "", newLink), http.StatusNotFound, "picture-not-found", "reload")
+}
+
+type pauseStillPutStore struct {
+	store.Store
+	once        sync.Once
+	releaseOnce sync.Once
+	put         chan string
+	release     chan struct{}
+}
+
+func (p *pauseStillPutStore) Put(ctx context.Context, key string, body io.Reader) error {
+	if err := p.Store.Put(ctx, key, body); err != nil {
+		return err
+	}
+	if strings.HasPrefix(key, "metadata/stills/") {
+		p.once.Do(func() {
+			p.put <- key
+			<-p.release
+		})
+	}
+	return nil
+}
+
+func (p *pauseStillPutStore) unblock() {
+	p.releaseOnce.Do(func() { close(p.release) })
+}
+
+type deleteRecordingStore struct {
+	store.Store
+	mu      sync.Mutex
+	deleted []string
+}
+
+func (s *deleteRecordingStore) Delete(ctx context.Context, key string) error {
+	s.mu.Lock()
+	s.deleted = append(s.deleted, key)
+	s.mu.Unlock()
+	return s.Store.Delete(ctx, key)
+}
+
+func (s *deleteRecordingStore) deleteCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.deleted)
+}
+
+// A sweep that lists a still while the enricher has put it but not yet named
+// it in Postgres skips the in-flight object: the committed still remains and
+// its public link serves it.
+func TestTheAssetSweepSkipsAStillBeingPutAndServesItAfterCommit(t *testing.T) {
+	deploy := started(t)
+	fake := newFakeTMDB(t)
+	deploy.putContent("Harbour (2012)/Season 01/Harbour (2012) - S01E01.mkv", clip(t, "blue"))
+	deploy.scan()
+	stream := deploy.startStream()
+	showID := deploy.titleID("shows", "Harbour", "")
+	episodeID := showEpisodeID(t, deploy, showID)
+	pool := testPool(t, deploy)
+	clock := newFakeClock(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	made := store.NewPosix(deploy.made)
+	paused := &pauseStillPutStore{
+		Store: made, put: make(chan string, 1), release: make(chan struct{}),
+	}
+	t.Cleanup(paused.unblock)
+	enricher := &collection.Enricher{
+		Pool: pool, Made: paused, MadeLocation: "made", Key: "key",
+		APIBase: fake.server.URL, ImageBase: fake.server.URL + "/image",
+		HTTPClient: fake.server.Client(), Now: clock.Now,
+		Poll: time.Millisecond, Refresh: 7 * 24 * time.Hour,
+		FailureBase: time.Minute, FailureMax: 24 * time.Hour, MinInterval: time.Nanosecond,
+		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		enricher.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		paused.unblock()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the enricher did not stop")
+		}
+	})
+	var putKey string
+	select {
+	case putKey = <-paused.put:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the enricher never put the still")
+	}
+	sweepStore := &deleteRecordingStore{Store: made}
+	worker := &transcode.Worker{
+		Pool: pool, Sources: &library.Sources{Pool: pool, Made: "made"},
+		Log:   slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Media: func(string) (store.Store, error) { return sweepStore, nil },
+	}
+	if err := worker.Sweep(ctx); err != nil {
+		t.Fatalf("sweep while the still was in flight: %v", err)
+	}
+	if deletes := sweepStore.deleteCount(); deletes != 0 {
+		t.Errorf("the sweep attempted %d deletes while the still was in flight", deletes)
+	}
+	if _, err := made.Stat(context.Background(), putKey); err != nil {
+		t.Fatalf("the sweep removed the in-flight still %s: %v", putKey, err)
+	}
+	paused.unblock()
+	servertest.WaitUntil(t, "the episode still to commit", func() bool {
+		return servertest.CountRows(t, deploy.db.Name,
+			`SELECT count(*) FROM title_enrichment WHERE item_id = $1::uuid AND still_key = $2`, episodeID, putKey) == 1
+	})
+	episode := deploy.details(episodeID)
+	stillLink, _ := episode["still"].(string)
+	if stillLink == "" {
+		t.Fatalf("the committed episode has no still link: %v", episode)
+	}
+	got := getAt(t, stream, "", stillLink)
+	if got.status != http.StatusOK || !bytes.Equal(got.body, fake.stillOne) {
+		t.Fatalf("GET committed still: status %d, body %d bytes, want the cached png", got.status, len(got.body))
+	}
 }

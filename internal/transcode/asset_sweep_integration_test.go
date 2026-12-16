@@ -564,3 +564,121 @@ func TestTheAssetSweepCollectsRetiredStillsAndKeepsLiveOnes(t *testing.T) {
 		})
 	}
 }
+
+// Live stills are loaded into the sweep's keep set in one bulk query, so no
+// live still is asked about or deleted per object and Postgres work does not
+// grow with the number of live stills.
+func TestTheAssetSweepKeepsLiveStillsWithoutPerStillQueries(t *testing.T) {
+	keep := func(stills int) int64 {
+		e := newAssetEnv(t, targets(t)[0])
+		keys := make([]string, 0, stills)
+		for index := range stills {
+			id := uuid.NewString()
+			e.exec(`INSERT INTO items (id) VALUES ($1)`, id)
+			key := "metadata/stills/" + id + "/" + strings.Repeat(fmt.Sprintf("%x", index%16), 64) + ".png"
+			e.exec(`INSERT INTO title_enrichment
+				(item_id, provider, still_location, still_key, still_version, still_sha256, still_at)
+				VALUES ($1, 'tmdb', 'made', $2, 'sha', 'sha', now())`, id, key)
+			putSized(t, e.st, key, 10)
+			keys = append(keys, key)
+		}
+		spy := &spyStore{Store: e.st}
+		e.cache.Put(e.tg.uri, spy)
+		proxy := testenv.NewDBProxy(t, ownDatabase(t))
+		var queries atomic.Int64
+		proxy.OnStatement(func(sent []byte) bool {
+			if len(sent) > 0 && sent[0] == 'Q' {
+				queries.Add(1)
+			}
+			return false
+		}, nil, nil)
+		pool, err := dbtest.OpenDSN(context.Background(), withParam(t, proxy.DSN(), "default_query_exec_mode", "simple_protocol"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		w := e.worker()
+		w.Pool = pool
+		w.Segments = nil
+		queries.Store(0)
+		if err := w.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if deletes := spy.deleteCount(); deletes != 0 {
+			t.Errorf("the sweep attempted to delete %d of the %d live stills", deletes, stills)
+		}
+		e.expect(keys, true, "a live still referenced by title_enrichment")
+		return queries.Load()
+	}
+	small, large := keep(2), keep(20)
+	t.Logf("asset sweep queries: %d for 2 live stills, %d for 20", small, large)
+	if small == 0 {
+		t.Fatal("the sweep asked Postgres nothing: the counter sees no statements")
+	}
+	if large != small {
+		t.Errorf("asset sweep asked Postgres %d times for 20 live stills and %d for 2", large, small)
+	}
+}
+
+type explainPlanNode struct {
+	NodeType     string            `json:"Node Type"`
+	RelationName string            `json:"Relation Name"`
+	IndexName    string            `json:"Index Name"`
+	Plans        []explainPlanNode `json:"Plans"`
+}
+
+func planHasNode(node explainPlanNode, relation, nodeType string) bool {
+	if node.RelationName == relation && node.NodeType == nodeType {
+		return true
+	}
+	for _, child := range node.Plans {
+		if planHasNode(child, relation, nodeType) {
+			return true
+		}
+	}
+	return false
+}
+
+func planHasIndex(node explainPlanNode, relation, index string) bool {
+	if node.RelationName == relation && node.IndexName == index {
+		return true
+	}
+	for _, child := range node.Plans {
+		if planHasIndex(child, relation, index) {
+			return true
+		}
+	}
+	return false
+}
+
+// The sweep's orphan re-check of a still uses title_enrichment's primary key,
+// never a sequential scan of the enrichment table.
+func TestTheAssetWantedStillQueryUsesThePrimaryKey(t *testing.T) {
+	e := newAssetEnv(t, targets(t)[0])
+	e.exec(`INSERT INTO items (id) SELECT gen_random_uuid() FROM generate_series(1, 1000)`)
+	e.exec(`INSERT INTO title_enrichment
+		(item_id, provider, still_location, still_key, still_version, still_sha256, still_at)
+		SELECT id, 'tmdb', 'made', 'metadata/stills/' || id || '/' || repeat('a', 64) || '.png', 'sha', 'sha', now()
+		FROM items`)
+	e.exec(`ANALYZE title_enrichment`)
+	var itemID, stillKey string
+	if err := e.r.pool.QueryRow(context.Background(), `SELECT item_id::text, still_key FROM title_enrichment LIMIT 1`).Scan(&itemID, &stillKey); err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	if err := e.r.pool.QueryRow(context.Background(), "EXPLAIN (FORMAT JSON) "+stillWantedSQL, stillKey, itemID).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	var plans []struct {
+		Plan explainPlanNode `json:"Plan"`
+	}
+	if err := json.Unmarshal([]byte(text), &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("EXPLAIN output = %q, %v", text, err)
+	}
+	if planHasNode(plans[0].Plan, "title_enrichment", "Seq Scan") {
+		t.Fatalf("the still orphan check sequentially scans title_enrichment: %s", text)
+	}
+	if !planHasIndex(plans[0].Plan, "title_enrichment", "title_enrichment_pkey") {
+		t.Fatalf("the still orphan check does not use title_enrichment_pkey: %s", text)
+	}
+}

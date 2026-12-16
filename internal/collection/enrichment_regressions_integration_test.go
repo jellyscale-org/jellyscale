@@ -727,3 +727,311 @@ func TestTwoWorkersDoNotDuplicateAFailedCallOrIncrementFailureTwice(t *testing.T
 		t.Errorf("failure_count after cooldown observation = %d, want 1", failureCount)
 	}
 }
+
+type pausingPutStore struct {
+	store.Store
+	mu          sync.Mutex
+	armed       bool
+	once        sync.Once
+	releaseOnce sync.Once
+	reached     chan struct{}
+	release     chan struct{}
+}
+
+func (p *pausingPutStore) Put(ctx context.Context, key string, body io.Reader) error {
+	if err := p.Store.Put(ctx, key, body); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	armed := p.armed
+	p.mu.Unlock()
+	if armed {
+		p.once.Do(func() {
+			close(p.reached)
+			<-p.release
+		})
+	}
+	return nil
+}
+
+func (p *pausingPutStore) arm() {
+	p.mu.Lock()
+	p.armed = true
+	p.mu.Unlock()
+}
+
+func (p *pausingPutStore) unblock() {
+	p.releaseOnce.Do(func() { close(p.release) })
+}
+
+// A still refresh writes the object before its Postgres transaction, so the
+// title_enrichment row is not locked while the made store is written.
+func TestPersistResultDoesNotHoldTitleRowLockAcrossStillStoreWrite(t *testing.T) {
+	pool, database := openEnrichmentPool(t)
+	insertShowEpisodeItems(t, pool)
+	stillOne := paddedStill(t, 30, 1024)
+	stillTwo := paddedStill(t, 180, 1024)
+	paused := &pausingPutStore{
+		Store: store.NewPosix(t.TempDir()), reached: make(chan struct{}), release: make(chan struct{}),
+	}
+	t.Cleanup(paused.unblock)
+	var mu sync.Mutex
+	body := stillOne
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		current := body
+		mu.Unlock()
+		switch request.URL.Path {
+		case "/3/search/tv":
+			io.WriteString(writer, `{"results":[{"id":22,"name":"Harbour","first_air_date":"2012-01-01"}]}`)
+		case "/3/tv/22":
+			io.WriteString(writer, `{"id":22,"production_companies":[{"name":"Studio"}]}`)
+		case "/3/tv/22/season/1/episode/1":
+			io.WriteString(writer, `{"id":101,"overview":"Episode.","still_path":"/still.png"}`)
+		case "/image/still.png":
+			writer.Write(current)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	clock := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	enricher := &Enricher{
+		Pool: pool, Made: paused, MadeLocation: "made", Key: "key",
+		APIBase: server.URL, ImageBase: server.URL + "/image", HTTPClient: server.Client(),
+		Now: func() time.Time { return clock }, MinInterval: time.Nanosecond,
+		Refresh: 7 * 24 * time.Hour, FailureBase: time.Minute, FailureMax: 24 * time.Hour,
+	}
+	if worked, err := enricher.runOnce(context.Background()); err != nil || !worked {
+		t.Fatalf("initial episode enrichment = %v, %v", worked, err)
+	}
+	paused.arm()
+	mu.Lock()
+	body = stillTwo
+	mu.Unlock()
+	clock = clock.Add(7*24*time.Hour + time.Hour)
+	done := make(chan error, 1)
+	go func() {
+		worked, err := enricher.runOnce(context.Background())
+		if err == nil && !worked {
+			err = errors.New("refresh was not processed")
+		}
+		done <- err
+	}()
+	select {
+	case <-paused.reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresh never reached the still store")
+	}
+	secondPool := openSecondPool(t, database)
+	tx, err := secondPool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var provider string
+	err = tx.QueryRow(context.Background(), `SELECT provider FROM title_enrichment WHERE item_id = $1::uuid FOR UPDATE NOWAIT`, testEpisodeID).Scan(&provider)
+	if err != nil {
+		t.Errorf("title_enrichment row is locked across still store I/O: %v", err)
+	} else if provider != "tmdb" {
+		t.Errorf("row provider while paused = %q, want tmdb", provider)
+	}
+	tx.Rollback(context.Background()) //nolint:errcheck
+	paused.unblock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresh did not finish after the still store was released")
+	}
+}
+
+// A matched episode whose local name or number changed refreshes its facts and
+// clears the previous still when the new episode has no still, retiring the old
+// object.
+func TestInputChangesRenumberMatchedEpisodeWithoutStillClearsOldStill(t *testing.T) {
+	pool, _ := openEnrichmentPool(t)
+	insertShowEpisodeItems(t, pool)
+	made := store.NewPosix(t.TempDir())
+	stillOne := paddedStill(t, 30, 1024)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/tv":
+			io.WriteString(writer, `{"results":[{"id":22,"name":"Harbour","first_air_date":"2012-01-01"}]}`)
+		case "/3/tv/22":
+			io.WriteString(writer, `{"id":22,"production_companies":[{"name":"Studio"}]}`)
+		case "/3/tv/22/season/1/episode/1":
+			io.WriteString(writer, `{"id":101,"overview":"Episode 1 synopsis.","still_path":"/one.png","vote_average":8.1}`)
+		case "/3/tv/22/season/1/episode/2":
+			io.WriteString(writer, `{"id":102,"overview":"Ep 2 synopsis.","still_path":"","vote_average":7.2}`)
+		case "/image/one.png":
+			writer.Write(stillOne)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	clock := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	enricher := &Enricher{
+		Pool: pool, Made: made, MadeLocation: "made", Key: "key",
+		APIBase: server.URL, ImageBase: server.URL + "/image", HTTPClient: server.Client(),
+		Now: func() time.Time { return clock }, MinInterval: time.Nanosecond,
+		Refresh: 7 * 24 * time.Hour, FailureBase: time.Minute, FailureMax: 24 * time.Hour,
+	}
+	step := func() bool {
+		worked, err := enricher.runOnce(context.Background())
+		if err != nil {
+			t.Fatalf("runOnce: %v", err)
+		}
+		return worked
+	}
+	if !step() {
+		t.Fatal("the episode was not enriched")
+	}
+	var oldKey string
+	if err := pool.QueryRow(context.Background(), `SELECT still_key FROM title_enrichment WHERE item_id = $1::uuid`, testEpisodeID).Scan(&oldKey); err != nil {
+		t.Fatal(err)
+	}
+	if oldKey == "" {
+		t.Fatal("the initial episode has no still")
+	}
+	if _, err := pool.Exec(context.Background(), `UPDATE items SET name = 'Episode 2', episode = 2 WHERE id = $1::uuid`, testEpisodeID); err != nil {
+		t.Fatal(err)
+	}
+	if !step() {
+		t.Fatal("the renumbered episode did not refresh")
+	}
+	var facts, stillLocation, stillKey, stillVersion, stillSHA *string
+	var stillAt *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT facts->>'description', still_location, still_key,
+			still_version, still_sha256, still_at
+		FROM title_enrichment WHERE item_id = $1::uuid`, testEpisodeID).Scan(
+		&facts, &stillLocation, &stillKey, &stillVersion, &stillSHA, &stillAt); err != nil {
+		t.Fatal(err)
+	}
+	if facts == nil || *facts != "Ep 2 synopsis." {
+		t.Errorf("renumbered episode facts = %v, want Ep 2 synopsis.", facts)
+	}
+	if stillLocation != nil || stillKey != nil || stillVersion != nil || stillSHA != nil || stillAt != nil {
+		t.Errorf("renumbered episode without still kept still columns: %v %v %v %v %v",
+			stillLocation, stillKey, stillVersion, stillSHA, stillAt)
+	}
+	if _, err := made.Stat(context.Background(), oldKey); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the old still object still exists after renumber: %v", err)
+	}
+}
+
+// Repeated item-specific failures back off only the failing title and never
+// starve newer healthy titles.
+func TestRepeatedItemFailuresDoNotStarveNewerHealthyTitles(t *testing.T) {
+	pool, _ := openEnrichmentPool(t)
+	failingID := "88888888-8888-4888-8888-888888888888"
+	healthyOne := "99999999-9999-4999-8999-999999999999"
+	healthyTwo := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	_, err := pool.Exec(context.Background(), `INSERT INTO items (id, kind, name, year, created) VALUES
+		($1, 'film', 'Failing Film', 2000, 1),
+		($2, 'film', 'Healthy Film One', 2001, 2)`, failingID, healthyOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/movie":
+			switch request.URL.Query().Get("query") {
+			case "Failing Film":
+				io.WriteString(writer, `{"results":[{"id":1,"title":"Failing Film","release_date":"2000-01-01"}]}`)
+			case "Healthy Film One":
+				io.WriteString(writer, `{"results":[{"id":2,"title":"Healthy Film One","release_date":"2001-01-01"}]}`)
+			case "Healthy Film Two":
+				io.WriteString(writer, `{"results":[{"id":3,"title":"Healthy Film Two","release_date":"2002-01-01"}]}`)
+			default:
+				io.WriteString(writer, `{"results":[]}`)
+			}
+		case "/3/movie/1":
+			io.WriteString(writer, "null")
+		case "/3/movie/2":
+			io.WriteString(writer, `{"id":2,"overview":"Healthy one."}`)
+		case "/3/movie/3":
+			io.WriteString(writer, `{"id":3,"overview":"Healthy two."}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	clock := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	enricher := &Enricher{
+		Pool: pool, Made: store.NewPosix(t.TempDir()), MadeLocation: "made", Key: "key",
+		APIBase: server.URL, ImageBase: server.URL + "/image", HTTPClient: server.Client(),
+		Now: func() time.Time { return clock }, MinInterval: time.Nanosecond,
+		Refresh: 7 * 24 * time.Hour, FailureBase: time.Minute, FailureMax: 24 * time.Hour,
+	}
+	step := func() bool {
+		worked, err := enricher.runOnce(context.Background())
+		if err != nil {
+			t.Fatalf("runOnce: %v", err)
+		}
+		return worked
+	}
+	start := clock
+	if step() {
+		t.Fatal("the first failing item was reported as work")
+	}
+	var failureCount int
+	var retryAt time.Time
+	var lastFailure string
+	if err := pool.QueryRow(context.Background(), `SELECT failure_count, retry_at, last_failure
+		FROM title_enrichment WHERE item_id = $1::uuid`, failingID).Scan(&failureCount, &retryAt, &lastFailure); err != nil {
+		t.Fatal(err)
+	}
+	if failureCount != 1 || !retryAt.Equal(start.Add(time.Minute)) || lastFailure != failureBadResponse {
+		t.Errorf("first failure = count %d retry %v last %q, want 1, %v, %s",
+			failureCount, retryAt, lastFailure, start.Add(time.Minute), failureBadResponse)
+	}
+	if !step() {
+		t.Fatal("the newer healthy title was not enriched after the earlier failure")
+	}
+	var healthyFacts string
+	if err := pool.QueryRow(context.Background(), `SELECT facts->>'description' FROM title_enrichment WHERE item_id = $1::uuid`, healthyOne).Scan(&healthyFacts); err != nil {
+		t.Fatal(err)
+	}
+	if healthyFacts != "Healthy one." {
+		t.Errorf("healthy one facts = %q", healthyFacts)
+	}
+	clock = retryAt.Add(time.Second)
+	if step() {
+		t.Fatal("the repeated failing retry was reported as work")
+	}
+	if err := pool.QueryRow(context.Background(), `SELECT failure_count, retry_at, last_failure
+		FROM title_enrichment WHERE item_id = $1::uuid`, failingID).Scan(&failureCount, &retryAt, &lastFailure); err != nil {
+		t.Fatal(err)
+	}
+	if failureCount != 2 || !retryAt.Equal(clock.Add(2*time.Minute)) || lastFailure != failureBadResponse {
+		t.Errorf("second failure = count %d retry %v last %q, want 2, %v, %s",
+			failureCount, retryAt, lastFailure, clock.Add(2*time.Minute), failureBadResponse)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO items (id, kind, name, year, created)
+		VALUES ($1, 'film', 'Healthy Film Two', 2002, 3)`, healthyTwo); err != nil {
+		t.Fatal(err)
+	}
+	if !step() {
+		t.Fatal("a newer healthy title was starved by the older failing title")
+	}
+	var healthyTwoFacts string
+	if err := pool.QueryRow(context.Background(), `SELECT facts->>'description' FROM title_enrichment WHERE item_id = $1::uuid`, healthyTwo).Scan(&healthyTwoFacts); err != nil {
+		t.Fatal(err)
+	}
+	if healthyTwoFacts != "Healthy two." {
+		t.Errorf("healthy two facts = %q", healthyTwoFacts)
+	}
+	var cooldown *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT cooldown_until FROM enrichment_provider WHERE provider='tmdb'`).Scan(&cooldown); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if cooldown != nil {
+		t.Errorf("an item-specific failure set a provider cooldown until %v", *cooldown)
+	}
+	if enricher.stateName() != stateEnabled {
+		t.Errorf("enricher state = %q, want enabled", enricher.stateName())
+	}
+}

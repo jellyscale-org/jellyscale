@@ -148,6 +148,30 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 		state.fonts = state.fonts || kind == "fonts"
 		state.busy = append(state.busy, jobPrefix(kind, source))
 	}
+	if err := rows.Err(); err != nil {
+		return state, err
+	}
+	// Live stills are kept in one bulk read, so the sweep never asks per still
+	// whether a cached still belongs to a title.
+	rows, err = w.Pool.Query(ctx, `SELECT e.still_key FROM title_enrichment e
+		JOIN items i ON i.id = e.item_id
+		LEFT JOIN items p ON p.id = i.parent_id
+		LEFT JOIN items g ON g.id = p.parent_id
+		WHERE e.still_key IS NOT NULL
+			AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
+			AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
+			AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')`)
+	if err != nil {
+		return state, err
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return state, err
+		}
+		state.keep[key] = true
+	}
 	return state, rows.Err()
 }
 
@@ -433,16 +457,7 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		// Keep a cached still while its enrichment row references it and its
 		// title has not been hidden past the 30-day removal window.
 		var live bool
-		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM title_enrichment e
-			JOIN items i ON i.id = e.item_id
-			LEFT JOIN items p ON p.id = i.parent_id
-			LEFT JOIN items g ON g.id = p.parent_id
-			WHERE e.still_key = $1
-				AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
-				AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
-				AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')
-		)`, key).Scan(&live)
+		err := w.Pool.QueryRow(ctx, stillWantedSQL, key, id).Scan(&live)
 		return live, err
 	}
 	if kind == "fonts" {
@@ -500,6 +515,17 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	}
 	return key == subtitles.FontsKey(src.ID, src.ETag) || path.Dir(key) == library.ChapterDir(src.ID, src.ETag), nil
 }
+
+const stillWantedSQL = `SELECT EXISTS (
+	SELECT 1 FROM title_enrichment e
+	JOIN items i ON i.id = e.item_id
+	LEFT JOIN items p ON p.id = i.parent_id
+	LEFT JOIN items g ON g.id = p.parent_id
+	WHERE e.item_id = $2::uuid AND e.still_key = $1
+		AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
+		AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
+		AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')
+)`
 
 func keyUnder(prefixes []string, key string) bool {
 	for _, prefix := range prefixes {
