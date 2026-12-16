@@ -28,6 +28,9 @@ const removeBound = 5 * time.Second
 // runWorker starts the worker role, which scans the films locations and makes
 // what playbacks convert.
 func runWorker(args []string) {
+	if err := makeWorkerNonDumpable(); err != nil {
+		refuse(fmt.Sprintf("Not started: the worker could not be made non-dumpable: %s.", err))
+	}
 	defer reportCrash()
 	clearPostgresEnv()
 

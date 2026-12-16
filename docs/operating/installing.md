@@ -62,6 +62,8 @@ Each is a Deployment of the same image.
 
 All run with a read-only root filesystem, `HOME=/tmp` and a writable `/tmp`. On bare metal, give each worker its own scratch folder: workers sharing a `/tmp` share its space.
 
+The worker process is non-dumpable at Linux startup (`prctl(PR_SET_DUMPABLE, 0)`), so a same-user media subprocess cannot read the worker's `/proc/<pid>/environ` or memory through procfs. It is Linux-only (a no-op elsewhere) and applies only to the `worker` role: a non-dumpable worker produces no core dumps and cannot be attached by a same-user debugger such as delve (root with `CAP_SYS_PTRACE` can still attach). To roll back, remove the `makeWorkerNonDumpable` call in `cmd/jellyscale/worker.go`; it changes no data, contract, setting or migration.
+
 A worker takes transcodes up to two budgets it reads at its start and logs as `transcode budgets`:
 
 | Key | Budget | When not set |
