@@ -412,9 +412,9 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	servertest.WaitUntil(t, "a recorded provider failure", func() bool {
 		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM title_enrichment WHERE failure_count > 0 AND last_failure = 'provider-failed'") > 0
 	})
-	if state := metricState(t, enricher, "unavailable"); state != 1 {
-		t.Errorf("enricher state unavailable = %v, want 1", state)
-	}
+	servertest.WaitUntil(t, "the unavailable enricher state", func() bool {
+		return metricState(t, enricher, "unavailable") == 1
+	})
 	if got := deploy.details(episodeID); got["description"] != "A storm isolates the harbour." || got["still"] != stillLink {
 		t.Errorf("an outage changed cached episode facts or still: %v", got)
 	}

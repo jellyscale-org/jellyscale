@@ -209,9 +209,9 @@ func TestTMDBEnrichmentOffInvalidRejectedFailedAndTimedOutViewerPaths(t *testing
 				return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM title_enrichment
 					WHERE failure_count > 0 AND last_failure = $1`, scenario.failure) > 0
 			})
-			if state := metricState(t, enricher, scenario.state); state != 1 {
-				t.Errorf("enrichment state %s = %v, want 1", scenario.state, state)
-			}
+			servertest.WaitUntil(t, "the "+scenario.state+" enrichment state", func() bool {
+				return metricState(t, enricher, scenario.state) == 1
+			})
 			if fake.count() == 0 {
 				t.Error("the provider was never tried before checking viewer paths")
 			}
