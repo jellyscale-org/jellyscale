@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	"jellyscale/internal/spec"
 )
 
 // DevicePlayable says whether a version plays on device from its ready facts
@@ -32,8 +34,13 @@ func DevicePlayable(device Device, version collection.Version, copies []collecti
 
 func (device Device) playsConverted(version collection.Version, found collection.Copy) bool {
 	picture := found.Reading.Picture
-	return slices.Contains(device.Delivery, "hls") && !device.cannot(version.ID, "") &&
-		picture != nil && shownOverHLS(device, *picture) != ""
+	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil {
+		return false
+	}
+	if shownOverHLS(device, *picture) == "" {
+		return false
+	}
+	return spec.Source{Streams: found.Reading.Streams()}.CanCopyPicture()
 }
 
 func (device Device) reencodesPicture(version collection.Version, found collection.Copy) bool {
@@ -44,19 +51,37 @@ func (device Device) reencodesPicture(version collection.Version, found collecti
 	if compatibility(picture) == 0 || device.failedOnReencode(version.ID) {
 		return false
 	}
+	if !reencodeLengthKnown(picture, version, found) {
+		return false
+	}
 	_, _, level := device.reencodeFrame(*picture, 0, 0)
 	return level != 0
 }
 
+// reencodeLengthKnown mirrors collection.PictureLength: a measured picture end
+// wins over what the reading says, and no positive length has no layout to
+// re-encode.
+func reencodeLengthKnown(picture *media.Picture, version collection.Version, found collection.Copy) bool {
+	if found.VideoEndTicks > 0 {
+		return found.VideoEndTicks > found.PictureStartMs*ticksPerMs
+	}
+	return picture.LengthMs > 0 || lengthOf(version) > 0
+}
+
 // PlayableHere answers DevicePlayable for each version that has an answer. It
-// reads only the title's copies from Postgres and creates no playback, job,
-// reservation, store read or provider request.
+// reads only the title's present read copies from Postgres and creates no
+// playback, job, reservation, store read or provider request.
 func (service *Service) PlayableHere(ctx context.Context, titleID string, versions []collection.Version, device Device) (map[string]bool, error) {
 	answers := map[string]bool{}
 	if len(versions) == 0 || service.Pool == nil {
 		return answers, nil
 	}
-	copies, _, err := collection.Copies(ctx, service.Pool, titleID)
+	if !slices.ContainsFunc(versions, func(version collection.Version) bool { return version.State == "read" }) {
+		return answers, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	copies, err := collection.PresentCopies(ctx, service.Pool, titleID)
 	if err != nil {
 		return nil, err
 	}

@@ -1,14 +1,16 @@
 package contract
 
 import (
-	"encoding/json"
 	"net/http"
-	"strings"
 
+	"jellyscale/internal/collection"
+	"jellyscale/internal/finding"
 	"jellyscale/internal/playback"
 )
 
-const deviceQueryLimit = playRequestLimit
+func init() {
+	registerIn("finding.json", "getTitlePlayability", (*Server).getTitlePlayability)
+}
 
 // playableHereAnswer is one version's answer for the declared device. Reason
 // and action are given exactly when playable is false.
@@ -18,45 +20,75 @@ type playableHereAnswer struct {
 	Action   string `json:"action,omitempty"`
 }
 
-// deviceQuery reads getTitle's optional device query parameter. An absent,
-// malformed, duplicated, non-object or oversized value is ignored and omits
-// playableHere; it never refuses getTitle.
-func deviceQuery(rawQuery string) (playback.Device, bool) {
-	values, ok := onceEach(rawQuery, "device")
+// playableVersionAnswer is one ready version's answer, named by its id.
+type playableVersionAnswer struct {
+	ID           string             `json:"id"`
+	PlayableHere playableHereAnswer `json:"playableHere"`
+}
+
+// playabilityAnswer is the playability operation's answer: only versions with
+// a known answer, in getTitle's version order.
+type playabilityAnswer struct {
+	Versions []playableVersionAnswer `json:"versions"`
+}
+
+func (server *Server) playabilityDevice(writer http.ResponseWriter, request *http.Request) (playback.Device, bool) {
+	var body struct {
+		Device *playback.Device `json:"device"`
+	}
+	if !server.readBody(writer, request, "getTitlePlayability", playRequestLimit, &body) {
+		return playback.Device{}, false
+	}
+	if body.Device == nil {
+		server.refuse(writer, "invalid-request", "")
+		return playback.Device{}, false
+	}
+	body.Device.LearnFromUserAgent(request.UserAgent())
+	return *body.Device, true
+}
+
+func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	device, ok := server.playabilityDevice(writer, request)
 	if !ok {
-		return playback.Device{}, false
+		return
 	}
-	given, sent := values["device"]
-	if !sent || len(given) != 1 {
-		return playback.Device{}, false
+	details, err := finding.Title(request.Context(), server.deps.DB, findingViewer(request), params["titleId"])
+	if err != nil {
+		server.refuseFinding(writer, "getTitlePlayability", err)
+		return
 	}
-	text := strings.TrimSpace(given[0])
-	if text == "" || len(text) > deviceQueryLimit || text[0] != '{' {
-		return playback.Device{}, false
+	titleID, versions, playable := playableTitle(details)
+	if !playable || len(versions) == 0 {
+		writeJSON(writer, http.StatusOK, playabilityAnswer{Versions: []playableVersionAnswer{}})
+		return
 	}
-	var device playback.Device
-	if err := json.Unmarshal([]byte(text), &device); err != nil {
-		return playback.Device{}, false
+	if server.deps.Playback == nil {
+		server.refuse(writer, "unavailable", "")
+		return
 	}
-	return device, true
+	results, err := server.deps.Playback.PlayableHere(request.Context(), titleID, versions, device)
+	if err != nil {
+		server.refusePlayback(writer, "getTitlePlayability", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, server.playabilityAnswerOf(versions, results))
 }
 
-// playableAnswersOf turns the per-version playable map into the published
-// answer shape, naming the published reason and action for any cannot-play.
-func (server *Server) playableAnswersOf(playable map[string]bool) map[string]playableHereAnswer {
-	answers := make(map[string]playableHereAnswer, len(playable))
-	for versionID, canPlay := range playable {
-		answer := playableHereAnswer{Playable: canPlay}
-		if !canPlay {
-			answer.Reason = string(playback.DeviceCannotPlay)
-			answer.Action = server.reasons[answer.Reason].Action
+// playabilityAnswerOf builds the published answer from Playback's per-version
+// results, preserving getTitle's order and omitting versions with no answer.
+func (server *Server) playabilityAnswerOf(versions []collection.Version, playable map[string]bool) playabilityAnswer {
+	answer := playabilityAnswer{Versions: make([]playableVersionAnswer, 0, len(versions))}
+	for _, version := range versions {
+		canPlay, known := playable[version.ID]
+		if !known {
+			continue
 		}
-		answers[versionID] = answer
+		here := playableHereAnswer{Playable: canPlay}
+		if !canPlay {
+			here.Reason = string(playback.DeviceCannotPlay)
+			here.Action = server.reasons[here.Reason].Action
+		}
+		answer.Versions = append(answer.Versions, playableVersionAnswer{ID: version.ID, PlayableHere: here})
 	}
-	return answers
-}
-
-// deviceQueryOf reads the request's declared device, if getTitle was given one.
-func deviceQueryOf(request *http.Request) (playback.Device, bool) {
-	return deviceQuery(request.URL.RawQuery)
+	return answer
 }
