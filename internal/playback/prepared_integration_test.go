@@ -3,8 +3,10 @@
 package playback_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -45,7 +47,7 @@ func TestPreparedRenditionsPlayWithNoWorkerFromTheirStoredSegments(t *testing.T)
 		"Tall Lantern (2004).mp4":  uhd(t, "teal", 9, false),
 		"Far Meadow (2004).mp4":    uhd(t, "maroon", 9, true),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	servertest.WaitUntil(t, "the films' renditions to be prepared", func() bool {
+	waitFor(t, "the films' renditions to be prepared", func() bool {
 		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
 	})
 	deploy.worker.Terminate()
@@ -142,7 +144,7 @@ func TestPreparedRenditionsServeSafariAndAndroidTVWithTruthfulSound(t *testing.T
 		"Silver Glen (2004).mp4":  hdrWithAudio(t, "teal", 9, "eac3", 6),
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	servertest.WaitUntil(t, "all three surround HDR films and every in-file audio track to be prepared", func() bool {
+	waitFor(t, "all three surround HDR films and every in-file audio track to be prepared", func() bool {
 		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 5
 	})
 	// Stop the worker completely: any cache miss that falls back to a live re-encode fails Play immediately.
@@ -282,7 +284,7 @@ func TestExplicitAlternateAudioPickUsesPreparedRenditionWhileDefaultPlaybackOccu
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	servertest.WaitUntil(t, "every in-file audio track to be prepared", func() bool {
+	waitFor(t, "every in-file audio track to be prepared", func() bool {
 		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
 	})
 	// Restart the one worker paced, so the default playback's live job stays running while the alternate pick plays.
@@ -393,7 +395,7 @@ func TestExplicitAlternateAudioPickWithoutItsRenditionFailsClosed(t *testing.T) 
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	servertest.WaitUntil(t, "every in-file audio track to be prepared", func() bool {
+	waitFor(t, "every in-file audio track to be prepared", func() bool {
 		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
 	})
 	titleID := deploy.filmID("Copper Ridge")
@@ -447,4 +449,171 @@ func TestExplicitAlternateAudioPickWithoutItsRenditionFailsClosed(t *testing.T) 
 	deploy.wantLogged("a Play was refused", map[string]any{
 		"title": titleID, "version": film.ID, "reason": "machines-busy", "cause": "every worker is busy",
 	})
+}
+
+// An explicit non-default in-file audio pick whose own prepared rendition does not exist yet offers and makes that
+// track's 1080p SDR rendition during Play, plans and promotes it with the picked track, and a later Play reuses it
+// with no new job.
+func TestExplicitAlternateAudioPickMakesAndReusesPreparedRenditionOnDemand(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
+	}, onDemandOptions(3)...)
+	optInOnDemand(deploy)
+	titleID := deploy.filmID("Copper Ridge")
+	frenchID := frenchAudioTrack(t, deploy.onlyVersion(titleID))
+	// hdrWithCompatAndDub holds video on stream 0, English FLAC on 1, English AC-3 on 2 and French AAC on 3.
+	const frenchIndex = 3
+	request := map[string]any{"titleId": titleID, "audioTrackId": frenchID, "device": mp4Browser()}
+
+	var first struct {
+		converted
+		SelectedAudioTrackID string `json:"selectedAudioTrackId"`
+	}
+	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &first)
+	if first.SelectedAudioTrackID != frenchID {
+		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", first.SelectedAudioTrackID, frenchID)
+	}
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
+		ON j.spec_hash = p.plan->'streams'->'p'->>'hash'
+		WHERE p.id = $1::uuid
+			AND (p.plan->'streams'->'p'->'spec'->>'Prepared')::boolean
+			AND (p.plan->'streams'->'p'->'spec'->>'AudioIndex')::int = $2
+			AND (j.spec->>'Prepared')::boolean
+			AND (j.spec->>'AudioIndex')::int = $2
+			AND NOT j.prepare AND NOT j.helper`, first.ID, frenchIndex); n != 1 {
+		t.Fatalf("Play did not plan and start one on-demand prepared job for the French track: %d", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE ready_at IS NULL AND kept_at > now() - interval '1 minute'`); n != 1 {
+		t.Fatal("Play did not start an unready prepared rendition row for the picked track")
+	}
+	whole := deploy.whole(first.converted)
+	if got := probed(t, whole, "v:0", "stream=codec_name,width,height"); got != "h264,1920,1080" {
+		t.Errorf("the rendition's picture is %q, want h264,1920,1080", got)
+	}
+	if got := probed(t, whole, "v:0", "stream=color_transfer"); strings.Contains(got, "smpte2084") {
+		t.Errorf("the rendition is still in PQ: %q", got)
+	}
+	if got := probed(t, whole, "a:0", "stream=codec_name,channels"); got != "aac,2" {
+		t.Errorf("the rendition's sound is %q, want aac,2", got)
+	}
+	// The French tone has 880 cycles/s; the default English tone has 440.
+	if crossings := soundCrossings(t, whole); crossings < 700 {
+		t.Errorf("the rendition played the wrong tone: %d positive crossings in one second", crossings)
+	}
+	servertest.WaitUntil(t, "the completed French rendition to be promoted", func() bool {
+		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
+	})
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions r JOIN transcode_jobs j ON j.spec_hash = r.spec_hash
+		WHERE r.made = r.segments AND r.generation = 0 AND r.evicted_at IS NULL AND r.attempts = 0
+			AND r.kept_at > now() - interval '1 minute'
+			AND NOT j.prepare AND NOT j.helper
+			AND (j.spec->>'Prepared')::boolean AND (j.spec->>'AudioIndex')::int = $1`, frenchIndex); n != 1 {
+		t.Fatal("the completed output was not promoted as the picked track's rendition")
+	}
+
+	jobs := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare")
+	var second struct {
+		converted
+		SelectedAudioTrackID string `json:"selectedAudioTrackId"`
+	}
+	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &second)
+	if second.SelectedAudioTrackID != frenchID {
+		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", second.SelectedAudioTrackID, frenchID)
+	}
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN prepared_renditions r ON r.spec_hash = p.plan->'streams'->'p'->>'hash'
+		WHERE p.id = $1::uuid AND (p.plan->'streams'->'p'->'spec'->>'Prepared')::boolean
+			AND (p.plan->'streams'->'p'->'spec'->>'AudioIndex')::int = $2
+			AND r.ready_at IS NOT NULL`, second.ID, frenchIndex); n != 1 {
+		t.Fatal("the next Play did not select the promoted rendition of the picked track")
+	}
+	if got := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare"); got != jobs {
+		t.Fatalf("the next Play asked for %d jobs where the rendition was already made", got-jobs)
+	}
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '10 seconds'`); n != 1 {
+		t.Fatal("the next Play did not refresh the rendition's keep")
+	}
+}
+
+// On a worker too slow for the picked track's prepared spec, an explicit non-default in-file audio pick falls back to
+// the ordinary live conversion with the picked track and its sound, and writes no prepared row.
+func TestExplicitAlternateAudioPickOnSlowWorkerStreamsLiveWithPickedTrack(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
+	}, onDemandOptions(2.2)...)
+	optInOnDemand(deploy)
+	titleID := deploy.filmID("Copper Ridge")
+	frenchID := frenchAudioTrack(t, deploy.onlyVersion(titleID))
+	const frenchIndex = 3
+
+	var got struct {
+		converted
+		SelectedAudioTrackID string `json:"selectedAudioTrackId"`
+		How                  struct {
+			Sound struct {
+				Sent         string `json:"sent"`
+				Codec        string `json:"codec"`
+				Channels     int    `json:"channels"`
+				FilmCodec    string `json:"filmCodec"`
+				FilmChannels int    `json:"filmChannels"`
+			} `json:"sound"`
+			Why []string `json:"why"`
+		} `json:"how"`
+		Audio []struct {
+			TrackID  string `json:"trackId"`
+			Delivery string `json:"delivery"`
+		} `json:"audio"`
+	}
+	previous := slog.Default()
+	var captured bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&captured, nil)))
+	played := deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "audioTrackId": frenchID, "device": mp4Browser(),
+	})
+	slog.SetDefault(previous)
+	deploy.decode(played, http.StatusCreated, &got)
+	if got.SelectedAudioTrackID != frenchID {
+		t.Errorf("selectedAudioTrackId = %q, want the explicit French track %q", got.SelectedAudioTrackID, frenchID)
+	}
+	if !strings.Contains(captured.String(), `"msg":"no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion"`) {
+		t.Fatalf("Play did not try the picked track's prepared spec and fall back from the slow worker:\n%s", captured.String())
+	}
+	if n := deploy.count(`SELECT count(*) FROM playbacks p JOIN transcode_jobs j
+		ON j.spec_hash = p.plan->'streams'->'p'->>'hash'
+		WHERE p.id = $1::uuid
+			AND NOT COALESCE((p.plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)
+			AND (p.plan->'streams'->'p'->'spec'->>'AudioIndex')::int = $2
+			AND NOT COALESCE((j.spec->>'Prepared')::boolean, false)
+			AND (j.spec->>'AudioIndex')::int = $2
+			AND NOT j.prepare AND NOT j.helper`, got.ID, frenchIndex); n != 1 {
+		t.Fatalf("Play did not fall back to one live job carrying the French track: %d", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare AND (spec->>'Prepared')::boolean`); n != 0 {
+		t.Fatalf("a slow worker started %d prepared jobs", n)
+	}
+	if n := deploy.count("SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("the slow-worker fallback wrote %d prepared rows", n)
+	}
+	s := got.How.Sound
+	if s.Sent != "as-it-is" || s.Codec != "aac" || s.Channels != 2 || s.FilmCodec != "aac" || s.FilmChannels != 2 {
+		t.Errorf("French pick sound = %+v, want the French stereo AAC as it is", s)
+	}
+	if slices.Contains(got.How.Why, "fewer-channels") || slices.Contains(got.How.Why, "sound-not-played") {
+		t.Errorf("French pick why = %v, want neither fewer-channels nor sound-not-played", got.How.Why)
+	}
+	var frenchInStream bool
+	for _, track := range got.Audio {
+		if track.TrackID == frenchID && track.Delivery == "in-stream" {
+			frenchInStream = true
+		}
+	}
+	if !frenchInStream {
+		t.Errorf("French pick audio tracks = %+v, want the French track in-stream", got.Audio)
+	}
+	whole := deploy.whole(got.converted)
+	if codec := probed(t, whole, "a:0", "stream=codec_name,channels"); codec != "aac,2" {
+		t.Errorf("French pick actual audio stream is %q, want aac,2", codec)
+	}
+	if crossings := soundCrossings(t, whole); crossings < 700 {
+		t.Errorf("French pick played the wrong tone: %d positive crossings in one second", crossings)
+	}
 }
