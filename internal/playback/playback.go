@@ -107,6 +107,12 @@ type Service struct {
 	// WorkerAlive replaces the check for a worker that can deliver a WebVTT
 	// link; nil uses transcode.WorkerAlive against Pool.
 	WorkerAlive func(context.Context) (bool, error)
+	// Prepare names the films locations whose renditions Play may make on demand when none is whole; empty means none
+	// is opted in. Budget is the shared made-store budget a rendition must fit; zero means no room. Both are read from
+	// the same config workers use (cfg.Prepared and cfg.MadeBudget), so an unready rendition asks for exactly the spec
+	// the preparer would make and is promoted into the same row.
+	Prepare []string
+	Budget  int64
 	// JoinWait bounds a wait for capacity known to be joining; zero uses
 	// joinWait. JoinTicks is the clock that wait polls on; nil uses a ticker at
 	// joinPoll.

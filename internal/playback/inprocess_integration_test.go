@@ -253,6 +253,8 @@ func (deploy *rig) startAPIInProcess() string {
 		Silence:      silence,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
 		StoreFailing: storeFailing,
+		Prepare:      cfg.Prepared(),
+		Budget:       cfg.MadeBudget,
 		JoinWait:     deploy.opts.joinWait,
 		JoinTicks:    deploy.opts.joinTicks,
 		Log:          log,
@@ -352,6 +354,8 @@ func (deploy *rig) startStreamInProcess() string {
 		Making:       jobs,
 		Hold:         segmentHold,
 		StoreFailing: storeFailing,
+		Prepare:      cfg.Prepared(),
+		Budget:       cfg.MadeBudget,
 		Log:          log,
 	}
 	server, err := contract.New(&contract.Dependencies{

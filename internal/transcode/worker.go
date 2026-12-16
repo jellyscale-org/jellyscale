@@ -694,7 +694,10 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 			log.Error("remembering a film's failure failed", "error", err)
 		}
 	}
-	if job.Prepare && state == "failed" {
+	// A failed on-demand prepared job counts toward its rendition's attempts just as a background prepare job does,
+	// so repeated viewer failures stop the preparer retrying a film its file has not changed. Cancelled and stalled
+	// work never reaches this branch and never counts.
+	if state == "failed" && (job.Prepare || job.Spec.Prepared) {
 		w.preparationFailed(finish, job, reason, log)
 	}
 	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
@@ -1717,8 +1720,19 @@ func (w *Worker) upload(ctx context.Context, job claimed, n int, name string) er
 func (w *Worker) recordSegment(ctx context.Context, job claimed, n int) (bool, error) {
 	tag, err := w.Pool.Exec(ctx, `UPDATE transcode_jobs SET next_segment = $2
 		WHERE id = $1 AND worker = $3 AND state = 'running'`, job.ID, n+1, w.ID)
-	if err == nil && job.Prepare && tag.RowsAffected() > 0 {
-		err = recordPrepared(ctx, w.Pool, job, n)
+	if err == nil && tag.RowsAffected() > 0 {
+		if job.Prepare {
+			err = recordPrepared(ctx, w.Pool, job, n)
+		} else if job.Spec.Prepared {
+			// Only the last segment can complete a contiguous run from 0. A prepared job Play started on demand is
+			// an ordinary viewer job, so it promotes here; a failed promotion leaves the row unready for the preparer.
+			segments := playback.EncodedLayout(job.Spec.LengthMs * (ticksPerSecond / 1000)).Count()
+			if n == segments-1 {
+				if promoteErr := promotePrepared(ctx, w.Pool, job, segments); promoteErr != nil {
+					w.Log.Warn("promoting a rendition made during playback failed; the preparer finishes it on a later pass", "error", promoteErr)
+				}
+			}
+		}
 	}
 	if db.IsAway(err) || abortedForAnother(err) {
 		return false, fmt.Errorf("%w: recording the segment: %v", errWaiting, err)

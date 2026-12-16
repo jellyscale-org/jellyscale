@@ -112,6 +112,117 @@ func PreparedWhole(ctx context.Context, q interface {
 	return whole, err
 }
 
+// preparedCeiling is the conservative size a rendition may occupy: its declared bitrate over its whole length.
+func preparedCeiling(made playback.Spec) int64 {
+	return (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000
+}
+
+// RoomForPrepared says whether the made store can hold one more rendition of made at its bitrate ceiling beside what
+// it holds now. Play asks before starting a rendition on demand, and the preparer asks before queueing one, so the two
+// paths share one ceiling. held is the bytes the last sweep listed, for the operator's log.
+func RoomForPrepared(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, budget int64, made playback.Spec) (fits bool, held int64, err error) {
+	if budget <= 0 {
+		return false, 0, nil
+	}
+	if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held); err != nil {
+		return false, 0, err
+	}
+	return held+preparedCeiling(made) <= budget, held, nil
+}
+
+// TrackPrepared records that Play is making this rendition on demand. It starts or refreshes an unready row's keep so
+// partial work is not aged out while watched, clears a budget or expiry tombstone on genuine demand, and leaves a whole
+// rendition of the current generation alone. A changed file has another hash and another row.
+func TrackPrepared(ctx context.Context, pool *pgxpool.Pool, hash, source string, segments int) error {
+	_, err := pool.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, kept_at)
+		VALUES ($1, $2, `+currentGeneration("$1")+`, $3, now())
+		ON CONFLICT (spec_hash) DO UPDATE SET
+			kept_at = now(),
+			segments = EXCLUDED.segments,
+			generation = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN EXCLUDED.generation ELSE prepared_renditions.generation END,
+			made = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.made END,
+			ready_at = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.ready_at END,
+			evicted_at = NULL,
+			attempts = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.attempts END,
+			error = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.error END
+		WHERE prepared_renditions.ready_at IS NULL OR prepared_renditions.generation <> EXCLUDED.generation`,
+		hash, source, segments)
+	return err
+}
+
+// promotePrepared marks a whole rendition made during Play ready, under the spec's lock so a sweep cannot evict it in
+// between the check and the write. Only the job's own current generation counts, and only a contiguous stored run from
+// segment 0 to the film's end: a resume that reaches the end is partial on its own, a failed or cancelled job has no
+// complete run, and an ordinary conversion never has Prepared set. The row it writes is a normal prepared row, so the
+// 30-day keep, budget eviction and Play selection all apply unchanged.
+func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segments int) error {
+	if !job.Spec.Prepared {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
+			return err
+		}
+		var generation int
+		if err := tx.QueryRow(ctx, "SELECT "+currentGeneration("$1"), job.Hash).Scan(&generation); err != nil {
+			return err
+		}
+		if job.Generation != generation {
+			return nil
+		}
+		rows, err := tx.Query(ctx, `SELECT start_segment, next_segment FROM transcode_jobs
+			WHERE spec_hash = $1 AND generation = $2 AND next_segment > start_segment`, job.Hash, generation)
+		if err != nil {
+			return err
+		}
+		type piece struct{ start, next int }
+		var pieces []piece
+		for rows.Next() {
+			var at piece
+			if err := rows.Scan(&at.start, &at.next); err != nil {
+				rows.Close()
+				return err
+			}
+			pieces = append(pieces, at)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		end := 0
+		for {
+			extended := false
+			for _, at := range pieces {
+				if at.start <= end && end < at.next {
+					end = at.next
+					extended = true
+				}
+			}
+			if !extended {
+				break
+			}
+		}
+		if end < segments {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, $3, $4, $4, now(), now())
+			ON CONFLICT (spec_hash) DO UPDATE SET
+				segments = EXCLUDED.segments,
+				generation = EXCLUDED.generation,
+				made = EXCLUDED.made,
+				ready_at = now(),
+				kept_at = now(),
+				evicted_at = NULL,
+				attempts = 0,
+				error = NULL`, job.Hash, job.Spec.Source, generation, segments)
+		return err
+	})
+}
+
 // recordPrepared moves the rendition on past segment n, which the job has stored and recorded, and marks it made
 // whole at its last segment. Only the next segment after those made without a gap counts.
 func recordPrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, n int) error {
@@ -248,13 +359,13 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 	hash := made.Hash()
 	layout := playback.EncodedLayout(made.LengthMs * 10_000)
 	segments := layout.Count()
-	var held int64
-	if err := w.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held); err != nil {
+	fits, held, err := RoomForPrepared(ctx, w.Pool, w.Budget, made)
+	if err != nil {
 		return prepareWait, err
 	}
-	if ceiling := (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000; held+ceiling > w.Budget {
+	if !fits {
 		w.Log.Warn("a 1080p rendition is not prepared: the made location's budget has no room for it; renditions behind it wait until room frees",
-			"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", ceiling, "budget", w.Budget, "due_waiting_behind", waitingBehind)
+			"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_waiting_behind", waitingBehind)
 		return prepareWait, nil
 	}
 	priced, err := capOf(made)

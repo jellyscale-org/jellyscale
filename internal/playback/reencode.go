@@ -90,13 +90,15 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	made = made.Framed(width, height, level, picture.Codec)
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
-	prepared, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, capWidth)
+	option, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, capWidth)
 	if err != nil {
 		return nil, err
 	}
+	prepared := option.whole
 	if prepared {
-		// The prepared rendition always carries the default audio track (copied if stereo AAC, else converted to stereo
-		// AAC); report that track and its actual sound rather than a compatibility track soundToSend may have picked.
+		// The whole prepared rendition always carries the default audio track (copied if stereo AAC, else converted to
+		// stereo AAC); report that track and its actual sound rather than a compatibility track soundToSend may have
+		// picked. An on-demand candidate derives its own sound below, leaving the live fallback's sound untouched.
 		sound, hasSound = picks.sound(version)
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
@@ -130,21 +132,54 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
 		"level", level, "cap_box_height", capHeight, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
-		"prepared", prepared)
+		"prepared", prepared, "on_demand", option.offered)
+	pictureWhy := slices.Clone(converted.why)
 	if !hasSound {
 		converted.sound = SoundSent{Sent: "as-it-is"}
-		return converted, nil
+	} else {
+		converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
+		converted.why = soundWhy(converted.why, sound, made.AudioCopy, converted.sound, capWidth, prepared, device, version)
 	}
-	converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
-	if made.AudioCopy == "" {
-		if (capWidth == 0 && !prepared) || device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
-			converted.why = append(converted.why, "sound-not-played")
+	if option.offered {
+		// Play makes the prepared spec itself while the viewer watches. Its plan and answer report that spec and the
+		// default track's stereo AAC; the live conversion stays as the fallback a slow worker forces us to use.
+		candidate := *converted
+		candidate.made = option.onDemand
+		candidate.variant = spec.StreamInf(option.onDemand, source)
+		candidate.prepared = false
+		candidate.why = slices.Clone(pictureWhy)
+		candidate.sound, candidate.soundID = SoundSent{Sent: "as-it-is"}, ""
+		if defaultSound, has := picks.sound(version); has {
+			candidate.sound = soundSentOf(defaultSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
+			candidate.soundID = defaultSound.ID
+			candidate.why = soundWhy(candidate.why, defaultSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
 		}
-	}
-	if converted.sound.Channels < sound.Channels {
-		converted.why = append(converted.why, "fewer-channels")
+		converted.onDemand = &candidate
 	}
 	return converted, nil
+}
+
+// soundWhy is the sound part of a conversion's why: a converted default whose own sound the player cannot have, and
+// fewer channels than the film carried. A prepared rendition is not said to have "unplayed" sound merely for being
+// converted: its stereo AAC is what the selected device asked for.
+func soundWhy(why []string, sound collection.Track, audioCopy string, sent SoundSent, capWidth int, prepared bool, device Device, version collection.Version) []string {
+	if audioCopy == "" {
+		if (capWidth == 0 && !prepared) || device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
+			why = append(why, "sound-not-played")
+		}
+	}
+	if sent.Channels < sound.Channels {
+		why = append(why, "fewer-channels")
+	}
+	return why
+}
+
+// preparedOption is how a version's prepared rendition plays: a whole current one selected, an eligible but unready
+// one Play makes on demand while the viewer watches, or neither.
+type preparedOption struct {
+	whole    bool
+	onDemand spec.Spec
+	offered  bool
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
@@ -152,24 +187,26 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 // AAC over HLS. A device that would otherwise copy AC-3 or E-AC-3 (such as Safari or Android TV) still selects the
 // prepared stereo-AAC rendition rather than falling back to a live re-encode, and how.sound reports stereo AAC
 // truthfully. Only a rendition made whole from the copy's current version is selected, and selecting it keeps it 30
-// days more.
-func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (bool, error) {
+// days more. A version that is eligible but not whole is offered as an on-demand job only when its location opted in
+// and the shared made budget has room; Play then makes the rendition itself and promotes it once complete.
+func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (preparedOption, error) {
+	var option preparedOption
 	if capWidth > 0 {
-		return false, nil // A cap is a rate ceiling the rendition was not made under.
+		return option, nil // A cap is a rate ceiling the rendition was not made under.
 	}
 	rendition, ok := transcode.PreparedSpec(version.ID, found, lengthTicks, measured)
 	if !ok {
-		return false, nil
+		return option, nil
 	}
 	if picks.audio.ID != "" && picks.audioIndex != rendition.AudioIndex {
-		return false, nil // An explicit pick of another track keeps its own live re-encode.
+		return option, nil // An explicit pick of another track keeps its own live re-encode.
 	}
 	if rendition.AudioIndex >= 0 {
 		if !device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
-			return false, nil
+			return option, nil
 		}
 		if defaultTrack, ok := picks.sound(version); ok && rendition.AudioCopy != "" && device.cannot(version.ID, defaultTrack.ID) {
-			return false, nil
+			return option, nil
 		}
 	}
 	asked := *made
@@ -180,13 +217,28 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	asked.AudioEncode = rendition.AudioEncode
 	asked.AudioEncodeChannels = rendition.AudioEncodeChannels
 	if asked.Hash() != rendition.Hash() {
-		return false, nil
+		return option, nil
 	}
 	selected, err := transcode.SelectPrepared(ctx, service.Pool, rendition.Hash())
+	if err != nil {
+		return option, err
+	}
 	if selected {
 		*made = rendition
+		option.whole = true
+		return option, nil
 	}
-	return selected, err
+	if !slices.Contains(service.Prepare, found.Location) {
+		return option, nil
+	}
+	fits, _, err := transcode.RoomForPrepared(ctx, service.Pool, service.Budget, rendition)
+	if err != nil {
+		return option, err
+	}
+	if fits {
+		option.onDemand, option.offered = rendition, true
+	}
+	return option, nil
 }
 
 // reencodeHistory says whether this device may be sent a re-encode of the

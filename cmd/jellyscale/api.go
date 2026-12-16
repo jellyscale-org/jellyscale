@@ -79,6 +79,7 @@ func runAPI(args []string) {
 	}
 	dependencies.People = signIns
 	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(),
+		Prepare: cfg.Prepared(), Budget: cfg.MadeBudget,
 		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}, StoreFailing: playback.StoreFailing}
 	dependencies.Playback = playbacks
 
