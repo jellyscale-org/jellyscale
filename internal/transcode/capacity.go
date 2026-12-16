@@ -497,6 +497,9 @@ type Admission struct {
 	// JobID is the live or newly reserved job's ID when Delivery is
 	// DeliveryInProgress or DeliveryNew.
 	JobID int64
+	// Joining says this refusal has no placement now but capacity is known to
+	// be joining, so a bounded wait may change the answer.
+	Joining bool
 }
 
 // Machine is one worker's capacity now and what it started from, in reference cores.

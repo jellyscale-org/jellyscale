@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/pocketid"
@@ -67,6 +68,7 @@ type rig struct {
 	streams       []string             // Each stream replica's own address, in the order they started.
 	outputs       []*servertest.Output // What every subprocess role wrote.
 	inProcessLogs []*syncLogBuffer     // What every in-process role logged.
+	apiService    *playbacks.Service   // The in-process api's Playback service, for tests that need its own context.
 	opts          rigOptions
 	pacedRate     string
 	// credential is the first phone's, signed in when the rig starts.

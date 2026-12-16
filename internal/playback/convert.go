@@ -310,8 +310,8 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // conversion alongside onAdmit, and says why not as the viewer is told it and
 // as the operator's log tells it. fromMs, on the version's clock, is where the
 // playback starts: a live job covering that start is joined, and any other
-// reserves room of its own.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx) error) (string, Refusal, cause, error) {
+// reserves room of its own. join is the one wait shared by this Play decision.
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx) error, join *joinBudget) (string, Refusal, cause, error) {
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
 		if err := pgx.BeginFunc(ctx, service.Pool, onAdmit); err != nil {
@@ -325,18 +325,21 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 	}
 	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
-	admission, err := service.Making.Reserve(ctx, transcode.Reservation{
-		Spec:     converted.made,
-		Start:    start,
-		Segments: converted.layout.Count(),
-		Viewer: transcode.Viewer{
-			PlaySessionID: playbackID,
-			UserID:        who.ProfileID,
-			DeviceID:      playbackID,
-			Item:          converted.made.Item,
-		},
-		UserID: who.ProfileID,
-	}, onAdmit)
+	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) {
+		return service.Making.Reserve(ctx, transcode.Reservation{
+			Spec:     converted.made,
+			Start:    start,
+			Segments: converted.layout.Count(),
+			Viewer: transcode.Viewer{
+				PlaySessionID: playbackID,
+				UserID:        who.ProfileID,
+				DeviceID:      playbackID,
+				Item:          converted.made.Item,
+			},
+			UserID:     who.ProfileID,
+			GraceUntil: join.grace,
+		}, onAdmit)
+	})
 	if err != nil {
 		return "", "", cause{}, err
 	}
@@ -346,29 +349,79 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		}
 		return admission.Delivery, "", cause{}, nil
 	}
-	why := admissionCause(admission.Reason)
+	logAdmission(admission, service.Making.SegmentsURI)
+	return "", admissionRefusal(admission), admissionWhy(admission), nil
+}
+
+// admissionWhy is why the operator's log says Making refused. A refusal the
+// joining capacity itself makes temporary names the join, not a permanent lack
+// of workers, speed or budget.
+func admissionWhy(admission transcode.Admission) cause {
+	switch admission.Reason {
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHoldsIt,
+		spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			return capacityJoining
+		}
+	}
+	return admissionCause(admission.Reason)
+}
+
+// admissionRefusal is the reason Play gives for Making's answer. A refusal with
+// capacity known to be joining is machines-busy with Retry-After, not
+// cannot-convert-now: the cluster can make the film, just not at this instant.
+// No current placement, whether for want of speed or a budget no worker has,
+// is permanent while real capacity joins; the joining worker's figures are not
+// known yet. Such a refusal is not waited on, only answered as temporary.
+func admissionRefusal(admission transcode.Admission) Refusal {
+	switch admission.Reason {
+	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
+		return MachinesBusy
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			return MachinesBusy
+		}
+	case spec.NoWorkerHoldsIt:
+		if admission.Joining {
+			return MachinesBusy
+		}
+		return MachinesTooSlow
+	}
+	return CannotConvertNow
+}
+
+// logAdmission writes what Making found of a refused conversion.
+func logAdmission(admission transcode.Admission, segmentsURI string) {
 	switch admission.Reason {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
 			"memory", admission.Memory, "scratch", admission.Scratch)
-		return "", MachinesBusy, why, nil
+		return
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+			return
+		}
 	case spec.NoWorkerHoldsIt:
+		if admission.Joining {
+			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+			return
+		}
 		// No worker could hold it alone, and no pair together for a shareable
 		// re-encode, even with nothing else on them: waiting for room would not
 		// help.
 		slog.Warn("a conversion was refused: no machine is fast enough to make it as fast as it is watched",
 			"reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines, "memory", admission.Memory, "scratch", admission.Scratch, "why", admission.Text)
-		return "", MachinesTooSlow, why, nil
+		return
 	case spec.StoreCannotKeepUp:
 		slog.Warn("a conversion was refused: the made location could not keep up with its last playback",
-			"reason", admission.Reason, "made_location", service.Making.SegmentsURI, "why", admission.Text)
-		return "", CannotConvertNow, why, nil
+			"reason", admission.Reason, "made_location", segmentsURI, "why", admission.Text)
+		return
 	case spec.RememberedFailure:
 		// Neither the film's own failure nor a worker's fault: Making remembers neither here.
 		slog.Warn("a conversion was refused for a while: its last attempt failed, and neither the film nor a worker was found at fault",
 			"reason", admission.Reason, "why", admission.Text)
-		return "", CannotConvertNow, why, nil
+		return
 	}
 	slog.Warn("a conversion was refused: no worker can make it", "reason", admission.Reason, "why", admission.Text)
-	return "", CannotConvertNow, why, nil
 }

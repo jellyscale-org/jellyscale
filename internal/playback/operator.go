@@ -25,6 +25,7 @@ type cause struct{ why, fix string }
 var (
 	noRoleConverts     = cause{"this role was asked for a conversion it can't start", "run a worker beside the api role"}
 	workersBusy        = cause{"every worker is busy", "add conversion capacity: another worker, or more cores for one"}
+	capacityJoining    = cause{"the conversion's capacity is still joining", "wait for the worker, or add another"}
 	tooSlow            = cause{"no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
 	storeSlow          = cause{"the made location could not keep up", "restore the made location, or give it more throughput"}
 	lastFailed         = cause{"its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
