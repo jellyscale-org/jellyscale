@@ -238,7 +238,7 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 		streamStart = *playing.StreamStartMs
 	}
 	position := streamStart + max(made-4_000, 0)
-	deploy.sql(`UPDATE playbacks SET position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
+	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
 
 	wantRefused(t, "report ending a conversion behind from its first span",
 		deploy.report(deploy.credential, playing.ID, position), http.StatusGone, "conversion-stopped", "play-again")
@@ -337,7 +337,7 @@ func (deploy *rig) stoppedWithAhead(playing converted, aheadMs int64) int64 {
 	if position < streamStart {
 		deploy.t.Fatalf("made %d ms, want at least %d ms ahead of the start", deploy.madeMsOf(playing.ID), aheadMs)
 	}
-	deploy.sql(`UPDATE playbacks SET position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
+	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
 	return position
 }
 

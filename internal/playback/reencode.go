@@ -252,7 +252,7 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 func (service *Service) reencodeHistory(ctx context.Context, deviceID, versionID string) (bool, error) {
 	var reencoded, progressed bool
 	err := service.Pool.QueryRow(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
-			COALESCE(position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000
+			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000
 		FROM playbacks WHERE device_id = $1::uuid AND version_id = $2::uuid
 			AND started_at > now() - interval '7 days'
 		ORDER BY started_at DESC, id DESC LIMIT 1`, deviceID, versionID).Scan(&reencoded, &progressed)
