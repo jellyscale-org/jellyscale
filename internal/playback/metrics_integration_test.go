@@ -89,7 +89,7 @@ func TestActivePlaybacksAreGaugedByStateAndDelivery(t *testing.T) {
 		plan   string
 		paused bool
 	}{
-		{`{}`, false}, {`{}`, true},
+		{`{}`, false}, {`{"delivery":""}`, true},
 		{`{"delivery":"hls","reencoded":false}`, false}, {`{"delivery":"hls","reencoded":false}`, true},
 		{`{"delivery":"hls","reencoded":true}`, false}, {`{"delivery":"hls","reencoded":true}`, true},
 	}

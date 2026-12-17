@@ -207,11 +207,11 @@ var (
 	queueDesc        = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
 	gpuProfileDesc   = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker found usable at start (h264, hevc, hevc10); none for a worker that found no usable render device. A profile that fails a job is no longer reported.", []string{"profile"}, nil)
 	// Budgets and what this worker's running jobs hold of them, in bytes.
-	memoryBudgetDesc  = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes; 0 holds nothing.", nil, nil)
+	memoryBudgetDesc  = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes, after subtracting the reserve its slotted jobs keep; 0 holds nothing.", nil, nil)
 	memoryBusyDesc    = prometheus.NewDesc("jellyscale_transcode_memory_busy_bytes", "Bytes of this worker's memory budget the jobs it runs hold. The same figure admission counts.", nil, nil)
 	scratchBudgetDesc = prometheus.NewDesc("jellyscale_transcode_scratch_budget_bytes", "This worker's scratch budget for transcodes, in bytes; 0 holds nothing.", nil, nil)
 	scratchBusyDesc   = prometheus.NewDesc("jellyscale_transcode_scratch_busy_bytes", "Bytes of this worker's scratch budget the jobs it runs hold. The same figure admission counts.", nil, nil)
-	storeBudgetDesc   = prometheus.NewDesc("jellyscale_transcode_store_budget_bytes", "The made location's storage budget, in bytes, as configured on this worker; 0 when no budget is set.", nil, nil)
+	storeBudgetDesc   = prometheus.NewDesc("jellyscale_transcode_store_budget_bytes", "The made location's configured storage budget, in bytes, the same on every worker: take one, not a sum; 0 when no budget is set.", nil, nil)
 )
 
 func (w *Worker) Describe(chan<- *prometheus.Desc) {}

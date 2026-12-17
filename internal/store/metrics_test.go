@@ -178,3 +178,22 @@ func TestUploadFailuresAreCountedByLocationAndCause(t *testing.T) {
 		t.Errorf("a bad-key Put added %v upload failures, want 1", got)
 	}
 }
+
+// A Put that finds no object failed, rather than being counted as a not_found
+// answer, and is an upload failure.
+func TestPutNotFoundCountsAsFailed(t *testing.T) {
+	loc := "metrics-put-notfound-" + t.Name()
+	failedBefore := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed"))
+	notFoundBefore := counterValue(t, storeRequests.WithLabelValues(loc, "put", "not_found"))
+	uploadBefore := counterValue(t, storeUploadFailures.WithLabelValues(loc, "failed"))
+	countRequest(loc, "put", ErrNotFound)
+	if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed")) - failedBefore; got != 1 {
+		t.Errorf("a not-found Put added %v failed requests, want 1", got)
+	}
+	if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "not_found")) - notFoundBefore; got != 0 {
+		t.Errorf("a not-found Put added %v not_found requests, want 0", got)
+	}
+	if got := counterValue(t, storeUploadFailures.WithLabelValues(loc, "failed")) - uploadBefore; got != 1 {
+		t.Errorf("a not-found Put added %v upload failures, want 1", got)
+	}
+}

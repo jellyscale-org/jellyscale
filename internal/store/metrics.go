@@ -34,7 +34,7 @@ func countRequest(location, operation string, err error) {
 	result := "ok"
 	switch {
 	case err == nil:
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound) && operation != "put":
 		result = "not_found"
 	default:
 		result = "failed"

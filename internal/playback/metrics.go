@@ -40,18 +40,76 @@ func Collectors(pool *pgxpool.Pool, silence time.Duration) []prometheus.Collecto
 }
 
 func countPlayRefusal(r Refusal, why cause) {
-	playRefusals.WithLabelValues(string(r), causeLabel(r, why)).Inc()
+	playRefusals.WithLabelValues(playRefusalReason(r), causeLabel(why)).Inc()
 }
 
 func countPlaybackEnded(r Refusal, why cause) {
-	playbackEnds.WithLabelValues(string(r), causeLabel(r, why)).Inc()
+	playbackEnds.WithLabelValues(playbackEndReason(r), causeLabel(why)).Inc()
 }
 
-func causeLabel(r Refusal, why cause) string {
-	if why.why != "" {
-		return why.why
+// playRefusalReason is the closed reason vocabulary of a refused Play:
+// refusals Service.Start can answer, and unknown for anything else.
+func playRefusalReason(r Refusal) string {
+	switch r {
+	case NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound, TrackNotFound,
+		TrackUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain:
+		return string(r)
 	}
-	return string(r)
+	return "unknown"
+}
+
+// playbackEndReason is the closed reason vocabulary of a playback ended
+// mid-film: what EndBecause and a fall-behind end use, and unknown for anything else.
+func playbackEndReason(r Refusal) string {
+	switch r {
+	case ConversionStopped, FilmChanged, FilmGone:
+		return string(r)
+	}
+	return "unknown"
+}
+
+// causeLabel is the closed cause vocabulary of playback counters: the cause's
+// stable identifier, or other when it has none this release publishes.
+func causeLabel(why cause) string {
+	if _, ok := causeCodes[why.code]; ok {
+		return why.code
+	}
+	return "other"
+}
+
+var causeCodes = map[string]struct{}{
+	"role_cannot_convert":         {},
+	"workers_busy":                {},
+	"capacity_joining":            {},
+	"machines_too_slow":           {},
+	"store_slow":                  {},
+	"last_failed":                 {},
+	"no_worker":                   {},
+	"no_worker_took":              {},
+	"job_failed":                  {},
+	"store_failing":               {},
+	"index_changed":               {},
+	"fell_behind_machine":         {},
+	"fell_behind_store":           {},
+	"database_away":               {},
+	"cap_too_low":                 {},
+	"cap_sound_not_played":        {},
+	"cap_not_reencoded":           {},
+	"lock_wait_expired":           {},
+	"request_wait_ran_out":        {},
+	"timed_out_starting":          {},
+	"workers_memory_busy":         {},
+	"workers_scratch_busy":        {},
+	"no_worker_has_memory":        {},
+	"no_worker_has_scratch":       {},
+	"job_not_priced":              {},
+	"no_worker_of_output_version": {},
+	"transcode_store_mismatch":    {},
+	"no_transcode_store":          {},
+	"admission_other":             {},
+	"film_unreadable":             {},
+	"film_gone":                   {},
+	"film_changed":                {},
 }
 
 // Active reports live playbacks by state and delivery kind at scrape time. A
@@ -74,13 +132,13 @@ func (a Active) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	rows, err := a.Pool.Query(ctx, `SELECT CASE
-			WHEN COALESCE(plan->>'delivery', 'file') = 'file' THEN 'file'
+			WHEN COALESCE(NULLIF(plan->>'delivery', ''), 'file') = 'file' THEN 'file'
 			WHEN COALESCE((plan->>'reencoded')::boolean, false) THEN 'reencoded'
 			ELSE 'converted' END,
 		CASE WHEN paused THEN 'paused' ELSE 'playing' END,
 		count(*)
 		FROM playbacks
-		WHERE ended_at IS NULL AND reported_at > now() - $1::bigint * interval '1 millisecond'
+		WHERE `+liveSQL(1)+`
 		GROUP BY 1, 2`, silence.Milliseconds())
 	if err != nil {
 		return

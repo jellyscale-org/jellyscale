@@ -415,11 +415,15 @@ func endedCounts(t *testing.T, w *Worker) map[string]float64 {
 	out := map[string]float64{}
 	text := scrapeAll(t, w)
 	line := regexp.MustCompile(`(?m)^jellyscale_transcode_jobs_ended_total\{([^}]*)\} (\S+)$`)
-	labels := regexp.MustCompile(`([a-z_]+)="([a-z_]+)"`)
+	label := regexp.MustCompile(`^([a-z_]+)="([a-z_]+)"$`)
 	for _, m := range line.FindAllStringSubmatch(text, -1) {
-		pairs := labels.FindAllStringSubmatch(m[1], -1)
+		parts := strings.Split(m[1], ",")
 		result, cause := "", ""
-		for _, pair := range pairs {
+		for _, part := range parts {
+			pair := label.FindStringSubmatch(part)
+			if pair == nil {
+				t.Fatalf("jellyscale_transcode_jobs_ended_total has an unexpected label %q in {%s}, want result and cause, each a plain word: no job, spec, film, account, device or session in a label", part, m[1])
+			}
 			switch pair[1] {
 			case "result":
 				result = pair[2]
@@ -427,7 +431,7 @@ func endedCounts(t *testing.T, w *Worker) map[string]float64 {
 				cause = pair[2]
 			}
 		}
-		if len(pairs) != 2 || result == "" || cause == "" {
+		if len(parts) != 2 || result == "" || cause == "" {
 			t.Fatalf("jellyscale_transcode_jobs_ended_total has labels %s, want result and cause, each a plain word: no job, spec, film, account, device or session in a label", m[1])
 		}
 		n, _ := strconv.ParseFloat(m[2], 64)

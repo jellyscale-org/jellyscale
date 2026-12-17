@@ -19,33 +19,36 @@ import (
 
 // cause is what the operator's log says of a refused Play or a mid-play end:
 // why, and what the operator can change ("" when the viewer's own action helps).
-type cause struct{ why, fix string }
+// code is its stable short identifier for Prometheus labels.
+type cause struct{ code, why, fix string }
 
 // The causes Making's refusals and a playback's ends are told by.
 var (
-	noRoleConverts     = cause{"this role was asked for a conversion it can't start", "run a worker beside the api role"}
-	workersBusy        = cause{"every worker is busy", "add conversion capacity: another worker, or more cores for one"}
-	capacityJoining    = cause{"the conversion's capacity is still joining", "wait for the worker, or add another"}
-	tooSlow            = cause{"no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
-	storeSlow          = cause{"the made location could not keep up", "restore the made location, or give it more throughput"}
-	lastFailed         = cause{"its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
-	noWorker           = cause{"no worker is running", "start a worker"}
-	noWorkerTook       = cause{"no worker took its job", "start a worker, or add capacity"}
-	jobFailed          = cause{"its job failed", "read the worker's log for the failed job"}
-	storeKeptFailing   = cause{"the made location kept failing", "restore the made location"}
-	indexChanged       = cause{"its film's keyframe index changed", ""}
-	fellBehindMachines = cause{"the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
-	fellBehindStore    = cause{"the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
-	databaseAway       = cause{"the database did not answer within the wait", "restore the database"}
-	capTooLow          = cause{"the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
-	capSoundNotPlayed  = cause{"the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
-	capNotReencoded    = cause{"the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed"}
-	lockWaitExpired    = cause{"a worker's lock was not retaken within the wait", ""}
-	requestWaitRanOut  = cause{"the request's wait ran out", ""}
-	timedOutStarting   = cause{"timed out while starting the playback", ""}
+	noRoleConverts     = cause{"role_cannot_convert", "this role was asked for a conversion it can't start", "run a worker beside the api role"}
+	workersBusy        = cause{"workers_busy", "every worker is busy", "add conversion capacity: another worker, or more cores for one"}
+	capacityJoining    = cause{"capacity_joining", "the conversion's capacity is still joining", "wait for the worker, or add another"}
+	tooSlow            = cause{"machines_too_slow", "no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
+	storeSlow          = cause{"store_slow", "the made location could not keep up", "restore the made location, or give it more throughput"}
+	lastFailed         = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
+	noWorker           = cause{"no_worker", "no worker is running", "start a worker"}
+	noWorkerTook       = cause{"no_worker_took", "no worker took its job", "start a worker, or add capacity"}
+	jobFailed          = cause{"job_failed", "its job failed", "read the worker's log for the failed job"}
+	storeKeptFailing   = cause{"store_failing", "the made location kept failing", "restore the made location"}
+	indexChanged       = cause{"index_changed", "its film's keyframe index changed", ""}
+	fellBehindMachines = cause{"fell_behind_machine", "the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
+	fellBehindStore    = cause{"fell_behind_store", "the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
+	databaseAway       = cause{"database_away", "the database did not answer within the wait", "restore the database"}
+	capTooLow          = cause{"cap_too_low", "the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
+	capSoundNotPlayed  = cause{"cap_sound_not_played", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
+	capNotReencoded    = cause{"cap_not_reencoded", "the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed"}
+	lockWaitExpired    = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
+	requestWaitRanOut  = cause{"request_wait_ran_out", "the request's wait ran out", ""}
+	timedOutStarting   = cause{"timed_out_starting", "timed out while starting the playback", ""}
 )
 
-// admissionCause is why Making refused a conversion, by its reason.
+// admissionCause is why Making refused a conversion, by its reason. A reason
+// not in this list gets a fixed cause: admission reasons are never interpolated
+// into a metric label or log phrase.
 func admissionCause(reason string) cause {
 	switch reason {
 	case spec.NoWorkerWithFreeCores, spec.WorkersAtCopyBound:
@@ -53,15 +56,15 @@ func admissionCause(reason string) cause {
 	case spec.NoWorkerHoldsIt:
 		return tooSlow
 	case spec.NoWorkerWithFreeMemory:
-		return cause{"every worker's memory budget is taken by the conversions it runs", "add a worker, or give one a larger memory limit"}
+		return cause{"workers_memory_busy", "every worker's memory budget is taken by the conversions it runs", "add a worker, or give one a larger memory limit"}
 	case spec.NoWorkerWithFreeScratch:
-		return cause{"every worker's scratch space is taken by the conversions it runs", "add a worker, or give one more free space in its scratch folder"}
+		return cause{"workers_scratch_busy", "every worker's scratch space is taken by the conversions it runs", "add a worker, or give one more free space in its scratch folder"}
 	case spec.NoWorkerHasTheMemory:
-		return cause{"no worker's memory budget holds the conversion, even with nothing else on it", "give a worker a larger memory limit (a 4K conversion needs 1.9 GiB beside 800 MiB the worker keeps)"}
+		return cause{"no_worker_has_memory", "no worker's memory budget holds the conversion, even with nothing else on it", "give a worker a larger memory limit (a 4K conversion needs 1.9 GiB beside 800 MiB the worker keeps)"}
 	case spec.NoWorkerHasTheScratch:
-		return cause{"no worker's scratch space holds the conversion, even with nothing else on it", "give a worker more free space in its scratch folder"}
+		return cause{"no_worker_has_scratch", "no worker's scratch space holds the conversion, even with nothing else on it", "give a worker more free space in its scratch folder"}
 	case spec.JobNotPriced:
-		return cause{"the conversion's memory or scratch can't be priced from what the scan read", "rescan the film"}
+		return cause{"job_not_priced", "the conversion's memory or scratch can't be priced from what the scan read", "rescan the film"}
 	case spec.StoreCannotKeepUp:
 		return storeSlow
 	case spec.RememberedFailure:
@@ -69,24 +72,24 @@ func admissionCause(reason string) cause {
 	case spec.NoWorkerRunning:
 		return noWorker
 	case spec.NoWorkerOfThisOutputVersion:
-		return cause{"no worker runs this replica's version", "finish upgrading the workers"}
+		return cause{"no_worker_of_output_version", "no worker runs this replica's version", "finish upgrading the workers"}
 	case spec.TranscodeStoreMismatch:
-		return cause{"the workers keep made films in another place than this replica", "give the workers and this replica the same made location"}
+		return cause{"transcode_store_mismatch", "the workers keep made films in another place than this replica", "give the workers and this replica the same made location"}
 	case spec.NoTranscodeStore:
-		return cause{"no made location is set", "set a made location"}
+		return cause{"no_transcode_store", "no made location is set", "set a made location"}
 	}
-	return cause{"no worker can make it (" + reason + ")", "read the worker logs"}
+	return cause{"admission_other", "no worker can make it for an admission reason this release does not name", "read the worker logs"}
 }
 
 // causeOf is the cause of a refusal or an end told by its reason alone.
 func causeOf(refusal Refusal) cause {
 	switch refusal {
 	case FilmUnreadable:
-		return cause{"the film's file couldn't be read", "read the scan report, then replace or repair the file"}
+		return cause{"film_unreadable", "the film's file couldn't be read", "read the scan report, then replace or repair the file"}
 	case FilmGone:
-		return cause{"the film's file can no longer be found", "put the file back, or rescan"}
+		return cause{"film_gone", "the film's file can no longer be found", "put the file back, or rescan"}
 	case FilmChanged:
-		return cause{"the film's file was replaced or touched", ""}
+		return cause{"film_changed", "the film's file was replaced or touched", ""}
 	case CannotConvertNow:
 		return noWorker
 	}
