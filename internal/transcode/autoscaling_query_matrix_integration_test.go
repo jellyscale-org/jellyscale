@@ -13,9 +13,12 @@ import (
 // The scaling signal's exact value over the demand the engine admits and the
 // windows it uses. Expected values are the arithmetic of admission semantics
 // (internal/transcode/capacity.go costOf, costFor, shareFraction and the 6 s
-// queue, 10 s node, 60 s warning/refusal windows), not of the query: value is
+// queue, 10 s node, 60 s refusal windows), not of the query: value is
 // 2 + CEIL(demand.cores / AVG(live worker cores)), one worker's worth of cores
-// per warned playback, machine fall-behind or capacity refusal.
+// per machine fall-behind or capacity refusal. A buffered fall-behind warning
+// (playbacks.behind_warned_at, marked only while at least 20 s of film stays
+// ahead) adds nothing: genuine shortfall is the machine-caused fall-behind
+// record a playback that ran dry leaves, and the running job's own cost.
 //
 // Every case runs in one transaction: now() is the transaction's start, so
 // seeding relative to now() and reading the query in the same transaction makes
@@ -95,20 +98,19 @@ func scaleMatrixCases() []scaleMatrixCase {
 		{"running with live lease", 4, []string{matrixNode3, matrixRunning("3.6", "now() + interval '1 second'", matrixEmptySpec)}},
 		{"running with expired lease", 2, []string{matrixNode3, matrixRunning("3.6", expiredLease, matrixEmptySpec)}},
 		{"running at the lease edge", 2, []string{matrixNode3, matrixRunning("3.6", "now()", matrixEmptySpec)}},
-		{"warned playback", 3, []string{matrixNode3, matrixWarned(inside, "NULL")}},
+		// behind_warned_at is set only while at least 20 s of film stays ahead
+		// (internal/playback/conversionlog.go fallingBehind), so a warned
+		// playback is the buffered case: it adds no demand at any age.
+		{"warned playback while film stays ahead", 2, []string{matrixNode3, matrixWarned(inside, "NULL")}},
 		{"ended playback", 2, []string{matrixNode3, matrixWarned(inside, "now()")}},
-		{"warned just inside the 60 s edge", 3, []string{matrixNode3, matrixWarned("now() - interval '60 seconds' + interval '1 millisecond'", "NULL")}},
-		{"warned at the 60 s edge", 2, []string{matrixNode3, matrixWarned("now() - interval '60 seconds'", "NULL")}},
-		{"warned outside window", 2, []string{matrixNode3, matrixWarned(outsideWindow, "NULL")}},
-		// A store-caused running job is the explained, non-machine cause: no extra
-		// worker, but its running cost still stops a scale-down.
+		// Beside a running job the warning still adds nothing: only the job's
+		// running cost counts, whatever its slow cause.
 		{"warned with store-caused job", 3, append([]string{matrixNode3, matrixWarned(inside, "NULL")}, storeJob...)},
-		{"warned with non-store-caused job", 4, []string{matrixNode3, matrixWarned(inside, "NULL"),
+		{"warned with non-store-caused job", 3, []string{matrixNode3, matrixWarned(inside, "NULL"),
 			matrixRunning("0.05", liveLease, matrixEmptySpec), matrixViewer(matrixPlaybackID, "s"), `UPDATE transcode_jobs SET slow_cause = 'machine'`}},
-		{"warned with stale store-caused job", 3, []string{matrixNode3, matrixWarned(inside, "NULL"),
+		{"warned with stale store-caused job", 2, []string{matrixNode3, matrixWarned(inside, "NULL"),
 			matrixRunning("0.05", expiredLease, matrixEmptySpec), matrixViewer(matrixPlaybackID, "s"), `UPDATE transcode_jobs SET slow_cause = 'store'`}},
-		// Another playback's store problem must not explain this playback's warning.
-		{"warned beside another playback's store-caused job", 4, []string{matrixNode3, matrixWarned(inside, "NULL"),
+		{"warned beside another playback's store-caused job", 3, []string{matrixNode3, matrixWarned(inside, "NULL"),
 			matrixViewer(matrixPlaybackID, "s"), matrixViewer("'other-session'", "x"),
 			matrixRunning("0.05", liveLease, matrixEmptySpec), `UPDATE transcode_jobs SET spec_hash = 'x', slow_cause = 'store'`}},
 		{"machine slow generation", 3, []string{matrixNode3, matrixGeneration("machine", inside)}},
@@ -125,7 +127,7 @@ func scaleMatrixCases() []scaleMatrixCase {
 		{"heterogeneous cores with one unit of demand", 3, []string{matrixNode26, matrixGeneration("machine", inside)}},
 		{"no live nodes idle", 2, nil},
 		{"no live nodes with queued demand", 3, []string{matrixQueued("3.6", inside, matrixEmptySpec)}},
-		{"no live nodes with warned playback", 3, []string{matrixWarned(inside, "NULL")}},
+		{"no live nodes with warned playback", 2, []string{matrixWarned(inside, "NULL")}},
 		{"stale node falls back to 4 cores", 3, []string{
 			`INSERT INTO transcode_nodes (id, cores, seen_at) VALUES ('a', 8, now() - interval '11 seconds')`,
 			matrixQueued("3.6", inside, matrixEmptySpec)}},
@@ -139,9 +141,10 @@ func scaleMatrixCases() []scaleMatrixCase {
 		{"GPU-decoded spec on a capable worker", 3, []string{matrixNodeGPU, matrixQueued("3.6", inside, matrixGPUSpec)}},
 		{"GPU-decoded spec on a CPU-only worker", 4, []string{matrixNode3, matrixQueued("3.6", inside, matrixGPUSpec)}},
 		{"GPU-decoded restart on a capable worker", 4, []string{matrixNodeGPU, matrixJob("queued", "3.6", inside, "NULL", matrixGPUSpec, false, 5)}},
-		// Combinations: three one-worker terms plus a 3.6-core queued job at
-		// 2.6 cores per worker = CEIL(11.4 / 2.6) = 5 above the warm floor.
-		{"all demand terms together", 7, []string{matrixNode26, matrixQueued("3.6", inside, matrixEmptySpec),
+		// Combinations: two one-worker terms plus a 3.6-core queued job at
+		// 2.6 cores per worker = CEIL(8.8 / 2.6) = 4 above the warm floor; the
+		// buffered warning in the setup adds nothing.
+		{"all demand terms together", 6, []string{matrixNode26, matrixQueued("3.6", inside, matrixEmptySpec),
 			matrixWarned(inside, "NULL"), matrixGeneration("machine", inside), matrixFailure("refused", "machines-busy", inside)}},
 		{"only store and non-capacity and aged-out terms", 2, []string{matrixNode26,
 			matrixQueued("3.6", outsideQueue, matrixEmptySpec), matrixWarned(outsideWindow, "NULL"),
@@ -152,7 +155,7 @@ func scaleMatrixCases() []scaleMatrixCase {
 			`UPDATE transcode_jobs SET helper = true, prepare = true`}},
 		{"running prepare job is no demand", 2, []string{matrixNode3, matrixRunning("3.6", liveLease, matrixEmptySpec),
 			`UPDATE transcode_jobs SET helper = true, prepare = true`}},
-		{"running cost stays demand with the warning explained", 4, append([]string{matrixNode26, matrixWarned(inside, "NULL"),
+		{"running cost stays demand beside a warned playback", 4, append([]string{matrixNode26, matrixWarned(inside, "NULL"),
 			matrixRunning("3.6", liveLease, matrixEmptySpec)}, storeJob...)},
 	}
 }
