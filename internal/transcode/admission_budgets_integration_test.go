@@ -273,15 +273,23 @@ func TestAnotherViewerStartingSeekingAndStoppingLeavesTheFirstPlaying(t *testing
 // A worker publishes its budgets on its row beside its cores, where every replica reads them.
 func TestAWorkerPublishesItsBudgets(t *testing.T) {
 	r := newRig(t, nil)
-	r.worker(t, func(w *Worker) {
-		w.ID = "budgeted"
-		w.MemoryBudget, w.ScratchBudget = 0, 0 // Read from its kernel.
-		w.Kernel = &fakeKernel{cpus: 64, memory: 3 * playback.GiB, free: 5 * playback.GiB}
+	var w *Worker
+	r.worker(t, func(worker *Worker) {
+		w = worker
+		worker.ID = "budgeted"
+		worker.MemoryBudget, worker.ScratchBudget = 0, 0 // Read from its kernel.
+		worker.Kernel = &fakeKernel{cpus: 64, memory: 3 * playback.GiB, free: 5 * playback.GiB}
 	})
 	want := fmt.Sprintf("%d %d", 3*playback.GiB-800*playback.MiB, 5*playback.GiB)
 	waitFor(t, "the worker's row to carry its budgets", 20*time.Second, func() bool {
 		return r.count(t, "SELECT count(*) FROM transcode_nodes WHERE id = 'budgeted' AND memory_budget || ' ' || scratch_budget = $1", want) == 1
 	})
+	text := scrape(t, w)
+	shows(t, text, "jellyscale_transcode_memory_budget_bytes", float64(3*playback.GiB-800*playback.MiB))
+	shows(t, text, "jellyscale_transcode_scratch_budget_bytes", float64(5*playback.GiB))
+	shows(t, text, "jellyscale_transcode_memory_busy_bytes", 0)
+	shows(t, text, "jellyscale_transcode_scratch_busy_bytes", 0)
+	shows(t, text, "jellyscale_transcode_store_budget_bytes", 0)
 }
 
 // A worker claims a queued job only where what it holds leaves the job's memory: one short of it leaves the job to a

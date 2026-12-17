@@ -190,6 +190,31 @@ func counterValue(t *testing.T, c prometheus.Counter) float64 {
 	return m.GetCounter().GetValue()
 }
 
+// endedWithResult sums jellyscale_transcode_jobs_ended_total over its causes
+// for one result, since the metric is labelled by both.
+func endedWithResult(t *testing.T, result string) float64 {
+	t.Helper()
+	registry := prometheus.NewRegistry()
+	if err := registry.Register(jobsEnded); err != nil {
+		t.Fatal(err)
+	}
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total float64
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "result" && label.GetValue() == result {
+					total += metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return total
+}
+
 func TestObserveSegmentSplitsByOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		err           error
@@ -269,5 +294,48 @@ func TestObserveSegmentDoesNotCountAStoppedRefusal(t *testing.T) {
 	}
 	if err := refusedAsStopped(); !errors.Is(err, ErrStopped) || counterValue(t, stopped) != before+1 {
 		t.Fatalf("refusedAsStopped: %v, count %v, was %v", err, counterValue(t, stopped), before)
+	}
+}
+
+// A worker's budget and busy bytes are its own gauges, read at scrape time.
+func TestWorkerBudgetMetrics(t *testing.T) {
+	const (
+		memoryBudget  = int64(256 << 20)
+		scratchBudget = int64(128 << 20)
+		storeBudget   = int64(512 << 20)
+		memoryBusy    = int64(64 << 20)
+		scratchBusy   = int64(32 << 20)
+	)
+	w := &Worker{MemoryBudget: memoryBudget + slotReserve, ScratchBudget: scratchBudget, Budget: storeBudget}
+	ch := make(chan prometheus.Metric, 5)
+	w.collectBudgets(ch, memoryBusy, scratchBusy)
+	close(ch)
+	want := map[string]float64{
+		"jellyscale_transcode_memory_budget_bytes":  float64(memoryBudget),
+		"jellyscale_transcode_memory_busy_bytes":    float64(memoryBusy),
+		"jellyscale_transcode_scratch_budget_bytes": float64(scratchBudget),
+		"jellyscale_transcode_scratch_busy_bytes":   float64(scratchBusy),
+		"jellyscale_transcode_store_budget_bytes":   float64(storeBudget),
+	}
+	for m := range ch {
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatal(err)
+		}
+		desc := m.Desc().String()
+		name := strings.TrimPrefix(desc, `Desc{fqName: "`)
+		name, _, _ = strings.Cut(name, `"`)
+		value, ok := want[name]
+		if !ok {
+			t.Errorf("unexpected budget metric %s", name)
+			continue
+		}
+		if got := d.GetGauge().GetValue(); got != value {
+			t.Errorf("%s = %v, want %v", name, got, value)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing budget metrics: %v", want)
 	}
 }

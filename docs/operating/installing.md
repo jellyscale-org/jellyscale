@@ -87,7 +87,7 @@ To give workers cores of their own on Kubernetes, run each worker's node with th
 
 Use the `Recreate` strategy: an upgrade that changes the database needs every old pod stopped first. Films playing then stop, and the apps play them again from where the viewer was.
 
-Database migration 35 (prepared renditions) raises `minimum_revision` to 35, so no older release starts against the upgraded database, and requires every old pod stopped first: `minimum_revision` is checked only at start, so an already-running old worker or sweep is not stopped by that check and must be stopped before applying the new image (see [Deploy](#deploy) below). Database migration 36 (cached TMDB enrichment) adds only the `title_enrichment` and `enrichment_provider` tables, which older binaries ignore, so it does not raise `minimum_revision`; stop old pods before applying it like any migration. Cached stills use space in the made location under `metadata/stills/`; the asset sweep removes unreferenced stills and stills of titles hidden past the 30-day removal window while keeping stills referenced by live enrichment rows, and leaves other files under `metadata/` alone. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)).
+Database migration 35 (prepared renditions) raises `minimum_revision` to 35, so no older release starts against the upgraded database, and requires every old pod stopped first: `minimum_revision` is checked only at start, so an already-running old worker or sweep is not stopped by that check and must be stopped before applying the new image (see [Deploy](#deploy) below). Database migration 36 (cached TMDB enrichment) adds only the `title_enrichment` and `enrichment_provider` tables, which older binaries ignore, so it does not raise `minimum_revision`; stop old pods before applying it like any migration. Cached stills use space in the made location under `metadata/stills/`; the asset sweep removes unreferenced stills and stills of titles hidden past the 30-day removal window while keeping stills referenced by live enrichment rows, and leaves other files under `metadata/` alone. The worker removes made pieces nobody has watched for a day, and finished job rows a day after they ended; the sweep of a job's other files stays off. A copy that falls back to an encode is counted as `jellyscale_copy_fallbacks_total` (see [Metrics](#metrics)). Database migration 39 (reported playback positions) and 40 (whether a playback's latest live report was paused) add only columns that older releases ignore, with defaults that keep older inserts working, so neither raises `minimum_revision`; stop old pods before applying them like any migration. Migration 40 defaults existing rows and an old release's inserts to `false`; a live report after the upgrade writes the pause state the app sent.
 
 ## Metrics
 
@@ -104,11 +104,11 @@ kubectl -n jellyscale port-forward pod/<pod> 9091:9091 &
 curl -s localhost:9091/metrics | grep ^jellyscale_
 ```
 
-Each process serves only itself: a job's speed and paused state exist only on the worker running it, and the queue figures are read from Postgres at scrape time, so every worker reports the same cluster-wide number — take one worker's, don't sum them. The `job` label on `jellyscale_transcode_job_speed_ratio` and `jellyscale_transcode_job_paused` is a numeric job id shown only while the job runs, so stored series grow with jobs processed until retention drops them. Counters count from the process's start; a labelled series appears once it is first counted, only on the role that did the work, so an uncounted counter reads 0 or is absent.
+Each process serves only itself: a job's speed and paused state exist only on the worker running it, and the queue figures and active-playback gauge are read from Postgres at scrape time, so every replica reports the same cluster-wide number — take one, don't sum them. The `job` label on `jellyscale_transcode_job_speed_ratio` and `jellyscale_transcode_job_paused` is a numeric job id shown only while the job runs, so stored series grow with jobs processed until retention drops them. Counters count from the process's start and reset on restart; a labelled series appears once it is first counted, only on the role that did the work, so an uncounted counter reads 0 or is absent. Database outage figures are each process's own view and reset on restart; store upload failures are counted per process on the role that handled the upload.
 
 Every role, where `metricsListen` is set, also serves the Go runtime (`go_*`) and process (`process_*`) metrics.
 
-The Postgres pool, every role:
+The Postgres pool and outage state, every role (the outage figures are this process's view of Postgres, and reset when it restarts):
 
 | Metric | Meaning |
 |---|---|
@@ -116,14 +116,19 @@ The Postgres pool, every role:
 | `jellyscale_db_pool_max_connections` | The pool's size limit. |
 | `jellyscale_db_pool_acquires_total` | Connections acquired from the pool. |
 | `jellyscale_db_pool_acquire_wait_seconds_total` | Time spent waiting to acquire a connection. |
+| `jellyscale_db_outage_active` | 1 while this process has found Postgres away, 0 otherwise. |
+| `jellyscale_db_outages_total` | Times this process found Postgres away since it started. |
+| `jellyscale_db_recoveries_total` | Times this process saw Postgres back after being away since it started. |
+| `jellyscale_db_outage_seconds_total` | Seconds this process has known Postgres to be away since it started, the present outage included. |
+| `jellyscale_db_last_outage_seconds` | Seconds the last outage this process saw Postgres away lasted; 0 before one has ended. |
 
-The transcode counters, every role (each process counts the events it handles):
+The transcode counters, every role (each process counts the events it handles, from its start):
 
 | Metric | Meaning |
 |---|---|
 | `jellyscale_transcode_jobs_started_total` | Transcode jobs a worker began. |
-| `jellyscale_transcode_jobs_ended_total{result}` | Transcode jobs that ended: `done`, `failed`, `interrupted` (cut short, not failed) or `helper_left_behind`. |
-| `jellyscale_transcode_reaped_total{what}` | Workers forgotten (`workers`) and jobs cut short (`jobs`) because a worker's liveness lock was gone. |
+| `jellyscale_transcode_jobs_ended_total{result,cause}` | Transcode jobs that ended, by `result` (`done`, `failed`, `interrupted` for cut short, or `helper_left_behind`) and bounded `cause`; see below. |
+| `jellyscale_transcode_reaped_total{what}` | Recovery after a worker's liveness lock was gone: workers forgotten (`workers`) and jobs cut short (`jobs`). |
 | `jellyscale_extraction_jobs_running{kind}` | Subtitle extractions and chapter-picture jobs running. |
 | `jellyscale_segment_wait_seconds{source,kind,outcome}` | Histogram of how long a segment request took. `source`: `store`, `waited`, `started`, `none`. `kind`: `reencode` or `copy`. `outcome`: `ok`, `timeout`, `failed`, `refused`, `canceled`, `error`. |
 | `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
@@ -133,14 +138,31 @@ The transcode counters, every role (each process counts the events it handles):
 | `jellyscale_transcode_check_opens_total{location,result}` | Made-store checks by a chunk check (`ok`, `not_found`, `failed`). |
 | `jellyscale_playback_fall_behind_total{cause}` | Converted playbacks ended because the film fell behind real time, by `machine` or `store`. |
 
-Store traffic, `stream` and `worker`:
+`cause` on `jellyscale_transcode_jobs_ended_total` is one of: `completed`, `viewers_left` (a helper cancelled because no viewer was left), `preempted` (a prepare job starved by the viewers' jobs), `store` (a store read or write failed, or the made location was too slow), `database` (Postgres was away), `interrupted` (the job was given up as cut short), `stopped` (the worker or request stopped it), `worker` (the worker's own machine), `film` (the film's data), or `other`.
+
+The playback counters and active gauge, every role (counters are process-local; the active gauge is read from Postgres at scrape time and every role reports the same cluster-wide number — take one, not a sum):
+
+| Metric | Meaning |
+|---|---|
+| `jellyscale_play_refusals_total{reason,cause}` | Refused Plays, by published refusal `reason` and `cause` (below). |
+| `jellyscale_playback_ended_total{reason,cause}` | Playbacks that ended mid-film, by published `reason` and `cause` (below). |
+| `jellyscale_playbacks_active{state,delivery}` | Live playbacks read from Postgres at scrape time: not ended and reported within the two-minute silence, by `state` (`playing` or `paused`, the latest live report's pause flag) and `delivery` (`file` when the plan's delivery is absent or `file`, `converted` when HLS sends the picture as it is, `reencoded` when HLS re-encodes the picture). All six combinations are emitted, zeros included; absent from a scrape that cannot read Postgres. |
+| `jellyscale_playback_trace_records_total{result}` | Failure-trace records the background writer handled: `saved` (written), `failed` (write failed) or `dropped` (its queue was full). |
+| `jellyscale_playback_trace_recoveries_total` | Times the failure-trace writer saved a record again after its writes had failed. |
+
+`reason` on `jellyscale_play_refusals_total` and `jellyscale_playback_ended_total` is a refusal word published to apps: `not-ready`, `cannot-play-yet`, `device-cannot-play`, `film-unreadable`, `version-not-found`, `track-not-found`, `track-unavailable`, `playback-ended`, `film-changed`, `film-gone`, `invalid-request`, `machines-busy`, `machines-too-slow`, `cannot-convert-now`, `conversion-stopped`, `data-cap-not-met`, `not-offered` or `unavailable`. `cause` is the same operator-facing phrase as the log line's `cause`, from this fixed list: `this role was asked for a conversion it can't start`; `every worker is busy`; `the conversion's capacity is still joining`; `no machine, or pair of machines, makes it as fast as it is watched`; `the made location could not keep up`; `its last conversion failed, and neither the film nor a worker was found at fault`; `no worker is running`; `no worker took its job`; `its job failed`; `the made location kept failing`; `its film's keyframe index changed`; `the conversion fell behind real time: the machines could not keep up`; `the conversion fell behind real time: the made location could not keep up`; `the database did not answer within the wait`; `the viewer's data cap is under the smallest re-encode with its sound and headroom`; `the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS`; `the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device`; `a worker's lock was not retaken within the wait`; `the request's wait ran out`; `timed out while starting the playback`; `every worker's memory budget is taken by the conversions it runs`; `every worker's scratch space is taken by the conversions it runs`; `no worker's memory budget holds the conversion, even with nothing else on it`; `no worker's scratch space holds the conversion, even with nothing else on it`; `the conversion's memory or scratch can't be priced from what the scan read`; `no worker runs this replica's version`; `the workers keep made films in another place than this replica`; `no made location is set`; `the film's file couldn't be read`; `the film's file can no longer be found`; `the film's file was replaced or touched`; or `no worker can make it (<Making admission reason>)`. A refusal or end with no phrase of its own uses its reason word as the cause.
+
+Playback trace records are kept seven days after the event and then deleted by the hourly cleanup (see [Playing films](playback.md#records)); the counters count from the process's start. A playback's row is deleted seven days after it ended or fell silent, and the active gauge counts only live rows. A playback ended for falling behind real time is also counted in `jellyscale_playback_fall_behind_total{cause}`. No playback metric label carries a title, viewer, device, link, path or record content.
+
+Store traffic, `stream` and `worker` (each process counts the requests it handles, from its start):
 
 | Metric | Meaning |
 |---|---|
 | `jellyscale_store_requests_total{location,operation,result}` | Calls to a store location by operation (`get`, `put`, `stat`, `list`, `delete`) and result (`ok`, `not_found`, `failed`). |
 | `jellyscale_store_bytes_total{location,operation}` | Bytes read by `get` and written by `put` on a store location. |
+| `jellyscale_store_upload_failures_total{location,cause}` | Failed `put` calls by location and `cause`: `bad_key` (key rules refused the key), `unreachable` (the store could not be reached), `timeout` (the store timed out), `refused` (the store refused access), `interrupted` (the body or answer was cut short), `changed` (the object changed during the upload), `canceled` (the caller's context was canceled or its deadline passed) or `failed` (any other store failure). |
 
-The worker's own gauges, `worker` only:
+The worker's own gauges, `worker` only (read at scrape time; busy figures follow the jobs the worker runs and reset when it restarts):
 
 | Metric | Meaning |
 |---|---|
@@ -155,6 +177,11 @@ The worker's own gauges, `worker` only:
 | `jellyscale_transcode_capacity_below_dearest_row` | 1 when capacity is below the dearest row of the price table (4.0 cores). |
 | `jellyscale_transcode_unhelped_jobs_total{reason,capacity}` | Re-encodes under 1.2 times real time that got no helper, by reason and capacity source. |
 | `jellyscale_transcode_cores_busy` | Cores the jobs this worker runs cost, paused jobs included. |
+| `jellyscale_transcode_memory_budget_bytes` | This worker's memory budget for transcodes, in bytes, after the reserve its slotted jobs keep; 0 holds nothing. |
+| `jellyscale_transcode_memory_busy_bytes` | Bytes of that memory budget the jobs this worker runs hold now; the same figure admission counts. |
+| `jellyscale_transcode_scratch_budget_bytes` | This worker's scratch budget for transcodes, in bytes; 0 holds nothing. |
+| `jellyscale_transcode_scratch_busy_bytes` | Bytes of that scratch budget the jobs this worker runs hold now; the same figure admission counts. |
+| `jellyscale_transcode_store_budget_bytes` | The made location's configured storage budget in bytes as this worker reads it; 0 when none is set. |
 | `jellyscale_transcode_queue_cores` | Cores the queued jobs cost in the whole cluster: every worker reports the same number, so take one, not a sum. The signal [the optional autoscaler](#add-workers-as-viewing-grows-optional) scales workers on. |
 | `jellyscale_metadata_enrichment_state{state}` | TMDB enrichment state shared through Postgres: `disabled` without `JELLYSCALE_TMDB_API_KEY`, `enabled` while working, or `unavailable` while the provider is refused, rate-limited, failing or timed out. The key is never a label. |
 | `jellyscale_transcode_store_bytes` | Bytes the transcode store held when a sweep last listed it, in the whole cluster; absent until a sweep has listed it. |

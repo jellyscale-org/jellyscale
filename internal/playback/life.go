@@ -194,6 +194,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
 			reported_position_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $2 ELSE reported_position_ms END,
 			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
+			paused = CASE WHEN `+liveAtSQL(9, 8)+` THEN $10 ELSE paused END,
 			moved_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
 			made_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $4 ELSE made_ms END,
 			made_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $5 ELSE made_at END,
@@ -205,7 +206,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
-		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock).Scan(&live, &because, &move.At)
+		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock, paused).Scan(&live, &because, &move.At)
 	if err != nil {
 		return out, err
 	}

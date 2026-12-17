@@ -24,9 +24,9 @@ func (w *Worker) budgets() (memory, scratch int64) {
 		if w.scratch <= 0 {
 			w.scratch = w.kernel().FreeSpace(orTemp(w.Scratch))
 		}
-		w.Log.Info("transcode budgets", "memory_mib", w.memory/playback.MiB, "scratch_mib", w.scratch/playback.MiB)
+		w.logger().Info("transcode budgets", "memory_mib", w.memory/playback.MiB, "scratch_mib", w.scratch/playback.MiB)
 		if w.memory <= 0 || w.scratch <= 0 {
-			w.Log.Error("a transcode budget is 0, so this worker takes no transcode: set worker.memory, or a container memory limit, above the reserve, and give it a scratch folder with free space (or set worker.scratch)",
+			w.logger().Error("a transcode budget is 0, so this worker takes no transcode: set worker.memory, or a container memory limit, above the reserve, and give it a scratch folder with free space (or set worker.scratch)",
 				"memory_mib", w.memory/playback.MiB, "scratch_mib", w.scratch/playback.MiB, "reserve_mib", slotReserve/playback.MiB)
 		}
 	})

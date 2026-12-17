@@ -10,6 +10,7 @@ import (
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/metrics"
+	"jellyscale/internal/playback"
 )
 
 // serveMetrics serves /metrics on cfg.MetricsListen until ctx ends, with the
@@ -20,7 +21,8 @@ func serveMetrics(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, ex
 	if cfg.MetricsListen == "" {
 		return
 	}
-	collectors := append([]prometheus.Collector{metrics.Pool{Pool: pool}}, extra...)
+	collectors := append([]prometheus.Collector{metrics.Pool{Pool: pool}}, playback.Collectors(pool, playback.Silence)...)
+	collectors = append(collectors, extra...)
 	if _, err := metrics.Serve(ctx, cfg.MetricsListen, slog.Default(), collectors...); err != nil {
 		refuse(fmt.Sprintf("Not started: cannot listen on %s: %s.", cfg.MetricsListen, config.PlainReason(err)))
 	}

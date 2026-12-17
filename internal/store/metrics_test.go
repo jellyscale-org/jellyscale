@@ -130,3 +130,51 @@ func TestS3StoreCountsPutBytesOnceAcrossSeekableBody(t *testing.T) {
 		t.Errorf("s3 put bytes = %v, want 4096 (must not double-count seekable payload hash pass)", got)
 	}
 }
+
+func TestUploadFailuresAreCountedByLocationAndCause(t *testing.T) {
+	loc := "metrics-upload-" + t.Name()
+	cases := []struct {
+		name  string
+		err   error
+		cause string
+	}{
+		{"bad key", errors.Join(ErrBadKey, errors.New("detail")), "bad_key"},
+		{"unreachable", errors.Join(ErrUnreachable, errors.New("detail")), "unreachable"},
+		{"timeout", errors.Join(ErrTimeout, context.DeadlineExceeded), "timeout"},
+		{"refused", errors.Join(ErrRefused, errors.New("detail")), "refused"},
+		{"interrupted", errors.Join(ErrInterrupted, io.ErrUnexpectedEOF), "interrupted"},
+		{"changed", errors.Join(ErrChanged, errors.New("detail")), "changed"},
+		{"canceled", context.Canceled, "canceled"},
+		{"deadline", context.DeadlineExceeded, "canceled"},
+		{"failed", ErrFailed, "failed"},
+		{"other", errors.New("something else"), "failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := counterValue(t, storeUploadFailures.WithLabelValues(loc, c.cause))
+			countRequest(loc, "put", c.err)
+			if got := counterValue(t, storeUploadFailures.WithLabelValues(loc, c.cause)) - before; got != 1 {
+				t.Errorf("upload failures under %q rose by %v, want 1", c.cause, got)
+			}
+		})
+	}
+	// A successful put and a failed get are not upload failures.
+	countRequest(loc, "put", nil)
+	countRequest(loc, "get", ErrUnreachable)
+	for _, c := range []struct{ name, cause string }{{"bad key", "bad_key"}, {"unreachable", "unreachable"}} {
+		if got := counterValue(t, storeUploadFailures.WithLabelValues(loc, c.cause)); got != 1 {
+			t.Errorf("%s series = %v after success/get, want 1", c.name, got)
+		}
+	}
+	// A real Put through a location counts the same way.
+	other := "metrics-upload-posix-" + t.Name()
+	st := NewPosix(t.TempDir())
+	st.Name = other
+	before := counterValue(t, storeUploadFailures.WithLabelValues(other, "bad_key"))
+	if err := st.Put(context.Background(), "../outside", bytes.NewReader([]byte("x"))); !errors.Is(err, ErrBadKey) {
+		t.Fatalf("Put of a bad key: %v, want ErrBadKey", err)
+	}
+	if got := counterValue(t, storeUploadFailures.WithLabelValues(other, "bad_key")) - before; got != 1 {
+		t.Errorf("a bad-key Put added %v upload failures, want 1", got)
+	}
+}

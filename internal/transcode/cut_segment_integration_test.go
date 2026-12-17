@@ -500,8 +500,8 @@ func (c cutCase) run(t *testing.T, hold holdKind) *cutRun {
 		jobs.WaitTimeout = recoveryWait
 		jobs.Segments = rec
 	}
-	failedBefore, doneBefore := failedJobs(t), counterValue(t, jobsEnded.WithLabelValues("done"))
-	interruptedBefore := counterValue(t, jobsEnded.WithLabelValues("interrupted"))
+	failedBefore, doneBefore := failedJobs(t), endedWithResult(t, "done")
+	interruptedBefore := endedWithResult(t, "interrupted")
 
 	// The viewer asks the segments that end before the cut in order, then the one the cut falls in.
 	asked := make(chan error, 1)
@@ -560,10 +560,10 @@ func (cr *cutRun) counted(t *testing.T, failedBefore, doneBefore, interruptedBef
 	if int(failed) != len(cr.states) {
 		t.Errorf("jellyscale_transcode_jobs_ended_total{result=\"failed\"} rose by %v for %d jobs (%v): each failed job is counted once", failed, len(cr.states), cr.states)
 	}
-	if done := counterValue(t, jobsEnded.WithLabelValues("done")) - doneBefore; done != 0 {
+	if done := endedWithResult(t, "done") - doneBefore; done != 0 {
 		t.Errorf("%v jobs were counted done: a job whose input ended early is failed", done)
 	}
-	if n := counterValue(t, jobsEnded.WithLabelValues("interrupted")) - interruptedBefore; n != 0 {
+	if n := endedWithResult(t, "interrupted") - interruptedBefore; n != 0 {
 		t.Errorf("%v jobs were counted interrupted: a job whose input ended early is failed", n)
 	}
 	if n := strings.Count(cr.log, `msg="transcode failed"`); n != len(cr.states) {

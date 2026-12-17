@@ -60,7 +60,8 @@ func TestRolesServeMetricsWhenMetricsListenIsSet(t *testing.T) {
 		lines := append(servertest.Settings(t, database, "127.0.0.1:0"), "metricsListen = 127.0.0.1:0")
 		process := servertest.Start(t, env, "api", "--config", servertest.ConfigFile(t, lines))
 		wantMetrics(t, scrapeMetrics(t, process),
-			"jellyscale_db_pool_max_connections", "go_goroutines", "jellyscale_copy_fallbacks_total")
+			"jellyscale_db_pool_max_connections", "jellyscale_db_outage_active ",
+			"jellyscale_playbacks_active{", "go_goroutines", "jellyscale_copy_fallbacks_total")
 		client := "http://" + process.Await(t, "the listening line", servertest.ListenedLine)[1]
 		if answer := servertest.Get(t, client, "/metrics"); answer.Status == http.StatusOK {
 			t.Errorf("GET /metrics on the client address answered 200")
@@ -73,7 +74,8 @@ func TestRolesServeMetricsWhenMetricsListenIsSet(t *testing.T) {
 		process := servertest.StartUnder(t, env, []string{"prlimit", "--nofile=1024:4096", "--"},
 			"stream", "--config", servertest.ConfigFile(t, lines))
 		wantMetrics(t, scrapeMetrics(t, process),
-			"jellyscale_db_pool_max_connections", "go_goroutines",
+			"jellyscale_db_pool_max_connections", "jellyscale_db_outage_active ",
+			"jellyscale_playbacks_active{", "go_goroutines",
 			"jellyscale_transcode_jobs_started_total", "jellyscale_copy_fallbacks_total")
 		client := "http://" + process.Await(t, "the listening line", servertest.ListenedLine)[1]
 		if answer := servertest.Get(t, client, "/metrics"); answer.Status == http.StatusOK {
@@ -89,8 +91,12 @@ func TestRolesServeMetricsWhenMetricsListenIsSet(t *testing.T) {
 		// its counters have series by the time it finishes.
 		process.Await(t, "the scan at start", regexp.MustCompile(`(?m)^Scan \S+ finished: `))
 		wantMetrics(t, scrapeMetrics(t, process),
-			"jellyscale_db_pool_max_connections", "go_goroutines",
+			"jellyscale_db_pool_max_connections", "jellyscale_db_outage_active ",
+			"jellyscale_playbacks_active{", "go_goroutines",
 			"jellyscale_store_requests_total{", "jellyscale_transcode_cores ",
+			"jellyscale_transcode_memory_budget_bytes ", "jellyscale_transcode_memory_busy_bytes ",
+			"jellyscale_transcode_scratch_budget_bytes ", "jellyscale_transcode_scratch_busy_bytes ",
+			"jellyscale_transcode_store_budget_bytes ",
 			"jellyscale_transcode_queue_depth ")
 	})
 }

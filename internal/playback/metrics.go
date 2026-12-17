@@ -1,0 +1,109 @@
+package playback
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+// Play, ending and failure-trace counters belong to the process that handled
+// the event. The active-playback gauge is read from Postgres at scrape time, so
+// every role reports the same cluster-wide state.
+var (
+	playRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_play_refusals_total",
+		Help: "Refused Plays, by published reason and cause.",
+	}, []string{"reason", "cause"})
+	playbackEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_playback_ended_total",
+		Help: "Playbacks that ended mid-film, by published reason and cause.",
+	}, []string{"reason", "cause"})
+	traceRecords = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_playback_trace_records_total",
+		Help: "Playback failure-trace records by result: saved, failed or dropped (the writer's queue was full).",
+	}, []string{"result"})
+	traceRecoveries = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "jellyscale_playback_trace_recoveries_total",
+		Help: "Times the playback failure-trace writer recorded a trace again after a failed write.",
+	})
+	activeDesc = prometheus.NewDesc(
+		"jellyscale_playbacks_active",
+		"Live playbacks now, by state (playing or paused) and delivery kind (file, converted or reencoded). Read from Postgres at scrape time, so every role reports the same number: take one, not a sum.",
+		[]string{"state", "delivery"}, nil)
+)
+
+// Collectors returns the playback counters and the cluster-wide active gauge.
+func Collectors(pool *pgxpool.Pool, silence time.Duration) []prometheus.Collector {
+	return []prometheus.Collector{playRefusals, playbackEnds, traceRecords, traceRecoveries, Active{Pool: pool, Silence: silence}}
+}
+
+func countPlayRefusal(r Refusal, why cause) {
+	playRefusals.WithLabelValues(string(r), causeLabel(r, why)).Inc()
+}
+
+func countPlaybackEnded(r Refusal, why cause) {
+	playbackEnds.WithLabelValues(string(r), causeLabel(r, why)).Inc()
+}
+
+func causeLabel(r Refusal, why cause) string {
+	if why.why != "" {
+		return why.why
+	}
+	return string(r)
+}
+
+// Active reports live playbacks by state and delivery kind at scrape time. A
+// playback is live while it has no end and its last report is within silence.
+type Active struct {
+	Pool    *pgxpool.Pool
+	Silence time.Duration
+}
+
+func (Active) Describe(chan<- *prometheus.Desc) {}
+
+func (a Active) Collect(ch chan<- prometheus.Metric) {
+	if a.Pool == nil {
+		return
+	}
+	silence := a.Silence
+	if silence <= 0 {
+		silence = Silence
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rows, err := a.Pool.Query(ctx, `SELECT CASE
+			WHEN COALESCE(plan->>'delivery', 'file') = 'file' THEN 'file'
+			WHEN COALESCE((plan->>'reencoded')::boolean, false) THEN 'reencoded'
+			ELSE 'converted' END,
+		CASE WHEN paused THEN 'paused' ELSE 'playing' END,
+		count(*)
+		FROM playbacks
+		WHERE ended_at IS NULL AND reported_at > now() - $1::bigint * interval '1 millisecond'
+		GROUP BY 1, 2`, silence.Milliseconds())
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	counts := map[string]map[string]float64{
+		"playing": {"file": 0, "converted": 0, "reencoded": 0},
+		"paused":  {"file": 0, "converted": 0, "reencoded": 0},
+	}
+	for rows.Next() {
+		var delivery, state string
+		var count int64
+		if err := rows.Scan(&delivery, &state, &count); err != nil {
+			return
+		}
+		counts[state][delivery] = float64(count)
+	}
+	if rows.Err() != nil {
+		return
+	}
+	for _, state := range []string{"playing", "paused"} {
+		for _, delivery := range []string{"file", "converted", "reencoded"} {
+			ch <- prometheus.MustNewConstMetric(activeDesc, prometheus.GaugeValue, counts[state][delivery], state, delivery)
+		}
+	}
+}

@@ -63,8 +63,8 @@ func TestAWorkerReportsItsJobWhileItRuns(t *testing.T) {
 		worker.Slots = 2
 	})
 	startedBefore := counterValue(t, jobsStarted)
-	cancelledBefore := counterValue(t, jobsEnded.WithLabelValues("interrupted"))
-	doneBefore := counterValue(t, jobsEnded.WithLabelValues("done"))
+	interruptedBefore := endedWithResult(t, "interrupted")
+	doneBefore := endedWithResult(t, "done")
 	j := r.jobs(t)
 	before := histogramCount(t, segmentWait, "started", "reencode", "ok")
 	if _, err := r.fetch(t, j, psid(0), 0); err != nil {
@@ -139,7 +139,7 @@ func TestAWorkerReportsItsJobWhileItRuns(t *testing.T) {
 		t.Errorf("jobs running %v after the job", got)
 	}
 	// Cancelled when it was left behind is a job that ended well.
-	if ended := counterValue(t, jobsEnded.WithLabelValues("done")) - doneBefore + counterValue(t, jobsEnded.WithLabelValues("interrupted")) - cancelledBefore; ended != 1 {
+	if ended := endedWithResult(t, "done") - doneBefore + endedWithResult(t, "interrupted") - interruptedBefore; ended != 1 {
 		t.Errorf("%v jobs counted as ended, want 1", ended)
 	}
 }
@@ -306,14 +306,13 @@ func TestAFailedJobIsCounted(t *testing.T) {
 	}
 	r.exec(t, "UPDATE media_sources SET location = $1", "file://"+bad)
 	r.restat(t)
-	failed := jobsEnded.WithLabelValues("failed")
-	before := counterValue(t, failed)
+	before := endedWithResult(t, "failed")
 	waitsBefore := histogramCount(t, segmentWait, "started", "reencode", "failed")
 	var failure FailedError
 	if _, err := r.fetch(t, r.jobs(t), psid(0), 0); !errors.As(err, &failure) {
 		t.Fatalf("got %v", err)
 	}
-	if got := counterValue(t, failed) - before; got != 1 {
+	if got := endedWithResult(t, "failed") - before; got != 1 {
 		t.Errorf("%v failed jobs counted, want 1", got)
 	}
 	if got := histogramCount(t, segmentWait, "started", "reencode", "failed"); got != waitsBefore+1 {

@@ -92,6 +92,7 @@ func (service *Service) enqueueFailure(record failureRecord) bool {
 		return true
 	default:
 		service.failUnsaved.Add(1)
+		traceRecords.WithLabelValues("dropped").Inc()
 		return false
 	}
 }
@@ -198,12 +199,15 @@ func (service *Service) drainFailures() {
 				return
 			}
 			if err := write(record); err == nil {
+				traceRecords.WithLabelValues("saved").Inc()
 				if down {
+					traceRecoveries.Inc()
 					summary(true)
 					down, waits, periodic = false, 0, false
 				}
 				continue
 			}
+			traceRecords.WithLabelValues("failed").Inc()
 			if !down {
 				down, since = true, time.Now()
 				service.log().Warn(traceUnavailableLine)

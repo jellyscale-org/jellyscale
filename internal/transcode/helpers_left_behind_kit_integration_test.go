@@ -406,8 +406,8 @@ func scrapeAll(t *testing.T, w *Worker) string {
 	return recorder.Body.String()
 }
 
-// endedCounts reads jellyscale_transcode_jobs_ended_total by its one label, and fails a label that names more
-// than a reason. The counter is the package's, shared by the workers of this process, so a test reads
+// endedCounts reads jellyscale_transcode_jobs_ended_total summed by result, and fails a label that names more
+// than a plain word. The counter is the package's, shared by the workers of this process, so a test reads
 // the difference between two reads. A family with no series yet is not served, so a read before any job
 // ended is empty; the tests that expect nothing new also expect something old to have grown.
 func endedCounts(t *testing.T, w *Worker) map[string]float64 {
@@ -415,13 +415,23 @@ func endedCounts(t *testing.T, w *Worker) map[string]float64 {
 	out := map[string]float64{}
 	text := scrapeAll(t, w)
 	line := regexp.MustCompile(`(?m)^jellyscale_transcode_jobs_ended_total\{([^}]*)\} (\S+)$`)
+	labels := regexp.MustCompile(`([a-z_]+)="([a-z_]+)"`)
 	for _, m := range line.FindAllStringSubmatch(text, -1) {
-		label := regexp.MustCompile(`^result="([a-z][a-z_]*)"$`).FindStringSubmatch(m[1])
-		if label == nil {
-			t.Fatalf("jellyscale_transcode_jobs_ended_total has the label %s, want result with a plain word for its value: no job, spec, film, account, device or session in a label", m[1])
+		pairs := labels.FindAllStringSubmatch(m[1], -1)
+		result, cause := "", ""
+		for _, pair := range pairs {
+			switch pair[1] {
+			case "result":
+				result = pair[2]
+			case "cause":
+				cause = pair[2]
+			}
+		}
+		if len(pairs) != 2 || result == "" || cause == "" {
+			t.Fatalf("jellyscale_transcode_jobs_ended_total has labels %s, want result and cause, each a plain word: no job, spec, film, account, device or session in a label", m[1])
 		}
 		n, _ := strconv.ParseFloat(m[2], 64)
-		out[label[1]] = n
+		out[result] += n
 	}
 	return out
 }

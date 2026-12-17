@@ -20,7 +20,7 @@ var (
 		Name: "jellyscale_transcode_jobs_started_total", Help: "Transcode jobs a worker began."})
 	jobsEnded = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_jobs_ended_total",
-		Help: "Transcode jobs that ended: done, failed, interrupted (cut short, not failed), or helper_left_behind (a helper whose viewers all seeked away from it, stopped and cancelled)."}, []string{"result"})
+		Help: "Transcode jobs that ended, by result (done, failed, interrupted or helper_left_behind) and published cause."}, []string{"result", "cause"})
 	reaped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_reaped_total",
 		Help: "Workers forgotten and jobs cut short because a worker's liveness lock was gone."}, []string{"what"})
@@ -206,9 +206,26 @@ var (
 	storeBytesDesc   = prometheus.NewDesc("jellyscale_transcode_store_bytes", "Bytes the transcode store held when a worker's sweep last listed it, in the whole cluster: every worker reports the same number, so take one, not a sum. Absent until a sweep has listed it; a listing that fails leaves the last number.", nil, nil)
 	queueDesc        = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
 	gpuProfileDesc   = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker found usable at start (h264, hevc, hevc10); none for a worker that found no usable render device. A profile that fails a job is no longer reported.", []string{"profile"}, nil)
+	// Budgets and what this worker's running jobs hold of them, in bytes.
+	memoryBudgetDesc  = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes; 0 holds nothing.", nil, nil)
+	memoryBusyDesc    = prometheus.NewDesc("jellyscale_transcode_memory_busy_bytes", "Bytes of this worker's memory budget the jobs it runs hold. The same figure admission counts.", nil, nil)
+	scratchBudgetDesc = prometheus.NewDesc("jellyscale_transcode_scratch_budget_bytes", "This worker's scratch budget for transcodes, in bytes; 0 holds nothing.", nil, nil)
+	scratchBusyDesc   = prometheus.NewDesc("jellyscale_transcode_scratch_busy_bytes", "Bytes of this worker's scratch budget the jobs it runs hold. The same figure admission counts.", nil, nil)
+	storeBudgetDesc   = prometheus.NewDesc("jellyscale_transcode_store_budget_bytes", "The made location's storage budget, in bytes, as configured on this worker; 0 when no budget is set.", nil, nil)
 )
 
 func (w *Worker) Describe(chan<- *prometheus.Desc) {}
+
+// collectBudgets reports this worker's memory and scratch budgets and what its
+// running jobs hold of them, with the made location's configured budget.
+func (w *Worker) collectBudgets(ch chan<- prometheus.Metric, memory, scratch int64) {
+	memoryBudget, scratchBudget := w.budgets()
+	ch <- prometheus.MustNewConstMetric(memoryBudgetDesc, prometheus.GaugeValue, float64(memoryBudget))
+	ch <- prometheus.MustNewConstMetric(memoryBusyDesc, prometheus.GaugeValue, float64(memory))
+	ch <- prometheus.MustNewConstMetric(scratchBudgetDesc, prometheus.GaugeValue, float64(scratchBudget))
+	ch <- prometheus.MustNewConstMetric(scratchBusyDesc, prometheus.GaugeValue, float64(scratch))
+	ch <- prometheus.MustNewConstMetric(storeBudgetDesc, prometheus.GaugeValue, float64(max(w.Budget, 0)))
+}
 
 // collectCapacity reports the worker's capacity as admission counts it, where it comes from, and the slow jobs counted under
 // the source the capacity had when each was counted.
@@ -242,11 +259,12 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(pausedDesc, prometheus.GaugeValue, job.progress.pausedValue(), name)
 	}
 	w.liveMu.Unlock()
-	busy, _, _, _, _ := w.holding()
+	busy, _, memory, scratch, _ := w.holding()
 	for kind, n := range byKind {
 		ch <- prometheus.MustNewConstMetric(jobsRunningDesc, prometheus.GaugeValue, float64(n), kind)
 	}
 	w.collectCapacity(ch)
+	w.collectBudgets(ch, memory, scratch)
 	if w.GPU != nil {
 		for _, profile := range w.GPU.ProfileNames() {
 			ch <- prometheus.MustNewConstMetric(gpuProfileDesc, prometheus.GaugeValue, 1, profile)

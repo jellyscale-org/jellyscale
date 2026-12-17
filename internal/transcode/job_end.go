@@ -187,3 +187,39 @@ func (s *readWatch) failure() error {
 	defer s.mu.Unlock()
 	return s.failed
 }
+
+// jobEndCause names why a job ended, in a bounded vocabulary for /metrics.
+// result is the metric's result label, slow is transcode_jobs.slow_cause,
+// and starved is a prepare job whose viewers' work took its cores.
+func jobEndCause(ctx context.Context, err error, result, fault, slow string, starved bool) string {
+	switch result {
+	case "done":
+		return "completed"
+	case resultHelperLeft:
+		return "viewers_left"
+	}
+	if starved {
+		return "preempted"
+	}
+	var stored *storeError
+	if errors.As(err, &stored) || slow == "store" {
+		return "store"
+	}
+	var pool *poolError
+	if errors.As(err, &pool) && db.IsAway(pool.err) {
+		return "database"
+	}
+	if errors.Is(err, errInterrupted) {
+		return "interrupted"
+	}
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "stopped"
+	}
+	switch fault {
+	case faultWorker:
+		return "worker"
+	case faultFilm:
+		return "film"
+	}
+	return "other"
+}

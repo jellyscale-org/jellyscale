@@ -167,6 +167,7 @@ func connectionTimedOut(err error) bool {
 func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
 	slog.Info("a Play was refused", "title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix)
+	countPlayRefusal(refusal, why)
 	service.recordFailure("refused", titleID, versionID, refusal, why)
 }
 
@@ -189,5 +190,6 @@ func (service *Service) logEnded(playbackID, titleID, versionID string, position
 	titleID, versionID = resolvedIDs(titleID, versionID)
 	slog.Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
 		"position_ms", positionMs, "reason", string(reason), "cause", why.why, "fix", why.fix)
+	countPlaybackEnded(reason, why)
 	service.recordFailure("ended", titleID, versionID, reason, why)
 }

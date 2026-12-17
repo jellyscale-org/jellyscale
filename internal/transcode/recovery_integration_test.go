@@ -224,8 +224,8 @@ func (r *rig) warmBurn(t *testing.T) {
 	}
 }
 
-// failedJobs is the jobs-ended counter's failed series.
-func failedJobs(t *testing.T) float64 { return counterValue(t, jobsEnded.WithLabelValues("failed")) }
+// failedJobs is jellyscale_transcode_jobs_ended_total over every failed cause.
+func failedJobs(t *testing.T) float64 { return endedWithResult(t, "failed") }
 
 func (r *rig) states(t *testing.T) []string {
 	t.Helper()
