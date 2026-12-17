@@ -362,3 +362,50 @@ func TestAFailureWriterDoesNotResetRequestConnections(t *testing.T) {
 	}
 	rig.noPrivateWords()
 }
+
+// The trace writer counts each record it saves, each write that fails, and
+// each recovery after recording was unavailable.
+func TestTraceWriterCountsSavedFailedAndRecovered(t *testing.T) {
+	rig := newTraceRig(t)
+	savedBefore := counterValue(t, traceRecords.WithLabelValues("saved"))
+	failedBefore := counterValue(t, traceRecords.WithLabelValues("failed"))
+	recoveredBefore := counterValue(t, traceRecoveries)
+
+	rig.record()
+	servertest.WaitUntil(t, "a saved trace record to be counted", func() bool {
+		return counterValue(t, traceRecords.WithLabelValues("saved")) == savedBefore+1
+	})
+	if got := rig.countRows(); got != 1 {
+		t.Fatalf("%d trace rows after one saved record, want 1", got)
+	}
+	if got := counterValue(t, traceRecords.WithLabelValues("failed")); got != failedBefore {
+		t.Errorf("failed records = %v before any failure, want %v", got, failedBefore)
+	}
+	if got := counterValue(t, traceRecoveries); got != recoveredBefore {
+		t.Errorf("recoveries = %v before any outage, want %v", got, recoveredBefore)
+	}
+
+	rig.proxy.Away()
+	rig.record()
+	rig.awaitDown()
+	if got := counterValue(t, traceRecords.WithLabelValues("failed")); got != failedBefore+1 {
+		t.Errorf("a failed write added %v, want 1", got-failedBefore)
+	}
+	if got := counterValue(t, traceRecoveries); got != recoveredBefore {
+		t.Errorf("recoveries = %v while unavailable, want %v", got, recoveredBefore)
+	}
+
+	rig.proxy.Back()
+	rig.record()
+	rig.step()
+	rig.awaitRecovered()
+	servertest.WaitUntil(t, "the recovered trace record to be saved and counted", func() bool {
+		return counterValue(t, traceRecords.WithLabelValues("saved")) == savedBefore+2
+	})
+	if got := counterValue(t, traceRecoveries); got != recoveredBefore+1 {
+		t.Errorf("recoveries rose by %v, want 1", got-recoveredBefore)
+	}
+	if got := rig.countRows(); got != 2 {
+		t.Errorf("%d trace rows after the recovered write, want 2", got)
+	}
+}

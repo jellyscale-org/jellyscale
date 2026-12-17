@@ -14,6 +14,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"jellyscale/internal/db"
 )
 
 // Handler answers with the Go runtime, the process and what the collectors
@@ -59,6 +61,13 @@ var (
 	poolMax   = prometheus.NewDesc("jellyscale_db_pool_max_connections", "The pool's size limit.", nil, nil)
 	poolAcq   = prometheus.NewDesc("jellyscale_db_pool_acquires_total", "Connections acquired from the pool.", nil, nil)
 	poolWait  = prometheus.NewDesc("jellyscale_db_pool_acquire_wait_seconds_total", "Time spent waiting to acquire a connection.", nil, nil)
+	// Outage state is a process's own: every replica sees when it loses Postgres
+	// and counts it, not one shared total across the cluster.
+	outageActive    = prometheus.NewDesc("jellyscale_db_outage_active", "1 while this process has found Postgres away, 0 while it has not.", nil, nil)
+	outagesTotal    = prometheus.NewDesc("jellyscale_db_outages_total", "Times this process found Postgres away since it started.", nil, nil)
+	recoveriesTotal = prometheus.NewDesc("jellyscale_db_recoveries_total", "Times this process saw Postgres back after being away, since it started.", nil, nil)
+	outageSeconds   = prometheus.NewDesc("jellyscale_db_outage_seconds_total", "Seconds this process has known Postgres to be away since it started, the present outage included.", nil, nil)
+	lastOutage      = prometheus.NewDesc("jellyscale_db_last_outage_seconds", "How long the last outage this process saw Postgres away lasted, in seconds; 0 before one has ended.", nil, nil)
 )
 
 func (Pool) Describe(chan<- *prometheus.Desc) {}
@@ -71,4 +80,10 @@ func (p Pool) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(poolMax, prometheus.GaugeValue, float64(stat.MaxConns()))
 	ch <- prometheus.MustNewConstMetric(poolAcq, prometheus.CounterValue, float64(stat.AcquireCount()))
 	ch <- prometheus.MustNewConstMetric(poolWait, prometheus.CounterValue, stat.AcquireDuration().Seconds())
+	away, outages, recoveries, total, last := db.Of(p.Pool).State()
+	ch <- prometheus.MustNewConstMetric(outageActive, prometheus.GaugeValue, map[bool]float64{false: 0, true: 1}[away])
+	ch <- prometheus.MustNewConstMetric(outagesTotal, prometheus.CounterValue, float64(outages))
+	ch <- prometheus.MustNewConstMetric(recoveriesTotal, prometheus.CounterValue, float64(recoveries))
+	ch <- prometheus.MustNewConstMetric(outageSeconds, prometheus.CounterValue, total.Seconds())
+	ch <- prometheus.MustNewConstMetric(lastOutage, prometheus.GaugeValue, last.Seconds())
 }

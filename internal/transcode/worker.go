@@ -630,20 +630,19 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 		}
 	}
 	state, reason, fault, again := "done", "", "", false
+	result := ""
 	switch {
 	case left:
 		// Its row was written cancelled before its ffmpeg was ended, and what it stored stays.
-		state = "cancelled"
-		jobsEnded.WithLabelValues(resultHelperLeft).Inc()
+		state, result = "cancelled", resultHelperLeft
 		log.Info("transcode ended", "reason", resultHelperLeft, "elapsed", time.Since(began).Round(time.Millisecond))
 	case starved:
 		// A prepared rendition runs at the lowest priority, so the viewers' jobs beside it may take every core it
 		// had: a stall is no evidence of the film or the machine. What it stored stays, and the next pass goes on.
-		state, reason = "cancelled", "the viewers' jobs beside it took its cores"
-		jobsEnded.WithLabelValues("interrupted").Inc()
+		state, reason, result = "cancelled", "the viewers' jobs beside it took its cores", "interrupted"
 		log.Info("transcode interrupted", "reason", reason)
 	case err == nil:
-		jobsEnded.WithLabelValues("done").Inc()
+		result = "done"
 		log.Info("transcode ended", "elapsed", time.Since(began).Round(time.Millisecond))
 		if job.Prepare {
 			log.Info("a prepare job reached the film's end; Play selects its rendition in place of a re-encode while it is kept")
@@ -651,10 +650,10 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	default:
 		// A job cut short is cancelled, not failed: viewers restart it, and the spec isn't refused.
 		if state, reason = endState(ctx, err); state == "cancelled" {
-			jobsEnded.WithLabelValues("interrupted").Inc()
+			result = "interrupted"
 			log.Info("transcode interrupted", "reason", reason)
 		} else {
-			jobsEnded.WithLabelValues("failed").Inc()
+			result = "failed"
 			fault, again = whose(err, w.Scratch)
 			// A film's own failure is counted against its revision, for a copy and
 			// a re-encode alike; a helper's stays the spec's, as it is no viewer's
@@ -678,6 +677,7 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	} else if state == "failed" {
 		slow = "machine"
 	}
+	jobsEnded.WithLabelValues(result, jobEndCause(ctx, err, result, fault, slow, starved)).Inc()
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
 	tag, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)

@@ -180,3 +180,16 @@ func TestABudgetRefusalNamesItsOwnCause(t *testing.T) {
 		}
 	}
 }
+
+// An unlisted admission reason gets a bounded cause: its text is never
+// interpolated into the operator's log or a metric label.
+func TestUnknownAdmissionReasonIsNotInterpolated(t *testing.T) {
+	const dynamic = "SomeNewAdmissionReason-7f3a"
+	got := admissionCause(dynamic)
+	if got.code != "admission_other" {
+		t.Errorf("unknown admission reason code = %q, want admission_other", got.code)
+	}
+	if strings.Contains(got.why, dynamic) || strings.Contains(got.fix, dynamic) {
+		t.Errorf("unknown admission reason was interpolated into %+v", got)
+	}
+}
