@@ -50,7 +50,7 @@ Every test must produce the same result on a 2-core CI runner and a 16-core work
 ## How work lands
 
 - One agent per item: read the code and docs it touches, write tests that can fail, build, and get CI green on a pull request that closes the item.
-- Before pushing a pull request, fetch and rebase your branch onto the latest `origin/main`; rebase again before handoff if main has moved.
+- You own your pull request until it is merged: fetch and rebase onto the latest `origin/main` before pushing and whenever main moves, resolve conflicts and review fixes yourself, and report the work done only once it is merged. You may wait while review runs; another agent does not take over your branch for rebasing.
 - A second model reviews before merging only changes to sign-in or access, changes that raise the engine's output version, and migrations.
 - The owner merges.
 
