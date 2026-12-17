@@ -273,16 +273,16 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	pool := testPool(t, deploy)
 	clock := newFakeClock(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	var logs bytes.Buffer
-	enricher, _ := startEnricher(t, pool, deploy, fake, clock, key, &logs)
+	enricher, stop := startEnricher(t, pool, deploy, fake, clock, key, &logs)
 
 	servertest.WaitUntil(t, "the enriched film, no-match film, show and episode", func() bool {
 		return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM title_enrichment e
 			JOIN items i ON i.id = e.item_id
 			WHERE (i.kind = 'film' AND e.fetched_at IS NOT NULL) OR (i.kind = 'episode' AND e.still_key IS NOT NULL)`) == 3
 	})
-	if state := metricState(t, enricher, "enabled"); state != 1 {
-		t.Errorf("enricher state enabled = %v, want 1", state)
-	}
+	servertest.WaitUntil(t, "the enabled enricher state", func() bool {
+		return metricState(t, enricher, "enabled") == 1
+	})
 
 	// Film facts reach getTitle; absent facts on an unmatched film are omitted,
 	// and local poster and wide picture facts are unchanged.
@@ -407,14 +407,14 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	if touched := getAt(t, stream, "", stillLink); touched.status != http.StatusOK || !bytes.Equal(touched.body, fake.stillOne) {
 		t.Errorf("a still after an mtime-only restore = status %d, %d bytes, want the cached still", touched.status, len(touched.body))
 	}
-	clock.Add(7*24*time.Hour + time.Hour)
 	fake.setMode("fail")
+	clock.Add(7*24*time.Hour + time.Hour)
 	servertest.WaitUntil(t, "a recorded provider failure", func() bool {
 		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM title_enrichment WHERE failure_count > 0 AND last_failure = 'provider-failed'") > 0
 	})
-	if state := metricState(t, enricher, "unavailable"); state != 1 {
-		t.Errorf("enricher state unavailable = %v, want 1", state)
-	}
+	servertest.WaitUntil(t, "the unavailable enricher state", func() bool {
+		return metricState(t, enricher, "unavailable") == 1
+	})
 	if got := deploy.details(episodeID); got["description"] != "A storm isolates the harbour." || got["still"] != stillLink {
 		t.Errorf("an outage changed cached episode facts or still: %v", got)
 	}
@@ -449,9 +449,14 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	if newKey == oldStillKey {
 		t.Errorf("changed still kept key %q", newKey)
 	}
-	if _, err := store.NewPosix(deploy.made).Stat(context.Background(), oldStillKey); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("the retired still object still exists: %v", err)
-	}
+	servertest.WaitUntil(t, "the retired still object to be deleted", func() bool {
+		_, err := store.NewPosix(deploy.made).Stat(context.Background(), oldStillKey)
+		return errors.Is(err, store.ErrNotFound)
+	})
+	servertest.WaitUntil(t, "refreshed film facts", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM title_enrichment
+			WHERE item_id = $1::uuid AND facts->>'description' = 'A keeper returns again to a quieter coast.'`, filmID) == 1
+	})
 	updatedFilm := deploy.details(filmID)
 	if updatedFilm["description"] != "A keeper returns again to a quieter coast." {
 		t.Errorf("refreshed film description = %v", updatedFilm["description"])
@@ -467,7 +472,9 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 		getAt(t, stream, "", wantStillPrefix+strings.Repeat("A", 43)),
 		http.StatusNotFound, "picture-not-found", "reload")
 
-	// The key never entered logs, the database or the contract.
+	// The key never entered logs, the database or the contract. Stopping the
+	// enricher first ends its writes to the log buffer.
+	stop()
 	if strings.Contains(logs.String(), key) {
 		t.Errorf("the enricher's log carries the TMDB key: %s", logs.String())
 	}
