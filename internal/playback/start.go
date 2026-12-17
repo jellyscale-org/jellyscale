@@ -21,10 +21,11 @@ import (
 	"jellyscale/internal/spec"
 )
 
-// Who starts a playback: People's device and profile.
+// Who starts a playback: People's device and profile, and the account both belong to.
 type Who struct {
 	DeviceID  string
 	ProfileID string
+	AccountID string
 }
 
 // Request is a Play, for a title Finding has found for the viewer.
@@ -665,6 +666,9 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 		started.Secret = secret
 		plan, err := json.Marshal(planOf(chosen, started))
 		if err != nil {
+			return err
+		}
+		if err := service.checkAccountLimit(ctx, tx, who.AccountID); err != nil {
 			return err
 		}
 		evicted, err = service.makeRoom(ctx, tx, who.DeviceID)

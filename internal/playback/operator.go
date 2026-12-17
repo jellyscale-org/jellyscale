@@ -43,6 +43,7 @@ var (
 	capNotReencoded      = cause{"cap_not_reencoded", "the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed"}
 	capRenditionNotMet   = cause{"cap_rendition_not_met", "the viewer chose a rendition that can't be held under their data cap", "none on the server: the viewer plays without a cap, or chooses a rendition the cap holds"}
 	renditionUnavailable = cause{"rendition_unavailable", "the chosen rendition is not available for this film on this device", "none on the server: the viewer chooses a rendition the version offers on this device"}
+	accountStreamLimit   = cause{"account_stream_limit", "the viewer's account already holds as many live playbacks as playback.accountLimit allows", "raise playback.accountLimit to allow more at once; otherwise the viewer stops a playback of the account or waits for one to end"}
 	lockWaitExpired      = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
 	requestWaitRanOut    = cause{"request_wait_ran_out", "the request's wait ran out", ""}
 	timedOutStarting     = cause{"timed_out_starting", "timed out while starting the playback", ""}
@@ -96,6 +97,8 @@ func causeOf(refusal Refusal) cause {
 		return noWorker
 	case RenditionUnavailable:
 		return renditionUnavailable
+	case AccountStreamLimit:
+		return accountStreamLimit
 	}
 	return cause{why: string(refusal)}
 }

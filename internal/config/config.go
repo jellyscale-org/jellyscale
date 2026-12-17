@@ -34,6 +34,10 @@ type Config struct {
 	// WorkerCores is what a worker holds, in reference cores, from worker.cores; 0 where not set, and the worker then
 	// counts its CPUs at the speed it probes them.
 	WorkerCores float64
+	// PlaybackAccountLimit is the most live playbacks one account may hold at
+	// once, from playback.accountLimit; 0 where not set, and then there is no
+	// account limit.
+	PlaybackAccountLimit int
 }
 
 // key is one setting the release knows.
@@ -45,8 +49,15 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey})
 }
+
+// accountLimitKey is playback.accountLimit, a whole number of playbacks above 0. The 32-bit bound keeps the value an int on
+// every platform.
+var accountLimitKey = key{name: "playback.accountLimit", rule: "a whole number of playbacks above 0", valid: func(v string) bool {
+	n, err := strconv.ParseInt(v, 10, 32)
+	return err == nil && n > 0
+}}
 
 // mebibytes is a key set as a whole number of MiB above 0.
 func mebibytes(name string) key {
@@ -169,6 +180,7 @@ func Read(path string) (Config, error) {
 	}
 
 	port, _ := strconv.ParseUint(values["database.port"], 10, 16)
+	accountLimit, _ := strconv.ParseInt(values[accountLimitKey.name], 10, 32)
 	tls := values["database.tls"]
 	if tls == "" {
 		tls = "verify-full"
@@ -192,5 +204,6 @@ func Read(path string) (Config, error) {
 			TLS:    tls,
 			CAFile: values["database.caFile"],
 		},
+		PlaybackAccountLimit: int(accountLimit),
 	}, nil
 }

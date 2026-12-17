@@ -48,6 +48,8 @@ const (
 	ConversionStopped Refusal = "conversion-stopped"
 	// DataCapNotMet refuses a capped Play that would play without its cap.
 	DataCapNotMet Refusal = "data-cap-not-met"
+	// AccountStreamLimit refuses a Play whose account already holds as many live playbacks as the operator allows.
+	AccountStreamLimit Refusal = "account-stream-limit"
 	// NotOffered is a name the playback's plan doesn't hold, and WaitAgain a
 	// wait that will pass: the player asks again.
 	NotOffered Refusal = "not-offered"
@@ -87,6 +89,9 @@ type Service struct {
 	// Silence is how long a playback lasts without a report: Silence, unless a
 	// check shortens it.
 	Silence time.Duration
+	// AccountLimit is the most live playbacks one account may hold at once, on any of its profiles and devices; a Play
+	// past it is refused. Zero sets no limit.
+	AccountLimit int
 	// Making is asked whether a conversion can start, for its segments, and to
 	// stop a playback's work. A role that converts nothing has none.
 	Making *transcode.Jobs

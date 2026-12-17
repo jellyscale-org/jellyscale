@@ -26,7 +26,7 @@ Seven domains and one edge. A domain owns its data: only its package writes it. 
 ## How domains talk
 
 - Inside a process, plain calls in one direction: Contract → Finding, Playback, Place, People, Together → Collection's types.
-- Playback calls Making (ensure a job, read capacity), Place (report a position) and People (`DeviceSignedIn`: whether the device a media link belongs to is still signed in; `DeviceProfileIn`: which profile the device currently acts as, so a report under another profile moves no place or watched state).
+- Playback calls Making (ensure a job, read capacity), Place (report a position) and People (`DeviceSignedIn`: whether the device a media link belongs to is still signed in; `DeviceProfileIn`: which profile the device currently acts as, so a report under another profile moves no place or watched state; `AccountDevicesIn`: the devices an account has signed in, so the account limit counts the playbacks of all of them).
 - Place calls Collection for the IDs a title answers to after joins, and, for a set of IDs in one call, each one's kept title, whether it is listed, an episode's show, season and order, and the next listed regular episode with when it was first listed; it reads no Collection table itself.
 - Finding calls Place for a viewer's Continue watching, passing the viewer's access so a page is filtered before it is cut.
 - Between processes, only through Postgres and the stores. No process calls another, and there is no event bus.

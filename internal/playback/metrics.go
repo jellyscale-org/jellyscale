@@ -52,7 +52,7 @@ func countPlaybackEnded(r Refusal, why cause) {
 func playRefusalReason(r Refusal) string {
 	switch r {
 	case NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound, TrackNotFound,
-		TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain:
+		TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, AccountStreamLimit, WaitAgain:
 		return string(r)
 	}
 	return "unknown"
@@ -112,6 +112,7 @@ var causeCodes = map[string]struct{}{
 	"film_unreadable":             {},
 	"film_gone":                   {},
 	"film_changed":                {},
+	"account_stream_limit":        {},
 }
 
 // Active reports live playbacks by state and delivery kind at scrape time. A
