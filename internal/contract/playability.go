@@ -15,9 +15,10 @@ func init() {
 // playableHereAnswer is one version's answer for the declared device. Reason
 // and action are given exactly when playable is false.
 type playableHereAnswer struct {
-	Playable bool   `json:"playable"`
-	Reason   string `json:"reason,omitempty"`
-	Action   string `json:"action,omitempty"`
+	Playable   bool              `json:"playable"`
+	Renditions []renditionAnswer `json:"renditions,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	Action     string            `json:"action,omitempty"`
 }
 
 // playableVersionAnswer is one ready version's answer, named by its id.
@@ -76,15 +77,20 @@ func (server *Server) getTitlePlayability(writer http.ResponseWriter, request *h
 
 // playabilityAnswerOf builds the published answer from Playback's per-version
 // results, preserving getTitle's order and omitting versions with no answer.
-func (server *Server) playabilityAnswerOf(versions []collection.Version, playable map[string]bool) playabilityAnswer {
+func (server *Server) playabilityAnswerOf(versions []collection.Version, playable map[string]playback.Playable) playabilityAnswer {
 	answer := playabilityAnswer{Versions: make([]playableVersionAnswer, 0, len(versions))}
 	for _, version := range versions {
-		canPlay, known := playable[version.ID]
+		result, known := playable[version.ID]
 		if !known {
 			continue
 		}
-		here := playableHereAnswer{Playable: canPlay}
-		if !canPlay {
+		here := playableHereAnswer{Playable: result.Playable}
+		if result.Playable {
+			here.Renditions = make([]renditionAnswer, len(result.Renditions))
+			for index, rendition := range result.Renditions {
+				here.Renditions[index] = renditionOf(rendition)
+			}
+		} else {
 			here.Reason = string(playback.DeviceCannotPlay)
 			here.Action = server.reasons[here.Reason].Action
 		}

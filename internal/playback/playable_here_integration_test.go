@@ -48,6 +48,20 @@ func (answer playabilityAnswer) order() []string {
 	return ids
 }
 
+func originalRenditionJSON(delivery, codec string, width, height int) string {
+	return fmt.Sprintf(`{"id":"original","delivery":%q,"picture":{"sent":"as-it-is","codec":%q,"width":%d,"height":%d,"hdr":"sdr","shown":"sdr"}}`,
+		delivery, codec, width, height)
+}
+
+func reencodedRenditionJSON(width, height, filmWidth, filmHeight int) string {
+	return fmt.Sprintf(`{"id":"re-encoded-%dx%d","delivery":"hls","picture":{"sent":"re-encoded","codec":"h264","width":%d,"height":%d,"hdr":"sdr","shown":"sdr","filmCodec":"h264","filmWidth":%d,"filmHeight":%d}}`,
+		width, height, width, height, filmWidth, filmHeight)
+}
+
+func playableRenditionsJSON(renditions ...string) string {
+	return `{"playable":true,"renditions":[` + strings.Join(renditions, ",") + `]}`
+}
+
 func versionIDs(versions []version) []string {
 	ids := make([]string, 0, len(versions))
 	for _, each := range versions {
@@ -222,15 +236,19 @@ func TestPlayabilityAnswersPerVersionAndCreatesNoWork(t *testing.T) {
 		t.Errorf("answer versions = %v, want getTitle order %v", got, wantOrder)
 	}
 	same(t, "Matroska on an MP4-only player", answer.entry(t, mkvID), cannot)
-	same(t, "MP4 on an MP4-only player", answer.entry(t, mp4ID), `{"playable":true}`)
+	same(t, "MP4 on an MP4-only player", answer.entry(t, mp4ID), playableRenditionsJSON(originalRenditionJSON("file", "h264", 852, 480)))
 
 	capable := deploy.playability(titleID, phone())
-	same(t, "Matroska on a capable player", capable.entry(t, mkvID), `{"playable":true}`)
-	same(t, "MP4 on a capable player", capable.entry(t, mp4ID), `{"playable":true}`)
+	same(t, "Matroska on a capable player", capable.entry(t, mkvID), playableRenditionsJSON(originalRenditionJSON("file", "h264", 1280, 720)))
+	same(t, "MP4 on a capable player", capable.entry(t, mp4ID), playableRenditionsJSON(originalRenditionJSON("file", "h264", 852, 480)))
 
 	hlsOnly := with(safari, "delivery", []string{"hls"})
 	hlsAnswer := deploy.playability(titleID, hlsOnly)
-	same(t, "Matroska on an HLS-only player", hlsAnswer.entry(t, mkvID), `{"playable":true}`)
+	same(t, "Matroska on an HLS-only player", hlsAnswer.entry(t, mkvID), playableRenditionsJSON(
+		originalRenditionJSON("hls", "h264", 1280, 720),
+		reencodedRenditionJSON(960, 540, 1280, 720),
+		reencodedRenditionJSON(640, 360, 1280, 720),
+		reencodedRenditionJSON(426, 238, 1280, 720)))
 
 	showID := deploy.showID("Harbour")
 	seasonID := deploy.seasonID("Harbour")
@@ -245,7 +263,7 @@ func TestPlayabilityAnswersPerVersionAndCreatesNoWork(t *testing.T) {
 	if got, want := episodeAnswer.order(), versionIDs(deploy.versions(episodeID)); !slices.Equal(got, want) {
 		t.Errorf("episode answer versions = %v, want %v", got, want)
 	}
-	same(t, "episode on a capable player", episodeAnswer.entry(t, versionIDs(deploy.versions(episodeID))[0]), `{"playable":true}`)
+	same(t, "episode on a capable player", episodeAnswer.entry(t, versionIDs(deploy.versions(episodeID))[0]), playableRenditionsJSON(originalRenditionJSON("file", "h264", 852, 480)))
 
 	// A realistic browser statement with a long cannotPlay list travels in the
 	// JSON body, while a body past 64 KiB and a body without device are refused.
@@ -288,7 +306,7 @@ func TestPlayabilityAnswersPerVersionAndCreatesNoWork(t *testing.T) {
 
 	downAnswer := deploy.playability(titleID, safari)
 	same(t, "worker-down Matroska answer", downAnswer.entry(t, mkvID), cannot)
-	same(t, "worker-down MP4 answer", downAnswer.entry(t, mp4ID), `{"playable":true}`)
+	same(t, "worker-down MP4 answer", downAnswer.entry(t, mp4ID), playableRenditionsJSON(originalRenditionJSON("file", "h264", 852, 480)))
 
 	unreadyID := deploy.filmID("Unready Tide")
 	if got := deploy.versions(unreadyID); len(got) != 1 || got[0].State == "read" {
@@ -362,7 +380,7 @@ func TestPlayabilityMatchesPlayForFirefoxMisreads(t *testing.T) {
 		http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 
 	chromeAnswer := deploy.playabilityAs(chromeBrowser, lateStartID, fileOnly)
-	same(t, "Chrome late-start MP4 playability", chromeAnswer.entry(t, lateStartVersion), `{"playable":true}`)
+	same(t, "Chrome late-start MP4 playability", chromeAnswer.entry(t, lateStartVersion), playableRenditionsJSON(originalRenditionJSON("file", "h264", 320, 180)))
 	var played struct {
 		ID       string `json:"id"`
 		Delivery string `json:"delivery"`
@@ -396,5 +414,5 @@ func TestPlayabilityMatchesPlayForFirefoxMisreads(t *testing.T) {
 		http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 
 	chromeVP9 := deploy.playabilityAs(chromeBrowser, latePictureID, vp9)
-	same(t, "Chrome late-picture VP9 MP4 playability", chromeVP9.entry(t, latePictureVersion), `{"playable":true}`)
+	same(t, "Chrome late-picture VP9 MP4 playability", chromeVP9.entry(t, latePictureVersion), playableRenditionsJSON(originalRenditionJSON("file", "vp9", 320, 180)))
 }

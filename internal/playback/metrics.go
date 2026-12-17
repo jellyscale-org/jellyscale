@@ -52,7 +52,7 @@ func countPlaybackEnded(r Refusal, why cause) {
 func playRefusalReason(r Refusal) string {
 	switch r {
 	case NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound, TrackNotFound,
-		TrackUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain:
+		TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain:
 		return string(r)
 	}
 	return "unknown"
@@ -95,6 +95,8 @@ var causeCodes = map[string]struct{}{
 	"cap_too_low":                 {},
 	"cap_sound_not_played":        {},
 	"cap_not_reencoded":           {},
+	"cap_rendition_not_met":       {},
+	"rendition_unavailable":       {},
 	"lock_wait_expired":           {},
 	"request_wait_ran_out":        {},
 	"timed_out_starting":          {},

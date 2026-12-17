@@ -32,10 +32,13 @@ const (
 	VersionNotFound  Refusal = "version-not-found"
 	TrackNotFound    Refusal = "track-not-found"
 	TrackUnavailable Refusal = "track-unavailable"
-	Ended            Refusal = "playback-ended"
-	FilmChanged      Refusal = "film-changed"
-	FilmGone         Refusal = "film-gone"
-	Invalid          Refusal = "invalid-request"
+	// RenditionUnavailable refuses an explicit rendition this version or device
+	// cannot deliver as asked.
+	RenditionUnavailable Refusal = "rendition-unavailable"
+	Ended                Refusal = "playback-ended"
+	FilmChanged          Refusal = "film-changed"
+	FilmGone             Refusal = "film-gone"
+	Invalid              Refusal = "invalid-request"
 	// MachinesBusy, MachinesTooSlow and CannotConvertNow refuse a Play whose
 	// conversion can't start now; ConversionStopped ends a playback whose
 	// conversion stopped.

@@ -41,6 +41,7 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 		"how":{"as":"converted","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"},
 			"sound":{"sent":"converted","codec":"aac","channels":2,"filmCodec":"ac3","filmChannels":6},
 			"container":{"sent":"converted"},"why":["container-not-played","sound-not-played","fewer-channels"]},
+		"rendition":{"id":"original","delivery":"hls","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"}},
 		"audio":[{"trackId":"`+sound+`","delivery":"in-stream","fileOrder":null,"reason":null}],
 		"subtitles":[],"reportEveryMs":10000,"endsAfterSilenceMs":120000}`)
 
