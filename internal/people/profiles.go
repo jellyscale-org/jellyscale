@@ -40,6 +40,22 @@ func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile,
 	})
 }
 
+// accountProfiles lists an account's profiles, in the order it made them.
+func accountProfiles(ctx context.Context, from querier, accountID string) ([]Profile, error) {
+	rows, err := from.Query(ctx, `SELECT id::text, name FROM profiles WHERE account_id = $1::uuid ORDER BY created_at, id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Profile, error) {
+		var profile Profile
+		if err := row.Scan(&profile.ID, &profile.Name); err != nil {
+			return Profile{}, err
+		}
+		profile.Name = cleanAccountText(profile.Name, maxAccountNameRunes)
+		return profile, nil
+	})
+}
+
 // SelectProfile makes the viewer's device act as profileID for later requests
 // from this credential or web session. Only a profile of the credential's own
 // account is accepted; every other id, or a profile of another account, is

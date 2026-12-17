@@ -6,12 +6,15 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
+	"jellyscale/internal/transcode"
 )
 
 // A link secret is 32 bytes as unpadded base64url.
@@ -31,6 +34,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	if !idShape.MatchString(playbackID) {
 		return "", Ended
 	}
+	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var out reportOutcome
@@ -255,6 +259,7 @@ func (service *Service) End(ctx context.Context, deviceID, playbackID string) er
 	if !idShape.MatchString(playbackID) {
 		return nil
 	}
+	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET
@@ -282,6 +287,76 @@ func (service *Service) stopWork(ctx context.Context, playbackID, profileID, dev
 	if err := service.Making.Stop(ctx, profileID, playbackID, deviceID, ""); err != nil {
 		slog.Warn("stopping an ended playback's conversion failed; it ends when nobody asks for it", "error", err)
 	}
+}
+
+// Live is one live playback as the operator's list shows it: its title, how it
+// is delivered, whether it is playing or paused, and the profile and device it
+// belongs to. It names no link, viewer history or preference.
+type LivePlayback struct {
+	ID         string
+	ProfileID  string
+	DeviceID   string
+	Title      string
+	Delivery   string // file, converted or reencoded, as the active gauge names them.
+	State      string // playing or paused.
+	StartedAt  time.Time
+	ReportedAt time.Time
+}
+
+// ErrNoLivePlayback is an id that names no live playback.
+var ErrNoLivePlayback = errors.New("no live playback has that id")
+
+// Live lists the playbacks that are live now, oldest start first.
+func Live(ctx context.Context, pool *pgxpool.Pool) ([]LivePlayback, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	rows, err := pool.Query(ctx, `SELECT p.id::text, p.profile_id::text, p.device_id::text, COALESCE(i.name, ''),
+			CASE WHEN COALESCE(NULLIF(p.plan->>'delivery', ''), 'file') = 'file' THEN 'file'
+				WHEN COALESCE((p.plan->>'reencoded')::boolean, false) THEN 'reencoded'
+				ELSE 'converted' END,
+			CASE WHEN p.paused THEN 'paused' ELSE 'playing' END,
+			p.started_at, p.reported_at
+		FROM playbacks p LEFT JOIN items i ON i.id = p.title_id
+		WHERE `+liveSQL(1)+`
+		ORDER BY p.started_at, p.id`, Silence.Milliseconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[LivePlayback])
+}
+
+// StopLive ends one live playback by id, leaving its device signed in and its
+// account and other playbacks as they are, and stops the conversion work that
+// only this playback watched. A playback that is no longer live is not stopped.
+func StopLive(ctx context.Context, pool *pgxpool.Pool, playbackID string) error {
+	if !idShape.MatchString(playbackID) {
+		return ErrNoLivePlayback
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = 'ended'
+			WHERE id = $1::uuid AND `+liveSQL(2)+`
+			RETURNING id::text, profile_id::text, device_id::text`, playbackID, Silence.Milliseconds())
+		if err != nil {
+			return err
+		}
+		type stoppedPlayback struct{ ID, ProfileID, DeviceID string }
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stoppedPlayback])
+		if err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return ErrNoLivePlayback
+		}
+		making := &transcode.Jobs{Pool: pool}
+		for _, each := range found {
+			if err := making.StopTx(ctx, tx, each.ProfileID, each.ID, each.DeviceID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Link is the live playback a link opens, and what it may send.

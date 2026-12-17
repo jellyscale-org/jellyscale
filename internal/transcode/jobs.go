@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
@@ -695,10 +697,26 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 // viewer watches the job it last waited on, or any of the spec's if it has
 // only read segments (job_id 0); a helper is watched by every viewer of the spec.
 func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item string) error {
+	return stopViewer(ctx, j.Pool, userID, playSessionID, deviceID, item)
+}
+
+// StopTx is Stop inside the caller's transaction.
+func (j *Jobs) StopTx(ctx context.Context, tx pgx.Tx, userID, playSessionID, deviceID, item string) error {
+	return stopViewer(ctx, tx, userID, playSessionID, deviceID, item)
+}
+
+type stopQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func stopViewer(ctx context.Context, q stopQuerier, userID, playSessionID, deviceID, item string) error {
 	if playSessionID == "" && deviceID == "" {
 		return nil
 	}
-	rows, err := j.Pool.Query(ctx, `UPDATE transcode_viewers SET stopped = true WHERE user_id = $1::uuid
+	// transcode_viewers stores playback UUIDs as canonical lowercase text.
+	playSessionID = strings.ToLower(playSessionID)
+	rows, err := q.Query(ctx, `UPDATE transcode_viewers SET stopped = true WHERE user_id = $1::uuid
 		AND (($2 <> '' AND play_session_id = $2) OR ($2 = '' AND device_id = $3 AND ($4 = '' OR lower(item_id) = lower($4))))
 		RETURNING spec_hash`, userID, playSessionID, deviceID, item)
 	if err != nil {
@@ -709,7 +727,7 @@ func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item s
 		return err
 	}
 	// Only the stopped viewers' specs: another spec's viewer may be between two jobs.
-	_, err = j.Pool.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running')
+	_, err = q.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running')
 		AND NOT j.prepare
 		AND spec_hash = ANY($1)
 		AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
