@@ -24,8 +24,9 @@ import (
 // boxWidth×boxHeight is the box the picture fits in: 0×0 for the device's own
 // largest box, a chosen rendition's box when one was picked, or the cap's box.
 // capped says the viewer's cap is set, so its sound is converted to a known
-// rate and a prepared rendition is not selected.
-func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, capped bool) (*conversion, error) {
+// rate and a prepared rendition is not selected. chosen says the viewer asked
+// for an explicit re-encoded rendition.
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, capped, chosen bool) (*conversion, error) {
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return nil, nil
@@ -124,6 +125,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	if capped {
 		converted.why = append(converted.why, "data-cap")
 	}
+	if chosen {
+		converted.why = append(converted.why, "rendition-chosen")
+	}
 	switch {
 	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
 		converted.why = append(converted.why, "container-not-played")
@@ -139,8 +143,13 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	if made.ToneMap != "" {
 		converted.why = append(converted.why, "standard-range")
 	}
+	capBoxHeight := 0
+	if capped {
+		capBoxHeight = boxHeight
+	}
 	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
-		"level", level, "cap_box_height", boxHeight, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
+		"level", level, "box_height", boxHeight, "cap_box_height", capBoxHeight,
+		"estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
 		"prepared", prepared, "on_demand", option.offered)
 	pictureWhy := slices.Clone(converted.why)
 	if !hasSound {
@@ -164,6 +173,12 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 			candidate.why = soundWhy(candidate.why, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
 		}
 		converted.onDemand = &candidate
+	}
+	if len(converted.why) == 0 {
+		converted.why = []string{"picture-not-kept"}
+	}
+	if converted.onDemand != nil && len(converted.onDemand.why) == 0 {
+		converted.onDemand.why = []string{"picture-not-kept"}
 	}
 	return converted, nil
 }

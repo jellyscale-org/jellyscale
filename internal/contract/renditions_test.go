@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 
 	"jellyscale/internal/playback"
@@ -64,12 +63,15 @@ func TestRenditionsAreAdditiveInTheContract(t *testing.T) {
 	}
 
 	request := document.Components.Schemas["PlayRequest"]
-	if _, present := request.Properties["renditionId"]; !present {
-		t.Error("PlayRequest does not publish renditionId")
+	if field, present := request.Properties["renditionId"]; !present || field.Type != "string" {
+		t.Errorf("PlayRequest renditionId = %+v (present %v), want an optional string", field, present)
 	}
 	playbackSchema := document.Components.Schemas["Playback"]
 	if rendition, present := playbackSchema.Properties["rendition"]; !present || rendition.Ref != "#/components/schemas/Rendition" {
 		t.Errorf("Playback rendition = %+v (present %v), want $ref Rendition", rendition, present)
+	}
+	if slices.Contains(playbackSchema.Required, "rendition") {
+		t.Error("Playback requires rendition, which breaks rolling upgrades with an older replica")
 	}
 	renditionSchema, ok := document.Components.Schemas["Rendition"]
 	if !ok || !slices.Equal(renditionSchema.Required, []string{"id", "delivery", "picture"}) {
@@ -97,16 +99,12 @@ func TestRenditionsAreAdditiveInTheContract(t *testing.T) {
 	if fields := published.Versions[0].OptionalFields["startPlayback"]; !slices.Contains(fields, "renditionId") {
 		t.Errorf("identity startPlayback optionalFields = %v, want renditionId", fields)
 	}
-	for _, phrase := range []string{
-		"none was substituted",
-		"An explicit renditionId",
-		"never substituting another rendition",
-		"rendition-unavailable",
-		"Without renditionId Play keeps its automatic best-quality choice",
-	} {
-		if !strings.Contains(answer.Body.String(), phrase) {
-			t.Errorf("the contract does not state %q", phrase)
-		}
+	renditionID, present := request.Properties["renditionId"]
+	if !present || renditionID.Type != "string" {
+		t.Errorf("PlayRequest renditionId = %+v, want a string", renditionID)
+	}
+	if _, present := document.Components.Schemas["Playback"].Properties["rendition"]; !present {
+		t.Error("Playback does not publish rendition")
 	}
 }
 

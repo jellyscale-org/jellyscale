@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +23,7 @@ func renditionFilm(width, height int, codec, profile string, level int, transfer
 	}
 	found := collection.Copy{
 		ID: "copy", VersionID: version.ID, Container: "mkv", TrackList: "list",
+		Keyframes: []int64{0, 40_000_000}, VideoEndTicks: 80_000_000,
 		Reading: media.Reading{
 			Picture: &media.Picture{
 				Index: 0, Codec: codec, Profile: profile, Level: level, Width: width, Height: height,
@@ -198,7 +200,7 @@ func TestAnUnavailableExplicitRenditionIsRefusedWithoutSubstitution(t *testing.T
 		t.Fatal(err)
 	}
 	if each.refusal != RenditionUnavailable {
-		t.Fatalf("720p explicit on 720p device (film 1080p) refusal = %s, want rendition-unavailable", each.refusal)
+		t.Fatalf("720p explicit on a 640x360 device (film 1080p) refusal = %s, want rendition-unavailable", each.refusal)
 	}
 }
 
@@ -277,5 +279,145 @@ func TestRefusedRenditionLogsNoRequestedRenditionID(t *testing.T) {
 	}
 	if got := causeLabel(renditionUnavailable); got != "rendition_unavailable" {
 		t.Errorf("rendition cause label = %q", got)
+	}
+}
+
+// A copy whose keyframe index cannot be cut offers the re-encode at the film's
+// own size, and that re-encode is what uncapped Play returns, so it is both
+// listed and accepted as an explicit choice.
+func TestRenditionsOfferSameSizeFallbackWhenCopyCannotBeCut(t *testing.T) {
+	version, found := renditionFilm(1920, 1080, "h264", "High", 40, "")
+	found.Keyframes = nil
+	hlsDevice := Device{
+		Delivery: []string{"hls"},
+		Video:    []VideoCapability{renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr")},
+		Audio:    []AudioCapability{{Codec: "aac", MaxChannels: 2}},
+	}
+	renditions := renditionsFor(hlsDevice, version, found)
+	if len(renditions) == 0 || renditions[0].ID != "re-encoded-1920x1080" {
+		t.Fatalf("HLS-only renditions without a keyframe index = %+v, want re-encoded-1920x1080 first", renditions)
+	}
+	if findRendition(renditions, "re-encoded-1920x1080") == nil {
+		t.Fatal("the re-encode Play returns is not offered")
+	}
+
+	found.Keyframes = []int64{0, 40_000_000}
+	renditions = renditionsFor(hlsDevice, version, found)
+	if len(renditions) != 5 || renditions[0].ID != "original" ||
+		findRendition(renditions, "re-encoded-1920x1080") != nil {
+		t.Fatalf("HLS-only renditions with a keyframe index = %+v, want original and smaller re-encodes", renditions)
+	}
+
+	fileAndHLS := renditionDevice(renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+	found.Keyframes = nil
+	renditions = renditionsFor(fileAndHLS, version, found)
+	if len(renditions) == 0 || renditions[0].ID != "original" ||
+		findRendition(renditions, "re-encoded-1920x1080") == nil {
+		t.Fatalf("file and HLS renditions without a keyframe index = %+v, want original and the same-size HLS fallback", renditions)
+	}
+	found.Keyframes = []int64{0, 40_000_000}
+	renditions = renditionsFor(fileAndHLS, version, found)
+	if len(renditions) != 5 || renditions[0].ID != "original" ||
+		findRendition(renditions, "re-encoded-1920x1080") != nil {
+		t.Fatalf("file and HLS renditions with a keyframe index = %+v, want original and smaller re-encodes", renditions)
+	}
+}
+
+// Re-encoded renditions are ordered best first by delivered pixel count, with
+// deterministic ties, whatever order the device's entries came in.
+func TestRenditionsOrderMultipleH264EntriesBestFirst(t *testing.T) {
+	version, found := renditionFilm(1920, 1080, "hevc", "Main 10", 153, "smpte2084")
+	cases := []struct {
+		name  string
+		video []VideoCapability
+		want  []string
+	}{
+		{
+			name: "two small entries out of order",
+			video: []VideoCapability{
+				renditionVideo("h264", []string{"high"}, 52, 320, 240, "sdr"),
+				renditionVideo("h264", []string{"high"}, 52, 400, 240, "sdr"),
+			},
+			want: []string{"re-encoded-400x224", "re-encoded-320x180"},
+		},
+		{
+			name: "asymmetric entries",
+			video: []VideoCapability{
+				renditionVideo("h264", []string{"high"}, 52, 300, 1080, "sdr"),
+				renditionVideo("h264", []string{"high"}, 52, 1920, 200, "sdr"),
+			},
+			want: []string{"re-encoded-354x200", "re-encoded-300x168"},
+		},
+		{
+			name: "mixed entries and engine boxes",
+			video: []VideoCapability{
+				renditionVideo("h264", []string{"high"}, 52, 320, 180, "sdr"),
+				renditionVideo("h264", []string{"high"}, 52, 400, 226, "sdr"),
+				renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+			},
+			want: []string{
+				"re-encoded-1920x1080", "re-encoded-1280x720", "re-encoded-960x540",
+				"re-encoded-640x360", "re-encoded-426x238", "re-encoded-400x224", "re-encoded-320x180",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			renditions := renditionsFor(renditionDevice(tc.video...), version, found)
+			got := make([]string, len(renditions))
+			for index, rendition := range renditions {
+				got[index] = rendition.ID
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("renditions = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An anamorphic copy with the same displayed size as its re-encode offers no
+// duplicate re-encode, and its explicit re-encode never answers an empty why.
+func TestRenditionsCompareDisplayedAreaForAnamorphicCopies(t *testing.T) {
+	version, found := renditionFilm(720, 480, "h264", "High", 40, "")
+	found.Reading.Picture.SampleAspectRatio = 8.0 / 9.0
+	device := renditionDevice(renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+	renditions := renditionsFor(device, version, found)
+	if len(renditions) != 3 || renditions[0].ID != "original" ||
+		renditions[1].ID != "re-encoded-480x360" || renditions[2].ID != "re-encoded-320x240" {
+		t.Fatalf("anamorphic NTSC renditions = %+v, want original then 480x360 and 320x240, no same-displayed-size 640x480", renditions)
+	}
+	if findRendition(renditions, "re-encoded-640x480") != nil {
+		t.Fatal("an anamorphic copy offered a re-encode at its own displayed size")
+	}
+}
+
+// Below the smallest cap and when re-encodes are refused, an explicit capped
+// rendition gets the truthful refusal and cause.
+func TestCappedRenditionRefusesBelowFloorAndWhenReencodeIsUnavailable(t *testing.T) {
+	version, found := renditionFilm(1280, 720, "h264", "High", 40, "")
+	device := renditionDevice(renditionVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+	id := "re-encoded-640x360"
+	request := Request{TitleID: "title", Versions: []collection.Version{version}, Device: device,
+		VersionID: version.ID, RenditionID: &id, MaxBitrate: 100}
+	each := assess(request, version, []collection.Copy{found})
+	if err := (&Service{}).withRendition(context.Background(), Who{}, request, &each); err != nil {
+		t.Fatal(err)
+	}
+	if each.refusal != DataCapNotMet || each.cause != capTooLow {
+		t.Fatalf("below-floor capped rendition = %+v, want data-cap-not-met with cap_too_low", each)
+	}
+
+	failed := device
+	failed.CannotPlay = []CannotPlay{{VersionID: version.ID, Picture: "re-encoded"}}
+	chosen := Rendition{ID: id, Delivery: "hls", box: spec.Box{Width: 640, Height: 360},
+		Picture: RenditionPicture{Sent: "re-encoded", Codec: "h264", Width: 640, Height: 360, HDR: "sdr", Shown: "sdr"}}
+	each = candidate{version: version, copy: found, rendition: &chosen}
+	request.Device = failed
+	request.MaxBitrate = 1_968_000
+	if err := (&Service{}).cappedRendition(context.Background(), Who{}, request, &each); err != nil {
+		t.Fatal(err)
+	}
+	if each.refusal != RenditionUnavailable {
+		t.Fatalf("capped rendition when re-encode is unavailable = %+v, want rendition-unavailable", each)
 	}
 }

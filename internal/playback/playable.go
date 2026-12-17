@@ -47,7 +47,11 @@ func (device Device) playsConverted(version collection.Version, found collection
 	if shownOverHLS(device, *picture) == "" {
 		return false
 	}
-	return spec.Source{Streams: found.Reading.Streams()}.CanCopyPicture()
+	if !(spec.Source{Streams: found.Reading.Streams()}).CanCopyPicture() || len(found.Keyframes) == 0 {
+		return false
+	}
+	_, cut := spec.CopyLayout(found.Keyframes, found.VideoEndTicks-found.Keyframes[0])
+	return cut
 }
 
 func (device Device) reencodesPicture(version collection.Version, found collection.Copy) bool {

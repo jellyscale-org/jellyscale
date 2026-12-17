@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func playableRenditionMaps(t *testing.T, entry map[string]any) []map[string]any {
@@ -43,6 +44,7 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 		converted
 		How struct {
 			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
 		} `json:"how"`
 		Rendition map[string]any `json:"rendition"`
 	}
@@ -53,6 +55,9 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 		t.Fatalf("chosen rendition played %s %q, want an HLS stream", chosen.Delivery, chosen.Link)
 	}
 	same(t, "chosen rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if !slices.Contains(chosen.How.Why, "rendition-chosen") {
+		t.Errorf("chosen rendition why = %v, want rendition-chosen", chosen.How.Why)
+	}
 	same(t, "chosen picture", chosen.How.Picture,
 		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
 	same(t, "rendition picture matches how.picture", chosen.Rendition["picture"], asJSON(t, chosen.How.Picture))
@@ -145,6 +150,16 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	}) {
 		t.Fatal("the 720p H.264 version does not offer original on the same device")
 	}
+	smallDevice := with(mp4Browser(), "video", []map[string]any{
+		{"codec": "h264", "profiles": []string{"high"}, "maxLevel": 52, "maxWidth": 320, "maxHeight": 240,
+			"maxFrameRate": 60, "interlaced": false, "ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{}},
+		{"codec": "h264", "profiles": []string{"high"}, "maxLevel": 52, "maxWidth": 400, "maxHeight": 240,
+			"maxFrameRate": 60, "interlaced": false, "ranges": []string{"sdr"}, "dolbyVisionProfiles": []int{}},
+	})
+	ordered := playableRenditionMaps(t, deploy.playability(titleID, smallDevice).entry(t, hdrVersion))
+	if len(ordered) != 2 || ordered[0]["id"] != "re-encoded-400x224" || ordered[1]["id"] != "re-encoded-320x180" {
+		t.Fatalf("multi-entry H.264 renditions = %v, want re-encoded-400x224 then re-encoded-320x180", ordered)
+	}
 
 	before := sideEffectCounts(deploy)
 	// A refused Play leaves its traceable failure record; it must create no
@@ -214,5 +229,237 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	}
 	if ended := deploy.end(deploy.credential, capped.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end capped playback: %d %s", ended.status, ended.body)
+	}
+}
+
+// A copy whose keyframe index cannot be cut makes uncapped Play fall back to a
+// same-size re-encode, both for an HLS-only device and for a track pick that
+// needs HLS. That rendition is listed by getTitlePlayability and round-trips
+// through renditionId with no substitution.
+func TestUncappedPlayRenditionIsAlwaysOfferedAndAccepted(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Fallback Tide (2004).mp4": clip(t, ".mp4", "navy", 720),
+		"Track Tide (2004).mp4": made(t, ".mp4",
+			"-f", "lavfi", "-i", "color=c=teal:size=1280x720:rate=24:duration=2",
+			"-f", "lavfi", "-i", "sine=duration=2", "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+			"-map", "0:v", "-map", "1:a", "-map", "2:a",
+			"-c:v", "libx264", "-preset", "ultrafast", "-c:a:0", "aac", "-c:a:1", "ac3",
+			"-disposition:a:0", "default", "-disposition:a:1", "0"),
+	})
+
+	t.Run("missing keyframe index on an HLS-only device", func(t *testing.T) {
+		inside := *deploy
+		inside.t = t
+		titleID := inside.filmID("Fallback Tide")
+		version := inside.onlyVersion(titleID)
+		inside.sql(`UPDATE readings SET keyframe_state = 'none', keyframes = '{}', dropped_keyframes = keyframes WHERE id = $1::uuid`, version.ID)
+		device := with(mp4Browser(), "delivery", []string{"hls"})
+		same(t, "HLS-only renditions without a keyframe index", inside.playability(titleID, device).entry(t, version.ID),
+			playableRenditionsJSON(
+				reencodedRenditionJSON(1280, 720, 1280, 720),
+				reencodedRenditionJSON(960, 540, 1280, 720),
+				reencodedRenditionJSON(640, 360, 1280, 720),
+				reencodedRenditionJSON(426, 238, 1280, 720)))
+		var automatic struct {
+			converted
+			Rendition map[string]any `json:"rendition"`
+		}
+		inside.decode(inside.play(inside.credential, map[string]any{
+			"titleId": titleID, "versionId": version.ID, "device": device,
+		}), http.StatusCreated, &automatic)
+		same(t, "automatic fallback rendition", automatic.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if ended := inside.end(inside.credential, automatic.ID); ended.status != http.StatusNoContent {
+			t.Fatalf("end automatic playback: %d %s", ended.status, ended.body)
+		}
+		var explicit struct {
+			converted
+			Rendition map[string]any `json:"rendition"`
+		}
+		inside.decode(inside.play(inside.credential, map[string]any{
+			"titleId": titleID, "versionId": version.ID, "renditionId": "re-encoded-1280x720", "device": device,
+		}), http.StatusCreated, &explicit)
+		same(t, "round-tripped fallback rendition", explicit.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if ended := inside.end(inside.credential, explicit.ID); ended.status != http.StatusNoContent {
+			t.Fatalf("end explicit playback: %d %s", ended.status, ended.body)
+		}
+	})
+
+	t.Run("audio pick needing HLS without a keyframe index", func(t *testing.T) {
+		inside := *deploy
+		inside.t = t
+		titleID := inside.filmID("Track Tide")
+		version := inside.onlyVersion(titleID)
+		var alternate string
+		for _, track := range version.Tracks {
+			if track.Kind == "audio" && !track.Default {
+				alternate = track.ID
+			}
+		}
+		if alternate == "" {
+			t.Fatalf("the fixture has no alternate audio track: %+v", version.Tracks)
+		}
+		inside.sql(`UPDATE readings SET keyframe_state = 'none', keyframes = '{}', dropped_keyframes = keyframes WHERE id = $1::uuid`, version.ID)
+		device := mp4Browser()
+		renditions := playableRenditionMaps(t, inside.playability(titleID, device).entry(t, version.ID))
+		if len(renditions) < 2 || renditions[0]["id"] != "original" || renditions[1]["id"] != "re-encoded-1280x720" {
+			t.Fatalf("file-playable renditions without a keyframe index = %v, want original then the same-size HLS fallback", renditions)
+		}
+		var automatic struct {
+			converted
+			Rendition map[string]any `json:"rendition"`
+		}
+		inside.decode(inside.play(inside.credential, map[string]any{
+			"titleId": titleID, "versionId": version.ID, "audioTrackId": alternate, "device": device,
+		}), http.StatusCreated, &automatic)
+		same(t, "automatic audio-pick fallback rendition", automatic.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if ended := inside.end(inside.credential, automatic.ID); ended.status != http.StatusNoContent {
+			t.Fatalf("end automatic playback: %d %s", ended.status, ended.body)
+		}
+		var explicit struct {
+			converted
+			Rendition map[string]any `json:"rendition"`
+		}
+		inside.decode(inside.play(inside.credential, map[string]any{
+			"titleId": titleID, "versionId": version.ID, "audioTrackId": alternate,
+			"renditionId": "re-encoded-1280x720", "device": device,
+		}), http.StatusCreated, &explicit)
+		same(t, "round-tripped audio-pick fallback rendition", explicit.Rendition, reencodedRenditionJSON(1280, 720, 1280, 720))
+		if ended := inside.end(inside.credential, explicit.ID); ended.status != http.StatusNoContent {
+			t.Fatalf("end explicit playback: %d %s", ended.status, ended.body)
+		}
+	})
+}
+
+// A rendition choice combines with audio and subtitle picks, original over HLS
+// and its refusal without HLS, works without versionId, and malformed ids are
+// refused without substitution.
+func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Pick Tide (2004).mp4": made(t, ".mp4",
+			"-f", "lavfi", "-i", "color=c=teal:size=1280x720:rate=24:duration=2",
+			"-f", "lavfi", "-i", "sine=duration=2", "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+			"-map", "0:v", "-map", "1:a", "-map", "2:a",
+			"-c:v", "libx264", "-preset", "ultrafast", "-c:a:0", "aac", "-c:a:1", "ac3",
+			"-disposition:a:0", "default", "-disposition:a:1", "0"),
+		"Sub Tide (2004).mkv": subtitled(t),
+	})
+	titleID := deploy.filmID("Pick Tide")
+	version := deploy.onlyVersion(titleID)
+	var alternate string
+	for _, track := range version.Tracks {
+		if track.Kind == "audio" && !track.Default {
+			alternate = track.ID
+		}
+	}
+	if alternate == "" {
+		t.Fatalf("the fixture has no alternate audio track: %+v", version.Tracks)
+	}
+	device := mp4Browser()
+
+	var originalHLS struct {
+		converted
+		SelectedAudioTrackID string         `json:"selectedAudioTrackId"`
+		Rendition            map[string]any `json:"rendition"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": version.ID, "renditionId": "original",
+		"audioTrackId": alternate, "device": device,
+	}), http.StatusCreated, &originalHLS)
+	if originalHLS.Delivery != "hls" || originalHLS.SelectedAudioTrackID != alternate {
+		t.Errorf("original with audio pick = delivery %q selected %q, want hls with %q", originalHLS.Delivery, originalHLS.SelectedAudioTrackID, alternate)
+	}
+	same(t, "original HLS rendition", originalHLS.Rendition, originalRenditionJSON("hls", "h264", 1280, 720))
+	if ended := deploy.end(deploy.credential, originalHLS.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end original playback: %d %s", ended.status, ended.body)
+	}
+
+	fileOnly := with(mp4OnlyBrowser(), "audio", []map[string]any{{"codec": "aac", "maxChannels": 2}})
+	wantRefused(t, "original with an audio pick that needs HLS on a file-only device",
+		deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "versionId": version.ID, "renditionId": "original",
+			"audioTrackId": alternate, "device": fileOnly,
+		}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
+
+	var chosenWithAudio struct {
+		converted
+		SelectedAudioTrackID string         `json:"selectedAudioTrackId"`
+		Rendition            map[string]any `json:"rendition"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "renditionId": "re-encoded-640x360", "audioTrackId": alternate, "device": device,
+	}), http.StatusCreated, &chosenWithAudio)
+	if chosenWithAudio.VersionID != version.ID || chosenWithAudio.SelectedAudioTrackID != alternate {
+		t.Errorf("chosen rendition without versionId = version %q selected %q, want %q and %q",
+			chosenWithAudio.VersionID, chosenWithAudio.SelectedAudioTrackID, version.ID, alternate)
+	}
+	same(t, "chosen rendition with audio pick", chosenWithAudio.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if ended := deploy.end(deploy.credential, chosenWithAudio.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end chosen playback: %d %s", ended.status, ended.body)
+	}
+
+	subTitle := deploy.filmID("Sub Tide")
+	subVersion := deploy.onlyVersion(subTitle)
+	var subtitle string
+	for _, track := range subVersion.Tracks {
+		if track.Kind == "subtitle" {
+			subtitle = track.ID
+			break
+		}
+	}
+	if subtitle == "" {
+		t.Fatalf("the fixture has no subtitle track: %+v", subVersion.Tracks)
+	}
+	var chosenWithSubtitle struct {
+		converted
+		SelectedSubtitleTrackID string           `json:"selectedSubtitleTrackId"`
+		Subtitles               []map[string]any `json:"subtitles"`
+		Rendition               map[string]any   `json:"rendition"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": subTitle, "versionId": subVersion.ID, "renditionId": "original",
+		"subtitleTrackId": subtitle, "device": device,
+	}), http.StatusCreated, &chosenWithSubtitle)
+	if chosenWithSubtitle.Delivery != "hls" || chosenWithSubtitle.SelectedSubtitleTrackID != subtitle {
+		t.Errorf("original with subtitle pick = delivery %q selected %q, want hls with %q",
+			chosenWithSubtitle.Delivery, chosenWithSubtitle.SelectedSubtitleTrackID, subtitle)
+	}
+	same(t, "original with subtitle rendition", chosenWithSubtitle.Rendition, originalRenditionJSON("hls", "h264", 320, 180))
+	if ended := deploy.end(deploy.credential, chosenWithSubtitle.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end subtitle playback: %d %s", ended.status, ended.body)
+	}
+
+	for _, bad := range []string{"", "ORIGINAL", " original "} {
+		wantRefused(t, "malformed rendition id "+bad, deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "versionId": version.ID, "renditionId": bad, "device": device,
+		}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
+	}
+	wantRefused(t, "a numeric rendition id", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": version.ID, "renditionId": 5, "device": device,
+	}), http.StatusBadRequest, "invalid-request", "update-app")
+}
+
+// A refused explicit rendition on one version leaves another version's
+// prepared rendition untouched.
+func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Touch Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
+		"Touch Tide (2004) - 2160p.mp4": uhd(t, "teal", 9, true),
+	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
+	waitFor(t, "the 4K HDR version to be prepared", func() bool {
+		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 1
+	})
+	deploy.worker.Terminate()
+	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
+	before := deploy.text("SELECT kept_at::text FROM prepared_renditions LIMIT 1")
+
+	titleID := deploy.filmID("Touch Tide")
+	version := deploy.versionOfHeight(titleID, 1080)
+	wantRefused(t, "an unoffered rendition on the 1080p version",
+		deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "versionId": version, "renditionId": "re-encoded-1920x1080", "device": mp4Browser(),
+		}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
+	after := deploy.text("SELECT kept_at::text FROM prepared_renditions LIMIT 1")
+	if after != before {
+		t.Errorf("the refused Play changed another version's prepared rendition kept_at from %s to %s", before, after)
 	}
 }

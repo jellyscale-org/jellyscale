@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -40,23 +41,23 @@ func reencodedRenditionID(width, height int) string {
 // renditionsFor lists the actionable renditions for a version's present copy on
 // the declared device, best first, from the device statement and ready-copy
 // facts only: the film's own picture when the device can play or copy it, then
-// the distinct re-encode boxes below it. When the film's own picture cannot
-// play, the largest re-encode the device takes is first, even at the film's own
-// size.
+// the distinct re-encode outputs below it, best first. When the film's own
+// picture cannot play, the largest re-encode the device takes is first, even at
+// the film's own size. A file that plays as-is but cannot be copied over HLS
+// also offers the same-size re-encode a track pick can fall back to.
 func renditionsFor(device Device, version collection.Version, found collection.Copy) []Rendition {
 	picture := found.Reading.Picture
 	if picture == nil {
 		return nil
 	}
 	var renditions []Rendition
-	original := false
-	if shown, ok := device.playsAsItIs(version, found, collection.Track{}); ok {
-		original = true
+	shownFile, playsFile := device.playsAsItIs(version, found, collection.Track{})
+	playsHLS := device.playsConverted(version, found)
+	if playsFile {
 		renditions = append(renditions, Rendition{ID: originalRenditionID, Delivery: "file",
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
-				HDR: picture.HDR(), Shown: shown}})
-	} else if device.playsConverted(version, found) {
-		original = true
+				HDR: picture.HDR(), Shown: shownFile}})
+	} else if playsHLS {
 		shown := shownOverHLS(device, *picture)
 		hdr := picture.HDR()
 		if stripsDolbyVision(*picture, shown) {
@@ -69,13 +70,16 @@ func renditionsFor(device Device, version collection.Version, found collection.C
 	if !device.reencodesPicture(version, found) {
 		return renditions
 	}
+	original := len(renditions) > 0
+	displayed := displayedArea(*picture)
 	seen := map[string]bool{}
+	var reencoded []Rendition
 	for _, box := range device.reencodeBoxes() {
 		width, height, level := device.reencodeFrameInBox(*picture, box)
 		if level == 0 {
 			continue
 		}
-		if original && width*height >= picture.Width*picture.Height {
+		if original && playsHLS && float64(width*height)+1e-6 >= displayed {
 			continue
 		}
 		id := reencodedRenditionID(width, height)
@@ -83,11 +87,34 @@ func renditionsFor(device Device, version collection.Version, found collection.C
 			continue
 		}
 		seen[id] = true
-		renditions = append(renditions, Rendition{ID: id, Delivery: "hls", box: box,
+		reencoded = append(reencoded, Rendition{ID: id, Delivery: "hls", box: box,
 			Picture: RenditionPicture{Sent: "re-encoded", Codec: "h264", Width: width, Height: height,
 				HDR: picture.HDR(), Shown: "sdr", FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}})
 	}
-	return renditions
+	slices.SortStableFunc(reencoded, func(left, right Rendition) int {
+		leftPixels, rightPixels := left.Picture.Width*left.Picture.Height, right.Picture.Width*right.Picture.Height
+		if leftPixels != rightPixels {
+			return cmp.Compare(rightPixels, leftPixels)
+		}
+		if left.Picture.Width != right.Picture.Width {
+			return cmp.Compare(right.Picture.Width, left.Picture.Width)
+		}
+		if left.Picture.Height != right.Picture.Height {
+			return cmp.Compare(right.Picture.Height, left.Picture.Height)
+		}
+		return cmp.Compare(left.ID, right.ID)
+	})
+	return append(renditions, reencoded...)
+}
+
+// displayedArea is the film picture's displayed pixel area, taking its sample
+// aspect ratio into account.
+func displayedArea(picture media.Picture) float64 {
+	aspect := picture.SampleAspectRatio
+	if aspect <= 0 {
+		aspect = 1
+	}
+	return float64(picture.Width) * aspect * float64(picture.Height)
 }
 
 func findRendition(renditions []Rendition, id string) *Rendition {
@@ -106,7 +133,7 @@ func renditionFitsCap(chosen Rendition, capWidth, capHeight int) bool {
 }
 
 // reencodeBoxes are the boxes this device's H.264 High SDR entries can be
-// asked for: the engine's boxes and each entry's own box, largest first.
+// asked for: the engine's boxes and each entry's own box.
 func (device Device) reencodeBoxes() []spec.Box {
 	boxes := spec.Boxes()
 	for _, video := range device.videoOverHLS() {

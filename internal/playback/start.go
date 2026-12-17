@@ -281,6 +281,9 @@ func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string
 func (service *Service) candidates(ctx context.Context, who Who, request Request, copies []collection.Copy, checking []string) ([]candidate, error) {
 	var all []candidate
 	for _, version := range request.Versions {
+		if request.VersionID != "" && request.hasPicks() && !strings.EqualFold(version.ID, request.VersionID) {
+			continue
+		}
 		each := assess(request, version, copies)
 		if request.RenditionID != nil {
 			if err := service.withRendition(ctx, who, request, &each); err != nil {
@@ -308,7 +311,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				return nil, err
 			}
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, false)
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, false, false)
 				if err != nil {
 					return nil, err
 				}
@@ -354,7 +357,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		each.refusal, each.cause = DataCapNotMet, capTooLow
 		return nil
 	}
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, true)
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, true, false)
 	if err != nil {
 		return err
 	}
@@ -496,7 +499,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 func (service *Service) reencodedRendition(ctx context.Context, who Who, request Request, each *candidate) error {
 	chosen := each.rendition
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
-		chosen.box.Width, chosen.box.Height, false)
+		chosen.box.Width, chosen.box.Height, false, true)
 	if err != nil {
 		return err
 	}
@@ -523,17 +526,21 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 		return nil
 	}
 	capWidth, capHeight, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
-	if !ok || !renditionFitsCap(*chosen, capWidth, capHeight) {
+	if !ok {
+		each.refusal, each.cause = DataCapNotMet, capTooLow
+		return nil
+	}
+	if !renditionFitsCap(*chosen, capWidth, capHeight) {
 		each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
 		return nil
 	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
-		chosen.box.Width, chosen.box.Height, true)
+		chosen.box.Width, chosen.box.Height, true, true)
 	if err != nil {
 		return err
 	}
 	if converted == nil {
-		each.refusal, each.cause = DataCapNotMet, capNotReencoded
+		each.refusal = RenditionUnavailable
 		return nil
 	}
 	if converted.picture.Width != chosen.Picture.Width || converted.picture.Height != chosen.Picture.Height {
