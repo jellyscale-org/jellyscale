@@ -374,12 +374,18 @@ func (w *Worker) claim(ctx context.Context) (claimed, bool, error) {
 const psiSomeAvg10Limit = 10
 
 // admissionGuard says whether a worker whose capacity is only a CPU request may take another job. Its running jobs
-// must be at or above real time; where cgroup v2's cpu.pressure can be read, its "some avg10" may not pass the limit.
+// must be at or above real time; where cgroup v2's cpu.pressure can be read, its "some avg10" may not pass the limit
+// while the worker runs a job.
 // shortcut: where PSI is missing the jobs' speeds are the only guard, which cannot see an idle neighbour's load; give
 // the worker a CPU limit when the node needs that distinction.
 func (w *Worker) admissionGuard() bool {
 	if !w.jobsAtRealTime() {
 		return false
+	}
+	// With no job running the cgroup asks for almost no CPU, so avg10 is only the tail of the job that just ended: it would
+	// keep the worker from the next chunk of the very play it was making.
+	if _, _, _, _, running := w.holding(); running == 0 {
+		return true
 	}
 	if avg10, ok := w.kernel().CPUPressure(); ok {
 		return avg10 <= psiSomeAvg10Limit

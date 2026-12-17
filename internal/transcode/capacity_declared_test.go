@@ -235,6 +235,15 @@ func TestTheAdmissionGuardSkipsPressuredWorkersAndFallsBackToJobSpeeds(t *testin
 	}
 }
 
+// A worker that runs no job is not held out by its cgroup's pressure, which is then only the tail of the job it just
+// ended: the next chunk of the play that job made would wait out PSI's ten-second average, and expire unclaimed.
+func TestTheAdmissionGuardIgnoresThePressureOfAWorkerWithNoJob(t *testing.T) {
+	w := &Worker{Kernel: &fakeKernel{cpus: 12, pressure: 80, pressureOK: true}}
+	if !w.admissionGuard() {
+		t.Error("an idle worker was guarded by PSI some avg10 of 80")
+	}
+}
+
 // Copies and prepare jobs are not CPU-bound: a slow one must not keep the worker from claiming a transcode.
 func TestACopyOrPrepareJobDoesNotBlockAClaim(t *testing.T) {
 	at := time.Now()

@@ -45,8 +45,9 @@ func TestAWorkerWithTwoDeclaredCoresOnALargerHostStartsAtTwo(t *testing.T) {
 }
 
 // claimIn, not just admissionGuard: removing the guard from claimIn lets a pressured, unbound
-// request-only worker take a queued job, which fails this test. A cgroup limit reserves its CPUs,
-// so a quota- or cpuset-bound worker keeps the old claim rule even with a request.
+// request-only worker that runs a job take a queued one, which fails this test. A worker with no job is not
+// pressured by anything but its last one. A cgroup limit reserves its CPUs, so a quota- or cpuset-bound worker keeps
+// the old claim rule even with a request.
 func TestTheClaimGuardSkipsARequestOnlyWorkerWithWantedCPUs(t *testing.T) {
 	r := newRig(t, nil)
 	spec := r.costSpec(t, "sdr1080") // 0.8 cores, well within a 2-core worker.
@@ -88,8 +89,11 @@ func TestTheClaimGuardSkipsARequestOnlyWorkerWithWantedCPUs(t *testing.T) {
 	}
 
 	t.Setenv(cpuRequestEnv, "2000")
-	if claim(20, true, 0) {
-		t.Error("an unbound request-only worker claimed under PSI some avg10 of 20")
+	if claim(20, true, 1.5) {
+		t.Error("an unbound request-only worker running a job claimed under PSI some avg10 of 20")
+	}
+	if !claim(20, true, 0) {
+		t.Error("an unbound request-only worker with no job was held out by PSI some avg10 of 20")
 	}
 	if claim(5, true, 0.5) {
 		t.Error("an unbound request-only worker claimed with a job at 0.5x while PSI was below the limit")
@@ -108,5 +112,32 @@ func TestTheClaimGuardSkipsARequestOnlyWorkerWithWantedCPUs(t *testing.T) {
 	kernel.bound, kernel.cpus = boundNone, 12
 	if claim(20, true, 0.5) {
 		t.Error("an unbound request-only worker claimed under PSI some avg10 of 20")
+	}
+}
+
+// A 4K HDR re-encode costs 3.6 cores, more than the 2.38 either worker of two 4-core pods has learned, so its play is
+// shared: each chunk goes to a helper on the other worker, which admission queues where 0.65 of the cost, 2.34, is free.
+// The worker that made the last chunk has no job, and the pressure its cgroup still reports is only that chunk's tail:
+// it takes the helper then, or the row expires unclaimed and the play waits for its own job to reach the chunk.
+func TestAnIdleWorkerTakesTheNextHelperOfASlowFourKRecodeUnderThePressureOfItsLastChunk(t *testing.T) {
+	t.Setenv(cpuRequestEnv, "4000")
+	r := newRig(t, nil)
+	spec := r.costSpec(t, "hdr4k")
+	r.addNode(t, "a", 2.382, playback.OutputVersion)
+	r.addNode(t, "b", 2.376, playback.OutputVersion)
+	viewer := r.addJob(t, spec, "running", "a", false, 0)
+	r.watchedBy(t, spec, "device")
+	r.askHelpers(t, &Worker{Pool: r.pool, ID: "a"}, spec, viewer, 1)
+	if n := r.helperRowsAll(t); n != 1 {
+		t.Fatalf("%d helper rows queued with a helper's share free on the other worker, want 1", n)
+	}
+
+	b := &Worker{Pool: r.pool, ID: "b", Kernel: &fakeKernel{cpus: 12, pressure: 80, pressureOK: true}, Log: r.log}
+	job, ok, err := b.claimIn(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || !job.Helper || job.Hash != spec.Hash() {
+		t.Errorf("the idle worker claimed job %d (helper %v), %v under PSI some avg10 of 80; want the helper of the 4K HDR spec", job.ID, job.Helper, ok)
 	}
 }
