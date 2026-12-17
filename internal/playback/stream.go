@@ -115,7 +115,11 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 		if err != nil {
 			return nil, err
 		}
-		return service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
+		found, err := service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
+		if err == nil && stream.Reencoded {
+			service.keepAhead(ctx, stream, generation, viewer, n)
+		}
+		return found, err
 	}
 	fallback := stream.Fallback
 	first, generation, err := service.Making.WatchFirst(ctx, viewer, fallback.Hash, n)
@@ -144,6 +148,19 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 		return nil, err
 	}
 	return service.withInit(ctx, encoded, fallback.Hash, generation, n)
+}
+
+// keepAhead has the conversion started ahead of a viewer where what is made ends
+// within the lead of segment n (transcode.KeepAhead). The segment asked for does
+// not wait on it, and does not fail with it: a job not started here is started by
+// the ask that finds the segment missing.
+func (service *Service) keepAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
+	layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
+	err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, layout, n)
+	var failed transcode.FailedError
+	if err != nil && ctx.Err() == nil && !errors.Is(err, transcode.ErrStopped) && !errors.As(err, &failed) {
+		slog.Warn("starting a conversion ahead of a playback failed", "playback", viewer.PlaySessionID, "error", err)
+	}
 }
 
 // withInit puts the init of the segments named hash, at a generation, in front of media segment n.

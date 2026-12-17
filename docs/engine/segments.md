@@ -84,6 +84,8 @@ Nothing is stored from the working folder unless it is whole (`kept`): if a muxe
 - **Nothing past the limit is stored.** After a pause ffmpeg 9.1 continues at its set read rate.
 - **A stopped ffmpeg keeps its input.** A copy from S3 paused for 20 s resumed with byte-equal segments on SeaweedFS and Garage; a connection reset while paused is reopened at its offset.
 - Where SIGSTOP does not exist (not Linux), jobs are unbounded and the log says so.
+- **A job that reaches a piece already stored stops** (a prepare job writes through it), **and its row records the run of stored pieces it stopped at**, up to the first one missing. The fall-behind check reads rows alone ([workers.md](workers.md)), so a run left out of them reads as a conversion standing still while the viewer plays through it.
+- **A re-encode's ask for a segment starts the viewer's job at the first segment after it that no row and no live job covers and that is not stored, once that segment is within the lead of the ask.** So what follows a stored run is being made when the viewer comes to its end, and a viewer who asks nothing starts nothing. If that job reaches its own limit before the viewer comes to it, it is given back like any paused job nobody is near, and the next is started a lead before it is needed. A stored run no job reached is in no row, and the job after it is started by the ask for its last piece.
 
 What the bound saves, computed for a 2 hour film at 40 Mbps copied with its audio re-encoded: a viewer who leaves after a minute costs about 160 s of film (1.6 GB read) where an unbounded job cost 6 GB.
 
