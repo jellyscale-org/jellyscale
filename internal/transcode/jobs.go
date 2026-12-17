@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -713,6 +714,8 @@ func stopViewer(ctx context.Context, q stopQuerier, userID, playSessionID, devic
 	if playSessionID == "" && deviceID == "" {
 		return nil
 	}
+	// transcode_viewers stores playback UUIDs as canonical lowercase text.
+	playSessionID = strings.ToLower(playSessionID)
 	rows, err := q.Query(ctx, `UPDATE transcode_viewers SET stopped = true WHERE user_id = $1::uuid
 		AND (($2 <> '' AND play_session_id = $2) OR ($2 = '' AND device_id = $3 AND ($4 = '' OR lower(item_id) = lower($4))))
 		RETURNING spec_hash`, userID, playSessionID, deviceID, item)

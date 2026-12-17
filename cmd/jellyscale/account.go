@@ -119,7 +119,7 @@ func listSignedIn(pool *pgxpool.Pool, identity config.Identity) {
 		notDone(err)
 	}
 	fmt.Println("accounts:")
-	fmt.Println("id	issuer	subject	name	email	state	isOperator	devices	check")
+	fmt.Println("id\tissuer\tsubject\tname\temail\tstate\tisOperator\tdevices\tcheck")
 	for _, each := range signedIn {
 		account := each.Account
 		columns := []string{
@@ -130,7 +130,7 @@ func listSignedIn(pool *pgxpool.Pool, identity config.Identity) {
 	}
 	fmt.Println()
 	fmt.Println("profiles:")
-	fmt.Println("id	account	name")
+	fmt.Println("id\taccount\tname")
 	for _, each := range signedIn {
 		for _, profile := range each.Profiles {
 			printColumns([]string{profile.ID, each.Account.ID, profile.Name})
@@ -138,7 +138,7 @@ func listSignedIn(pool *pgxpool.Pool, identity config.Identity) {
 	}
 	fmt.Println()
 	fmt.Println("devices:")
-	fmt.Println("id	account	profile	app	name	signedInAt	lastUsedAt")
+	fmt.Println("id\taccount\tprofile\tapp\tname\tsignedInAt\tlastUsedAt")
 	for _, each := range signedIn {
 		for _, device := range each.Devices {
 			name := ""
@@ -157,7 +157,7 @@ func printColumns(columns []string) {
 	for index, value := range columns {
 		columns[index] = people.Printable(value)
 	}
-	fmt.Println(strings.Join(columns, "	"))
+	fmt.Println(strings.Join(columns, "\t"))
 }
 
 func listAccountDevices(pool *pgxpool.Pool, accountID string) {

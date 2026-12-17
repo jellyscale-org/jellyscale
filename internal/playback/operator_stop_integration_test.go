@@ -19,12 +19,16 @@ func TestTheOperatorStopsOneLivePlaybackAndLeavesTheDeviceAndOtherPlayback(t *te
 	deploy := started(t, map[string][]byte{
 		"Long Tide (2004).mkv":  surround(t, ".mkv", "maroon", 10),
 		"Plain Tide (2004).mp4": stereo(t, ".mp4", "navy", 10),
-	})
+	}, withOptions(rigOptions{maxProcs: 4, workerCores: 2, ffmpegRate: "0.5"}))
 	titleID := deploy.filmID("Long Tide")
 	converted := deploy.playedConverted(map[string]any{"titleId": titleID, "device": mp4Browser()})
 	names := deploy.segmentNames(converted)
 	if got := deploy.segment(converted, names[1]); got.status != http.StatusOK {
 		t.Fatalf("the converted playback's first segment: %d %s", got.status, got.body)
+	}
+	jobID := deploy.text(`SELECT job_id::text FROM transcode_viewers WHERE play_session_id = $1 AND NOT stopped`, converted.ID)
+	if state := deploy.text(`SELECT state FROM transcode_jobs WHERE id = $1::bigint`, jobID); state != "running" && state != "queued" {
+		t.Fatalf("the conversion job before the stop is %q, want queued or running", state)
 	}
 	other := deploy.played(deploy.credential, map[string]any{"titleId": deploy.filmID("Plain Tide"), "device": phone()})
 	sum := sha256.Sum256([]byte(deploy.credential))
@@ -62,6 +66,9 @@ func TestTheOperatorStopsOneLivePlaybackAndLeavesTheDeviceAndOtherPlayback(t *te
 		http.StatusGone, "playback-ended", "play-again")
 	if got := deploy.count(`SELECT count(*) FROM transcode_viewers WHERE play_session_id = $1 AND NOT stopped`, converted.ID); got != 0 {
 		t.Errorf("%d of the stopped playback's conversion viewers are still watched", got)
+	}
+	if state := deploy.text(`SELECT state FROM transcode_jobs WHERE id = $1::bigint`, jobID); state != "cancelled" {
+		t.Errorf("the stopped playback's conversion job is %q, want cancelled", state)
 	}
 	if got := deploy.count(`SELECT count(*) FROM transcode_jobs j WHERE state IN ('queued', 'running')
 		AND spec_hash = (SELECT plan->'streams'->'p'->>'hash' FROM playbacks WHERE id = $1::uuid)`, converted.ID); got != 0 {

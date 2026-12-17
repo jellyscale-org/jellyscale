@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	if !idShape.MatchString(playbackID) {
 		return "", Ended
 	}
+	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	var out reportOutcome
@@ -257,6 +259,7 @@ func (service *Service) End(ctx context.Context, deviceID, playbackID string) er
 	if !idShape.MatchString(playbackID) {
 		return nil
 	}
+	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET
@@ -334,11 +337,11 @@ func StopLive(ctx context.Context, pool *pgxpool.Pool, playbackID string) error 
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = 'ended'
 			WHERE id = $1::uuid AND `+liveSQL(2)+`
-			RETURNING profile_id::text, device_id::text`, playbackID, Silence.Milliseconds())
+			RETURNING id::text, profile_id::text, device_id::text`, playbackID, Silence.Milliseconds())
 		if err != nil {
 			return err
 		}
-		type stoppedPlayback struct{ ProfileID, DeviceID string }
+		type stoppedPlayback struct{ ID, ProfileID, DeviceID string }
 		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stoppedPlayback])
 		if err != nil {
 			return err
@@ -348,7 +351,7 @@ func StopLive(ctx context.Context, pool *pgxpool.Pool, playbackID string) error 
 		}
 		making := &transcode.Jobs{Pool: pool}
 		for _, each := range found {
-			if err := making.StopTx(ctx, tx, each.ProfileID, playbackID, each.DeviceID, ""); err != nil {
+			if err := making.StopTx(ctx, tx, each.ProfileID, each.ID, each.DeviceID, ""); err != nil {
 				return err
 			}
 		}

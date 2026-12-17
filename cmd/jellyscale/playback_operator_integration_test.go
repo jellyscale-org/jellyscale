@@ -395,6 +395,64 @@ func TestOperatorStopsOneLivePlaybackAndItsConversionWorkOnly(t *testing.T) {
 	}
 }
 
+// Stopping a live playback by an uppercase UUID ends both its playback row and
+// the conversion work it watched, which is stored under the canonical
+// lowercase id.
+func TestOperatorStopsUppercasePlaybackIDAndItsConversionWorkOnly(t *testing.T) {
+	database := servertest.NewDatabase(t)
+	pool := operatorPool(t, database)
+	ctx := context.Background()
+
+	const (
+		accountID  = "12000000-0000-4000-8000-000000000001"
+		profileID  = "23000000-0000-4000-8000-000000000001"
+		deviceID   = "34000000-0000-4000-8000-000000000001"
+		titleID    = "45000000-0000-4000-8000-000000000001"
+		versionID  = "67000000-0000-4000-8000-000000000001"
+		playbackID = "55000000-0000-4000-8000-0000000000ab"
+		upperID    = "55000000-0000-4000-8000-0000000000AB"
+		specHash   = "uppercase-spec"
+	)
+	insertAccount(t, pool, accountID, "Viewer")
+	insertProfile(t, pool, profileID, accountID, "Main")
+	insertDevice(t, pool, deviceID, accountID, profileID, "android-mobile", "Phone")
+	insertTitle(t, pool, titleID, "Long Tide", 1)
+	secret := base64.RawURLEncoding.EncodeToString([]byte("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"))
+	if _, err := pool.Exec(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_position_ms, paused, reported_at)
+		VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, '{"delivery":"hls"}'::jsonb, 0, 0, 0, false, now())`,
+		playbackID, secretHash(secret), deviceID, profileID, titleID, versionID); err != nil {
+		t.Fatal(err)
+	}
+	var jobID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at)
+		VALUES ($1, '{}', $2, 0, 0, 'running', 'some-worker', now() + interval '1 hour') RETURNING id`, specHash, playbackID).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, job_id)
+		VALUES ($1, $2, $3::uuid, $4, $5)`, playbackID, specHash, profileID, playbackID, jobID); err != nil {
+		t.Fatal(err)
+	}
+
+	env := servertest.Env(database.Password)
+	config := servertest.ConfigFile(t, servertest.Settings(t, database, "127.0.0.1:0"))
+	code, out := runCommand(t, env, "playback", "stop", "--config", config, "--playback", upperID)
+	if code != 0 || out != "Playback "+upperID+" stopped.\n" {
+		t.Fatalf("playback stop with an uppercase id exited %d, output %q; want exit 0 and the playback named", code, out)
+	}
+	if state := deployRow(t, pool, `SELECT ended_because || ':' || (ended_at IS NOT NULL)::text FROM playbacks WHERE id = $1::uuid`, playbackID); state != "ended:true" {
+		t.Errorf("the stopped playback row reads %q, want ended:true", state)
+	}
+	if stopped := deployRow(t, pool, `SELECT stopped::text FROM transcode_viewers WHERE play_session_id = $1 AND spec_hash = $2`, playbackID, specHash); stopped != "true" {
+		t.Errorf("the stopped playback's viewer stopped = %s, want true", stopped)
+	}
+	if state := deployRow(t, pool, `SELECT state FROM transcode_jobs WHERE id = $1`, jobID); state != "cancelled" {
+		t.Errorf("the stopped playback's conversion job is %q, want cancelled", state)
+	}
+	if code, out := runCommand(t, env, "playback", "stop", "--config", config, "--playback", playbackID); code != 1 || out != "Not done: no live playback has that id.\n" {
+		t.Errorf("stopping the uppercase-stopped playback again: exit %d, output %q; want exit 1 and the refusal", code, out)
+	}
+}
+
 func deployRow(t *testing.T, pool *pgxpool.Pool, query string, args ...any) string {
 	t.Helper()
 	var value string

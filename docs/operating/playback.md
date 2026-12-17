@@ -69,13 +69,13 @@ prints one tab-separated line for each live playback, oldest start first:
 id	profile	device	title	delivery	state	startedAt	reportedAt
 ```
 
-`title` is the film's catalogue name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. It names no link or link secret, watched history, preference, credential, network or location fact.
+`title` is the title's catalogue name: a film's name or an episode's name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. A playback whose device was signed out or whose account was turned off stays listed until it is stopped or falls silent for two minutes, even though its link already answers `playback-ended`. It names no link or link secret, watched history, preference, credential, network or location fact.
 
 ```sh
 jellyscale playback stop --config FILE --playback ID
 ```
 
-prints `Playback ID stopped.` It ends that one live playback at once, without signing its device out or turning its account off. Its link then answers `playback-ended`, a running send is cut at its next recheck, and its next report is refused `playback-ended`. Any conversion job only this playback was watching is cancelled; another playback's job and requests continue. The device stays signed in and its other playbacks stay live. Stopping a playback that is no longer live, or an id that names none, answers `Not done: no live playback has that id.` and changes nothing. Signing a device out and turning an account off keep their existing behavior ([sign-in.md](sign-in.md)).
+prints `Playback ID stopped.` It ends that one live playback at once, without signing its device out or turning its account off. As with `account` commands, playback IDs are accepted in capitals or small letters. Its link then answers `playback-ended`, a running send is cut at its next recheck, and its next report is refused `playback-ended`. Any conversion job only this playback was watching is cancelled; another playback's job and requests continue. The device stays signed in and its other playbacks stay live. Stopping a playback that is no longer live, or an id that names none, answers `Not done: no live playback has that id.` and changes nothing. Signing a device out and turning an account off keep their existing behavior ([sign-in.md](sign-in.md)).
 
 ## Tracing a failed playback
 

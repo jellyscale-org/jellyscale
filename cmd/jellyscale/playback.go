@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,7 +15,6 @@ import (
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
-	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
 )
 
@@ -70,16 +68,12 @@ func runPlaybackList(args []string) {
 	if err != nil {
 		notDone(err)
 	}
-	fmt.Println("id	profile	device	title	delivery	state	startedAt	reportedAt")
+	fmt.Println("id\tprofile\tdevice\ttitle\tdelivery\tstate\tstartedAt\treportedAt")
 	for _, each := range found {
-		columns := []string{
+		printColumns([]string{
 			each.ID, each.ProfileID, each.DeviceID, each.Title, each.Delivery, each.State,
 			each.StartedAt.UTC().Format(time.RFC3339Nano), each.ReportedAt.UTC().Format(time.RFC3339Nano),
-		}
-		for index, value := range columns {
-			columns[index] = people.Printable(value)
-		}
-		fmt.Println(strings.Join(columns, "\t"))
+		})
 	}
 }
 
@@ -198,15 +192,11 @@ func runPlaybackTrace(args []string) {
 		if failure.Year != nil {
 			year = strconv.Itoa(*failure.Year)
 		}
-		columns := []string{
+		printColumns([]string{
 			failure.Title, year, failure.VersionID, failure.Kind, strconv.FormatInt(failure.Count, 10),
 			failure.FirstAt.UTC().Format(time.RFC3339Nano), failure.LastAt.UTC().Format(time.RFC3339Nano),
 			failure.At.Sub(at).String(),
 			failure.Reason, contract.ReasonAction(failure.Reason), failure.Cause, failure.Fix,
-		}
-		for index, value := range columns {
-			columns[index] = people.Printable(value)
-		}
-		fmt.Println(strings.Join(columns, "\t"))
+		})
 	}
 }

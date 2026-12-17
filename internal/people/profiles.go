@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // ErrProfileNotAvailable is a profile id that is not one of the viewer's
@@ -42,8 +41,8 @@ func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile,
 }
 
 // accountProfiles lists an account's profiles, in the order it made them.
-func accountProfiles(ctx context.Context, pool *pgxpool.Pool, accountID string) ([]Profile, error) {
-	rows, err := pool.Query(ctx, `SELECT id::text, name FROM profiles WHERE account_id = $1::uuid ORDER BY created_at, id`, accountID)
+func accountProfiles(ctx context.Context, from querier, accountID string) ([]Profile, error) {
+	rows, err := from.Query(ctx, `SELECT id::text, name FROM profiles WHERE account_id = $1::uuid ORDER BY created_at, id`, accountID)
 	if err != nil {
 		return nil, err
 	}

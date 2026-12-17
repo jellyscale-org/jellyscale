@@ -40,7 +40,7 @@ type Device struct {
 	SignedInAt time.Time
 	LastUsedAt time.Time
 	Current    bool
-	ProfileID  string // The profile this device acts as, when the caller read it for the operator.
+	ProfileID  string // The profile this device currently acts as.
 }
 
 // ViewerOf reads the device a credential belongs to. It is read with every
