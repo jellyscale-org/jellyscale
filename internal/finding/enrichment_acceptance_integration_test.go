@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -158,30 +156,9 @@ func TestTMDBEnrichmentOffInvalidRejectedFailedAndTimedOutViewerPaths(t *testing
 		if fake.count() != 0 {
 			t.Errorf("no-key enrichment made %d provider calls", fake.count())
 		}
-		registry := prometheus.NewPedanticRegistry()
-		if err := registry.Register(enricher); err != nil {
-			t.Fatal(err)
-		}
-		families, err := registry.Gather()
-		if err != nil {
-			t.Fatal(err)
-		}
-		disabled := 0.0
-		for _, family := range families {
-			if family.GetName() != "jellyscale_metadata_enrichment_state" {
-				continue
-			}
-			for _, metric := range family.GetMetric() {
-				for _, label := range metric.GetLabel() {
-					if label.GetName() == "state" && label.GetValue() == "disabled" {
-						disabled = metric.GetGauge().GetValue()
-					}
-				}
-			}
-		}
-		if disabled != 1 {
-			t.Errorf("disabled metric = %v, want 1", disabled)
-		}
+		servertest.WaitUntil(t, "the disabled enrichment state", func() bool {
+			return metricState(t, enricher, "disabled") == 1
+		})
 		stop()
 	})
 
@@ -247,9 +224,9 @@ func TestTMDBEnrichmentPartialFactsAreOmitted(t *testing.T) {
 		}
 	}
 	viewerPathsAnswer(t, deploy, fake, filmID, "Only a synopsis.")
-	if state := metricState(t, enricher, "enabled"); state != 1 {
-		t.Errorf("enabled metric after partial enrichment = %v, want 1", state)
-	}
+	servertest.WaitUntil(t, "the enabled enrichment state", func() bool {
+		return metricState(t, enricher, "enabled") == 1
+	})
 	stop()
 }
 

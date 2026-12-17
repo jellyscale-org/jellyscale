@@ -280,9 +280,9 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 			JOIN items i ON i.id = e.item_id
 			WHERE (i.kind = 'film' AND e.fetched_at IS NOT NULL) OR (i.kind = 'episode' AND e.still_key IS NOT NULL)`) == 3
 	})
-	if state := metricState(t, enricher, "enabled"); state != 1 {
-		t.Errorf("enricher state enabled = %v, want 1", state)
-	}
+	servertest.WaitUntil(t, "the enabled enricher state", func() bool {
+		return metricState(t, enricher, "enabled") == 1
+	})
 
 	// Film facts reach getTitle; absent facts on an unmatched film are omitted,
 	// and local poster and wide picture facts are unchanged.
@@ -449,9 +449,14 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	if newKey == oldStillKey {
 		t.Errorf("changed still kept key %q", newKey)
 	}
-	if _, err := store.NewPosix(deploy.made).Stat(context.Background(), oldStillKey); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("the retired still object still exists: %v", err)
-	}
+	servertest.WaitUntil(t, "the retired still object to be deleted", func() bool {
+		_, err := store.NewPosix(deploy.made).Stat(context.Background(), oldStillKey)
+		return errors.Is(err, store.ErrNotFound)
+	})
+	servertest.WaitUntil(t, "refreshed film facts", func() bool {
+		return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM title_enrichment
+			WHERE item_id = $1::uuid AND facts->>'description' = 'A keeper returns again to a quieter coast.'`, filmID) == 1
+	})
 	updatedFilm := deploy.details(filmID)
 	if updatedFilm["description"] != "A keeper returns again to a quieter coast." {
 		t.Errorf("refreshed film description = %v", updatedFilm["description"])
