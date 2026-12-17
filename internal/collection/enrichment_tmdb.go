@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/image/webp"
 )
@@ -407,18 +408,50 @@ func releaseYear(date string) int {
 	return year
 }
 
-func uniqueMatch(results []searchResult, name string, year int, show bool) (int64, bool) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return 0, false
+// isTitleSeparator treats title punctuation and whitespace as word breaks, but
+// keeps symbols that can distinguish a title (%, #, @, *) as part of it.
+func isTitleSeparator(symbol rune) bool {
+	if unicode.IsSpace(symbol) {
+		return true
 	}
+	switch symbol {
+	case '%', '#', '@', '*':
+		return false
+	}
+	return unicode.IsPunct(symbol)
+}
+
+// normalizeTitle collapses title separators to single spaces. Separators only
+// break the same words apart; they never delete letters, digits or join words.
+func normalizeTitle(name string) string {
+	var normalized strings.Builder
+	pendingSpace := false
+	for _, symbol := range name {
+		if isTitleSeparator(symbol) {
+			pendingSpace = normalized.Len() > 0
+			continue
+		}
+		if pendingSpace {
+			normalized.WriteByte(' ')
+			pendingSpace = false
+		}
+		normalized.WriteRune(symbol)
+	}
+	return normalized.String()
+}
+
+func matchIDs(results []searchResult, name string, year int, show, normalized bool) []int64 {
 	var ids []int64
 	for _, result := range results {
 		title, date := result.Title, result.ReleaseDate
 		if show {
 			title, date = result.Name, result.FirstAirDate
 		}
-		if !strings.EqualFold(strings.TrimSpace(title), name) {
+		title = strings.TrimSpace(title)
+		if normalized {
+			title = normalizeTitle(title)
+		}
+		if !strings.EqualFold(title, name) {
 			continue
 		}
 		if year != 0 && releaseYear(date) != year {
@@ -429,10 +462,31 @@ func uniqueMatch(results []searchResult, name string, year int, show bool) (int6
 		}
 		ids = append(ids, result.ID)
 	}
-	if len(ids) != 1 {
+	return ids
+}
+
+// uniqueMatch prefers one exact name and year; only when exact names match
+// nothing does it accept one punctuation-normalized name match.
+func uniqueMatch(results []searchResult, name string, year int, show bool) (int64, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
 		return 0, false
 	}
-	return ids[0], true
+	exact := matchIDs(results, name, year, show, false)
+	if len(exact) > 1 {
+		return 0, false
+	}
+	if len(exact) == 1 {
+		return exact[0], true
+	}
+	normalized := normalizeTitle(name)
+	if normalized == "" {
+		return 0, false
+	}
+	if ids := matchIDs(results, normalized, year, show, true); len(ids) == 1 {
+		return ids[0], true
+	}
+	return 0, false
 }
 
 func textPointer(value string) *string {
