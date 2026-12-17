@@ -15,12 +15,16 @@ import (
 // far the run goes (recordStoredRun), and the viewer's asks start the job that
 // goes on past it once the lead reaches the run's end (KeepAhead).
 
-// recordStoredRun gives the row of a job that stops at a stored piece the whole
-// run of stored pieces it stops at. The fall-behind rule counts how far a film
-// is made from rows alone: a run left out reads as a conversion that stands
-// still while the viewer plays through it, and ends the playback when the
-// viewer comes near its end. A listing or a write that fails leaves the row as
-// it was: what is stored stays stored.
+// recordStoredRun gives the row of a job that stops at a stored piece the run of
+// stored pieces it stops at that no other row accounts for. The fall-behind rule
+// counts how far a film is made from rows alone: a run left out reads as a
+// conversion that stands still while the viewer plays through it, and ends the
+// playback when the viewer comes near its end. A piece another job made is in
+// that job's row, and stays in that row alone, so the run ends where a row of
+// another job covers it, has made pieces past it, or is live and starts at or
+// past it: a helper stopping at the chunk of the next one records nothing. A
+// listing or a write that fails leaves the row as it was: what is stored stays
+// stored.
 func (w *Worker) recordStoredRun(ctx context.Context, job claimed, log *slog.Logger, from, count int) {
 	listed, _, err := w.Segments.List(ctx, "segments/"+job.Hash)
 	if err == nil {
@@ -32,8 +36,13 @@ func (w *Worker) recordStoredRun(ctx context.Context, job claimed, log *slog.Log
 		for end < count && stored[pieceKey(job.Hash, job.Generation, end)] {
 			end++
 		}
-		_, err = w.Pool.Exec(ctx, `UPDATE transcode_jobs SET next_segment = $2
-			WHERE id = $1 AND worker = $3 AND state = 'running' AND next_segment < $2`, job.ID, end, w.ID)
+		_, err = w.Pool.Exec(ctx, `UPDATE transcode_jobs j SET next_segment = claim.at
+			FROM (SELECT LEAST($2::int, COALESCE(min(GREATEST(o.start_segment, $4::int)), $2::int)) AS at
+				FROM transcode_jobs o WHERE o.spec_hash = $5 AND o.id <> $1
+				AND (o.next_segment > GREATEST(o.start_segment, $4::int)
+					OR o.start_segment >= $4::int AND `+live("o")+`)) claim
+			WHERE j.id = $1 AND j.worker = $3 AND j.state = 'running' AND j.next_segment < claim.at`,
+			job.ID, end, w.ID, from, job.Hash)
 	}
 	if err != nil {
 		log.Warn("recording the stored segments a job caught up with failed; the playback is judged without them", "error", err)
@@ -48,9 +57,9 @@ func (w *Worker) recordStoredRun(ctx context.Context, job claimed, log *slog.Log
 // when the viewer comes to it, and not started by the ask that finds the piece
 // missing. A viewer who asks nothing starts nothing.
 //
-// shortcut: a stored run no job reached is in no row, so the job after it starts at
-// the ask for its last piece and not a lead before; list the store here if that
-// proves too late.
+// shortcut: a stored run no job stopped at is in no row (nor is one past the row of
+// a job that ended some other way), so the job after it starts at the ask for its
+// last piece and not a lead before; list the store here if that proves too late.
 func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, generation, version int, viewer Viewer, layout playback.Layout, n int) error {
 	if n < 0 {
 		return nil

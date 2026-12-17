@@ -20,7 +20,10 @@ import (
 //
 // Mutants the checks must fail, each a line of a right build: a job that stops
 // without recording the run fails the record and the hand-over; one that walks the
-// run in another generation's pieces fails the record; a KeepAhead with no lead
+// run in another generation's pieces fails the record; one that records pieces
+// another row accounts for fails the three cases where one does, and one that
+// records nothing where any other row exists, or counts a row that is neither
+// live nor made anything, fails the cases that leave the run whole; a KeepAhead with no lead
 // bound starts the job at the first ask; one that does not look at the store
 // starts a job for a piece that is stored; one that is not asked does nothing
 // fails the hand-over.
@@ -56,27 +59,51 @@ func (r *rig) keepAhead(t *testing.T, j *Jobs, psid string, n int) error {
 	return j.KeepAhead(ctx, r.spec, r.hash, 0, playback.OutputVersion, r.viewer(psid), layout, n)
 }
 
-// A job stops at the stored piece it reaches. Its row says the whole run of stored pieces it stopped at, up to
-// the first one missing: the fall-behind rule counts how far a film is made from rows.
-func TestAJobThatReachesAStoredRunRecordsTheRun(t *testing.T) {
-	r := newRig(t, nil)
-	r.storedRun(t, 0, 3, 9)   // The run the job stops at.
-	r.storedRun(t, 0, 10, 12) // Past the gap at 9: no part of the run.
-	r.storedRun(t, 1, 9, 12)  // Another generation's pieces fill no gap of this one.
-	r.worker(t, nil)
-	j := r.jobs(t)
-	if _, err := r.fetch(t, j, psid(0), 0); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the job to stop at the stored run", time.Minute, func() bool {
-		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE state IN ('queued', 'running')") == 0
-	})
-	rows := r.rowsOf(t, r.hash)
-	if len(rows) != 1 || rows[0].Start != 0 || rows[0].Next != 9 || rows[0].State != "done" {
-		t.Fatalf("the job's row is %+v, want one done job from segment 0 that records the stored run up to segment 9", rows)
-	}
-	if end, ok, err := j.MadeRun(context.Background(), r.hash, 0); err != nil || !ok || end != 9 {
-		t.Errorf("the pieces made from segment 0 end at %d (made %v, error %v), want 9", end, ok, err)
+// otherRow is a row of another job of the rig's spec, from start to next.
+func (r *rig) otherRow(t *testing.T, state, worker string, start, next int) {
+	t.Helper()
+	id := r.addJob(t, r.spec, state, worker, false, time.Minute)
+	r.exec(t, "UPDATE transcode_jobs SET start_segment = $2, next_segment = $3, ended_at = CASE WHEN state = 'done' THEN now() END WHERE id = $1", id, start, next)
+}
+
+// A job stops at the stored piece it reaches. Its row says the run of stored pieces it stopped at that no other row
+// accounts for, up to the first one missing: the fall-behind rule counts how far a film is made from rows. A piece
+// another job made is in that job's row alone, so the rows never say a segment was made by two jobs.
+func TestAJobThatReachesAStoredRunRecordsTheRunNoRowAccountsFor(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		rows  func(t *testing.T, r *rig)
+		after int // Where the job's row ends.
+	}{
+		{"no other row accounts for the run", func(t *testing.T, r *rig) {}, 9},
+		{"a row covers the piece the job stops at", func(t *testing.T, r *rig) { r.otherRow(t, "done", "", 3, 6) }, 3},
+		{"a row of a job that began inside the run", func(t *testing.T, r *rig) { r.otherRow(t, "done", "", 6, 8) }, 6},
+		{"a live job that began inside the run and has made nothing yet", func(t *testing.T, r *rig) { r.otherRow(t, "running", "someone", 6, 6) }, 6},
+		{"a row past the run's end leaves the run whole", func(t *testing.T, r *rig) { r.otherRow(t, "done", "", 20, 22) }, 9},
+		{"an ended job that made nothing leaves the run whole", func(t *testing.T, r *rig) { r.otherRow(t, "done", "", 6, 6) }, 9},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.storedRun(t, 0, 3, 9)   // The run the job stops at.
+			r.storedRun(t, 0, 10, 12) // Past the gap at 9: no part of the run.
+			r.storedRun(t, 1, 9, 12)  // Another generation's pieces fill no gap of this one.
+			c.rows(t, r)
+			r.worker(t, nil)
+			j := r.jobs(t)
+			if _, err := r.fetch(t, j, psid(0), 0); err != nil {
+				t.Fatal(err)
+			}
+			const own = "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND start_segment = 0 AND state = 'done'"
+			waitFor(t, "the job to stop at the stored run", time.Minute, func() bool { return r.count(t, own, r.hash) == 1 })
+			if next := r.count(t, "SELECT next_segment FROM transcode_jobs WHERE spec_hash = $1 AND start_segment = 0", r.hash); next != c.after {
+				t.Errorf("the job's row ends at segment %d, want %d (rows %+v)", next, c.after, r.rowsOf(t, r.hash))
+			}
+			if c.after == 9 {
+				if end, ok, err := j.MadeRun(context.Background(), r.hash, 0); err != nil || !ok || end != 9 {
+					t.Errorf("the pieces made from segment 0 end at %d (made %v, error %v), want 9", end, ok, err)
+				}
+			}
+		})
 	}
 }
 
