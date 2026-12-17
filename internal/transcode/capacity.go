@@ -21,7 +21,8 @@ import (
 // free. A helper needs only a share of its cores, but all of its memory: its
 // ffmpeg holds the whole frame and filter state. A queued job that fits on one worker counts on the worker with the most
 // cores free; a queued shareable job that fits only on a pair reserves its
-// 0.65 share once on each of the two workers it will use.
+// 0.65 share once on each of the two workers it will use, when some worker
+// could claim it; one no worker could claim reserves no share.
 const (
 	// copyBound is how many copies one worker holds, whatever they cost: a copy
 	// takes almost no cores but still reads, remuxes and writes a stream.
@@ -365,13 +366,19 @@ func (l *ledger) placeOff(job capJob, barred map[string]bool) (string, bool) {
 
 // placeQueued counts the queued jobs that keep says count, oldest first. A
 // queued shareable job that needs a pair reserves its share once on each of the
-// two workers it will use, so a newcomer sees both shares taken.
+// two workers it will use, so a newcomer sees both shares taken — but only
+// when some worker could claim it now: a queued job no worker could claim
+// (its pair blocked by the jobs running, say) reserves no helper share, so
+// it cannot refuse a play that fits the free room.
 func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 	for _, job := range jobs {
 		if job.Worker != "" || !keep(job) {
 			continue
 		}
 		if _, ok := l.place(job); !ok && job.shareable() && !job.Helper {
+			if !claimableBySomeWorker(l.nodes, jobs, job) {
+				continue
+			}
 			job.Share = true
 			if host, partner, ok := l.pair(job); ok {
 				helper := job
@@ -383,6 +390,22 @@ func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 			l.place(job)
 		}
 	}
+}
+
+// claimableBySomeWorker says whether some worker could claim the queued job
+// now, by the claim rule itself (mayClaim on each worker's own ledger, as
+// claimIn counts it from the rows). A reserved job is judged as it will be
+// once its first media request promotes it, so a claimable reservation
+// still reserves its room.
+func claimableBySomeWorker(nodes []capNode, jobs []capJob, queued capJob) bool {
+	for _, n := range nodes {
+		worker := &Worker{ID: n.ID, NoHelpers: n.NoHelpers}
+		mine := newLedger(nodes, jobs, func(j capJob) bool { return j.Worker == n.ID })
+		if worker.mayClaim(mine, nodes, jobs, queued) {
+			return true
+		}
+	}
+	return false
 }
 
 // viewerJobs are the jobs a viewer's new one waits behind: other viewers' jobs,

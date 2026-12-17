@@ -257,3 +257,57 @@ func TestLedgerPairReservationAndWorkersList(t *testing.T) {
 		t.Errorf("too-small pair reason = %q (%s), want %s", tooSlow.Reason, tooSlow.Text, playback.NoWorkerHoldsIt)
 	}
 }
+
+// A queued shared job reserves its pair shares only when some worker could
+// claim it. When the jobs running leave no partner able to take its helper
+// share, no worker could claim it, so it reserves nothing and a play that
+// fits the free room on one worker is admitted. A claimable queued shared
+// job, reserved or not, still reserves its pair and refuses a play that
+// cannot fit alongside it.
+func TestJudgeQueuedSharedJobReservesOnlyWhenClaimable(t *testing.T) {
+	const budget = 1 << 40
+	nodes := []capNode{
+		{ID: "a", Cores: 3.07, Start: 3.07, Memory: budget, Scratch: budget},
+		{ID: "b", Cores: 3.07, Start: 3.07, Memory: budget, Scratch: budget},
+	}
+	play := capJob{Cost: 2.0, Spec: "play"}
+	shared := capJob{ID: 1, Cost: 3.6, Spec: "shared"}
+
+	refused := func(name string, jobs []capJob) {
+		t.Helper()
+		if !claimableBySomeWorker(nodes, jobs, shared) {
+			t.Fatalf("%s: queued shared job is claimable, want the claimable case", name)
+		}
+		if got := judge(nodes, jobs, play); got.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("%s: play beside claimable queued shared job = %+v, want %s", name, got, playback.NoWorkerWithFreeCores)
+		}
+	}
+	admitted := func(name string, jobs []capJob) {
+		t.Helper()
+		if claimableBySomeWorker(nodes, jobs, shared) {
+			t.Fatalf("%s: queued shared job is claimable, want the unclaimable case", name)
+		}
+		if got := judge(nodes, jobs, play); got.Reason != "" || got.How != AdmittedOnOneWorker {
+			t.Errorf("%s: play beside unclaimable queued shared job = %+v, want admitted on one worker", name, got)
+		}
+	}
+
+	t.Run("claimable queued shared job still reserves its pair", func(t *testing.T) {
+		refused(t.Name(), []capJob{shared})
+	})
+	t.Run("claimable reserved shared job still reserves its pair", func(t *testing.T) {
+		reserved := shared
+		reserved.Reserved = true
+		refused(t.Name(), []capJob{reserved})
+	})
+	t.Run("partner blocked by a running helper", func(t *testing.T) {
+		// The helper runs shared (readCapacity marks it Share), leaving b
+		// 3.07-0.91 free: no partner for the queued job's helper share.
+		helper := capJob{ID: 2, Worker: "b", Cost: 1.4, Spec: "other", Helper: true, Share: true}
+		admitted(t.Name(), []capJob{helper, shared})
+	})
+	t.Run("partner blocked by a running viewer job", func(t *testing.T) {
+		viewer := capJob{ID: 2, Worker: "b", Cost: 1.6, Spec: "other"}
+		admitted(t.Name(), []capJob{viewer, shared})
+	})
+}
