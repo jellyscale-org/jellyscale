@@ -25,6 +25,6 @@
     "check-address": "The address is wrong. The same address keeps failing.",
     "reload": "What the app holds is out of date. Read it again before acting.",
     "play-again": "Start the playback again with Play; it starts where the app asks.",
-    "choose-another": "This can't play now on this device. Offer another version or title; the same request keeps failing until the film or the server changes."
+    "choose-another": "This can't play now on this device. Offer another rendition, data cap, version or title; the same request keeps failing until the film, the device or the server changes."
   }
 }

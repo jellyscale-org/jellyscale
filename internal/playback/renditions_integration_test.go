@@ -438,6 +438,45 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 	}), http.StatusBadRequest, "invalid-request", "update-app")
 }
 
+// Without versionId an explicit rendition is chosen among versions offering
+// it by Play's usual version order, and with versionId that version is pinned.
+func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Select Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
+		"Select Tide (2004) - 720p.mp4":  clip(t, ".mp4", "green", 720),
+	})
+	titleID := deploy.filmID("Select Tide")
+	big := deploy.versionOfHeight(titleID, 1080)
+	small := deploy.versionOfHeight(titleID, 720)
+	device := mp4Browser()
+
+	var chosen struct {
+		converted
+		Rendition map[string]any `json:"rendition"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "renditionId": "re-encoded-640x360", "device": device,
+	}), http.StatusCreated, &chosen)
+	if chosen.VersionID != big {
+		t.Errorf("rendition without versionId played %s, want the larger offering version %s", chosen.VersionID, big)
+	}
+	same(t, "chosen larger version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1920, 1080))
+	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end chosen playback: %d %s", ended.status, ended.body)
+	}
+
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": small, "renditionId": "re-encoded-640x360", "device": device,
+	}), http.StatusCreated, &chosen)
+	if chosen.VersionID != small {
+		t.Errorf("rendition with versionId played %s, want %s", chosen.VersionID, small)
+	}
+	same(t, "chosen pinned version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end pinned playback: %d %s", ended.status, ended.body)
+	}
+}
+
 // A refused explicit rendition on one version leaves another version's
 // prepared rendition untouched.
 func TestRefusedExplicitRenditionLeavesOtherVersionsPreparedRenditionAlone(t *testing.T) {

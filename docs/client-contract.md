@@ -58,7 +58,7 @@ Generated documentation of the published contract: every reason, action and oper
 |---|---|
 | ask-operator | The operator must change something. The same request fails until they do. |
 | check-address | The address is wrong. The same address keeps failing. |
-| choose-another | This can't play now on this device. Offer another version or title; the same request keeps failing until the film or the server changes. |
+| choose-another | This can't play now on this device. Offer another rendition, data cap, version or title; the same request keeps failing until the film, the device or the server changes. |
 | play-again | Start the playback again with Play; it starts where the app asks. |
 | reload | What the app holds is out of date. Read it again before acting. |
 | retry | The same request may succeed later. Also what an app does for any action it doesn't know. |

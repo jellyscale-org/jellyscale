@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"jellyscale/internal/playback"
@@ -41,10 +42,17 @@ func TestRenditionsAreAdditiveInTheContract(t *testing.T) {
 		} `json:"paths"`
 		Components struct {
 			Schemas map[string]struct {
-				Required   []string `json:"required"`
+				Required []string `json:"required"`
+				OneOf    []struct {
+					Required []string `json:"required"`
+					Not      struct {
+						Required []string `json:"required"`
+					} `json:"not"`
+				} `json:"oneOf"`
 				Properties map[string]struct {
-					Ref  string `json:"$ref"`
-					Type any    `json:"type"`
+					Ref         string `json:"$ref"`
+					Type        any    `json:"type"`
+					Description string `json:"description"`
 				} `json:"properties"`
 			} `json:"schemas"`
 		} `json:"components"`
@@ -84,6 +92,23 @@ func TestRenditionsAreAdditiveInTheContract(t *testing.T) {
 	playableHere := document.Components.Schemas["PlayableHere"]
 	if renditions, present := playableHere.Properties["renditions"]; !present || renditions.Type != "array" {
 		t.Errorf("PlayableHere renditions = %+v (present %v), want an array", renditions, present)
+	}
+	if strings.Contains(playableHere.Properties["renditions"].Description, "Present when playable is true") {
+		t.Error("PlayableHere.renditions claims unconditional presence, contradicting rolling upgrades")
+	}
+	if !strings.Contains(playableHere.Properties["renditions"].Description, "rolling upgrade") {
+		t.Error("PlayableHere.renditions does not state the rolling-upgrade omission")
+	}
+	if len(playableHere.OneOf) != 2 || !slices.Contains(playableHere.OneOf[1].Not.Required, "renditions") {
+		t.Errorf("PlayableHere cannot-play branch does not forbid renditions: %+v", playableHere.OneOf)
+	}
+	delivery := document.Components.Schemas["Rendition"].Properties["delivery"]
+	if !strings.Contains(delivery.Description, "Open:") {
+		t.Errorf("Rendition.delivery does not state open-value handling: %q", delivery.Description)
+	}
+	hdr := document.Components.Schemas["RenditionPicture"].Properties["hdr"]
+	if !strings.Contains(hdr.Description, "Open:") {
+		t.Errorf("RenditionPicture.hdr does not state open-value handling: %q", hdr.Description)
 	}
 
 	identity := httptest.NewRecorder()
