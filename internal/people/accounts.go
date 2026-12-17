@@ -97,6 +97,39 @@ func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, e
 	})
 }
 
+// SignedIn is one account with at least one signed-in device, its profiles and
+// its devices, for the operator's view.
+type SignedIn struct {
+	Account  Account
+	Profiles []Profile
+	Devices  []Device
+}
+
+// SignedInAccounts lists every account with a signed-in device, with every
+// profile it holds and each of its signed-in devices.
+func SignedInAccounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity) ([]SignedIn, error) {
+	accounts, err := Accounts(ctx, pool, identity)
+	if err != nil {
+		return nil, err
+	}
+	var signedIn []SignedIn
+	for _, account := range accounts {
+		if account.Devices == 0 || account.State != "active" {
+			continue
+		}
+		profiles, err := accountProfiles(ctx, pool, account.ID)
+		if err != nil {
+			return nil, err
+		}
+		devices, err := listDevices(ctx, pool, account.ID, "")
+		if err != nil {
+			return nil, err
+		}
+		signedIn = append(signedIn, SignedIn{Account: account, Profiles: profiles, Devices: devices})
+	}
+	return signedIn, nil
+}
+
 // AccountDevices lists one account's devices, newest sign-in first.
 func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) ([]Device, error) {
 	if !idShape.MatchString(accountID) {

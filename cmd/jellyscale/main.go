@@ -24,8 +24,8 @@ func main() {
 		runScanReport(os.Args[3:])
 	case len(os.Args) >= 2 && os.Args[1] == "account":
 		runAccount(os.Args[2:])
-	case len(os.Args) >= 3 && os.Args[1] == "playback" && os.Args[2] == "trace":
-		runPlaybackTrace(os.Args[3:])
+	case len(os.Args) >= 2 && os.Args[1] == "playback":
+		runPlayback(os.Args[2:])
 	case len(os.Args) >= 3 && os.Args[1] == "location" && os.Args[2] == "check":
 		runLocationCheck(os.Args[3:])
 	default:

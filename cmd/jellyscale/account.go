@@ -46,8 +46,8 @@ func runAccount(args []string) {
 		verb = args[0]
 	}
 	change, changes := accountChanges[verb]
-	if !changes && verb != "list" && verb != "devices" && verb != "sign-out" {
-		fmt.Println("Not done: name what to do with accounts: list, devices, off, on or sign-out.")
+	if !changes && verb != "list" && verb != "view" && verb != "devices" && verb != "sign-out" {
+		fmt.Println("Not done: name what to do with accounts: list, view, devices, off, on or sign-out.")
 		os.Exit(1)
 	}
 	cfg, err := config.Read(configFlag(args))
@@ -59,7 +59,7 @@ func runAccount(args []string) {
 	if index := slices.Index(args, "--account"); index >= 0 && index+1 < len(args) {
 		accountID = args[index+1]
 	}
-	if verb != "list" && accountID == "" {
+	if verb != "list" && verb != "view" && accountID == "" {
 		fmt.Println("Not done: name the account with --account.")
 		os.Exit(1)
 	}
@@ -89,6 +89,9 @@ func runAccount(args []string) {
 	case "list":
 		listAccounts(pool, cfg.Identity)
 		return
+	case "view":
+		listSignedIn(pool, cfg.Identity)
+		return
 	case "devices":
 		listAccountDevices(pool, accountID)
 		return
@@ -105,6 +108,56 @@ func runAccount(args []string) {
 		accountError(err)
 	}
 	fmt.Printf("Account %s %s. Devices ended: %d.\n", accountID, change.done, ended)
+}
+
+// listSignedIn prints the operator's view of everyone signed in: the accounts
+// with a live device, every profile those accounts hold, and each live device.
+// It names no watched history, preference, credential, network or location fact.
+func listSignedIn(pool *pgxpool.Pool, identity config.Identity) {
+	signedIn, err := people.SignedInAccounts(context.Background(), pool, identity)
+	if err != nil {
+		notDone(err)
+	}
+	fmt.Println("accounts:")
+	fmt.Println("id	issuer	subject	name	email	state	isOperator	devices	check")
+	for _, each := range signedIn {
+		account := each.Account
+		columns := []string{
+			account.ID, account.Issuer, account.Subject, account.Name, account.Email, account.State,
+			strconv.FormatBool(account.IsOperator), strconv.Itoa(account.Devices), account.Check,
+		}
+		printColumns(columns)
+	}
+	fmt.Println()
+	fmt.Println("profiles:")
+	fmt.Println("id	account	name")
+	for _, each := range signedIn {
+		for _, profile := range each.Profiles {
+			printColumns([]string{profile.ID, each.Account.ID, profile.Name})
+		}
+	}
+	fmt.Println()
+	fmt.Println("devices:")
+	fmt.Println("id	account	profile	app	name	signedInAt	lastUsedAt")
+	for _, each := range signedIn {
+		for _, device := range each.Devices {
+			name := ""
+			if device.Name != nil {
+				name = *device.Name
+			}
+			printColumns([]string{
+				device.ID, each.Account.ID, device.ProfileID, device.App, name,
+				device.SignedInAt.UTC().Format(time.RFC3339Nano), device.LastUsedAt.UTC().Format(time.RFC3339Nano),
+			})
+		}
+	}
+}
+
+func printColumns(columns []string) {
+	for index, value := range columns {
+		columns[index] = people.Printable(value)
+	}
+	fmt.Println(strings.Join(columns, "	"))
 }
 
 func listAccountDevices(pool *pgxpool.Pool, accountID string) {

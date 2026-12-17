@@ -40,6 +40,7 @@ type Device struct {
 	SignedInAt time.Time
 	LastUsedAt time.Time
 	Current    bool
+	ProfileID  string // The profile this device acts as, when the caller read it for the operator.
 }
 
 // ViewerOf reads the device a credential belongs to. It is read with every
@@ -105,14 +106,14 @@ func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Devic
 }
 
 func listDevices(ctx context.Context, from querier, accountID, currentDeviceID string) ([]Device, error) {
-	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at FROM devices
+	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at, profile_id::text FROM devices
 		WHERE account_id = $1 AND `+liveDeviceSQL+` ORDER BY created_at DESC, id`, accountID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Device, error) {
 		var device Device
-		err := row.Scan(&device.ID, &device.App, &device.Name, &device.SignedInAt, &device.LastUsedAt)
+		err := row.Scan(&device.ID, &device.App, &device.Name, &device.SignedInAt, &device.LastUsedAt, &device.ProfileID)
 		device.Current = device.ID == currentDeviceID
 		return device, err
 	})

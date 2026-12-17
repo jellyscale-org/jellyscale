@@ -55,6 +55,28 @@ A playback's record is deleted seven days after it ended, or fell silent. Every 
 
 Where `metricsListen` is set, every role serves the playback metrics listed under [Metrics](installing.md#metrics): `jellyscale_playbacks_active{state,delivery}` for live playbacks by `playing`/`paused` state and `file`/`converted`/`reencoded` delivery, `jellyscale_play_refusals_total{reason,cause}` for Plays refused by playback start (HTTP validation, title lookup and non-playable titles before it are not counted), `jellyscale_playback_ended_total{reason,cause}` for playbacks that ended mid-film, `jellyscale_playback_trace_records_total{result}` for failure-trace records `saved`, `failed` or `dropped`, and `jellyscale_playback_trace_recoveries_total` when the trace writer saves records again after failed writes. Counters count from a process's start on the role that handled the event and reset on restart; the active gauge is read from Postgres at scrape time and every role reports the same cluster-wide number, so take one, not a sum. A playback ended for falling behind real time is also counted in `jellyscale_playback_fall_behind_total{cause}` (`machine` or `store`). No label carries a title, viewer, device, link or path; `cause` is the short identifier whose phrase the operator log carries, and the reason and cause vocabularies are published under [Metrics](installing.md#metrics).
 
+## Listing and stopping live playbacks
+
+Both commands read and write Postgres only: they call no running server, need no secret but the database password, and refuse a database this release has not brought up to date.
+
+```sh
+jellyscale playback list --config FILE
+```
+
+prints one tab-separated line for each live playback, oldest start first:
+
+```text
+id	profile	device	title	delivery	state	startedAt	reportedAt
+```
+
+`title` is the film's catalogue name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. It names no link or link secret, watched history, preference, credential, network or location fact.
+
+```sh
+jellyscale playback stop --config FILE --playback ID
+```
+
+prints `Playback ID stopped.` It ends that one live playback at once, without signing its device out or turning its account off. Its link then answers `playback-ended`, a running send is cut at its next recheck, and its next report is refused `playback-ended`. Any conversion job only this playback was watching is cancelled; another playback's job and requests continue. The device stays signed in and its other playbacks stay live. Stopping a playback that is no longer live, or an id that names none, answers `Not done: no live playback has that id.` and changes nothing. Signing a device out and turning an account off keep their existing behavior ([sign-in.md](sign-in.md)).
+
 ## Tracing a failed playback
 
 When a viewer reports a film that was refused or stopped, find it by the film's name and the approximate time:
