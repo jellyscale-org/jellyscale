@@ -87,6 +87,7 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 		admissionCause(spec.JobNotPriced), admissionCause(spec.NoWorkerOfThisOutputVersion),
 		admissionCause(spec.TranscodeStoreMismatch), admissionCause(spec.NoTranscodeStore),
 		admissionCause("SomethingNew"), causeOf(FilmUnreadable), causeOf(FilmGone), causeOf(FilmChanged),
+		causeOf(AccountStreamLimit),
 	}
 	codeShape := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	for _, why := range causes {
@@ -99,7 +100,8 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 		}
 	}
 	for _, reason := range []Refusal{NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound,
-		TrackNotFound, TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain} {
+		TrackNotFound, TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain,
+		AccountStreamLimit} {
 		if got := playRefusalReason(reason); got != string(reason) {
 			t.Errorf("play refusal reason %q labelled %q", reason, got)
 		}

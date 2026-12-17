@@ -44,6 +44,17 @@
         "action": "choose-another"
       }
     },
+    "account-stream-limit": {
+      "status": 409,
+      "action": "retry",
+      "owner": "Playback",
+      "meaning": "This account already has as many live playbacks as the operator allows, on any of its profiles and devices, this device's and paused ones included. Nothing was started and no playback was ended. A playback an app leaves open counts until it is ended or has been silent for endsAfterSilenceMs, so end the one you replace first; otherwise stop a playback on another device, or wait for one to end, then try again.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "account-stream-limit",
+        "action": "retry"
+      }
+    },
     "film-unreadable": {
       "status": 422,
       "action": "ask-operator",
@@ -202,7 +213,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. A soft language hint is never an exact pick and never refuses a Play: each kind is honored only where a declared, playable track of a version that plays as it is matches it, an explicit pick of that kind always wins, and an unmet hint changes nothing; hints are ignored under maxBitrate and on a converted picture. An explicit renditionId from getTitlePlayability's renditions is strict: Play delivers that rendition or refuses rendition-unavailable, never substituting another rendition, and on a build supporting renditions the answer's rendition confirms the exact delivered quality and delivery (an older replica in a rolling upgrade may omit it). With versionId only that version is considered and Play never falls back to another version; without versionId Play chooses among versions offering that rendition by its usual version preference order. Without renditionId Play keeps its automatic best-quality choice. A device holds at most eight live playbacks: a ninth Play ends the least recently reported before adding the new one. That is the live playback with the oldest reported_at, counting an unreported playback by its started_at, ties broken by the smaller id: the server keeps the seven most recently reported by reported_at and id and ends the rest, while reported_at also says whether a playback is still live. A device is the signed-in app, a browser or a native app, not a tab, so all tabs of one browser share the same eight. The ended playback's media link then answers playback-ended (410), and its next report is refused playback-ended with action play-again, the same reason an app gets for any other end, so it cannot tell from the refusal that it was replaced. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. A soft language hint is never an exact pick and never refuses a Play: each kind is honored only where a declared, playable track of a version that plays as it is matches it, an explicit pick of that kind always wins, and an unmet hint changes nothing; hints are ignored under maxBitrate and on a converted picture. An explicit renditionId from getTitlePlayability's renditions is strict: Play delivers that rendition or refuses rendition-unavailable, never substituting another rendition, and on a build supporting renditions the answer's rendition confirms the exact delivered quality and delivery (an older replica in a rolling upgrade may omit it). With versionId only that version is considered and Play never falls back to another version; without versionId Play chooses among versions offering that rendition by its usual version preference order. Without renditionId Play keeps its automatic best-quality choice. A device holds at most eight live playbacks: a ninth Play ends the least recently reported before adding the new one. That is the live playback with the oldest reported_at, counting an unreported playback by its started_at, ties broken by the smaller id: the server keeps the seven most recently reported by reported_at and id and ends the rest, while reported_at also says whether a playback is still live. A device is the signed-in app, a browser or a native app, not a tab, so all tabs of one browser share the same eight. The ended playback's media link then answers playback-ended (410), and its next report is refused playback-ended with action play-again, the same reason an app gets for any other end, so it cannot tell from the refusal that it was replaced. An operator may also limit the live playbacks of a whole account: those of all its profiles and devices, paused ones included, count together. A Play that would exceed the limit is refused account-stream-limit (409, action retry): it starts nothing, ends no running playback and replaces none of the device's, even where the eight-per-device rule would. A playback of the account ending on any of its devices makes room, and one an app leaves open counts until it is ended or has been silent for endsAfterSilenceMs, so an app that plays again ends the playback it replaces first. The limit is judged when Play is asked and never ends a playback that is running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -292,6 +303,7 @@
           "machines-busy",
           "machines-too-slow",
           "data-cap-not-met",
+          "account-stream-limit",
           "cannot-convert-now",
           "film-gone",
           "film-unreadable",
@@ -571,7 +583,7 @@
             }
           },
           "409": {
-            "description": "not-ready",
+            "description": "not-ready, account-stream-limit",
             "content": {
               "application/json": {
                 "schema": {

@@ -251,6 +251,7 @@ func (deploy *rig) startAPIInProcess() string {
 	svc := &playbacks.Service{
 		Pool:         pool,
 		Silence:      silence,
+		AccountLimit: cfg.PlaybackAccountLimit,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
 		StoreFailing: storeFailing,
 		Prepare:      cfg.Prepared(),

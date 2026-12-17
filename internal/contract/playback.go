@@ -162,7 +162,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	body.Device.LearnFromUserAgent(request.UserAgent())
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
-		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
+		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
 		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
