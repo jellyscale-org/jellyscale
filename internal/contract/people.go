@@ -34,6 +34,7 @@ var (
 	tokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	// A verifier and an app's state are RFC 7636's unreserved characters.
 	unreservedShape = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+	uuidShape       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
 func init() {
@@ -48,6 +49,8 @@ func init() {
 	registerIn("people.json", "setLanguagePreferences", (*Server).setLanguagePreferences)
 	registerIn("people.json", "listProfiles", (*Server).listProfiles)
 	registerIn("people.json", "selectProfile", (*Server).selectProfile)
+	registerIn("people.json", "getTrackPicks", (*Server).getTrackPicks)
+	registerIn("people.json", "setTrackPicks", (*Server).setTrackPicks)
 }
 
 type viewerKey struct{}
@@ -535,6 +538,80 @@ func softHint(raw *string) string {
 		return ""
 	}
 	return library.NormalizeLanguage(*raw)
+}
+
+// trackPicks is the shape of the read answer and the write request: either
+// track may be null when the profile keeps no choice of that kind.
+type trackPicks struct {
+	AudioTrackID    *string `json:"audioTrackId"`
+	SubtitleTrackID *string `json:"subtitleTrackId"`
+}
+
+func trackPicksAnswer(kept people.TrackPicks) trackPicks {
+	return trackPicks{AudioTrackID: kept.AudioTrackID, SubtitleTrackID: kept.SubtitleTrackID}
+}
+
+func (server *Server) getTrackPicks(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if !uuidShape.MatchString(params["titleId"]) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	kept, err := server.deps.People.TrackPicks(request.Context(), viewerOf(request), params["titleId"])
+	if err != nil {
+		server.refuseError(writer, "getTrackPicks", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, trackPicksAnswer(kept))
+}
+
+func (server *Server) setTrackPicks(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if !uuidShape.MatchString(params["titleId"]) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	var body *trackPicks
+	if !server.readBody(writer, request, "setTrackPicks", bodyLimit, &body) {
+		return
+	}
+	if body == nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	picks, valid := declaredTrackPicks(*body)
+	if !valid {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	kept, err := server.deps.People.SetTrackPicks(request.Context(), viewerOf(request), params["titleId"], picks)
+	if err != nil {
+		server.refuseError(writer, "setTrackPicks", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, trackPicksAnswer(kept))
+}
+
+// declaredTrackPicks keeps track IDs as the opaque strings getTitle gives,
+// bounded and without control characters; null or omitted names no pick.
+func declaredTrackPicks(body trackPicks) (people.TrackPicks, bool) {
+	audio, ok := keptTrackID(body.AudioTrackID)
+	if !ok {
+		return people.TrackPicks{}, false
+	}
+	subtitle, ok := keptTrackID(body.SubtitleTrackID)
+	if !ok {
+		return people.TrackPicks{}, false
+	}
+	return people.TrackPicks{AudioTrackID: audio, SubtitleTrackID: subtitle}, true
+}
+
+func keptTrackID(raw *string) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	if len(*raw) == 0 || len(*raw) > 256 || strings.IndexFunc(*raw, func(char rune) bool { return char <= ' ' || char == 0x7f }) >= 0 {
+		return nil, false
+	}
+	return raw, true
 }
 
 func (server *Server) signOut(writer http.ResponseWriter, request *http.Request, _ map[string]string) {

@@ -140,6 +140,13 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	if err != nil {
 		return out, err
 	}
+	selectedProfile, err := people.DeviceProfileIn(ctx, tx, deviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The device went away between its sign-in check and this report.
+		selectedProfile = ""
+	} else if err != nil {
+		return out, err
+	}
 	if positionMs > fileStart+furthest.Milliseconds() {
 		out.refusal = Invalid
 		return out, nil
@@ -152,7 +159,10 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	}
 	move.PositionMs = positionMs - fileStart
 	far := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
-	moved := far || finishesNow(move, lastPosition-fileStart, neverMoved)
+	// While the device acts as another profile, the playback keeps running but
+	// neither profile's place or watched state moves, nor its position_ms (which
+	// says where it last moved the place).
+	moved := move.ProfileID == selectedProfile && (far || finishesNow(move, lastPosition-fileStart, neverMoved))
 
 	var sample madeSample
 	var nearing, fellBehind bool

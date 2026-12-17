@@ -85,6 +85,7 @@ Generated documentation of the published contract: every reason, action and oper
 | getPoster | GET | /api/stream/{version}/pictures/{titleId}/{pictureVersion} | anyone-with-address | picture-not-found, too-busy, not-offered, version-not-served, unavailable, failed | - |
 | getTitle | GET | /api/{version}/titles/{titleId} | signed-in-device | title-not-found, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | getTitlePlayability | POST | /api/{version}/titles/{titleId}/playability | signed-in-device | invalid-request, title-not-found, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
+| getTrackPicks | GET | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | headPlaybackFile | HEAD | /api/stream/{version}/playbacks/{link}/{file} | playback-link | playback-ended, invalid-range, not-offered, version-not-served, too-busy, unavailable, failed | - |
 | identity | GET | /api | anyone-with-address | unavailable, failed | - |
 | listContinueWatching | GET | /api/{version}/continue-watching | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
@@ -98,6 +99,7 @@ Generated documentation of the published contract: every reason, action and oper
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
+| setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | signIn | GET | /api/{version}/sign-in | anyone-with-address | invalid-request, provider-unavailable, version-not-served, unavailable, failed | - |
 | signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed | - |
 | signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |

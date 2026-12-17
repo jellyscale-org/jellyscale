@@ -431,7 +431,7 @@
         "operationId": "selectProfile",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Selects the profile this signed-in device acts as for later requests. profileId is a UUID accepted in any letter case, treated as opaque; clients must send the id verbatim without case-folding it. The selection is validated against the credential's own account: only a server-supplied opaque profile id from listProfiles that belongs to that account is accepted. An unknown id, another account's profile id and a malformed id all receive the same invalid-request refusal and change no account's or device's selection, so the answer never reveals whether a profile exists. Only profileId is read; unknown request fields, including any client-supplied account or ownership claim, are ignored, while malformed JSON, a value that is not a string or a repeated profileId is invalid-request. Selecting is a free pick for any signed-in device or web session, requiring no re-authentication, password or provider proof, and is written to shared storage so every replica resolves it for later requests; it changes no other device's selection and does not move a playback already started. Idempotent: selecting the current profile succeeds with 204. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Selects the profile this signed-in device acts as for later requests. profileId is a UUID accepted in any letter case, treated as opaque; clients must send the id verbatim without case-folding it. The selection is validated against the credential's own account: only a server-supplied opaque profile id from listProfiles that belongs to that account is accepted. An unknown id, another account's profile id and a malformed id all receive the same invalid-request refusal and change no account's or device's selection, so the answer never reveals whether a profile exists. Only profileId is read; unknown request fields, including any client-supplied account or ownership claim, are ignored, while malformed JSON, a value that is not a string or a repeated profileId is invalid-request. Selecting is a free pick for any signed-in device or web session, requiring no re-authentication, password or provider proof, and is written to shared storage so every replica resolves it for later requests; it changes no other device's selection and does not move a playback already started. A playback already started keeps the profile it started under: while the device's selected profile differs, position reports write no place or watched state for either profile and the playback keeps running unchanged. Idempotent: selecting the current profile succeeds with 204. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
         "requestBody": {
           "required": true,
@@ -531,6 +531,103 @@
           "200": {
             "description": "The profile's kept preferences.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LanguagePreferences" }, "example": { "audioMode": "preferred", "preferredAudioLanguage": "eng", "subtitleMode": "when-needed", "preferredSubtitleLanguage": "eng" } } }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/titles/{titleId}/track-picks": {
+      "get": {
+        "operationId": "getTrackPicks",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "The audio and subtitle track choices this signed-in device's currently selected profile keeps for this title, and nobody else's. A profile with no kept choices for the title answers null for both fields. A device acting as another profile or another account reads only its own profile's picks, and no answer reveals another profile's picks or whether it has any; no operator surface reaches them. The server stores these facts and does not apply them to Play: an explicit Play audioTrackId or subtitleTrackId wins, an unplayable kept choice changes nothing in Play and is never erased, and Play never substitutes another track for it. A title id that is not a UUID is invalid-request. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. An app calls this only when identity names it; a server that does not advertise it has no such operation. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
+        ],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The profile's kept track picks, null when none is kept.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TrackPicks" }, "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" } } }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setTrackPicks",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Keeps the whole audio and subtitle track choice pair for this title under the profile this device is signed in as, and answers what was kept. Each field is an opaque track id from getTitle, kept as sent without checking that a version currently holds it, or null or omitted for no choice of that kind; both null clears the pair. Unknown request fields are ignored. Malformed JSON, a value that is not a string or null, an empty, control-character or over-256-byte track id, or a malformed title id is invalid-request and changes nothing. The pair is readable and changeable only by a device acting as that profile; another profile or account reads and changes only its own, and no operator surface reaches them. The server never applies a kept choice automatically as a Play pick, substitutes another track when it cannot play for the chosen version, or erases it for being unplayable; an explicit per-Play pick still wins over any kept choice. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TrackPicks" },
+              "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The profile's kept track picks.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TrackPicks" }, "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" } } }
           },
           "400": {
             "description": "invalid-request",
@@ -922,6 +1019,15 @@
           "preferredAudioLanguage": { "type": ["string", "null"], "description": "A language in getTitle's Track.language form: a lower-case three-letter ISO 639-3 code with the script and region the file gives, either or both, as in eng, por-BR or zho-Hant. null or omitted names none.", "example": "eng" },
           "subtitleMode": { "type": "string", "enum": ["off", "when-needed", "always"], "description": "off sends no subtitle hint or pick; when-needed sends preferredSubtitleLanguage only when the selected audio language differs (an unknown one counts as different); always sends it regardless." },
           "preferredSubtitleLanguage": { "type": ["string", "null"], "description": "As preferredAudioLanguage, for subtitles. null or omitted names none.", "example": "eng" }
+        }
+      },
+      "TrackPicks": {
+        "type": "object",
+        "description": "One profile's kept audio and subtitle track choices for one title. A track id is getTitle's opaque Track.id kept as sent, or null when that kind has no kept choice; a pick is not checked against a version at write time and stays intact when no version of the title can play it. The server never applies a kept choice automatically to Play, never substitutes another track, and an explicit Play audioTrackId or subtitleTrackId still wins. Only a device signed in as that profile can read or write it; no other viewer and no operator surface reaches it.",
+        "required": ["audioTrackId", "subtitleTrackId"],
+        "properties": {
+          "audioTrackId": { "type": ["string", "null"], "description": "The kept audio track id, or null for none. An empty, control-character or over-256-byte value is invalid-request.", "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1" },
+          "subtitleTrackId": { "type": ["string", "null"], "description": "The kept subtitle track id, or null for none. An empty, control-character or over-256-byte value is invalid-request.", "example": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" }
         }
       },
       "TvSignInRequest": {
