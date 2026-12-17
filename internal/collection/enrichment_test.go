@@ -353,6 +353,124 @@ func TestMatchingRequiresOneExactNameAndYear(t *testing.T) {
 	}
 }
 
+// Punctuation-only differences resolve one matching year, while ambiguity,
+// different years, different words and unspaced words stay refused; an exact
+// match still wins over a punctuation variant.
+func TestMatchingAcceptsOnlyUniquePunctuationDifference(t *testing.T) {
+	cases := []struct {
+		name   string
+		query  string
+		year   int
+		show   bool
+		answer string
+		wantID int64
+	}{
+		{
+			"colon and dash", "Spider-Man Into the Spider-Verse", 2018, false,
+			`{"results":[{"id":11,"title":"Spider-Man: Into the Spider-Verse","release_date":"2018-12-14"}]}`, 11,
+		},
+		{
+			"unicode punctuation and spaces", "Spider-Man:\tInto  the Spider-Verse!", 2018, false,
+			`{"results":[{"id":12,"title":"  Spider-Man – Into the Spider-Verse  ","release_date":"2018-12-14"}]}`, 12,
+		},
+		{
+			"curly and straight apostrophe", "Don’t Look Up", 2021, false,
+			`{"results":[{"id":13,"title":"Don't Look Up","release_date":"2021-12-24"}]}`, 13,
+		},
+		{
+			"show punctuation", "Buffy the Vampire Slayer", 1997, true,
+			`{"results":[{"id":14,"name":"Buffy: The Vampire Slayer","first_air_date":"1997-03-10"}]}`, 14,
+		},
+		{
+			"ambiguous punctuation names", "Spider-Man Into the Spider-Verse", 2018, false,
+			`{"results":[{"id":21,"title":"Spider-Man: Into the Spider-Verse","release_date":"2018-12-14"},{"id":22,"title":"Spider Man Into the Spider Verse","release_date":"2018-12-15"}]}`, 0,
+		},
+		{
+			"punctuation name wrong year", "Spider-Man Into the Spider-Verse", 2018, false,
+			`{"results":[{"id":23,"title":"Spider-Man: Into the Spider-Verse","release_date":"2023-06-02"}]}`, 0,
+		},
+		{
+			"punctuation name different film", "Spider-Man Into the Spider-Verse", 2023, false,
+			`{"results":[{"id":24,"title":"Spider-Man: Across the Spider-Verse","release_date":"2023-06-02"}]}`, 0,
+		},
+		{
+			"missing word", "Spider-Man Into the Spider-Verse", 2018, false,
+			`{"results":[{"id":25,"title":"Spider-Man: Into Spider-Verse","release_date":"2018-12-14"}]}`, 0,
+		},
+		{
+			"punctuation keeps word break", "Spider-Man", 2002, false,
+			`{"results":[{"id":26,"title":"SpiderMan","release_date":"2002-05-03"}]}`, 0,
+		},
+		{
+			"ampersand is not and", "Fast & Furious", 2009, false,
+			`{"results":[{"id":27,"title":"Fast and Furious","release_date":"2009-04-03"}]}`, 0,
+		},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			var detailsCalls int
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if strings.Contains(request.URL.Path, "/tv/") || strings.Contains(request.URL.Path, "/movie/") {
+					detailsCalls++
+					io.WriteString(writer, "{}")
+					return
+				}
+				if request.URL.Path == "/3/search/movie" || request.URL.Path == "/3/search/tv" {
+					io.WriteString(writer, item.answer)
+					return
+				}
+				http.NotFound(writer, request)
+			}))
+			defer server.Close()
+			enricher := newEnricherForTest(server, "key")
+			var result providerResult
+			var err error
+			if item.show {
+				result, err = enricher.client.show(context.Background(), item.query, item.year)
+			} else {
+				result, err = enricher.client.movie(context.Background(), item.query, item.year)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if item.wantID == 0 {
+				if !result.NoMatch || detailsCalls != 0 {
+					t.Errorf("result = %+v, details calls %d, want no-match with no details", result, detailsCalls)
+				}
+				return
+			}
+			if result.NoMatch || result.ProviderID == nil || *result.ProviderID != item.wantID {
+				t.Errorf("result = %+v, want provider id %d", result, item.wantID)
+			}
+		})
+	}
+}
+
+func TestExactTitleMatchWinsOverPunctuationVariant(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/movie":
+			io.WriteString(writer, `{"results":[
+				{"id":31,"title":"Spider-Man: Into the Spider-Verse","release_date":"2018-12-14"},
+				{"id":32,"title":"Spider-Man Into the Spider-Verse","release_date":"2018-12-14"}
+			]}`)
+		case "/3/movie/32":
+			io.WriteString(writer, "{}")
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	enricher := newEnricherForTest(server, "key")
+	result, err := enricher.client.movie(context.Background(), "Spider-Man Into the Spider-Verse", 2018)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.NoMatch || result.ProviderID == nil || *result.ProviderID != 32 {
+		t.Errorf("result = %+v, want exact match id 32", result)
+	}
+}
+
 // Every provider failure is a fixed reason with no key or provider text in it,
 // and a Retry-After moves the client's next allowed request.
 func TestProviderFailuresAreFixedReasonsWithoutTheKey(t *testing.T) {
