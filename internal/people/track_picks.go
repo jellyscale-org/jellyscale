@@ -40,8 +40,10 @@ func (service *Service) SetTrackPicks(ctx context.Context, viewer Viewer, titleI
 		return TrackPicks{}, err
 	}
 	var kept TrackPicks
-	err := pgx.BeginTxFunc(ctx, service.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT id FROM profiles WHERE id = $1::uuid FOR UPDATE`, viewer.ProfileID); err != nil {
+	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// FOR NO KEY UPDATE serializes this profile's writes without conflicting
+		// with the FOR KEY SHARE checks foreign keys take on the profile row.
+		if _, err := tx.Exec(ctx, `SELECT id FROM profiles WHERE id = $1::uuid FOR NO KEY UPDATE`, viewer.ProfileID); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx,
@@ -57,15 +59,18 @@ func (service *Service) SetTrackPicks(ctx context.Context, viewer Viewer, titleI
 		}
 		_, err := tx.Exec(ctx,
 			`DELETE FROM profile_track_picks
-			WHERE profile_id = $1::uuid AND kept_seq NOT IN (
-				SELECT kept_seq FROM profile_track_picks
+			WHERE profile_id = $1::uuid AND title_id NOT IN (
+				SELECT title_id FROM profile_track_picks
 				WHERE profile_id = $1::uuid
-				ORDER BY kept_seq DESC
+				ORDER BY kept_seq DESC, title_id
 				LIMIT $2
 			)`, viewer.ProfileID, trackPicksPerProfile)
 		return err
 	})
-	return kept, err
+	if err != nil {
+		return TrackPicks{}, err
+	}
+	return kept, nil
 }
 
 func readTrackPicks(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) (TrackPicks, error) {
