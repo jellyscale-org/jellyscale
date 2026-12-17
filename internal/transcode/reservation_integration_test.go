@@ -127,6 +127,128 @@ func TestReserveSharedPairBlocksSecondSharedPlayAndPromotesForHostAndPartner(t *
 	}
 }
 
+// A reserved shared Play keeps its pair beside a running helper or Prepare
+// job on the partner worker: Reserve places the row without preempting, so
+// the claim rule cannot take it until its first media request promotes it
+// and cancels the blocker. Until then a second Play is refused and no
+// worker claims a later job onto the reserved room; at promotion the
+// blocker is cancelled and a worker claims the reserved job.
+func TestReserveSharedKeepsPairBesideRunningHelperOrPrepare(t *testing.T) {
+	reserve := func(t *testing.T, j *Jobs, r *rig, spec playback.Spec, who int) Admission {
+		t.Helper()
+		a, err := j.Reserve(context.Background(), Reservation{
+			Spec: spec, Start: 0, Segments: 10,
+			Viewer: Viewer{PlaySessionID: psid(who), UserID: r.user, DeviceID: psid(who), Item: spec.Item},
+			UserID: r.user,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	t.Run("beside a running helper", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
+		r.addNode(t, "b", sharedCapacity, playback.OutputVersion)
+		// A running helper of another film on b: the claim rule counts it,
+		// leaving b below the partner share the reserved job needs.
+		helper := r.addJob(t, r.costSpec(t, "sdr1080"), "running", "b", true, 0)
+		j := r.jobs(t)
+		ctx := context.Background()
+		first := r.costSpec(t, "hdr4k")
+
+		a1 := reserve(t, j, r, first, 1)
+		if a1.Reason != "" || a1.How != AdmittedShared || a1.Delivery != DeliveryNew {
+			t.Fatalf("first shared reserve beside helper = %+v, want admitted shared new job", a1)
+		}
+		if a2 := reserve(t, j, r, r.costSpec(t, "hdr4k"), 2); a2.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("second shared reserve beside helper = %+v, want %s", a2, playback.NoWorkerWithFreeCores)
+		}
+		if a3 := reserve(t, j, r, r.costSpec(t, "hdr1080"), 3); a3.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("hdr1080 reserve beside helper = %+v, want %s", a3, playback.NoWorkerWithFreeCores)
+		}
+
+		// No worker claims a later queued job onto the reserved room.
+		next := r.addJob(t, r.costSpec(t, "hdr1080"), "queued", "", false, 0)
+		wa := &Worker{Pool: r.pool, ID: "a", Cores: sharedCapacity}
+		wb := &Worker{Pool: r.pool, ID: "b", Cores: sharedCapacity}
+		if id, ok := r.claimAs(t, wa); ok {
+			t.Errorf("worker a claimed job %d beside the reserved pair, want no claim", id)
+		}
+		if id, ok := r.claimAs(t, wb); ok {
+			t.Errorf("worker b claimed job %d beside the reserved pair, want no claim", id)
+		}
+		// The later play leaves before the first media request: its queued
+		// job no longer holds the host worker ahead of promotion.
+		r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", next)
+
+		// Promotion cancels the helper and frees the pair to claim.
+		id, created, err := j.ensure(ctx, first, first.Hash(), psid(1), 0, 0)
+		if err != nil || id != a1.JobID || !created {
+			t.Fatalf("ensure promoted (%d, %v, %v), want (%d, true, nil)", id, created, err, a1.JobID)
+		}
+		if got := r.jobState(t, helper); got != "cancelled" {
+			t.Errorf("helper state after promotion = %q, want cancelled", got)
+		}
+		if claimedID, ok := r.claimAs(t, wa); !ok || claimedID != a1.JobID {
+			if claimedID, ok = r.claimAs(t, wb); !ok || claimedID != a1.JobID {
+				t.Fatalf("neither worker claimed promoted shared job %d", a1.JobID)
+			}
+		}
+	})
+
+	t.Run("beside a running prepare job", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
+		r.addNode(t, "b", sharedCapacity, playback.OutputVersion)
+		// A running Prepare job holds worker b whole.
+		prepareID := r.addPrepareJob(t, r.costSpec(t, "sdr1080"), "b")
+		j := r.jobs(t)
+		ctx := context.Background()
+		first := r.costSpec(t, "hdr4k")
+
+		a1 := reserve(t, j, r, first, 1)
+		if a1.Reason != "" || a1.How != AdmittedShared || a1.Delivery != DeliveryNew {
+			t.Fatalf("first shared reserve beside prepare = %+v, want admitted shared new job", a1)
+		}
+		if a2 := reserve(t, j, r, r.costSpec(t, "hdr4k"), 2); a2.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("second shared reserve beside prepare = %+v, want %s", a2, playback.NoWorkerWithFreeCores)
+		}
+		if a3 := reserve(t, j, r, r.costSpec(t, "hdr1080"), 3); a3.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("hdr1080 reserve beside prepare = %+v, want %s", a3, playback.NoWorkerWithFreeCores)
+		}
+
+		// No worker claims a later viewer job or Prepare job onto the
+		// reserved room.
+		wa := &Worker{Pool: r.pool, ID: "a", Cores: sharedCapacity}
+		wb := &Worker{Pool: r.pool, ID: "b", Cores: sharedCapacity}
+		next := r.addJob(t, r.costSpec(t, "hdr1080"), "queued", "", false, 0)
+		if id, ok := r.claimAs(t, wa); ok {
+			t.Errorf("worker a claimed job %d beside the reserved pair, want no claim", id)
+		}
+		if id, ok := r.claimAs(t, wb); ok {
+			t.Errorf("worker b claimed job %d beside the reserved pair, want no claim", id)
+		}
+		// The later play leaves before the first media request: its queued
+		// job no longer holds the host worker ahead of promotion.
+		r.exec(t, "UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE id = $1", next)
+
+		id, created, err := j.ensure(ctx, first, first.Hash(), psid(1), 0, 0)
+		if err != nil || id != a1.JobID || !created {
+			t.Fatalf("ensure promoted (%d, %v, %v), want (%d, true, nil)", id, created, err, a1.JobID)
+		}
+		if got := r.jobState(t, prepareID); got != "cancelled" {
+			t.Errorf("prepare state after promotion = %q, want cancelled", got)
+		}
+		if claimedID, ok := r.claimAs(t, wa); !ok || claimedID != a1.JobID {
+			if claimedID, ok = r.claimAs(t, wb); !ok || claimedID != a1.JobID {
+				t.Fatalf("neither worker claimed promoted shared job %d", a1.JobID)
+			}
+		}
+	})
+}
+
 func TestReserveRestartStartUsesRestartGPUPriceAndPromotesAtStart(t *testing.T) {
 	r := newRig(t, nil)
 	film := playback.Spec{Item: r.spec.Item, Source: r.spec.Source, ETag: r.spec.ETag,
