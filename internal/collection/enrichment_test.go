@@ -354,8 +354,8 @@ func TestMatchingRequiresOneExactNameAndYear(t *testing.T) {
 }
 
 // Punctuation-only differences resolve one matching year, while ambiguity,
-// different years, different words and unspaced words stay refused; an exact
-// match still wins over a punctuation variant.
+// different years, different words, distinguishing symbols and unspaced words
+// stay refused; an exact match still wins over a punctuation variant.
 func TestMatchingAcceptsOnlyUniquePunctuationDifference(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -366,60 +366,107 @@ func TestMatchingAcceptsOnlyUniquePunctuationDifference(t *testing.T) {
 		wantID int64
 	}{
 		{
-			"colon and dash", "Spider-Man Into the Spider-Verse", 2018, false,
-			`{"results":[{"id":11,"title":"Spider-Man: Into the Spider-Verse","release_date":"2018-12-14"}]}`, 11,
+			"colon and dash", "Iron-Fox Into the Iron-Verse", 2011, false,
+			`{"results":[{"id":11,"title":"Iron-Fox: Into the Iron-Verse","release_date":"2011-04-02"}]}`, 11,
 		},
 		{
-			"unicode punctuation and spaces", "Spider-Man:\tInto  the Spider-Verse!", 2018, false,
-			`{"results":[{"id":12,"title":"  Spider-Man – Into the Spider-Verse  ","release_date":"2018-12-14"}]}`, 12,
+			"unicode punctuation and spaces", "Iron-Fox:\tInto  the Iron-Verse!", 2011, false,
+			`{"results":[{"id":12,"title":"  Iron-Fox – Into the Iron-Verse  ","release_date":"2011-04-02"}]}`, 12,
 		},
 		{
-			"curly and straight apostrophe", "Don’t Look Up", 2021, false,
-			`{"results":[{"id":13,"title":"Don't Look Up","release_date":"2021-12-24"}]}`, 13,
+			"ampersand separates words", "Wind&Tide", 2004, false,
+			`{"results":[{"id":13,"title":"Wind & Tide","release_date":"2004-03-05"}]}`, 13,
 		},
 		{
-			"show punctuation", "Buffy the Vampire Slayer", 1997, true,
-			`{"results":[{"id":14,"name":"Buffy: The Vampire Slayer","first_air_date":"1997-03-10"}]}`, 14,
+			"curly and straight apostrophe", "Can’t Turn Back", 1999, false,
+			`{"results":[{"id":14,"title":"Can't Turn Back","release_date":"1999-08-07"}]}`, 14,
 		},
 		{
-			"ambiguous punctuation names", "Spider-Man Into the Spider-Verse", 2018, false,
-			`{"results":[{"id":21,"title":"Spider-Man: Into the Spider-Verse","release_date":"2018-12-14"},{"id":22,"title":"Spider Man Into the Spider Verse","release_date":"2018-12-15"}]}`, 0,
+			"show punctuation", "Harbour the Lantern", 2003, true,
+			`{"results":[{"id":15,"name":"Harbour: The Lantern","first_air_date":"2003-05-06"}]}`, 15,
 		},
 		{
-			"punctuation name wrong year", "Spider-Man Into the Spider-Verse", 2018, false,
-			`{"results":[{"id":23,"title":"Spider-Man: Into the Spider-Verse","release_date":"2023-06-02"}]}`, 0,
+			"ambiguous punctuation names", "Iron-Fox Into the Iron-Verse", 2011, false,
+			`{"results":[{"id":21,"title":"Iron-Fox: Into the Iron-Verse","release_date":"2011-04-02"},{"id":22,"title":"Iron Fox Into the Iron Verse","release_date":"2011-04-03"}]}`, 0,
 		},
 		{
-			"punctuation name different film", "Spider-Man Into the Spider-Verse", 2023, false,
-			`{"results":[{"id":24,"title":"Spider-Man: Across the Spider-Verse","release_date":"2023-06-02"}]}`, 0,
+			"ambiguous exact names", "Lantern Coast", 2002, false,
+			`{"results":[{"id":23,"title":"Lantern Coast","release_date":"2002-01-01"},{"id":24,"title":"Lantern Coast","release_date":"2002-02-02"}]}`, 0,
 		},
 		{
-			"missing word", "Spider-Man Into the Spider-Verse", 2018, false,
-			`{"results":[{"id":25,"title":"Spider-Man: Into Spider-Verse","release_date":"2018-12-14"}]}`, 0,
+			"punctuation name wrong year", "Iron-Fox Into the Iron-Verse", 2011, false,
+			`{"results":[{"id":25,"title":"Iron-Fox: Into the Iron-Verse","release_date":"2012-04-02"}]}`, 0,
 		},
 		{
-			"punctuation keeps word break", "Spider-Man", 2002, false,
-			`{"results":[{"id":26,"title":"SpiderMan","release_date":"2002-05-03"}]}`, 0,
+			"punctuation name different film", "Iron-Fox Into the Iron-Verse", 2011, false,
+			`{"results":[{"id":26,"title":"Iron-Fox Beyond the Iron-Verse","release_date":"2011-04-02"}]}`, 0,
 		},
 		{
-			"ampersand is not and", "Fast & Furious", 2009, false,
-			`{"results":[{"id":27,"title":"Fast and Furious","release_date":"2009-04-03"}]}`, 0,
+			"missing word", "Iron-Fox Into the Iron-Verse", 2011, false,
+			`{"results":[{"id":27,"title":"Iron-Fox Into Iron-Verse","release_date":"2011-04-02"}]}`, 0,
+		},
+		{
+			"punctuation keeps word break", "Iron-Fox", 2001, false,
+			`{"results":[{"id":28,"title":"IronFox","release_date":"2001-06-01"}]}`, 0,
+		},
+		{
+			"ampersand is not and", "Wind & Tide", 2004, false,
+			`{"results":[{"id":29,"title":"Wind and Tide","release_date":"2004-03-05"}]}`, 0,
+		},
+		{
+			"contraction is not omitted apostrophe", "Its Time", 1998, false,
+			`{"results":[{"id":30,"title":"It's Time","release_date":"1998-09-09"}]}`, 0,
+		},
+		{
+			"show punctuation wrong year", "Harbour the Lantern", 2003, true,
+			`{"results":[{"id":31,"name":"Harbour: The Lantern","first_air_date":"2004-05-06"}]}`, 0,
+		},
+		{
+			"percent is preserved", "Orbit 100%", 2005, false,
+			`{"results":[{"id":32,"title":"Orbit 100","release_date":"2005-01-01"}]}`, 0,
+		},
+		{
+			"hash is preserved", "Case #1", 2005, false,
+			`{"results":[{"id":33,"title":"Case 1","release_date":"2005-01-01"}]}`, 0,
+		},
+		{
+			"at sign is preserved", "Mail @ Home", 2005, false,
+			`{"results":[{"id":34,"title":"Mail Home","release_date":"2005-01-01"}]}`, 0,
+		},
+		{
+			"asterisk is preserved", "Star*", 2005, false,
+			`{"results":[{"id":35,"title":"Star","release_date":"2005-01-01"}]}`, 0,
+		},
+		{
+			"empty normalized punctuation refused", "...", 2006, false,
+			`{"results":[{"id":36,"title":"---","release_date":"2006-01-01"}]}`, 0,
+		},
+		{
+			"exact punctuation name matches", "...", 2006, false,
+			`{"results":[{"id":37,"title":"...","release_date":"2006-01-01"}]}`, 37,
+		},
+		{
+			"same ID duplicates across punctuation variants", "Iron Fox", 2007, false,
+			`{"results":[{"id":38,"title":"Iron-Fox","release_date":"2007-01-01"},{"id":38,"title":"Iron: Fox","release_date":"2007-01-02"}]}`, 38,
 		},
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
-			var detailsCalls int
+			var searchCalls, detailsCalls int
+			var searchQuery, detailsPath string
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				if strings.Contains(request.URL.Path, "/tv/") || strings.Contains(request.URL.Path, "/movie/") {
-					detailsCalls++
-					io.WriteString(writer, "{}")
-					return
-				}
-				if request.URL.Path == "/3/search/movie" || request.URL.Path == "/3/search/tv" {
+				switch {
+				case request.URL.Path == "/3/search/movie" || request.URL.Path == "/3/search/tv":
+					searchCalls++
+					searchQuery = request.URL.Query().Get("query")
 					io.WriteString(writer, item.answer)
-					return
+				case strings.HasPrefix(request.URL.Path, "/3/movie/") || strings.HasPrefix(request.URL.Path, "/3/tv/"):
+					detailsCalls++
+					detailsPath = request.URL.Path
+					io.WriteString(writer, "{}")
+				default:
+					http.NotFound(writer, request)
 				}
-				http.NotFound(writer, request)
 			}))
 			defer server.Close()
 			enricher := newEnricherForTest(server, "key")
@@ -433,28 +480,41 @@ func TestMatchingAcceptsOnlyUniquePunctuationDifference(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if searchCalls != 1 || searchQuery != item.query {
+				t.Errorf("search calls %d query %q, want one raw query %q", searchCalls, searchQuery, item.query)
+			}
 			if item.wantID == 0 {
-				if !result.NoMatch || detailsCalls != 0 {
-					t.Errorf("result = %+v, details calls %d, want no-match with no details", result, detailsCalls)
+				if !result.NoMatch || detailsCalls != 0 || detailsPath != "" {
+					t.Errorf("result = %+v, details calls %d path %q, want no-match with no details", result, detailsCalls, detailsPath)
 				}
 				return
 			}
+			wantPath := "/3/movie/" + strconv.FormatInt(item.wantID, 10)
+			if item.show {
+				wantPath = "/3/tv/" + strconv.FormatInt(item.wantID, 10)
+			}
 			if result.NoMatch || result.ProviderID == nil || *result.ProviderID != item.wantID {
 				t.Errorf("result = %+v, want provider id %d", result, item.wantID)
+			}
+			if detailsCalls != 1 || detailsPath != wantPath {
+				t.Errorf("details calls %d path %q, want one request to %q", detailsCalls, detailsPath, wantPath)
 			}
 		})
 	}
 }
 
 func TestExactTitleMatchWinsOverPunctuationVariant(t *testing.T) {
+	var searchQuery, detailsPath string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/3/search/movie":
+			searchQuery = request.URL.Query().Get("query")
 			io.WriteString(writer, `{"results":[
-				{"id":31,"title":"Spider-Man: Into the Spider-Verse","release_date":"2018-12-14"},
-				{"id":32,"title":"Spider-Man Into the Spider-Verse","release_date":"2018-12-14"}
+				{"id":31,"title":"Iron-Fox: Into the Iron-Verse","release_date":"2011-04-02"},
+				{"id":32,"title":"Iron-Fox Into the Iron-Verse","release_date":"2011-04-02"}
 			]}`)
 		case "/3/movie/32":
+			detailsPath = request.URL.Path
 			io.WriteString(writer, "{}")
 		default:
 			http.NotFound(writer, request)
@@ -462,12 +522,15 @@ func TestExactTitleMatchWinsOverPunctuationVariant(t *testing.T) {
 	}))
 	defer server.Close()
 	enricher := newEnricherForTest(server, "key")
-	result, err := enricher.client.movie(context.Background(), "Spider-Man Into the Spider-Verse", 2018)
+	result, err := enricher.client.movie(context.Background(), "Iron-Fox Into the Iron-Verse", 2011)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.NoMatch || result.ProviderID == nil || *result.ProviderID != 32 {
 		t.Errorf("result = %+v, want exact match id 32", result)
+	}
+	if searchQuery != "Iron-Fox Into the Iron-Verse" || detailsPath != "/3/movie/32" {
+		t.Errorf("search query %q, details path %q", searchQuery, detailsPath)
 	}
 }
 
