@@ -273,7 +273,7 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	pool := testPool(t, deploy)
 	clock := newFakeClock(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	var logs bytes.Buffer
-	enricher, _ := startEnricher(t, pool, deploy, fake, clock, key, &logs)
+	enricher, stop := startEnricher(t, pool, deploy, fake, clock, key, &logs)
 
 	servertest.WaitUntil(t, "the enriched film, no-match film, show and episode", func() bool {
 		return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM title_enrichment e
@@ -407,8 +407,8 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 	if touched := getAt(t, stream, "", stillLink); touched.status != http.StatusOK || !bytes.Equal(touched.body, fake.stillOne) {
 		t.Errorf("a still after an mtime-only restore = status %d, %d bytes, want the cached still", touched.status, len(touched.body))
 	}
-	clock.Add(7*24*time.Hour + time.Hour)
 	fake.setMode("fail")
+	clock.Add(7*24*time.Hour + time.Hour)
 	servertest.WaitUntil(t, "a recorded provider failure", func() bool {
 		return servertest.CountRows(t, deploy.db.Name, "SELECT count(*) FROM title_enrichment WHERE failure_count > 0 AND last_failure = 'provider-failed'") > 0
 	})
@@ -472,7 +472,9 @@ func TestTMDBEnrichmentFillsGetTitleAndServesVersionedPublicStills(t *testing.T)
 		getAt(t, stream, "", wantStillPrefix+strings.Repeat("A", 43)),
 		http.StatusNotFound, "picture-not-found", "reload")
 
-	// The key never entered logs, the database or the contract.
+	// The key never entered logs, the database or the contract. Stopping the
+	// enricher first ends its writes to the log buffer.
+	stop()
 	if strings.Contains(logs.String(), key) {
 		t.Errorf("the enricher's log carries the TMDB key: %s", logs.String())
 	}
