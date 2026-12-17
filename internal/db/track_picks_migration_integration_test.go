@@ -92,4 +92,56 @@ func TestTrackPicksMigrationIsAdditiveAndKeepsMinimumRevision(t *testing.T) {
 		VALUES ($1::uuid, '5eb97db7-0e14-4f7e-a883-38f7173f875f', 'a.0', 'a.1')`, profileID); err != nil {
 		t.Fatalf("storing track picks after upgrade: %v", err)
 	}
+	var latest int
+	if err := pool.QueryRow(ctx, "SELECT revision FROM jellyscale_schema").Scan(&latest); err != nil {
+		t.Fatal(err)
+	}
+	// Reopening at the current revision is idempotent and keeps the picks.
+	again, err := openDSN(ctx, address.String())
+	if err != nil {
+		t.Fatalf("reopening at revision %d: %v", latest, err)
+	}
+	var revisionAgain int
+	if err := again.QueryRow(ctx, "SELECT revision FROM jellyscale_schema").Scan(&revisionAgain); err != nil {
+		again.Close()
+		t.Fatal(err)
+	}
+	if revisionAgain != latest {
+		t.Errorf("reopening changed revision from %d to %d", latest, revisionAgain)
+	}
+	if count := countTrackPicks(t, again, profileID); count != 1 {
+		t.Errorf("track picks after reopening: %d rows, want 1", count)
+	}
+	again.Close()
+	// An earlier release at the prior revision still opens the upgraded database.
+	migrationSource = older
+	if old, err := openDSN(ctx, address.String()); err != nil {
+		t.Fatalf("the previous release opening the upgraded database: %v", err)
+	} else {
+		old.Close()
+	}
+	migrationSource = original
+	var revisionAfterOld int
+	if err := pool.QueryRow(ctx, "SELECT revision FROM jellyscale_schema").Scan(&revisionAfterOld); err != nil {
+		t.Fatal(err)
+	}
+	if revisionAfterOld != latest {
+		t.Errorf("the previous release changed revision from %d to %d", latest, revisionAfterOld)
+	}
+	// Deleting the profile cascades its kept picks.
+	if _, err := pool.Exec(ctx, `DELETE FROM profiles WHERE id = $1::uuid`, profileID); err != nil {
+		t.Fatal(err)
+	}
+	if count := countTrackPicks(t, pool, profileID); count != 0 {
+		t.Errorf("track picks after deleting the profile: %d rows, want 0", count)
+	}
+}
+
+func countTrackPicks(t *testing.T, pool *pgxpool.Pool, profileID string) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM profile_track_picks WHERE profile_id = $1::uuid`, profileID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }

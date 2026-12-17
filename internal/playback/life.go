@@ -122,17 +122,18 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	}
 	var move place.Move
 	var versionID string
-	var fileStart, lastPosition int64
+	var fileStart, lastMoved, lastReported int64
 	var length *int64
 	var neverMoved, wasLive bool
 	var plan []byte
 	var madeBefore *int64
 	var madeAtBefore *time.Time
 	var behindWarned *time.Time
-	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
+	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms,
+			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
 			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
+		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -158,16 +159,16 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		move.LengthMs = *length
 	}
 	move.PositionMs = positionMs - fileStart
-	far := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
-	// While the device acts as another profile, the playback keeps running but
-	// neither profile's place or watched state moves, nor its position_ms (which
-	// says where it last moved the place).
-	moved := move.ProfileID == selectedProfile && (far || finishesNow(move, lastPosition-fileStart, neverMoved))
+	far := positionMs > lastMoved+moveMs || positionMs < lastMoved-moveMs
+	// While the device acts as another profile, the playback keeps running and
+	// its reported progress advances, but neither profile's place or watched
+	// state moves and position_ms (where it last moved the place) stays put.
+	moved := move.ProfileID == selectedProfile && (far || finishesNow(move, lastMoved-fileStart, neverMoved))
 
 	var sample madeSample
 	var nearing, fellBehind bool
 	if wasLive {
-		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, clock, madeBefore, madeAtBefore)
+		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused, clock, madeBefore, madeAtBefore)
 		switch {
 		case fellBehind && decision == joinCheck:
 			// Nothing is written: joining capacity is read on the pool, never
@@ -191,6 +192,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
 			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
+			reported_position_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $2 ELSE reported_position_ms END,
 			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
 			moved_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
 			made_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $4 ELSE made_ms END,
@@ -288,7 +290,7 @@ type Link struct {
 	ProfileID  string
 	DeviceID   string
 	Plan       Plan
-	// PositionMs is where the playback last moved, on the version's clock.
+	// PositionMs is where the playback last reported, on the version's clock.
 	PositionMs int64
 	// StoreFailing is whether its requests have found the made location failing.
 	StoreFailing bool
@@ -307,7 +309,7 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	var plan []byte
 	var live bool
 	err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
-			COALESCE(position_ms, file_start_ms), store_failing_since IS NOT NULL
+			COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL
 		FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
 		Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -351,7 +353,7 @@ func (service *Service) endBecause(ctx context.Context, playbackID string, reaso
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
 		WHERE id = $1::uuid AND `+liveSQL(3)+`
-		RETURNING profile_id::text, device_id::text, title_id::text, version_id::text, COALESCE(position_ms, file_start_ms)`,
+		RETURNING profile_id::text, device_id::text, title_id::text, version_id::text, COALESCE(reported_position_ms, position_ms, file_start_ms)`,
 		playbackID, string(reason), service.silenceMs())
 	if err != nil {
 		return false, err

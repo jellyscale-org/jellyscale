@@ -26,10 +26,16 @@ func (service *Service) TrackPicks(ctx context.Context, viewer Viewer, titleID s
 }
 
 // SetTrackPicks keeps the whole pair for titleID under only that profile, and
-// answers what was kept.
+// answers what was kept. Clearing both removes the row instead of keeping a
+// tombstone.
 func (service *Service) SetTrackPicks(ctx context.Context, viewer Viewer, titleID string, picks TrackPicks) (TrackPicks, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
+	if picks.AudioTrackID == nil && picks.SubtitleTrackID == nil {
+		_, err := service.pool.Exec(ctx, `DELETE FROM profile_track_picks
+			WHERE profile_id = $1::uuid AND title_id = $2::uuid`, viewer.ProfileID, titleID)
+		return TrackPicks{}, err
+	}
 	return readTrackPicks(ctx, service.pool,
 		`INSERT INTO profile_track_picks (profile_id, title_id, audio_track_id, subtitle_track_id)
 		VALUES ($1::uuid, $2::uuid, $3, $4)

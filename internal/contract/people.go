@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
@@ -591,7 +592,7 @@ func (server *Server) setTrackPicks(writer http.ResponseWriter, request *http.Re
 }
 
 // declaredTrackPicks keeps track IDs as the opaque strings getTitle gives,
-// bounded and without control characters; null or omitted names no pick.
+// bounded and without whitespace or control characters; null or omitted names no pick.
 func declaredTrackPicks(body trackPicks) (people.TrackPicks, bool) {
 	audio, ok := keptTrackID(body.AudioTrackID)
 	if !ok {
@@ -608,7 +609,7 @@ func keptTrackID(raw *string) (*string, bool) {
 	if raw == nil {
 		return nil, true
 	}
-	if len(*raw) == 0 || len(*raw) > 256 || strings.IndexFunc(*raw, func(char rune) bool { return char <= ' ' || char == 0x7f }) >= 0 {
+	if len(*raw) == 0 || len(*raw) > 256 || strings.IndexFunc(*raw, func(char rune) bool { return unicode.IsSpace(char) || unicode.IsControl(char) }) >= 0 {
 		return nil, false
 	}
 	return raw, true

@@ -609,7 +609,7 @@
         "operationId": "setTrackPicks",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Keeps the whole audio and subtitle track choice pair for this title under the profile this device is signed in as, and answers what was kept. Each field is an opaque track id from getTitle, kept as sent without checking that a version currently holds it, or null or omitted for no choice of that kind; both null clears the pair. Unknown request fields are ignored. Malformed JSON, a value that is not a string or null, an empty, control-character or over-256-byte track id, or a malformed title id is invalid-request and changes nothing. The pair is readable and changeable only by a device acting as that profile; another profile or account reads and changes only its own, and no operator surface reaches them. The server never applies a kept choice automatically as a Play pick, substitutes another track when it cannot play for the chosen version, or erases it for being unplayable; an explicit per-Play pick still wins over any kept choice. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Keeps the whole audio and subtitle track choice pair for this title under the profile this device is signed in as, and answers what was kept. Each field is an opaque track id from getTitle, kept as sent without checking that a version currently holds it, or null or omitted for no choice of that kind; both null or omitted clears the pair and removes any stored row. Unknown request fields are ignored. Malformed or null JSON, a value that is not a string or null, an empty, whitespace, control-character or over-256-byte track id, or a malformed title id is invalid-request and changes nothing. The pair is readable and changeable only by a device acting as that profile; another profile or account reads and changes only its own, and no operator surface reaches them. The server never applies a kept choice automatically as a Play pick, substitutes another track when it cannot play for the chosen version, or erases it for being unplayable; an explicit per-Play pick still wins over any kept choice. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
@@ -618,7 +618,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/TrackPicks" },
+              "schema": { "$ref": "#/components/schemas/TrackPicksRequest" },
               "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" }
             }
           }
@@ -1023,11 +1023,19 @@
       },
       "TrackPicks": {
         "type": "object",
-        "description": "One profile's kept audio and subtitle track choices for one title. A track id is getTitle's opaque Track.id kept as sent, or null when that kind has no kept choice; a pick is not checked against a version at write time and stays intact when no version of the title can play it. The server never applies a kept choice automatically to Play, never substitutes another track, and an explicit Play audioTrackId or subtitleTrackId still wins. Only a device signed in as that profile can read or write it; no other viewer and no operator surface reaches it.",
+        "description": "One profile's kept audio and subtitle track choices for one title, as both the read answer and the write's answer always emit them: each field is a string or null. A track id is getTitle's opaque Track.id kept as sent, or null when that kind has no kept choice; a pick is not checked against a version at write time and stays intact when no version of the title can play it. The server never applies a kept choice automatically to Play, never substitutes another track, and an explicit Play audioTrackId or subtitleTrackId still wins. Only a device signed in as that profile can read or write it; no other viewer and no operator surface reaches it.",
         "required": ["audioTrackId", "subtitleTrackId"],
         "properties": {
-          "audioTrackId": { "type": ["string", "null"], "description": "The kept audio track id, or null for none. An empty, control-character or over-256-byte value is invalid-request.", "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1" },
-          "subtitleTrackId": { "type": ["string", "null"], "description": "The kept subtitle track id, or null for none. An empty, control-character or over-256-byte value is invalid-request.", "example": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" }
+          "audioTrackId": { "type": ["string", "null"], "description": "The kept audio track id, or null for none.", "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1" },
+          "subtitleTrackId": { "type": ["string", "null"], "description": "The kept subtitle track id, or null for none.", "example": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" }
+        }
+      },
+      "TrackPicksRequest": {
+        "type": "object",
+        "description": "A write of one profile's kept audio and subtitle track choices for one title. Each field is an opaque track id from getTitle, kept as sent, or null or omitted for no choice of that kind; both null or omitted clears the pair. Unknown fields are ignored. An empty, whitespace, control-character or over-256-byte value is invalid-request, as is a value that is not a string or null.",
+        "properties": {
+          "audioTrackId": { "type": ["string", "null"], "description": "The audio track id to keep, or null or omitted for none.", "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1" },
+          "subtitleTrackId": { "type": ["string", "null"], "description": "The subtitle track id to keep, or null or omitted for none.", "example": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" }
         }
       },
       "TvSignInRequest": {

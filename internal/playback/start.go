@@ -528,9 +528,9 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
-			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, each.version.LengthMs).Scan(&started.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_position_ms, length_ms)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
+			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, start, each.version.LengthMs).Scan(&started.ID); err != nil {
 			return err
 		}
 		// The operator's log reads the candidate afterwards: let it name the spec that was actually reserved.

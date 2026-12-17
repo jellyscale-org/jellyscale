@@ -93,18 +93,39 @@ func TestContractPublishesTrackPicksForSignedInDevices(t *testing.T) {
 	required, _ := schema["required"].([]any)
 	for _, field := range []string{"audioTrackId", "subtitleTrackId"} {
 		if !slices.Contains(required, any(field)) {
-			t.Errorf("TrackPicks does not require %s: %v", field, required)
+			t.Errorf("TrackPicks response does not require %s: %v", field, required)
 		}
 	}
 	properties, _ := schema["properties"].(map[string]any)
 	if len(properties) != 2 {
 		t.Errorf("TrackPicks has properties %v, want only audioTrackId and subtitleTrackId", properties)
 	}
+	requestSchema := document.Components.Schemas["TrackPicksRequest"]
+	if requestSchema == nil {
+		t.Fatal("the contract publishes no TrackPicksRequest schema")
+	}
+	if required, _ := requestSchema["required"].([]any); len(required) != 0 {
+		t.Errorf("TrackPicksRequest requires %v, want both fields optional", required)
+	}
+	requestProperties, _ := requestSchema["properties"].(map[string]any)
+	if len(requestProperties) != 2 {
+		t.Errorf("TrackPicksRequest has properties %v, want only audioTrackId and subtitleTrackId", requestProperties)
+	}
+	put := published["put"]
+	body, _ := put["requestBody"].(map[string]any)
+	content, _ := body["content"].(map[string]any)
+	media, _ := content["application/json"].(map[string]any)
+	bodySchema, _ := media["schema"].(map[string]any)
+	if bodySchema["$ref"] != "#/components/schemas/TrackPicksRequest" {
+		t.Errorf("setTrackPicks request body schema is %v, want TrackPicksRequest", bodySchema)
+	}
 	contract := answer.Body.String()
 	for _, phrase := range []string{
 		"never applies a kept choice automatically",
 		"explicit per-Play pick still wins",
 		"or erases it for being unplayable",
+		"Malformed or null JSON",
+		"whitespace, control-character",
 		"only its own profile's picks",
 		"no operator surface reaches them",
 		"Unknown request fields are ignored",
@@ -127,13 +148,15 @@ func TestDeclaredTrackPicksAcceptsNullAndOmittedAndRefusesBadValues(t *testing.T
 	if picks, ok := declaredTrackPicks(trackPicks{}); !ok || picks.AudioTrackID != nil || picks.SubtitleTrackID != nil {
 		t.Fatalf("omitted picks are %+v (ok %v), want empty", picks, ok)
 	}
-	empty, long, control := "", strings.Repeat("x", 257), "bad\nid"
+	empty, long, control, c1, space := "", strings.Repeat("x", 257), "bad\nid", "bad\u0085id", "bad id"
 	for _, body := range []trackPicks{
 		{AudioTrackID: &empty},
 		{SubtitleTrackID: &empty},
 		{AudioTrackID: &long},
 		{AudioTrackID: &control},
 		{SubtitleTrackID: &control},
+		{AudioTrackID: &c1},
+		{SubtitleTrackID: &space},
 	} {
 		if _, ok := declaredTrackPicks(body); ok {
 			t.Errorf("declaredTrackPicks accepted %+v", body)
