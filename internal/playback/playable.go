@@ -15,21 +15,28 @@ import (
 // the version's own facts, never capacity, machines, jobs, history, stores or
 // providers.
 func DevicePlayable(device Device, version collection.Version, copies []collection.Copy) (playable, known bool) {
+	renditions, known := deviceRenditions(device, version, copies)
+	return len(renditions) > 0, known
+}
+
+// Playable is one version's answer before Play: whether it can play, and the
+// renditions it can play in when it can.
+type Playable struct {
+	Playable   bool
+	Renditions []Rendition
+}
+
+// deviceRenditions lists a version's actionable renditions from its ready facts
+// and the declared device, and whether there is an answer at all.
+func deviceRenditions(device Device, version collection.Version, copies []collection.Copy) ([]Rendition, bool) {
 	if version.State != "read" {
-		return false, false
+		return nil, false
 	}
 	at := slices.IndexFunc(copies, func(found collection.Copy) bool { return found.VersionID == version.ID && !found.Held })
 	if at < 0 {
-		return false, false
+		return nil, false
 	}
-	found := copies[at]
-	if _, ok := device.playsAsItIs(version, found, collection.Track{}); ok {
-		return true, true
-	}
-	if device.playsConverted(version, found) || device.reencodesPicture(version, found) {
-		return true, true
-	}
-	return false, true
+	return renditionsFor(device, version, copies[at]), true
 }
 
 func (device Device) playsConverted(version collection.Version, found collection.Copy) bool {
@@ -40,7 +47,11 @@ func (device Device) playsConverted(version collection.Version, found collection
 	if shownOverHLS(device, *picture) == "" {
 		return false
 	}
-	return spec.Source{Streams: found.Reading.Streams()}.CanCopyPicture()
+	if !(spec.Source{Streams: found.Reading.Streams()}).CanCopyPicture() || len(found.Keyframes) == 0 {
+		return false
+	}
+	_, cut := spec.CopyLayout(found.Keyframes, found.VideoEndTicks-found.Keyframes[0])
+	return cut
 }
 
 func (device Device) reencodesPicture(version collection.Version, found collection.Copy) bool {
@@ -68,11 +79,12 @@ func reencodeLengthKnown(picture *media.Picture, version collection.Version, fou
 	return picture.LengthMs > 0 || lengthOf(version) > 0
 }
 
-// PlayableHere answers DevicePlayable for each version that has an answer. It
-// reads only the title's present read copies from Postgres and creates no
-// playback, job, reservation, store read or provider request.
-func (service *Service) PlayableHere(ctx context.Context, titleID string, versions []collection.Version, device Device) (map[string]bool, error) {
-	answers := map[string]bool{}
+// PlayableHere answers DevicePlayable and the version's renditions for each
+// version that has an answer. It reads only the title's present read copies
+// from Postgres and creates no playback, job, reservation, store read or
+// provider request.
+func (service *Service) PlayableHere(ctx context.Context, titleID string, versions []collection.Version, device Device) (map[string]Playable, error) {
+	answers := map[string]Playable{}
 	if len(versions) == 0 || service.Pool == nil {
 		return answers, nil
 	}
@@ -86,8 +98,8 @@ func (service *Service) PlayableHere(ctx context.Context, titleID string, versio
 		return nil, err
 	}
 	for _, version := range versions {
-		if playable, known := DevicePlayable(device, version, copies); known {
-			answers[version.ID] = playable
+		if renditions, known := deviceRenditions(device, version, copies); known {
+			answers[version.ID] = Playable{Playable: len(renditions) > 0, Renditions: renditions}
 		}
 	}
 	return answers, nil

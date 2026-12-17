@@ -80,7 +80,7 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 	causes := []cause{
 		noRoleConverts, workersBusy, capacityJoining, tooSlow, storeSlow, lastFailed, noWorker,
 		noWorkerTook, jobFailed, storeKeptFailing, indexChanged, fellBehindMachines, fellBehindStore,
-		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, lockWaitExpired,
+		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, capRenditionNotMet, renditionUnavailable, lockWaitExpired,
 		requestWaitRanOut, timedOutStarting,
 		admissionCause(spec.NoWorkerWithFreeMemory), admissionCause(spec.NoWorkerWithFreeScratch),
 		admissionCause(spec.NoWorkerHasTheMemory), admissionCause(spec.NoWorkerHasTheScratch),
@@ -99,7 +99,7 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 		}
 	}
 	for _, reason := range []Refusal{NotReady, CannotPlayYet, DeviceCannotPlay, FilmUnreadable, VersionNotFound,
-		TrackNotFound, TrackUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain} {
+		TrackNotFound, TrackUnavailable, RenditionUnavailable, FilmGone, MachinesBusy, MachinesTooSlow, CannotConvertNow, DataCapNotMet, WaitAgain} {
 		if got := playRefusalReason(reason); got != string(reason) {
 			t.Errorf("play refusal reason %q labelled %q", reason, got)
 		}

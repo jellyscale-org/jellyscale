@@ -36,7 +36,11 @@ type Copy struct {
 	// PictureStartMs is where the picture starts on the file's clock; 0 when the
 	// reading does not say.
 	PictureStartMs int64
-	Reading        media.Reading
+	// Keyframes is the version's keyframe index on its clock when the reading
+	// kept one; nil otherwise. Playability uses it to tell whether the picture
+	// can be copied unchanged over HLS.
+	Keyframes []int64
+	Reading   media.Reading
 	// Held is a copy that is missing but still listed: it can't be played.
 	Held bool
 }
@@ -55,7 +59,10 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 				keyframes[1] > (COALESCE(start_ms, 0) + $2) * 10000, false),
 			COALESCE(video_end, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
-			tracks, state = 'held'
+			tracks,
+			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read'
+				THEN COALESCE(keyframes, '{}') ELSE '{}' END,
+			state = 'held'
 		FROM checked_sources WHERE `+listedSQL+` AND reading_state = 'read'
 		ORDER BY state = 'held', added_at, id`, titleID, lateBy.Milliseconds())
 	if err != nil {
@@ -64,7 +71,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	var found Copy
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
-		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs, &tracks, &found.Held}, func() error {
+		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs, &tracks, &found.Keyframes, &found.Held}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
@@ -96,7 +103,9 @@ func PresentCopies(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]C
 				keyframes[1] > (COALESCE(start_ms, 0) + $2) * 10000, false),
 			COALESCE(video_end, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
-			tracks
+			tracks,
+			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read'
+				THEN COALESCE(keyframes, '{}') ELSE '{}' END
 		FROM checked_sources WHERE item_id = $1::uuid AND state = 'present' AND reading_state = 'read'
 		ORDER BY added_at, id`, titleID, lateBy.Milliseconds())
 	if err != nil {
@@ -106,7 +115,7 @@ func PresentCopies(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]C
 	var found Copy
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
-		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs, &tracks}, func() error {
+		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs, &tracks, &found.Keyframes}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)

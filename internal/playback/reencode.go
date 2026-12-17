@@ -21,9 +21,12 @@ import (
 // re-encode has not failed for the film's own reason at this revision, and
 // which this device has not already failed on.
 //
-// capWidth×capHeight, for a viewer's cap, is a box the picture also fits in,
-// and its sound is then always converted, at a known rate; 0×0 for none.
-func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, capWidth, capHeight int) (*conversion, error) {
+// boxWidth×boxHeight is the box the picture fits in: 0×0 for the device's own
+// largest box, a chosen rendition's box when one was picked, or the cap's box.
+// capped says the viewer's cap is set, so its sound is converted to a known
+// rate and a prepared rendition is not selected. chosen says the viewer asked
+// for an explicit re-encoded rendition.
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, capped, chosen bool) (*conversion, error) {
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return nil, nil
@@ -59,7 +62,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		}
 		return nil, err
 	}
-	width, height, level := device.reencodeFrame(*picture, capWidth, capHeight)
+	width, height, level := device.reencodeFrame(*picture, boxWidth, boxHeight)
 	if level == 0 {
 		// No H.264 entry of this device takes the output, so the third step is
 		// not offered; the as-it-is fact says why the picture can't be sent.
@@ -75,12 +78,18 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
 		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams()}
+	// soundToSend and prepared take a nonzero width to mean the viewer's cap is
+	// set; a chosen box alone is not a cap.
+	capWidth := 0
+	if capped {
+		capWidth = boxWidth
+	}
 	choice := device.soundToSend(version, found, picks, source.DefaultAudio(), capWidth)
 	sound, hasSound := choice.track, choice.track.ID != ""
 	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: false,
 		VideoBitrate: spec.Unlimited - convertedAudioBitrate, AudioBitrate: convertedAudioBitrate}
 	// A copied track's rate may be unknown or unbounded, so a cap converts it.
-	if choice.copied && capWidth == 0 {
+	if choice.copied && !capped {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}
 	made, err := spec.NewSpec(compact(version.ID), params, source)
@@ -113,8 +122,11 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	case !measured:
 		converted.cause = "no-keyframe-index"
 	}
-	if capWidth > 0 {
+	if capped {
 		converted.why = append(converted.why, "data-cap")
+	}
+	if chosen {
+		converted.why = append(converted.why, "rendition-chosen")
 	}
 	switch {
 	case !slices.Contains(device.Delivery, "file") || !device.playsContainer(found.Container):
@@ -131,8 +143,13 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	if made.ToneMap != "" {
 		converted.why = append(converted.why, "standard-range")
 	}
+	capBoxHeight := 0
+	if capped {
+		capBoxHeight = boxHeight
+	}
 	slog.Info("a film plays re-encoded", "version", version.ID, "width", width, "height", height,
-		"level", level, "cap_box_height", capHeight, "estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
+		"level", level, "box_height", boxHeight, "cap_box_height", capBoxHeight,
+		"estimated_length", estimated, "length_cause", converted.cause, "why", converted.why,
 		"prepared", prepared, "on_demand", option.offered)
 	pictureWhy := slices.Clone(converted.why)
 	if !hasSound {
@@ -156,6 +173,12 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 			candidate.why = soundWhy(candidate.why, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
 		}
 		converted.onDemand = &candidate
+	}
+	if len(converted.why) == 0 {
+		converted.why = []string{"picture-not-kept"}
+	}
+	if converted.onDemand != nil && len(converted.onDemand.why) == 0 {
+		converted.onDemand.why = []string{"picture-not-kept"}
 	}
 	return converted, nil
 }

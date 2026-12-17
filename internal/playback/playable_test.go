@@ -48,6 +48,7 @@ func presentCopy(versionID string, picture *media.Picture) collection.Copy {
 func presentCopyIn(versionID, container string, picture *media.Picture) collection.Copy {
 	return collection.Copy{
 		ID: "copy-" + versionID, VersionID: versionID, Container: container,
+		Keyframes: []int64{0, 40_000_000}, VideoEndTicks: 80_000_000,
 		Reading: media.Reading{Picture: picture},
 	}
 }

@@ -4,12 +4,22 @@ import (
 	"math"
 )
 
+// Box is one of the sizes a re-encode snaps to.
+type Box struct{ Width, Height int }
+
 // The sizes a re-encode picks from. Snapping to them keeps the number of specs,
 // and so of stored copies, small across devices: a phone and a television ask
 // for the same few sizes. The largest is the most a software x264 re-encode
 // makes for now.
-var outputBoxes = []struct{ width, height int }{
+var outputBoxes = []Box{
 	{1920, 1080}, {1280, 720}, {960, 540}, {640, 360}, {426, 240},
+}
+
+// Boxes are the engine's re-encode boxes, largest first.
+func Boxes() []Box {
+	boxes := make([]Box, len(outputBoxes))
+	copy(boxes, outputBoxes)
+	return boxes
 }
 
 // Fitted is the picture a re-encode makes for a device whose H.264 entry takes
@@ -31,8 +41,8 @@ func Fitted(width, height int, sampleAspectRatio float64, maxWidth, maxHeight in
 	boxWidth, boxHeight = even(boxWidth), even(boxHeight)
 	chosenWidth, chosenHeight := boxWidth, boxHeight
 	for _, box := range outputBoxes {
-		if box.width <= boxWidth && box.height <= boxHeight {
-			chosenWidth, chosenHeight = box.width, box.height
+		if box.Width <= boxWidth && box.Height <= boxHeight {
+			chosenWidth, chosenHeight = box.Width, box.Height
 			break
 		}
 	}
@@ -137,9 +147,9 @@ const capHeadroomPercent = 25
 func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 	maxBitrate = min(maxBitrate, Unlimited) // Keeps the sum below from overflowing.
 	for _, box := range outputBoxes {
-		ceiling := int64(box.width) * int64(box.height) * 6
+		ceiling := int64(box.Width) * int64(box.Height) * 6
 		if (ceiling+audioBitrate)*(100+capHeadroomPercent) <= maxBitrate*100 {
-			return box.width, box.height, true
+			return box.Width, box.Height, true
 		}
 	}
 	return 0, 0, false
@@ -149,6 +159,6 @@ func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 // smallest box.
 func CapFloor(audioBitrate int64) int64 {
 	smallest := outputBoxes[len(outputBoxes)-1]
-	need := (int64(smallest.width)*int64(smallest.height)*6 + audioBitrate) * (100 + capHeadroomPercent)
+	need := (int64(smallest.Width)*int64(smallest.Height)*6 + audioBitrate) * (100 + capHeadroomPercent)
 	return (need + 99) / 100
 }

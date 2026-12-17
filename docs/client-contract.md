@@ -14,7 +14,7 @@ Generated documentation of the published contract: every reason, action and oper
 | cannot-play-yet | 422 | choose-another | This kind of film, a disc image or disc folder, can't be played yet. |
 | code-ended | 404 | reload | No TV is waiting with this code: it ran out, was cancelled or already used, or was mistyped. Read the code on the TV again; it shows a new one when the old one ends. |
 | conversion-stopped | 410 | play-again | Converting this film stopped. Playing again starts where the viewer was, or says why it can't. The place is kept. |
-| data-cap-not-met | 422 | choose-another | Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, or the film can't be re-encoded for this device, which a cap needs. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause. |
+| data-cap-not-met | 422 | choose-another | Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, the film can't be re-encoded for this device, which a cap needs, or an explicit rendition can't be held under the cap. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause. |
 | device-cannot-play | 422 | choose-another | This device can't play this film as it is, converted, or re-encoded. A film whose conversion failed for its own file is refused this way until the file changes. |
 | device-not-found | 404 | reload | No device signed in as you has that id: it is already signed out, or the id is wrong. |
 | failed | 500 | retry | A failure no other reason covers. The log names its cause. |
@@ -38,6 +38,7 @@ Generated documentation of the published contract: every reason, action and oper
 | provider-did-not-ask | 302 | ask-operator | The provider let the person in without asking them to prove who they are just then, or didn't say when it asked. Nothing is signed in. The operator's provider must ask again when jellyscale asks it to. |
 | provider-refused | 302 | ask-operator | The provider refused jellyscale: its client secret, client or scopes are wrong. The operator fixes the connection. |
 | provider-unavailable | 302 | retry | The provider can't be reached, or its answer can't be checked now. Nobody is let in meanwhile. |
+| rendition-unavailable | 422 | choose-another | The server or player cannot deliver the chosen rendition for this version and device. Choose a different rendition; none was substituted. |
 | request-timed-out | 408 | retry | The request took too long to arrive. Try again. |
 | sign-in-ended | 401 | sign-in | The sign-in took too long, was already used, or doesn't match (including any mismatch when finishing a web sign-in). Start it again. |
 | title-not-found | 404 | reload | No title in the collection has that id. It may have gone: read the list again. |
@@ -57,7 +58,7 @@ Generated documentation of the published contract: every reason, action and oper
 |---|---|
 | ask-operator | The operator must change something. The same request fails until they do. |
 | check-address | The address is wrong. The same address keeps failing. |
-| choose-another | This can't play now on this device. Offer another version or title; the same request keeps failing until the film or the server changes. |
+| choose-another | This can't play now on this device. Offer another rendition, data cap, version or title; the same request keeps failing until the film, the device or the server changes. |
 | play-again | Start the playback again with Play; it starts where the app asks. |
 | reload | What the app holds is out of date. Read it again before acting. |
 | retry | The same request may succeed later. Also what an app does for any action it doesn't know. |
@@ -104,7 +105,7 @@ Generated documentation of the published contract: every reason, action and oper
 | signInReturn | GET | /api/{version}/sign-in/return | anyone-with-address | sign-in-ended, account-off, no-access, provider-unavailable, provider-refused, provider-cannot-renew, provider-did-not-ask, permission-left-out, proof-other-person, too-busy, version-not-served, unavailable, failed | - |
 | signOut | POST | /api/{version}/sign-out | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | signOutDevice | DELETE | /api/{version}/devices/{id} | signed-in-device | not-signed-in, wrong-origin, device-not-found, version-not-served, unavailable, failed | - |
-| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.cannotPlay.picture, audioTrackId, subtitleTrackId, preferredAudioLanguage, preferredSubtitleLanguage, maxBitrate |
+| startPlayback | POST | /api/{version}/playbacks | signed-in-device | not-ready, cannot-play-yet, device-cannot-play, machines-busy, machines-too-slow, data-cap-not-met, cannot-convert-now, film-gone, film-unreadable, version-not-found, track-not-found, track-unavailable, rendition-unavailable, title-not-found, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | device.hls, device.cannotPlay.picture, audioTrackId, subtitleTrackId, renditionId, preferredAudioLanguage, preferredSubtitleLanguage, maxBitrate |
 | startTvSignIn | POST | /api/{version}/tv-sign-ins | anyone-with-address | invalid-request, request-timed-out, too-busy, version-not-served, unavailable, failed | - |
 | webSignIn | GET | /api/{version}/sign-in/web | anyone-with-address | invalid-request, wrong-origin, provider-unavailable, version-not-served, unavailable, failed | proveFor |
 

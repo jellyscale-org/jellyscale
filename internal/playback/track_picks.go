@@ -13,6 +13,12 @@ func (request Request) hasTrackPicks() bool {
 	return request.AudioTrackID != nil || request.SubtitleTrackID != nil
 }
 
+// hasPicks says Play carries an exact choice, which is never traded for another
+// version's track or rendition.
+func (request Request) hasPicks() bool {
+	return request.hasTrackPicks() || request.RenditionID != nil
+}
+
 // trackPicks keeps the public identities separate from the stream indexes of the checked copy.
 type trackPicks struct {
 	audio, subtitle collection.Track

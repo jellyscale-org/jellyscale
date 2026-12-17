@@ -113,6 +113,7 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 		"delivery":"file","mimeType":"video/x-matroska","lengthMs":`+asJSON(t, film.LengthMs)+`,"fileStartMs":`+start+`,"startMs":`+start+`,
 		"how":{"as":"as-it-is","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"},
 			"sound":{"sent":"as-it-is"},"container":{"sent":"as-it-is"},"why":[]},
+		"rendition":{"id":"original","delivery":"file","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"}},
 		"audio":[{"trackId":"`+audio[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
 			{"trackId":"`+audio[1]+`","delivery":"unavailable","fileOrder":1,"reason":"player-plays-default-audio-only"}],
 		"subtitles":[{"trackId":"`+subtitles[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
