@@ -257,3 +257,196 @@ func TestLedgerPairReservationAndWorkersList(t *testing.T) {
 		t.Errorf("too-small pair reason = %q (%s), want %s", tooSlow.Reason, tooSlow.Text, playback.NoWorkerHoldsIt)
 	}
 }
+
+// An unreserved queued shared job reserves its pair shares only when some
+// worker could claim it. When the jobs running leave no partner able to
+// take its helper share, no worker could claim it, so it reserves nothing
+// and a play that fits the free room on one worker is admitted. A reserved
+// shared job always reserves its pair (or its lone host share where a
+// blocker it counts leaves no pair): the preemptible helpers blocking it
+// are cancelled when its first media request promotes it, so concurrent
+// Plays still serialize and workers still cannot spend its room, beside a
+// running helper or Prepare job exactly as beside none.
+func TestJudgeQueuedSharedJobReservesOnlyWhenClaimable(t *testing.T) {
+	const budget = 1 << 40
+	node := func(id string) capNode {
+		return capNode{ID: id, Cores: 3.07, Start: 3.07, Memory: budget, Scratch: budget}
+	}
+	nodes := []capNode{node("a"), node("b")}
+	play2 := capJob{Cost: 2.0, Spec: "play"}    // hdr1080-sized newcomer
+	play36 := capJob{Cost: 3.6, Spec: "play36"} // hdr4k-sized newcomer
+	shared := capJob{ID: 1, Cost: 3.6, Spec: "shared"}
+	reserved := shared
+	reserved.Reserved = true
+
+	// couldClaim is the claim rule's own answer, per worker: the premise
+	// that no worker (or some worker) could claim a job right now.
+	couldClaim := func(ns []capNode, jobs []capJob, queued capJob) bool {
+		for _, n := range ns {
+			w := &Worker{ID: n.ID, NoHelpers: n.NoHelpers}
+			mine := newLedger(ns, jobs, func(j capJob) bool { return j.Worker == n.ID })
+			if w.mayClaim(mine, ns, jobs, queued) {
+				return true
+			}
+		}
+		return false
+	}
+	wantRefused := func(t *testing.T, ns []capNode, jobs []capJob, job capJob) {
+		t.Helper()
+		if got := judge(ns, jobs, job); got.Reason != playback.NoWorkerWithFreeCores {
+			t.Errorf("judge(%s) beside queued shared job = %+v, want %s", job.Spec, got, playback.NoWorkerWithFreeCores)
+		}
+	}
+	wantAdmitted := func(t *testing.T, ns []capNode, jobs []capJob, job capJob) {
+		t.Helper()
+		if got := judge(ns, jobs, job); got.Reason != "" || got.How != AdmittedOnOneWorker {
+			t.Errorf("judge(%s) beside queued shared job = %+v, want admitted on one worker", job.Spec, got)
+		}
+	}
+	// wantProtected says no worker may claim queued beside the reserved job.
+	wantProtected := func(t *testing.T, ns []capNode, jobs []capJob, queued capJob) {
+		t.Helper()
+		if couldClaim(ns, jobs, queued) {
+			t.Errorf("some worker could claim %s (%+v) beside the reserved shared job, stealing its room", queued.Spec, queued)
+		}
+	}
+
+	t.Run("claimable queued shared job still reserves its pair", func(t *testing.T) {
+		jobs := []capJob{shared}
+		if !couldClaim(nodes, jobs, shared) {
+			t.Fatal("premise: queued shared job is not claimable, want the claimable case")
+		}
+		wantRefused(t, nodes, jobs, play2)
+	})
+	t.Run("claimable reserved shared job still reserves its pair", func(t *testing.T) {
+		jobs := []capJob{reserved}
+		if !couldClaim(nodes, jobs, reserved) {
+			t.Fatal("premise: reserved shared job is not claimable as-if promoted, want the claimable case")
+		}
+		wantRefused(t, nodes, jobs, play2)
+	})
+	t.Run("partner blocked by a running helper", func(t *testing.T) {
+		// The helper runs shared (readCapacity marks it Share), leaving b
+		// 3.07-0.91 free: no partner for the queued job's helper share.
+		helper := capJob{ID: 2, Worker: "b", Cost: 1.4, Spec: "other", Helper: true, Share: true}
+		jobs := []capJob{helper, shared}
+		if couldClaim(nodes, jobs, shared) {
+			t.Fatal("premise: queued shared job is claimable, want the unclaimable case")
+		}
+		wantAdmitted(t, nodes, jobs, play2)
+	})
+	t.Run("partner blocked by a running viewer job", func(t *testing.T) {
+		viewer := capJob{ID: 2, Worker: "b", Cost: 1.6, Spec: "other"}
+		jobs := []capJob{viewer, shared}
+		if couldClaim(nodes, jobs, shared) {
+			t.Fatal("premise: queued shared job is claimable, want the unclaimable case")
+		}
+		wantAdmitted(t, nodes, jobs, play2)
+	})
+	t.Run("partner blocked by a running kept helper", func(t *testing.T) {
+		kept := capJob{ID: 2, Worker: "b", Cost: 3.0, Spec: "other", Helper: true, Share: true, Kept: true}
+		jobs := []capJob{kept, shared}
+		if couldClaim(nodes, jobs, shared) {
+			t.Fatal("premise: queued shared job is claimable, want the unclaimable case")
+		}
+		wantAdmitted(t, nodes, jobs, play2)
+	})
+	t.Run("reserved shared job keeps its pair beside a running helper", func(t *testing.T) {
+		// Reserve placed the row without preempting: the helper is still
+		// running, so the claim rule cannot take the reserved job yet.
+		// Its pair room is nevertheless reserved until promotion cancels
+		// the helper, and no later job may claim onto either worker.
+		helper := capJob{ID: 2, Worker: "b", Cost: 1.4, Spec: "other", Helper: true, Share: true}
+		jobs := []capJob{helper, reserved}
+		if couldClaim(nodes, jobs, reserved) {
+			t.Fatal("premise: reserved job claimable before promotion preempts the helper")
+		}
+		wantRefused(t, nodes, jobs, play36)
+		wantRefused(t, nodes, jobs, play2)
+		wantProtected(t, nodes, jobs, capJob{ID: 3, Cost: 2.0, Spec: "next"})
+		wantProtected(t, nodes, jobs, capJob{ID: 4, Cost: 1.4, Spec: "next-helper", Helper: true})
+	})
+	t.Run("reserved shared job keeps its pair beside a running prepare job", func(t *testing.T) {
+		prepare := capJob{ID: 2, Worker: "b", Cost: 1.4, Spec: "other", Helper: true, Prepare: true}
+		jobs := []capJob{prepare, reserved}
+		if couldClaim(nodes, jobs, reserved) {
+			t.Fatal("premise: reserved job claimable before promotion preempts the prepare job")
+		}
+		wantRefused(t, nodes, jobs, play36)
+		wantRefused(t, nodes, jobs, play2)
+		wantProtected(t, nodes, jobs, capJob{ID: 3, Cost: 2.0, Spec: "next"})
+		wantProtected(t, nodes, jobs, capJob{ID: 4, Cost: 1.4, Spec: "next-prepare", Helper: true, Prepare: true})
+	})
+	t.Run("reserved shared job keeps its host share beside a kept helper blocking its pair", func(t *testing.T) {
+		// A kept helper cannot be preempted at promotion, so the reserved
+		// job cannot reserve its partner share on b; it still holds its host
+		// share on a rather than disappearing from the ledger.
+		kept := capJob{ID: 2, Worker: "b", Cost: 3.0, Spec: "other", Helper: true, Share: true, Kept: true}
+		jobs := []capJob{kept, reserved}
+		wantRefused(t, nodes, jobs, play2)
+	})
+	t.Run("reserved pair stands beside the asker's own running job", func(t *testing.T) {
+		// The asking viewer's own job on b is replaced by its new play, so
+		// it must not make another viewer's reservation look unclaimable.
+		own := capJob{ID: 2, Worker: "b", Cost: 1.6, Spec: "own", Own: true}
+		wantRefused(t, nodes, []capJob{own, reserved}, play36)
+	})
+	t.Run("queued shared claim check follows the asker's keep beside its own job", func(t *testing.T) {
+		// The own job on b will be replaced, so the claim check does not
+		// count it; the queued shared job is claimable and reserves its pair.
+		own := capJob{ID: 2, Worker: "b", Cost: 1.6, Spec: "own", Own: true}
+		wantRefused(t, nodes, []capJob{own, shared}, play2)
+	})
+	t.Run("second queued shared job takes no lone share without a running shared play", func(t *testing.T) {
+		three := []capNode{node("a"), node("b"), node("c")}
+		second := shared
+		second.ID = 2
+		jobs := []capJob{shared, second}
+		// The first job reserves its pair on two workers; the second fits
+		// nowhere as a pair, and no play of its spec is running shared, so
+		// it reserves no lone share on the third worker either.
+		wantAdmitted(t, three, jobs, play2)
+	})
+	t.Run("queued shared job keeps its host share beside a running same-spec helper", func(t *testing.T) {
+		// The claim rule ignores helpers of the job's own spec, so host a
+		// can still claim its share beside b's helper; the admission ledger
+		// counts the kept helper on b and takes the lone host share on a.
+		helper := capJob{ID: 2, Worker: "b", Cost: 2.0, Spec: "shared", Helper: true, Share: true, Kept: true}
+		second := shared
+		second.ID = 3
+		wantRefused(t, nodes, []capJob{helper, second}, play2)
+	})
+	t.Run("queued shared job behind a queued solo job takes no lone share", func(t *testing.T) {
+		solo := capJob{ID: 1, Cost: 1.6, Spec: "solo"}
+		jobs := []capJob{solo, shared}
+		wantAdmitted(t, nodes, jobs, play2)
+	})
+	t.Run("many concurrent reservations still refuse the next play", func(t *testing.T) {
+		var ns []capNode
+		var jobs []capJob
+		for i := range 7 {
+			ns = append(ns, node(string(rune('a'+i))))
+			ns = append(ns, node(string(rune('h'+i))))
+		}
+		for i := range 7 {
+			jobs = append(jobs, capJob{ID: int64(i + 1), Cost: 3.6, Spec: "shared", Reserved: true})
+		}
+		wantRefused(t, ns, jobs, play36)
+	})
+	t.Run("preempt ledger keeps a reserved job's host share beside a running helper", func(t *testing.T) {
+		// preemptHelpers counts every running job, including the helper the
+		// reserved job's promotion will cancel, so no pair fits; the
+		// reserved job still reserves its host share instead of vanishing
+		// from the preemption ledger.
+		helper := capJob{ID: 2, Worker: "b", Cost: 1.4, Spec: "other", Helper: true, Share: true}
+		jobs := []capJob{helper, reserved}
+		l := newLedger(nodes, jobs, func(capJob) bool { return true })
+		l.placeQueued(jobs, func(capJob) bool { return true })
+		if l.free["a"] < 0.72 || l.free["a"] > 0.74 {
+			t.Errorf("free on host a = %g, want 0.73 reserved for the shared job", l.free["a"])
+		}
+		if l.free["b"] < 2.15 || l.free["b"] > 2.17 {
+			t.Errorf("free on partner b = %g, want 2.16 after the running helper", l.free["b"])
+		}
+	})
+}

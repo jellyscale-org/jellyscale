@@ -126,6 +126,48 @@ func TestPairAdmissionBoundaryAndOneReservationPerViewer(t *testing.T) {
 		}
 	})
 
+	t.Run("unclaimable queued shared job reserves no helper share", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			hold func(t *testing.T, r *rig)
+		}{
+			{
+				// b runs a viewer job leaving 1.46 free, below the 2.34 partner
+				// share a queued hdr4k needs: no worker could claim that job.
+				name: "partner running viewer job",
+				hold: func(t *testing.T, r *rig) { r.running(t, "sdr4k", "b") },
+			},
+			{
+				name: "partner running helper",
+				hold: func(t *testing.T, r *rig) {
+					r.addJob(t, r.costSpec(t, "sdr1080"), "running", "b", true, 0)
+				},
+			},
+			{
+				name: "partner running prepare job",
+				hold: func(t *testing.T, r *rig) {
+					r.addPrepareJob(t, r.costSpec(t, "sdr1080"), "b")
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newRig(t, nil)
+				r.addNode(t, "a", sharedCapacity, playback.OutputVersion)
+				r.addNode(t, "b", sharedCapacity, playback.OutputVersion)
+				tc.hold(t, r)
+				hdr := r.costSpec(t, "hdr4k")
+				r.addJob(t, hdr, "queued", "", false, 0)
+
+				// hdr1080 costs 2.0 and fits worker a alone, which its 3.06 free
+				// cores hold: the unclaimable queued job must not refuse it.
+				play := r.costSpec(t, "hdr1080")
+				if got, err := r.jobs(t).AdmitAt(ctx, play, 0, r.user, "d-unclaimable"); err != nil || got.Reason != "" || got.How != "one_worker" {
+					t.Errorf("hdr1080 beside unclaimable queued hdr4k: %+v, err=%v; want admitted on one worker", got, err)
+				}
+			})
+		}
+	})
+
 	t.Run("queued solo job reserves its whole cost on one worker only", func(t *testing.T) {
 		r := newRig(t, nil)
 		r.addNode(t, "a", sharedCapacity, playback.OutputVersion)

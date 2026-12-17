@@ -167,6 +167,21 @@ func (r *rig) addJob(t *testing.T, spec playback.Spec, state, worker string, hel
 	return id
 }
 
+func (r *rig) addPrepareJob(t *testing.T, spec playback.Spec, worker string) int64 {
+	t.Helper()
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := r.pool.QueryRow(context.Background(), `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare, output_version, state, worker, lease_expires_at)
+		VALUES ($1, $2, 'prepare', 0, 0, true, true, $3, 'running', $4, now() + interval '1 hour') RETURNING id`,
+		spec.Hash(), raw, playback.OutputVersion, worker).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func (r *rig) running(t *testing.T, kind, worker string) (playback.Spec, int64) {
 	t.Helper()
 	spec := r.costSpec(t, kind)
