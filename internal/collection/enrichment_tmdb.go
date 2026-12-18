@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"image"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -24,10 +25,11 @@ import (
 )
 
 const (
-	defaultAPIBase   = "https://api.themoviedb.org"
-	defaultImageBase = "https://image.tmdb.org/t/p/w500"
-	tmdbJSONLimit    = 2 << 20
-	tmdbImageLimit   = 10 << 20
+	defaultAPIBase      = "https://api.themoviedb.org"
+	defaultImageBase    = "https://image.tmdb.org/t/p/w500"
+	defaultBackdropBase = "https://image.tmdb.org/t/p/w1280"
+	tmdbJSONLimit       = 2 << 20
+	tmdbImageLimit      = 10 << 20
 
 	maxDescriptionBytes = 2000
 	maxNameBytes        = 200
@@ -65,6 +67,7 @@ type tmdbClient struct {
 	key           string
 	apiBase       string
 	imageBase     string
+	backdropBase  string
 	http          *http.Client
 	minInterval   time.Duration
 	timeout       time.Duration
@@ -261,35 +264,49 @@ func validImagePath(path string) bool {
 	return true
 }
 
-func imageExtension(data []byte) (string, bool) {
+// imageFormat names the extension and size of a PNG, JPEG or WebP picture.
+func imageFormat(data []byte) (extension string, width, height int, ok bool) {
+	var config image.Config
+	var err error
 	switch {
 	case len(data) >= 8 && bytes.Equal(data[:8], []byte("\x89PNG\r\n\x1a\n")):
-		config, err := png.DecodeConfig(bytes.NewReader(data))
-		if err != nil || config.Width <= 0 || config.Height <= 0 {
-			return "", false
-		}
-		return ".png", true
+		extension = ".png"
+		config, err = png.DecodeConfig(bytes.NewReader(data))
 	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
-		config, err := jpeg.DecodeConfig(bytes.NewReader(data))
-		if err != nil || config.Width <= 0 || config.Height <= 0 {
-			return "", false
-		}
-		return ".jpg", true
+		extension = ".jpg"
+		config, err = jpeg.DecodeConfig(bytes.NewReader(data))
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		config, err := webp.DecodeConfig(bytes.NewReader(data))
-		if err != nil || config.Width <= 0 || config.Height <= 0 {
-			return "", false
-		}
-		return ".webp", true
+		extension = ".webp"
+		config, err = webp.DecodeConfig(bytes.NewReader(data))
+	default:
+		return "", 0, 0, false
 	}
-	return "", false
+	if err != nil || config.Width <= 0 || config.Height <= 0 {
+		return "", 0, 0, false
+	}
+	return extension, config.Width, config.Height, true
 }
 
+// image downloads a still or a poster; neither request carries the key.
 func (client *tmdbClient) image(ctx context.Context, path string) (stillBytes, error) {
+	return client.download(ctx, client.imageBase, path)
+}
+
+// backdrop downloads a title's wide picture. One that is not wider than tall
+// is unusable, as it is beside the films, so a provider's tall one is refused.
+func (client *tmdbClient) backdrop(ctx context.Context, path string) (stillBytes, error) {
+	picture, err := client.download(ctx, client.backdropBase, path)
+	if err == nil && picture.width <= picture.height {
+		return stillBytes{}, &providerError{reason: failureBadResponse}
+	}
+	return picture, err
+}
+
+func (client *tmdbClient) download(ctx context.Context, base, path string) (stillBytes, error) {
 	if !validImagePath(path) {
 		return stillBytes{}, &providerError{reason: failureBadResponse}
 	}
-	response, requestCtx, cleanup, err := client.request(ctx, strings.TrimRight(client.imageBase, "/")+path, false)
+	response, requestCtx, cleanup, err := client.request(ctx, strings.TrimRight(base, "/")+path, false)
 	if err != nil {
 		return stillBytes{}, err
 	}
@@ -301,11 +318,11 @@ func (client *tmdbClient) image(ctx context.Context, path string) (stillBytes, e
 	if err != nil {
 		return stillBytes{}, err
 	}
-	extension, ok := imageExtension(data)
+	extension, width, height, ok := imageFormat(data)
 	if !ok {
 		return stillBytes{}, &providerError{reason: failureBadResponse}
 	}
-	return makeStill(data, extension), nil
+	return makeStill(data, extension, width, height), nil
 }
 
 type stillBytes struct {
@@ -313,17 +330,25 @@ type stillBytes struct {
 	key       string
 	sha256    string
 	extension string
+	width     int
+	height    int
 }
 
-func makeStill(data []byte, extension string) stillBytes {
+func makeStill(data []byte, extension string, width, height int) stillBytes {
 	sum := sha256.Sum256(data)
-	return stillBytes{bytes: data, sha256: hex.EncodeToString(sum[:]), extension: extension}
+	return stillBytes{bytes: data, sha256: hex.EncodeToString(sum[:]), extension: extension, width: width, height: height}
 }
 
 // forItem names the still by its episode's id and its content, so one title
 // can never take another's file and an unchanged still keeps its key.
 func (still stillBytes) forItem(itemID string) stillBytes {
-	still.key = "metadata/stills/" + itemID + "/" + still.sha256 + still.extension
+	return still.under("stills", itemID)
+}
+
+// under names a picture in a folder of the made location by its title's id
+// and its content, so a changed picture is a new object.
+func (still stillBytes) under(folder, itemID string) stillBytes {
+	still.key = "metadata/" + folder + "/" + itemID + "/" + still.sha256 + still.extension
 	return still
 }
 
@@ -355,6 +380,8 @@ type searchAnswer struct {
 type movieDetails struct {
 	ID                  int64        `json:"id"`
 	Overview            string       `json:"overview"`
+	PosterPath          string       `json:"poster_path"`
+	BackdropPath        string       `json:"backdrop_path"`
 	Genres              []named      `json:"genres"`
 	ProductionCompanies []named      `json:"production_companies"`
 	VoteAverage         *float64     `json:"vote_average"`
@@ -369,6 +396,8 @@ type movieCredits struct {
 type showDetails struct {
 	ID                  int64       `json:"id"`
 	Overview            string      `json:"overview"`
+	PosterPath          string      `json:"poster_path"`
+	BackdropPath        string      `json:"backdrop_path"`
 	Genres              []named     `json:"genres"`
 	ProductionCompanies []named     `json:"production_companies"`
 	Networks            []named     `json:"networks"`
@@ -390,10 +419,12 @@ type episodeDetails struct {
 }
 
 type providerResult struct {
-	Facts      Facts
-	ProviderID *int64
-	NoMatch    bool
-	StillPath  string
+	Facts        Facts
+	ProviderID   *int64
+	NoMatch      bool
+	StillPath    string
+	PosterPath   string
+	BackdropPath string
 }
 
 func releaseYear(date string) int {
@@ -644,7 +675,9 @@ func (client *tmdbClient) movie(ctx context.Context, name string, year int) (pro
 			Rating:      ratingOf(details.VoteAverage),
 			Studio:      studioOf(details.ProductionCompanies),
 		},
-		ProviderID: &providerID,
+		ProviderID:   &providerID,
+		PosterPath:   details.PosterPath,
+		BackdropPath: details.BackdropPath,
 	}, nil
 }
 
@@ -681,7 +714,9 @@ func (client *tmdbClient) show(ctx context.Context, name string, year int) (prov
 			Rating:      ratingOf(details.VoteAverage),
 			Studio:      studioOf(details.ProductionCompanies, details.Networks),
 		},
-		ProviderID: &providerID,
+		ProviderID:   &providerID,
+		PosterPath:   details.PosterPath,
+		BackdropPath: details.BackdropPath,
 	}, nil
 }
 

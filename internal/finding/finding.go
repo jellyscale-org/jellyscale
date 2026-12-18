@@ -202,12 +202,14 @@ func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Qu
 	var found []row
 	var next row
 	_, err = pgx.ForEachRow(rows, next.targets(), func() error {
-		next.entry.Poster = next.poster.Digest()
 		found = append(found, next)
 		next = row{}
 		return nil
 	})
 	if err != nil {
+		return Page{}, err
+	}
+	if err := addProviderPictures(ctx, pool, found[:min(len(found), query.Limit)]); err != nil {
 		return Page{}, err
 	}
 	page := Page{Entries: []Entry{}}
@@ -216,9 +218,28 @@ func List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Qu
 			page.Next, err = each.cursor(query.Sort, query.Order)
 			return page, err
 		}
+		each.entry.Poster = each.poster.Digest()
 		page.Entries = append(page.Entries, each.entry)
 	}
 	return page, nil
+}
+
+// addProviderPictures gives the titles of a page that lack a picture the provider's.
+func addProviderPictures(ctx context.Context, pool *pgxpool.Pool, page []row) error {
+	var ids []string
+	for _, each := range page {
+		if each.poster.Key == "" || each.entry.Wide.Key == "" {
+			ids = append(ids, each.entry.ID)
+		}
+	}
+	sets, err := providerPictures(ctx, pool, ids)
+	if err != nil {
+		return err
+	}
+	for place := range page {
+		sets[page[place].entry.ID].fill(&page[place].poster, &page[place].entry.Wide)
+	}
+	return nil
 }
 
 // letterGroups are the first letters in ascending name order.

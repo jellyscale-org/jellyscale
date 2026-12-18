@@ -48,6 +48,7 @@ type Enricher struct {
 	Log            *slog.Logger
 	APIBase        string
 	ImageBase      string
+	BackdropBase   string
 	HTTPClient     *http.Client
 	Now            func() time.Time
 	Poll           time.Duration
@@ -75,6 +76,9 @@ func (enricher *Enricher) prepare() {
 		}
 		if enricher.ImageBase == "" {
 			enricher.ImageBase = defaultImageBase
+		}
+		if enricher.BackdropBase == "" {
+			enricher.BackdropBase = defaultBackdropBase
 		}
 		if enricher.Now == nil {
 			enricher.Now = time.Now
@@ -107,13 +111,14 @@ func (enricher *Enricher) prepare() {
 		}
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		enricher.client = &tmdbClient{
-			key:         strings.TrimSpace(enricher.Key),
-			apiBase:     enricher.APIBase,
-			imageBase:   enricher.ImageBase,
-			http:        httpClient,
-			minInterval: enricher.MinInterval,
-			timeout:     enricher.RequestTimeout,
-			now:         enricher.Now,
+			key:          strings.TrimSpace(enricher.Key),
+			apiBase:      enricher.APIBase,
+			imageBase:    enricher.ImageBase,
+			backdropBase: enricher.BackdropBase,
+			http:         httpClient,
+			minInterval:  enricher.MinInterval,
+			timeout:      enricher.RequestTimeout,
+			now:          enricher.Now,
 		}
 		if enricher.Pool != nil {
 			enricher.client.sharedReserve = enricher.sharedReserve
@@ -488,6 +493,9 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 	switch item.kind {
 	case kindFilm:
 		result, err := enricher.client.movie(ctx, item.name, intValue(item.year))
+		if err == nil && !result.NoMatch {
+			err = enricher.syncPictures(ctx, item.id, result)
+		}
 		if err != nil {
 			return enricher.handleFailure(ctx, item.id, err)
 		}
@@ -537,7 +545,7 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 			case imageErr == nil:
 				prepared := fetched.forItem(item.id)
 				still = &prepared
-			case stillUnavailable(imageErr):
+			case imageUnavailable(imageErr):
 				enricher.log().Warn("an episode still is unavailable; its facts are kept", "item_id", item.id, "reason", imageErr.Error())
 			default:
 				return enricher.handleFailure(ctx, item.id, imageErr)
@@ -548,7 +556,7 @@ func (enricher *Enricher) enrichItem(ctx context.Context, item dueItem) (bool, e
 	return false, nil
 }
 
-func stillUnavailable(err error) bool {
+func imageUnavailable(err error) bool {
 	if isNotFound(err) {
 		return true
 	}
@@ -649,6 +657,9 @@ func (enricher *Enricher) ensureShow(ctx context.Context, showID, name string, y
 		}
 	}
 	result, err := enricher.client.show(ctx, name, year)
+	if err == nil && !result.NoMatch {
+		err = enricher.syncPictures(ctx, showID, result)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return providerResult{}, ctx.Err()
@@ -731,11 +742,20 @@ func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint s
 	if err != nil {
 		return err
 	}
+	var retiredPictures []string
+	if cleared {
+		if retiredPictures, err = retirePictures(ctx, tx, itemID); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	if cleared && oldKey != nil {
-		enricher.deleteRetiredStill(ctx, *oldKey)
+		enricher.deleteRetiredObject(ctx, *oldKey)
+	}
+	for _, key := range retiredPictures {
+		enricher.deleteRetiredObject(ctx, key)
 	}
 	return nil
 }
@@ -789,9 +809,9 @@ func (enricher *Enricher) readRow(ctx context.Context, itemID string) (enrichmen
 	return row, true, nil
 }
 
-func (enricher *Enricher) deleteRetiredStill(ctx context.Context, key string) {
+func (enricher *Enricher) deleteRetiredObject(ctx context.Context, key string) {
 	if err := enricher.Made.Delete(ctx, key); err != nil && !errors.Is(err, store.ErrNotFound) {
-		enricher.log().Warn("a retired still object could not be deleted", "key", key, "error", err)
+		enricher.log().Warn("a retired made object could not be deleted", "key", key, "error", err)
 	}
 }
 
@@ -842,7 +862,7 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 				unlockAssetShared(ctx, lockConn)
 			}
 		}()
-		if err := ensureStillObject(ctx, enricher.Made, still.key, still.bytes); err != nil {
+		if err := ensureObject(ctx, enricher.Made, still.key, still.bytes); err != nil {
 			return &providerError{reason: failureStore}
 		}
 	}
@@ -913,12 +933,12 @@ func (enricher *Enricher) persistResult(ctx context.Context, itemID string, prov
 		lockConn = nil
 	}
 	if oldKey != nil && (newKey == nil || *newKey != *oldKey) {
-		enricher.deleteRetiredStill(ctx, *oldKey)
+		enricher.deleteRetiredObject(ctx, *oldKey)
 	}
 	return nil
 }
 
-func ensureStillObject(ctx context.Context, files store.Store, key string, body []byte) error {
+func ensureObject(ctx context.Context, files store.Store, key string, body []byte) error {
 	if _, err := files.Stat(ctx, key); err == nil {
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {

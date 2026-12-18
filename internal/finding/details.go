@@ -125,6 +125,13 @@ func Title(ctx context.Context, pool *pgxpool.Pool, _ Viewer, id string) (Detail
 	if err != nil {
 		return Details{}, err
 	}
+	if (found.kind == "film" || found.kind == "show") && (found.poster.Key == "" || found.wide.Key == "") {
+		sets, err := providerPictures(ctx, pool, []string{found.id})
+		if err != nil {
+			return Details{}, err
+		}
+		sets[found.id].fill(&found.poster, &found.wide)
+	}
 	switch found.kind {
 	case "show":
 		return showDetails(ctx, pool, found)

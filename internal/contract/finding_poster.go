@@ -183,9 +183,10 @@ func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster 
 	}
 	defer release()
 	version := poster.Version
-	if strings.HasPrefix(poster.Key, "metadata/stills/") {
-		// Cached stills are content-addressed and immutable, so a restored copy's
-		// changed mtime must not turn a valid still into picture-not-found.
+	if cachedMetadata(poster.Key) {
+		// Cached stills and provider pictures are content-addressed and immutable,
+		// so a restored copy's changed mtime must not turn a valid one into
+		// picture-not-found.
 		version = ""
 	}
 	body, object, err := files.Open(ctx, poster.Key, 0, version)
@@ -198,6 +199,12 @@ func (limits *PosterLimits) open(ctx context.Context, files store.Store, poster 
 		return nil, nil, store.Object{}, err
 	}
 	return picture, body, object, nil
+}
+
+// cachedMetadata is a key of what the enricher keeps in the made location.
+func cachedMetadata(key string) bool {
+	return strings.HasPrefix(key, "metadata/stills/") || strings.HasPrefix(key, "metadata/posters/") ||
+		strings.HasPrefix(key, "metadata/backdrops/")
 }
 
 // take takes a slot, waiting up to the limits' wait for one. A free slot is
