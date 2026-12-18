@@ -205,25 +205,29 @@ func jobPrefix(kind, source string) string {
 	return "subtitles/" + source + "/"
 }
 
+func hasStemExt(name, ext string) bool {
+	return len(name) > len(ext) && strings.HasSuffix(name, ext)
+}
+
 // assetKind says what an object of an asset store is, or "" for one that is
 // none of what the sweep judges (an operator's own file, a temporary file): the
 // sweep never removes what it does not know.
 func assetKind(key string) string {
 	parts := strings.Split(key, "/")
 	switch {
-	case parts[0] == "subtitles" && len(parts) == 4 && (strings.HasSuffix(key, ".json") || strings.HasSuffix(key, ".vtt")):
+	case len(parts) == 4 && parts[0] == "subtitles" && parts[1] != "" && parts[2] != "" && (hasStemExt(parts[3], ".json") || hasStemExt(parts[3], ".vtt")):
 		return "subtitles"
-	case parts[0] == "subtitles" && len(parts) == 4 && strings.HasSuffix(key, ".sup"):
+	case len(parts) == 4 && parts[0] == "subtitles" && parts[1] != "" && parts[2] != "" && hasStemExt(parts[3], ".sup"):
 		return "sup"
-	case parts[0] == "subtitles" && len(parts) == 4 && strings.HasSuffix(key, ".mkv"):
+	case len(parts) == 4 && parts[0] == "subtitles" && parts[1] != "" && parts[2] != "" && hasStemExt(parts[3], ".mkv"):
 		return "tracks"
-	case parts[0] == "attachments" && len(parts) == 3 && strings.HasSuffix(key, ".fonts"):
+	case len(parts) == 3 && parts[0] == "attachments" && parts[1] != "" && hasStemExt(parts[2], ".fonts"):
 		return "manifests"
-	case parts[0] == "fonts" && len(parts) == 2:
+	case len(parts) == 2 && parts[0] == "fonts" && parts[1] != "":
 		return "fonts"
-	case parts[0] == "chapters" && len(parts) == 4 && strings.HasSuffix(key, ".jpg"):
+	case len(parts) == 4 && parts[0] == "chapters" && parts[1] != "" && parts[2] != "" && hasStemExt(parts[3], ".jpg"):
 		return "chapters"
-	case parts[0] == "metadata" && parts[1] == "stills" && len(parts) == 4 && parts[3] != "":
+	case len(parts) == 4 && parts[0] == "metadata" && parts[1] == "stills" && parts[3] != "":
 		if _, err := uuid.Parse(parts[2]); err == nil {
 			return "stills"
 		}
@@ -242,7 +246,13 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 	var fonts []store.Object
 	for _, object := range found.objects {
 		kind := assetKind(object.Key)
-		if kind == "" || keyUnder(state.busy, object.Key) || keyUnder(state.unchecked, object.Key) {
+		if kind == "" {
+			if w.Log != nil {
+				w.Log.Debug("skipping an unknown asset store object", "store", uri, "key", object.Key)
+			}
+			continue
+		}
+		if keyUnder(state.busy, object.Key) || keyUnder(state.unchecked, object.Key) {
 			if kind == "manifests" {
 				kept = append(kept, object.Key)
 			}
@@ -273,9 +283,11 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 		orphans := w.unnamedFonts(ctx, uri, assets, fonts, append(kept, spared...))
 		_, failure = w.deleteOrphans(ctx, locks, uri, assets, orphans, state.began, removed)
 	}
-	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
-		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"], "stills", removed["stills"],
-		"pictures", removed["pictures"])
+	if w.Log != nil {
+		w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
+			"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"], "stills", removed["stills"],
+			"pictures", removed["pictures"])
+	}
 	return failure
 }
 
@@ -308,7 +320,9 @@ func (w *Worker) unnamedFonts(ctx context.Context, uri string, assets store.Stor
 	for _, key := range manifests {
 		sums, err := readManifest(ctx, assets, key)
 		if err != nil {
-			w.Log.Warn("a fonts manifest could not be read, so no font of this store is removed", "store", uri, "manifest", key, "error", err)
+			if w.Log != nil {
+				w.Log.Warn("a fonts manifest could not be read, so no font of this store is removed", "store", uri, "manifest", key, "error", err)
+			}
 			return nil
 		}
 		for _, sum := range sums {
@@ -328,6 +342,9 @@ func (w *Worker) unnamedFonts(ctx context.Context, uri string, assets store.Stor
 // the object was removed.
 func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string, assets store.Store, key string, began time.Time) (bool, error) {
 	kind := assetKind(key)
+	if kind == "" {
+		return false, nil
+	}
 	lock, err := locks.get(ctx)
 	if err != nil {
 		return false, err
@@ -357,13 +374,22 @@ func assetLockName(key string) string {
 // "posters".
 func assetOwner(key, kind string) string {
 	parts := strings.Split(key, "/")
-	if kind == "stills" || kind == "pictures" {
+	switch kind {
+	case "stills", "pictures":
+		if len(parts) < 3 {
+			return ""
+		}
 		return parts[2]
-	}
-	if kind == "fonts" {
+	case "fonts":
 		return "fonts"
+	case "subtitles", "sup", "tracks", "manifests", "chapters":
+		if len(parts) < 2 {
+			return ""
+		}
+		return parts[1]
+	default:
+		return ""
 	}
-	return parts[1]
 }
 
 // lockedAssets is an asset store whose puts of what a job writes hold the
