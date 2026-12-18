@@ -50,7 +50,7 @@ func EnrichmentOf(ctx context.Context, pool *pgxpool.Pool, itemID string) (Enric
 		}
 	}
 	if location != nil && key != nil && version != nil {
-		found.Still = PictureFile{Location: *location, Key: *key, Version: *version}
+		found.Still = PictureFile{Location: *location, Key: *key, Version: *version, Immutable: true}
 	}
 	return found, nil
 }

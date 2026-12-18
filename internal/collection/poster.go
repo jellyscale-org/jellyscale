@@ -9,6 +9,11 @@ import (
 // version of its file it was chosen at.
 type PictureFile struct {
 	Location, Key, Version string
+	// Immutable is a picture the enricher caches in the made location, under a key
+	// named by the digest of its bytes. That digest is its Version, not one the
+	// store gives its file, so a read does not ask the store for it. A picture
+	// beside the films is never immutable, whatever its key.
+	Immutable bool
 }
 
 // Digest names the picture in its address, "" for none. It changes when the

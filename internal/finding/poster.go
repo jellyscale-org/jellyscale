@@ -45,7 +45,7 @@ func Still(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.
 	if err != nil {
 		return collection.PictureFile{}, err
 	}
-	return collection.PictureFile{Location: *location, Key: *key, Version: *version}, nil
+	return collection.PictureFile{Location: *location, Key: *key, Version: *version, Immutable: true}, nil
 }
 
 // artwork reads one picture's place, key and version, the provider's where the
