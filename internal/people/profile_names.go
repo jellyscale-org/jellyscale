@@ -46,9 +46,10 @@ func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name s
 		}
 		// A full account refuses every name alike, so what a name is answered
 		// never depends on who else the account holds. The limit counts the
-		// people the account lists; the ceiling counts those removed too.
+		// people the account lists; the ceiling counts those removed too, by
+		// dividing what is kept so that a very large limit cannot overflow it.
 		limit := service.settings.profileLimit()
-		if len(listed(profiles)) >= limit || len(profiles) >= limit*storedPeopleFactor {
+		if len(listed(profiles)) >= limit || len(profiles)/storedPeopleFactor >= limit {
 			return TooManyPeople
 		}
 		// A removed person keeps their name until they are purged.

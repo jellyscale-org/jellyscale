@@ -124,3 +124,54 @@ func TestARemovalRefusesNotSignedInWhenItsDeviceSignsOutWhileItWaits(t *testing.
 	wantRefusal(t, "the removal after sign-out", answer.answer, http.StatusUnauthorized, "not-signed-in", "sign-in")
 	wantStoredPeople(t, "after the refused removal", deploy, accountID, false, "Ada", "Guest")
 }
+
+// An approval held before its account lock approves as the person its device is on
+// once the account is held, not as the one the request found: a person removed
+// meanwhile is not named, and one purged meanwhile cannot be, so the TV starts as
+// the earliest person the account still lists.
+func TestAnApprovalRacingTheRemovalOfItsPersonApprovesAsTheEarliestRemainingPerson(t *testing.T) {
+	for _, meanwhile := range []struct {
+		label  string
+		purged bool
+	}{{"removed", false}, {"removed and purged", true}} {
+		t.Run(meanwhile.label, func(t *testing.T) {
+			provider := newFakeProvider(t)
+			deploy := newFakeDeployment(t, provider)
+			base, _ := deploy.serve()
+			heldBase, replica := deploy.serveThroughProxy()
+			phone := signInNamed(t, provider, base, "household", "Ada", "android-mobile")
+			accountID := deploy.accountOf("household")["id"]
+			first := currentProfileScope(t, deploy, phone)
+			second := insertProfile(t, deploy, accountID, "Second")
+			if picked := selectProfileAt(t, base, phone, second); picked.status != http.StatusNoContent {
+				t.Fatalf("the phone selecting the second person: status %d, want 204: %s", picked.status, picked.body)
+			}
+			tv := newTV(t, base)
+			tv.start("Living Room")
+
+			held, release := holdStatement(t, replica, "accounts WHERE id = $1 FOR UPDATE")
+			waiting := startProfileEdit(http.MethodPost, heldBase+tvApprovalRoute+tv.code, phone, "{}")
+			awaitStep(t, "the approval waiting at the account lock", held, waiting)
+			wantRemoved(t, "the removal that finished meanwhile", removeProfile(t, base, phone, second))
+			if meanwhile.purged {
+				if out, code := deploy.operate("people", "purge", "--profile", second); code != 0 {
+					t.Fatalf("the purge that finished meanwhile exited %d:\n%s", code, out)
+				}
+			}
+			release()
+
+			late := <-waiting
+			if late.err != nil {
+				t.Fatalf("the held approval gave no answer: %v", late.err)
+			}
+			if late.answer.status != http.StatusNoContent {
+				t.Fatalf("the held approval: status %d, want 204: %s", late.answer.status, late.answer.body)
+			}
+			if approved := deploy.row(`SELECT approved_profile::text FROM tv_sign_ins WHERE approved_account IS NOT NULL`); approved != first {
+				t.Fatalf("the approval names profile %s, want the earliest remaining person, %s", approved, first)
+			}
+			tvCredential := tv.signedIn("a TV approved while its approver's person was removed")
+			wantDevicesOn(t, "after the race", deploy, base, map[string]string{phone: first, tvCredential: first})
+		})
+	}
+}

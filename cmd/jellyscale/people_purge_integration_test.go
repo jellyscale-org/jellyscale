@@ -146,6 +146,9 @@ func wantKept(t *testing.T, what string, pool *pgxpool.Pool, profileID string, w
 
 const keptNothing = "0"
 
+// livePlaying is what a purge says when a playback of the person is live.
+const livePlaying = "Not done: a playback of that person is live. Wait for it to end, or end it with: jellyscale playback stop --config FILE --playback ID (jellyscale playback list names it).\n"
+
 // The operator lists the people removed from any account and not yet purged,
 // with the account each belongs to and when they were removed, and nothing that
 // they kept. The account view shows no one removed.
@@ -201,7 +204,6 @@ func TestOperatorPurgeRefusesWhatItMustNotTakeAndChangesNothing(t *testing.T) {
 	env := servertest.Env(database.Password)
 	config := servertest.ConfigFile(t, servertest.Settings(t, database, "127.0.0.1:0"))
 	before := keptOf(t, pool, guestID)
-	livePlaying := "Not done: a playback of that person is live. Wait for it to end, or end it with: jellyscale playback stop --config FILE --playback ID (jellyscale playback list names it).\n"
 	for _, row := range []struct {
 		label string
 		args  []string
@@ -264,10 +266,16 @@ func TestOperatorPurgeTakesWhatWasKeptOfARemovedPersonAndNoOneElses(t *testing.T
 		"track picks": keptNothing, "playbacks": keptNothing, "conversion viewers": keptNothing,
 	})
 	// Their conversion viewers' rows stay, so that the sweep that ages out a
-	// spec's segments still finds them, but name no one.
-	if rows := deployRow(t, pool, `SELECT count(*) FROM transcode_viewers WHERE play_session_id IN ($1, $2)`,
+	// spec's segments still finds them, but name no one and are stopped: with no
+	// person left to stop them by, nothing else would end the claim they make on
+	// the spec's conversions.
+	if rows := deployRow(t, pool, `SELECT count(*) FROM transcode_viewers WHERE play_session_id IN ($1, $2)
+		AND user_id = '00000000-0000-0000-0000-000000000000' AND stopped`,
 		"e1000000-0000-4000-8000-000000000001", "e1000000-0000-4000-8000-000000000002"); rows != "2" {
-		t.Errorf("%s conversion viewer rows of the purged person's playbacks remain, want 2", rows)
+		t.Errorf("%s conversion viewer rows of the purged person's playbacks remain stopped and naming no one, want 2", rows)
+	}
+	if stopped := deployRow(t, pool, `SELECT count(*) FROM transcode_viewers WHERE stopped`); stopped != "2" {
+		t.Errorf("%s conversion viewer rows are stopped after the purge, want only the purged person's 2", stopped)
 	}
 	for device, want := range map[string]string{onGuestID: keptID, onNewestID: newestID, onNeighbor: neighborID} {
 		if got := deployRow(t, pool, `SELECT profile_id::text FROM devices WHERE id = $1::uuid`, device); got != want {

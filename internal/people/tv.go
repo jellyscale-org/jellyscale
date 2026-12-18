@@ -317,6 +317,16 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 		if err != nil {
 			return err
 		}
+		// The person is read here, not taken from the viewer, which was read before
+		// a removal or purge that waited on the same lock could finish: an approval
+		// never names a person who is gone.
+		profileID, err := DeviceProfileIn(ctx, tx, viewer.DeviceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NotSignedIn
+		}
+		if err != nil {
+			return err
+		}
 		var proofAccount string
 		var sealed []byte
 		if viewer.Web {
@@ -331,7 +341,7 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 		}
 		err = tx.QueryRow(ctx, `UPDATE tv_sign_ins SET approved_account = $2, approved_profile = $3
 			WHERE code = $1 AND expires_at > now() AND approved_account IS NULL
-			RETURNING name`, code, viewer.AccountID, viewer.ProfileID).Scan(&name)
+			RETURNING name`, code, viewer.AccountID, profileID).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			refusal = CodeEnded
 			return recordMiss(ctx, tx, viewer.AccountID, code)

@@ -75,7 +75,7 @@ func TestAPurgeWaitsForAReportInFlightAndLeavesNothingOfThePerson(t *testing.T) 
 	go func() { purged <- people.Purge(ctx, pool, second, playbacks.ForgetPersonIn) }()
 	servertest.WaitUntil(t, "purge waiting for the playback the report holds", func() bool {
 		return deploy.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
-			AND wait_event_type = 'Lock' AND query LIKE 'DELETE FROM playbacks%'`) == 1
+			AND wait_event_type = 'Lock' AND query LIKE '%DELETE FROM playbacks%'`) == 1
 	})
 	if _, err := people.DeviceProfileIn(ctx, report, deviceID); err != nil {
 		t.Fatalf("the report reading its device while the purge waits: %v", err)

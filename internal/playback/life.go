@@ -373,21 +373,21 @@ var ErrPersonPlaying = errors.New("a playback of that person is live")
 
 // ForgetPersonIn deletes what a purged person's viewing left behind, inside the
 // purge's own transaction: their playbacks, the places those moved, and the
-// conversion work's record of who watched. A playback that is live refuses it.
+// conversion work's record of who watched. A playback that is live refuses it,
+// and the purge's transaction ends without deleting anything.
 func ForgetPersonIn(ctx context.Context, tx pgx.Tx, profileID string) error {
+	// The playbacks go before the places they moved: a report in flight holds its
+	// playback until it has written its place, so it finishes before they go,
+	// and one that comes after finds no playback and writes none. Each is judged
+	// by the delete that takes it, not by a look beforehand: one that is live by
+	// the time the delete reaches it refuses the purge, and the rollback keeps it.
 	var playing bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM playbacks WHERE profile_id = $1::uuid AND `+liveSQL(2)+`)`,
-		profileID, Silence.Milliseconds()).Scan(&playing); err != nil {
+	if err := tx.QueryRow(ctx, `WITH gone AS (DELETE FROM playbacks WHERE profile_id = $1::uuid RETURNING `+liveSQL(2)+` AS live)
+		SELECT COALESCE(bool_or(live), false) FROM gone`, profileID, Silence.Milliseconds()).Scan(&playing); err != nil {
 		return err
 	}
 	if playing {
 		return ErrPersonPlaying
-	}
-	// The playbacks go before the places they moved: a report in flight holds its
-	// playback until it has written its place, so it finishes before they go,
-	// and one that comes after finds no playback and writes none.
-	if _, err := tx.Exec(ctx, `DELETE FROM playbacks WHERE profile_id = $1::uuid`, profileID); err != nil {
-		return err
 	}
 	if err := place.ForgetIn(ctx, tx, profileID); err != nil {
 		return err
