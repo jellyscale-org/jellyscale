@@ -33,7 +33,7 @@ func identityKeys() []key {
 		{name: "identity.clientId", required: true, rule: plain, valid: validPlain},
 		{name: "identity.groupsScope", rule: plain, valid: validPlain},
 		{name: "identity.groupsClaim", rule: plain, valid: validPlain},
-		{name: "identity.nameClaim", rule: plain, valid: validPlain},
+		{name: "identity.nameClaim", rule: plain + ", but not email, because jellyscale never publishes an email address", valid: validNameClaim},
 		{name: "identity.operatorGroup", rule: plain, valid: validPlain},
 		{name: "identity.operators", rule: "subjects separated by commas, none empty, with no spaces", valid: validSubjects},
 	}
@@ -95,6 +95,12 @@ func validPublicAddress(value string) bool {
 
 func validPlain(value string) bool {
 	return value != "" && !strings.ContainsFunc(value, unicode.IsSpace)
+}
+
+// validNameClaim refuses email, in any case, so that no line of the file makes the
+// account's email address the name that apps are given.
+func validNameClaim(value string) bool {
+	return validPlain(value) && !strings.EqualFold(value, "email")
 }
 
 func validSubjects(value string) bool {
