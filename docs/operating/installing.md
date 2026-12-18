@@ -366,7 +366,7 @@ docker buildx build --platform linux/amd64,linux/arm64 --push --tag "$image:$tag
 digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')   # sha256:…
 ```
 
-**Check a release.** `SHA256SUMS` shows the download is whole, not that the release describes what it claims to. To check that, build the recorded commit again from nothing and compare the rebuild with the published image. Build as **From a commit** says (its notes on image stores and emulation apply), into a throwaway local registry and with the labels the release gives its image, then run the verifier, which needs Go, from that commit's checkout:
+**Check a release.** `SHA256SUMS` shows the download is whole, not that the release describes what it claims to. To check that, build the recorded commit again from nothing and compare the rebuild with the published image. Build as **From a commit** says (its notes on image stores and emulation apply, and a `docker-container` builder must be created with `--driver-opt network=host` to push to `localhost:5000`), into a throwaway local registry and with the labels the release gives its image, then run the verifier, which needs Go, from that commit's checkout:
 
 ```sh
 git clone https://github.com/jellyscale-org/jellyscale && cd jellyscale   # beside the release/ you downloaded
@@ -378,10 +378,11 @@ docker buildx build --platform linux/amd64,linux/arm64 --no-cache --pull --push 
   --tag "localhost:5000/jellyscale-rebuild:$version" .
 rebuilt=$(docker buildx imagetools inspect "localhost:5000/jellyscale-rebuild:$version" --format '{{.Manifest.Digest}}')
 go run ./tools/release verify -release ../release -postgres postgres:18-alpine -rebuilt "localhost:5000/jellyscale-rebuild@$rebuilt"
-docker rm --force rebuild-registry
+docker rm --force --volumes rebuild-registry
+cd ..
 ```
 
-The verifier prints a report of `PASS` and `FAIL` rows and exits non-zero if any row fails. It checks that the release files are what this checkout writes again from what they claim, that the checkout is the recorded commit, unchanged, and that the version tag still names the recorded digest. Then, for each architecture, it checks that the published image and the rebuild each run there and behave alike: labels naming the recorded commit and version, the `jellyscale` entrypoint as UID 1000, FFmpeg and FFprobe 9.1 with the encoders, filter and acceleration the server needs, the same media drivers, and an `api` role that serves the recorded contract. It starts a throwaway Postgres and one `api` container per image, and removes them. `-platforms linux/amd64` checks one architecture, for a host that cannot run the other. Equivalent is not identical: the build installs the packages the Debian archive offers that day, so a rebuild has a digest of its own.
+The verifier prints a report of `PASS` and `FAIL` rows and exits non-zero if any row fails. It checks that the release files are what this checkout writes again from what they claim, that the checkout is the recorded commit, unchanged, and that the version tag still names the recorded digest. Then, for each architecture, it checks that the published image and the rebuild each run there and behave alike: labels naming the recorded commit and version, the `jellyscale` entrypoint as UID 1000, FFmpeg and FFprobe 9.1 with the encoders, filter and acceleration the server needs, the same media drivers, and an `api` role that serves the recorded contract. It starts a throwaway Postgres and one `api` container per image, and removes them. `-platforms linux/amd64` checks one architecture, for a host that cannot run the other. Equivalent is not identical: the build installs the packages the Debian archive offers that day, so a rebuild has a digest of its own, and one made long after the release can fail to build, or differ in FFmpeg or its drivers, because the archive has moved on. That is not by itself a fault in the release.
 
 **Pin it.** Put `$image` and `$digest` in your overlay's `kustomization.yaml` ([Deploy](#deploy), step 1), and record the digest with the deployment ([backup-restore-and-removal.md](backup-restore-and-removal.md)): a rebuild of the same commit may digest differently, so deploy the digest you recorded.
 

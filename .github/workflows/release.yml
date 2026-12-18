@@ -116,7 +116,8 @@ jobs:
           exit "$status"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        # Whether or not the checks passed, but only once there is a record to keep.
+        if: ${{ !cancelled() && steps.release.outputs.directory != '' }}
         with:
           name: release-rehearsal
           path: |
