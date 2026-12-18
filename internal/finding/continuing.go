@@ -123,5 +123,31 @@ func continuingTitles(ctx context.Context, pool *pgxpool.Pool, ids []string) (ma
 		each = continuingTitle{}
 		return nil
 	})
-	return titles, err
+	if err != nil {
+		return nil, err
+	}
+	var lacking []string
+	for _, each := range titles {
+		if each.poster.Key == "" || each.wide.Key == "" {
+			lacking = append(lacking, each.owner())
+		}
+	}
+	sets, err := providerPictures(ctx, pool, lacking)
+	if err != nil {
+		return nil, err
+	}
+	for id, each := range titles {
+		sets[each.owner()].fill(&each.poster, &each.wide)
+		titles[id] = each
+	}
+	return titles, nil
+}
+
+// owner is the title whose pictures these are, as the statement joined them: the
+// show of an episode, else the title itself.
+func (title continuingTitle) owner() string {
+	if title.episode && title.showID != "" {
+		return title.showID
+	}
+	return title.entry.ID
 }

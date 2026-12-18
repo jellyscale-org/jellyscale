@@ -172,7 +172,26 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 		}
 		state.keep[key] = true
 	}
-	return state, rows.Err()
+	if err := rows.Err(); err != nil {
+		return state, err
+	}
+	// Live provider pictures likewise. The sweep keeps one a day longer than the
+	// reader serves it (see pictureWantedSQL).
+	rows, err = w.Pool.Query(ctx, `SELECT p.key FROM title_provider_pictures p
+		JOIN items i ON i.id = p.item_id
+		WHERE p.fetched_at > now() - interval '151 days'
+			AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')`)
+	if err != nil {
+		return state, err
+	}
+	pictures, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return state, err
+	}
+	for _, key := range pictures {
+		state.keep[key] = true
+	}
+	return state, nil
 }
 
 // jobPrefix is the key prefix a job of the kind writes under.
@@ -207,6 +226,10 @@ func assetKind(key string) string {
 	case parts[0] == "metadata" && parts[1] == "stills" && len(parts) == 4 && parts[3] != "":
 		if _, err := uuid.Parse(parts[2]); err == nil {
 			return "stills"
+		}
+	case len(parts) == 4 && parts[0] == "metadata" && (parts[1] == "posters" || parts[1] == "backdrops") && parts[3] != "":
+		if _, err := uuid.Parse(parts[2]); err == nil {
+			return "pictures"
 		}
 	}
 	return ""
@@ -251,7 +274,8 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 		_, failure = w.deleteOrphans(ctx, locks, uri, assets, orphans, state.began, removed)
 	}
 	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
-		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"], "stills", removed["stills"])
+		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"], "stills", removed["stills"],
+		"pictures", removed["pictures"])
 	return failure
 }
 
@@ -328,10 +352,12 @@ func assetLockName(key string) string {
 }
 
 // assetOwner is the id whose lock serializes a key's puts and deletes: a still
-// belongs to its episode id, under metadata/stills/<id>/..., not "stills".
+// belongs to its episode id, under metadata/stills/<id>/..., and a provider
+// picture to its title's, under metadata/posters/<id>/..., not "stills" or
+// "posters".
 func assetOwner(key, kind string) string {
 	parts := strings.Split(key, "/")
-	if kind == "stills" {
+	if kind == "stills" || kind == "pictures" {
 		return parts[2]
 	}
 	if kind == "fonts" {
@@ -460,6 +486,11 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 		err := w.Pool.QueryRow(ctx, stillWantedSQL, key, id).Scan(&live)
 		return live, err
 	}
+	if kind == "pictures" {
+		var live bool
+		err := w.Pool.QueryRow(ctx, pictureWantedSQL, key, id).Scan(&live)
+		return live, err
+	}
 	if kind == "fonts" {
 		var running bool
 		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'fonts'
@@ -525,6 +556,19 @@ const stillWantedSQL = `SELECT EXISTS (
 		AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
 		AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
 		AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')
+)`
+
+// A provider picture is kept while its title's row names it, for a day past the
+// 150 days the readers serve it (collection.ProviderPictureDays), so the sweep
+// never removes what a viewer is still served, and while its title is not hidden
+// past the removal window. The sweep needs no provider key, so a picture the
+// enricher can no longer renew still goes within the provider's limit.
+const pictureWantedSQL = `SELECT EXISTS (
+	SELECT 1 FROM title_provider_pictures p
+	JOIN items i ON i.id = p.item_id
+	WHERE p.item_id = $2::uuid AND p.key = $1
+		AND p.fetched_at > now() - interval '151 days'
+		AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
 )`
 
 func keyUnder(prefixes []string, key string) bool {

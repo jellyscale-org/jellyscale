@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"log/slog"
@@ -26,6 +27,7 @@ func newEnricherForTest(server *httptest.Server, key string) *Enricher {
 		Key:            key,
 		APIBase:        server.URL,
 		ImageBase:      server.URL + "/image",
+		BackdropBase:   server.URL + "/backdrop",
 		HTTPClient:     server.Client(),
 		MinInterval:    time.Nanosecond,
 		RequestTimeout: time.Second,
@@ -921,5 +923,133 @@ func TestBlankMovieNameSkipsProviderAndSearchUsesPrimaryYear(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Fatalf("search made %d requests", requests)
+	}
+}
+
+// A movie's and a show's details name the poster and the backdrop the provider
+// has for them, and none where it has none.
+func TestMovieAndShowDetailsNameTheirPictures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/3/search/movie":
+			io.WriteString(writer, `{"results":[{"id":1,"title":"Named","release_date":"2001-01-01"},{"id":2,"title":"Bare","release_date":"2001-01-01"}]}`)
+		case "/3/movie/1":
+			io.WriteString(writer, `{"id":1,"overview":"A film.","poster_path":"/film-poster.png","backdrop_path":"/film-backdrop.jpg"}`)
+		case "/3/movie/2":
+			io.WriteString(writer, `{"id":2,"overview":"A film.","poster_path":null,"backdrop_path":null}`)
+		case "/3/search/tv":
+			io.WriteString(writer, `{"results":[{"id":3,"name":"Named","first_air_date":"2001-01-01"},{"id":4,"name":"Bare","first_air_date":"2001-01-01"}]}`)
+		case "/3/tv/3":
+			io.WriteString(writer, `{"id":3,"overview":"A show.","poster_path":"/show-poster.png","backdrop_path":"/show-backdrop.jpg"}`)
+		case "/3/tv/4":
+			io.WriteString(writer, `{"id":4,"overview":"A show."}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	enricher := newEnricherForTest(server, "key")
+	ctx := context.Background()
+	for _, each := range []struct {
+		what             string
+		find             func(string) (providerResult, error)
+		name             string
+		poster, backdrop string
+	}{
+		{"a film with pictures", func(name string) (providerResult, error) { return enricher.client.movie(ctx, name, 2001) }, "Named", "/film-poster.png", "/film-backdrop.jpg"},
+		{"a film without", func(name string) (providerResult, error) { return enricher.client.movie(ctx, name, 2001) }, "Bare", "", ""},
+		{"a show with pictures", func(name string) (providerResult, error) { return enricher.client.show(ctx, name, 2001) }, "Named", "/show-poster.png", "/show-backdrop.jpg"},
+		{"a show without", func(name string) (providerResult, error) { return enricher.client.show(ctx, name, 2001) }, "Bare", "", ""},
+	} {
+		got, err := each.find(each.name)
+		if err != nil || got.NoMatch {
+			t.Fatalf("%s: %+v, %v", each.what, got, err)
+		}
+		if got.PosterPath != each.poster || got.BackdropPath != each.backdrop {
+			t.Errorf("%s: poster %q and backdrop %q, want %q and %q", each.what, got.PosterPath, got.BackdropPath, each.poster, each.backdrop)
+		}
+	}
+}
+
+func sizedPNG(t *testing.T, width, height int, shade uint8) []byte {
+	t.Helper()
+	canvas := image.NewRGBA(image.Rect(0, 0, width, height))
+	for x := range width {
+		for y := range height {
+			canvas.Set(x, y, color.RGBA{R: shade, G: 90, B: 160, A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, canvas); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// A poster comes from the image base and a backdrop from its own, neither sent
+// the credential; each is read for its size, and a backdrop that is not wider
+// than tall is not one.
+func TestPictureDownloadsReadTheirSizeAndABackdropIsWiderThanTall(t *testing.T) {
+	recorder := &providerRecorder{}
+	upright, wide, square := sizedPNG(t, 18, 32, 40), sizedPNG(t, 32, 18, 80), sizedPNG(t, 24, 24, 120)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		recorder.add(request)
+		switch request.URL.Path {
+		case "/image/poster.png", "/backdrop/upright.png":
+			writer.Write(upright)
+		case "/backdrop/wide.png":
+			writer.Write(wide)
+		case "/backdrop/square.png":
+			writer.Write(square)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	enricher := newEnricherForTest(server, "key")
+	ctx := context.Background()
+
+	poster, err := enricher.client.image(ctx, "/poster.png")
+	if err != nil || poster.width != 18 || poster.height != 32 {
+		t.Fatalf("poster = %dx%d, %v, want 18x32", poster.width, poster.height, err)
+	}
+	backdrop, err := enricher.client.backdrop(ctx, "/wide.png")
+	if err != nil || backdrop.width != 32 || backdrop.height != 18 || !bytes.Equal(backdrop.bytes, wide) {
+		t.Fatalf("backdrop = %dx%d, %v, want 32x18", backdrop.width, backdrop.height, err)
+	}
+	for _, path := range []string{"/upright.png", "/square.png"} {
+		var failed *providerError
+		if _, err := enricher.client.backdrop(ctx, path); !errors.As(err, &failed) || failed.reason != failureBadResponse || failed.notFound {
+			t.Errorf("the backdrop %s gave %v, want a bad response that is not a missing one", path, err)
+		}
+	}
+	if _, err := enricher.client.backdrop(ctx, "/absent.png"); !isNotFound(err) {
+		t.Errorf("a missing backdrop gave %v, want not found", err)
+	}
+	for _, request := range recorder.all() {
+		if request.auth != "" || len(request.query) != 0 {
+			t.Errorf("the picture request %s carried authorization %q and query %v", request.path, request.auth, request.query)
+		}
+	}
+	if got := len(recorder.all()); got != 5 {
+		t.Errorf("the pictures made %d requests, want 5", got)
+	}
+}
+
+// The provider serves JPEG, which is read for its size and kept under its own
+// extension like any other picture.
+func TestAProviderJPEGIsReadForItsSizeAndKeepsItsExtension(t *testing.T) {
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 20, 30)), nil); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Write(data.Bytes())
+	}))
+	defer server.Close()
+
+	poster, err := newEnricherForTest(server, "key").client.image(context.Background(), "/poster.jpg")
+	if err != nil || poster.width != 20 || poster.height != 30 || poster.extension != ".jpg" {
+		t.Fatalf("poster = %dx%d %q, %v, want 20x30 .jpg", poster.width, poster.height, poster.extension, err)
 	}
 }

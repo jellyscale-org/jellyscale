@@ -17,12 +17,12 @@ var ErrNoPicture = errors.New("no picture")
 // public artwork, read without a viewer. The id of a title joined into another
 // reads as that one.
 func Poster(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.PictureFile, error) {
-	return artwork(ctx, pool, titleID, "t.picture_location, t.picture_key, t.picture_version")
+	return artwork(ctx, pool, titleID, "poster", "t.picture_location, t.picture_key, t.picture_version")
 }
 
 // Wide is the wide picture of a listed film or show, read as its poster is.
 func Wide(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.PictureFile, error) {
-	return artwork(ctx, pool, titleID, "t.wide_location, t.wide_key, t.wide_version")
+	return artwork(ctx, pool, titleID, "wide", "t.wide_location, t.wide_key, t.wide_version")
 }
 
 // Still is the cached still of a listed episode, read as its poster is.
@@ -48,27 +48,31 @@ func Still(ctx context.Context, pool *pgxpool.Pool, titleID string) (collection.
 	return collection.PictureFile{Location: *location, Key: *key, Version: *version}, nil
 }
 
-// artwork reads one picture's place, key and version; columns is never a
-// client's.
-func artwork(ctx context.Context, pool *pgxpool.Pool, titleID, columns string) (collection.PictureFile, error) {
+// artwork reads one picture's place, key and version, the provider's where the
+// title has none of its own; columns is never a client's.
+func artwork(ctx context.Context, pool *pgxpool.Pool, titleID, kind, columns string) (collection.PictureFile, error) {
 	if !idShape.MatchString(titleID) {
 		return collection.PictureFile{}, ErrNoPicture
 	}
+	var id string
 	var location, key, version *string
 	err := pool.QueryRow(ctx, `WITH RECURSIVE joined AS (
 			SELECT id, merged_into FROM items WHERE id = $1::uuid
 			UNION
 			SELECT i.id, i.merged_into FROM items i JOIN joined j ON i.id = j.merged_into
 		)
-		SELECT `+columns+`
+		SELECT t.id::text, `+columns+`
 		FROM joined j JOIN items t ON t.id = j.id
 		WHERE j.merged_into IS NULL AND t.hidden_since IS NULL AND t.kind IN ('film', 'show')`,
-		titleID).Scan(&location, &key, &version)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (location == nil || key == nil || version == nil) {
+		titleID).Scan(&id, &location, &key, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return collection.PictureFile{}, ErrNoPicture
 	}
 	if err != nil {
 		return collection.PictureFile{}, err
+	}
+	if location == nil || key == nil || version == nil {
+		return providerPicture(ctx, pool, id, kind)
 	}
 	return collection.PictureFile{Location: *location, Key: *key, Version: *version}, nil
 }

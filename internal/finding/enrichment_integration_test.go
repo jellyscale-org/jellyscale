@@ -57,10 +57,17 @@ type fakeTMDB struct {
 	requests []providerCall
 	stillOne []byte
 	stillTwo []byte
+	// pictures are what the provider serves at a path besides the two stills, and
+	// artwork the paths a title's details name, by the provider's id for it.
+	pictures map[string][]byte
+	artwork  map[int]providerArtwork
 }
 
+type providerArtwork struct{ poster, backdrop string }
+
 func newFakeTMDB(t *testing.T) *fakeTMDB {
-	fake := &fakeTMDB{t: t, mode: "ok", stillOne: picture(t, 25), stillTwo: picture(t, 205)}
+	fake := &fakeTMDB{t: t, mode: "ok", stillOne: picture(t, 25), stillTwo: picture(t, 205),
+		pictures: map[string][]byte{}, artwork: map[int]providerArtwork{}}
 	fake.server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, providerCall{
@@ -72,7 +79,7 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 			<-request.Context().Done()
 			return
 		}
-		if strings.HasPrefix(request.URL.Path, "/image/") {
+		if strings.HasPrefix(request.URL.Path, "/image/") || strings.HasPrefix(request.URL.Path, "/backdrop/") {
 			if mode == "fail" || mode == "reject" {
 				writer.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -85,7 +92,14 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				writer.Header().Set("Content-Type", "image/png")
 				writer.Write(fake.stillTwo)
 			default:
-				http.NotFound(writer, request)
+				fake.mu.Lock()
+				body, named := fake.pictures[request.URL.Path]
+				fake.mu.Unlock()
+				if !named {
+					http.NotFound(writer, request)
+					return
+				}
+				writer.Write(body)
 			}
 			return
 		}
@@ -118,7 +132,7 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 			fmt.Fprintf(writer, `{"id":11,"overview":%q,"genres":[{"name":"Drama"},{"name":"Mystery"}],
 				"production_companies":[{"name":"Northlight"}],"vote_average":7.8,
 				"credits":{"cast":[{"name":"Performer A"},{"name":"Performer B"}],
-				"crew":[{"job":"Director","name":"Director A"}]}}`, overview)
+				"crew":[{"job":"Director","name":"Director A"}]}%s}`, overview, fake.artworkJSON(11))
 		case "/3/search/tv":
 			if query.Get("query") == "Harbour" {
 				io.WriteString(writer, `{"results":[{"id":22,"name":"Harbour","first_air_date":"2012-02-01"}]}`)
@@ -126,9 +140,9 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				io.WriteString(writer, `{"results":[]}`)
 			}
 		case "/3/tv/22":
-			io.WriteString(writer, `{"id":22,"overview":"A harbour town.","genres":[{"name":"Drama"}],
+			fmt.Fprintf(writer, `{"id":22,"overview":"A harbour town.","genres":[{"name":"Drama"}],
 				"production_companies":[{"name":"Harbour Works"}],
-				"aggregate_credits":{"cast":[{"name":"Performer A"},{"name":"Performer B"}]}}`)
+				"aggregate_credits":{"cast":[{"name":"Performer A"},{"name":"Performer B"}]}%s}`, fake.artworkJSON(22))
 		case "/3/tv/22/season/1/episode/1":
 			overview := "A storm isolates the harbour."
 			still := "/still-one.png"
@@ -145,6 +159,33 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 	}))
 	t.Cleanup(fake.server.Close)
 	return fake
+}
+
+// nameArtwork has the provider name a poster and a backdrop for the title it
+// knows by id, and serve them. Another generation is another path, as a changed
+// picture is at the provider.
+func (fake *fakeTMDB) nameArtwork(id, generation int, poster, backdrop []byte) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	named := providerArtwork{
+		poster:   fmt.Sprintf("/poster-%d-%d.png", id, generation),
+		backdrop: fmt.Sprintf("/backdrop-%d-%d.jpg", id, generation),
+	}
+	fake.artwork[id] = named
+	fake.pictures["/image"+named.poster] = poster
+	fake.pictures["/backdrop"+named.backdrop] = backdrop
+}
+
+// artworkJSON is the picture fields a title's details carry, led by a comma, or
+// nothing for a title the provider names no pictures of.
+func (fake *fakeTMDB) artworkJSON(id int) string {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	named, present := fake.artwork[id]
+	if !present {
+		return ""
+	}
+	return fmt.Sprintf(`,"poster_path":%q,"backdrop_path":%q`, named.poster, named.backdrop)
 }
 
 func (fake *fakeTMDB) setMode(mode string) {
@@ -187,7 +228,8 @@ func startEnricherWithTimeout(t *testing.T, pool *pgxpool.Pool, deploy *deployme
 	enricher := &collection.Enricher{
 		Pool: pool, Made: store.NewPosix(deploy.made), MadeLocation: "made",
 		Key: key, APIBase: fake.server.URL, ImageBase: fake.server.URL + "/image",
-		HTTPClient: fake.server.Client(), Now: clock.Now,
+		BackdropBase: fake.server.URL + "/backdrop",
+		HTTPClient:   fake.server.Client(), Now: clock.Now,
 		Poll: time.Millisecond, Refresh: 7 * 24 * time.Hour,
 		FailureBase: time.Minute, FailureMax: 24 * time.Hour,
 		MinInterval: time.Nanosecond, RequestTimeout: timeout,
