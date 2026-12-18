@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
 	playback "jellyscale/internal/spec"
@@ -124,7 +126,7 @@ func (w *Worker) startHelper(ctx context.Context, job claimed, next int, layout 
 // the advisory lock before inserting.
 func (w *Worker) takenChunks(ctx context.Context, hash string, size int) (map[int]bool, error) {
 	rows, err := w.Pool.Query(ctx, `SELECT start_segment, next_segment, state = 'failed' FROM transcode_jobs j
-		WHERE j.spec_hash = $1 AND (`+live("j")+`
+		WHERE j.spec_hash = $1 AND NOT j.prepare AND (`+live("j")+`
 			OR (j.helper AND j.state = 'failed' AND j.ended_at > now() - make_interval(secs => $2)))`,
 		hash, failureMemory.Seconds())
 	if err != nil {
@@ -187,26 +189,48 @@ func (w *Worker) insertHelper(ctx context.Context, job claimed, chunk, start int
 
 // tryHelper is insertHelper that also says whether the helper was not queued for want of room.
 func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
+	return helperDesk{Pool: w.Pool, Log: w.logger(), Replica: w.ID, QueueTimeout: w.QueueTimeout, ReserveTimeout: w.ReserveTimeout,
+		Idle: w.idle(), Chunk: w.chunkSize()}.try(ctx, job, chunk, start)
+}
+
+// helperDesk queues helpers for whoever sees one is wanted: a worker whose job
+// runs below HelpBelow, or the replica of a viewer who comes to a stretch no job
+// is making (KeepAhead). Both decide under the same locks, by the same room.
+type helperDesk struct {
+	Pool    *pgxpool.Pool
+	Log     *slog.Logger
+	Replica string
+	// QueueTimeout and ReserveTimeout are zero for the defaults.
+	QueueTimeout, ReserveTimeout time.Duration
+	Idle                         time.Duration
+	Chunk                        int // Segments in a chunk.
+}
+
+// try queues a helper that starts at segment start of the chunk for the viewers of
+// job's spec: job names the spec and the output version, and its ID is the helper's
+// parent in the log, 0 where a viewer's ask queues it and no job does.
+func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
 	raw, err := json.Marshal(job.Spec)
 	if err != nil {
 		return true, false, err
 	}
-	size := w.chunkSize()
+	size := d.Chunk
 	var helper int64 // The helper queued, if one was.
-	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+	var preempted bool
+	err = pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
 			return err
 		}
 		var taken, watched bool
 		err := tx.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND `+live("j")+`
+			EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND NOT j.prepare AND `+live("j")+`
 				AND (j.start_segment / $3 = $2 OR (j.start_segment < $2 * $3 AND j.next_segment >= $2 * $3 - 1 AND j.next_segment < ($2 + 1) * $3)))
 			-- A helper that failed in the chunk lately is not tried again until
 			-- failureMemory has passed: the viewer's own job makes the chunk.
-			OR EXISTS (SELECT 1 FROM transcode_jobs f WHERE f.spec_hash = $1 AND f.helper AND f.state = 'failed'
+			OR EXISTS (SELECT 1 FROM transcode_jobs f WHERE f.spec_hash = $1 AND f.helper AND NOT f.prepare AND f.state = 'failed'
 				AND f.start_segment / $3 = $2 AND f.ended_at > now() - make_interval(secs => $5)),
 			EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = $1 AND NOT v.stopped AND v.last_seen_at > now() - make_interval(secs => $4))`,
-			job.Hash, chunk, size, w.idle().Seconds(), failureMemory.Seconds()).Scan(&taken, &watched)
+			job.Hash, chunk, size, d.Idle.Seconds(), failureMemory.Seconds()).Scan(&taken, &watched)
 		if err != nil {
 			return err
 		}
@@ -222,21 +246,26 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 		if err != nil {
 			return err
 		}
-		fits, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout), priced, version)
+		priced.Start = start
+		fits, tookPrepare, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
 		}
+		preempted = tookPrepare
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
 		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation)
 			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch).Scan(&helper)
 	})
+	if err == nil && preempted {
+		Notify(ctx, d.Pool, preemptHint)
+	}
 	if err == nil && done && !noRoom {
-		Notify(ctx, w.Pool, jobHint)
+		Notify(ctx, d.Pool, jobHint)
 	}
 	if err == nil && helper != 0 {
-		w.logger().Info("a helper conversion job was queued", "job", helper, "parent", job.ID, "state", "queued", "replica", w.ID,
+		d.Log.Info("a helper conversion job was queued", "job", helper, "parent", job.ID, "state", "queued", "replica", d.Replica,
 			"spec", job.Hash, "item", job.Spec.Item, "start", start, "output_version", job.outputVersion())
 	}
 	return done, noRoom, err
@@ -250,7 +279,7 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 		return false, nil
 	}
 	var taken bool
-	err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND j.id <> $2 AND `+live("j")+`
+	err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND j.id <> $2 AND NOT j.prepare AND `+live("j")+`
 		AND j.start_segment <= $3 AND $3 < (j.start_segment / $4 + 1) * $4)`, job.Hash, job.ID, next, w.chunkSize()).Scan(&taken)
 	if db.IsAway(err) {
 		return true, nil // The same ffmpeg goes on; it only does what a helper may also have done.
@@ -262,13 +291,16 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 // may claim it, with the queued jobs counted as placed. A worker running a job of
 // the spec that is not a helper never claims its helper (D-052), so it is no room
 // for it, nor for the spec's queued helpers. No room is kept for a viewer who has
-// not asked (D-046): the operator and the autoscaler keep it. Under the helpers
-// lock, so that helpers decided at once do not each see the room the others take.
-func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int) (bool, error) {
+// not asked (D-046): the operator and the autoscaler keep it. Prepare jobs are the
+// lowest class (Making rule 6), so when no room is free beside them, a helper
+// preempts the prepare job(s) holding the worker(s) needed and reports preempted.
+// Under the helpers lock, so that helpers decided at once do not each see the room
+// the others take.
+func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int) (fits, preempted bool, err error) {
 	spec, cost := helper.Spec, helper.Cost
 	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve, OutputVersion: version})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	barred := map[string]bool{}
 	for _, j := range jobs {
@@ -276,19 +308,55 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration,
 			barred[j.Worker] = true
 		}
 	}
-	l := newLedger(nodes, jobs, func(capJob) bool { return true })
-	for _, j := range jobs {
-		if j.Worker != "" {
-			continue
-		}
-		if j.Helper && j.Spec == spec {
-			l.placeOff(j, barred)
-		} else {
-			l.place(j)
-		}
-	}
+	wanted := helper
+	wanted.Helper = true
+	wanted.Prepare = false
 	// A play that runs on more than one worker needs only the share of the helper's cost free on its partner, and all
 	// of its memory and scratch.
-	_, placed := l.placeOff(capJob{Cost: cost, Helper: true, Share: sharedSpec(nodes, jobs, spec, cost), Memory: helper.Memory, Scratch: helper.Scratch}, barred)
-	return placed, nil
+	wanted.Share = sharedSpec(nodes, jobs, spec, cost)
+
+	place := func(keepRunning func(capJob) bool) (map[string]bool, bool) {
+		l := newLedger(nodes, jobs, keepRunning)
+		used := map[string]bool{}
+		for _, j := range jobs {
+			if j.Worker != "" || j.Prepare {
+				continue
+			}
+			var worker string
+			var ok bool
+			if j.Helper && j.Spec == spec {
+				worker, ok = l.placeOff(j, barred)
+			} else {
+				worker, ok = l.place(j)
+			}
+			if ok {
+				used[worker] = true
+			}
+		}
+		worker, ok := l.placeOff(wanted, barred)
+		if ok {
+			used[worker] = true
+		}
+		return used, ok
+	}
+
+	if _, ok := place(func(capJob) bool { return true }); ok {
+		return true, false, nil
+	}
+	used, ok := place(func(j capJob) bool { return !j.Prepare })
+	if !ok {
+		return false, false, nil
+	}
+	var cancel []int64
+	for _, j := range jobs {
+		if j.Worker != "" && j.Prepare && used[j.Worker] {
+			cancel = append(cancel, j.ID)
+		}
+	}
+	if len(cancel) == 0 {
+		return true, false, nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'a helper needed its slot', ended_at = now()
+		WHERE id = ANY($1) AND state IN ('queued', 'running')`, cancel)
+	return true, tag.RowsAffected() > 0, err
 }

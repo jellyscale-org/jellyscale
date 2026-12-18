@@ -24,12 +24,24 @@ type Config struct {
 	// the one for what the server makes; the others are for films.
 	Locations []Location
 	Made      string
+	// MadeBudget is the made location's storage budget in bytes, from
+	// made.budget (whole MiB); 0 where not set. Required when any films
+	// location sets prepare.
+	MadeBudget int64
 	// WorkerMemory and WorkerScratch are a worker's memory and scratch space in bytes, from worker.memory and
 	// worker.scratch (whole MiB); 0 where not set.
 	WorkerMemory, WorkerScratch int64
 	// WorkerCores is what a worker holds, in reference cores, from worker.cores; 0 where not set, and the worker then
 	// counts its CPUs at the speed it probes them.
 	WorkerCores float64
+	// PlaybackAccountLimit is the most live playbacks one account may hold at
+	// once, from playback.accountLimit; 0 where not set, and then there is no
+	// account limit.
+	PlaybackAccountLimit int
+	// PeopleProfileLimit is the most people (profiles) one account may hold, from
+	// people.profileLimit; 0 where not set, and then the people domain's default
+	// applies.
+	PeopleProfileLimit int
 }
 
 // key is one setting the release knows.
@@ -41,8 +53,21 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey})
 }
+
+// profileLimitKey is people.profileLimit, a whole number of people above 0, bounded to 32 bits as accountLimitKey is.
+var profileLimitKey = key{name: "people.profileLimit", rule: "a whole number of people above 0", valid: func(v string) bool {
+	n, err := strconv.ParseInt(v, 10, 32)
+	return err == nil && n > 0
+}}
+
+// accountLimitKey is playback.accountLimit, a whole number of playbacks above 0. The 32-bit bound keeps the value an int on
+// every platform.
+var accountLimitKey = key{name: "playback.accountLimit", rule: "a whole number of playbacks above 0", valid: func(v string) bool {
+	n, err := strconv.ParseInt(v, 10, 32)
+	return err == nil && n > 0
+}}
 
 // mebibytes is a key set as a whole number of MiB above 0.
 func mebibytes(name string) key {
@@ -76,6 +101,13 @@ var secretVariables = map[string]string{
 	"database.password":     "JELLYSCALE_DATABASE_PASSWORD",
 	"identity.clientSecret": "JELLYSCALE_IDENTITY_CLIENT_SECRET",
 	"identity.sealKey":      "JELLYSCALE_IDENTITY_SEAL_KEY",
+	"metadata.tmdbKey":      "JELLYSCALE_TMDB_API_KEY",
+}
+
+// TMDBKey is the operator's TMDB credential, taken only from the environment.
+// Empty leaves metadata enrichment off.
+func TMDBKey() string {
+	return strings.TrimSpace(os.Getenv("JELLYSCALE_TMDB_API_KEY"))
 }
 
 // Read reads path and checks every line. All problems are reported in one run.
@@ -158,6 +190,8 @@ func Read(path string) (Config, error) {
 	}
 
 	port, _ := strconv.ParseUint(values["database.port"], 10, 16)
+	accountLimit, _ := strconv.ParseInt(values[accountLimitKey.name], 10, 32)
+	profileLimit, _ := strconv.ParseInt(values[profileLimitKey.name], 10, 32)
 	tls := values["database.tls"]
 	if tls == "" {
 		tls = "verify-full"
@@ -169,6 +203,7 @@ func Read(path string) (Config, error) {
 		Identity:      identityFrom(values),
 		Locations:     locations,
 		Made:          values[madeKey],
+		MadeBudget:    bytesOf(values[madeBudgetKey]),
 		WorkerMemory:  bytesOf(values["worker.memory"]),
 		WorkerScratch: bytesOf(values["worker.scratch"]),
 		WorkerCores:   coresOf(values["worker.cores"]),
@@ -180,5 +215,7 @@ func Read(path string) (Config, error) {
 			TLS:    tls,
 			CAFile: values["database.caFile"],
 		},
+		PlaybackAccountLimit: int(accountLimit),
+		PeopleProfileLimit:   int(profileLimit),
 	}, nil
 }

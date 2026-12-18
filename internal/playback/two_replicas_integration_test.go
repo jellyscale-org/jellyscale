@@ -62,8 +62,11 @@ func (deploy *rig) apiReplica(proxy *testenv.DBProxy) string {
 	svc := &playbacks.Service{
 		Pool:         pool,
 		Silence:      playbacks.Silence,
+		AccountLimit: cfg.PlaybackAccountLimit,
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playbacks.StoreFailing},
 		StoreFailing: playbacks.StoreFailing,
+		JoinWait:     deploy.opts.joinWait,
+		JoinTicks:    deploy.opts.joinTicks,
 		Log:          log,
 	}
 	server, err := contract.New(&contract.Dependencies{

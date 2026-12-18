@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
@@ -33,6 +35,7 @@ var (
 	tokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	// A verifier and an app's state are RFC 7636's unreserved characters.
 	unreservedShape = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+	uuidShape       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
 func init() {
@@ -45,6 +48,12 @@ func init() {
 	registerIn("people.json", "signOut", (*Server).signOut)
 	registerIn("people.json", "getLanguagePreferences", (*Server).getLanguagePreferences)
 	registerIn("people.json", "setLanguagePreferences", (*Server).setLanguagePreferences)
+	registerIn("people.json", "listProfiles", (*Server).listProfiles)
+	registerIn("people.json", "selectProfile", (*Server).selectProfile)
+	registerIn("people.json", "createProfile", (*Server).createProfile)
+	registerIn("people.json", "renameProfile", (*Server).renameProfile)
+	registerIn("people.json", "getTrackPicks", (*Server).getTrackPicks)
+	registerIn("people.json", "setTrackPicks", (*Server).setTrackPicks)
 }
 
 type viewerKey struct{}
@@ -439,7 +448,18 @@ func (server *Server) signOutDevice(writer http.ResponseWriter, request *http.Re
 }
 
 func (server *Server) me(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-	writeJSON(writer, http.StatusOK, map[string]any{"isOperator": viewerOf(request).IsOperator})
+	viewer := viewerOf(request)
+	name, err := server.deps.People.AccountName(request.Context(), viewer)
+	if err != nil {
+		server.refuseError(writer, "me", err)
+		return
+	}
+	answer := map[string]any{"isOperator": viewer.IsOperator}
+	// Left out, as the contract says, so a client tests for the field and not for an empty string.
+	if name != "" {
+		answer["accountName"] = name
+	}
+	writeJSON(writer, http.StatusOK, answer)
 }
 
 // languagePreferences is the shape of the read answer and the write request:
@@ -534,6 +554,80 @@ func softHint(raw *string) string {
 	return library.NormalizeLanguage(*raw)
 }
 
+// trackPicks is the shape of the read answer and the write request: either
+// track may be null when the profile keeps no choice of that kind.
+type trackPicks struct {
+	AudioTrackID    *string `json:"audioTrackId"`
+	SubtitleTrackID *string `json:"subtitleTrackId"`
+}
+
+func trackPicksAnswer(kept people.TrackPicks) trackPicks {
+	return trackPicks{AudioTrackID: kept.AudioTrackID, SubtitleTrackID: kept.SubtitleTrackID}
+}
+
+func (server *Server) getTrackPicks(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if !uuidShape.MatchString(params["titleId"]) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	kept, err := server.deps.People.TrackPicks(request.Context(), viewerOf(request), params["titleId"])
+	if err != nil {
+		server.refuseError(writer, "getTrackPicks", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, trackPicksAnswer(kept))
+}
+
+func (server *Server) setTrackPicks(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if !uuidShape.MatchString(params["titleId"]) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	var body *trackPicks
+	if !server.readBody(writer, request, "setTrackPicks", bodyLimit, &body) {
+		return
+	}
+	if body == nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	picks, valid := declaredTrackPicks(*body)
+	if !valid {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	kept, err := server.deps.People.SetTrackPicks(request.Context(), viewerOf(request), params["titleId"], picks)
+	if err != nil {
+		server.refuseError(writer, "setTrackPicks", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, trackPicksAnswer(kept))
+}
+
+// declaredTrackPicks keeps track IDs as the opaque strings getTitle gives,
+// bounded and without whitespace or control characters; null or omitted names no pick.
+func declaredTrackPicks(body trackPicks) (people.TrackPicks, bool) {
+	audio, ok := keptTrackID(body.AudioTrackID)
+	if !ok {
+		return people.TrackPicks{}, false
+	}
+	subtitle, ok := keptTrackID(body.SubtitleTrackID)
+	if !ok {
+		return people.TrackPicks{}, false
+	}
+	return people.TrackPicks{AudioTrackID: audio, SubtitleTrackID: subtitle}, true
+}
+
+func keptTrackID(raw *string) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	if len(*raw) == 0 || len(*raw) > 256 || strings.IndexFunc(*raw, func(char rune) bool { return unicode.IsSpace(char) || unicode.IsControl(char) }) >= 0 {
+		return nil, false
+	}
+	return raw, true
+}
+
 func (server *Server) signOut(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
 	viewer := viewerOf(request)
 	if err := server.deps.People.SignOut(request.Context(), viewer); err != nil {
@@ -544,4 +638,148 @@ func (server *Server) signOut(writer http.ResponseWriter, request *http.Request,
 		server.expireWebSessionCookie(writer)
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func profileAnswer(profile people.Profile) map[string]any {
+	return map[string]any{
+		"id":      profile.ID,
+		"name":    profile.Name,
+		"current": profile.Current,
+	}
+}
+
+func (server *Server) listProfiles(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	profiles, err := server.deps.People.Profiles(request.Context(), viewerOf(request))
+	if err != nil {
+		server.refuseError(writer, "listProfiles", err)
+		return
+	}
+	answer := make([]map[string]any, len(profiles))
+	for index, profile := range profiles {
+		answer[index] = profileAnswer(profile)
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"profiles": answer})
+}
+
+func (server *Server) selectProfile(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, bodyLimit))
+	if isReadTimeout(err) {
+		server.logFailure("selectProfile", "a request timed out")
+		writer.Header().Set("Connection", "close")
+		server.refuse(writer, "request-timed-out", "")
+		return
+	}
+	if err != nil {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	profileID, ok := declaredProfileSelection(raw)
+	if !ok {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	err = server.deps.People.SelectProfile(request.Context(), viewerOf(request), profileID)
+	if errors.Is(err, people.ErrProfileNotAvailable) {
+		server.refuse(writer, "invalid-request", "")
+		return
+	}
+	if err != nil {
+		server.refuseError(writer, "selectProfile", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+// declaredProfileSelection reads only profileId from a selectProfile body.
+// Unknown fields are ignored; a repeated profileId, malformed JSON or a value
+// that is not a string is invalid-request, so a parser difference cannot make
+// two owners see different selections.
+func declaredProfileSelection(raw []byte) (string, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	opening, err := decoder.Token()
+	if err != nil || opening != json.Delim('{') {
+		return "", false
+	}
+	var profileID string
+	found := false
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return "", false
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return "", false
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return "", false
+		}
+		if !strings.EqualFold(key, "profileId") {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		var decoded any
+		if err := json.Unmarshal(value, &decoded); err != nil {
+			return "", false
+		}
+		text, ok := decoded.(string)
+		if !ok {
+			return "", false
+		}
+		profileID, found = text, true
+	}
+	if _, err := decoder.Token(); err != nil {
+		return "", false
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	return profileID, found
+}
+
+// declaredProfileName reads the name that adding or renaming a person sends,
+// and answers a body that has none: missing or not text is invalid-request,
+// while text that cleans to nothing is for the people service to refuse.
+func (server *Server) declaredProfileName(writer http.ResponseWriter, request *http.Request, operation string) (string, bool) {
+	var body struct {
+		Name *string `json:"name"`
+	}
+	if !server.readBody(writer, request, operation, bodyLimit, &body) {
+		return "", false
+	}
+	if body.Name == nil {
+		server.refuse(writer, "invalid-request", "")
+		return "", false
+	}
+	return *body.Name, true
+}
+
+func (server *Server) createProfile(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	name, ok := server.declaredProfileName(writer, request, "createProfile")
+	if !ok {
+		return
+	}
+	profile, err := server.deps.People.CreateProfile(request.Context(), viewerOf(request), name)
+	if err != nil {
+		server.refuseError(writer, "createProfile", err)
+		return
+	}
+	writeJSON(writer, http.StatusCreated, profileAnswer(profile))
+}
+
+func (server *Server) renameProfile(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	name, ok := server.declaredProfileName(writer, request, "renameProfile")
+	if !ok {
+		return
+	}
+	profile, err := server.deps.People.RenameProfile(request.Context(), viewerOf(request), params["profileId"], name)
+	if err != nil {
+		server.refuseError(writer, "renameProfile", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, profileAnswer(profile))
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,23 +19,52 @@ var (
 		Name: "jellyscale_store_bytes_total",
 		Help: "Bytes read by get and written by put on a store location.",
 	}, []string{"location", "operation"})
+	storeUploadFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_store_upload_failures_total",
+		Help: "Failed Put calls by store location and published cause: bad_key, unreachable, timeout, refused, interrupted, changed, canceled or failed.",
+	}, []string{"location", "cause"})
 )
 
 // Collectors returns the store traffic counters for /metrics.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{storeRequests, storeBytes}
+	return []prometheus.Collector{storeRequests, storeBytes, storeUploadFailures}
 }
 
 func countRequest(location, operation string, err error) {
 	result := "ok"
 	switch {
 	case err == nil:
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound) && operation != "put":
 		result = "not_found"
 	default:
 		result = "failed"
 	}
 	storeRequests.WithLabelValues(location, operation, result).Inc()
+	if operation == "put" && err != nil {
+		storeUploadFailures.WithLabelValues(location, storeCause(err)).Inc()
+	}
+}
+
+// storeCause is why a store call failed, in a bounded vocabulary for /metrics.
+func storeCause(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTimeout):
+		if errors.Is(err, ErrTimeout) {
+			return "timeout"
+		}
+		return "canceled"
+	case errors.Is(err, ErrBadKey):
+		return "bad_key"
+	case errors.Is(err, ErrUnreachable):
+		return "unreachable"
+	case errors.Is(err, ErrRefused):
+		return "refused"
+	case errors.Is(err, ErrInterrupted):
+		return "interrupted"
+	case errors.Is(err, ErrChanged):
+		return "changed"
+	}
+	return "failed"
 }
 
 func countBytes(location, operation string, n int64) {

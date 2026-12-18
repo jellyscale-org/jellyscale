@@ -40,8 +40,11 @@ These keys go in the configuration file every role reads.
 | `identity.clientId` | yes | The client's id. |
 | `identity.groupsScope` | no, `groups` | The scope that releases the groups claim. |
 | `identity.groupsClaim` | no, `groups` | The claim that holds the groups. |
+| `identity.nameClaim` | no, `name` | The claim of the ID token that holds the person's display name, such as `given_name`. |
 | `identity.operatorGroup` | one of these two | Members of this group are operators. |
 | `identity.operators` | one of these two | Subjects (`sub`) separated by commas, no spaces: operators whatever the provider says. |
+
+`identity.nameClaim` names a top-level claim the provider puts in the ID token under the scopes above; jellyscale does not ask the provider's user-info address for it. Its value is cleaned and cut at 128 characters. Octave's apps may show it before anyone picks who is watching, and the first person of a new account starts with it. It is read at each sign-in, so a changed name shows from that person's next sign-in and renames no one already added. An account whose provider gives no value has no display name. jellyscale publishes no email address, and `email` is refused here in any case; name a claim that holds a name. Every role and command that reads the file refuses a key its release doesn't know: upgrade all of them before you add the line, and remove the line before rolling back.
 
 Two secrets come from the environment only, never the file:
 
@@ -165,11 +168,27 @@ These run from the deployment, write the database only, and work with the provid
 | Command | Does |
 |---|---|
 | `jellyscale account list --config FILE` | One tab-separated line for each account. |
+| `jellyscale account view --config FILE` | Lists every account with at least one signed-in device, with every profile it holds and each of its live devices, in three tab-separated sections. |
 | `jellyscale account off --account ID --config FILE` | Turns the account off and ends its devices at once. It stays off however the person signs in at the provider. |
 | `jellyscale account on --account ID --config FILE` | Turns it on. The person signs in again. |
 | `jellyscale account devices --account ID --config FILE` | Lists the account's devices: app, name, when each signed in and when it was last used (to within five minutes). |
 | `jellyscale account sign-out --account ID --device DEVICE --config FILE` | Ends that device. The account and its other devices stay signed in. |
 | `jellyscale account sign-out --account ID --all --config FILE` | Ends all its devices. The account stays on. |
+
+`jellyscale account view --config FILE` prints three tab-separated sections (blank lines separate them):
+
+```text
+accounts:
+id	issuer	subject	name	email	state	isOperator	devices	check
+
+profiles:
+id	account	name
+
+devices:
+id	account	profile	app	name	signedInAt	lastUsedAt
+```
+
+Each `accounts:` line is an account with at least one live device, with the same columns as `account list`. `profiles:` lists every profile those accounts hold. `devices:` lists each signed-in device with its current profile, app and name, and its sign-in and last-use times in UTC. It shows no watched place or played mark, profile preference or kept track pick, credential, provider token, network or location fact. Accounts with no signed-in device are left to `account list`.
 
 The `check` column says whether removals and operator status at the provider are being confirmed: `ok`, `failing since <time>` (when `identity.operatorGroup` is set, operator status is also unconfirmed), `unconfirmed since <time> (operator status)`, `delayed since <time>` (when `identity.operatorGroup` is set, operator status is also unconfirmed), `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices. Account commands accept account IDs in capitals or small letters.
 

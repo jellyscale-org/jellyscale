@@ -130,10 +130,36 @@ func FileFailure(err error) bool {
 	return errors.As(failed.Err, &exited) && exited.ExitCode() > 0 // -1 when a signal killed it.
 }
 
+// mediaEnvironment lists the parent variables a media tool may see: runtime
+// lookup, temporary files, locale, fontconfig and VAAPI driver selection. The
+// worker's settings and secrets stay out of the child.
+var mediaEnvironment = []string{
+	"PATH",
+	"HOME",
+	"TMPDIR", "TMP", "TEMP",
+	"LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC", "LC_TIME",
+	"FONTCONFIG_FILE", "FONTCONFIG_PATH", "FONTCONFIG_SYSROOT",
+	"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+	"LIBVA_DRIVER_NAME", "LIBVA_DRIVERS_PATH",
+}
+
+// childEnvironment is the minimal environment for a media tool, preserving
+// whether each allowlisted variable is absent, empty or set.
+func childEnvironment() []string {
+	env := make([]string, 0, len(mediaEnvironment))
+	for _, name := range mediaEnvironment {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
 // Command is the tool's command, killed when ctx ends and, where the system
 // allows, when this process dies. Start it with Start, never with cmd.Start.
 func Command(ctx context.Context, tool string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, tool, args...)
+	cmd.Env = childEnvironment()
 	dieWithParent(cmd)
 	return cmd
 }

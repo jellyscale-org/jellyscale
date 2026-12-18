@@ -13,7 +13,11 @@
     "code-ended": { "status": 404, "action": "reload", "owner": "People", "meaning": "No TV is waiting with this code: it ran out, was cancelled or already used, or was mistyped. Read the code on the TV again; it shows a new one when the old one ends.", "example": { "service": "jellyscale", "reason": "code-ended", "action": "reload" } },
     "proof-other-person": { "status": 403, "action": "sign-in", "owner": "People", "meaning": "The person who proved who they are at the provider isn't the one signed in here. Nothing is approved. Prove it as yourself, or sign in here as that person.", "example": { "service": "jellyscale", "reason": "proof-other-person", "action": "sign-in" } },
     "cannot-approve": { "status": 403, "action": "update-app", "owner": "People", "meaning": "This device can't approve another.", "example": { "service": "jellyscale", "reason": "cannot-approve", "action": "update-app" } },
-    "too-many-codes": { "status": 429, "action": "retry", "owner": "People", "meaning": "Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again.", "example": { "service": "jellyscale", "reason": "too-many-codes", "action": "retry" } }
+    "too-many-codes": { "status": 429, "action": "retry", "owner": "People", "meaning": "Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again.", "example": { "service": "jellyscale", "reason": "too-many-codes", "action": "retry" } },
+    "name-taken": { "status": 409, "action": "reload", "owner": "People", "meaning": "Another person on this account already has that name, ignoring letter case. Nothing is added or renamed. Here reload means reading listProfiles again before picking another name.", "example": { "service": "jellyscale", "reason": "name-taken", "action": "reload" } },
+    "too-many-people": { "status": 409, "action": "ask-operator", "owner": "People", "meaning": "This account already has as many people as the operator allows. Nothing is added. The operator can raise the limit.", "example": { "service": "jellyscale", "reason": "too-many-people", "action": "ask-operator" } },
+    "name-not-valid": { "status": 400, "action": "update-app", "owner": "People", "meaning": "The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Apps word this refusal by its reason and ask the viewer to enter a name with something in it; they do not show the generic update-app prompt. The action is update-app because v1 has no action for input the viewer can correct.", "example": { "service": "jellyscale", "reason": "name-not-valid", "action": "update-app" } },
+    "not-allowed": { "status": 403, "action": "reload", "owner": "People", "meaning": "This account has no person with that id to rename: the id is unknown, malformed or another account's, and each is answered alike. Nothing is renamed. Here reload means reading listProfiles again before acting on a person.", "example": { "service": "jellyscale", "reason": "not-allowed", "action": "reload" } }
   },
   "paths": {
     "/api/{version}/sign-in": {
@@ -359,13 +363,13 @@
         "operationId": "me",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Who this device is signed in as. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Who this device is signed in as: whether it is an operator's and, when the sign-in provider gave one, the account's display name. accountName is the account's own name as the provider gave it at the account's latest sign-in, so a changed name shows from the next sign-in. It is cleaned as every account text is (control characters become spaces, invisible and direction-control characters are removed, spaces are trimmed from both ends) and cut at 128 characters, and it is omitted when the provider gave none or nothing is left of it. It is the same whichever profile this device is signed in as, so a client may show it before a person picks a profile. It carries no history, preferences or playback position, and no email address or picture comes with it. A device reads only its own account's name. Additive in v1: an old server leaves accountName out and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
         "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "Who this device is signed in as.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Me" }, "example": { "isOperator": false } } }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Me" }, "example": { "isOperator": false, "accountName": "Ada" } } }
           },
           "401": {
             "description": "not-signed-in",
@@ -378,6 +382,207 @@
           "404": {
             "description": "version-not-served",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/profiles": {
+      "get": {
+        "operationId": "listProfiles",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "The profiles the signed-in credential's account holds, and only those: each with a server-supplied opaque id, its own display label and whether this device is signed in as it. No separate history, preferences, playback position, email, account id or other account field is exposed, and an unauthenticated or malformed request returns a refusal with no profiles, identifiers or labels. A fresh native or web sign-in starts its device on the account's first profile; a TV signed in by approval starts on the approving device's currently selected profile of the same account. A TV can then list and select profiles independently of the approving device. A device's selection is per signed-in device (native credential or web session), persists in shared storage so every replica resolves it, and may be changed freely without re-authentication or a password. By invariant, profiles lists this account's profiles oldest first, at least one for a normal signed-in account, and exactly one marked current for this signed-in device; clients should still decode defensively, tolerating an empty list or zero or multiple current entries without crashing, because this schema adds no minItems or oneOf enforcement. A playback keeps the profile it started with. The display label is a snapshot initialized from the provider account's name at a new sign-in or from the account's name by migration, may be empty or provider-supplied, and is sanitized and bounded when read. Additive in v1: an app calls this only when identity lists it, and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The credential account's profiles, oldest first, with this device's selected profile marked current. By invariant a normal signed-in account lists at least one profile with exactly one current; clients should decode defensively if the list is empty or current is absent or repeated.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileList" }, "example": { "profiles": [{ "id": "1f8f7c2a-4a63-4b8e-9fd4-6b7f9b4e2a10", "name": "Ada", "current": true }, { "id": "8c2d5e31-7b9a-4c6d-8e2f-1a3b5c7d9e02", "name": "Guest", "current": false }] } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createProfile",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Adds a person to the signed-in credential's account and answers the profile just added, with current false. Only name is read; unknown fields are ignored. The name is cleaned as every account text is: control characters become spaces, invisible and direction-control characters are removed, spaces are trimmed from both ends, and a name longer than 128 characters is cut at 128 characters, not refused. The answer carries the name as kept, which a client shows instead of what it sent. A name that is nothing once cleaned is name-not-valid. A name another person on the account already has, ignoring letter case, is name-taken. An account that already has as many people as the operator allows (10 unless the operator sets another limit) is too-many-people. The limit is not published: the refusal carries no number, so a client learns an account is full from too-many-people and not from a number it holds. A body that is malformed, names no name or gives one that is not text is invalid-request. Each refusal adds nothing. Any signed-in device of the account may add a person: there is no operator-only path and no separate role. The new profile starts with default language preferences and no kept track picks, places or history, and reaches nothing of another profile. Adding does not change the profile this device is signed in as, or any other device's: selectProfile does that, as its own step. Devices adding at the same moment cannot take the account past its limit or add one name twice. Additive in v1: an app calls this only when identity lists it, and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProfileName" },
+              "example": { "name": "Kids" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "name-not-valid", "name-taken", "too-many-people", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "201": {
+            "description": "The person added, with the name as kept and current false: this device keeps the profile it was signed in as.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" }, "example": { "id": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58", "name": "Kids", "current": false } } }
+          },
+          "400": {
+            "description": "invalid-request or name-not-valid; nothing is added.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "name-not-valid", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "409": {
+            "description": "name-taken or too-many-people; nothing is added.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-many-people", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/profiles/selected": {
+      "put": {
+        "operationId": "selectProfile",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Selects the profile this signed-in device acts as for later requests. profileId is a UUID accepted in any letter case, treated as opaque; clients must send the id verbatim without case-folding it. The selection is validated against the credential's own account: only a server-supplied opaque profile id from listProfiles that belongs to that account is accepted. An unknown id, another account's profile id and a malformed id all receive the same invalid-request refusal and change no account's or device's selection, so the answer never reveals whether a profile exists. Only profileId is read; unknown request fields, including any client-supplied account or ownership claim, are ignored, while malformed JSON, a value that is not a string or a repeated profileId is invalid-request. Selecting is a free pick for any signed-in device or web session, requiring no re-authentication, password or provider proof, and is written to shared storage so every replica resolves it for later requests; it changes no other device's selection and does not move a playback already started. A playback already started keeps the profile it started under: while the device's selected profile differs, position reports write no place or watched state for either profile and the playback keeps running unchanged. Idempotent: selecting the current profile succeeds with 204. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProfileSelection" },
+              "example": { "profileId": "8c2d5e31-7b9a-4c6d-8e2f-1a3b5c7d9e02" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "204": { "description": "Selected: later requests from this credential or web session resolve to that profile on every replica." },
+          "400": {
+            "description": "invalid-request: the body is malformed or names an unknown, malformed or other account's profile id; nothing changes.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/profiles/{profileId}/name": {
+      "put": {
+        "operationId": "renameProfile",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Renames one person of the signed-in credential's account and answers that profile with the name as kept and whether this device is signed in as it. profileId is the opaque UUID listProfiles gave, accepted in any letter case; clients must send the id verbatim without case-folding it. Only name is read, and it is cleaned and cut at 128 characters as createProfile does; unknown fields are ignored. A name that is nothing once cleaned is name-not-valid. A name another person on the account already has, ignoring letter case, is name-taken, but a person may take another letter case of their own name (kids to Kids) or keep it as it is. A body that is malformed, names no name or gives one that is not text is invalid-request. An unknown id, a malformed id and another account's profile id all receive the same not-allowed refusal, so the answer never reveals whether a profile exists. Each refusal renames nothing. Any signed-in device of the account may rename any of its people, whichever profile the device is signed in as: there is no operator-only path and no separate role. Renaming changes no device's selection and nothing of the profile but its name, and an account at or over its limit of people can still rename them. Additive in v1: an app calls this only when identity lists it, and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "profileId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProfileName" },
+              "example": { "name": "Kids" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "name-not-valid", "name-taken", "not-allowed", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The renamed person, with the name as kept and current true when this device is signed in as it.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" }, "example": { "id": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58", "name": "Kids", "current": false } } }
+          },
+          "400": {
+            "description": "invalid-request or name-not-valid; nothing is renamed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "name-not-valid", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin, or not-allowed for an id that is unknown, malformed or another account's; nothing is renamed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-allowed", "action": "reload" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "409": {
+            "description": "name-taken; nothing is renamed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "name-taken", "action": "reload" } } }
           },
           "503": {
             "description": "unavailable",
@@ -445,6 +650,103 @@
           "200": {
             "description": "The profile's kept preferences.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LanguagePreferences" }, "example": { "audioMode": "preferred", "preferredAudioLanguage": "eng", "subtitleMode": "when-needed", "preferredSubtitleLanguage": "eng" } } }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/titles/{titleId}/track-picks": {
+      "get": {
+        "operationId": "getTrackPicks",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "The audio and subtitle track choices this signed-in device's currently selected profile keeps for this title, and nobody else's. A profile with no kept choices for the title answers null for both fields. A device acting as another profile or another account reads only its own profile's picks, and no answer reveals another profile's picks or whether it has any; no operator surface reaches them. The server stores these facts and does not apply them to Play: an explicit Play audioTrackId or subtitleTrackId wins, an unplayable kept choice changes nothing in Play and is never erased, and Play never substitutes another track for it. A title id that is not a UUID is invalid-request. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. An app calls this only when identity names it; a server that does not advertise it has no such operation. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
+        ],
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The profile's kept track picks, null when none is kept.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TrackPicks" }, "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" } } }
+          },
+          "400": {
+            "description": "invalid-request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setTrackPicks",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Keeps the whole audio and subtitle track choice pair for this title under the profile this device is signed in as, and answers what was kept. Each field is an opaque track id from getTitle, kept as sent without checking that a version currently holds it, or null or omitted for no choice of that kind; both null or omitted clears the pair and removes any stored row. Unknown request fields are ignored. Malformed or null JSON, a value that is not a string or null, an empty, whitespace, control-character or over-256-byte track id, or a malformed title id is invalid-request and changes nothing. The pair is readable and changeable only by a device acting as that profile; another profile or account reads and changes only its own, and no operator surface reaches them. The server never applies a kept choice automatically as a Play pick, substitutes another track when it cannot play for the chosen version, or erases it for being unplayable; an explicit per-Play pick still wins over any kept choice. Additive in v1: old clients never call it, and old servers answer it not-offered. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "titleId", "in": "path", "required": true, "description": "A title's id, a uuid in any letter case.", "schema": { "type": "string" }, "example": "5eb97db7-0e14-4f7e-a883-38f7173f875f" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TrackPicksRequest" },
+              "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The profile's kept track picks.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TrackPicks" }, "example": { "audioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1", "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" } } }
           },
           "400": {
             "description": "invalid-request",
@@ -669,7 +971,7 @@
         "operationId": "approveTvSignIn",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Signs the TV waiting with this code in as the person approving it, once the TV collects it with finishTvSignIn, until the code's own end. A phone app (android-mobile, apple-mobile) approves with no proof and any proof it sends is ignored. A web sign-in must send a proof from webSignIn's approve or proveFor trip, from the same browser with its web pending cookie and page key. A proof lasts 5 minutes from the provider's return to the server, is used once, only for its own code, by the person who made it, in the browser that made it. A proof that matches is used up by the request, whatever it then answers: approved, proof-other-person or code-ended. It is not used up when the request is refused before the proof is looked at: a code that isn't eight of its letters (code-ended), too-many-codes or not-signed-in. A missing, used, ended or mismatched proof is sign-in-ended. Any other app is cannot-approve. The code and the misses are as findTvApproval's. Approving the same code twice is code-ended. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Signs the TV waiting with this code in as the person approving it, once the TV collects it with finishTvSignIn, until the code's own end. The TV inherits the approving device's currently selected profile of the same account as its starting profile, then lists and selects profiles independently of the approving device. A phone app (android-mobile, apple-mobile) approves with no proof and any proof it sends is ignored. A web sign-in must send a proof from webSignIn's approve or proveFor trip, from the same browser with its web pending cookie and page key. A proof lasts 5 minutes from the provider's return to the server, is used once, only for its own code, by the person who made it, in the browser that made it. A proof that matches is used up by the request, whatever it then answers: approved, proof-other-person or code-ended. It is not used up when the request is refused before the proof is looked at: a code that isn't eight of its letters (code-ended), too-many-codes or not-signed-in. A missing, used, ended or mismatched proof is sign-in-ended. Any other app is cannot-approve. The code and the misses are as findTvApproval's. Approving the same code twice is code-ended. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "code", "in": "path", "required": true, "schema": { "type": "string" }, "example": "BDFG-HJKL" }
@@ -685,7 +987,7 @@
         },
         "x-refusals": ["invalid-request", "not-signed-in", "wrong-origin", "sign-in-ended", "proof-other-person", "cannot-approve", "code-ended", "too-many-codes", "request-timed-out", "version-not-served", "unavailable", "failed"],
         "responses": {
-          "204": { "description": "Approved. The TV's next finishTvSignIn is signed in." },
+          "204": { "description": "Approved. The TV's next finishTvSignIn is signed in on the approving device's currently selected profile." },
           "400": {
             "description": "invalid-request",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } }
@@ -799,7 +1101,44 @@
       "Me": {
         "type": "object",
         "required": ["isOperator"],
-        "properties": { "isOperator": { "type": "boolean" } }
+        "properties": {
+          "isOperator": { "type": "boolean" },
+          "accountName": { "type": "string", "minLength": 1, "maxLength": 128, "description": "The signed-in account's own display name as the provider gave it at the account's latest sign-in, cleaned and cut at 128 characters; omitted when absent, that is when the provider gave none or nothing is left of it. It is the account's, not a profile's: no profile's name changes with it. No email address or picture is published." }
+        }
+      },
+      "Profile": {
+        "type": "object",
+        "description": "One profile of the signed-in credential's account. Only a server-supplied opaque id, the profile's own display label and whether this device is signed in as it; no separate email, account id, history, preferences or playback position field is exposed. The label is a snapshot initialized from the provider account's name at a new sign-in or from the account's name by migration, may be empty or provider-supplied, and is sanitized and bounded when read.",
+        "required": ["id", "name", "current"],
+        "properties": {
+          "id": { "type": "string", "description": "Server-supplied opaque profile identifier (a UUID). Treat it as opaque; never derive account or device identity from it." },
+          "name": { "type": "string", "description": "The profile's own display label, possibly empty. It is a snapshot initialized from the provider account's name at a new sign-in or from the account's name by migration, may be provider-supplied, and is sanitized and bounded when read. It is not a separate email, account id, history, preferences or playback position field. No avatar is published in this version." },
+          "current": { "type": "boolean", "description": "Whether this signed-in device is currently acting as this profile." }
+        }
+      },
+      "ProfileList": {
+        "type": "object",
+        "description": "The account's profiles oldest first. By server invariant a normal signed-in account has at least one profile and exactly one is marked current for this signed-in device; clients should still decode defensively, tolerating an empty list or zero or multiple current entries without crashing, because this schema adds no minItems or oneOf enforcement.",
+        "required": ["profiles"],
+        "properties": {
+          "profiles": { "type": "array", "items": { "$ref": "#/components/schemas/Profile" } }
+        }
+      },
+      "ProfileSelection": {
+        "type": "object",
+        "description": "The one field selectProfile reads. profileId is a UUID accepted in any letter case and treated as opaque; clients must send the id verbatim without case-folding it. Unknown fields are ignored, a repeated profileId is invalid-request, and no client-supplied account or ownership claim is accepted.",
+        "required": ["profileId"],
+        "properties": {
+          "profileId": { "type": "string", "description": "A server-supplied opaque profile UUID from listProfiles that belongs to the credential's account; accepted in any letter case, but clients must send the id verbatim without case-folding it. A malformed, unknown or other account's id is invalid-request with the same answer." }
+        }
+      },
+      "ProfileName": {
+        "type": "object",
+        "description": "The one field createProfile and renameProfile read. The name is cleaned as every account text is (control characters become spaces, invisible and direction-control characters are removed, spaces are trimmed from both ends) and cut at 128 characters, not refused for its length; a name that is nothing once cleaned is name-not-valid, and a name that is missing or not text is invalid-request. Unknown fields are ignored.",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "The person's display name. The answer carries it as kept, which is what a client shows.", "example": "Kids" }
+        }
       },
       "LanguagePreferences": {
         "type": "object",
@@ -810,6 +1149,23 @@
           "preferredAudioLanguage": { "type": ["string", "null"], "description": "A language in getTitle's Track.language form: a lower-case three-letter ISO 639-3 code with the script and region the file gives, either or both, as in eng, por-BR or zho-Hant. null or omitted names none.", "example": "eng" },
           "subtitleMode": { "type": "string", "enum": ["off", "when-needed", "always"], "description": "off sends no subtitle hint or pick; when-needed sends preferredSubtitleLanguage only when the selected audio language differs (an unknown one counts as different); always sends it regardless." },
           "preferredSubtitleLanguage": { "type": ["string", "null"], "description": "As preferredAudioLanguage, for subtitles. null or omitted names none.", "example": "eng" }
+        }
+      },
+      "TrackPicks": {
+        "type": "object",
+        "description": "One profile's kept audio and subtitle track choices for one title, as both the read answer and the write's answer always emit them: each field is a string or null. A track id is getTitle's opaque Track.id kept as sent, or null when that kind has no kept choice; a pick is not checked against a version at write time and stays intact when no version of the title can play it. The server never applies a kept choice automatically to Play, never substitutes another track, and an explicit Play audioTrackId or subtitleTrackId still wins. Only a device signed in as that profile can read or write it; no other viewer and no operator surface reaches it.",
+        "required": ["audioTrackId", "subtitleTrackId"],
+        "properties": {
+          "audioTrackId": { "type": ["string", "null"], "description": "The kept audio track id, or null for none.", "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1" },
+          "subtitleTrackId": { "type": ["string", "null"], "description": "The kept subtitle track id, or null for none.", "example": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" }
+        }
+      },
+      "TrackPicksRequest": {
+        "type": "object",
+        "description": "A write of one profile's kept audio and subtitle track choices for one title. Each field is an opaque track id from getTitle, kept as sent, or null or omitted for no choice of that kind; both null or omitted clears the pair. Unknown fields are ignored. An empty, whitespace, control-character or over-256-byte value is invalid-request, as is a value that is not a string or null.",
+        "properties": {
+          "audioTrackId": { "type": ["string", "null"], "description": "The audio track id to keep, or null or omitted for none.", "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1" },
+          "subtitleTrackId": { "type": ["string", "null"], "description": "The subtitle track id to keep, or null or omitted for none.", "example": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0" }
         }
       },
       "TvSignInRequest": {

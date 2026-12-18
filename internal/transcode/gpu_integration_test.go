@@ -3,6 +3,7 @@
 package transcode
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -69,15 +70,6 @@ func TestRigGPUJobRetriesOnCPU(t *testing.T) {
 	}
 }
 
-// stallShim hangs only the GPU ffmpeg, so a job that reaches decode stalls and
-// one that does not runs to the end. Real ffmpeg answers the CPU retry.
-const stallShim = `#!/bin/sh
-case " $* " in
-  *"-hwaccel_device"*) exec sleep 60 ;;
-esac
-exec "$GPU_TEST_FFMPEG" "$@"
-`
-
 // A stall on a GPU job is the device's, not the film's. The worker's own
 // evidence is seeded so that the same stall with the CPU decode would be
 // counted: passing gpuDecode{} at the stallEvidence call in encode then puts
@@ -86,10 +78,17 @@ func TestRigGPUStallIsNotCountedAgainstTheFilm(t *testing.T) {
 	r := newRig(t, nil)
 	highFilm(t, r)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(stallShim), 0o755); err != nil {
+	// Hangs only the GPU ffmpeg, so a job that reaches decode stalls and one
+	// that does not runs to the end. Real ffmpeg answers the CPU retry.
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *"-hwaccel_device"*) exec sleep 60 ;;
+esac
+exec %s "$@"
+`, shellQuote(testenv.FFmpeg(t)))
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GPU_TEST_FFMPEG", testenv.FFmpeg(t))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	r.worker(t, func(w *Worker) {
 		w.Stall = time.Second

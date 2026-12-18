@@ -72,14 +72,16 @@ func runAPI(args []string) {
 		PublicAddress: cfg.PublicAddress,
 		ClientSecret:  clientSecret,
 		SealKey:       sealKey,
+		ProfileLimit:  cfg.PeopleProfileLimit,
 	})
 	if err != nil {
 		fmt.Printf("Not started: an unexpected error at %s. Report it with its location.\n", contract.Location())
 		os.Exit(1)
 	}
 	dependencies.People = signIns
-	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(),
-		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}, StoreFailing: playback.StoreFailing}
+	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(), AccountLimit: cfg.PlaybackAccountLimit,
+		Prepare: cfg.Prepared(),
+		Making:  &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}, StoreFailing: playback.StoreFailing}
 	dependencies.Playback = playbacks
 
 	serveMetrics(context.Background(), cfg, pool, transcode.Collectors()...)

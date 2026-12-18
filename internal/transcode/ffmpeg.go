@@ -270,9 +270,14 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		args = append(args, "-filter_complex", fmt.Sprintf("[0:v:0]%s%s[v];[%s]scale=%d:%d:flags=fast_bilinear[s];[v][s]overlay=eof_action=pass:repeatlast=0,format=yuv420p[o]",
 			videoPrefix, picture, track, spec.Width, spec.Height), "-map", "[o]")
 	}
-	args = append(args, videoArgsAtLevel(enc.videoArgs, spec.Level)...)
+	videoArgs, crf := videoArgsAtLevel(enc.videoArgs, spec.Level), "23"
+	if spec.Prepared {
+		// No viewer waits on a prepared rendition, so it takes the slower preset and lower CRF its picture was measured at.
+		videoArgs, crf = withPreset(videoArgs, playback.PreparedPreset), playback.PreparedCRF
+	}
+	args = append(args, videoArgs...)
 	args = append(args,
-		"-crf", "23", "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
+		"-crf", crf, "-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
 		"-x264-params", enc.params, "-forced-idr", "1",
 		"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
 	)
@@ -332,6 +337,15 @@ func keyframesAt(start int, framesBefore int64, frameDuration float64) string {
 	}
 	frame := strconv.FormatFloat(frameDuration, 'g', -1, 64)
 	return fmt.Sprintf("expr:eq(n,0)+gte((round(t/%s)+%d)*%s,(n_forced+%d)*%d)", frame, framesBefore, frame, start, playback.SegmentSeconds)
+}
+
+// withPreset is the encoder's arguments with its preset replaced.
+func withPreset(args []string, preset string) []string {
+	out := slices.Clone(args)
+	if at := slices.Index(out, "-preset"); at >= 0 && at+1 < len(out) {
+		out[at+1] = preset
+	}
+	return out
 }
 
 // videoArgsAtLevel is an encoder's arguments with the H.264 level the output

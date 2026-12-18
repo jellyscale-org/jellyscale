@@ -6,12 +6,15 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
+	"jellyscale/internal/transcode"
 )
 
 // A link secret is 32 bytes as unpadded base64url.
@@ -31,80 +34,127 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 	if !idShape.MatchString(playbackID) {
 		return "", Ended
 	}
+	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	var refusal Refusal
-	var profileID string
-	var ended *fellBehindEnd
-	var notice *fallBehindNotice
-	var behind *behindNotice
+	var out reportOutcome
 	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
-		var err error
-		refusal, profileID, ended, notice, behind, endsSoon, err = service.report(ctx, tx, deviceID, playbackID, positionMs, paused)
-		return err
+		var reportErr error
+		out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, joinCheck)
+		return reportErr
 	})
 	if err != nil {
 		return "", err
 	}
-	service.emitBehind(behind)
-	if ended != nil {
-		service.emitFallBehind(notice)
+	if out.hold != nil {
+		// A sample that fell behind leaves the first transaction without writing:
+		// joining capacity is read and waited for on the pool, never while the
+		// device lock, the playbacks row lock or a frozen transaction clock is
+		// held, and a failed read cannot poison the write. Only the verdict
+		// crosses to the second transaction, which samples afresh under both locks.
+		hold := *out.hold
+		end := service.joiningEnd(ctx, func() (bool, error) {
+			return service.Making.JoiningIn(ctx, service.Pool, hold.hash, hold.version)
+		})
+		decision := joinExpired
+		if !end {
+			decision = joinSpared // The join resolved: give it one report to prove itself.
+		}
+		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+			var reportErr error
+			out, reportErr = service.report(ctx, tx, deviceID, playbackID, positionMs, paused, decision)
+			return reportErr
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	service.emitBehind(out.behind)
+	if out.ended != nil {
+		service.emitFallBehind(out.notice)
 		why := fellBehindMachines
-		if notice != nil && notice.cause == "store" {
+		if out.notice != nil && out.notice.cause == "store" {
 			why = fellBehindStore
 		}
-		service.logEnded(playbackID, ended.titleID, ended.versionID, ended.positionMs, ConversionStopped, why)
+		service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why)
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
-		service.stopWork(ctx, playbackID, profileID, deviceID)
+		service.stopWork(ctx, playbackID, out.profileID, deviceID)
 	}
-	if refusal != "" {
-		return "", refusal
+	if out.refusal != "" {
+		return "", out.refusal
 	}
 	if service.Making != nil {
 		if err := service.Making.TouchReservation(ctx, playbackID); err != nil {
 			slog.Warn("refreshing an unfetched playback's reservation failed", "playback", playbackID, "error", err)
 		}
 	}
-	return endsSoon, nil
+	return out.endsSoon, nil
 }
 
-// report is Report's one transaction. The device lock comes before the row is
-// read, so a report cannot refresh a playback a Play is counting or evicting.
-// The clock is read after the lock too: now() is the transaction's start, which
-// can be before a lock wait and would move reported_at backwards.
+// reportOutcome is what one report found and wrote, after its transaction ends.
+// hold is the sample that fell behind on a first pass, which wrote nothing: the
+// end waits for joining capacity on the pool, and the verdict is written in a
+// fresh transaction.
+type reportOutcome struct {
+	refusal   Refusal
+	profileID string
+	ended     *fellBehindEnd
+	notice    *fallBehindNotice
+	behind    *behindNotice
+	endsSoon  Refusal
+	hold      *madeSample
+}
+
+// report is one of Report's short transactions. The device lock comes before
+// the row is read, so a report cannot refresh a playback a Play is counting or
+// evicting. The clock is read after the lock too: now() is the transaction's
+// start, which can be before a lock wait and would move reported_at backwards.
+// On the first pass a sample that fell behind returns a hold and writes nothing,
+// so the bounded wait runs between transactions, not inside either one.
 // A playback that is no longer live (already ended or past the silence limit)
 // is never judged for falling behind, so a late report neither returns
 // conversion-stopped for a silent playback nor writes a duplicate record.
-func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool) (Refusal, string, *fellBehindEnd, *fallBehindNotice, *behindNotice, Refusal, error) {
+func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbackID string, positionMs int64, paused bool, decision joinDecision) (reportOutcome, error) {
+	var out reportOutcome
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	var clock time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	var move place.Move
 	var versionID string
-	var fileStart, lastPosition int64
+	var fileStart, lastMoved, lastReported int64
 	var length *int64
 	var neverMoved, wasLive bool
 	var plan []byte
 	var madeBefore *int64
 	var madeAtBefore *time.Time
 	var behindWarned *time.Time
-	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms, COALESCE(position_ms, file_start_ms),
+	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms,
+			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
 			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastPosition, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
+		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Ended, "", nil, nil, nil, "", nil
+		out.refusal = Ended
+		return out, nil
 	}
 	if err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
+	}
+	selectedProfile, err := people.DeviceProfileIn(ctx, tx, deviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The device went away between its sign-in check and this report.
+		selectedProfile = ""
+	} else if err != nil {
+		return out, err
 	}
 	if positionMs > fileStart+furthest.Milliseconds() {
-		return Invalid, "", nil, nil, nil, "", nil
+		out.refusal = Invalid
+		return out, nil
 	}
 	// A player counting from zero reports a film whose clock starts before zero
 	// as before its first moment; that is its beginning.
@@ -113,15 +163,30 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		move.LengthMs = *length
 	}
 	move.PositionMs = positionMs - fileStart
-	far := positionMs > lastPosition+moveMs || positionMs < lastPosition-moveMs
-	moved := far || finishesNow(move, lastPosition-fileStart, neverMoved)
+	far := positionMs > lastMoved+moveMs || positionMs < lastMoved-moveMs
+	// While the device acts as another profile, the playback keeps running and
+	// its reported progress advances, but neither profile's place or watched
+	// state moves and position_ms (where it last moved the place) stays put.
+	moved := move.ProfileID == selectedProfile && (far || finishesNow(move, lastMoved-fileStart, neverMoved))
 
 	var sample madeSample
 	var nearing, fellBehind bool
-	var behind *behindNotice
 	if wasLive {
-		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastPosition, paused, clock, madeBefore, madeAtBefore)
-		behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
+		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused, clock, madeBefore, madeAtBefore)
+		switch {
+		case fellBehind && decision == joinCheck:
+			// Nothing is written: joining capacity is read on the pool, never
+			// inside this transaction, whose locks and clock a wait would hold.
+			out.hold = &sample
+			return out, nil
+		case fellBehind && decision == joinSpared:
+			// The join resolved. The span is kept, so the next report shows
+			// whether the new capacity saved the film.
+			fellBehind = false
+		case fellBehind:
+			sample.write = true // The final made frontier goes on the ended row.
+		}
+		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.endsSoon()
 	}
 
@@ -131,7 +196,9 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
 			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
+			reported_position_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $2 ELSE reported_position_ms END,
 			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
+			paused = CASE WHEN `+liveAtSQL(9, 8)+` THEN $10 ELSE paused END,
 			moved_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN GREATEST(clock_timestamp(), moved_at) ELSE moved_at END,
 			made_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $4 ELSE made_ms END,
 			made_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $5 ELSE made_at END,
@@ -143,32 +210,30 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
-		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock).Scan(&live, &because, &move.At)
+		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock, paused).Scan(&live, &because, &move.At)
 	if err != nil {
-		return "", "", nil, nil, nil, "", err
+		return out, err
 	}
 	if moved {
 		if err := place.Record(ctx, tx, move); err != nil {
-			return "", "", nil, nil, nil, "", err
+			return out, err
 		}
 	}
 	endedNow := wasLive && fellBehind && !live
-	var notice *fallBehindNotice
 	if endedNow {
-		notice = service.recordFallBehind(ctx, tx, sample, madeAtBefore)
+		out.notice = service.recordFallBehind(ctx, tx, sample, madeAtBefore)
 	}
 	if live {
-		var endsSoon Refusal
 		if nearing {
-			endsSoon = ConversionStopped
+			out.endsSoon = ConversionStopped
 		}
-		return "", "", nil, nil, behind, endsSoon, nil
+		return out, nil
 	}
-	var ended *fellBehindEnd
 	if endedNow {
-		ended = &fellBehindEnd{titleID: move.TitleID, versionID: versionID, positionMs: positionMs}
+		out.ended = &fellBehindEnd{titleID: move.TitleID, versionID: versionID, positionMs: positionMs}
 	}
-	return endedBecause(because), move.ProfileID, ended, notice, behind, "", nil
+	out.refusal, out.profileID = endedBecause(because), move.ProfileID
+	return out, nil
 }
 
 // fellBehindEnd is the playback a report ended as fallen behind, for the operator's log.
@@ -194,6 +259,7 @@ func (service *Service) End(ctx context.Context, deviceID, playbackID string) er
 	if !idShape.MatchString(playbackID) {
 		return nil
 	}
+	playbackID = strings.ToLower(playbackID)
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET
@@ -223,6 +289,76 @@ func (service *Service) stopWork(ctx context.Context, playbackID, profileID, dev
 	}
 }
 
+// Live is one live playback as the operator's list shows it: its title, how it
+// is delivered, whether it is playing or paused, and the profile and device it
+// belongs to. It names no link, viewer history or preference.
+type LivePlayback struct {
+	ID         string
+	ProfileID  string
+	DeviceID   string
+	Title      string
+	Delivery   string // file, converted or reencoded, as the active gauge names them.
+	State      string // playing or paused.
+	StartedAt  time.Time
+	ReportedAt time.Time
+}
+
+// ErrNoLivePlayback is an id that names no live playback.
+var ErrNoLivePlayback = errors.New("no live playback has that id")
+
+// Live lists the playbacks that are live now, oldest start first.
+func Live(ctx context.Context, pool *pgxpool.Pool) ([]LivePlayback, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	rows, err := pool.Query(ctx, `SELECT p.id::text, p.profile_id::text, p.device_id::text, COALESCE(i.name, ''),
+			CASE WHEN COALESCE(NULLIF(p.plan->>'delivery', ''), 'file') = 'file' THEN 'file'
+				WHEN COALESCE((p.plan->>'reencoded')::boolean, false) THEN 'reencoded'
+				ELSE 'converted' END,
+			CASE WHEN p.paused THEN 'paused' ELSE 'playing' END,
+			p.started_at, p.reported_at
+		FROM playbacks p LEFT JOIN items i ON i.id = p.title_id
+		WHERE `+liveSQL(1)+`
+		ORDER BY p.started_at, p.id`, Silence.Milliseconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[LivePlayback])
+}
+
+// StopLive ends one live playback by id, leaving its device signed in and its
+// account and other playbacks as they are, and stops the conversion work that
+// only this playback watched. A playback that is no longer live is not stopped.
+func StopLive(ctx context.Context, pool *pgxpool.Pool, playbackID string) error {
+	if !idShape.MatchString(playbackID) {
+		return ErrNoLivePlayback
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = 'ended'
+			WHERE id = $1::uuid AND `+liveSQL(2)+`
+			RETURNING id::text, profile_id::text, device_id::text`, playbackID, Silence.Milliseconds())
+		if err != nil {
+			return err
+		}
+		type stoppedPlayback struct{ ID, ProfileID, DeviceID string }
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stoppedPlayback])
+		if err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return ErrNoLivePlayback
+		}
+		making := &transcode.Jobs{Pool: pool}
+		for _, each := range found {
+			if err := making.StopTx(ctx, tx, each.ProfileID, each.ID, each.DeviceID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // Link is the live playback a link opens, and what it may send.
 type Link struct {
 	PlaybackID string
@@ -230,7 +366,7 @@ type Link struct {
 	ProfileID  string
 	DeviceID   string
 	Plan       Plan
-	// PositionMs is where the playback last moved, on the version's clock.
+	// PositionMs is where the playback last reported, on the version's clock.
 	PositionMs int64
 	// StoreFailing is whether its requests have found the made location failing.
 	StoreFailing bool
@@ -249,7 +385,7 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	var plan []byte
 	var live bool
 	err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
-			COALESCE(position_ms, file_start_ms), store_failing_since IS NOT NULL
+			COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL
 		FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
 		Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -293,7 +429,7 @@ func (service *Service) endBecause(ctx context.Context, playbackID string, reaso
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
 		WHERE id = $1::uuid AND `+liveSQL(3)+`
-		RETURNING profile_id::text, device_id::text, title_id::text, version_id::text, COALESCE(position_ms, file_start_ms)`,
+		RETURNING profile_id::text, device_id::text, title_id::text, version_id::text, COALESCE(reported_position_ms, position_ms, file_start_ms)`,
 		playbackID, string(reason), service.silenceMs())
 	if err != nil {
 		return false, err

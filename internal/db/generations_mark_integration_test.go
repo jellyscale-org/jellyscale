@@ -29,6 +29,12 @@ func TestAReleaseFromBeforeBudgetsIsRefused(t *testing.T) {
 	refusesReleaseBefore(t, "budgets_mark", 29)
 }
 
+// A release from before prepared renditions knows neither the prepare flag nor prepared_renditions, so an older
+// worker or sweep would misclassify prepare jobs or remove kept renditions after a day.
+func TestAReleaseFromBeforePreparedIsRefused(t *testing.T) {
+	refusesReleaseBefore(t, "prepared_mark", 35)
+}
+
 // refusesReleaseBefore sets up a database named name at this release, then starts a release that has only the
 // migrations before revision, which must be refused for a minimum of at least revision.
 func refusesReleaseBefore(t *testing.T, name string, revision int) {

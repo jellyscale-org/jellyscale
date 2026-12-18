@@ -1,0 +1,520 @@
+package transcode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	playback "jellyscale/internal/spec"
+)
+
+// A prepared rendition is a 1080p SDR re-encode of a 4K or HDR version, made ahead of any viewer for a films location
+// whose operator asked for it (location.<name>.prepare), and played at Play from its stored segments in place of a
+// re-encode made while the viewer waits (docs/engine/picture.md, "Prepared renditions"). It is an ordinary spec, with Prepared set: its
+// segments are kept under its hash and generation, like every other, and its row in prepared_renditions says how
+// far it is made and keeps it past the sweep's retention.
+const (
+	// preparedKeep is how long a rendition is kept from when it was made or a Play last selected it.
+	preparedKeep = 30 * 24 * time.Hour
+	// preparedAttempts is how many prepare jobs of one rendition may fail before it is not tried again: the hash
+	// names the file's version, so a changed file is tried afresh.
+	preparedAttempts = 3
+	// preparedAudioBitrate is the stereo AAC a re-encode converts sound to (playback's convertedAudioBitrate).
+	preparedAudioBitrate = 192_000
+)
+
+// PreparedSpec is the rendition a version's copy is prepared as for its default sound: its picture fitted into
+// 1920x1080 at the H.264 level that takes it, mapped to SDR when it is HDR, with the sound as stereo AAC: as it is
+// when it is already, converted when not. ok is false for a version
+// that is no candidate: 1080 lines or fewer in standard range, a Dolby Vision picture with no base layer of its own
+// (never re-encoded), or a length the reading did not measure from the packets. lengthTicks, from
+// collection.PictureLength, is no part of the hash. Play asks for the same spec, so a rendition is found only for
+// the version of the file it was made from.
+func PreparedSpec(versionID string, found collection.Copy, lengthTicks int64, measured bool) (playback.Spec, bool) {
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	return PreparedSpecForAudio(versionID, found, lengthTicks, measured, source.DefaultAudio())
+}
+
+// PreparedSpecForAudio is PreparedSpec for the in-file audio track at audioIndex, which an explicit pick can select:
+// its sound is stereo AAC, copied when the track already is and converted otherwise. A version with no such track
+// is not offered a rendition.
+func PreparedSpecForAudio(versionID string, found collection.Copy, lengthTicks int64, measured bool, audioIndex int) (playback.Spec, bool) {
+	picture := found.Reading.Picture
+	if picture == nil || !measured || lengthTicks <= 0 {
+		return playback.Spec{}, false
+	}
+	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+		return playback.Spec{}, false
+	}
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	if audioIndex >= 0 && !preparedAudioTrack(found, audioIndex) {
+		return playback.Spec{}, false
+	}
+	params := playback.Params{SourceID: source.ID, AudioIndex: audioIndex,
+		VideoBitrate: playback.Unlimited - preparedAudioBitrate, AudioBitrate: preparedAudioBitrate}
+	// The phones and browsers a 4K or HDR picture is re-encoded for take stereo AAC as it is, and Play copies such a
+	// sound: so does the rendition, or no Play would select it. Any other sound is converted to stereo AAC.
+	if track, ok := audioTrack(found, audioIndex); ok && track.Codec == "aac" && track.Channels <= 2 {
+		params.AudioCodecs, params.MaxAudioChannels = []string{track.Codec}, track.Channels
+	}
+	made, err := playback.NewSpec(compact(versionID), params, source)
+	if err != nil || made.ToneMap == "" && picture.Height <= playback.MaxHeight {
+		return playback.Spec{}, false
+	}
+	width, height := playback.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, 0, 0)
+	level, ok := playback.LevelFor(width, height, playback.FrameRateOf(picture.Stream()), int64(width)*int64(height)*6)
+	if !ok {
+		return playback.Spec{}, false
+	}
+	made = made.Framed(width, height, level, picture.Codec)
+	made.LengthMs, made.Prepared = lengthTicks/10_000, true
+	return made, true
+}
+
+// preparedAudioIndexes are the in-file audio tracks whose renditions the preparer makes for a copy: its default
+// sound, then every other audio track in file order. An explicit pick of any of them can then select its rendition.
+func preparedAudioIndexes(found collection.Copy) []int {
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	indexes := []int{source.DefaultAudio()}
+	for _, track := range found.Reading.Tracks {
+		if track.Kind == "audio" && !slices.Contains(indexes, track.Index) {
+			indexes = append(indexes, track.Index)
+		}
+	}
+	return indexes
+}
+
+func preparedAudioTrack(found collection.Copy, audioIndex int) bool {
+	_, ok := audioTrack(found, audioIndex)
+	return ok
+}
+
+func audioTrack(found collection.Copy, audioIndex int) (media.Track, bool) {
+	for _, track := range found.Reading.Tracks {
+		if track.Index == audioIndex && track.Kind == "audio" {
+			return track, true
+		}
+	}
+	return media.Track{}, false
+}
+
+func compact(id string) string { return strings.ReplaceAll(strings.ToLower(id), "-", "") }
+
+// SelectPrepared says whether the rendition of the hash is made whole in the spec's current generation, and if so
+// starts its keep again, as a Play that selects it does. If the rendition was tombstoned by 30-day expiry or budget
+// eviction, genuine Play demand clears its tombstone so the preparer makes this version again on an idle pass.
+// Under the spec's lock, taken shared as a viewer's request takes it, so a removal either finds it just kept or has
+// already evicted it.
+func SelectPrepared(ctx context.Context, pool *pgxpool.Pool, hash string) (bool, error) {
+	kept := false
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `UPDATE prepared_renditions SET kept_at = now()
+			WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+` RETURNING true`, hash).Scan(&kept)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE prepared_renditions
+			SET evicted_at = NULL, kept_at = now(), attempts = 0, error = NULL
+			WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash)
+		return err
+	})
+	return kept, err
+}
+
+// PreparedWhole says whether the rendition of the hash is still made whole in its spec's current generation: false
+// once the sweep has removed it, when what a viewer plays of it is made again while it waits.
+func PreparedWhole(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, hash string) (bool, error) {
+	var whole bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL
+		AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+`)`, hash).Scan(&whole)
+	return whole, err
+}
+
+// preparedCeiling is the conservative size a rendition may occupy: its declared bitrate over its whole length.
+func preparedCeiling(made playback.Spec) int64 {
+	return (made.VideoBitrate + made.AudioBitrate) / 8 * made.LengthMs / 1000
+}
+
+// RoomForPrepared says whether the made store can hold one more rendition of made at its bitrate ceiling beside what
+// it holds now. The preparer asks before queueing one, at the same ceiling budget eviction uses. held is the bytes the
+// last sweep listed, for the operator's log.
+func RoomForPrepared(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, budget int64, made playback.Spec) (fits bool, held int64, err error) {
+	if budget <= 0 {
+		return false, 0, nil
+	}
+	if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held); err != nil {
+		return false, 0, err
+	}
+	return held+preparedCeiling(made) <= budget, held, nil
+}
+
+// TrackPrepared records that Play is making this rendition on demand. It starts or refreshes an unready row's keep so
+// partial work is not aged out while watched, clears a budget or expiry tombstone on genuine demand, and leaves a whole
+// rendition of the current generation alone. A changed file has another hash and another row.
+func TrackPrepared(ctx context.Context, conn execer, hash, source string, segments int) error {
+	_, err := conn.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, kept_at)
+		VALUES ($1, $2, `+currentGeneration("$1")+`, $3, now())
+		ON CONFLICT (spec_hash) DO UPDATE SET
+			kept_at = now(),
+			segments = EXCLUDED.segments,
+			generation = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN EXCLUDED.generation ELSE prepared_renditions.generation END,
+			made = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.made END,
+			ready_at = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.ready_at END,
+			evicted_at = NULL,
+			attempts = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.attempts END,
+			error = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.error END
+		WHERE prepared_renditions.ready_at IS NULL OR prepared_renditions.generation <> EXCLUDED.generation`,
+		hash, source, segments)
+	return err
+}
+
+// promotePrepared marks a whole rendition made during Play ready after its job completes successfully, under the
+// spec's lock so a sweep cannot evict it in between the check and the write. Only the job's own current generation
+// counts, and only the contiguous stored run from segment 0 to the film's end of successfully completed jobs in that
+// generation: a resume that reaches the end is partial on its own, a failed, cancelled or still-running job has no
+// complete run, and an ordinary conversion never has Prepared set. The row it writes is a normal prepared row, so the
+// 30-day keep, budget eviction and Play selection all apply unchanged.
+func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segments int) error {
+	if !job.Spec.Prepared {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
+			return err
+		}
+		var generation int
+		if err := tx.QueryRow(ctx, "SELECT "+currentGeneration("$1"), job.Hash).Scan(&generation); err != nil {
+			return err
+		}
+		if job.Generation != generation {
+			return nil
+		}
+		rows, err := tx.Query(ctx, `SELECT start_segment, next_segment FROM transcode_jobs
+			WHERE spec_hash = $1 AND generation = $2 AND state = 'done' AND next_segment > start_segment`, job.Hash, generation)
+		if err != nil {
+			return err
+		}
+		type piece struct{ start, next int }
+		var pieces []piece
+		for rows.Next() {
+			var at piece
+			if err := rows.Scan(&at.start, &at.next); err != nil {
+				rows.Close()
+				return err
+			}
+			pieces = append(pieces, at)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		end := 0
+		for {
+			extended := false
+			for _, at := range pieces {
+				if at.start <= end && end < at.next {
+					end = at.next
+					extended = true
+				}
+			}
+			if !extended {
+				break
+			}
+		}
+		if end < segments {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
+			VALUES ($1, $2, $3, $4, $4, now(), now())
+			ON CONFLICT (spec_hash) DO UPDATE SET
+				segments = EXCLUDED.segments,
+				generation = EXCLUDED.generation,
+				made = EXCLUDED.made,
+				ready_at = now(),
+				kept_at = now(),
+				evicted_at = NULL,
+				attempts = 0,
+				error = NULL`, job.Hash, job.Spec.Source, generation, segments)
+		return err
+	})
+}
+
+// recordPrepared moves the rendition on past segment n, which the job has stored and recorded, and marks it made
+// whole at its last segment. Only the next segment after those made without a gap counts.
+func recordPrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, n int) error {
+	_, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $3 + 1,
+			ready_at = CASE WHEN $3 + 1 >= segments THEN now() END,
+			kept_at = CASE WHEN $3 + 1 >= segments THEN now() ELSE kept_at END
+		WHERE spec_hash = $1 AND generation = $2 AND made = $3 AND evicted_at IS NULL`, job.Hash, job.Generation, n)
+	return err
+}
+
+// preparationFailed counts a failed prepare job against its rendition. A rendition that failed preparedAttempts
+// times is not prepared again until its file changes.
+func (w *Worker) preparationFailed(ctx context.Context, job claimed, reason string, log *slog.Logger) {
+	var attempts int
+	err := w.Pool.QueryRow(ctx, `UPDATE prepared_renditions SET attempts = attempts + 1, error = NULLIF($2, '')
+		WHERE spec_hash = $1 AND generation = $3 RETURNING attempts`, job.Hash, reason, job.Generation).Scan(&attempts)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		log.Error("counting a failed preparation failed", "error", err)
+		return
+	}
+	log.Warn("preparing a 1080p rendition failed; it is tried again on a later pass, until it has failed three times for this version of the file",
+		"attempts", attempts, "why", reason)
+}
+
+// lowest runs a prepared rendition's ffmpeg at the lowest priority, as mediatool's Background does, so that it takes
+// only the cores the viewers' jobs beside it leave. nice execs ffmpeg in its own process, so the process is ffmpeg's,
+// and every thread ffmpeg starts has its priority. It says whether nice was found.
+func lowest(cmd *exec.Cmd) bool {
+	nice, err := exec.LookPath("nice")
+	if err != nil {
+		return false
+	}
+	cmd.Args = append([]string{"nice", "-n", "19", cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = nice
+	return true
+}
+
+// prepare is one pass of the preparer, which one worker a sweep period runs: it lets go of the renditions of file
+// versions that are gone from these copies, and queues the next rendition to make, if a worker has room for it and
+// the made location's budget has room for all of it. It queues one at a time, and nothing while one waits for a
+// worker, so the queue is never the preparer's.
+func (w *Worker) prepare(ctx context.Context) error {
+	copies, err := collection.CopiesIn(ctx, w.Pool, w.Prepare)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		found      collection.KeptCopy
+		hash       string
+		audioIndex int
+	}
+	var candidates []candidate
+	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
+	hashes, sources := []string{}, []string{}
+	for _, found := range copies {
+		sources = append(sources, compact(found.ID))
+		for _, audioIndex := range preparedAudioIndexes(found.Copy) {
+			// The hash holds no length, so any length finds it.
+			made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex)
+			if !ok {
+				continue
+			}
+			candidates = append(candidates, candidate{found, made.Hash(), audioIndex})
+			hashes = append(hashes, made.Hash())
+		}
+	}
+	// A rendition of a file's earlier version is never selected again: drop any evicted tombstone at once and let the
+	// sweep remove any remaining segments and row.
+	if _, err := w.Pool.Exec(ctx, `DELETE FROM prepared_renditions
+		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NOT NULL`, sources, hashes); err != nil {
+		return err
+	}
+	if _, err := w.Pool.Exec(ctx, `UPDATE prepared_renditions SET kept_at = '-infinity'
+		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NULL AND kept_at > '-infinity'`, sources, hashes); err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	if w.Budget <= 0 {
+		w.Log.Warn("1080p preparation is paused: made.budget is not set", "locations", w.Prepare)
+		return nil
+	}
+	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[]) WITH ORDINALITY AS h(hash, at)
+		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
+		WHERE (p.spec_hash IS NULL
+				OR (p.evicted_at IS NULL AND (p.generation <> `+currentGeneration("h.hash")+`
+					OR (p.ready_at IS NULL AND p.attempts < $2))))
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
+			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
+		ORDER BY h.at`, hashes, preparedAttempts)
+	if err != nil {
+		return err
+	}
+	due, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for i, hash := range due {
+		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
+		found := candidates[at].found
+		_, length, measured, _, err := collection.PictureLength(ctx, w.Pool, found.VersionID, found.Reading.Picture, found.LengthMs)
+		if err != nil {
+			return err
+		}
+		made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, candidates[at].audioIndex)
+		if !ok {
+			continue
+		}
+		outcome, err := w.queuePrepared(ctx, made, len(due)-i-1)
+		if err != nil || outcome == prepareQueued {
+			return err
+		}
+		if outcome == prepareSkipped {
+			continue
+		}
+		return nil // The first due rendition waits for room; the ones after it wait behind it.
+	}
+	return nil
+}
+
+type prepareOutcome int
+
+const (
+	prepareWait prepareOutcome = iota
+	prepareQueued
+	prepareSkipped
+)
+
+// queuePrepared queues a prepare job of the rendition at the first segment it lacks, when an idle worker has room for
+// it and the made location's budget has room for the whole rendition at its bitrate ceiling (beside what it holds now),
+// so that preparing never fills the store only to have the budget remove what was prepared.
+func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingBehind int) (prepareOutcome, error) {
+	if w.Budget <= 0 {
+		return prepareWait, nil
+	}
+	hash := made.Hash()
+	layout := playback.EncodedLayout(made.LengthMs * 10_000)
+	segments := layout.Count()
+	fits, held, err := RoomForPrepared(ctx, w.Pool, w.Budget, made)
+	if err != nil {
+		return prepareWait, err
+	}
+	if !fits {
+		w.Log.Warn("a 1080p rendition is not prepared: the made location's budget has no room for it; renditions behind it wait until room frees",
+			"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_waiting_behind", waitingBehind)
+		return prepareWait, nil
+	}
+	priced, err := capOf(made)
+	if err != nil {
+		return prepareWait, err
+	}
+	priced.Helper, priced.Prepare = true, true
+	raw, err := json.Marshal(made)
+	if err != nil {
+		return prepareWait, err
+	}
+	queue, reserve := orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout)
+	var job int64
+	var start int
+	outcome := prepareWait
+	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
+			return err
+		}
+		var gen int
+		if err := tx.QueryRow(ctx, "SELECT "+currentGeneration("$1"), hash).Scan(&gen); err != nil {
+			return err
+		}
+		var existingGen, existingMade, existingAttempts int
+		var existingReady, existingEvicted *time.Time
+		err := tx.QueryRow(ctx, `SELECT generation, made, ready_at, evicted_at, attempts FROM prepared_renditions WHERE spec_hash = $1`, hash).
+			Scan(&existingGen, &existingMade, &existingReady, &existingEvicted, &existingAttempts)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			start = 0
+		case err != nil:
+			return err
+		case existingEvicted != nil:
+			outcome = prepareSkipped
+			return nil
+		case existingGen != gen:
+			start = 0
+		case existingReady != nil || existingAttempts >= preparedAttempts:
+			outcome = prepareSkipped
+			return nil
+		case existingMade >= segments:
+			// The measured length shrank to or below what is already stored in this generation: mark it whole.
+			if _, err := tx.Exec(ctx, `UPDATE prepared_renditions
+				SET segments = $2, ready_at = COALESCE(ready_at, now()), kept_at = now()
+				WHERE spec_hash = $1 AND generation = $3 AND evicted_at IS NULL`, hash, segments, gen); err != nil {
+				return err
+			}
+			outcome = prepareSkipped
+			return nil
+		default:
+			start = existingMade
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = $1 AND `+live("j")+`)`, hash).Scan(&taken); err != nil {
+			return err
+		}
+		if taken {
+			outcome = prepareSkipped
+			return nil
+		}
+		priced.Start = start
+		if fits, err := roomToPrepare(ctx, tx, queue, reserve, priced); err != nil || !fits {
+			outcome = prepareWait
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (spec_hash) DO UPDATE SET
+				segments = EXCLUDED.segments,
+				generation = EXCLUDED.generation,
+				made = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.made END,
+				ready_at = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.ready_at END,
+				kept_at = now(),
+				evicted_at = NULL,
+				attempts = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN 0 ELSE prepared_renditions.attempts END,
+				error = CASE WHEN prepared_renditions.generation <> EXCLUDED.generation THEN NULL ELSE prepared_renditions.error END`,
+			hash, made.Source, gen, segments); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, prepare,
+				output_version, cost, memory, scratch, generation)
+			VALUES ($1, $2, 'prepare', $3, $3, true, true, $4, $5, $6, $7, $8) RETURNING id`,
+			hash, raw, start, playback.OutputVersion, made.Cost(), priced.Memory, priced.Scratch, gen).Scan(&job); err != nil {
+			return err
+		}
+		outcome = prepareQueued
+		return nil
+	})
+	if err != nil || outcome != prepareQueued {
+		return outcome, err
+	}
+	Notify(ctx, w.Pool, jobHint)
+	w.Log.Info("a 1080p rendition was queued to be prepared", "job", job, "spec", hash, "item", made.Item,
+		"source", made.Source, "start", start, "segments", segments)
+	return prepareQueued, nil
+}
+
+// roomToPrepare says whether a prepare job fits on some worker beside the jobs it runs and those queued, each
+// placed where it would go. A prepare job needs at most a whole worker (ledger.need).
+func roomToPrepare(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, job capJob) (bool, error) {
+	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve})
+	if err != nil {
+		return false, err
+	}
+	l := newLedger(nodes, jobs, func(capJob) bool { return true })
+	l.placeQueued(jobs, func(capJob) bool { return true })
+	_, placed := l.place(job)
+	return placed, nil
+}

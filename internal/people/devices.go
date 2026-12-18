@@ -20,7 +20,7 @@ const (
 	signedInPredicate = `accounts.id = devices.account_id AND accounts.state = 'active' AND ` + liveDeviceSQL
 )
 
-var deviceIDShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // Viewer is who a request's credential names.
 type Viewer struct {
@@ -40,6 +40,7 @@ type Device struct {
 	SignedInAt time.Time
 	LastUsedAt time.Time
 	Current    bool
+	ProfileID  string // The profile this device currently acts as.
 }
 
 // ViewerOf reads the device a credential belongs to. It is read with every
@@ -105,14 +106,14 @@ func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Devic
 }
 
 func listDevices(ctx context.Context, from querier, accountID, currentDeviceID string) ([]Device, error) {
-	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at FROM devices
+	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at, profile_id::text FROM devices
 		WHERE account_id = $1 AND `+liveDeviceSQL+` ORDER BY created_at DESC, id`, accountID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Device, error) {
 		var device Device
-		err := row.Scan(&device.ID, &device.App, &device.Name, &device.SignedInAt, &device.LastUsedAt)
+		err := row.Scan(&device.ID, &device.App, &device.Name, &device.SignedInAt, &device.LastUsedAt, &device.ProfileID)
 		device.Current = device.ID == currentDeviceID
 		return device, err
 	})
@@ -125,7 +126,7 @@ func (service *Service) SignOut(ctx context.Context, viewer Viewer) error {
 
 // SignOutDevice ends one device of the viewer's account.
 func (service *Service) SignOutDevice(ctx context.Context, viewer Viewer, deviceID string) error {
-	if !deviceIDShape.MatchString(deviceID) {
+	if !idShape.MatchString(deviceID) {
 		return DeviceNotFound
 	}
 	return service.signOut(ctx, viewer, deviceID, DeviceNotFound)

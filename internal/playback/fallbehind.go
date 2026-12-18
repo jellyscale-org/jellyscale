@@ -26,16 +26,30 @@ const madeSlackMs = 3 * spec.SegmentSeconds * 1000
 // ahead of the reported position, and whether the film as a whole kept up over
 // the span anchored on the playback row.
 type madeSample struct {
-	valid  bool
-	hash   string
-	item   string
-	write  bool // Starts or rolls the span anchor on the playback row.
-	madeMs int64
-	at     time.Time
+	valid   bool
+	hash    string
+	version int // Output version the plan was made on, for joining capacity.
+	item    string
+	write   bool // Starts or rolls the span anchor on the playback row.
+	madeMs  int64
+	at      time.Time
 
 	aheadMs, acrossMs, shortfallMs int64
 	spanned                        bool // The span reached the window, so across and shortfall were judged.
 }
+
+// joinDecision says how a report treats a sample that fell behind. joinCheck
+// holds the end: the report leaves its transaction without writing, so joining
+// capacity is read and waited for on the pool; joinSpared follows a join that
+// resolved, so this report cannot end the playback; joinExpired follows no
+// join, a wait that ran out or a read that failed, so the sample alone decides.
+type joinDecision int
+
+const (
+	joinCheck joinDecision = iota
+	joinSpared
+	joinExpired
+)
 
 // fallBehind samples a live re-encode from Postgres alone (no film or store
 // reads) and reports whether it fell behind real time. now is Postgres's clock
@@ -58,6 +72,18 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	stream, ok := plan.Streams[pictureStream]
 	if !ok || !stream.Reencoded || service.Making == nil {
 		return madeSample{}, false
+	}
+	if stream.Spec.Prepared {
+		// A prepared rendition stored whole is made already, so it never falls behind; one the sweep removed is made
+		// again while the viewer waits, and is judged as any re-encode.
+		whole, err := transcode.PreparedWhole(ctx, tx, stream.Hash)
+		if err != nil {
+			slog.Warn("reading whether a prepared rendition is whole failed; the playback is not judged this report", "error", err)
+			return madeSample{}, false
+		}
+		if whole {
+			return madeSample{}, false
+		}
 	}
 	layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
 	position := max(positionMs-stream.StreamStartMs, 0)
@@ -83,7 +109,7 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		}
 		return int64(segment) * spec.SegmentSeconds * 1000
 	}
-	sample := madeSample{valid: true, hash: stream.Hash, item: stream.Spec.Item, madeMs: atMs(end), at: now}
+	sample := madeSample{valid: true, hash: stream.Hash, version: stream.OutputVersion, item: stream.Spec.Item, madeMs: atMs(end), at: now}
 	sample.aheadMs = max(sample.madeMs-position, 0)
 	// A film already made to its last segment can never fall behind.
 	if layout.Count() > 0 && end >= layout.Count() {
@@ -104,12 +130,9 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		sample.write = true
 		return sample, false
 	}
-	fell := sample.fell()
-	if fell {
-		// Record the final made frontier on the ended playback row.
-		sample.write = true
-	}
-	return sample, fell
+	// A fallen sample keeps its span: report decides whether this one ends the
+	// playback, and only an end writes the final made frontier to the row.
+	return sample, sample.fell()
 }
 
 // fell says a judged sample ends its playback: less than the window made ahead

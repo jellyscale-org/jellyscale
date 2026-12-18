@@ -37,11 +37,22 @@
       "status": 422,
       "action": "choose-another",
       "owner": "Playback",
-      "meaning": "Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, or the film can't be re-encoded for this device, which a cap needs. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause.",
+      "meaning": "Play asked for a data cap (maxBitrate) that this film can't be held under on this device: the cap is under identity's minimums.startPlayback.maxBitrate, the film can't be re-encoded for this device, which a cap needs, or an explicit rendition can't be held under the cap. Without the cap it would play. An app may offer to play without the data cap, or with a higher one; the operator's log says the cause.",
       "example": {
         "service": "jellyscale",
         "reason": "data-cap-not-met",
         "action": "choose-another"
+      }
+    },
+    "account-stream-limit": {
+      "status": 409,
+      "action": "retry",
+      "owner": "Playback",
+      "meaning": "This account already has as many live playbacks as the operator allows, on any of its profiles and devices, this device's and paused ones included. Nothing was started and no playback was ended. A playback an app leaves open counts until it is ended or has been silent for endsAfterSilenceMs, so end the one you replace first; otherwise stop a playback on another device, or wait for one to end, then try again.",
+      "example": {
+        "service": "jellyscale",
+        "reason": "account-stream-limit",
+        "action": "retry"
       }
     },
     "film-unreadable": {
@@ -80,6 +91,13 @@
       "meaning": "The server or player cannot deliver the chosen track. Choose a different track; none was substituted.",
       "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" }
     },
+    "rendition-unavailable": {
+      "status": 422,
+      "action": "choose-another",
+      "owner": "Playback",
+      "meaning": "The server or player cannot deliver the chosen rendition for this version and device. Choose a different rendition; none was substituted.",
+      "example": { "service": "jellyscale", "reason": "rendition-unavailable", "action": "choose-another" }
+    },
     "playback-ended": {
       "status": 410,
       "action": "play-again",
@@ -117,7 +135,7 @@
       "status": 503,
       "action": "retry",
       "owner": "Playback",
-      "meaning": "Every machine that converts films is busy. Try again in a few minutes, or play a version that needs no converting.",
+      "meaning": "Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting.",
       "example": {
         "service": "jellyscale",
         "reason": "machines-busy",
@@ -195,7 +213,7 @@
             "webPageKey": []
           }
         ],
-        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. A soft language hint is never an exact pick and never refuses a Play: each kind is honored only where a declared, playable track of a version that plays as it is matches it, an explicit pick of that kind always wins, and an unmet hint changes nothing; hints are ignored under maxBitrate and on a converted picture. A device holds at most eight live playbacks: a ninth Play ends the least recently reported before adding the new one. That is the live playback with the oldest reported_at, counting an unreported playback by its started_at, ties broken by the smaller id: the server keeps the seven most recently reported by reported_at and id and ends the rest, while reported_at also says whether a playback is still live. A device is the signed-in app, a browser or a native app, not a tab, so all tabs of one browser share the same eight. The ended playback's media link then answers playback-ended (410), and its next report is refused playback-ended with action play-again, the same reason an app gets for any other end, so it cannot tell from the refusal that it was replaced. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Play: the server chooses the version that plays on this device and answers how it plays and why, or why it can't and what the viewer can do. A film the device plays is sent as it is, through the link in the answer. A film whose picture the device plays but not its file type or its default sound is sent, to a device that lists hls, as an HLS stream of its own picture with the rest converted (delivery hls). Disc images and folders are never played as a file, nor is a version whose file is missing. Firefox, known by its User-Agent, plays an MP4 or QuickTime file whose clock starts late, or whose picture starts after its sound, out of step: it gets such a film as an HLS stream (player-misreads-file), and without hls it is refused device-cannot-play. A version asked for plays whenever it can start now, as it is or converted, even if another version would play as it is; only one that can't start gives way, and chosen says why. A conversion is offered only when a machine can start it: machines-busy when every one is busy, sent with Retry-After, and cannot-convert-now when none can. Play takes a film or an episode; anything else is invalid-request. A refused Play leaves nothing behind. A soft language hint is never an exact pick and never refuses a Play: each kind is honored only where a declared, playable track of a version that plays as it is matches it, an explicit pick of that kind always wins, and an unmet hint changes nothing; hints are ignored under maxBitrate and on a converted picture. A player that was sent a sound and heard none reports that audio track in device.cannotPlay with reason sound-did-not-start and drops the format that sound used from its statement: Play then converts that sound to the next format still declared (to stereo aac beside a re-encoded picture), or with no audioTrackId may send in its place a same-language track the player plays, and how.why says sound-did-not-start when it converts or replaces a sound because of a report. CannotPlay.reason says which format to drop and when to stop. An explicit renditionId from getTitlePlayability's renditions is strict: Play delivers that rendition or refuses rendition-unavailable, never substituting another rendition, and on a build supporting renditions the answer's rendition confirms the exact delivered quality and delivery (an older replica in a rolling upgrade may omit it). With versionId only that version is considered and Play never falls back to another version; without versionId Play chooses among versions offering that rendition by its usual version preference order. Without renditionId Play keeps its automatic best-quality choice. A device holds at most eight live playbacks: a ninth Play ends the least recently reported before adding the new one. That is the live playback with the oldest reported_at, counting an unreported playback by its started_at, ties broken by the smaller id: the server keeps the seven most recently reported by reported_at and id and ends the rest, while reported_at also says whether a playback is still live. A device is the signed-in app, a browser or a native app, not a tab, so all tabs of one browser share the same eight. The ended playback's media link then answers playback-ended (410), and its next report is refused playback-ended with action play-again, the same reason an app gets for any other end, so it cannot tell from the refusal that it was replaced. An operator may also limit the live playbacks of a whole account: those of all its profiles and devices, paused ones included, count together. A Play that would exceed the limit is refused account-stream-limit (409, action retry): it starts nothing, ends no running playback and replaces none of the device's, even where the eight-per-device rule would. A playback of the account ending on any of its devices makes room, and one an app leaves open counts until it is ended or has been silent for endsAfterSilenceMs, so an app that plays again ends the playback it replaces first. The limit is judged when Play is asked and never ends a playback that is running. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -260,7 +278,7 @@
                   "audio": [
                     {
                       "codec": "eac3",
-                      "maxChannels": 6
+                      "maxChannels": 2
                     },
                     {
                       "codec": "aac",
@@ -271,6 +289,11 @@
                     {
                       "versionId": "c41e8a2b-7f3d-4c6e-9a5b-1d2e3f4a5b6c",
                       "trackId": null
+                    },
+                    {
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "reason": "sound-did-not-start"
                     }
                   ]
                 }
@@ -285,12 +308,14 @@
           "machines-busy",
           "machines-too-slow",
           "data-cap-not-met",
+          "account-stream-limit",
           "cannot-convert-now",
           "film-gone",
           "film-unreadable",
           "version-not-found",
           "track-not-found",
           "track-unavailable",
+          "rendition-unavailable",
           "title-not-found",
           "invalid-request",
           "not-signed-in",
@@ -326,6 +351,18 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "rendition": {
+                        "id": "original",
+                        "delivery": "file",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10-plus",
+                          "shown": "hdr10"
+                        }
+                      },
                       "how": {
                         "as": "as-it-is",
                         "picture": {
@@ -392,6 +429,18 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "rendition": {
+                        "id": "original",
+                        "delivery": "hls",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10"
+                        }
+                      },
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -461,6 +510,21 @@
                       "startMs": 2712000,
                       "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
                       "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "rendition": {
+                        "id": "re-encoded-1920x802",
+                        "delivery": "hls",
+                        "picture": {
+                          "sent": "re-encoded",
+                          "codec": "h264",
+                          "width": 1920,
+                          "height": 802,
+                          "hdr": "dolby-vision",
+                          "shown": "sdr",
+                          "filmCodec": "hevc",
+                          "filmWidth": 3840,
+                          "filmHeight": 1606
+                        }
+                      },
                       "how": {
                         "as": "converted",
                         "picture": {
@@ -518,13 +582,95 @@
                       "reportEveryMs": 10000,
                       "endsAfterSilenceMs": 120000
                     }
+                  },
+                  "sound-did-not-start": {
+                    "summary": "The same Play asked again after the app reported the sound it was sent, eac3 of six channels, with cannotPlay reason sound-did-not-start, and lowered eac3 to two channels: the picked sound stays the stream's, now stereo aac, and how.why leads the sound's reasons with sound-did-not-start.",
+                    "value": {
+                      "id": "7e1a9c3b-5d2f-4b6a-8c04-3f6e2d1a0b97",
+                      "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+                      "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+                      "chosen": null,
+                      "delivery": "hls",
+                      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+                      "mimeType": "application/vnd.apple.mpegurl",
+                      "lengthMs": 5712000,
+                      "fileStartMs": 0,
+                      "streamStartMs": 42,
+                      "startMs": 2712000,
+                      "selectedAudioTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                      "selectedSubtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                      "rendition": {
+                        "id": "original",
+                        "delivery": "hls",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10"
+                        }
+                      },
+                      "how": {
+                        "as": "converted",
+                        "picture": {
+                          "sent": "as-it-is",
+                          "codec": "hevc",
+                          "width": 3840,
+                          "height": 2160,
+                          "hdr": "hdr10",
+                          "shown": "hdr10"
+                        },
+                        "sound": {
+                          "sent": "converted",
+                          "codec": "aac",
+                          "channels": 2,
+                          "filmCodec": "dts",
+                          "filmChannels": 6
+                        },
+                        "container": {
+                          "sent": "converted"
+                        },
+                        "why": [
+                          "container-not-played",
+                          "sound-did-not-start",
+                          "sound-not-played",
+                          "fewer-channels"
+                        ]
+                      },
+                      "audio": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+                          "delivery": "in-stream",
+                          "fileOrder": null,
+                          "reason": null
+                        },
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+                          "delivery": "unavailable",
+                          "fileOrder": null,
+                          "reason": "not-yet"
+                        }
+                      ],
+                      "subtitles": [
+                        {
+                          "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+                          "delivery": "webvtt",
+                          "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
+                          "fileOrder": null,
+                          "reason": null
+                        }
+                      ],
+                      "reportEveryMs": 10000,
+                      "endsAfterSilenceMs": 120000
+                    }
                   }
                 }
               }
             }
           },
           "409": {
-            "description": "not-ready",
+            "description": "not-ready, account-stream-limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -539,7 +685,7 @@
             }
           },
           "422": {
-            "description": "cannot-play-yet, device-cannot-play, data-cap-not-met, machines-too-slow, film-unreadable, track-unavailable",
+            "description": "cannot-play-yet, device-cannot-play, data-cap-not-met, machines-too-slow, film-unreadable, track-unavailable, rendition-unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -548,6 +694,9 @@
                 "examples": {
                   "track-unavailable": {
                     "value": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" }
+                  },
+                  "rendition-unavailable": {
+                    "value": { "service": "jellyscale", "reason": "rendition-unavailable", "action": "choose-another" }
                   },
                   "cannot-play-yet": {
                     "value": {
@@ -740,8 +889,10 @@
         "x-optional-fields": [
           "device.hls",
           "device.cannotPlay.picture",
+          "device.cannotPlay.reason",
           "audioTrackId",
           "subtitleTrackId",
+          "renditionId",
           "preferredAudioLanguage",
           "preferredSubtitleLanguage",
           "maxBitrate"
@@ -761,7 +912,7 @@
             "webPageKey": []
           }
         ],
-        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the playback may soon end and why; a refusal can still come without one. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "The app says where its player is, at least every reportEveryMs while the playback is open, paused included. 204 keeps the playback live. The position is kept as the viewer's place in the title, which Play with no startMs starts at, unless the device is signed out. While the device's selected profile differs from the profile the playback started under, a report writes no place or watched state for either profile and the playback keeps running unchanged. The newest move wins, whichever device sent it; a report that doesn't move the position by more than a second (paused, idle) keeps the playback live and leaves the place as it is, and a report that arrives after its playback ended sets the place only if no other playback has moved it since. A position in the last 5 % of the film marks it played and sets the place to the beginning, where Play with no startMs then starts; reaching the last 5 % counts as a move however short. A title marked played stays played, even when another playback has since moved the place. A position past fileStartMs + lengthMs counts as the end. A position more than 48 hours past fileStartMs is invalid-request and changes nothing: the playback stays live, and the app goes on reporting. Report at once when the viewer pauses, seeks or stops, the stop before endPlayback. Send one report at a time; a report sent again after a failure carries the player's position now. A 204 may carry Jellyscale-Ends-Soon, a best-effort notice that the playback may soon end and why; a refusal can still come without one. A refusal says it has ended and why (conversion-stopped: converting it stopped, and Play says why if it can't start again), and the playback never comes back: play again with startPlayback. A playback silent for endsAfterSilenceMs has ended, and a later report does not revive it. Another device's playback, or an unknown id, is playback-ended. A signed-out device is not-signed-in. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [
           {
             "name": "version",
@@ -2069,6 +2220,11 @@
             "description": "An exact subtitle track ID from getTitle, with the same version and refusal rules as audioTrackId. An app asking for a subtitle must be able to consume external WebVTT if the selected text cannot be shown in-file. Embedded text only for WebVTT delivery; no sidecar files or image conversion. Omit for no explicit selection. Send only if identity lists subtitleTrackId under startPlayback.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
           },
+          "renditionId": {
+            "type": "string",
+            "description": "An exact rendition ID from getTitlePlayability's renditions for this version and device. Play delivers that rendition or refuses rendition-unavailable, never substituting another rendition; with versionId it never substitutes another version. With versionId, only that version is considered: if it does not offer the rendition on this declared device, Play refuses rendition-unavailable. Without versionId, Play considers every version and, among versions that offer the rendition, chooses by the same preference order as Play without a rendition (a version playing as it is first, then the larger film picture, then getTitle's order); a version that cannot deliver the rendition is skipped, and if none can, Play refuses without substituting another rendition. Sending the versionId getTitlePlayability answered with pins that version. An explicit rendition must be one the version offers on this declared device, and its delivery must be that rendition's exact picture quality. With maxBitrate also sent, the cap must hold the chosen rendition's delivered picture ceiling with its sound and headroom (the picture's pixel count against the cap box's) or Play refuses data-cap-not-met; the film's own picture cannot be held under a cap, so original with maxBitrate is refused data-cap-not-met. Without it Play chooses the best rendition as before. Send only if identity lists renditionId under startPlayback.",
+            "example": "re-encoded-1280x720"
+          },
           "preferredAudioLanguage": {
             "type": "string",
             "description": "A soft audio-language hint for this Play, in getTitle's Track.language form (eng, por-BR, zho-Hant). Not a pick: among a version's declared audio tracks that this device can play, the server prefers one of this language when the version plays as it is, and the Play answer names the honored track. The answer's selected ids are authoritative: what plays comes from them, never from a hint or a label. An exact track language wins over one that shares only its base language (por before por-BR), commentary and audio description tracks by published flag or title are never hinted, and the first declared track wins a tie. An explicit audioTrackId never gives way to it. It never refuses a Play, never starts a picture conversion, never changes a version choice or a capacity refusal, and names no undeclared or unplayable track: when no such track exists Play answers exactly as it does without the hint. It is ignored when audioTrackId is sent, when device.file.choosesAudio is false (a default-audio-only player keeps its default), under maxBitrate, or on a converted playback. Omit for none. Send only if identity lists preferredAudioLanguage under startPlayback.",
@@ -2083,7 +2239,7 @@
             "type": "integer",
             "format": "int64",
             "minimum": 1,
-            "description": "The viewer's cap on the data this playback delivers, in bits per second. It covers all delivered media: picture, sound and container overhead. The cap holds over every segment (its bytes are at most maxBitrate x 4 s / 8) and over every rolling 4 s of the stream. It is for this Play only: the server keeps no cap, so every later Play, a change of version or track included, sends it again. Only a re-encode keeps a rate ceiling, so a capped playback is always re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), even when the device plays the film as it is or the file is already under the cap, with its sound converted to stereo AAC at 192 kbit/s. The picture is the largest of the boxes 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling of 6 bits per pixel per second, with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it. The smallest cap held is identity's minimums.startPlayback.maxBitrate. A cap under it, or one on a film that can't be re-encoded for this device, is refused data-cap-not-met, and the operator's log says the cause; nothing ever plays over the cap. A film this device can't play even without the cap is refused device-cannot-play. A film with sound, on a device that doesn't list stereo AAC (over HLS), is refused track-unavailable, since a cap converts the sound to it, picked or not. A value under 1 is invalid-request. Omit for no cap. Send only if identity lists maxBitrate under startPlayback.",
+            "description": "The viewer's cap on the data this playback delivers, in bits per second. It covers all delivered media: picture, sound and container overhead. The cap holds over every segment (its bytes are at most maxBitrate x 4 s / 8) and over every rolling 4 s of the stream. It is for this Play only: the server keeps no cap, so every later Play, a change of version or track included, sends it again. Only a re-encode keeps a rate ceiling, so a capped playback is always re-encoded (delivery hls, how.picture.sent re-encoded, how.why data-cap), even when the device plays the film as it is or the file is already under the cap, with its sound converted to stereo AAC at 192 kbit/s. The picture is the largest of the boxes 1920x1080, 1280x720, 960x540, 640x360 and 426x240 that the device takes and whose ceiling of 6 bits per pixel per second, with the sound and a quarter's headroom, fits under the cap; the film's shape fits inside it. getTitlePlayability takes no maxBitrate and lists only uncapped renditions, so without renditionId Playback.rendition may name the capped re-encoded picture even when it is not in that list. With renditionId, the cap must hold the chosen rendition's delivered picture ceiling (the picture's pixel count against the cap box's) or Play refuses data-cap-not-met rather than choosing another rendition; original with maxBitrate is refused data-cap-not-met. The smallest cap held is identity's minimums.startPlayback.maxBitrate. A cap under it, or one on a film that can't be re-encoded for this device, is refused data-cap-not-met, and the operator's log says the cause; nothing ever plays over the cap. A film this device can't play even without the cap is refused device-cannot-play. A film with sound, on a device that doesn't list stereo AAC (over HLS), is refused track-unavailable, since a cap converts the sound to it, picked or not. A value under 1 is invalid-request. Omit for no cap. Send only if identity lists maxBitrate under startPlayback.",
             "example": 4500000
           },
           "device": {
@@ -2093,7 +2249,7 @@
       },
       "DeviceStatement": {
         "type": "object",
-        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none.",
+        "description": "What this player plays. Send only what was checked on the device. A value the server doesn't know is ignored; a missing list means none. startPlayback and getTitlePlayability take this one statement: identity's optionalFields.startPlayback is the only list that gates its optional fields, device.hls, device.cannotPlay.picture and device.cannotPlay.reason, for both.",
         "properties": {
           "delivery": {
             "type": "array",
@@ -2144,7 +2300,7 @@
             "items": {
               "$ref": "#/components/schemas/CannotPlay"
             },
-            "description": "Versions, or a version's audio track, this player failed on though the statement said it plays them. Such a version is never sent as it is, nor its picture copied, to this player; such a track is never sent as it is or copied. The app keeps the list; the server stores none of it."
+            "description": "Versions, or a version's audio track, this player failed on though the statement said it plays them. Such a version is never sent as it is, nor its picture copied, to this player; such a track is never sent as it is or copied. The app keeps the list; the server stores none of it. An entry for an audio track may say with reason that its sound did not start, which Play answers by converting that track to the next format still declared: see CannotPlay."
           },
           "hls": {
             "type": "object",
@@ -2254,11 +2410,15 @@
               "string",
               "null"
             ],
-            "description": "null for the version; an audio track's id for that track."
+            "description": "null reports the whole version, whatever reason says: the server then stops sending it as it is or copying its picture. An audio track's id, as getTitle gives it, reports that track. For reason sound-did-not-start it is the track that played: for a stream, the answer's audio entry that is in-stream; for a file, its in-file entry that played, at its fileOrder, or the file's default when the player picks none. selectedAudioTrackId names it only when a pick or a preferred language did, so an app that does not know which track played must not send that reason with trackId null."
           },
           "picture": {
             "type": "string",
             "description": "Optional: which picture failed it, as-it-is or re-encoded, the how.picture.sent it was given. re-encoded stops the server converting the picture for this version again. Left out, it means the film's own picture, and the server also reads whether that playback played on. Sent only when identity names device.cannotPlay.picture among startPlayback's optional fields."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Optional: why the app reports a track, left out of an entry that has none and never sent as null or empty. Sent only when identity names device.cannotPlay.reason among startPlayback's optional fields; without it an app may still report the track with a plain {versionId, trackId} entry and the reduced audio list described below, which an older server answers by converting that track, as for any it failed on, without sound-did-not-start in how.why. A missing, null, empty or unknown reason, and any reason with trackId null, makes the entry an ordinary report; one that is not a string is refused invalid-request. sound-did-not-start: the app was sent this audio track, as a file, copied into an HLS stream or converted for one, and no sound began. The server keeps nothing of the report. The app keeps the entry, sends it on every following Play for as long as the format stays dropped, and drops from its statement the format that sound was sent in: for a stream, how.sound's codec and channels, whether the sound was copied or converted; for a file, where how.sound names none, the played track's own codec and channels from getTitle. To drop it the app lowers that codec's maxChannels below the channels that failed (6 to 2), or removes the codec once the player plays none of it with fewer channels, so that no entry of that codec still covers the failed channel count; an app that keeps codec and channel pairs removes the failed pair and sends the largest count left for each codec. It does so in the list the server reads for that delivery: device.hls.audio for a stream when the statement gives one, even as an empty list, and otherwise device.audio, which a file always reads. How long a format stays dropped is the app's to decide, as the server remembers nothing between Plays: for example per audio output route, restored when the route changes. Play then never sends that track as it is or copies it. With no audioTrackId, a default so reported may be replaced by a same-language track the player plays over HLS, as for any default it can't play; otherwise, beside a picture sent as it is, Play converts the track to the first of eac3, ac3 and aac still declared with six channels when the track has six or more, and else to stereo aac; a re-encoded picture, or any picture under maxBitrate, has its sound converted to stereo aac instead, whatever else is declared. A track the viewer picked with audioTrackId stays the track sent, converted. The answer stays truthful when nothing is left to drop: a reduced statement that gets the same delivery, with only stereo aac declared or nothing, gets that stereo aac again, a player of files only is refused device-cannot-play, and a picked track whose converted sound nothing declared takes is refused track-unavailable (choose-another), as is any Play under maxBitrate once the statement no longer declares stereo aac for HLS. So the app compares each replay's answer with the sound that did not start, and plays it only if its delivery, its sound (the codec and channels in how.sound) or its track differs; it reports a format at most once. When a replay sends the same format again, or is refused device-cannot-play or track-unavailable, the app stops and tells the viewer in plain words that the sound did not start; any other refusal follows its own action."
           }
         }
       },
@@ -2362,6 +2522,10 @@
             "type": "string",
             "description": "The honored subtitle pick, present only when an explicit subtitleTrackId or an honored preferredSubtitleLanguage named it. Select its in-file fileOrder or render its external WebVTT link. The server never burns the pick into the picture, and this answer's selected ids are authoritative over any hint or label.",
             "example": "eb3cddd1-af0c-4236-bc7c-74e66173ee1a.2"
+          },
+          "rendition": {
+            "$ref": "#/components/schemas/Rendition",
+            "description": "The rendition this playback actually delivers, present on a build supporting renditions; an older replica in a rolling upgrade may omit it, like any field not in Playback.required, so an app treats its absence as unknown rather than an error (send renditionId only if identity lists it under startPlayback). For an uncapped Play on a build supporting renditions its id always matches a rendition getTitlePlayability publishes for the played version and declared device, and its picture and delivery are exactly what how.picture and delivery report. Under maxBitrate its id names the re-encoded picture delivered under the cap, which may be at the film's own size and need not appear in getTitlePlayability's list because that list is uncapped. With no explicit renditionId this is the automatic best rendition Play chose; with one it is the chosen rendition. It is not a promise beyond the playback the link opens."
           },
           "streamStartMs": {
             "type": "integer",
@@ -2492,7 +2656,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer asked for a data cap, which only a re-encode holds, so the picture is re-encoded under it and the sound converted. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. Beside a picture sent as it is, a film sound with six or more channels is encoded to the first surround format this device declared over HLS with six or more channels: eac3, then ac3, then aac; fewer channels, and nothing declared taking it, is stereo aac. The sound's codec and channels in how.sound say which. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "Why anything is converted; empty when nothing is, each reason once and in this order: why the film isn't sent as it is, what the re-encoded picture loses, then the sound's reasons. data-cap, first when given: the viewer asked for a data cap, which only a re-encode holds, so the picture is re-encoded under it and the sound converted. rendition-chosen, after data-cap when given: the viewer asked for an explicit re-encoded rendition, so the picture is re-encoded as chosen. picture-not-played: this device can't show the film's picture, nor play it unchanged; size-not-played, interlaced-not-played, range-not-played, frame-rate-not-played and failed-on-device say which way. picture-not-kept: the server can't send the picture unchanged, its index missing, wrong or over a reading limit, or its codec can't be copied over HLS. range-not-converted: the picture is Dolby Vision with no standard picture beneath it, which the server can't convert yet. container-not-played: this device can't open this kind of file, so the film is repackaged as it plays. player-misreads-file: this player plays this file's timing wrong, so the film is repackaged as it plays. fewer-lines: the re-encoded picture has fewer lines than the film's. standard-range: the film is HDR, and the re-encoded picture is standard range, its colours and brightness mapped to look right on any screen. sound-did-not-start, first among the sound's reasons, after any data-cap, rendition-chosen, picture and container reasons: the app reported with cannotPlay reason sound-did-not-start the sound it was sent, the film's or the same-language track sent in its place, so the sound is converted, or another track replaces it. sound-not-played: this device can't play this film's sound, or not with that many channels, so the sound is converted. Beside a picture sent as it is, a film sound with six or more channels is encoded to the first surround format this device declared over HLS with six or more channels: eac3, then ac3, then aac; fewer channels, and nothing declared taking it, is stereo aac. The sound's codec and channels in how.sound say which. fewer-channels: the converted sound has fewer channels than the film's. Open: an app shows a value it doesn't know as converted, or by its action. An app looks for a reason in the list, never at a position such as why[0]."
           }
         }
       },
@@ -2531,6 +2695,83 @@
               "null"
             ],
             "description": "For an unavailable track: player-plays-default-audio-only, the player plays only the file's default audio; player-cannot-play, the player plays no sound of this kind; player-cannot-show, the player shows no subtitle of this kind from inside a file; cannot-play, the app named it in cannotPlay; not-yet, a track not carried by this playback. An in-file audio or text subtitle track may be requested on a new Play. Open: an app shows a value it doesn't know as converted, or by its action."
+          }
+        }
+      },
+      "Rendition": {
+        "type": "object",
+        "required": ["id", "delivery", "picture"],
+        "description": "One delivered picture quality: the film's own picture or a re-encode of it. Its id is the opaque choice token getTitlePlayability publishes and startPlayback accepts as renditionId; its picture is exactly what Play delivers for that choice, and its delivery is the route for this version and device before any other pick is applied. Available renditions are the uncapped choices, best first, and every field is taken from the version's ready facts and the declared device statement, never a guess.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Opaque choice token for this version and device. Send it back unchanged as startPlayback's renditionId; send the same versionId to pin this version, or omit versionId to let Play choose among versions offering it. Never parse it.",
+            "example": "re-encoded-1280x720"
+          },
+          "delivery": {
+            "type": "string",
+            "description": "file: the rendition is the film's own file sent as it is; hls: the rendition is delivered as an HLS stream (the film's own picture repackaged or copied, or a re-encode). Open: an app treats a delivery it doesn't know as one it cannot play and does not choose that rendition, or acts by its action."
+          },
+          "picture": {
+            "$ref": "#/components/schemas/RenditionPicture"
+          }
+        },
+        "example": {
+          "id": "re-encoded-1280x720",
+          "delivery": "hls",
+          "picture": {
+            "sent": "re-encoded",
+            "codec": "h264",
+            "width": 1280,
+            "height": 720,
+            "hdr": "hdr10",
+            "shown": "sdr",
+            "filmCodec": "hevc",
+            "filmWidth": 3840,
+            "filmHeight": 2160
+          }
+        }
+      },
+      "RenditionPicture": {
+        "type": "object",
+        "required": ["sent", "codec", "width", "height", "hdr", "shown"],
+        "description": "The picture a rendition delivers, with the same fields and meanings as how.picture: codec, width and height are the picture actually sent, hdr is the film's own range and shown is the range the player shows it in.",
+        "properties": {
+          "sent": {
+            "type": "string",
+            "description": "as-it-is: the film's own picture; re-encoded: an H.264 SDR re-encode. Open: an app shows a value it doesn't know as converted, or by its action."
+          },
+          "codec": {
+            "type": "string",
+            "description": "The codec the player receives: the film's own codec for as-it-is, or h264 for re-encoded."
+          },
+          "width": {
+            "type": "integer",
+            "description": "The delivered picture's width in pixels."
+          },
+          "height": {
+            "type": "integer",
+            "description": "The delivered picture's height in pixels."
+          },
+          "hdr": {
+            "type": "string",
+            "description": "The film's own range: sdr, hdr10, hdr10-plus, hlg or dolby-vision. A re-encode's shown range is sdr. Open: an app treats a range it doesn't know as converted, or by its action."
+          },
+          "shown": {
+            "type": "string",
+            "description": "The range this player shows the delivered picture in. Open: an app shows a value it doesn't know as converted, or by its action."
+          },
+          "filmCodec": {
+            "type": "string",
+            "description": "With sent re-encoded: the film's own codec."
+          },
+          "filmWidth": {
+            "type": "integer",
+            "description": "With sent re-encoded: the film's own width."
+          },
+          "filmHeight": {
+            "type": "integer",
+            "description": "With sent re-encoded: the film's own height."
           }
         }
       },

@@ -148,7 +148,50 @@ func (w *Worker) readAssetState(ctx context.Context, began time.Time) (assetStat
 		state.fonts = state.fonts || kind == "fonts"
 		state.busy = append(state.busy, jobPrefix(kind, source))
 	}
-	return state, rows.Err()
+	if err := rows.Err(); err != nil {
+		return state, err
+	}
+	// Live stills are kept in one bulk read, so the sweep never asks per still
+	// whether a cached still belongs to a title.
+	rows, err = w.Pool.Query(ctx, `SELECT e.still_key FROM title_enrichment e
+		JOIN items i ON i.id = e.item_id
+		LEFT JOIN items p ON p.id = i.parent_id
+		LEFT JOIN items g ON g.id = p.parent_id
+		WHERE e.still_key IS NOT NULL
+			AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
+			AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
+			AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')`)
+	if err != nil {
+		return state, err
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return state, err
+		}
+		state.keep[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return state, err
+	}
+	// Live provider pictures likewise. The sweep keeps one a day longer than the
+	// reader serves it (see pictureWantedSQL).
+	rows, err = w.Pool.Query(ctx, `SELECT p.key FROM title_provider_pictures p
+		JOIN items i ON i.id = p.item_id
+		WHERE p.fetched_at > now() - interval '151 days'
+			AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')`)
+	if err != nil {
+		return state, err
+	}
+	pictures, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return state, err
+	}
+	for _, key := range pictures {
+		state.keep[key] = true
+	}
+	return state, nil
 }
 
 // jobPrefix is the key prefix a job of the kind writes under.
@@ -180,6 +223,14 @@ func assetKind(key string) string {
 		return "fonts"
 	case parts[0] == "chapters" && len(parts) == 4 && strings.HasSuffix(key, ".jpg"):
 		return "chapters"
+	case parts[0] == "metadata" && parts[1] == "stills" && len(parts) == 4 && parts[3] != "":
+		if _, err := uuid.Parse(parts[2]); err == nil {
+			return "stills"
+		}
+	case len(parts) == 4 && parts[0] == "metadata" && (parts[1] == "posters" || parts[1] == "backdrops") && parts[3] != "":
+		if _, err := uuid.Parse(parts[2]); err == nil {
+			return "pictures"
+		}
 	}
 	return ""
 }
@@ -223,7 +274,8 @@ func (w *Worker) sweepAssetStore(ctx context.Context, locks *assetLocks, uri str
 		_, failure = w.deleteOrphans(ctx, locks, uri, assets, orphans, state.began, removed)
 	}
 	w.Log.Info("swept an asset store", "store", uri, "subtitles", removed["subtitles"], "sup", removed["sup"], "tracks", removed["tracks"],
-		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"])
+		"fonts", removed["fonts"], "chapters", removed["chapters"], "manifests", removed["manifests"], "stills", removed["stills"],
+		"pictures", removed["pictures"])
 	return failure
 }
 
@@ -276,7 +328,6 @@ func (w *Worker) unnamedFonts(ctx context.Context, uri string, assets store.Stor
 // the object was removed.
 func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string, assets store.Store, key string, began time.Time) (bool, error) {
 	kind := assetKind(key)
-	parts := strings.Split(key, "/")
 	lock, err := locks.get(ctx)
 	if err != nil {
 		return false, err
@@ -286,7 +337,7 @@ func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string,
 	if err != nil || !ok {
 		return false, err
 	}
-	wanted, err := w.assetWanted(ctx, kind, parts[1], key, began)
+	wanted, err := w.assetWanted(ctx, kind, assetOwner(key, kind), key, began)
 	if err != nil || wanted {
 		return false, err
 	}
@@ -297,10 +348,22 @@ func (w *Worker) deleteAsset(ctx context.Context, locks *assetLocks, uri string,
 // deletes: those of one source or title, and all fonts together, since a font
 // belongs to no source.
 func assetLockName(key string) string {
-	if assetKind(key) == "fonts" {
-		return "asset:fonts"
+	return "asset:" + assetOwner(key, assetKind(key))
+}
+
+// assetOwner is the id whose lock serializes a key's puts and deletes: a still
+// belongs to its episode id, under metadata/stills/<id>/..., and a provider
+// picture to its title's, under metadata/posters/<id>/..., not "stills" or
+// "posters".
+func assetOwner(key, kind string) string {
+	parts := strings.Split(key, "/")
+	if kind == "stills" || kind == "pictures" {
+		return parts[2]
 	}
-	return "asset:" + strings.Split(key, "/")[1]
+	if kind == "fonts" {
+		return "fonts"
+	}
+	return parts[1]
 }
 
 // lockedAssets is an asset store whose puts of what a job writes hold the
@@ -416,6 +479,18 @@ func (a *assetLocks) close() {
 // the source (for a font, any fonts job) is writing it or ended since the sweep
 // began.
 func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began time.Time) (bool, error) {
+	if kind == "stills" {
+		// Keep a cached still while its enrichment row references it and its
+		// title has not been hidden past the 30-day removal window.
+		var live bool
+		err := w.Pool.QueryRow(ctx, stillWantedSQL, key, id).Scan(&live)
+		return live, err
+	}
+	if kind == "pictures" {
+		var live bool
+		err := w.Pool.QueryRow(ctx, pictureWantedSQL, key, id).Scan(&live)
+		return live, err
+	}
 	if kind == "fonts" {
 		var running bool
 		err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subtitle_jobs WHERE kind = 'fonts'
@@ -471,6 +546,30 @@ func (w *Worker) assetWanted(ctx context.Context, kind, id, key string, began ti
 	}
 	return key == subtitles.FontsKey(src.ID, src.ETag) || path.Dir(key) == library.ChapterDir(src.ID, src.ETag), nil
 }
+
+const stillWantedSQL = `SELECT EXISTS (
+	SELECT 1 FROM title_enrichment e
+	JOIN items i ON i.id = e.item_id
+	LEFT JOIN items p ON p.id = i.parent_id
+	LEFT JOIN items g ON g.id = p.parent_id
+	WHERE e.item_id = $2::uuid AND e.still_key = $1
+		AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
+		AND (p.id IS NULL OR p.hidden_since IS NULL OR p.hidden_since > now() - interval '30 days')
+		AND (g.id IS NULL OR g.hidden_since IS NULL OR g.hidden_since > now() - interval '30 days')
+)`
+
+// A provider picture is kept while its title's row names it, for a day past the
+// 150 days the readers serve it (collection.ProviderPictureDays), so the sweep
+// never removes what a viewer is still served, and while its title is not hidden
+// past the removal window. The sweep needs no provider key, so a picture the
+// enricher can no longer renew still goes within the provider's limit.
+const pictureWantedSQL = `SELECT EXISTS (
+	SELECT 1 FROM title_provider_pictures p
+	JOIN items i ON i.id = p.item_id
+	WHERE p.item_id = $2::uuid AND p.key = $1
+		AND p.fetched_at > now() - interval '151 days'
+		AND (i.hidden_since IS NULL OR i.hidden_since > now() - interval '30 days')
+)`
 
 func keyUnder(prefixes []string, key string) bool {
 	for _, prefix := range prefixes {

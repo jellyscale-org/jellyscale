@@ -32,9 +32,13 @@ type Account struct {
 
 // Accounts lists every account.
 func Accounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity) ([]Account, error) {
+	return accountsIn(ctx, pool, identity)
+}
+
+func accountsIn(ctx context.Context, from querier, identity config.Identity) ([]Account, error) {
 	// The newest grant the server can check is the one it checks, so it is the
 	// one that says how the check goes.
-	rows, err := pool.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.groups,
+	rows, err := from.Query(ctx, `SELECT accounts.id, accounts.issuer, accounts.subject, accounts.name, accounts.email, accounts.state, accounts.groups,
 			(SELECT count(*) FROM devices WHERE devices.account_id = accounts.id AND `+liveDeviceSQL+`),
 			EXISTS (SELECT 1 FROM provider_grants WHERE account_id = accounts.id AND issuer = $1 AND client_id = $2),
 			newest.found IS NOT NULL, newest.failing_since, coalesce(newest.groups_unconfirmed, false),
@@ -97,9 +101,50 @@ func TurnOn(ctx context.Context, pool *pgxpool.Pool, accountID string) (int64, e
 	})
 }
 
+// SignedIn is one account with at least one signed-in device, its profiles and
+// its devices, for the operator's view.
+type SignedIn struct {
+	Account  Account
+	Profiles []Profile
+	Devices  []Device
+}
+
+// SignedInAccounts lists every account with a signed-in device, with every
+// profile it holds and each of its signed-in devices, in one snapshot.
+func SignedInAccounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity) ([]SignedIn, error) {
+	ctx, cancel := context.WithTimeout(ctx, databaseWait)
+	defer cancel()
+	var signedIn []SignedIn
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		accounts, err := accountsIn(ctx, tx, identity)
+		if err != nil {
+			return err
+		}
+		for _, account := range accounts {
+			if account.Devices == 0 || account.State != "active" {
+				continue
+			}
+			profiles, err := accountProfiles(ctx, tx, account.ID)
+			if err != nil {
+				return err
+			}
+			devices, err := listDevices(ctx, tx, account.ID, "")
+			if err != nil {
+				return err
+			}
+			signedIn = append(signedIn, SignedIn{Account: account, Profiles: profiles, Devices: devices})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return signedIn, nil
+}
+
 // AccountDevices lists one account's devices, newest sign-in first.
 func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) ([]Device, error) {
-	if !deviceIDShape.MatchString(accountID) {
+	if !idShape.MatchString(accountID) {
 		return nil, ErrNoAccount
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
@@ -117,7 +162,7 @@ func AccountDevices(ctx context.Context, pool *pgxpool.Pool, accountID string) (
 
 // SignOutOne ends one device of an account and leaves the account on.
 func SignOutOne(ctx context.Context, pool *pgxpool.Pool, accountID, deviceID string) error {
-	if !deviceIDShape.MatchString(deviceID) {
+	if !idShape.MatchString(deviceID) {
 		return DeviceNotFound
 	}
 	_, err := changeAccount(ctx, pool, accountID, func(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
@@ -143,7 +188,7 @@ func SignOutAll(ctx context.Context, pool *pgxpool.Pool, accountID string) (int6
 // changeAccount runs change with the account locked, and returns how many
 // devices it ended.
 func changeAccount(ctx context.Context, pool *pgxpool.Pool, accountID string, change func(context.Context, pgx.Tx, string) (int64, error)) (int64, error) {
-	if !deviceIDShape.MatchString(accountID) {
+	if !idShape.MatchString(accountID) {
 		return 0, ErrNoAccount
 	}
 	var ended int64

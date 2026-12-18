@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/pocketid"
@@ -67,6 +68,7 @@ type rig struct {
 	streams       []string             // Each stream replica's own address, in the order they started.
 	outputs       []*servertest.Output // What every subprocess role wrote.
 	inProcessLogs []*syncLogBuffer     // What every in-process role logged.
+	apiService    *playbacks.Service   // The in-process api's Playback service, for tests that need its own context.
 	opts          rigOptions
 	pacedRate     string
 	// credential is the first phone's, signed in when the rig starts.
@@ -277,6 +279,7 @@ func (deploy *rig) scan() {
 				cores:      deploy.opts.workerCores,
 				maxProcs:   deploy.opts.maxProcs,
 				ffmpegRate: deploy.opts.ffmpegRate,
+				sweepEvery: deploy.opts.sweepEvery,
 			}, true)
 		} else {
 			proc := servertest.Start(deploy.t, deploy.env, "worker", "--config", servertest.ConfigFile(deploy.t, deploy.lines))
@@ -470,10 +473,11 @@ type version struct {
 		Height int `json:"height"`
 	} `json:"picture"`
 	Tracks []struct {
-		ID      string `json:"id"`
-		Kind    string `json:"kind"`
-		Default bool   `json:"default"`
-		Beside  bool   `json:"beside"`
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Language string `json:"language"`
+		Default  bool   `json:"default"`
+		Beside   bool   `json:"beside"`
 	} `json:"tracks"`
 }
 

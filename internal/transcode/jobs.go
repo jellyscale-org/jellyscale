@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
@@ -187,6 +189,7 @@ func liveJobAtID(ctx context.Context, q interface {
 }, hash string, start int, queue, reserve time.Duration) (int64, bool, error) {
 	var id int64
 	err := q.QueryRow(ctx, `SELECT id FROM transcode_jobs WHERE spec_hash = $1
+		AND NOT prepare
 		AND (`+queuedLiveSQL("", "$2", "$5")+`
 			OR (state = 'running' AND lease_expires_at > now()))
 		AND ($3 < 0 OR (start_segment <= $3 AND $3 < next_segment + $4))
@@ -375,6 +378,9 @@ type Reservation struct {
 	// UserID and DeviceID name whose own jobs do not count as busy (empty
 	// DeviceID when each playback counts on its own).
 	UserID, DeviceID string
+	// GraceUntil is the absolute end of the lockless-worker grace shared by one
+	// Play decision. Zero starts a fresh grace of AdmissionGrace.
+	GraceUntil time.Time
 }
 
 // judgeInTx evaluates cluster workers, remembered failures, and capacity for
@@ -455,7 +461,10 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 	if err := expireStale(ctx, j.Pool, queue, reserve); err != nil {
 		return admission, err
 	}
-	deadline := time.Now().Add(liveTiming("grace"))
+	deadline := req.GraceUntil
+	if deadline.IsZero() {
+		deadline = time.Now().Add(liveTiming("grace"))
+	}
 	for {
 		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
@@ -531,16 +540,31 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
 			return admission, nil
 		case workers == 0:
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			tx.Rollback(ctx) //nolint:errcheck
+			if joinErr != nil {
+				return admission, joinErr
+			}
 			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
+			admission.Joining = joiningNow
 			return admission, nil
 		case versionWorkers == 0:
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			tx.Rollback(ctx) //nolint:errcheck
+			if joinErr != nil {
+				return admission, joinErr
+			}
 			admission.Reason = playback.NoWorkerOfThisOutputVersion
 			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
+			admission.Joining = joiningNow
 			return admission, nil
 		case judged.Reason != "":
+			joiningNow, joinErr := joining(ctx, tx, hash, playback.OutputVersion, queue, false)
 			tx.Rollback(ctx) //nolint:errcheck
+			if joinErr != nil {
+				return admission, joinErr
+			}
+			judged.Joining = joiningNow
 			return judged, nil
 		}
 		alreadyMade := false
@@ -584,6 +608,11 @@ func (j *Jobs) Reserve(ctx context.Context, req Reservation, onAdmit func(tx pgx
 	}
 }
 
+// AdmissionGrace is how long one admission look waits for a worker's liveness
+// lock to be retaken. A Play decision shares one deadline of this length, so
+// only its first look can wait at all.
+func AdmissionGrace() time.Duration { return liveTiming("grace") }
+
 // AdmitAt is Admit for a play that starts at segment start: a live job is
 // joined only if it serves that segment, as the play's first request would join
 // it; otherwise the play needs room of its own.
@@ -606,7 +635,7 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 	}
 	// A refusal that rests on a worker whose lock is gone is looked at again for
 	// a grace: it is either taking its lock again, or never will.
-	deadline := time.Now().Add(liveTiming("grace"))
+	deadline := time.Now().Add(AdmissionGrace())
 	for {
 		// One snapshot for the live-job check and the count of cores: a replacement queued between two reads
 		// would be seen by the second and not the first, and refuse its own spec for the cores it will take.
@@ -619,10 +648,19 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 			return admission, err // A live job is joined, whatever failed before.
 		}
 		judged, workers, versionWorkers, lockless, failure, err := j.judgeInTx(ctx, tx, hash, playback.OutputVersion, queue, reserve, userID, deviceID, job)
-		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 		if err != nil {
+			tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 			return admission, err
 		}
+		var joiningNow bool
+		if failure == nil && (workers == 0 || judged.Text != "" || versionWorkers == 0) {
+			joiningNow, err = joining(ctx, tx, hash, playback.OutputVersion, queue, false)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return admission, err
+			}
+		}
+		tx.Rollback(ctx) //nolint:errcheck // Nothing was written.
 		if failure == nil && (workers == 0 || judged.Text != "") && lockless > 0 && time.Now().Before(deadline) {
 			select {
 			case <-ctx.Done():
@@ -638,16 +676,16 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 		switch {
 		case failure != nil:
 			admission.Reason, admission.Text = playback.RememberedFailure, "the last attempt failed: "+*failure
-			return admission, nil
 		case workers == 0:
 			admission.Reason, admission.Text = playback.NoWorkerRunning, "no transcode worker is running"
-			return admission, nil
 		case versionWorkers > 0:
-			return judged, nil
+			admission = judged
+		default:
+			// A job would wait for a worker of this output version and fail.
+			admission.Reason = playback.NoWorkerOfThisOutputVersion
+			admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
 		}
-		// A job would wait for a worker of this output version and fail.
-		admission.Reason = playback.NoWorkerOfThisOutputVersion
-		admission.Text = fmt.Sprintf("no transcode worker of output version %d is running", playback.OutputVersion)
+		admission.Joining = joiningNow && admission.Reason != ""
 		return admission, nil
 	}
 }
@@ -659,10 +697,26 @@ func (j *Jobs) AdmitAt(ctx context.Context, spec playback.Spec, start int, userI
 // viewer watches the job it last waited on, or any of the spec's if it has
 // only read segments (job_id 0); a helper is watched by every viewer of the spec.
 func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item string) error {
+	return stopViewer(ctx, j.Pool, userID, playSessionID, deviceID, item)
+}
+
+// StopTx is Stop inside the caller's transaction.
+func (j *Jobs) StopTx(ctx context.Context, tx pgx.Tx, userID, playSessionID, deviceID, item string) error {
+	return stopViewer(ctx, tx, userID, playSessionID, deviceID, item)
+}
+
+type stopQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func stopViewer(ctx context.Context, q stopQuerier, userID, playSessionID, deviceID, item string) error {
 	if playSessionID == "" && deviceID == "" {
 		return nil
 	}
-	rows, err := j.Pool.Query(ctx, `UPDATE transcode_viewers SET stopped = true WHERE user_id = $1::uuid
+	// transcode_viewers stores playback UUIDs as canonical lowercase text.
+	playSessionID = strings.ToLower(playSessionID)
+	rows, err := q.Query(ctx, `UPDATE transcode_viewers SET stopped = true WHERE user_id = $1::uuid
 		AND (($2 <> '' AND play_session_id = $2) OR ($2 = '' AND device_id = $3 AND ($4 = '' OR lower(item_id) = lower($4))))
 		RETURNING spec_hash`, userID, playSessionID, deviceID, item)
 	if err != nil {
@@ -673,7 +727,8 @@ func (j *Jobs) Stop(ctx context.Context, userID, playSessionID, deviceID, item s
 		return err
 	}
 	// Only the stopped viewers' specs: another spec's viewer may be between two jobs.
-	_, err = j.Pool.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running')
+	_, err = q.Exec(ctx, `UPDATE transcode_jobs j SET state = 'cancelled', ended_at = now() WHERE state IN ('queued', 'running')
+		AND NOT j.prepare
 		AND spec_hash = ANY($1)
 		AND NOT EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = j.spec_hash AND NOT v.stopped
 			AND (j.helper OR v.job_id IN (j.id, 0)))`, specs)
@@ -1028,6 +1083,7 @@ func (j *Jobs) ensureVersion(ctx context.Context, spec playback.Spec, hash strin
 		// viewer's own job over a helper when both cover n, while still joining a
 		// running helper when seeking into its chunk.
 		err = tx.QueryRow(ctx, `SELECT id, state, reserved, start_segment FROM transcode_jobs WHERE spec_hash = $1
+			AND NOT prepare
 			AND (`+queuedLiveSQL("", "$5", "$6")+` OR (state = 'running' AND lease_expires_at > now()))
 			AND ($2 < 0 OR (start_segment <= $2 AND $2 < next_segment + $3))
 			ORDER BY helper ASC, reserved ASC, owner = $4 DESC, id LIMIT 1`, hash, n, catchUpSegments, owner, queue.Seconds(), reserve.Seconds()).Scan(&id, &foundState, &foundReserved, &foundStart)

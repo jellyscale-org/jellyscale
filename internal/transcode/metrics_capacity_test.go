@@ -52,6 +52,39 @@ func TestASlowJobStaysCountedUnderTheSourceItHadWhenCounted(t *testing.T) {
 	}
 }
 
+// A declared worker says where its capacity came from and is never counted as assumed.
+func TestADeclaredWorkerReportsItsSourceAndIsNotAssumed(t *testing.T) {
+	w, _ := declaredWorker(t, "2000", &fakeKernel{cpus: 12})
+	w.heldCapacity() // A worker's first look is what initializes its capacity.
+	ch := make(chan prometheus.Metric, 64)
+	w.collectCapacity(ch)
+	close(ch)
+	sources := map[string]float64{}
+	assumed := float64(-1)
+	for metric := range ch {
+		var out dto.Metric
+		if err := metric.Write(&out); err != nil {
+			t.Fatal(err)
+		}
+		switch metric.Desc() {
+		case sourceDesc:
+			for _, label := range out.Label {
+				if label.GetName() == "source" {
+					sources[label.GetValue()] = out.Gauge.GetValue()
+				}
+			}
+		case assumedDesc:
+			assumed = out.Gauge.GetValue()
+		}
+	}
+	if sources[sourceDeclared] != 1 || sources[sourceAssumed] != 0 || sources[sourceCeiling] != 0 || sources[sourceLearned] != 0 {
+		t.Errorf("source series %v, want declared 1 and the others 0", sources)
+	}
+	if assumed != 0 {
+		t.Errorf("assumed gauge %v, want 0", assumed)
+	}
+}
+
 // An operator who set worker.cores at or above the processors is told it is not counted, not asked to set it.
 func TestTheNoteOfAnAssumedStartDoesNotAskForTheCeilingTheOperatorSet(t *testing.T) {
 	for _, bound := range []string{boundNone, boundQuota, boundCPUSet} {

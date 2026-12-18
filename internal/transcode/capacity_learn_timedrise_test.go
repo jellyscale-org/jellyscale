@@ -23,6 +23,7 @@ func beside(at time.Time, jobs ...learnJob) learnSample {
 // were tried by hand).
 func TestAFigureRaisedByTimeIsLoweredBesideAnExtraction(t *testing.T) {
 	tl := newSampleRun(4)
+	tl.confirmedStart()
 	tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 	wantNear(t, "the figure learned with no extraction", tl.e.Figure(), 3.2*i5/1.2, 1e-9)
 	tl.now = tl.now.Add(5 * time.Minute)
@@ -47,6 +48,7 @@ func TestAFigureRaisedByTimeIsLoweredBesideAnExtraction(t *testing.T) {
 // holds 3.74 of a figure of 4 at 1.15x (price 3.9) is the confirming sample.
 func TestAFigureRaisedByTimeAndConfirmedByCleanSamplesIsHeldBesideAnExtraction(t *testing.T) {
 	tl := newSampleRun(4)
+	tl.confirmedStart()
 	tl.feedJobs(7, starvedSample, jobAt(3.2, i5))
 	tl.now = tl.now.Add(5 * time.Minute)
 	if !tl.e.Tick(tl.now) {

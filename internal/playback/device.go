@@ -57,14 +57,27 @@ type AudioCapability struct {
 	MaxChannels int    `json:"maxChannels"`
 }
 
+// soundDidNotStart is the reason that says the player was sent a track and no
+// sound began. It is also the why that names it in the answer.
+const soundDidNotStart = "sound-did-not-start"
+
 // CannotPlay is a version, or one of its audio tracks, the player failed on
 // though it said it could play it. Picture says which picture failed it:
 // "as-it-is" or "re-encoded", the how.picture.sent it was given, or "" for the
-// film's own, which leaves the history rule to decide.
+// film's own, which leaves the history rule to decide. Reason, for a track, may
+// be soundDidNotStart; any other value, or none, is an ordinary report.
 type CannotPlay struct {
 	VersionID string  `json:"versionId"`
 	TrackID   *string `json:"trackId"`
 	Picture   string  `json:"picture"`
+	Reason    string  `json:"reason,omitempty"`
+}
+
+// LearnFromUserAgent sets what the server knows of the player from its
+// User-Agent. Firefox reads an MP4's empty edit in the track's timescale, not
+// the movie's (Mozilla bug 2071559), so plays such a file out of step.
+func (device *Device) LearnFromUserAgent(userAgent string) {
+	device.MisplacesMP4EmptyEdits = strings.Contains(userAgent, "Firefox/")
 }
 
 // A frame rate stated as 60 covers a picture of 59.94 and of 60.
@@ -137,6 +150,15 @@ func (device Device) cannot(versionID, trackID string) bool {
 			return failed.TrackID == nil
 		}
 		return failed.TrackID != nil && strings.EqualFold(*failed.TrackID, trackID)
+	})
+}
+
+// silent says whether the device reported the track as one whose sound did not
+// start. Only that exact reason on that track says so.
+func (device Device) silent(versionID, trackID string) bool {
+	return slices.ContainsFunc(device.CannotPlay, func(failed CannotPlay) bool {
+		return failed.Reason == soundDidNotStart && failed.TrackID != nil &&
+			strings.EqualFold(failed.VersionID, versionID) && strings.EqualFold(*failed.TrackID, trackID)
 	})
 }
 

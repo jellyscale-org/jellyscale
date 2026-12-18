@@ -121,19 +121,31 @@ func TestAReferenceWorkerKeepsItsStartForATypicalFilmAndLowersForAHardOne(t *tes
 	wantNear(t, "after the hard 4K film", hard.e.Figure(), 4*3.2/3.5/1.2, 1e-9)
 }
 
-func TestALaterProbeRaisesTheStartAndAnUnmovedFigureWithIt(t *testing.T) {
+func TestALaterProbeMovesAnUnconfirmedStartEitherWayButNotAConfirmedOne(t *testing.T) {
 	e := newCapacityEstimator(1.8, sourceAssumed, defaultLease, learnEpoch)
-	e.Restart(1.5, 0.2, false) // A slower reading never lowers it.
-	if e.Figure() != 1.8 {
-		t.Fatalf("a slower probe moved the figure to %v", e.Figure())
+	e.Restart(1.5, 0.2, false) // No job has confirmed the start: a busier node may lower it.
+	if e.Figure() != 1.5 || e.start != 1.5 || e.floor != 0.2 || e.high != 1.5 {
+		t.Fatalf("a slower probe gave figure %v start %v floor %v high %v, want 1.5, 1.5, 0.2 and 1.5", e.Figure(), e.start, e.floor, e.high)
 	}
 	e.Restart(2.4, 0.3, false)
 	if e.Figure() != 2.4 || e.floor != 0.3 || e.high != 2.4 {
 		t.Errorf("figure %v floor %v high %v, want 2.4, 0.3 and 2.4", e.Figure(), e.floor, e.high)
 	}
+	tl := &sampleRun{e: e, now: learnEpoch}
+	tl.feed(samplesToLower, func(at time.Time) learnSample {
+		return learnSample{At: at, Allotment: 4, Demand: 6, Jobs: []learnJob{jobAt(3.2, 0.5)}}
+	})
+	if !e.moved {
+		t.Fatal("the samples did not confirm a figure")
+	}
+	figure := e.Figure()
+	e.Restart(2.0, 0.2, false) // A slower reading no longer lowers a confirmed start.
+	if e.start != 2.4 || e.Figure() != figure {
+		t.Errorf("a slower probe moved a confirmed start to %v and its figure to %v, want %v and %v", e.start, e.Figure(), 2.4, figure)
+	}
 }
 
-func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScore(t *testing.T) {
+func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScoreOnceJobsConfirm(t *testing.T) {
 	var log bytes.Buffer
 	kernel := &fakeKernel{cpus: 3, bound: boundCPUSet, probe: 1.03} // Probed first beside another tenant's load.
 	w := probedWorker(kernel, &log)
@@ -162,8 +174,22 @@ func TestAnIdleWorkerProbesAgainAtMostHourlyAndKeepsTheLowestScore(t *testing.T)
 	if w.capacity.estimator.Figure() <= before {
 		t.Errorf("the figure did not rise from %v", before)
 	}
-	kernel.probe = 0.9 // A later reading beside load is not kept.
+	// A start no job has confirmed follows the newest idle reading, slower or faster: on a shared node the
+	// slower reading is what the CPUs held together, not only a CPU's speed.
+	kernel.probe = 0.9
 	w.reprobe(t.Context(), start.Add(4*time.Hour), notExtracting)
+	if w.capacity.probed != 0.9 {
+		t.Fatalf("an unconfirmed start kept %v, want the slower reading 0.9", w.capacity.probed)
+	}
+	wantNear(t, "the lowered figure", w.capacity.estimator.Figure(), 3*probeReference/0.9, 1e-9)
+	kernel.probe = 0.65
+	w.reprobe(t.Context(), start.Add(5*time.Hour), notExtracting)
+	if w.capacity.probed != 0.65 {
+		t.Fatalf("a faster idle reading was not kept: %v", w.capacity.probed)
+	}
+	w.capacity.estimator.settled = true // Clean job samples have since confirmed the figure.
+	kernel.probe = 0.9                  // A later reading beside load is not kept.
+	w.reprobe(t.Context(), start.Add(7*time.Hour), notExtracting)
 	if w.capacity.probed != 0.65 || !strings.Contains(log.String(), "transcode capacity probed") {
 		t.Errorf("kept %v, want 0.65, and each probe logged: %s", w.capacity.probed, log.String())
 	}

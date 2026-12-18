@@ -16,9 +16,8 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
-// playTo asks the api at base to play, so a Play can be served by a replica
-// whose database is held or delayed apart from the one serving reports.
-func playTo(t *testing.T, base, credential string, request map[string]any) playback {
+// playAt asks the api at base to play and is its answer, whatever the status.
+func playAt(t *testing.T, base, credential string, request map[string]any) answer {
 	t.Helper()
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -30,7 +29,14 @@ func playTo(t *testing.T, base, credential string, request map[string]any) playb
 	}
 	asked.Header.Set("Content-Type", "application/json")
 	asked.Header.Set("Authorization", "Bearer "+credential)
-	got := do(t, asked)
+	return do(t, asked)
+}
+
+// playTo asks the api at base to play, so a Play can be served by a replica
+// whose database is held or delayed apart from the one serving reports.
+func playTo(t *testing.T, base, credential string, request map[string]any) playback {
+	t.Helper()
+	got := playAt(t, base, credential, request)
 	if got.status != http.StatusCreated {
 		t.Fatalf("Play: %d %s, want 201", got.status, got.body)
 	}

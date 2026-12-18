@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/config"
 	"jellyscale/internal/db"
 	"jellyscale/internal/library"
 	"jellyscale/internal/store"
@@ -27,6 +28,9 @@ const removeBound = 5 * time.Second
 // runWorker starts the worker role, which scans the films locations and makes
 // what playbacks convert.
 func runWorker(args []string) {
+	if err := makeWorkerNonDumpable(); err != nil {
+		refuse(fmt.Sprintf("Not started: the worker could not be made non-dumpable: %s.", err))
+	}
 	defer reportCrash()
 	clearPostgresEnv()
 
@@ -74,7 +78,7 @@ func runWorker(args []string) {
 	}
 	worker := &transcode.Worker{ID: node.ID, Pool: pool, Sources: &library.Sources{Pool: pool, Made: cfg.Made},
 		Segments: opened[cfg.Made], SegmentsURI: cfg.Made, Hub: hub, Log: slog.Default(), Scratch: scratch, Locations: node.Films,
-		MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
+		Budget: cfg.MadeBudget, MemoryBudget: cfg.WorkerMemory, ScratchBudget: cfg.WorkerScratch, Cores: cfg.WorkerCores, GPU: gpu,
 		Media: func(name string) (store.Store, error) {
 			files, ok := opened[name]
 			if !ok {
@@ -82,7 +86,14 @@ func runWorker(args []string) {
 			}
 			return files, nil
 		}}
-	serveMetrics(ctx, cfg, pool, append(append(store.Collectors(), transcode.Collectors()...), worker)...)
+	if worker.Prepare = cfg.Prepared(); len(worker.Prepare) > 0 {
+		slog.Info("4K and HDR films are prepared ahead as 1080p SDR renditions", "locations", worker.Prepare, "budget_mib", cfg.MadeBudget>>20)
+	}
+	enricher := &collection.Enricher{
+		Pool: pool, Made: opened[cfg.Made], MadeLocation: cfg.Made,
+		Key: config.TMDBKey(), Log: slog.Default(),
+	}
+	serveMetrics(ctx, cfg, pool, append(append(append(store.Collectors(), transcode.Collectors()...), worker), enricher)...)
 
 	queued, err := collection.RequestAtStart(ctx, pool)
 	if err != nil {
@@ -108,9 +119,15 @@ func runWorker(args []string) {
 		defer close(making)
 		runMaking(ctx, node, hub, worker)
 	}()
+	enriching := make(chan struct{})
+	go func() {
+		defer close(enriching)
+		enricher.Run(ctx)
+	}()
 	scanner.Run(ctx)
 	<-reading
 	<-making
+	<-enriching
 
 	leaving, cancel := context.WithTimeout(context.Background(), removeBound)
 	defer cancel()

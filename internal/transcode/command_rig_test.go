@@ -13,16 +13,15 @@ import (
 )
 
 // This rig runs Command against stand-ins for ffprobe and ffmpeg, which answer
-// from the environment and log what they were asked, so the arguments Command
-// builds are tested with the probes' answers held fixed and with no ffmpeg or
-// ffprobe installed: the unit tier needs neither.
+// from values written into their scripts and log what they were asked, so the
+// arguments Command builds are tested with the probes' answers held fixed and
+// with no ffmpeg or ffprobe installed: the unit tier needs neither.
 //
 // A stand-in answers like the real one for the one thing Command asks of it:
 // ffprobe for the timing (start_time and r_frame_rate), ffprobe for the film's
 // first keyframe (a Matroska film's, at its start), ffprobe for the packets from
 // a time on (the first frame), and ffmpeg for the audio grid (framecrc).
-const probeShim = `#!/bin/sh
-case "$0" in
+const probeShim = `case "$0" in
 *ffprobe)
 	case " $* " in
 	*format=format_name*)
@@ -77,19 +76,10 @@ type probes struct {
 func (p probes) shim(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
-	for _, name := range []string{"ffprobe", "ffmpeg"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(probeShim), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	log := filepath.Join(t.TempDir(), "log")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SHIM_LOG", log)
-	t.Setenv("SHIM_START", p.start)
-	t.Setenv("SHIM_FPS", p.fps)
-	t.Setenv("SHIM_FIRST", p.first)
-	t.Setenv("SHIM_FIRST_LATER", p.later)
-	t.Setenv("SHIM_GRID", p.grid)
+	values := map[string]string{
+		"SHIM_LOG": log, "SHIM_START": p.start, "SHIM_FPS": p.fps, "SHIM_FIRST": p.first, "SHIM_FIRST_LATER": p.later, "SHIM_GRID": p.grid,
+	}
 	for name, set := range map[string]string{
 		"SHIM_TIMING_FAILS": "timing", "SHIM_FRAME_FAILS": "frame", "SHIM_GRID_FAILS": "grid",
 		"SHIM_NO_STREAM": "nostream", "SHIM_NO_FRAME": "noframe", "SHIM_NO_PACKET": "nopacket",
@@ -98,9 +88,24 @@ func (p probes) shim(t *testing.T) string {
 		if p.fail == set {
 			v = "1"
 		}
-		t.Setenv(name, v)
+		values[name] = v
 	}
+	script := "#!/bin/sh\n"
+	for name, value := range values {
+		script += name + "=" + shellQuote(value) + "\n"
+	}
+	script += probeShim
+	for _, name := range []string{"ffprobe", "ffmpeg"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // asked is the probes Command started, one line each, in order.

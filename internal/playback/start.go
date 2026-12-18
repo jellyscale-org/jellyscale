@@ -21,10 +21,11 @@ import (
 	"jellyscale/internal/spec"
 )
 
-// Who starts a playback: People's device and profile.
+// Who starts a playback: People's device and profile, and the account both belong to.
 type Who struct {
 	DeviceID  string
 	ProfileID string
+	AccountID string
 }
 
 // Request is a Play, for a title Finding has found for the viewer.
@@ -34,6 +35,10 @@ type Request struct {
 	Versions                      []collection.Version
 	VersionID                     string // "" when none was named.
 	AudioTrackID, SubtitleTrackID *string
+	// RenditionID is an exact rendition id from getTitlePlayability for this
+	// version and device. When set, Play delivers that rendition or refuses;
+	// it never substitutes another.
+	RenditionID *string
 	// PreferredAudioLanguage, PreferredSubtitleLanguage are soft hints from
 	// the app, never picks: an unmet one leaves Play exactly as it was.
 	PreferredAudioLanguage, PreferredSubtitleLanguage string
@@ -69,6 +74,8 @@ type Started struct {
 	Audio                                         []TrackSent
 	Subtitles                                     []TrackSent
 	SelectedAudioTrackID, SelectedSubtitleTrackID string
+	// Rendition is the picture quality this playback actually delivers.
+	Rendition Rendition
 }
 
 // SoundSent is how the sound reaches the player: as it is or converted, and
@@ -182,12 +189,13 @@ type candidate struct {
 	shown      string
 	conversion *conversion
 	picks      trackPicks
+	rendition  *Rendition // The explicit rendition asked for, when one was.
 	webVTT     *int
 	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
-var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DataCapNotMet, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
+var refusalOrder = []Refusal{NotReady, MachinesBusy, CannotConvertNow, MachinesTooSlow, DataCapNotMet, RenditionUnavailable, DeviceCannotPlay, CannotPlayYet, FilmGone, FilmUnreadable, TrackUnavailable}
 
 // Start chooses the version that plays, records the playback and answers how it
 // plays. A refused Play leaves nothing behind but its line in the operator's log
@@ -205,7 +213,9 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	if err != nil {
 		return Started{}, err
 	}
-	chosen, started, delivery, err := service.chooseAndStart(ctx, who, request, &all)
+	join := service.newJoinBudget()
+	defer join.stop()
+	chosen, started, delivery, err := service.chooseAndStart(ctx, who, request, &all, join)
 	if err != nil {
 		return Started{}, err
 	}
@@ -272,7 +282,20 @@ func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string
 func (service *Service) candidates(ctx context.Context, who Who, request Request, copies []collection.Copy, checking []string) ([]candidate, error) {
 	var all []candidate
 	for _, version := range request.Versions {
+		if request.VersionID != "" && request.hasPicks() && !strings.EqualFold(version.ID, request.VersionID) {
+			continue
+		}
 		each := assess(request, version, copies)
+		if request.RenditionID != nil {
+			if err := service.withRendition(ctx, who, request, &each); err != nil {
+				return nil, err
+			}
+			if each.refusal == "" && request.MaxBitrate == 0 {
+				softPicks(request, &each)
+			}
+			all = append(all, each)
+			continue
+		}
 		if each.refusal == "" && request.MaxBitrate == 0 {
 			softPicks(request, &each)
 		}
@@ -289,7 +312,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				return nil, err
 			}
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0)
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, false, false)
 				if err != nil {
 					return nil, err
 				}
@@ -305,7 +328,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 		}
 		all = append(all, each)
 	}
-	if request.hasTrackPicks() && request.VersionID == "" {
+	if request.hasPicks() && request.VersionID == "" {
 		return all, nil
 	}
 	for _, id := range checking {
@@ -335,7 +358,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		each.refusal, each.cause = DataCapNotMet, capTooLow
 		return nil
 	}
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height)
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, true, false)
 	if err != nil {
 		return err
 	}
@@ -396,6 +419,9 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 		each.refusal = TrackUnavailable
 		return each
 	}
+	if request.RenditionID != nil {
+		return each
+	}
 	device := request.Device
 	played, _ := defaultAudio(version)
 	shown, plays := device.playsAsItIs(version, each.copy, each.picks.audio)
@@ -410,11 +436,132 @@ func assess(request Request, version collection.Version, copies []collection.Cop
 	return each
 }
 
+// withRendition delivers the explicit rendition requested for one candidate,
+// or refuses RenditionUnavailable without trying any other rendition. The
+// rendition must be one getTitlePlayability publishes for this version and
+// device, and the chosen delivery must be the same quality the rendition names.
+func (service *Service) withRendition(ctx context.Context, who Who, request Request, each *candidate) error {
+	if each.refusal != "" {
+		return nil
+	}
+	chosen := findRendition(renditionsFor(request.Device, each.version, each.copy), *request.RenditionID)
+	if chosen == nil {
+		each.refusal = RenditionUnavailable
+		return nil
+	}
+	each.rendition = chosen
+	if request.MaxBitrate > 0 {
+		return service.cappedRendition(ctx, who, request, each)
+	}
+	if chosen.ID == originalRenditionID {
+		return service.originalRendition(ctx, request, each)
+	}
+	return service.reencodedRendition(ctx, who, request, each)
+}
+
+// originalRendition delivers the film's own picture, as the file or with its
+// picture copied over HLS. It never falls back to a re-encode.
+func (service *Service) originalRendition(ctx context.Context, request Request, each *candidate) error {
+	device := request.Device
+	played, _ := defaultAudio(each.version)
+	shown, plays := device.playsAsItIs(each.version, each.copy, each.picks.audio)
+	audioPlayable := each.picks.audio.ID == "" || unavailableBecause(device, each.version.ID, each.picks.audio, played.ID) == ""
+	if plays && audioPlayable {
+		each.shown = shown
+		if each.picks.subtitle.ID != "" && unavailableBecause(device, each.version.ID, each.picks.subtitle, played.ID) != "" {
+			each.offerWebVTT()
+		}
+		return nil
+	}
+	converted, err := service.converts(ctx, device, each.version, each.copy, each.picks)
+	if err != nil {
+		return err
+	}
+	if converted == nil {
+		if plays {
+			each.refusal = TrackUnavailable
+			return nil
+		}
+		each.refusal = RenditionUnavailable
+		return nil
+	}
+	each.conversion = converted
+	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
+		!device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
+		each.refusal = TrackUnavailable
+	}
+	each.offerWebVTT()
+	return nil
+}
+
+// reencodedRendition delivers the exact re-encoded box the chosen rendition
+// names, or refuses RenditionUnavailable without trying the film's own picture
+// or another box.
+func (service *Service) reencodedRendition(ctx context.Context, who Who, request Request, each *candidate) error {
+	chosen := each.rendition
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
+		chosen.box.Width, chosen.box.Height, false, true)
+	if err != nil {
+		return err
+	}
+	if converted == nil || converted.picture.Width != chosen.Picture.Width || converted.picture.Height != chosen.Picture.Height {
+		each.refusal = RenditionUnavailable
+		return nil
+	}
+	each.conversion = converted
+	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
+		!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
+		each.refusal = TrackUnavailable
+	}
+	each.offerWebVTT()
+	return nil
+}
+
+// cappedRendition delivers an explicit rendition under the viewer's data cap.
+// The cap always re-encodes: a cap that does not hold the chosen rendition is
+// refused data-cap-not-met, never met by another rendition.
+func (service *Service) cappedRendition(ctx context.Context, who Who, request Request, each *candidate) error {
+	chosen := each.rendition
+	if chosen.ID == originalRenditionID {
+		each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
+		return nil
+	}
+	capWidth, capHeight, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
+	if !ok {
+		each.refusal, each.cause = DataCapNotMet, capTooLow
+		return nil
+	}
+	if !renditionFitsCap(*chosen, capWidth, capHeight) {
+		each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
+		return nil
+	}
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
+		chosen.box.Width, chosen.box.Height, true, true)
+	if err != nil {
+		return err
+	}
+	if converted == nil {
+		each.refusal = RenditionUnavailable
+		return nil
+	}
+	if converted.picture.Width != chosen.Picture.Width || converted.picture.Height != chosen.Picture.Height {
+		each.refusal = RenditionUnavailable
+		return nil
+	}
+	each.refusal, each.conversion = "", converted
+	if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+		each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
+	}
+	each.offerWebVTT()
+	return nil
+}
+
 // chooseAndStart picks the version that plays and records its playback (and,
 // for a conversion, reserves its capacity in the same transaction). A candidate
 // that cannot start now records its refusal and cause on its entry in *all so
-// another version can be tried or the operator's log can report why.
-func (service *Service) chooseAndStart(ctx context.Context, who Who, request Request, all *[]candidate) (candidate, Started, string, error) {
+// another version can be tried or the operator's log can report why. join is
+// the one bounded wait shared by every version and every look of this decision.
+func (service *Service) chooseAndStart(ctx context.Context, who Who, request Request, all *[]candidate, join *joinBudget) (candidate, Started, string, error) {
 	candidates := *all
 	var asked *candidate
 	if askedID := request.VersionID; askedID != "" {
@@ -424,12 +571,17 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 		asked = &candidates[at]
 		if asked.refusal == "" {
-			started, delivery, ok, err := service.commitCandidate(ctx, who, request, asked, nil, all)
+			started, delivery, ok, err := service.commitCandidate(ctx, who, request, asked, nil, all, join)
 			if err != nil || ok {
 				return *asked, started, delivery, err
 			}
 		}
-		if request.hasTrackPicks() {
+		// A truthful joining refusal already spent this request's time. Running
+		// another candidate on an expired context would answer unavailable.
+		if ctx.Err() != nil && asked.refusal == MachinesBusy {
+			return candidate{}, Started{}, "", MachinesBusy
+		}
+		if request.hasPicks() {
 			return candidate{}, Started{}, "", asked.refusal
 		}
 	}
@@ -444,7 +596,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 	}
 	if plain != nil {
-		started, delivery, _, err := service.commitCandidate(ctx, who, request, plain, askedInfo, all)
+		started, delivery, _, err := service.commitCandidate(ctx, who, request, plain, askedInfo, all, join)
 		return *plain, started, delivery, err
 	}
 	order := make([]int, 0, len(candidates))
@@ -455,9 +607,12 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 	}
 	slices.SortStableFunc(order, func(left, right int) int { return pixels(candidates[right]) - pixels(candidates[left]) })
 	for _, index := range order {
-		started, delivery, ok, err := service.commitCandidate(ctx, who, request, &candidates[index], askedInfo, all)
+		started, delivery, ok, err := service.commitCandidate(ctx, who, request, &candidates[index], askedInfo, all, join)
 		if err != nil || ok {
 			return candidates[index], started, delivery, err
+		}
+		if ctx.Err() != nil && candidates[index].refusal == MachinesBusy {
+			return candidate{}, Started{}, "", MachinesBusy
 		}
 	}
 	if asked != nil {
@@ -478,7 +633,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 // the same transaction when each needs conversion. It returns ok=false when the
 // conversion was refused for capacity or worker state, with each.refusal and
 // each.cause populated so the caller can try another version or refuse Play.
-func (service *Service) commitCandidate(ctx context.Context, who Who, request Request, each *candidate, asked *Chosen, all *[]candidate) (Started, string, bool, error) {
+func (service *Service) commitCandidate(ctx context.Context, who Who, request Request, each *candidate, asked *Chosen, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
 	start, err := service.startFor(ctx, who, request, *each)
 	if err != nil {
 		return Started{}, "", false, err
@@ -495,30 +650,42 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 			return Started{}, "", false, CannotConvertNow
 		}
 	}
-	started := answer(request, *each, asked, start)
 	playbackID := uuid.NewString()
 	secret, hash, err := newSecret()
 	if err != nil {
 		return Started{}, "", false, err
 	}
-	plan, err := json.Marshal(planOf(*each, started))
-	if err != nil {
-		return Started{}, "", false, err
-	}
 	var evicted []evictedPlayback
-	insertPlayback := func(tx pgx.Tx) error {
-		var err error
+	var started Started
+	// The plan and answer are built from the conversion that actually won admission: a prepared candidate may fall
+	// back to the live one on a slow worker, and neither the stored plan nor how may describe the other.
+	insertPlayback := func(tx pgx.Tx, final *conversion) error {
+		chosen := *each
+		chosen.conversion = final
+		started = answer(request, chosen, asked, start)
+		started.Secret = secret
+		plan, err := json.Marshal(planOf(chosen, started))
+		if err != nil {
+			return err
+		}
+		if err := service.checkAccountLimit(ctx, tx, who.AccountID); err != nil {
+			return err
+		}
 		evicted, err = service.makeRoom(ctx, tx, who.DeviceID)
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, length_ms)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
-			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, each.version.LengthMs).Scan(&started.ID)
+		if err := tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_position_ms, length_ms)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
+			playbackID, hash, who.DeviceID, who.ProfileID, request.TitleID, each.version.ID, plan, each.copy.StartMs, start, start, each.version.LengthMs).Scan(&started.ID); err != nil {
+			return err
+		}
+		// The operator's log reads the candidate afterwards: let it name the spec that was actually reserved.
+		each.conversion = final
+		return nil
 	}
-	started.Secret = secret
 	if each.conversion == nil {
-		err = pgx.BeginFunc(ctx, service.Pool, insertPlayback)
+		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return insertPlayback(tx, nil) })
 		if err == nil {
 			for _, old := range evicted {
 				service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
@@ -526,7 +693,7 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback)
+	delivery, refusal, why, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback, join)
 	if err != nil {
 		return Started{}, "", false, err
 	}
@@ -566,6 +733,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	if chosen.conversion == nil {
 		started.Extension, started.MimeType = fileType(chosen.copy)
 		started.Audio, started.Subtitles = tracksSent(request.Device, chosen.version, chosen.picks.subtitle.ID, chosen.webVTT != nil)
+		started.Rendition = renditionOfStarted(started)
 		return started
 	}
 	converted := chosen.conversion
@@ -583,6 +751,7 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	}
 	started.Sound, started.Why = converted.sound, converted.why
 	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
+	started.Rendition = renditionOfStarted(started)
 	return started
 }
 

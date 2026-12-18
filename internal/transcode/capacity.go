@@ -21,7 +21,10 @@ import (
 // free. A helper needs only a share of its cores, but all of its memory: its
 // ffmpeg holds the whole frame and filter state. A queued job that fits on one worker counts on the worker with the most
 // cores free; a queued shareable job that fits only on a pair reserves its
-// 0.65 share once on each of the two workers it will use.
+// 0.65 share once on each of the two workers it will use. An unreserved job
+// no worker could claim reserves no share; a reserved job reserves its pair
+// (preemptible helpers blocking it are cancelled at promotion), or a lone
+// host share where a blocker it counts leaves no pair.
 const (
 	// copyBound is how many copies one worker holds, whatever they cost: a copy
 	// takes almost no cores but still reads, remuxes and writes a stream.
@@ -98,6 +101,9 @@ type capJob struct {
 	// media request to promote it; workers do not claim it yet, and must not
 	// spend the room it holds.
 	Reserved bool
+	// Prepare: a helper that makes a prepared rendition, which no viewer waits on. It never needs more than a whole
+	// worker, so a worker too small to keep it at real time still makes it, slower, when it has nothing else to do.
+	Prepare bool
 }
 
 // costFor is what the job costs on this worker. A job whose profile this worker
@@ -164,7 +170,7 @@ func readCapacity(ctx context.Context, q interface {
 			COALESCE(spec->>'Recode', '') <> '',
 			EXISTS (SELECT 1 FROM transcode_viewers w WHERE w.spec_hash = transcode_jobs.spec_hash AND NOT w.stopped
 				AND w.last_seen_at > now() - make_interval(secs => $5) AND NOT (w.user_id::text = $3 AND w.device_id = $4) AND w.play_session_id <> $6),
-			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved)
+			memory, scratch, COALESCE(spec->>'GPUDecode', ''), (state = 'queued' AND reserved), prepare
 		FROM transcode_jobs WHERE output_version = $1
 			AND (`+queuedLiveSQL("", "$2", "$7")+`
 				OR (state = 'running' AND lease_expires_at > now()))
@@ -179,7 +185,7 @@ func readCapacity(ctx context.Context, q interface {
 		var cost *float64
 		var spec []byte
 		var gpuProfile string
-		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved); err != nil {
+		if err := rows.Scan(&job.ID, &job.Worker, &job.Helper, &job.Start, &job.Next, &job.Spec, &job.Own, &job.Copy, &cost, &spec, &job.Whole, &job.Watched, &job.Memory, &job.Scratch, &gpuProfile, &job.Reserved, &job.Prepare); err != nil {
 			return nil, nil, err
 		}
 		if job.Cost, err = costOf(cost, spec); err != nil {
@@ -203,9 +209,10 @@ func readCapacity(ctx context.Context, q interface {
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	// A helper of a play that runs on more than one worker needs only its share free.
+	// A helper of a play that runs on more than one worker needs only its share free. A prepare job is no share of
+	// a play: it holds its whole worker (need).
 	for i, j := range jobs {
-		jobs[i].Share = j.Helper && sharedSpec(nodes, jobs, j.Spec, j.Cost)
+		jobs[i].Share = j.Helper && !j.Prepare && sharedSpec(nodes, jobs, j.Spec, j.Cost)
 	}
 	return nodes, jobs, keepHelpers(ctx, q, jobs)
 }
@@ -228,7 +235,7 @@ func keepHelpers(ctx context.Context, q interface {
 	type need struct{ at, end int } // From the segment asked for last to the end of the film made from it.
 	near, read := map[string][]need{}, map[string]bool{}
 	for i, j := range jobs {
-		if !j.Helper || j.Worker == "" {
+		if !j.Helper || j.Prepare || j.Worker == "" {
 			continue
 		}
 		if !read[j.Spec] {
@@ -277,15 +284,19 @@ type ledger struct {
 	cores     map[string]float64
 	free      map[string]float64
 	copies    map[string]int
+	busy      map[string]int
 	noHelpers map[string]bool
 	// memory and scratch are what each worker has free of its budgets.
 	memory, scratch map[string]int64
+	// keepRunning says which running jobs this ledger counts, as newLedger
+	// took them: placeQueued's claim check follows the caller's counting.
+	keepRunning func(capJob) bool
 }
 
 // newLedger takes the running jobs among jobs as held. keep says which count.
 func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
-	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, noHelpers: map[string]bool{},
-		memory: map[string]int64{}, scratch: map[string]int64{}}
+	l := &ledger{nodes: nodes, byID: map[string]capNode{}, cores: map[string]float64{}, free: map[string]float64{}, copies: map[string]int{}, busy: map[string]int{}, noHelpers: map[string]bool{},
+		memory: map[string]int64{}, scratch: map[string]int64{}, keepRunning: keep}
 	for _, n := range nodes {
 		l.byID[n.ID] = n
 		l.cores[n.ID], l.free[n.ID], l.noHelpers[n.ID] = n.Cores, n.Cores, n.NoHelpers
@@ -300,8 +311,13 @@ func newLedger(nodes []capNode, jobs []capJob, keep func(capJob) bool) *ledger {
 }
 
 // need is the cores a worker must have free to take the job, at that worker's
-// price: a shareable job asks for its share.
+// price: a shareable job asks for its share, and a prepare job holds the whole
+// worker (it runs only on an idle worker and gives way when any viewer's job
+// needs the worker).
 func (l *ledger) need(worker string, job capJob) float64 {
+	if job.Prepare {
+		return l.cores[worker]
+	}
 	cost := job.costFor(l.byID[worker])
 	if job.Share {
 		return cost * shareFraction
@@ -313,12 +329,16 @@ func (l *ledger) take(worker string, job capJob) {
 	l.free[worker] -= l.need(worker, job)
 	l.memory[worker] -= job.Memory
 	l.scratch[worker] -= job.Scratch
+	l.busy[worker]++
 	if job.Copy {
 		l.copies[worker]++
 	}
 }
 
 func (l *ledger) fits(worker string, job capJob) bool {
+	if job.Prepare && (l.busy[worker] > 0 || l.cores[worker] <= 0) {
+		return false
+	}
 	// The viewer's job of a shared play asks for the helpers, so it runs where they are asked for.
 	if job.Share && !job.Helper && l.noHelpers[worker] {
 		return false
@@ -351,13 +371,27 @@ func (l *ledger) placeOff(job capJob, barred map[string]bool) (string, bool) {
 
 // placeQueued counts the queued jobs that keep says count, oldest first. A
 // queued shareable job that needs a pair reserves its share once on each of the
-// two workers it will use, so a newcomer sees both shares taken.
+// two workers it will use, so a newcomer sees both shares taken. An
+// unreserved job no worker could claim now (its pair blocked by the jobs
+// running) reserves no helper share, so it cannot refuse a play that fits
+// the free room; a reserved job reserves its pair — or its lone host share
+// where a blocker this ledger counts leaves no pair — because the
+// preemptible helpers blocking it are cancelled when its first media
+// request promotes it.
 func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 	for _, job := range jobs {
 		if job.Worker != "" || !keep(job) {
 			continue
 		}
 		if _, ok := l.place(job); !ok && job.shareable() && !job.Helper {
+			// A reserved job is already a Play's promise: it reserves its
+			// pair, or a lone host share where a blocker this ledger counts
+			// leaves no pair, regardless of the preemptible helpers beside
+			// it. An unreserved job only reserves when a worker could claim
+			// it now.
+			if !job.Reserved && !l.claimable(jobs, job) {
+				continue
+			}
 			job.Share = true
 			if host, partner, ok := l.pair(job); ok {
 				helper := job
@@ -366,9 +400,89 @@ func (l *ledger) placeQueued(jobs []capJob, keep func(capJob) bool) {
 				l.take(partner, helper)
 				continue
 			}
-			l.place(job)
+			// No pair on this ledger. Count a lone share for a reserved
+			// job, whose host room promotion depends on, and for a play
+			// already running shared: a distinct worker holds a same-spec
+			// helper this ledger counts, which the claim rule excludes
+			// beside the host, so the host can still claim its share.
+			// An unreserved job with neither only blocks free room.
+			if host := l.shareHost(job); host != "" && (job.Reserved || l.countsSameSpecHelper(jobs, job, host)) {
+				l.take(host, job)
+			}
 		}
 	}
+}
+
+// claimable says whether some worker could claim the unreserved queued job,
+// counted as the claim rule counts the running jobs (mayClaim's others
+// ledger): this ledger's counting for viewer jobs, and helpers of the job's
+// own spec excluded. One ledger and one scan of the workers: no recursion
+// through the claim rule.
+func (l *ledger) claimable(jobs []capJob, queued capJob) bool {
+	claim := newLedger(l.nodes, jobs, func(j capJob) bool { return l.countsForClaim(j, queued) })
+	share := queued
+	share.Share = true
+	helper := share
+	helper.Helper = true
+	hosts, partners := 0, 0
+	hostID, partnerID := "", ""
+	for _, n := range l.nodes {
+		if claim.fits(n.ID, queued) {
+			return true // A worker holds it alone.
+		}
+		if claim.fits(n.ID, helper) {
+			partners++
+			partnerID = n.ID
+		}
+		if !n.NoHelpers && claim.fits(n.ID, share) {
+			hosts++
+			hostID = n.ID
+		}
+	}
+	if hosts == 0 || partners == 0 {
+		return false
+	}
+	// A host and a partner on distinct workers: with two of either, one is
+	// beside the other; with one of each, they must not be the same worker.
+	return hosts > 1 || partners > 1 || hostID != partnerID
+}
+
+// countsForClaim says whether a running job counts against the unreserved
+// queued job being claimed: helpers of the job's own spec never count
+// (mayClaim's others excludes them), every other helper counts (Prepare jobs
+// included), and a viewer's job counts as this ledger counts it, so the
+// asker's own jobs stay out beside it.
+func (l *ledger) countsForClaim(j capJob, queued capJob) bool {
+	if j.Worker == "" {
+		return false
+	}
+	if j.Helper {
+		return j.Spec != queued.Spec
+	}
+	return l.keepRunning(j)
+}
+
+// shareHost is the worker place would take the share job on, without
+// taking it: the one holding it with the most cores free.
+func (l *ledger) shareHost(job capJob) string {
+	best := ""
+	for _, n := range l.nodes {
+		if l.fits(n.ID, job) && (best == "" || l.free[n.ID] > l.free[best]) {
+			best = n.ID
+		}
+	}
+	return best
+}
+
+// countsSameSpecHelper says whether a worker other than host runs a helper
+// of the queued job's spec that this ledger counts.
+func (l *ledger) countsSameSpecHelper(jobs []capJob, queued capJob, host string) bool {
+	for _, j := range jobs {
+		if j.Worker != "" && j.Worker != host && j.Helper && j.Spec == queued.Spec && l.keepRunning(j) {
+			return true
+		}
+	}
+	return false
 }
 
 // viewerJobs are the jobs a viewer's new one waits behind: other viewers' jobs,
@@ -483,6 +597,9 @@ type Admission struct {
 	// JobID is the live or newly reserved job's ID when Delivery is
 	// DeliveryInProgress or DeliveryNew.
 	JobID int64
+	// Joining says this refusal has no placement now but capacity is known to
+	// be joining, so a bounded wait may change the answer.
+	Joining bool
 }
 
 // Machine is one worker's capacity now and what it started from, in reference cores.
@@ -598,12 +715,20 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	}
 	helpersByWorker := map[string][]capJob{}
 	for _, held := range jobs {
-		if held.Worker != "" && held.Helper && !held.Kept && (held.Spec != job.Spec || stuck) {
+		if held.Worker != "" && held.Helper && !held.Kept && (held.Spec != job.Spec || held.Prepare || stuck) {
 			helpersByWorker[held.Worker] = append(helpersByWorker[held.Worker], held)
 		}
 	}
 	for id, helpers := range helpersByWorker {
-		slices.SortFunc(helpers, func(a, b capJob) int { return cmp.Or(cmp.Compare(b.Start, a.Start), cmp.Compare(b.ID, a.ID)) })
+		slices.SortFunc(helpers, func(a, b capJob) int {
+			if a.Prepare != b.Prepare {
+				if a.Prepare {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Or(cmp.Compare(b.Start, a.Start), cmp.Compare(b.ID, a.ID))
+		})
 		helpersByWorker[id] = helpers
 	}
 	plan := func(n capNode, target capJob) (stop []int64, ok bool) {

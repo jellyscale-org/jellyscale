@@ -1,0 +1,244 @@
+package transcode
+
+import (
+	"context"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"jellyscale/internal/collection"
+	"jellyscale/internal/media"
+	playback "jellyscale/internal/spec"
+)
+
+// copyOf is a checked copy of a version whose picture is the one given, with one stereo AAC track.
+func copyOf(picture media.Picture) collection.Copy {
+	picture.Index, picture.FrameRate = 0, 24
+	return collection.Copy{ID: "0b7a1c2d-0000-4000-8000-000000000001", VersionID: "0b7a1c2d-0000-4000-8000-000000000002",
+		Token: "etag-1", Size: 4 << 30, Container: "matroska",
+		Reading: media.Reading{Picture: &picture, Tracks: []media.Track{{Index: 1, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, Default: true}}}}
+}
+
+var (
+	uhdHDR  = media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "smpte2084"}
+	uhdSDR  = media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10}
+	hdHDR   = media.Picture{Codec: "hevc", Width: 1920, Height: 1080, BitDepth: 10, Transfer: "smpte2084"}
+	hdSDR   = media.Picture{Codec: "h264", Width: 1920, Height: 1080, BitDepth: 8}
+	dvAlone = media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "smpte2084",
+		DolbyVision: &media.DolbyVision{Profile: 5, Compatibility: 0}}
+)
+
+const tenMinutes = 10 * 60 * 1000 * 10_000
+
+// Only a 4K or HDR version is prepared, as a 1080p SDR H.264 rendition; a version already at 1080p in standard
+// range, a Dolby Vision picture with no base layer of its own and a length the reading did not measure are not.
+func TestOnly4KAndHDRVersionsArePrepared(t *testing.T) {
+	for name, c := range map[string]struct {
+		picture  media.Picture
+		measured bool
+		want     bool
+	}{
+		"4K HDR":            {uhdHDR, true, true},
+		"4K SDR":            {uhdSDR, true, true},
+		"1080p HDR":         {hdHDR, true, true},
+		"1080p SDR":         {hdSDR, true, false},
+		"Dolby Vision only": {dvAlone, true, false},
+		"length estimated":  {uhdHDR, false, false},
+	} {
+		made, ok := PreparedSpec("0b7a1c2d-0000-4000-8000-000000000002", copyOf(c.picture), tenMinutes, c.measured)
+		if ok != c.want {
+			t.Errorf("%s: prepared %v, want %v (%+v)", name, ok, c.want, made)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if !made.Prepared || made.Copy || made.Width > 1920 || made.Height > 1080 || made.Level <= 0 || made.LengthMs != 10*60*1000 {
+			t.Errorf("%s: the rendition is not a 1080p re-encode of the film's length: %+v", name, made)
+		}
+		if (c.picture.Transfer != "") != (made.ToneMap != "") {
+			t.Errorf("%s: tone map %q for a picture of transfer %q", name, made.ToneMap, c.picture.Transfer)
+		}
+	}
+}
+
+// The rendition's hash names the file's version, so a changed file's rendition is another one, and it is never the
+// hash of a live re-encode of the same picture, whose bytes differ. Its length is no part of it.
+func TestAPreparedRenditionsHashNamesTheFileAndIsItsOwn(t *testing.T) {
+	made, _ := PreparedSpec("v", copyOf(uhdHDR), tenMinutes, true)
+	longer, _ := PreparedSpec("v", copyOf(uhdHDR), 2*tenMinutes, true)
+	changed := copyOf(uhdHDR)
+	changed.Token = "etag-2"
+	other, _ := PreparedSpec("v", changed, tenMinutes, true)
+	live := made
+	live.Prepared = false
+	if made.Hash() != longer.Hash() {
+		t.Errorf("the length changed the hash")
+	}
+	if made.Hash() == other.Hash() {
+		t.Errorf("a changed file has the same rendition")
+	}
+	if made.Hash() == live.Hash() {
+		t.Errorf("the rendition shares a live re-encode's hash")
+	}
+}
+
+// A prepared rendition is encoded with the slower preset and lower CRF its picture was measured at; a live re-encode
+// of the same picture keeps veryfast at CRF 23.
+func TestAPreparedRenditionTakesItsPresetAndCRF(t *testing.T) {
+	atZero.shim(t)
+	made, _ := PreparedSpec("v", copyOf(uhdHDR), tenMinutes, true)
+	live := made
+	live.Prepared = false
+	for _, c := range []struct {
+		spec        playback.Spec
+		preset, crf string
+	}{{made, playback.PreparedPreset, playback.PreparedCRF}, {live, "veryfast", "23"}} {
+		cmd, err := callCommand(context.Background(), "/media/film.mkv", c.spec, 0, t.TempDir(), "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := option(cmd.Args, "-preset"); got != c.preset {
+			t.Errorf("prepared %v: preset %q, want %q", c.spec.Prepared, got, c.preset)
+		}
+		if got := option(cmd.Args, "-crf"); got != c.crf {
+			t.Errorf("prepared %v: crf %q, want %q", c.spec.Prepared, got, c.crf)
+		}
+	}
+	if made.Cost() <= live.Cost() {
+		t.Errorf("the slower preset costs %v, no more than veryfast's %v", made.Cost(), live.Cost())
+	}
+}
+
+// A prepare job never needs more than a whole worker, so a worker that is free makes it, however small; it never
+// fits beside a job the worker runs, and a viewer's job needs what it costs.
+func TestAPrepareJobNeedsAtMostAWholeWorker(t *testing.T) {
+	made, _ := PreparedSpec("v", copyOf(uhdHDR), tenMinutes, true)
+	prepare := capJob{Cost: made.Cost(), Helper: true, Prepare: true}
+	viewer := capJob{Cost: made.Cost()}
+	if made.Cost() <= 2 {
+		t.Fatalf("the rendition costs %v: the test needs one that costs more than the worker has", made.Cost())
+	}
+	l := newLedger([]capNode{{ID: "w", Cores: 2, Start: 2}}, nil, func(capJob) bool { return true })
+	if l.fits("w", viewer) {
+		t.Errorf("a viewer's job of %v cores fits on 2", viewer.Cost)
+	}
+	if !l.fits("w", prepare) {
+		t.Errorf("a prepare job does not fit on a free worker")
+	}
+	busy := newLedger([]capNode{{ID: "w", Cores: 2, Start: 2}}, []capJob{{Worker: "w", Cost: 0.5}}, func(capJob) bool { return true })
+	if busy.fits("w", prepare) {
+		t.Errorf("a prepare job fits beside a running job")
+	}
+	// Even on a large worker with plenty of free cores beside a cheap viewer job, a prepare job requires an idle worker.
+	largeNodes := []capNode{{ID: "big", Cores: 8, Start: 8}}
+	largeBusy := newLedger(largeNodes, []capJob{{Worker: "big", Cost: playback.CopyCost, Copy: true}}, func(capJob) bool { return true })
+	if largeBusy.fits("big", prepare) {
+		t.Errorf("a prepare job fits on an 8-core worker running a copy")
+	}
+	w := &Worker{ID: "big"}
+	// A queued viewer job on a lone idle worker also bars mayClaim from taking a prepare job.
+	queuedJobs := []capJob{{ID: 1, Cost: 0.8}, {ID: 2, Cost: made.Cost(), Helper: true, Prepare: true}}
+	idleMine := newLedger(largeNodes, queuedJobs, func(j capJob) bool { return j.Worker == w.ID })
+	if w.mayClaim(idleMine, largeNodes, queuedJobs, queuedJobs[1]) {
+		t.Errorf("mayClaim took a prepare job on a lone worker while a viewer job was queued")
+	}
+	// With a second idle worker, one holds the queued viewer job and the other may claim the prepare job.
+	twoNodes := []capNode{{ID: "a", Cores: 8, Start: 8}, {ID: "b", Cores: 8, Start: 8}}
+	wb := &Worker{ID: "b"}
+	bMine := newLedger(twoNodes, queuedJobs, func(j capJob) bool { return j.Worker == wb.ID })
+	if !wb.mayClaim(bMine, twoNodes, queuedJobs, queuedJobs[1]) {
+		t.Errorf("mayClaim refused a prepare job on a second idle worker")
+	}
+}
+
+// The rendition's sound is the one Play sends a phone or a browser: a stereo AAC default track as it is, any other
+// converted to stereo AAC.
+func TestARenditionsSoundIsWhatAPhoneIsSent(t *testing.T) {
+	aac := copyOf(uhdHDR)
+	surround := copyOf(uhdHDR)
+	surround.Reading.Tracks = []media.Track{{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, Default: true}}
+	for name, c := range map[string]struct {
+		found collection.Copy
+		copy  string
+	}{"stereo AAC": {aac, "aac"}, "5.1 AC-3": {surround, ""}} {
+		made, ok := PreparedSpec("v", c.found, tenMinutes, true)
+		if !ok {
+			t.Fatalf("%s: not prepared", name)
+		}
+		if made.AudioCopy != c.copy || c.copy == "" && made.AudioBitrate != preparedAudioBitrate {
+			t.Errorf("%s: sound copied %q at %d, want copied %q", name, made.AudioCopy, made.AudioBitrate, c.copy)
+		}
+	}
+}
+
+// A prepared rendition is made for every in-file audio track, with that track's sound as stereo AAC: copied when it
+// is already stereo AAC and converted otherwise. Each track has its own spec hash, and a track the file does not
+// hold has no rendition.
+func TestAPreparedRenditionSoundsLikeEachInFileAudioTrack(t *testing.T) {
+	found := copyOf(uhdHDR)
+	found.Reading.Tracks = []media.Track{
+		{Index: 1, Kind: "audio", Codec: "ac3", Channels: 6, Default: true},
+		{Index: 2, Kind: "audio", Codec: "aac", Profile: "LC", Channels: 2, BitRate: 128_000, Language: "fra"},
+		{Index: 3, Kind: "audio", Codec: "flac", Channels: 6, Language: "deu"},
+		{Index: 4, Kind: "subtitle", Codec: "subrip", Text: true},
+	}
+	if got := preparedAudioIndexes(found); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("prepared audio indexes = %v, want default then every audio track [1 2 3]", got)
+	}
+	defaultRendition, ok := PreparedSpec("v", found, tenMinutes, true)
+	if !ok {
+		t.Fatal("the default track has no rendition")
+	}
+	hashes := map[string]string{}
+	for _, c := range []struct {
+		name      string
+		index     int
+		copyCodec string
+		bitrate   int64
+		want      bool
+	}{
+		{"default 5.1 AC-3", 1, "", preparedAudioBitrate, true},
+		{"stereo AAC French", 2, "aac", 128_000, true},
+		{"5.1 FLAC", 3, "", preparedAudioBitrate, true},
+		{"not an audio track", 4, "", 0, false},
+		{"missing track", 9, "", 0, false},
+	} {
+		made, ok := PreparedSpecForAudio("v", found, tenMinutes, true, c.index)
+		if ok != c.want {
+			t.Errorf("%s: prepared %v, want %v", c.name, ok, c.want)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if made.AudioIndex != c.index || made.AudioCopy != c.copyCodec || made.AudioBitrate != c.bitrate || !made.Prepared {
+			t.Errorf("%s: audio index %d copied %q at %d (prepared %v), want index %d copied %q at %d",
+				c.name, made.AudioIndex, made.AudioCopy, made.AudioBitrate, made.Prepared, c.index, c.copyCodec, c.bitrate)
+		}
+		if other, seen := hashes[made.Hash()]; seen {
+			t.Errorf("%s shares its hash with %s", c.name, other)
+		}
+		hashes[made.Hash()] = c.name
+	}
+	explicitDefault, _ := PreparedSpecForAudio("v", found, tenMinutes, true, 1)
+	if explicitDefault.Hash() != defaultRendition.Hash() {
+		t.Error("the default track's explicit rendition differs from PreparedSpec's default")
+	}
+}
+
+// A prepare job's ffmpeg runs under nice at the lowest priority, with its own arguments unchanged.
+func TestAPrepareJobsFFmpegRunsAtTheLowestPriority(t *testing.T) {
+	cmd := exec.Command("ffmpeg", "-i", "film.mkv", "out.mp4")
+	path := cmd.Path
+	if !lowest(cmd) {
+		t.Fatal("nice was not found")
+	}
+	if want := []string{"nice", "-n", "19", path, "-i", "film.mkv", "out.mp4"}; !slices.Equal(cmd.Args, want) {
+		t.Errorf("arguments %q, want %q", cmd.Args, want)
+	}
+	if filepath.Base(cmd.Path) != "nice" {
+		t.Errorf("runs %s, want nice", cmd.Path)
+	}
+}

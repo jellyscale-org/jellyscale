@@ -33,13 +33,16 @@ type Outage struct {
 	// refusal reports it.
 	opened atomic.Bool
 
-	mu     sync.Mutex
-	log    *slog.Logger
-	away   bool
-	since  time.Time     // When it went away, while it is.
-	total  time.Duration // Time spent away before since.
-	backAt time.Time
-	back   chan struct{} // Closed when Postgres is back; replaced when it goes away.
+	mu         sync.Mutex
+	log        *slog.Logger
+	away       bool
+	since      time.Time     // When it went away, while it is.
+	total      time.Duration // Time spent away before since.
+	last       time.Duration // How long the last completed outage was.
+	outages    uint64        // Times it went away.
+	recoveries uint64        // Times it came back.
+	backAt     time.Time
+	back       chan struct{} // Closed when Postgres is back; replaced when it goes away.
 }
 
 // Of is the outage tracker of a pool made by Open, or nil for any other pool.
@@ -108,6 +111,22 @@ func (tracker *Outage) Total() time.Duration {
 		return tracker.total + time.Since(tracker.since)
 	}
 	return tracker.total
+}
+
+// State reports the outage as metrics read it: whether Postgres is away now,
+// how many outages and recoveries this process saw, total time spent away
+// including the present outage, and how long the last completed outage was.
+func (tracker *Outage) State() (away bool, outages, recoveries uint64, total, last time.Duration) {
+	if tracker == nil {
+		return false, 0, 0, 0, 0
+	}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	total, last = tracker.total, tracker.last
+	if tracker.away {
+		total += time.Since(tracker.since)
+	}
+	return tracker.away, tracker.outages, tracker.recoveries, total, last
 }
 
 // Wait returns once Postgres is not away, or ctx ends.
@@ -186,6 +205,7 @@ func (tracker *Outage) goneAway(err error) {
 		return
 	}
 	tracker.away, tracker.since, tracker.back = true, time.Now(), make(chan struct{})
+	tracker.outages++
 	log := tracker.log
 	tracker.mu.Unlock()
 	if log == nil {
@@ -220,9 +240,11 @@ func (tracker *Outage) watch() {
 	tracker.mu.Lock()
 	tracker.away = false
 	tracker.backAt = time.Now()
-	tracker.total += time.Since(tracker.since)
+	tracker.last = time.Since(tracker.since)
+	tracker.total += tracker.last
+	tracker.recoveries++
 	close(tracker.back)
-	log, away := tracker.log, time.Since(tracker.since)
+	log, away := tracker.log, tracker.last
 	tracker.mu.Unlock()
 	if log == nil {
 		log = slog.Default()

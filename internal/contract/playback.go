@@ -29,24 +29,52 @@ func init() {
 }
 
 type playAnswer struct {
-	ID                      string       `json:"id"`
-	TitleID                 string       `json:"titleId"`
-	VersionID               string       `json:"versionId"`
-	Chosen                  *chosenOne   `json:"chosen"`
-	Delivery                string       `json:"delivery"`
-	Link                    string       `json:"link"`
-	MimeType                string       `json:"mimeType"`
-	LengthMs                int64        `json:"lengthMs"`
-	FileStartMs             int64        `json:"fileStartMs"`
-	StreamStartMs           *int64       `json:"streamStartMs,omitempty"`
-	StartMs                 int64        `json:"startMs"`
-	How                     how          `json:"how"`
-	Audio                   []trackAsked `json:"audio"`
-	Subtitles               []trackAsked `json:"subtitles"`
-	SelectedAudioTrackID    string       `json:"selectedAudioTrackId,omitempty"`
-	SelectedSubtitleTrackID string       `json:"selectedSubtitleTrackId,omitempty"`
-	ReportEveryMs           int64        `json:"reportEveryMs"`
-	EndsAfterSilenceMs      int64        `json:"endsAfterSilenceMs"`
+	ID                      string          `json:"id"`
+	TitleID                 string          `json:"titleId"`
+	VersionID               string          `json:"versionId"`
+	Chosen                  *chosenOne      `json:"chosen"`
+	Delivery                string          `json:"delivery"`
+	Link                    string          `json:"link"`
+	MimeType                string          `json:"mimeType"`
+	LengthMs                int64           `json:"lengthMs"`
+	FileStartMs             int64           `json:"fileStartMs"`
+	StreamStartMs           *int64          `json:"streamStartMs,omitempty"`
+	StartMs                 int64           `json:"startMs"`
+	How                     how             `json:"how"`
+	Audio                   []trackAsked    `json:"audio"`
+	Subtitles               []trackAsked    `json:"subtitles"`
+	SelectedAudioTrackID    string          `json:"selectedAudioTrackId,omitempty"`
+	SelectedSubtitleTrackID string          `json:"selectedSubtitleTrackId,omitempty"`
+	Rendition               renditionAnswer `json:"rendition"`
+	ReportEveryMs           int64           `json:"reportEveryMs"`
+	EndsAfterSilenceMs      int64           `json:"endsAfterSilenceMs"`
+}
+
+// renditionAnswer is one delivered picture quality: an id from
+// getTitlePlayability's renditions, the delivery and the exact picture sent.
+type renditionAnswer struct {
+	ID       string                 `json:"id"`
+	Delivery string                 `json:"delivery"`
+	Picture  renditionPictureAnswer `json:"picture"`
+}
+
+type renditionPictureAnswer struct {
+	Sent       string `json:"sent"`
+	Codec      string `json:"codec"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	HDR        string `json:"hdr"`
+	Shown      string `json:"shown"`
+	FilmCodec  string `json:"filmCodec,omitempty"`
+	FilmWidth  int    `json:"filmWidth,omitempty"`
+	FilmHeight int    `json:"filmHeight,omitempty"`
+}
+
+func renditionOf(rendition playback.Rendition) renditionAnswer {
+	return renditionAnswer{ID: rendition.ID, Delivery: rendition.Delivery,
+		Picture: renditionPictureAnswer{Sent: rendition.Picture.Sent, Codec: rendition.Picture.Codec,
+			Width: rendition.Picture.Width, Height: rendition.Picture.Height, HDR: rendition.Picture.HDR, Shown: rendition.Picture.Shown,
+			FilmCodec: rendition.Picture.FilmCodec, FilmWidth: rendition.Picture.FilmWidth, FilmHeight: rendition.Picture.FilmHeight}}
 }
 
 type chosenOne struct {
@@ -103,6 +131,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		VersionID                 string           `json:"versionId"`
 		AudioTrackID              *string          `json:"audioTrackId"`
 		SubtitleTrackID           *string          `json:"subtitleTrackId"`
+		RenditionID               *string          `json:"renditionId"`
 		PreferredAudioLanguage    *string          `json:"preferredAudioLanguage"`
 		PreferredSubtitleLanguage *string          `json:"preferredSubtitleLanguage"`
 		StartMs                   *int64           `json:"startMs"`
@@ -130,14 +159,12 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 		server.refuse(writer, "invalid-request", "")
 		return
 	}
-	// Firefox reads an MP4's empty edit in the track's timescale, not the
-	// movie's (Mozilla bug 2071559), and plays such a file out of step.
-	body.Device.MisplacesMP4EmptyEdits = strings.Contains(request.UserAgent(), "Firefox/")
+	body.Device.LearnFromUserAgent(request.UserAgent())
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
-		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID},
+		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
 		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
-			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID,
+			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
 			Device: *body.Device, MaxBitrate: maxBitrate})
 	if err != nil {
@@ -188,6 +215,7 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 			Container: partSent{Sent: container}, Why: started.Why},
 		Audio: tracksAsked(started.Audio, folder), Subtitles: tracksAsked(started.Subtitles, folder),
 		SelectedAudioTrackID: started.SelectedAudioTrackID, SelectedSubtitleTrackID: started.SelectedSubtitleTrackID,
+		Rendition:     renditionOf(started.Rendition),
 		ReportEveryMs: playback.ReportEvery.Milliseconds(), EndsAfterSilenceMs: service.Silence.Milliseconds(),
 	}
 	if started.Chosen != nil {

@@ -69,6 +69,24 @@ func TestRestartGPUCostPricesOnlyMeasuredShapes(t *testing.T) {
 	}
 }
 
+// Prepared renditions use a slower preset and lower CRF, so their GPU-decoded
+// prices carry preparedCostFactor just as Cost does (e.g. when a viewer resumes
+// an evicted prepared rendition on a GPU worker).
+func TestPreparedGPUCostIncludesPreparedFactor(t *testing.T) {
+	hdr4K := Spec{SourceCodec: "hevc", SourceHeight: 2160, Width: 1920, Height: 1080, ToneMap: PQ, Prepared: true}
+	if got, want := hdr4K.GPUCost(DecodeHEVC10), 3.6*preparedCostFactor*0.73; !near(got, want) {
+		t.Errorf("prepared 4K HDR GPUCost = %v, want %v", got, want)
+	}
+	if got, want := hdr4K.RestartGPUCost(DecodeHEVC10), 3.6*preparedCostFactor*0.91; !near(got, want) {
+		t.Errorf("prepared 4K HDR RestartGPUCost = %v, want %v", got, want)
+	}
+	withSound := hdr4K
+	withSound.AudioEncode, withSound.AudioEncodeChannels = "aac", 6
+	if got, want := withSound.GPUCost(DecodeHEVC10), 3.6*preparedCostFactor*0.73+0.02; !near(got, want) {
+		t.Errorf("prepared 4K HDR with 5.1 AAC GPUCost = %v, want %v", got, want)
+	}
+}
+
 // Only the stream the job decodes (the first video, ffmpeg's 0:v:0) decides
 // the profile; a proved shape on a later video stream advertises nothing.
 func TestDecodeProfileUsesOnlyTheFirstVideoStream(t *testing.T) {
@@ -77,6 +95,31 @@ func TestDecodeProfileUsesOnlyTheFirstVideoStream(t *testing.T) {
 	source.Streams = append(source.Streams, media.MediaStream{Index: 2, Type: "Video", Codec: "h264", Profile: "High", BitDepth: 8})
 	if got := source.DecodeProfile(); got != "" {
 		t.Errorf("a later video stream advertised %q, want no GPU profile", got)
+	}
+}
+
+// Only the shapes whose GPU decode was proved name a profile; one that is near
+// a proved shape, and a source with no video at all, name none.
+func TestVideoProfileNamesOnlyTheProvedShapes(t *testing.T) {
+	for _, test := range []struct {
+		name, codec, profile string
+		depth                int
+		want                 DecodeProfile
+	}{
+		{"h264 high", "h264", "High", 8, DecodeH264},
+		{"h264 high 10", "h264", "High 10", 10, ""},
+		{"hevc main", "hevc", "Main", 8, DecodeHEVC},
+		{"hevc main 10", "hevc", "Main 10", 10, DecodeHEVC10},
+		{"hevc main 10 at 8 bits", "hevc", "Main 10", 8, ""},
+		{"hevc rext", "hevc", "Rext", 10, ""},
+		{"av1 main", "av1", "Main", 10, ""},
+	} {
+		if got := VideoProfile(Stream{Codec: test.codec, Profile: test.profile, BitDepth: test.depth}); got != test.want {
+			t.Errorf("%s: profile %q, want %q", test.name, got, test.want)
+		}
+	}
+	if got := (Source{}).DecodeProfile(); got != "" {
+		t.Errorf("a source with no video named %q", got)
 	}
 }
 

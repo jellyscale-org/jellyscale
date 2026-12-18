@@ -88,6 +88,8 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 		{"a wait inside the request ran out", "", nil, fmt.Errorf("reading copies at db.internal.example: %w", context.DeadlineExceeded), context.Background(), "", "unavailable", "timed out while starting the playback", "", false},
 		{"an unreadable film", "", unreadable, FilmUnreadable, context.Background(), asked, "film-unreadable", causeOf(FilmUnreadable).why, causeOf(FilmUnreadable).fix, true},
 		{"a device that can't play it", "", cannot, DeviceCannotPlay, context.Background(), asked, "device-cannot-play", "device-cannot-play", "", false},
+		// Admission, not a version, refuses it: no candidate carries the refusal, so no version is named.
+		{"an account at its playback limit", asked, versions(asked), AccountStreamLimit, context.Background(), "", "account-stream-limit", causeOf(AccountStreamLimit).why, causeOf(AccountStreamLimit).fix, true},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			request := Request{TitleID: title, VersionID: each.askedVersion}
@@ -178,5 +180,18 @@ func TestABudgetRefusalNamesItsOwnCause(t *testing.T) {
 		if got := admissionCause(reason); got.fix == generic.fix || got.why == "" {
 			t.Errorf("%s: %+v, the generic line", reason, got)
 		}
+	}
+}
+
+// An unlisted admission reason gets a bounded cause: its text is never
+// interpolated into the operator's log or a metric label.
+func TestUnknownAdmissionReasonIsNotInterpolated(t *testing.T) {
+	const dynamic = "SomeNewAdmissionReason-7f3a"
+	got := admissionCause(dynamic)
+	if got.code != "admission_other" {
+		t.Errorf("unknown admission reason code = %q, want admission_other", got.code)
+	}
+	if strings.Contains(got.why, dynamic) || strings.Contains(got.fix, dynamic) {
+		t.Errorf("unknown admission reason was interpolated into %+v", got)
 	}
 }

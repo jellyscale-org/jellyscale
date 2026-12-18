@@ -3,6 +3,7 @@ package people
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -12,4 +13,25 @@ func DeviceSignedIn(ctx context.Context, pool *pgxpool.Pool, deviceID string) (b
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	return deviceSignedIn(ctx, pool, deviceID)
+}
+
+// AccountDevicesIn is the ids of the account's signed-in devices, read in the
+// caller's transaction: a device that signed out is no longer the account's.
+func AccountDevicesIn(ctx context.Context, tx pgx.Tx, accountID string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT devices.id::text FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.account_id = $1::uuid`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// DeviceProfileIn is the profile a signed-in device currently acts as, read in
+// the caller's transaction and locking the device row shared so a concurrent
+// profile selection orders before or after the caller.
+func DeviceProfileIn(ctx context.Context, tx pgx.Tx, deviceID string) (string, error) {
+	var profileID string
+	err := tx.QueryRow(ctx, `SELECT devices.profile_id::text FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.id = $1::uuid FOR SHARE OF devices`, deviceID).Scan(&profileID)
+	return profileID, err
 }

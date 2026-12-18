@@ -172,3 +172,16 @@ func TestTheScalerLogsInAsItsOwnRoleOverVerifiedTLS(t *testing.T) {
 		}
 	}
 }
+
+// With minReplicaCount above zero KEDA leaves active scaling to the HPA and
+// warns on apply that spec.pollingInterval is ignored.
+func TestScaledObjectOmitsIgnoredPollingInterval(t *testing.T) {
+	scaled := manifestDocument(t, "scaledobject.yaml", "ScaledObject")
+	minReplicas := manifestValue(t, scaled, "spec.minReplicaCount")
+	if minReplicas == "0" {
+		return
+	}
+	if got := fieldsUnder(scaled, "spec.pollingInterval="); len(got) != 0 {
+		t.Errorf("ScaledObject sets %v alongside minReplicaCount=%s; KEDA ignores pollingInterval when scale-to-zero is off", got, minReplicas)
+	}
+}

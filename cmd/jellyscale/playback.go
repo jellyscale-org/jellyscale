@@ -2,20 +2,130 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/config"
 	"jellyscale/internal/contract"
 	"jellyscale/internal/db"
-	"jellyscale/internal/people"
 	"jellyscale/internal/playback"
 )
+
+// runPlayback dispatches the operator's playback commands. They read and write
+// Postgres only: they call no running server, need no secret but the database
+// password, and sign nobody in.
+func runPlayback(args []string) {
+	verb := ""
+	if len(args) > 0 {
+		verb = args[0]
+	}
+	switch verb {
+	case "trace":
+		runPlaybackTrace(args[1:])
+	case "list":
+		runPlaybackList(args[1:])
+	case "stop":
+		runPlaybackStop(args[1:])
+	default:
+		fmt.Println("Not done: name what to do with playbacks: list, trace or stop.")
+		os.Exit(1)
+	}
+}
+
+// runPlaybackList lists every live playback with its title, delivery and
+// state. It changes no schema: a database this release has not brought up to
+// date is refused, as the trace refuses it.
+func runPlaybackList(args []string) {
+	defer reportCrash()
+	clearPostgresEnv()
+
+	flags := flag.NewFlagSet("playback list", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "", "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		fmt.Println("Not done: name the configuration file with --config, as: jellyscale playback list --config FILE.")
+		os.Exit(1)
+	}
+	if *configPath == "" {
+		fmt.Println("Not started: name the configuration file with --config.")
+		os.Exit(1)
+	}
+	pool, err := openOperatorPool(*configPath)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	found, err := playback.Live(context.Background(), pool)
+	if err != nil {
+		notDone(err)
+	}
+	fmt.Println("id\tprofile\tdevice\ttitle\tdelivery\tstate\tstartedAt\treportedAt")
+	for _, each := range found {
+		printColumns([]string{
+			each.ID, each.ProfileID, each.DeviceID, each.Title, each.Delivery, each.State,
+			each.StartedAt.UTC().Format(time.RFC3339Nano), each.ReportedAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+}
+
+// runPlaybackStop ends one selected live playback at once, leaving its device
+// signed in, its account on and its other playbacks live, and stops the
+// conversion work only it watched.
+func runPlaybackStop(args []string) {
+	defer reportCrash()
+	clearPostgresEnv()
+
+	flags := flag.NewFlagSet("playback stop", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "", "")
+	playbackID := flags.String("playback", "", "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *playbackID == "" {
+		fmt.Println("Not done: name the playback with --playback, as: jellyscale playback stop --config FILE --playback ID.")
+		os.Exit(1)
+	}
+	if *configPath == "" {
+		fmt.Println("Not started: name the configuration file with --config.")
+		os.Exit(1)
+	}
+	pool, err := openOperatorPool(*configPath)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := playback.StopLive(context.Background(), pool, *playbackID); err != nil {
+		if errors.Is(err, playback.ErrNoLivePlayback) {
+			fmt.Println("Not done: no live playback has that id.")
+			os.Exit(1)
+		}
+		notDone(err)
+	}
+	fmt.Printf("Playback %s stopped.\n", *playbackID)
+}
+
+// openOperatorPool reads the configuration and opens the database without
+// changing its schema, as an operator's read-only command does.
+func openOperatorPool(path string) (*pgxpool.Pool, error) {
+	cfg, err := config.Read(path)
+	if err != nil {
+		return nil, err
+	}
+	password, err := config.Password()
+	if err != nil {
+		return nil, err
+	}
+	return db.OpenMigrated(context.Background(), databaseSettings(cfg, password))
+}
 
 // The operator's playback trace reads Postgres only: it calls no running
 // server, needs no secret but the database password, and signs nobody in. It
@@ -82,15 +192,11 @@ func runPlaybackTrace(args []string) {
 		if failure.Year != nil {
 			year = strconv.Itoa(*failure.Year)
 		}
-		columns := []string{
+		printColumns([]string{
 			failure.Title, year, failure.VersionID, failure.Kind, strconv.FormatInt(failure.Count, 10),
 			failure.FirstAt.UTC().Format(time.RFC3339Nano), failure.LastAt.UTC().Format(time.RFC3339Nano),
 			failure.At.Sub(at).String(),
 			failure.Reason, contract.ReasonAction(failure.Reason), failure.Cause, failure.Fix,
-		}
-		for index, value := range columns {
-			columns[index] = people.Printable(value)
-		}
-		fmt.Println(strings.Join(columns, "\t"))
+		})
 	}
 }

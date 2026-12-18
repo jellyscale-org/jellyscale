@@ -32,10 +32,13 @@ const (
 	VersionNotFound  Refusal = "version-not-found"
 	TrackNotFound    Refusal = "track-not-found"
 	TrackUnavailable Refusal = "track-unavailable"
-	Ended            Refusal = "playback-ended"
-	FilmChanged      Refusal = "film-changed"
-	FilmGone         Refusal = "film-gone"
-	Invalid          Refusal = "invalid-request"
+	// RenditionUnavailable refuses an explicit rendition this version or device
+	// cannot deliver as asked.
+	RenditionUnavailable Refusal = "rendition-unavailable"
+	Ended                Refusal = "playback-ended"
+	FilmChanged          Refusal = "film-changed"
+	FilmGone             Refusal = "film-gone"
+	Invalid              Refusal = "invalid-request"
 	// MachinesBusy, MachinesTooSlow and CannotConvertNow refuse a Play whose
 	// conversion can't start now; ConversionStopped ends a playback whose
 	// conversion stopped.
@@ -45,6 +48,8 @@ const (
 	ConversionStopped Refusal = "conversion-stopped"
 	// DataCapNotMet refuses a capped Play that would play without its cap.
 	DataCapNotMet Refusal = "data-cap-not-met"
+	// AccountStreamLimit refuses a Play whose account already holds as many live playbacks as the operator allows.
+	AccountStreamLimit Refusal = "account-stream-limit"
 	// NotOffered is a name the playback's plan doesn't hold, and WaitAgain a
 	// wait that will pass: the player asks again.
 	NotOffered Refusal = "not-offered"
@@ -84,6 +89,9 @@ type Service struct {
 	// Silence is how long a playback lasts without a report: Silence, unless a
 	// check shortens it.
 	Silence time.Duration
+	// AccountLimit is the most live playbacks one account may hold at once, on any of its profiles and devices; a Play
+	// past it is refused. Zero sets no limit.
+	AccountLimit int
 	// Making is asked whether a conversion can start, for its segments, and to
 	// stop a playback's work. A role that converts nothing has none.
 	Making *transcode.Jobs
@@ -98,6 +106,8 @@ type Service struct {
 	failOnce    sync.Once
 	failCh      chan failureRecord
 	failUnsaved atomic.Uint64
+	// keeping holds the keep-aheads in flight (keepAhead), by playback and stream.
+	keeping sync.Map
 	// FailureRetry replaces the failure writer's backoff timer: after a failed
 	// write it waits for one value from this channel before trying again. Nil
 	// uses failureBackoff. FailureWriteWait bounds one write; zero uses
@@ -107,6 +117,16 @@ type Service struct {
 	// WorkerAlive replaces the check for a worker that can deliver a WebVTT
 	// link; nil uses transcode.WorkerAlive against Pool.
 	WorkerAlive func(context.Context) (bool, error)
+	// Prepare names the films locations whose renditions Play may make on demand when none is whole; empty means none
+	// is opted in. It is read from the same config the worker's preparer uses (cfg.Prepared), so an unready rendition
+	// asks for exactly the spec the preparer would make and is promoted into the same row; the shared made budget is
+	// enforced by the sweep and the background preparer, not at Play.
+	Prepare []string
+	// JoinWait bounds a wait for capacity known to be joining; zero uses
+	// joinWait. JoinTicks is the clock that wait polls on; nil uses a ticker at
+	// joinPoll.
+	JoinWait  time.Duration
+	JoinTicks <-chan time.Time
 }
 
 func (service *Service) workerAlive(ctx context.Context) (bool, error) {

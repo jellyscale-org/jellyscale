@@ -47,9 +47,43 @@ Apps reach `api` and `stream` at one address. Send every path under `/api/stream
 - Each replica looks up at most four posters in the database at once, so that anyone asking for posters leaves the database connections that films being played need. It opens at most 32 posters from storage at once, and sends at most 256 at once. A request that finds no turn free at any of these waits up to 10 seconds for it, then is refused as `too-busy`, which apps show as a placeholder. A poster is never cut off for taking long to send; a client that stops reading for 30 seconds is.
 - Nothing is for the operator to set. Someone who knows the server's address and a poster's link can make posters go blank for a while by holding sends open, and can use upload; films, sign-in and browsing keep working. A proxy in front may limit each client, if the operator wants that.
 
+## Limiting playbacks per account
+
+`playback.accountLimit` ([installing.md](installing.md#configuration)) is the most live playbacks one account may hold at once: those of all its profiles on all its signed-in devices, paused ones included, each live by the same two-minute silence as everywhere else. Unset, there is no limit.
+
+A Play that would pass the limit is refused `account-stream-limit` (409, action `retry`: the same Play works once a playback of the account ends). It starts nothing, ends no playback that runs, and makes a device already holding eight replace none. A playback an app leaves open, by a crash, a closed tab or a Play that does not end the one before it, counts until it has been silent for two minutes, so a viewer can be refused by their own earlier playback for that long; an app that ends the playback it replaces frees the place at once. The viewer stops a playback of the account or waits for one to end; you can end one with `jellyscale playback stop` ([below](#listing-and-stopping-live-playbacks)) or raise the limit. Plays are counted as they are asked, under a lock of the account, so Plays of one account on several devices or `api` replicas cannot pass the limit together.
+
+The `api` role reads the setting when it starts: a change applies to Plays asked after the restart, and a replica not yet restarted judges by its old value. Lowering the limit under what is playing ends nothing; new Plays are refused until enough playbacks have ended. Removing the line lifts the limit. A device that signs out stops counting at once, though `jellyscale playback list` shows its playbacks until they fall silent. Each refusal is logged as `a Play was refused` with its `cause` and `fix` and counted in `jellyscale_play_refusals_total` ([Watching playbacks](#watching-playbacks)).
+
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again.
+A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
+
+## Watching playbacks
+
+Where `metricsListen` is set, every role serves the playback metrics listed under [Metrics](installing.md#metrics): `jellyscale_playbacks_active{state,delivery}` for live playbacks by `playing`/`paused` state and `file`/`converted`/`reencoded` delivery, `jellyscale_play_refusals_total{reason,cause}` for Plays refused by playback start (HTTP validation, title lookup and non-playable titles before it are not counted), `jellyscale_playback_ended_total{reason,cause}` for playbacks that ended mid-film, `jellyscale_playback_trace_records_total{result}` for failure-trace records `saved`, `failed` or `dropped`, and `jellyscale_playback_trace_recoveries_total` when the trace writer saves records again after failed writes. Counters count from a process's start on the role that handled the event and reset on restart; the active gauge is read from Postgres at scrape time and every role reports the same cluster-wide number, so take one, not a sum. A playback ended for falling behind real time is also counted in `jellyscale_playback_fall_behind_total{cause}` (`machine` or `store`). No label carries a title, viewer, device, link or path; `cause` is the short identifier whose phrase the operator log carries, and the reason and cause vocabularies are published under [Metrics](installing.md#metrics).
+
+## Listing and stopping live playbacks
+
+Both commands read and write Postgres only: they call no running server, need no secret but the database password, and refuse a database this release has not brought up to date.
+
+```sh
+jellyscale playback list --config FILE
+```
+
+prints one tab-separated line for each live playback, oldest start first:
+
+```text
+id	profile	device	title	delivery	state	startedAt	reportedAt
+```
+
+`title` is the title's catalogue name: a film's name or an episode's name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. A playback whose device was signed out or whose account was turned off stays listed until it is stopped or falls silent for two minutes, even though its link already answers `playback-ended`. It names no link or link secret, watched history, preference, credential, network or location fact.
+
+```sh
+jellyscale playback stop --config FILE --playback ID
+```
+
+prints `Playback ID stopped.` It ends that one live playback at once, without signing its device out or turning its account off. As with `account` commands, playback IDs are accepted in capitals or small letters. Its link then answers `playback-ended`, a running send is cut at its next recheck, and its next report is refused `playback-ended`. Any conversion job only this playback was watching is cancelled; another playback's job and requests continue. The device stays signed in and its other playbacks stay live. Stopping a playback that is no longer live, or an id that names none, answers `Not done: no live playback has that id.` and changes nothing. Signing a device out and turning an account off keep their existing behavior ([sign-in.md](sign-in.md)).
 
 ## Tracing a failed playback
 

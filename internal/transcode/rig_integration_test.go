@@ -59,6 +59,10 @@ func fixtureCache(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
+	// A host running the integration tier inside a pod may carry the Downward API variables.
+	// Tests that need a declaration set it themselves; no other test may read the host's.
+	os.Unsetenv(cpuRequestEnv)
+	os.Unsetenv("JELLYSCALE_CPU_LIMIT")
 	if id := os.Getenv("JELLYSCALE_TEST_WORKER"); id != "" {
 		workerProcess(id) // A worker of its own, for tests that kill or stop one.
 		return
@@ -190,7 +194,7 @@ func newRig(t *testing.T, segments store.Store) *rig {
 		}
 	}
 	// A test's subtests share its database (ownDatabase), so a rig starts from no rows of an earlier one.
-	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images, spec_generations CASCADE")
+	exec("TRUNCATE items, transcode_jobs, transcode_viewers, transcode_nodes, subtitle_jobs, chapter_images, spec_generations, prepared_renditions CASCADE")
 	item := uuid.NewString()
 	r.user = uuid.NewString()
 	r.setMade(t, "file://"+dir)

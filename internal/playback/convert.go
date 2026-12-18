@@ -95,14 +95,18 @@ func specialSoundTitle(title string) bool {
 // device, has at least the channels conversion would deliver, is neither
 // commentary nor audio description by flag or title, and the engine can copy
 // it into fMP4 under the conversion's limits. It returns its stream index in
-// the copy, or -1 when there is no such track.
-func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int) {
+// the copy, or -1 when there is no such track, and whether the app reported as
+// silent the track it was last sent: one that would have qualified and ranks
+// ahead of the best left, or ties with it and comes first. That is why the
+// default is converted or replaced; a report on a track that ranked behind the
+// one still sent is not.
+func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int, bool) {
 	_, channels, _ := device.convertedSound(sound)
 	if sound.Language == "" {
-		return collection.Track{}, -1
+		return collection.Track{}, -1, false
 	}
-	var best collection.Track
-	index := -1
+	var best, silent collection.Track
+	index, bestAt, silentAt := -1, -1, -1
 	for position, each := range version.Tracks {
 		if each.Kind != "audio" || each.Beside || each.Commentary || each.AudioDescription ||
 			specialSoundTitle(each.Title) || each.ID == sound.ID || each.Language != sound.Language ||
@@ -116,18 +120,24 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 		if !spec.CanCopyAudio(stream, params) {
 			continue
 		}
+		// Ranked before the skip below: a format the app dropped does not hide the track it reported.
+		if device.silent(version.ID, each.ID) && (silentAt < 0 || betterSound(each, silent)) {
+			silent, silentAt = each, position
+		}
 		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) {
 			continue
 		}
 		if index < 0 || betterSound(each, best) {
-			best, index = each, stream.Index
+			best, index, bestAt = each, stream.Index, position
 		}
 	}
-	return best, index
+	passedOver := silentAt >= 0 && (index < 0 || betterSound(silent, best) || (!betterSound(best, silent) && silentAt < bestAt))
+	return best, index, passedOver
 }
 
 // soundChoice is the sound a conversion sends: which track, whether the device
-// plays it as-is so it is copied, and what it would be encoded to otherwise.
+// plays it as-is so it is copied, what it would be encoded to otherwise, and
+// whether it is converted or replaced because the app reported its sound silent.
 type soundChoice struct {
 	track          collection.Track
 	index          int
@@ -135,6 +145,7 @@ type soundChoice struct {
 	encodeCodec    string
 	encodeChannels int
 	encodeBitrate  int64
+	silent         bool
 }
 
 // soundSentOf names the sound actually sent: a copied track as it is, or the
@@ -159,17 +170,20 @@ func (device Device) soundToSend(version collection.Version, found collection.Co
 		return soundChoice{index: defaultIndex, encodeCodec: "aac", encodeChannels: convertedAudioChannels, encodeBitrate: convertedAudioBitrate}
 	}
 	index := defaultIndex
+	silent := device.silent(version.ID, sound.ID)
 	if picks.audio.ID != "" {
 		index = picks.audioIndex
 	} else if capWidth == 0 && (device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound)) {
-		if other, at := device.copiedSound(version, found, sound); at >= 0 {
+		other, at, passedOver := device.copiedSound(version, found, sound)
+		silent = silent || passedOver
+		if at >= 0 {
 			sound, index = other, at
 		}
 	}
 	encodeCodec, encodeChannels, encodeBitrate := device.convertedSound(sound)
 	return soundChoice{track: sound, index: index,
 		copied:      !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound),
-		encodeCodec: encodeCodec, encodeChannels: encodeChannels, encodeBitrate: encodeBitrate}
+		encodeCodec: encodeCodec, encodeChannels: encodeChannels, encodeBitrate: encodeBitrate, silent: silent}
 }
 
 // conversion is how a version plays with its picture as it is and the rest
@@ -196,6 +210,12 @@ type conversion struct {
 	estimated bool
 	picture   PictureSent
 	cause     string // Why a measured length was not available, for the operator.
+	// prepared says the re-encode is a prepared rendition, made whole before Play: its segments are sent as they
+	// are stored, and no job is asked for.
+	prepared bool
+	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
+	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
+	onDemand *conversion
 }
 
 // converts says whether the version plays on the device with its picture as it
@@ -268,12 +288,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 		return converted, nil
 	}
 	converted.sound = soundSentOf(sound, made.AudioCopy, choice.encodeCodec, choice.encodeChannels)
-	if made.AudioCopy == "" {
-		converted.why = append(converted.why, "sound-not-played")
-	}
-	if converted.sound.Channels < sound.Channels {
-		converted.why = append(converted.why, "fewer-channels")
-	}
+	converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, 0, false, device, version)
 	return converted, nil
 }
 
@@ -307,28 +322,67 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // conversion alongside onAdmit, and says why not as the viewer is told it and
 // as the operator's log tells it. fromMs, on the version's clock, is where the
 // playback starts: a live job covering that start is joined, and any other
-// reserves room of its own.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx) error) (string, Refusal, cause, error) {
+// reserves room of its own. join is the one wait shared by this Play decision.
+// onAdmit is given the candidate that won admission, so the playback's plan and
+// answer describe the spec actually reserved, not the one first offered.
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, error) {
+	if converted.prepared {
+		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
+		if err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return onAdmit(tx, converted) }); err != nil {
+			return "", "", cause{}, err
+		}
+		return transcode.DeliveryMade, "", cause{}, nil
+	}
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
 		return "", CannotConvertNow, noRoleConverts, nil
 	}
 	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
-	admission, err := service.Making.Reserve(ctx, transcode.Reservation{
-		Spec:     converted.made,
-		Start:    start,
-		Segments: converted.layout.Count(),
-		Viewer: transcode.Viewer{
-			PlaySessionID: playbackID,
-			UserID:        who.ProfileID,
-			DeviceID:      playbackID,
-			Item:          converted.made.Item,
-		},
-		UserID: who.ProfileID,
-	}, onAdmit)
+	ask := func(candidate *conversion) (transcode.Admission, error) {
+		return service.Making.Reserve(ctx, transcode.Reservation{
+			Spec:     candidate.made,
+			Start:    start,
+			Segments: candidate.layout.Count(),
+			Viewer: transcode.Viewer{
+				PlaySessionID: playbackID,
+				UserID:        who.ProfileID,
+				DeviceID:      playbackID,
+				Item:          candidate.made.Item,
+			},
+			UserID:     who.ProfileID,
+			GraceUntil: join.grace,
+		}, func(tx pgx.Tx) error {
+			if err := onAdmit(tx, candidate); err != nil {
+				return err
+			}
+			if candidate == converted || !candidate.made.Prepared {
+				return nil
+			}
+			// The rendition is now being made on demand: start or refresh its unready row in the same transaction as
+			// the playback and job, before any worker can claim it, so partial work is not aged out while watched and a
+			// later failure counts toward the preparer's attempts.
+			return transcode.TrackPrepared(ctx, tx, candidate.made.Hash(), candidate.made.Source, candidate.layout.Count())
+		})
+	}
+	candidate := converted
+	if converted.onDemand != nil {
+		candidate = converted.onDemand
+	}
+	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 	if err != nil {
 		return "", "", cause{}, err
+	}
+	if fallsBackToLive(admission, candidate != converted) {
+		// No machine or pair can hold the prepared spec even empty: the slow-worker case. Capacity that is merely
+		// busy or joining is told truthfully instead of being silently downgraded. Stream the ordinary 1080p
+		// conversion and leave the 30-day rendition to the background preparer; its segments are never promoted.
+		slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidate.made.Hash(), "cost", admission.Cost)
+		candidate = converted
+		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
+		if err != nil {
+			return "", "", cause{}, err
+		}
 	}
 	if admission.Reason == "" {
 		if admission.How != "" {
@@ -336,29 +390,86 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		}
 		return admission.Delivery, "", cause{}, nil
 	}
-	why := admissionCause(admission.Reason)
+	logAdmission(admission, service.Making.SegmentsURI)
+	return "", admissionRefusal(admission), admissionWhy(admission), nil
+}
+
+// fallsBackToLive says whether a refused prepared on-demand job should stream the ordinary 1080p conversion instead.
+// Only a final, non-waitable "no machine or pair can hold it" qualifies: a slow worker. Busy, joining and spec-local
+// refusals stay truthful, and the published reason always comes from the attempt that wins.
+func fallsBackToLive(admission transcode.Admission, hasOnDemand bool) bool {
+	return hasOnDemand && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining
+}
+
+// admissionWhy is why the operator's log says Making refused. A refusal the
+// joining capacity itself makes temporary names the join, not a permanent lack
+// of workers, speed or budget.
+func admissionWhy(admission transcode.Admission) cause {
+	switch admission.Reason {
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHoldsIt,
+		spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			return capacityJoining
+		}
+	}
+	return admissionCause(admission.Reason)
+}
+
+// admissionRefusal is the reason Play gives for Making's answer. A refusal with
+// capacity known to be joining is machines-busy with Retry-After, not
+// cannot-convert-now: the cluster can make the film, just not at this instant.
+// No current placement, whether for want of speed or a budget no worker has,
+// is permanent while real capacity joins; the joining worker's figures are not
+// known yet. Such a refusal is not waited on, only answered as temporary.
+func admissionRefusal(admission transcode.Admission) Refusal {
+	switch admission.Reason {
+	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
+		return MachinesBusy
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			return MachinesBusy
+		}
+	case spec.NoWorkerHoldsIt:
+		if admission.Joining {
+			return MachinesBusy
+		}
+		return MachinesTooSlow
+	}
+	return CannotConvertNow
+}
+
+// logAdmission writes what Making found of a refused conversion.
+func logAdmission(admission transcode.Admission, segmentsURI string) {
 	switch admission.Reason {
 	case spec.NoWorkerWithFreeCores, spec.NoWorkerWithFreeMemory, spec.NoWorkerWithFreeScratch, spec.WorkersAtCopyBound:
 		slog.Info("a conversion was refused: every worker is busy", "reason", admission.Reason, "cost", admission.Cost,
 			"memory", admission.Memory, "scratch", admission.Scratch)
-		return "", MachinesBusy, why, nil
+		return
+	case spec.NoWorkerRunning, spec.NoWorkerOfThisOutputVersion, spec.NoWorkerHasTheMemory, spec.NoWorkerHasTheScratch:
+		if admission.Joining {
+			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+			return
+		}
 	case spec.NoWorkerHoldsIt:
+		if admission.Joining {
+			slog.Info("a conversion was refused: its capacity is still joining", "reason", admission.Reason, "cost", admission.Cost)
+			return
+		}
 		// No worker could hold it alone, and no pair together for a shareable
 		// re-encode, even with nothing else on them: waiting for room would not
 		// help.
 		slog.Warn("a conversion was refused: no machine is fast enough to make it as fast as it is watched",
 			"reason", admission.Reason, "cost", admission.Cost, "machines", admission.Machines, "memory", admission.Memory, "scratch", admission.Scratch, "why", admission.Text)
-		return "", MachinesTooSlow, why, nil
+		return
 	case spec.StoreCannotKeepUp:
 		slog.Warn("a conversion was refused: the made location could not keep up with its last playback",
-			"reason", admission.Reason, "made_location", service.Making.SegmentsURI, "why", admission.Text)
-		return "", CannotConvertNow, why, nil
+			"reason", admission.Reason, "made_location", segmentsURI, "why", admission.Text)
+		return
 	case spec.RememberedFailure:
 		// Neither the film's own failure nor a worker's fault: Making remembers neither here.
 		slog.Warn("a conversion was refused for a while: its last attempt failed, and neither the film nor a worker was found at fault",
 			"reason", admission.Reason, "why", admission.Text)
-		return "", CannotConvertNow, why, nil
+		return
 	}
 	slog.Warn("a conversion was refused: no worker can make it", "reason", admission.Reason, "why", admission.Text)
-	return "", CannotConvertNow, why, nil
 }
