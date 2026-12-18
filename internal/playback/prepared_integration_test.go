@@ -22,6 +22,34 @@ func preparing(deploy *rig) {
 	deploy.lines = append(deploy.lines, "location.films.prepare = 1080p", "made.budget = 20480")
 }
 
+// waitForPrepared waits until want renditions are ready. One job at a time makes them, at the lowest priority, so how
+// long that takes depends on the runner's load and no total time judges it: each segment made gives the wait a new
+// hangBound, and only a hang, no segment made for that long, ends it. A wait is renewed no more often than there are
+// segments to make, so it is bounded all the same.
+func (deploy *rig) waitForPrepared(want int) {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	furthest, deadline := 0, time.Now().Add(hangBound)
+	for {
+		var ready, made int
+		if err := conn.QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE ready_at IS NOT NULL), COALESCE(sum(made), 0)
+			FROM prepared_renditions`).Scan(&ready, &made); err != nil {
+			deploy.t.Fatal(err)
+		}
+		if ready == want {
+			return
+		}
+		if made > furthest {
+			furthest, deadline = made, time.Now().Add(hangBound)
+		}
+		if time.Now().After(deadline) {
+			deploy.t.Fatalf("%d of %d renditions are ready, and no segment was made in the last %v (%d made)", ready, want, hangBound, made)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // uhd is an HEVC film of 3840×2160, in HDR10 or standard range, with one stereo AAC track.
 func uhd(t *testing.T, color string, seconds int, hdr bool) []byte {
 	t.Helper()
@@ -47,9 +75,7 @@ func TestPreparedRenditionsPlayWithNoWorkerFromTheirStoredSegments(t *testing.T)
 		"Tall Lantern (2004).mp4":  uhd(t, "teal", 9, false),
 		"Far Meadow (2004).mp4":    uhd(t, "maroon", 9, true),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	waitFor(t, "the films' renditions to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
-	})
+	deploy.waitForPrepared(3)
 	deploy.worker.Terminate()
 	if n := deploy.count("SELECT count(*) FROM transcode_jobs WHERE NOT prepare"); n != 0 {
 		t.Fatalf("%d jobs other than the renditions' before any Play", n)
@@ -144,9 +170,8 @@ func TestPreparedRenditionsServeSafariAndAndroidTVWithTruthfulSound(t *testing.T
 		"Silver Glen (2004).mp4":  hdrWithAudio(t, "teal", 9, "eac3", 6),
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	waitFor(t, "all three surround HDR films and every in-file audio track to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 5
-	})
+	// A rendition for each in-file audio track: one each of the first two films, three of the third.
+	deploy.waitForPrepared(5)
 	// Stop the worker completely: any cache miss that falls back to a live re-encode fails Play immediately.
 	deploy.worker.Terminate()
 
@@ -284,9 +309,7 @@ func TestExplicitAlternateAudioPickUsesPreparedRenditionWhileDefaultPlaybackOccu
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	waitFor(t, "every in-file audio track to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
-	})
+	deploy.waitForPrepared(3)
 	// Restart the one worker paced, so the default playback's live job stays running while the alternate pick plays.
 	deploy.worker.Terminate()
 	deploy.waitForNoWorker()
@@ -395,9 +418,7 @@ func TestExplicitAlternateAudioPickWithoutItsRenditionFailsClosed(t *testing.T) 
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	waitFor(t, "every in-file audio track to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
-	})
+	deploy.waitForPrepared(3)
 	titleID := deploy.filmID("Copper Ridge")
 	film := deploy.onlyVersion(titleID)
 	frenchID := frenchAudioTrack(t, film)
