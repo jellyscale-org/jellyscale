@@ -74,21 +74,23 @@ func TestRetryRunsAgainOnlyForAnOutage(t *testing.T) {
 // A call is not run again once ctx ends in the wait for Postgres to come back,
 // whether its deadline passed or its caller gave up. A call that keeps its caller's
 // own deadline instead of ctx's (the playback reads do) would otherwise be a read
-// nobody waits for. The bubble's clock puts the end of ctx in the wait, past the
-// pause before it, whatever the host's speed.
+// nobody waits for. What comes back is what ended ctx, so a caller that left is
+// still told from Postgres being away. The bubble's clock puts the end of ctx in
+// the wait, past the pause before it, whatever the host's speed.
 func TestRetryIsNotRunAgainAfterItsContextEndsWhilePostgresIsAway(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		ctx  func() (context.Context, context.CancelFunc)
+		ends error
 	}{
 		{"its deadline passes", func() (context.Context, context.CancelFunc) {
 			return context.WithTimeout(context.Background(), time.Second)
-		}},
+		}, context.DeadlineExceeded},
 		{"its caller gives up", func() (context.Context, context.CancelFunc) {
 			ctx, cancel := context.WithCancel(context.Background())
 			time.AfterFunc(time.Second, cancel)
 			return ctx, cancel
-		}},
+		}, context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -99,8 +101,8 @@ func TestRetryIsNotRunAgainAfterItsContextEndsWhilePostgresIsAway(t *testing.T) 
 				defer cancel()
 				calls := 0
 				err := Retry(ctx, pool, func() error { calls++; return io.EOF })
-				if !errors.Is(err, io.EOF) || calls != 1 {
-					t.Errorf("after ctx ended in the wait for Postgres: %d calls, %v; want one call, and its failure", calls, err)
+				if !errors.Is(err, test.ends) || calls != 1 {
+					t.Errorf("after ctx ended in the wait for Postgres: %d calls, %v; want one call, and %v", calls, err, test.ends)
 				}
 			})
 		})

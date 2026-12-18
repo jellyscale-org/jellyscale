@@ -147,8 +147,8 @@ func (tracker *Outage) Wait(ctx context.Context) error {
 }
 
 // Retry runs f again, once Postgres is back, for as long as it fails because
-// Postgres is away. It returns the first other result, or the failure f last had
-// once ctx ends: f is not run again then, whether or not it reads ctx.
+// Postgres is away. It returns the first other result, or what ends ctx. Once ctx
+// ends in the wait for Postgres, f is not run again, whether or not it reads ctx.
 func Retry(ctx context.Context, pool *pgxpool.Pool, f func() error) error {
 	tracker := Of(pool)
 	for {
@@ -166,8 +166,8 @@ func Retry(ctx context.Context, pool *pgxpool.Pool, f func() error) error {
 		case <-ctx.Done():
 			return err
 		}
-		if tracker.Wait(ctx) != nil {
-			return err
+		if ended := tracker.Wait(ctx); ended != nil {
+			return ended
 		}
 	}
 }
