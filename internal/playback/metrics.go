@@ -28,6 +28,10 @@ var (
 		Name: "jellyscale_playback_trace_recoveries_total",
 		Help: "Times the playback failure-trace writer recorded a trace again after a failed write.",
 	})
+	databaseRetries = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "jellyscale_playback_database_retries_total",
+		Help: "Times a playback request's read of Postgres was made again after Postgres went away.",
+	})
 	activeDesc = prometheus.NewDesc(
 		"jellyscale_playbacks_active",
 		"Live playbacks now, by state (playing or paused) and delivery kind (file, converted or reencoded). Read from Postgres at scrape time, so every role reports the same number: take one, not a sum.",
@@ -36,7 +40,7 @@ var (
 
 // Collectors returns the playback counters and the cluster-wide active gauge.
 func Collectors(pool *pgxpool.Pool, silence time.Duration) []prometheus.Collector {
-	return []prometheus.Collector{playRefusals, playbackEnds, traceRecords, traceRecoveries, Active{Pool: pool, Silence: silence}}
+	return []prometheus.Collector{playRefusals, playbackEnds, traceRecords, traceRecoveries, databaseRetries, Active{Pool: pool, Silence: silence}}
 }
 
 func countPlayRefusal(r Refusal, why cause) {

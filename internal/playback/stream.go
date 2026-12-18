@@ -307,7 +307,12 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 		// is its first keyframe: the plan's stream start and its grid agree.
 		return streamCut{layout: spec.EncodedLayout(stream.LengthMs * ticksPerMs), firstKeyframe: stream.StreamStartMs * ticksPerMs}, nil
 	}
-	cut, known, err := service.index(ctx, stream)
+	var cut streamCut
+	var known bool
+	err := service.readAgain(ctx, func() (err error) {
+		cut, known, err = service.index(ctx, stream)
+		return err
+	})
 	if err != nil {
 		return streamCut{}, WaitAgain
 	}

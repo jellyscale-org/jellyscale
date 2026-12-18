@@ -63,6 +63,7 @@ func (remote *S3) retry(caller, bounded context.Context, send func() error) erro
 		case !mayPass || attempt == len(pauses):
 			return report(failed)
 		}
+		countRetry(remote.name)
 		select {
 		case <-time.After(pauses[attempt]):
 		case <-bounded.Done():
