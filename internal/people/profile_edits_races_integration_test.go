@@ -89,6 +89,50 @@ func TestRenamesRacingForTheSameNameCannotBothBeKept(t *testing.T) {
 	wantProfileNames(t, "the list after the race", listProfilesAt(t, base, credential), "Ada", "One", "shared")
 }
 
+// A rename held before its account lock answers whether the device is signed in as
+// the person when the rename is kept, not when the request was read: a selection that
+// finishes meanwhile is told truthfully, whichever way it moved.
+func TestARenameRacingASelectionAnswersCurrentForTheProfileTheDeviceHasWhenItRuns(t *testing.T) {
+	for _, row := range []struct {
+		label       string
+		renameGuest bool
+	}{
+		{"the device moves off the person renamed", false},
+		{"the device moves onto the person renamed", true},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			provider := newFakeProvider(t)
+			deploy := newFakeDeployment(t, provider)
+			base, _ := deploy.serve()
+			heldBase, replica := deploy.serveThroughProxy()
+			credential := signInNamed(t, provider, base, "select-rename-race", "Ada", "android-mobile")
+			accountID := deploy.accountOf("select-rename-race")["id"]
+			own := currentProfileScope(t, deploy, credential)
+			guest := insertProfile(t, deploy, accountID, "Guest")
+			renamed := own
+			if row.renameGuest {
+				renamed = guest
+			}
+
+			held, release := holdStatement(t, replica, "accounts WHERE id = $1 FOR UPDATE")
+			waiting := startProfileEdit(http.MethodPut, heldBase+"/api/v1/profiles/"+renamed+"/name", credential, nameBody(t, "Renamed"))
+			awaitStep(t, "the rename waiting at the account lock", held, waiting)
+			if got := selectProfileAt(t, base, credential, guest); got.status != http.StatusNoContent {
+				t.Fatalf("selecting the guest while the rename waits: status %d, want 204: %s", got.status, got.body)
+			}
+			release()
+
+			late := <-waiting
+			if late.err != nil {
+				t.Fatalf("the held rename gave no answer: %v", late.err)
+			}
+			// The device acts as the guest from its selection on, so only the guest is its current person.
+			wantProfile(t, "the rename that waited for the selection", late.answer, http.StatusOK, "Renamed", row.renameGuest)
+			wantOnlyCurrentProfile(t, "the list after the race", listProfilesAt(t, base, credential), guest)
+		})
+	}
+}
+
 // An addition or a rename held before its account lock gets not-signed-in when its
 // device signs out meanwhile, and changes nothing.
 func TestAnAdditionOrRenameRefusesNotSignedInWhenItsDeviceSignsOutWhileItWaits(t *testing.T) {

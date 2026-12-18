@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+// An account may have the operator's number of people, or the default when none is
+// set: a number below 1 sets none, so no one who passes one directly shuts every
+// account's additions.
+func TestTheMostPeopleAnAccountMayHaveIsTheOperatorsNumberOrTheDefault(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"none set", 0, defaultProfileLimit},
+		{"a negative number", -3, defaultProfileLimit},
+		{"one", 1, 1},
+		{"fewer than the default", 6, 6},
+		{"more than the default", 25, 25},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := (Settings{ProfileLimit: row.configured}).profileLimit(); got != row.want {
+				t.Fatalf("a limit of %d is %d people, want %d", row.configured, got, row.want)
+			}
+		})
+	}
+}
+
 // A person's name is kept as the list shows it, and a name that is nothing once
 // cleaned is refused instead of kept as "".
 func TestAProfileNameIsKeptAsTheListShowsItOrRefused(t *testing.T) {

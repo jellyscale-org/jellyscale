@@ -1,8 +1,8 @@
 package people
 
 import (
-	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -12,6 +12,16 @@ import (
 // defaultProfileLimit is how many people one account may have until the
 // operator sets another number.
 const defaultProfileLimit = 10
+
+// profileLimit is how many people one account may have: the operator's number, or
+// the default when none is set. A number below 1 counts as none, so a caller that
+// passes one directly cannot shut every account's additions.
+func (settings Settings) profileLimit() int {
+	if settings.ProfileLimit < 1 {
+		return defaultProfileLimit
+	}
+	return settings.ProfileLimit
+}
 
 // profileName is a person's name as it is kept: cleaned like any account text,
 // and trimmed again because the cut at the limit can leave a space or a joiner
@@ -30,13 +40,13 @@ func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name s
 	}
 	added := Profile{Name: name}
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		profiles, err := lockedProfiles(ctx, tx, viewer)
+		profiles, _, err := lockedProfiles(ctx, tx, viewer)
 		if err != nil {
 			return err
 		}
 		// A full account refuses every name alike, so what a name is answered
 		// never depends on who else the account holds.
-		if len(profiles) >= cmp.Or(service.settings.ProfileLimit, defaultProfileLimit) {
+		if len(profiles) >= service.settings.profileLimit() {
 			return TooManyPeople
 		}
 		if nameTaken(profiles, "", name) {
@@ -65,7 +75,7 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 	}
 	var renamed Profile
 	err := inTransaction(ctx, service.pool, func(ctx context.Context, tx pgx.Tx) error {
-		profiles, err := lockedProfiles(ctx, tx, viewer)
+		profiles, current, err := lockedProfiles(ctx, tx, viewer)
 		if err != nil {
 			return err
 		}
@@ -78,7 +88,7 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 		if nameTaken(profiles, target.ID, name) {
 			return NameTaken
 		}
-		renamed = Profile{ID: target.ID, Name: name, Current: target.ID == viewer.ProfileID}
+		renamed = Profile{ID: target.ID, Name: name, Current: target.ID == current}
 		_, err = tx.Exec(ctx, `UPDATE profiles SET name = $2 WHERE id = $1::uuid`, target.ID, name)
 		return err
 	})
@@ -89,20 +99,23 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 }
 
 // lockedProfiles holds the viewer's account, checks that the viewer's device is
-// still signed in, and lists the account's people: what an addition or a rename
-// decides on cannot change before its transaction ends.
-func lockedProfiles(ctx context.Context, tx pgx.Tx, viewer Viewer) ([]Profile, error) {
+// still signed in, and lists the account's people with the id of the one the device
+// acts as: what an addition or a rename decides on cannot change before its
+// transaction ends. The device's profile is read here, not taken from the viewer,
+// which was read before a selection that waited on the same lock could finish.
+func lockedProfiles(ctx context.Context, tx pgx.Tx, viewer Viewer) ([]Profile, string, error) {
 	if err := lockAccount(ctx, tx, viewer.AccountID); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	signedIn, err := deviceSignedIn(ctx, tx, viewer.DeviceID)
+	current, err := DeviceProfileIn(ctx, tx, viewer.DeviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", NotSignedIn
+	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if !signedIn {
-		return nil, NotSignedIn
-	}
-	return accountProfiles(ctx, tx, viewer.AccountID)
+	profiles, err := accountProfiles(ctx, tx, viewer.AccountID)
+	return profiles, current, err
 }
 
 // nameTaken says whether a person other than exceptID already has the name, in any

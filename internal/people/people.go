@@ -85,7 +85,7 @@ type Settings struct {
 	PublicAddress string
 	ClientSecret  string
 	SealKey       []byte // 32 bytes.
-	// ProfileLimit is the most people one account may have; 0 is defaultProfileLimit.
+	// ProfileLimit is the most people one account may have; below 1 is defaultProfileLimit.
 	ProfileLimit int
 	// Optional periodic-check and logging parameters; zero values use defaults.
 	CheckInterval time.Duration

@@ -27,10 +27,10 @@ Generated documentation of the published contract: every reason, action and oper
 | list-changed | 400 | reload | The list's order changed since this cursor was given. Read the list again from its start. |
 | machines-busy | 503 | retry | Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting. |
 | machines-too-slow | 422 | choose-another | No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one. |
-| name-not-valid | 400 | update-app | The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Ask for a name with something in it. |
-| name-taken | 409 | reload | Another person on this account already has that name, ignoring letter case. Nothing is added or renamed. Read the list again, then pick another name. |
+| name-not-valid | 400 | update-app | The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Apps word this refusal by its reason and ask the viewer to enter a name with something in it; they do not show the generic update-app prompt. The action is update-app because v1 has no action for input the viewer can correct. |
+| name-taken | 409 | reload | Another person on this account already has that name, ignoring letter case. Nothing is added or renamed. Here reload means reading listProfiles again before picking another name. |
 | no-access | 302 | ask-operator | This person may not use jellyscale. The person who runs it can let them in. |
-| not-allowed | 403 | reload | This account has no person with that id to rename: the id is unknown, malformed or another account's, and each is answered alike. Nothing is renamed. Read the list again. |
+| not-allowed | 403 | reload | This account has no person with that id to rename: the id is unknown, malformed or another account's, and each is answered alike. Nothing is renamed. Here reload means reading listProfiles again before acting on a person. |
 | not-offered | 404 | ask-operator | Under /api, this release doesn't offer that operation or method, or this part of the server doesn't serve it: an address that sends /api/stream/ and the rest of /api to the same part is set up wrong. |
 | not-ready | 409 | retry | This film is still being got ready. Try again in a few minutes. |
 | not-signed-in | 401 | sign-in | No credential, or it has ended: signed out, shut out at the provider, or for a browser missing or mismatched cookie or page key or ended by time. |
