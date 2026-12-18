@@ -126,6 +126,28 @@ func TestUnreadableStoreIsNamed(t *testing.T) {
 	}
 }
 
+// A replica that can't record the unreadable job as failed still tells the
+// viewer why, and logs the refused update.
+func TestUnreadableJobThatCannotBeMarkedFailedIsLogged(t *testing.T) {
+	testenv.FFmpeg(t)
+	r := newRig(t, nil)
+	r.worker(t, nil)
+	j := r.jobs(t)
+	var logged logBuffer
+	j.Log = logged.logger()
+	j.Segments = store.NewPosix(t.TempDir())
+	// The worker ends its job done, so only the replica's update is refused.
+	r.exec(t, "ALTER TABLE transcode_jobs ADD CONSTRAINT refuse_failed CHECK (state <> 'failed')")
+	_, err := r.fetch(t, j, psid(0), 0)
+	var failed FailedError
+	if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "transcodeStore must be the same") {
+		t.Fatalf("got %v", err)
+	}
+	if log := logged.String(); !strings.Contains(log, "recording the end of a transcode job failed") || !strings.Contains(log, "refuse_failed") {
+		t.Fatalf("the refused update was not logged with its cause:\n%s", log)
+	}
+}
+
 // A film whose streams start late still gets a re-encode that ends where the
 // playlist does: Matroska's durations are ends on the file's clock, which
 // count the start, and the encoder writes only what the video holds.
