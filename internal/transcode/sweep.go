@@ -387,8 +387,8 @@ func (w *Worker) evict(ctx context.Context, spec *specUse, window, keep float64,
 			if err := evictPrepared(ctx, tx, spec.hash); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment, stored_to = 0
-				WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND GREATEST(next_segment, stored_to) > start_segment`, spec.hash)
+			_, err := tx.Exec(ctx, `UPDATE transcode_jobs SET next_segment = start_segment
+				WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, spec.hash)
 			return err
 		})
 		if err != nil || !ok {

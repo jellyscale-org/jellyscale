@@ -99,6 +99,9 @@ func TestTranscodeJobsStoredToMigrationIsAdditive(t *testing.T) {
 	if err := pool.QueryRow(ctx, insert, "after").Scan(&after); err != nil {
 		t.Fatalf("an old-style job insert after upgrade: %v", err)
 	}
+	if err := pool.QueryRow(ctx, "SELECT stored_to FROM transcode_jobs WHERE id = $1", after).Scan(&storedTo); err != nil || storedTo != 0 {
+		t.Errorf("a job an earlier release queues after the migration has stored_to %d (error %v), want 0", storedTo, err)
+	}
 	if err := pool.QueryRow(ctx, "UPDATE transcode_jobs SET stored_to = 19 WHERE id = $1 RETURNING stored_to", after).Scan(&storedTo); err != nil || storedTo != 19 {
 		t.Errorf("a worker recording a stored run: stored_to %d, error %v; want 19", storedTo, err)
 	}

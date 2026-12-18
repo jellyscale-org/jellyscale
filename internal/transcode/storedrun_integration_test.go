@@ -23,13 +23,13 @@ import (
 // run in another generation's pieces, or in every generation's, fails the record;
 // one that records the run in next_segment, whole or cut short where another row
 // accounts for a piece of it, fails the cases that have such a row; a reader of the
-// rows that leaves out the record fails the record; a removal that leaves the record
-// in the rows fails the removal; a KeepAhead with no lead bound queues the helper at
-// the first ask; one that does not look at the store queues for a piece that is
-// stored; one that queues without the viewer being watched or without room for it
-// fails the cases of no viewer and no room; one that plans a viewer's job in place
-// of a helper fails the two helper checks; one that is not asked does nothing and
-// fails the hand-over.
+// rows that leaves out the record fails the record; one that counts the record of a
+// row whose job made nothing fails the two removals; a KeepAhead with no lead bound
+// queues the helper at the first ask; one that does not look at the store queues for
+// a piece that is stored; one that queues without the viewer being watched or without
+// room for it fails the cases of no viewer and no room; one that plans a viewer's job
+// in place of a helper fails the two helper checks; one that is not asked does nothing
+// and fails the hand-over.
 
 // storedRun puts pieces of the rig's spec in its store as an earlier play left them: first up to end, at a generation.
 func (r *rig) storedRun(t *testing.T, generation, first, end int) {
@@ -158,6 +158,33 @@ func TestARemovalOfTheSpecTakesTheRunItsRowsRecordedWithIt(t *testing.T) {
 	}
 	if end, ok, err := j.MadeRun(context.Background(), r.hash, 0); err != nil || ok {
 		t.Errorf("the rows still say the pieces from segment 0 are made up to %d after their removal (error %v)", end, err)
+	}
+}
+
+// A release from before the record removes a spec's pieces without knowing it: it moves the spec on a generation and
+// resets next_segment, and leaves in the row the run a newer release recorded there. That run is gone with the pieces, and
+// what the new generation makes is counted alone.
+func TestARemovalByAnEarlierReleaseTakesTheRunItsRowsRecordedWithIt(t *testing.T) {
+	r := newRig(t, nil)
+	done := r.addJob(t, r.spec, "done", "", false, time.Hour)
+	r.exec(t, "UPDATE transcode_jobs SET next_segment = 3, stored_to = 9, ended_at = now() WHERE id = $1", done)
+	j := r.jobs(t)
+	if end, ok, err := j.MadeRun(context.Background(), r.hash, 0); err != nil || !ok || end != 9 {
+		t.Fatalf("the pieces made from segment 0 end at %d (made %v, error %v) before the removal, want 9", end, ok, err)
+	}
+	r.exec(t, `INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
+		ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, r.hash)
+	r.exec(t, `UPDATE transcode_jobs SET next_segment = start_segment
+		WHERE spec_hash = $1 AND state NOT IN ('queued', 'running') AND next_segment > start_segment`, r.hash)
+	if next, storedTo := r.madeTo(t, 0); next != 0 || storedTo != 9 {
+		t.Fatalf("the row says it made up to %d and found the run to %d after the removal, want 0 and 9: the record is left in it", next, storedTo)
+	}
+	if end, ok, err := j.MadeRun(context.Background(), r.hash, 0); err != nil || ok {
+		t.Errorf("the rows still say the pieces from segment 0 are made up to %d after their removal (error %v)", end, err)
+	}
+	r.otherRow(t, "done", "", 0, 2) // What the new generation makes.
+	if end, ok, err := j.MadeRun(context.Background(), r.hash, 0); err != nil || !ok || end != 2 {
+		t.Errorf("the pieces made from segment 0 end at %d (made %v, error %v), want 2: where the new generation's own job ends", end, ok, err)
 	}
 }
 

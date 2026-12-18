@@ -207,8 +207,8 @@ type helperDesk struct {
 }
 
 // try queues a helper that starts at segment start of the chunk for the viewers of
-// job's spec: job names the spec and the output version, and is the helper's
-// parent in the log unless its ID is 0.
+// job's spec: job names the spec and the output version, and its ID is the helper's
+// parent in the log, 0 where a viewer's ask queues it and no job does.
 func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
 	raw, err := json.Marshal(job.Spec)
 	if err != nil {

@@ -206,7 +206,8 @@ func (j *Jobs) MakeSlowIn(ctx context.Context, q interface {
 // pieces from segment from: a piece counts as stored if any job of the spec
 // recorded it (start_segment up to next_segment, or on to stored_to where the job
 // stopped at a run of pieces already stored; the film's own job and its helpers
-// alike), and the first gap ends the run. ok is false when nothing covers from. It
+// alike), and the first gap ends the run. A job that made no segment recorded
+// nothing, whatever its stored_to says. ok is false when nothing covers from. It
 // reads no film and no store.
 func (j *Jobs) MadeRun(ctx context.Context, hash string, from int) (end int, ok bool, err error) {
 	return madeRun(ctx, j.Pool, hash, from)
@@ -223,8 +224,11 @@ func (j *Jobs) MadeRunIn(ctx context.Context, q interface {
 func madeRun(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, hash string, from int) (end int, ok bool, err error) {
+	// stored_to lengthens a row whose job made a segment and gives none to a row that made nothing:
+	// a removal of the spec's pieces resets next_segment alone to make a row cover nothing, and a
+	// release from before stored_to resets no more.
 	rows, err := q.Query(ctx, `SELECT start_segment, GREATEST(next_segment, stored_to) FROM transcode_jobs
-		WHERE spec_hash = $1 AND GREATEST(next_segment, stored_to) > start_segment`, hash)
+		WHERE spec_hash = $1 AND next_segment > start_segment`, hash)
 	if err != nil {
 		return 0, false, err
 	}

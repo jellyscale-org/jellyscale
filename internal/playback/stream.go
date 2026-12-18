@@ -160,6 +160,9 @@ const keepAheadWait = 15 * time.Second
 // helper not queued here is queued by a later ask, or the viewer's job is started by
 // the ask that finds the segment missing.
 func (service *Service) keepAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
+	if n < 0 {
+		return // The init is no place in the film.
+	}
 	key := viewer.PlaySessionID + "/" + stream.Hash
 	if _, running := service.keeping.LoadOrStore(key, struct{}{}); running {
 		return
