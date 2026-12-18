@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // ShortenBounds gives an object store the bounds a unit check can afford, for
 // the store_test package. The store holds the four bounds as fields with the
@@ -11,4 +14,11 @@ func ShortenBounds(objectStore *S3, request, firstByte, wait, stall time.Duratio
 	objectStore.waitBound = wait
 	objectStore.stallBound = stall
 	return objectStore
+}
+
+// NoPause makes a disk location's reads that are made again do so at once, for
+// the store_test package: what they answer is under test there, not the wait.
+func NoPause(location *Posix) *Posix {
+	location.pause = func(context.Context, time.Duration) {}
+	return location
 }

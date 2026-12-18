@@ -150,7 +150,7 @@ func TestAGoneLocationAnswersUnreachableNotNotFound(t *testing.T) {
 		}
 	})
 	t.Run("a disk root that is gone", func(t *testing.T) {
-		films := store.NewPosix(filepath.Join(t.TempDir(), "unmounted"))
+		films := store.NoPause(store.NewPosix(filepath.Join(t.TempDir(), "unmounted")))
 		ctx := context.Background()
 		if _, err := films.Stat(ctx, "seg/a.m4s"); !errors.Is(err, store.ErrUnreachable) {
 			t.Errorf("Stat under a missing root: %v; want ErrUnreachable", err)

@@ -374,7 +374,7 @@ type Link struct {
 
 // OpenLink is the playback the link secret opens: Ended unless it is live and
 // its device still signed in. Both are asked of the database each time; an error
-// is neither yes nor no.
+// is neither yes nor no. A database that goes away for a moment is waited for.
 func (service *Service) OpenLink(ctx context.Context, secret string) (Link, error) {
 	if !secretShape.MatchString(secret) {
 		return Link{}, Ended
@@ -383,25 +383,25 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 	defer cancel()
 	var link Link
 	var plan []byte
-	var live bool
-	err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
-			COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL
-		FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
-		Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
+	var live, signedIn bool
+	err := service.readAgain(ctx, func() error {
+		err := service.Pool.QueryRow(ctx, `SELECT id::text, title_id::text, profile_id::text, device_id::text, plan, `+liveSQL(2)+`,
+				COALESCE(reported_position_ms, position_ms, file_start_ms), store_failing_since IS NOT NULL
+			FROM playbacks WHERE link_hash = $1`, hashOf(secret), service.silenceMs()).
+			Scan(&link.PlaybackID, &link.TitleID, &link.ProfileID, &link.DeviceID, &plan, &live, &link.PositionMs, &link.StoreFailing)
+		if err != nil || !live {
+			return err
+		}
+		signedIn, err = people.DeviceSignedIn(ctx, service.Pool, link.DeviceID)
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Link{}, Ended
 	}
 	if err != nil {
 		return Link{}, err
 	}
-	if !live {
-		return Link{}, Ended
-	}
-	signedIn, err := people.DeviceSignedIn(ctx, service.Pool, link.DeviceID)
-	if err != nil {
-		return Link{}, err
-	}
-	if !signedIn {
+	if !live || !signedIn {
 		return Link{}, Ended
 	}
 	if err := json.Unmarshal(plan, &link.Plan); err != nil {
