@@ -260,6 +260,15 @@ func (k *leaseKeeper) cutAfter() time.Duration {
 // bound is how long one renewal may take; a connection made for it may take longer.
 func (k *leaseKeeper) bound() time.Duration { return k.w.heartbeat() / 2 }
 
+// ping asks the keeper's idle connection, within a renewal's bound. Reading its socket
+// does not find one whose peer went away without a packet to say so, as a pooler's
+// recycled server side does: the renewal sent into it would be the one to fail.
+func (k *leaseKeeper) ping(conn *pgx.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), k.bound())
+	defer cancel()
+	return conn.Ping(ctx)
+}
+
 // retryEvery is how long after a failed renewal, the first retry being at once,
 // the next is tried.
 func (k *leaseKeeper) retryEvery() time.Duration { return k.w.heartbeat() / 10 }
@@ -277,9 +286,9 @@ func (k *leaseKeeper) run() {
 	defer func() { k.closeConn(&conn) }()
 	var tables [2]leaseTable
 	for {
-		if conn != nil && conn.PgConn().CheckConn() != nil {
-			// Severed while idle. A connection takes several round trips, so it is made
-			// again now, not at the next heartbeat, which may then be past the cut.
+		if conn != nil && k.ping(conn) != nil {
+			// Severed or silent while idle. A connection takes several round trips, so it
+			// is made again now, not at the next heartbeat, which may then be past the cut.
 			k.closeConn(&conn)
 			k.mu.Lock()
 			k.due = [2]bool{true, true}
@@ -373,7 +382,7 @@ func (k *leaseKeeper) run() {
 			continue
 		}
 		if conn != nil && time.Until(wakeAt) > k.retryEvery() {
-			wakeAt = time.Now().Add(k.retryEvery()) // To see a severed connection.
+			wakeAt = time.Now().Add(k.retryEvery()) // To ask a connection that may have been severed.
 		}
 		timer := time.NewTimer(time.Until(wakeAt))
 		select {
