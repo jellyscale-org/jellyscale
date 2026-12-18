@@ -155,6 +155,8 @@ The worker keeps TMDB's poster (500 pixels wide) and backdrop (1,280 pixels wide
 
 TMDB's terms allow a cache of six months at most. A picture that has not been fetched again within 150 days is no longer served. The made-location asset sweep, which runs every ten minutes, removes its object after the 151st day, and also one that no `title_provider_pictures` row names and one of a title hidden past the 30-day removal window; a file in those folders that is not under a title's id is left alone. None of this needs a key or TMDB: taking the key away, or an outage, cannot keep a picture past the limit, and the title shows no picture from TMDB until the worker fetches one again.
 
+The 150 days bind what the made location keeps and what the server answers, not a copy that a browser, proxy or CDN already holds. Every picture is sent with `Cache-Control: public, max-age=31536000, immutable`, since its link changes when the picture does, so a cache that fetched one of TMDB's pictures may serve its link for up to a year, long after the sweep has removed the object and the link answers `picture-not-found`. Nothing recalls those copies.
+
 ## Moving, renaming and replacing files
 
 A file moved or renamed, between disk and object storage too, keeps its history when its content is unchanged. So does one copied first and removed later. A new location must be declared before the scan.
