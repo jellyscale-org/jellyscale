@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
 	playback "jellyscale/internal/spec"
@@ -187,14 +189,35 @@ func (w *Worker) insertHelper(ctx context.Context, job claimed, chunk, start int
 
 // tryHelper is insertHelper that also says whether the helper was not queued for want of room.
 func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
+	return helperDesk{Pool: w.Pool, Log: w.logger(), Replica: w.ID, QueueTimeout: w.QueueTimeout, ReserveTimeout: w.ReserveTimeout,
+		Idle: w.idle(), Chunk: w.chunkSize()}.try(ctx, job, chunk, start)
+}
+
+// helperDesk queues helpers for whoever sees one is wanted: a worker whose job
+// runs below HelpBelow, or the replica of a viewer who comes to a stretch no job
+// is making (KeepAhead). Both decide under the same locks, by the same room.
+type helperDesk struct {
+	Pool    *pgxpool.Pool
+	Log     *slog.Logger
+	Replica string
+	// QueueTimeout and ReserveTimeout are zero for the defaults.
+	QueueTimeout, ReserveTimeout time.Duration
+	Idle                         time.Duration
+	Chunk                        int // Segments in a chunk.
+}
+
+// try queues a helper that starts at segment start of the chunk for the viewers of
+// job's spec: job names the spec and the output version, and is the helper's
+// parent in the log unless its ID is 0.
+func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (done, noRoom bool, err error) {
 	raw, err := json.Marshal(job.Spec)
 	if err != nil {
 		return true, false, err
 	}
-	size := w.chunkSize()
+	size := d.Chunk
 	var helper int64 // The helper queued, if one was.
 	var preempted bool
-	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
 			return err
 		}
@@ -207,7 +230,7 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 			OR EXISTS (SELECT 1 FROM transcode_jobs f WHERE f.spec_hash = $1 AND f.helper AND NOT f.prepare AND f.state = 'failed'
 				AND f.start_segment / $3 = $2 AND f.ended_at > now() - make_interval(secs => $5)),
 			EXISTS (SELECT 1 FROM transcode_viewers v WHERE v.spec_hash = $1 AND NOT v.stopped AND v.last_seen_at > now() - make_interval(secs => $4))`,
-			job.Hash, chunk, size, w.idle().Seconds(), failureMemory.Seconds()).Scan(&taken, &watched)
+			job.Hash, chunk, size, d.Idle.Seconds(), failureMemory.Seconds()).Scan(&taken, &watched)
 		if err != nil {
 			return err
 		}
@@ -224,7 +247,7 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 			return err
 		}
 		priced.Start = start
-		fits, tookPrepare, err := roomForHelper(ctx, tx, orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout), priced, version)
+		fits, tookPrepare, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
@@ -236,13 +259,13 @@ func (w *Worker) tryHelper(ctx context.Context, job claimed, chunk, start int) (
 			VALUES ($1, $2, 'helper', $3, $3, true, $4, $5, $6, $7, `+currentGeneration("$1")+`) RETURNING id`, job.Hash, raw, start, version, job.Spec.Cost(), priced.Memory, priced.Scratch).Scan(&helper)
 	})
 	if err == nil && preempted {
-		Notify(ctx, w.Pool, preemptHint)
+		Notify(ctx, d.Pool, preemptHint)
 	}
 	if err == nil && done && !noRoom {
-		Notify(ctx, w.Pool, jobHint)
+		Notify(ctx, d.Pool, jobHint)
 	}
 	if err == nil && helper != 0 {
-		w.logger().Info("a helper conversion job was queued", "job", helper, "parent", job.ID, "state", "queued", "replica", w.ID,
+		d.Log.Info("a helper conversion job was queued", "job", helper, "parent", job.ID, "state", "queued", "replica", d.Replica,
 			"spec", job.Hash, "item", job.Spec.Item, "start", start, "output_version", job.outputVersion())
 	}
 	return done, noRoom, err

@@ -21,15 +21,18 @@ import (
 // viewer's place would catch up with it: the playback ended conversion-stopped with the
 // run still ahead of the viewer, and a machine that never fell behind was blamed.
 //
-// The film is 25 segments of 4 seconds, and pieces 3 to 18 are the stored run. The lead
-// of 15 segments reaches the run's end from segment 5 on. The span the fall-behind rule
-// judges is aged in its row by a report interval for each report, so that the judgement
-// never waits on the machine's speed.
+// The film is 25 segments of 4 seconds, and pieces 3 to 18 are the stored run, with the
+// row of a helper that was cut short inside it: a row no job of this play made, which the
+// made film must still be counted through. The lead of 15 segments reaches the run's end
+// from segment 5 on. The span the fall-behind rule judges is aged in its row by a report
+// interval for each report, so that the judgement never waits on the machine's speed.
 //
 // Mutants the check must fail, each a line of a right build: a job that stops without
-// recording the run it stopped at, so the made film ends at segment 3 and the viewer's
-// place passes it; a segment ask that never plans past the run, so the job at segment 19
-// is not there once the lead reaches it; one that plans it before the lead does.
+// recording the run it stopped at, or that records it only where no other row has a piece
+// of it, so the made film ends at segment 3 and the viewer's place passes it; a segment ask
+// that never plans past the run, so the helper at segment 19 is not there once the lead
+// reaches it; one that waits for the planning before it answers, so that the ask made while
+// the placement lock is held is not answered.
 func TestAViewerPlayingThroughAStoredRunIsNotEndedAtItsEnd(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Stored Tide (2004).mp4": hdr4k(t, "pq", 100)},
 		withOptions(rigOptions{maxProcs: 8, workerCores: 2.72}))
@@ -46,6 +49,8 @@ func TestAViewerPlayingThroughAStoredRunIsNotEndedAtItsEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, state, ended_at, output_version, generation)
+		SELECT spec_hash, spec, 'helper', 3, 6, true, 'cancelled', now(), output_version, generation FROM transcode_jobs ORDER BY id LIMIT 1`)
 	names := deploy.segmentNames(playing)
 	ask := func(n int) { // Segment n, after the init segment in the playlist's names.
 		t.Helper()
@@ -62,34 +67,76 @@ func TestAViewerPlayingThroughAStoredRunIsNotEndedAtItsEnd(t *testing.T) {
 	})
 
 	// The viewer plays on in real time, reading two segments past its place, and reports every 10 seconds.
-	const runEnd = 19
+	const runEnd, film = 19, 25
 	streamStart := *playing.StreamStartMs
 	asked := 2
 	for position := int64(0); position <= 70_000; position += 10_000 {
 		for asked < int(position/4000)+2 {
 			asked++
-			ask(asked)
-			// Nothing is started further ahead than the lead of the segment asked for.
-			wanted := 0
-			if asked >= runEnd-14 {
-				wanted = 1
-			}
-			if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE start_segment = $1`, runEnd); got != wanted {
-				t.Fatalf("after the ask for segment %d there are %d jobs starting at segment %d, want %d", asked, got, runEnd, wanted)
-			}
 			if asked == runEnd-14 {
-				// The viewer is 14 segments from the run's end; the job past it makes what the viewer has not come to.
-				servertest.WaitUntil(t, "the job past the stored run to make four of its pieces", func() bool {
-					return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE start_segment = $1 AND next_segment >= $2`, runEnd, runEnd+4) == 1
+				// The lead reaches the run's end: queueing the helper past it waits for the placement lock, which is
+				// held, and the stored segment is sent without it.
+				release := deploy.holdPlacement()
+				if got := deploy.fetchSegment(playing, names[asked+1]); got.status != http.StatusOK {
+					t.Fatalf("segment %d while the placement lock is held: %d %s", asked, got.status, got.body)
+				}
+				release()
+				servertest.WaitUntil(t, "the helper past the stored run to be queued", func() bool {
+					ask(asked) // The player asks again, and each ask looks.
+					return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE start_segment = $1 AND helper`, runEnd) == 1
+				})
+			} else {
+				ask(asked)
+			}
+			if asked >= runEnd-14 {
+				// The helper makes what the lead of the segment asked for reaches, as the viewer goes.
+				lead := min(asked+15, film)
+				servertest.WaitUntil(t, "the helper past the stored run to make what the lead reaches", func() bool {
+					return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE start_segment = $1 AND next_segment >= $2`, runEnd, lead) == 1
 				})
 			}
 		}
 		deploy.stillLive(playing.ID, streamStart+position)
 		deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
 	}
+	// The viewer comes to the run's end and plays on through what the helper made, with no job of its own started there.
+	for asked++; asked < film; asked++ {
+		ask(asked)
+	}
+	if got := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE start_segment = $1`, runEnd); got != 1 {
+		t.Errorf("%d jobs start at segment %d, want the helper alone", got, runEnd)
+	}
 	if got := deploy.countLog("a conversion fell behind real time and its playback ended"); got != 0 {
 		t.Errorf("the playback's end was logged as a fall behind %d times", got)
 	}
+	if got := deploy.countLog("queueing a conversion ahead of a playback failed"); got != 0 {
+		t.Errorf("queueing a conversion ahead failed %d times", got)
+	}
+}
+
+// holdPlacement takes the lock every placement decision waits on, until it is released.
+func (deploy *rig) holdPlacement() (release func()) {
+	deploy.t.Helper()
+	conn := servertest.Connect(deploy.t, deploy.db.Name)
+	deploy.t.Cleanup(func() { conn.Close(context.Background()) })
+	tx, err := conn.Begin(context.Background())
+	if err != nil {
+		deploy.t.Fatal(err)
+	}
+	if _, err := tx.Exec(context.Background(), "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0))"); err != nil {
+		deploy.t.Fatal(err)
+	}
+	return func() {
+		if err := tx.Rollback(context.Background()); err != nil {
+			deploy.t.Fatal(err)
+		}
+	}
+}
+
+// fetchSegment asks for a segment once: an answer to ask again is the answer.
+func (deploy *rig) fetchSegment(playing converted, name string) answer {
+	deploy.t.Helper()
+	return fetch(deploy.t, deploy.base, playing.in(name), nil)
 }
 
 // reservedSpec is the spec the playback's job was reserved for.

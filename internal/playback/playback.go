@@ -106,6 +106,8 @@ type Service struct {
 	failOnce    sync.Once
 	failCh      chan failureRecord
 	failUnsaved atomic.Uint64
+	// keeping holds the keep-aheads in flight (keepAhead), by playback and stream.
+	keeping sync.Map
 	// FailureRetry replaces the failure writer's backoff timer: after a failed
 	// write it waits for one value from this channel before trying again. Nil
 	// uses failureBackoff. FailureWriteWait bounds one write; zero uses
