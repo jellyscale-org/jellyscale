@@ -95,14 +95,18 @@ func specialSoundTitle(title string) bool {
 // device, has at least the channels conversion would deliver, is neither
 // commentary nor audio description by flag or title, and the engine can copy
 // it into fMP4 under the conversion's limits. It returns its stream index in
-// the copy, or -1 when there is no such track.
-func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int) {
+// the copy, or -1 when there is no such track, and whether the app reported as
+// silent the track it was last sent: one that would have qualified and ranks
+// ahead of the best left, or ties with it and comes first. That is why the
+// default is converted or replaced; a report on a track that ranked behind the
+// one still sent is not.
+func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int, bool) {
 	_, channels, _ := device.convertedSound(sound)
 	if sound.Language == "" {
-		return collection.Track{}, -1
+		return collection.Track{}, -1, false
 	}
-	var best collection.Track
-	index := -1
+	var best, silent collection.Track
+	index, bestAt, silentAt := -1, -1, -1
 	for position, each := range version.Tracks {
 		if each.Kind != "audio" || each.Beside || each.Commentary || each.AudioDescription ||
 			specialSoundTitle(each.Title) || each.ID == sound.ID || each.Language != sound.Language ||
@@ -116,18 +120,24 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 		if !spec.CanCopyAudio(stream, params) {
 			continue
 		}
+		// Ranked before the skip below: a format the app dropped does not hide the track it reported.
+		if device.silent(version.ID, each.ID) && (silentAt < 0 || betterSound(each, silent)) {
+			silent, silentAt = each, position
+		}
 		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) {
 			continue
 		}
 		if index < 0 || betterSound(each, best) {
-			best, index = each, stream.Index
+			best, index, bestAt = each, stream.Index, position
 		}
 	}
-	return best, index
+	passedOver := silentAt >= 0 && (index < 0 || betterSound(silent, best) || (!betterSound(best, silent) && silentAt < bestAt))
+	return best, index, passedOver
 }
 
 // soundChoice is the sound a conversion sends: which track, whether the device
-// plays it as-is so it is copied, and what it would be encoded to otherwise.
+// plays it as-is so it is copied, what it would be encoded to otherwise, and
+// whether it is converted or replaced because the app reported its sound silent.
 type soundChoice struct {
 	track          collection.Track
 	index          int
@@ -135,6 +145,7 @@ type soundChoice struct {
 	encodeCodec    string
 	encodeChannels int
 	encodeBitrate  int64
+	silent         bool
 }
 
 // soundSentOf names the sound actually sent: a copied track as it is, or the
@@ -159,17 +170,20 @@ func (device Device) soundToSend(version collection.Version, found collection.Co
 		return soundChoice{index: defaultIndex, encodeCodec: "aac", encodeChannels: convertedAudioChannels, encodeBitrate: convertedAudioBitrate}
 	}
 	index := defaultIndex
+	silent := device.silent(version.ID, sound.ID)
 	if picks.audio.ID != "" {
 		index = picks.audioIndex
 	} else if capWidth == 0 && (device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound)) {
-		if other, at := device.copiedSound(version, found, sound); at >= 0 {
+		other, at, passedOver := device.copiedSound(version, found, sound)
+		silent = silent || passedOver
+		if at >= 0 {
 			sound, index = other, at
 		}
 	}
 	encodeCodec, encodeChannels, encodeBitrate := device.convertedSound(sound)
 	return soundChoice{track: sound, index: index,
 		copied:      !device.cannot(version.ID, sound.ID) && device.playsOverHLS(sound),
-		encodeCodec: encodeCodec, encodeChannels: encodeChannels, encodeBitrate: encodeBitrate}
+		encodeCodec: encodeCodec, encodeChannels: encodeChannels, encodeBitrate: encodeBitrate, silent: silent}
 }
 
 // conversion is how a version plays with its picture as it is and the rest
@@ -274,12 +288,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 		return converted, nil
 	}
 	converted.sound = soundSentOf(sound, made.AudioCopy, choice.encodeCodec, choice.encodeChannels)
-	if made.AudioCopy == "" {
-		converted.why = append(converted.why, "sound-not-played")
-	}
-	if converted.sound.Channels < sound.Channels {
-		converted.why = append(converted.why, "fewer-channels")
-	}
+	converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, 0, false, device, version)
 	return converted, nil
 }
 

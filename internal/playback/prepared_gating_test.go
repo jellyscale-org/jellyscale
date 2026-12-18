@@ -112,11 +112,11 @@ func TestPreparedSoundFacts(t *testing.T) {
 	film := collection.Track{ID: "default", Codec: "flac", Channels: 6}
 	converted := SoundSent{Sent: "converted", Codec: "aac", Channels: 2}
 
-	live := soundWhy(nil, film, "", converted, 0, false, device, version)
+	live := soundWhy(nil, false, film, "", converted, 0, false, device, version)
 	if !contains(live, "sound-not-played") || !contains(live, "fewer-channels") {
 		t.Errorf("live sound facts = %v, want sound-not-played and fewer-channels", live)
 	}
-	prepared := soundWhy(nil, film, "", converted, 0, true, device, version)
+	prepared := soundWhy(nil, false, film, "", converted, 0, true, device, version)
 	if !contains(prepared, "fewer-channels") || contains(prepared, "sound-not-played") {
 		t.Errorf("prepared sound facts = %v, want only fewer-channels", prepared)
 	}
