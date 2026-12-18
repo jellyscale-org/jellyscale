@@ -600,6 +600,10 @@ type Admission struct {
 	// Joining says this refusal has no placement now but capacity is known to
 	// be joining, so a bounded wait may change the answer.
 	Joining bool
+	// SlowPair says the refusal is the spec's record of a pair of workers that fell
+	// behind real time, not what the machines counted could hold: Machines may
+	// hold the job.
+	SlowPair bool
 }
 
 // Machine is one worker's capacity now and what it started from, in reference cores.

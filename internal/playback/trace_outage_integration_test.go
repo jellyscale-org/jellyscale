@@ -155,7 +155,7 @@ func newTraceRig(t *testing.T) *traceRig {
 func (rig *traceRig) record() {
 	rig.t.Helper()
 	rig.service.recordFailure("refused", rig.titleID, "", TrackNotFound,
-		cause{why: "a subtitle named as sound", fix: "pick an audio track"})
+		cause{why: "a subtitle named as sound", fix: "pick an audio track"}, nil)
 }
 
 func (rig *traceRig) countRows() int {
