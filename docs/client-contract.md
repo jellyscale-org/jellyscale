@@ -105,6 +105,7 @@ Generated documentation of the published contract: every reason, action and oper
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
