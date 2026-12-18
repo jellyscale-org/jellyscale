@@ -1,0 +1,74 @@
+name: Build and record the release image
+description: >-
+  Builds the server image for every published platform, pushes it, reads the
+  pushed index back and writes the release record (tools/release) for it. The
+  release workflow's publishing and rehearsing jobs both take these steps, so a
+  rehearsal exercises exactly what a publication does. The calling job checks
+  out the repository, sets up Go, QEMU and Buildx, and logs in to the registry.
+
+inputs:
+  image:
+    description: The repository to push to, such as ghcr.io/owner/jellyscale.
+    required: true
+  version:
+    description: The version without a leading v, which becomes the image's tag.
+    required: true
+  commit:
+    description: The 40-character commit that is checked out.
+    required: true
+
+outputs:
+  directory:
+    description: The directory holding the release files, which did not exist before.
+    value: ${{ steps.record.outputs.directory }}
+  summary:
+    description: The file holding a Markdown summary of the release.
+    value: ${{ steps.record.outputs.summary }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build and push
+      id: build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        platforms: linux/amd64,linux/arm64
+        push: true
+        provenance: mode=max
+        tags: ${{ inputs.image }}:${{ inputs.version }}
+        labels: |
+          org.opencontainers.image.title=jellyscale
+          org.opencontainers.image.description=A self-hosted streaming server for a private collection of films and shows.
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ inputs.commit }}
+          org.opencontainers.image.version=${{ inputs.version }}
+          org.opencontainers.image.licenses=GPL-3.0-or-later
+
+    # By tag, not digest: the record's check then also proves the tag
+    # resolves to the digest the build pushed.
+    - name: Read back the pushed index
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        VERSION: ${{ inputs.version }}
+      run: docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > "$RUNNER_TEMP/image-index.json"
+
+    - name: Write the release record
+      id: record
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: |
+        directory="$RUNNER_TEMP/release"
+        go run ./tools/release \
+          -version "$VERSION" -commit "$COMMIT" -image "$IMAGE" -digest "$DIGEST" \
+          -index "$RUNNER_TEMP/image-index.json" -out "$directory" > "$RUNNER_TEMP/summary.md"
+        tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/summary.md"
+        {
+          echo "directory=$directory"
+          echo "summary=$RUNNER_TEMP/summary.md"
+        } >> "$GITHUB_OUTPUT"

@@ -8,7 +8,10 @@ updates:
       go:
         patterns: ["*"]
   - package-ecosystem: github-actions
-    directory: /
+    # "/" scans the workflows; each composite action's action.yml needs its own entry.
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
   - package-ecosystem: docker

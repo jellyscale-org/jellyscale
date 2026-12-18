@@ -345,23 +345,28 @@ Every role runs the one image the repository's `Dockerfile` builds. A release pu
 `SHA256SUMS` checks the download; it is not a signature. Download the files, check them and read the digest:
 
 ```sh
-gh release download v<version> --repo jellyscale-org/jellyscale
-sha256sum -c SHA256SUMS
-jq -r .image.digest release.json   # sha256:…, the digest to pin
+gh release download v<version> --repo jellyscale-org/jellyscale --dir release
+(cd release && sha256sum -c SHA256SUMS)
+image=ghcr.io/jellyscale-org/jellyscale
+digest=$(jq -r .image.digest release/release.json)   # sha256:…, the image index for every architecture
 ```
 
-Put `ghcr.io/jellyscale-org/jellyscale` and that digest in your overlay's `kustomization.yaml` ([Deploy](#deploy), step 1). A running server proves its contract with `curl -fsS https://<your host>/api/v1/contract | sha256sum`: the answer has no final newline, so the hash of a client's copy of the contract that ends in one differs by that newline (the joined document in [client-compatibility.md](client-compatibility.md) does).
+A running server shows which contract it serves: the `api` role answers `GET /api/v1/contract` with the same bytes whatever its configuration, so `curl -fsS https://<your host>/api/v1/contract | sha256sum` gives `contract.sha256` when it runs that release. The answer has no final newline, so the hash of a client's copy of the contract that ends in one differs by that newline (the joined document in [client-compatibility.md](client-compatibility.md) does).
 
-**From a commit.** To run a commit no release names (until the first tag, any commit), build, push and pin it yourself. Docker Desktop and Docker Engine 29 or later build both architectures with these commands; an older Engine needs the containerd image store or a `docker-container` builder ([Docker's multi-platform guide](https://docs.docker.com/build/building/multi-platform/)). The architecture you are not running is built under emulation, which is slow; for one architecture, name only it in `--platform`.
+**From a commit.** To run a commit no release names (every commit, until the first tag), build and push it yourself, then read the digest the registry gave it. A new install of Docker Desktop, or of Docker Engine 29 or later, keeps multi-platform images in its image store, so these commands work on it; an older Engine, or one upgraded from an older version that still uses classic storage drivers, needs the containerd image store or a `docker-container` builder ([Docker's multi-platform guide](https://docs.docker.com/build/building/multi-platform/)). The architecture you are not running is built under emulation, which is slow. A build step that fails with `exec format error` ran a binary of the other architecture on a host with no emulator for it: [install QEMU](https://docs.docker.com/build/building/multi-platform/#install-qemu-manually), or name only your own architecture in `--platform`.
 
 ```sh
-registry=registry.example.org/jellyscale   # where your cluster pulls from
+image=registry.example.org/jellyscale   # where your cluster pulls from
 tag=$(git rev-parse --short=8 HEAD)
-docker buildx build --platform linux/amd64,linux/arm64 --push --tag "$registry:$tag" .
-docker buildx imagetools inspect "$registry:$tag" --format '{{.Manifest.Digest}}'   # sha256:…, the digest to pin
+docker buildx build --platform linux/amd64,linux/arm64 --push --tag "$image:$tag" .
+digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')   # sha256:…
 ```
 
-Put `$registry` and that digest in your overlay as above. Record the digest with the deployment ([backup-restore-and-removal.md](backup-restore-and-removal.md)): a rebuild of the same commit may digest differently, so deploy the digest you recorded.
+**Pin it.** Put `$image` and `$digest` in your overlay's `kustomization.yaml` ([Deploy](#deploy), step 1), and record the digest with the deployment ([backup-restore-and-removal.md](backup-restore-and-removal.md)): a rebuild of the same commit may digest differently, so deploy the digest you recorded.
+
+```sh
+sed -i "s|^    newName:.*|    newName: $image|; s|^    digest:.*|    digest: $digest|" deploy/kustomize/overlays/filesystem/kustomization.yaml   # or overlays/s3
+```
 
 ### Deploy
 
