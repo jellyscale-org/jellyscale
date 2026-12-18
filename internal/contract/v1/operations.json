@@ -12,7 +12,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Identity" },
-                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"], "optionalFields": { "createDevice": ["name"], "webSignIn": ["proveFor"] } }] }
+                "example": { "service": "jellyscale", "release": "1.0.0", "versions": [{ "version": "v1", "operations": ["identity", "contract"], "optionalFields": { "createDevice": ["name"], "startPlayback": ["device.cannotPlay.picture", "device.cannotPlay.reason"], "webSignIn": ["proveFor"] } }] }
               }
             }
           },
@@ -101,7 +101,7 @@
               "properties": {
                 "version": { "type": "string", "example": "v1" },
                 "operations": { "type": "array", "items": { "type": "string" }, "description": "Every operation this version declares, across both roles: identity is not role-scoped. An operation whose path is under /api/stream/{version}/ is served by the stream role, the rest of /api by api, as the contract's info says.", "example": ["identity", "contract"] },
-                "optionalFields": { "type": "object", "description": "For each operation that has them, the optional request body fields and query parameters this server takes. An app sends one only when it is listed here.", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "example": { "createDevice": ["name"], "webSignIn": ["proveFor"] } },
+                "optionalFields": { "type": "object", "description": "For each operation that has them, the optional request body fields and query parameters this server takes. An app sends one only when it is listed here.", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "example": { "createDevice": ["name"], "startPlayback": ["device.cannotPlay.picture", "device.cannotPlay.reason"], "webSignIn": ["proveFor"] } },
                 "minimums": { "type": "object", "description": "For each operation that has one, the smallest value this server holds for a numeric optional field. startPlayback's maxBitrate: the smallest data cap a playback can be held under, the smallest re-encode with its sound and headroom; a lower cap is refused data-cap-not-met.", "additionalProperties": { "type": "object", "additionalProperties": { "type": "integer" } }, "example": { "startPlayback": { "maxBitrate": 1006800 } } }
               }
             }
