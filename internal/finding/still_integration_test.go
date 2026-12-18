@@ -10,7 +10,7 @@ import (
 	"jellyscale/internal/finding"
 )
 
-// An episode's still is one the enricher cached, and is read as immutable.
+// An episode's still is one the enricher cached, and every reading of it says it is immutable.
 func TestAnEpisodesStillIsReadAsImmutable(t *testing.T) {
 	pool := openPictureDatabase(t)
 	ctx := context.Background()
@@ -32,5 +32,8 @@ func TestAnEpisodesStillIsReadAsImmutable(t *testing.T) {
 	want := collection.PictureFile{Location: "made", Key: key, Version: "cached-still-sha", Immutable: true}
 	if got, err := finding.Still(ctx, pool, episode); err != nil || got != want {
 		t.Errorf("the still reads %+v, %v, want %+v", got, err, want)
+	}
+	if enrichment, err := collection.EnrichmentOf(ctx, pool, episode); err != nil || enrichment.Still != want {
+		t.Errorf("the enrichment's still reads %+v, %v, want %+v", enrichment.Still, err, want)
 	}
 }
