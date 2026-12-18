@@ -5,6 +5,7 @@ package playback_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,11 +22,13 @@ import (
 // viewer's place would catch up with it: the playback ended conversion-stopped with the
 // run still ahead of the viewer, and a machine that never fell behind was blamed.
 //
-// The film is 25 segments of 4 seconds, and pieces 3 to 18 are the stored run, with the
-// row of a helper that was cut short inside it: a row no job of this play made, which the
-// made film must still be counted through. The lead of 15 segments reaches the run's end
-// from segment 5 on. The span the fall-behind rule judges is aged in its row by a report
-// interval for each report, so that the judgement never waits on the machine's speed.
+// The film is HDR10 and taller than the 1088 lines a 1080p film is coded in, so it is
+// priced as a 4K source and the workers take it as a pair. It is 25 segments of 4 seconds,
+// and pieces 3 to 18 are the stored run, with the row of a helper that was cut short inside
+// it: a row no job of this play made, which the made film must still be counted through.
+// The lead of 15 segments reaches the run's end from segment 5 on. The span the fall-behind
+// rule judges is aged in its row by a report interval for each report, so that the
+// judgement never waits on the machine's speed.
 //
 // Mutants the check must fail, each a line of a right build: a job that stops without
 // recording the run it stopped at, or that records it only where no other row has a piece
@@ -34,7 +37,7 @@ import (
 // reaches it; one that waits for the planning before it answers, so that the ask made while
 // the placement lock is held is not answered.
 func TestAViewerPlayingThroughAStoredRunIsNotEndedAtItsEnd(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Stored Tide (2004).mp4": hdr4k(t, "pq", 100)},
+	deploy := started(t, map[string][]byte{"Stored Tide (2004).mp4": hdrTall(t, 100)},
 		withOptions(rigOptions{maxProcs: 8, workerCores: 2.72}))
 	deploy.anotherWorker(workerOptions{maxProcs: 8, cores: 2.72}) // The pair a 4K HDR re-encode is shared by.
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Stored Tide"), "device": mp4Browser()})
@@ -112,6 +115,19 @@ func TestAViewerPlayingThroughAStoredRunIsNotEndedAtItsEnd(t *testing.T) {
 	if got := deploy.countLog("queueing a conversion ahead of a playback failed"); got != 0 {
 		t.Errorf("queueing a conversion ahead failed %d times", got)
 	}
+}
+
+// hdrTall is an HDR10 HEVC film of 1920x1200 lines, which costs a worker what a 4K film does (spec.Cost) with little over
+// a quarter of its picture to make: a film this long at 3840x2160 takes a loaded 2-core runner longer than a fixture may.
+func hdrTall(t *testing.T, seconds int) []byte {
+	t.Helper()
+	return made(t, ".mp4",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=navy:size=1920x1200:rate=24:duration=%d", seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=duration=%d", seconds),
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400",
+		"-c:a", "aac")
 }
 
 // holdPlacement takes the lock every placement decision waits on, until it is released.
