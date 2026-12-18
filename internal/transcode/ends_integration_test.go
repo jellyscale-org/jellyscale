@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,8 +144,9 @@ func TestUnreadableJobThatCannotBeMarkedFailedIsLogged(t *testing.T) {
 	if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "transcodeStore must be the same") {
 		t.Fatalf("got %v", err)
 	}
-	if log := logged.String(); !strings.Contains(log, "recording the end of a transcode job failed") || !strings.Contains(log, "refuse_failed") {
-		t.Fatalf("the refused update was not logged with its cause:\n%s", log)
+	job := r.count(t, "SELECT max(id) FROM transcode_jobs")
+	if log := logged.String(); !strings.Contains(log, "recording the end of a transcode job failed") || !strings.Contains(log, fmt.Sprintf("job=%d ", job)) || !strings.Contains(log, "refuse_failed") {
+		t.Fatalf("the refused update was not logged with its job and its cause:\n%s", log)
 	}
 }
 

@@ -35,10 +35,11 @@ func TestALostLockIsNotHeldBeforeItIsLetGo(t *testing.T) {
 	}
 }
 
-// With no session, as before the first and between two, a worker has no context
-// of its own: a subtitle job it claims runs on the caller's, and no session is
-// named. A session whose context has ended is not that: it claims nothing.
-func TestAWorkerBetweenSessionsClaimsASubtitleJobOnTheCallersContext(t *testing.T) {
+// A session that has ended leaves the worker as it was before its first: with no
+// context of its own, which subtitleContext reads as no session, so that a job it
+// claims runs on the caller's. It is not left with a context that has ended, with
+// which it claims nothing.
+func TestAWorkerWhoseSessionEndedIsAsOneThatNeverHadOne(t *testing.T) {
 	type callerKey struct{}
 	caller := context.WithValue(context.Background(), callerKey{}, true)
 	w := &Worker{}
@@ -56,5 +57,5 @@ func TestAWorkerBetweenSessionsClaimsASubtitleJobOnTheCallersContext(t *testing.
 	lose(errLockLost)
 	claims(nil, "", false, "in a session that has ended")
 	w.endHeld()
-	claims(caller, "", true, "between sessions")
+	claims(caller, "", true, "after the session ended")
 }

@@ -766,9 +766,9 @@ func (w *Worker) setHeld(ctx context.Context, lock *liveness) {
 	w.heldMu.Unlock()
 }
 
-// endHeld says the worker has no session: no context for its jobs and no lock. The
-// context is nil, not one that has ended, for subtitleContext takes a nil one for
-// a worker no Present keeps, whose subtitle jobs run on the caller's.
+// endHeld ends the session as setHeld(nil, nil) did, without passing a nil Context: the
+// worker is left as before its first, with no context for its jobs. subtitleContext reads
+// that as no session, not as one whose context has ended, with which it claims nothing.
 func (w *Worker) endHeld() {
 	w.heldMu.Lock()
 	w.held, w.lock = nil, nil

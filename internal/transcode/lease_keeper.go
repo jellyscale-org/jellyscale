@@ -66,9 +66,10 @@ type leaseKeeper struct {
 	mu      sync.Mutex
 	jobs    map[leaseID]*leasedJob
 	asks    []*fenceAsk
-	due     [2]bool       // A table to renew at once: a job came, or a helper was cut.
-	running bool          // run is going; it returns, under mu, when no job is left.
-	wake    chan struct{} // Something run waits on has changed.
+	due     [2]bool            // A table to renew at once: a job came, or a helper was cut.
+	running bool               // run is going; it returns, under mu, when no job is left.
+	unping  context.CancelFunc // Ends the last ping, if it is still going, when the last job stops.
+	wake    chan struct{}      // Something run waits on has changed.
 }
 
 // leaseID names a leased job: a transcode job by its id, a subtitle job by its key.
@@ -202,6 +203,9 @@ func (j *leasedJob) stop() {
 	j.over = true
 	j.stale.Stop()
 	delete(k.jobs, j.id)
+	if len(k.jobs) == 0 && k.unping != nil {
+		k.unping() // Nobody is left to need the answer of a ping that is still going.
+	}
 	k.mu.Unlock()
 	j.cancel(nil)
 	k.poke()
@@ -262,11 +266,45 @@ func (k *leaseKeeper) bound() time.Duration { return k.w.heartbeat() / 2 }
 
 // ping asks the keeper's idle connection, within a renewal's bound. Reading its socket
 // does not find one whose peer went away without a packet to say so, as a pooler's
-// recycled server side does: the renewal sent into it would be the one to fail.
-func (k *leaseKeeper) ping(conn *pgx.Conn) error {
+// recycled server side does: the renewal sent into it would be the one to fail. One
+// that does not answer is closed and every table renewed at once, on a new one, which
+// takes several round trips and is not left to the next heartbeat, which may then be
+// past the cut. The fences that wait are told, as after a renewal that was not
+// answered, and none is answered before a renewal on the new connection is.
+func (k *leaseKeeper) ping(conn **pgx.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), k.bound())
 	defer cancel()
-	return conn.Ping(ctx)
+	k.mu.Lock()
+	k.unping = cancel
+	wanted := len(k.jobs) > 0
+	k.mu.Unlock()
+	if !wanted { // The last job ended as the keeper woke: its stop found no ping to end.
+		return
+	}
+	err := (*conn).Ping(ctx)
+	if err == nil {
+		return
+	}
+	k.closeConn(conn)
+	if ctx.Err() == context.Canceled { // The last job's stop ended it: no one is left to need a connection.
+		return
+	}
+	k.mu.Lock()
+	for _, j := range k.jobs {
+		j.unanswered = true
+	}
+	k.due = [2]bool{true, true}
+	rest := k.asks[:0]
+	for _, a := range k.asks {
+		if j := k.jobs[a.id]; j != nil && !j.over {
+			a.answer <- fenceAnswer{waiting: true}
+			continue
+		}
+		rest = append(rest, a)
+	}
+	k.asks = rest
+	k.mu.Unlock()
+	k.w.logger().Warn("transcode heartbeat connection did not answer a ping, so it is made again", "error", err)
 }
 
 // retryEvery is how long after a failed renewal, the first retry being at once,
@@ -286,14 +324,6 @@ func (k *leaseKeeper) run() {
 	defer func() { k.closeConn(&conn) }()
 	var tables [2]leaseTable
 	for {
-		if conn != nil && k.ping(conn) != nil {
-			// Severed or silent while idle. A connection takes several round trips, so it
-			// is made again now, not at the next heartbeat, which may then be past the cut.
-			k.closeConn(&conn)
-			k.mu.Lock()
-			k.due = [2]bool{true, true}
-			k.mu.Unlock()
-		}
 		now := time.Now()
 		var kept [2][]*leasedJob
 		var cut, stalled []*leasedJob
@@ -381,12 +411,18 @@ func (k *leaseKeeper) run() {
 			<-k.wake
 			continue
 		}
-		if conn != nil && time.Until(wakeAt) > k.retryEvery() {
-			wakeAt = time.Now().Add(k.retryEvery()) // To ask a connection that may have been severed.
+		// A connection that stands idle for a renewal's bound is asked, for it may have
+		// been severed. A wake for something else is not that: it renews, or ends.
+		idle := conn != nil && time.Until(wakeAt) > k.bound()
+		if idle {
+			wakeAt = time.Now().Add(k.bound())
 		}
 		timer := time.NewTimer(time.Until(wakeAt))
 		select {
 		case <-timer.C:
+			if idle {
+				k.ping(&conn)
+			}
 		case <-k.wake:
 			timer.Stop()
 		}
