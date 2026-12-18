@@ -98,6 +98,31 @@ func TestDecodeProfileUsesOnlyTheFirstVideoStream(t *testing.T) {
 	}
 }
 
+// Only the shapes whose GPU decode was proved name a profile; one that is near
+// a proved shape, and a source with no video at all, name none.
+func TestVideoProfileNamesOnlyTheProvedShapes(t *testing.T) {
+	for _, test := range []struct {
+		name, codec, profile string
+		depth                int
+		want                 DecodeProfile
+	}{
+		{"h264 high", "h264", "High", 8, DecodeH264},
+		{"h264 high 10", "h264", "High 10", 10, ""},
+		{"hevc main", "hevc", "Main", 8, DecodeHEVC},
+		{"hevc main 10", "hevc", "Main 10", 10, DecodeHEVC10},
+		{"hevc main 10 at 8 bits", "hevc", "Main 10", 8, ""},
+		{"hevc rext", "hevc", "Rext", 10, ""},
+		{"av1 main", "av1", "Main", 10, ""},
+	} {
+		if got := VideoProfile(Stream{Codec: test.codec, Profile: test.profile, BitDepth: test.depth}); got != test.want {
+			t.Errorf("%s: profile %q, want %q", test.name, got, test.want)
+		}
+	}
+	if got := (Source{}).DecodeProfile(); got != "" {
+		t.Errorf("a source with no video named %q", got)
+	}
+}
+
 // The profile is taken from the source at planning time and carried on the
 // spec through Framing, so admission and the worker read the same shape. A
 // source outside the proved shapes carries none and keeps the CPU price.

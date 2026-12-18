@@ -46,3 +46,64 @@ func TestADolbyVisionProfile7PictureIsShownAsItsHDR10BaseLayerOrAsDolbyVision(t 
 		t.Error("a profile 7 picture without an HDR10 base was shown as HDR10")
 	}
 }
+
+// A device shows a picture in the range it lists: its own, or the base layer that a screen without that range falls
+// back to (HDR10+ as HDR10, and Dolby Vision profile 8 as the layer its compatibility id names). A picture whose range
+// the device lists in neither way is not shown, which keeps Dolby Vision profile 5, whose base layer is no picture, away
+// from a device that does not list profile 5. Only a profile 7 picture, which the test above covers, has Dolby Vision
+// layers to strip from its base layer.
+func TestEveryKindOfHDRIsShownInTheRangeTheDeviceLists(t *testing.T) {
+	picture := func(transfer string, change func(*media.Picture)) media.Picture {
+		picture := media.Picture{Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
+			FrameRate: 23.976, BitDepth: 10, Transfer: transfer}
+		if change != nil {
+			change(&picture)
+		}
+		return picture
+	}
+	dolbyVision := func(transfer string, profile, compatibility int) media.Picture {
+		return picture(transfer, func(p *media.Picture) {
+			p.DolbyVision = &media.DolbyVision{Profile: profile, Level: 6, Compatibility: compatibility}
+		})
+	}
+	const pq, hlg, sdr = "smpte2084", "arib-std-b67", "bt709"
+	hdr10Plus := picture(pq, func(p *media.Picture) { p.HDR10Plus = true })
+	for _, test := range []struct {
+		name     string
+		picture  media.Picture
+		ranges   []string
+		profiles []int  // The Dolby Vision profiles the device lists.
+		shown    string // "" for a picture the device cannot show.
+	}{
+		{"sdr", picture(sdr, nil), []string{"sdr"}, nil, "sdr"},
+		{"hdr10 on a device with no hdr", picture(pq, nil), []string{"sdr"}, nil, ""},
+		{"hdr10", picture(pq, nil), []string{"sdr", "hdr10"}, nil, "hdr10"},
+		{"hdr10+ on a device that lists it", hdr10Plus, []string{"sdr", "hdr10", "hdr10-plus"}, nil, "hdr10-plus"},
+		{"hdr10+ on a device that lists hdr10", hdr10Plus, []string{"sdr", "hdr10"}, nil, "hdr10"},
+		{"hdr10+ on a device with no hdr", hdr10Plus, []string{"sdr"}, nil, ""},
+		{"hlg", picture(hlg, nil), []string{"sdr", "hlg"}, nil, "hlg"},
+		{"hlg on a device that lists hdr10 only", picture(hlg, nil), []string{"sdr", "hdr10"}, nil, ""},
+		{"dolby vision 5 on a device that lists profile 5", dolbyVision(pq, 5, 0), []string{"dolby-vision"}, []int{5}, "dolby-vision"},
+		{"dolby vision 5 on a device with hdr10", dolbyVision(pq, 5, 0), []string{"sdr", "hdr10"}, nil, ""},
+		{"dolby vision 5 on a device that lists profile 8", dolbyVision(pq, 5, 0), []string{"hdr10", "dolby-vision"}, []int{8}, ""},
+		{"dolby vision 8.1 on a device that lists profile 8", dolbyVision(pq, 8, 1), []string{"dolby-vision"}, []int{8}, "dolby-vision"},
+		{"dolby vision 8.1 on a device with hdr10", dolbyVision(pq, 8, 1), []string{"sdr", "hdr10"}, nil, "hdr10"},
+		{"dolby vision 8.1 on a device with no hdr", dolbyVision(pq, 8, 1), []string{"sdr"}, nil, ""},
+		{"dolby vision 8.2 on a device with no hdr", dolbyVision(sdr, 8, 2), []string{"sdr"}, nil, "sdr"},
+		{"dolby vision 8.4 on a device with hlg", dolbyVision(hlg, 8, 4), []string{"sdr", "hlg"}, nil, "hlg"},
+		{"dolby vision 8.4 on a device with hdr10 only", dolbyVision(hlg, 8, 4), []string{"sdr", "hdr10"}, nil, ""},
+		{"dolby vision 8 whose reading gives no compatibility", dolbyVision(pq, 8, 0), []string{"sdr", "hdr10"}, nil, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			video := VideoCapability{Codec: "hevc", Profiles: []string{"main-10"}, MaxLevel: 153, MaxWidth: 3840, MaxHeight: 2160,
+				MaxFrameRate: 60, Ranges: test.ranges, DolbyVisionProfiles: test.profiles}
+			shown, ok := video.shows(test.picture)
+			if shown != test.shown || ok != (test.shown != "") {
+				t.Errorf("shown as %q, %v; want %q, %v", shown, ok, test.shown, test.shown != "")
+			}
+			if stripsDolbyVision(test.picture, shown) {
+				t.Error("Dolby Vision layers stripped from a picture that is not profile 7")
+			}
+		})
+	}
+}

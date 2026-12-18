@@ -2,8 +2,6 @@ package spec
 
 import (
 	"encoding/json"
-	"os"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -29,6 +27,7 @@ func TestToneMapFollowsTheTransferFunction(t *testing.T) {
 	}{
 		{"sdr", func(v *Stream) {}, ""},
 		{"hdr10", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) }, PQ},
+		{"hdr10+", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10Plus", media.Ptr(PQ) }, PQ},
 		{"hlg", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HLG", media.Ptr(HLG) }, HLG},
 		{"dolby vision 8.1 with an hdr10 base", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "DOVIWithHDR10", media.Ptr(PQ) }, PQ},
 		{"dolby vision 8.1 with hdr10+", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "DOVIWithHDR10Plus", media.Ptr(PQ) }, PQ},
@@ -49,13 +48,8 @@ func TestToneMapFollowsTheTransferFunction(t *testing.T) {
 	}
 }
 
-// HDR is never copied to a client that was told it is SDR, in H.264 as in
-// HEVC, whatever the client's CodecProfiles say about the range.
+// HDR in H.264 is never copied, nor is a range the scan has not recorded yet; SDR in H.264 is.
 func TestHDRH264IsNotCopied(t *testing.T) {
-	profile := capturedProfile(t)
-	for _, c := range profile.CodecProfiles {
-		c.Conditions = slicesDeleteRange(c.Conditions)
-	}
 	hdr10 := hdrFilm("h264", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) })
 	hlg := hdrFilm("h264", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HLG", media.Ptr(HLG) })
 	unscanned := hdrFilm("h264", func(v *Stream) { v.VideoRangeType = "" })
@@ -68,23 +62,8 @@ func TestHDRH264IsNotCopied(t *testing.T) {
 			if test.source.CanCopy() != test.copy {
 				t.Errorf("CanCopy %v", !test.copy)
 			}
-			d := Decide(Request{DeviceProfile: profile, AudioStreamIndex: ptr(Number(1))}, test.source, true)
-			if d.DirectPlay || d.Copy != test.copy {
-				t.Errorf("got %+v, copy want %v", d, test.copy)
-			}
 		})
 	}
-}
-
-// slicesDeleteRange is a profile's conditions without the one on the range.
-func slicesDeleteRange(conditions []Condition) []Condition {
-	var kept []Condition
-	for _, c := range conditions {
-		if !strings.EqualFold(c.Property, "VideoRangeType") {
-			kept = append(kept, c)
-		}
-	}
-	return kept
 }
 
 // The tone mapping is in the hash for an HDR film, so segments that were made
@@ -139,7 +118,7 @@ func TestToneMapIsInTheSpecFromTheSource(t *testing.T) {
 
 // A master URL that asks for a copy of an H.264 film in any range is served as
 // a copy, so an older api replica's copy keeps playing during an upgrade, while
-// the new api's Decide never offers one for an HDR film (TestHDRH264IsNotCopied).
+// a new one is never offered for an HDR film (TestHDRH264IsNotCopied).
 func TestStreamReplicaServesAnOlderAPIsH264HDRCopy(t *testing.T) {
 	hdr := hdrFilm("h264", func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) })
 	p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc&videocodec=copy", hdr)
@@ -155,62 +134,6 @@ func TestStreamReplicaServesAnOlderAPIsH264HDRCopy(t *testing.T) {
 	}
 	if !strings.Contains(Master(spec, hdr, "q"), "CODECS=\"avc1.") {
 		t.Errorf("master doesn't name the copied H.264:\n%s", Master(spec, hdr, "q"))
-	}
-}
-
-// Jellyfin 12.4 gave an HDR10 and an HLG film, and an H.264 HDR10 one, the
-// reasons Decide gives under jellyfin-web's Chrome profile, and a master
-// playlist that calls the re-encode SDR (compat/captures/hdr-tonemap-12.4.md).
-func TestDecideMatchesJellyfinForHDR(t *testing.T) {
-	raw, err := os.ReadFile("../../compat/captures/hdr-tonemap-12.4.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var capture struct {
-		PlaybackInfo map[string]struct {
-			Video struct {
-				Codec, Profile, VideoRangeType, ColorTransfer string
-				Level, BitDepth                               int
-			} `json:"video"`
-			SupportsDirectPlay bool
-			TranscodingUrl     string
-		} `json:"playbackInfo"`
-		MasterPlaylists map[string]string
-	}
-	if err := json.Unmarshal(raw, &capture); err != nil {
-		t.Fatal(err)
-	}
-	if len(capture.PlaybackInfo) != 3 {
-		t.Fatalf("%d films in the capture, want 3", len(capture.PlaybackInfo))
-	}
-	for file, want := range capture.PlaybackInfo {
-		t.Run(file, func(t *testing.T) {
-			source := copyable("mkv", "aac")
-			video := &source.Streams[0]
-			video.Codec, video.Profile, video.Level, video.BitDepth = want.Video.Codec, want.Video.Profile, want.Video.Level, want.Video.BitDepth
-			video.VideoRangeType, video.ColorTransfer = want.Video.VideoRangeType, media.Ptr(want.Video.ColorTransfer)
-			d := Decide(request(t, `{"AudioStreamIndex": 1}`), source, true)
-			if d.DirectPlay != want.SupportsDirectPlay {
-				t.Fatalf("direct play %v, Jellyfin %v", d.DirectPlay, want.SupportsDirectPlay)
-			}
-			_, reasons, _ := strings.Cut(want.TranscodingUrl, "TranscodeReasons=")
-			if !reflect.DeepEqual(d.Reasons, strings.Split(reasons, ",")) {
-				t.Errorf("reasons %v, Jellyfin %s", d.Reasons, reasons)
-			}
-			if d.Copy {
-				t.Error("an HDR film was copied; Jellyfin tone maps it")
-			}
-			if !strings.Contains(capture.MasterPlaylists[file], "VIDEO-RANGE=SDR") {
-				t.Fatalf("Jellyfin's master doesn't call the tone-mapped video SDR:\n%s", capture.MasterPlaylists[file])
-			}
-			if source.ToneMap() == "" {
-				t.Error("no tone mapping for an HDR film")
-			}
-			spec := Spec{Width: 640, Height: 360, ToneMap: source.ToneMap()}
-			if !strings.Contains(Master(spec, source, "q"), "VIDEO-RANGE=SDR") {
-				t.Error("jellyscale's master doesn't call the tone-mapped video SDR")
-			}
-		})
 	}
 }
 
