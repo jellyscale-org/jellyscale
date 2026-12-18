@@ -23,7 +23,7 @@ import (
 // behaves as the published image does, on each platform asked for.
 type verification struct {
 	dir       string   // the release files
-	rebuilt   string   // the image rebuilt from the recorded commit, in a registry
+	rebuilt   string   // the index of the image rebuilt from the recorded commit, in a registry, as repository@digest
 	postgres  string   // the image the api roles run against
 	platforms []string // of those the release publishes
 
@@ -41,7 +41,7 @@ func runVerify(args []string, stdout io.Writer) error {
 	v := verification{docker: newDocker()}
 	var platforms string
 	flags.StringVar(&v.dir, "release", "", "the directory of the release files: release.json, image-index.json, contract.json and SHA256SUMS")
-	flags.StringVar(&v.rebuilt, "rebuilt", "", "the image rebuilt from the recorded commit and pushed to a registry, such as localhost:5000/jellyscale@sha256:...")
+	flags.StringVar(&v.rebuilt, "rebuilt", "", "the image index rebuilt from the recorded commit and pushed to a registry, by digest, such as localhost:5000/jellyscale-rebuild@sha256:...")
 	flags.StringVar(&v.postgres, "postgres", "", "the Postgres image to run each api role against, such as postgres:18-alpine")
 	flags.StringVar(&platforms, "platforms", strings.Join(published, ","), "the platforms to check, comma-separated")
 	if err := flags.Parse(args); err != nil {
@@ -56,11 +56,13 @@ func runVerify(args []string, stdout io.Writer) error {
 	if v.dir == "" || v.rebuilt == "" || v.postgres == "" {
 		return errors.New("give -release DIR, -rebuilt IMAGE and -postgres IMAGE")
 	}
-	for _, image := range []struct{ flag, value string }{{"-rebuilt", v.rebuilt}, {"-postgres", v.postgres}} {
-		// Docker reads a value that starts with a dash as an option, and one with a space as two words.
-		if strings.HasPrefix(image.value, "-") || strings.ContainsFunc(image.value, unicode.IsSpace) {
-			return fmt.Errorf("%s: %q is not an image reference", image.flag, image.value)
-		}
+	// The rebuilt index is read from the registry and checked against its digest, so it is named by it.
+	if repository, digest, _ := strings.Cut(v.rebuilt, "@"); !imageForm.MatchString(repository) || !digestForm.MatchString(digest) {
+		return fmt.Errorf("-rebuilt: %q is not a repository and a digest, such as localhost:5000/jellyscale-rebuild@sha256:...", v.rebuilt)
+	}
+	// Docker reads a value that starts with a dash as an option, and one with a space as two words.
+	if strings.HasPrefix(v.postgres, "-") || strings.ContainsFunc(v.postgres, unicode.IsSpace) {
+		return fmt.Errorf("-postgres: %q is not an image reference", v.postgres)
 	}
 	v.platforms = strings.Split(platforms, ",")
 	for _, platform := range v.platforms {

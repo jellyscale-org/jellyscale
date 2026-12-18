@@ -20,7 +20,16 @@ import (
 
 var (
 	publishedRef = "ghcr.io/example/jellyscale@" + buildxIndexDigest
-	rebuiltRef   = "localhost:5000/jellyscale-rebuild@" + digestOf('e')
+	// A rebuild has digests of its own, for its index and for the image of each platform.
+	rebuiltIndex = strings.NewReplacer(buildxAMD64Digest, digestOf('1'), buildxARM64Digest, digestOf('2')).Replace(buildxIndex)
+	rebuiltRef   = "localhost:5000/jellyscale-rebuild@sha256:" + hexSum([]byte(rebuiltIndex))
+
+	// imageRefs are what docker pulls and runs: the image of each platform in the
+	// index of each side, by the digest of that image.
+	imageRefs = map[string]map[string]string{
+		"published": {"linux/amd64": "ghcr.io/example/jellyscale@" + buildxAMD64Digest, "linux/arm64": "ghcr.io/example/jellyscale@" + buildxARM64Digest},
+		"rebuilt":   {"linux/amd64": "localhost:5000/jellyscale-rebuild@" + digestOf('1'), "linux/arm64": "localhost:5000/jellyscale-rebuild@" + digestOf('2')},
+	}
 )
 
 // fakeImage is what one image does when it runs as one platform.
@@ -59,13 +68,16 @@ func goodImage(platform string, rec record, contract []byte) *fakeImage {
 // run gave it: as a real docker keeps a container whose command was killed, and
 // lists it only by what it was labelled.
 type fakeDocker struct {
-	images       map[string]*fakeImage // by platform, a space and the reference
-	index        string                // what the registry serves for the version tag
-	removalFails string                // what docker says when it cannot remove a container
-	postgresEnds bool                  // its Postgres container ends at once
-	afterStart   func()                // called when a container has been started
-	duringProbe  func(args []string)   // called while a container that a command waits for is running
-	listen       string                // where the api role started last answers
+	// By platform, a space and the reference of that platform's own image. An
+	// index is not one: docker's classic image store cannot pull an index for
+	// two platforms, so a verification must pull each platform's image itself.
+	images       map[string]*fakeImage
+	indexes      map[string]string   // what the registry serves for each index, by the reference it is asked for
+	removalFails string              // what docker says when it cannot remove a container
+	postgresEnds bool                // its Postgres container ends at once
+	afterStart   func()              // called when a container has been started
+	duringProbe  func(args []string) // called while a container that a command waits for is running
+	listen       string              // where the api role started last answers
 
 	mu      sync.Mutex
 	live    map[string]string // what was started and not yet removed, by name: container or network
@@ -80,7 +92,7 @@ type fakeDocker struct {
 
 func newFakeDocker(t *testing.T) *fakeDocker {
 	t.Helper()
-	f := &fakeDocker{images: map[string]*fakeImage{}, live: map[string]string{}, labels: map[string]string{}, made: map[string]*fakeImage{}, status: map[string]string{}}
+	f := &fakeDocker{images: map[string]*fakeImage{}, indexes: map[string]string{}, live: map[string]string{}, labels: map[string]string{}, made: map[string]*fakeImage{}, status: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		body := f.serving
@@ -187,8 +199,12 @@ func (f *fakeDocker) run(ctx context.Context, args ...string) (string, string, e
 			}
 		}
 		return "", "", nil
-	case "buildx":
-		return f.index, "", nil
+	case "buildx": // buildx imagetools inspect --raw REF
+		index, found := f.indexes[last]
+		if !found {
+			return "", "not found: " + last, &exitError{1}
+		}
+		return index, "", nil
 	}
 	return "", "", fmt.Errorf("the fake docker was asked %v", args)
 }
@@ -285,9 +301,9 @@ func newScene(t *testing.T) *scene {
 		t.Fatal(err)
 	}
 	fake := newFakeDocker(t)
-	fake.index = buildxIndex
-	for _, platform := range published {
-		for _, ref := range []string{publishedRef, rebuiltRef} {
+	fake.indexes[rec.Image.Reference], fake.indexes[publishedRef], fake.indexes[rebuiltRef] = buildxIndex, buildxIndex, rebuiltIndex
+	for _, refs := range imageRefs {
+		for platform, ref := range refs {
 			fake.images[platform+" "+ref] = goodImage(platform, rec, contract)
 		}
 	}
@@ -300,7 +316,10 @@ func newScene(t *testing.T) *scene {
 	}}
 }
 
-func (s *scene) image(platform, ref string) *fakeImage { return s.fake.images[platform+" "+ref] }
+// image is what the published or the rebuilt image does as platform.
+func (s *scene) image(platform, side string) *fakeImage {
+	return s.fake.images[platform+" "+imageRefs[side][platform]]
+}
 
 // run verifies and returns the report and what it failed with.
 func (s *scene) run(t *testing.T) (string, error) {
@@ -348,17 +367,59 @@ func TestAnEquivalentRebuildPassesEveryCheckOnEveryPlatformAndLeavesNothingBehin
 	if strings.Contains(report, "FAIL") {
 		t.Errorf("the report holds a failure:\n%s", report)
 	}
-	if want := 4; len(s.fake.pulled) != want {
-		t.Errorf("pulled %v, want the published and the rebuilt image of each of two platforms", s.fake.pulled)
+	// Each platform's image by its own digest: a classic image store cannot pull one index for two platforms.
+	var want []string
+	for _, refs := range imageRefs {
+		for platform, ref := range refs {
+			want = append(want, platform+" "+ref)
+		}
+	}
+	if got := slices.Sorted(slices.Values(s.fake.pulled)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+		t.Errorf("pulled %v, want the image of each platform in the published and the rebuilt index: %v", got, want)
 	}
 	s.wantNothingRunning(t)
+}
+
+func TestARebuiltIndexThatCannotBeTrustedFailsEveryRowOfTheRebuildAndNothingIsPulledFromIt(t *testing.T) {
+	another := strings.Replace(rebuiltIndex, `"architecture": "arm64"`, `"architecture": "s390x"`, 1)
+	for name, tc := range map[string]struct {
+		change func(s *scene)
+		want   string
+	}{
+		"an index the registry does not have": {func(s *scene) { delete(s.fake.indexes, s.v.rebuilt) }, "not found"},
+		"an index that is not its digest":     {func(s *scene) { s.fake.indexes[s.v.rebuilt] += " " }, "hashes to"},
+		"an index of an image for another platform": {func(s *scene) {
+			s.v.rebuilt = "localhost:5000/jellyscale-rebuild@sha256:" + hexSum([]byte(another))
+			s.fake.indexes[s.v.rebuilt] = another
+		}, "which is not one of"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t)
+			tc.change(s)
+			report, err := s.run(t)
+			if err == nil {
+				t.Fatalf("run passed:\n%s", report)
+			}
+			for _, platform := range published {
+				if line := row(t, report, platform, "FFmpeg 9.1"); !strings.Contains(line, "FAIL: the rebuilt image") || !strings.Contains(line, tc.want) {
+					t.Errorf("%s: the row does not fail the rebuilt image with %q: %s", platform, tc.want, line)
+				}
+			}
+			for _, pulled := range s.fake.pulled {
+				if strings.Contains(pulled, "jellyscale-rebuild") {
+					t.Errorf("pulled %q from an index that could not be trusted", pulled)
+				}
+			}
+			s.wantNothingRunning(t)
+		})
+	}
 }
 
 func TestAPlatformThatCannotRunFailsWhileTheOtherIsStillChecked(t *testing.T) {
 	s := newScene(t)
 	// An arm64 image on a host that cannot run it: it pulls and has a configuration, and nothing in it starts.
-	s.image("linux/arm64", publishedRef).cannotRun = true
-	s.image("linux/arm64", rebuiltRef).cannotRun = true
+	s.image("linux/arm64", "published").cannotRun = true
+	s.image("linux/arm64", "rebuilt").cannotRun = true
 	report, err := s.run(t)
 	if err == nil || !strings.Contains(err.Error(), "checks failed") {
 		t.Fatalf("run = %v, want a failure naming the checks", err)
@@ -386,7 +447,7 @@ func TestAPlatformThatCannotRunFailsWhileTheOtherIsStillChecked(t *testing.T) {
 
 func TestAnImageThatCannotBePulledFailsEveryCheckOfItsPlatform(t *testing.T) {
 	s := newScene(t)
-	s.image("linux/arm64", rebuiltRef).pullFails = "no matching manifest for linux/arm64"
+	s.image("linux/arm64", "rebuilt").pullFails = "no matching manifest for linux/arm64"
 	report, err := s.run(t)
 	if err == nil {
 		t.Fatalf("run passed:\n%s", report)
@@ -403,8 +464,7 @@ func TestARebuildOrARecordOfAnotherCommitIsCaughtOnTheImageThatShowsIt(t *testin
 	for _, side := range []string{"published", "rebuilt"} {
 		t.Run(side, func(t *testing.T) {
 			s := newScene(t)
-			ref := map[string]string{"published": publishedRef, "rebuilt": rebuiltRef}[side]
-			s.image("linux/amd64", ref).labels[labelRevision] = strings.Repeat("a", 40)
+			s.image("linux/amd64", side).labels[labelRevision] = strings.Repeat("a", 40)
 			report, err := s.run(t)
 			if err == nil {
 				t.Fatalf("run passed:\n%s", report)
@@ -423,8 +483,7 @@ func TestAContractThatIsNotTheRecordedOneIsCaught(t *testing.T) {
 	for _, side := range []string{"published", "rebuilt"} {
 		t.Run(side, func(t *testing.T) {
 			s := newScene(t)
-			ref := map[string]string{"published": publishedRef, "rebuilt": rebuiltRef}[side]
-			image := s.image("linux/arm64", ref)
+			image := s.image("linux/arm64", side)
 			image.contract = append(slices.Clone(image.contract), '\n')
 			report, err := s.run(t)
 			if err == nil {
@@ -441,7 +500,7 @@ func TestAnApiRoleThatEndsIsReportedAtOnceWithWhatItPrinted(t *testing.T) {
 	s := newScene(t)
 	// Reached only if the role's ending goes unnoticed, which the test then fails on.
 	s.v.wait = waiting{limit: 5 * time.Second, every: time.Millisecond}
-	s.image("linux/amd64", rebuiltRef).apiEnds = true
+	s.image("linux/amd64", "rebuilt").apiEnds = true
 	report, err := s.run(t)
 	if err == nil {
 		t.Fatalf("run passed:\n%s", report)
@@ -456,7 +515,7 @@ func TestAnApiRoleThatEndsIsReportedAtOnceWithWhatItPrinted(t *testing.T) {
 func TestAnApiRoleThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	s := newScene(t)
 	s.v.wait = waiting{limit: 50 * time.Millisecond, every: time.Millisecond}
-	s.image("linux/amd64", rebuiltRef).contract = nil
+	s.image("linux/amd64", "rebuilt").contract = nil
 	report, err := s.run(t)
 	if err == nil {
 		t.Fatalf("run passed:\n%s", report)
@@ -580,7 +639,7 @@ func TestPlatformsThatAreNotAskedForAreNeitherRunNorMistakenForPassing(t *testin
 
 func TestAVersionTagThatNowNamesAnotherIndexIsCaught(t *testing.T) {
 	s := newScene(t)
-	s.fake.index += "\n"
+	s.fake.indexes[s.rec.Image.Reference] += "\n"
 	report, err := s.run(t)
 	if err == nil || !strings.Contains(report, "| The version tag still names the recorded image index | FAIL: ghcr.io/example/jellyscale:1.2.3 names the index sha256:") {
 		t.Errorf("run = %v; the report does not fail the tag:\n%s", err, report)
@@ -704,6 +763,7 @@ func TestVerifyRefusesWhatItCouldNotRun(t *testing.T) {
 		"something besides the flags":        {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", postgres, "extra"}, `unexpected argument "extra"`},
 		"a rebuilt image that is an option":  {[]string{"-release", dir, "-rebuilt", "--privileged", "-postgres", postgres}, "-rebuilt"},
 		"a rebuilt image of two words":       {[]string{"-release", dir, "-rebuilt", rebuiltRef + " --privileged", "-postgres", postgres}, "-rebuilt"},
+		"a rebuilt image by a tag":           {[]string{"-release", dir, "-rebuilt", "localhost:5000/jellyscale-rebuild:1.2.3", "-postgres", postgres}, "-rebuilt"},
 		"a Postgres image that is an option": {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", "-v=/:/host"}, "-postgres"},
 		"a Postgres image of two words":      {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", "postgres:18 --privileged"}, "-postgres"},
 	} {

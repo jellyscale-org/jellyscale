@@ -113,12 +113,37 @@ type imageConfig struct {
 	Labels     map[string]string `json:",omitempty"`
 }
 
-// examine pulls ref and records what it shows when run as platform. What fails
-// to show is recorded as failed and stops no other probe, so an image that
-// cannot run still gets a whole report.
-func (d docker) examine(ctx context.Context, ref, platform string, db *database) facts {
+// imageIn is the reference of platform's own image in the index that index, a
+// repository and the index's digest, names. The image is pulled by its own
+// digest and not by the index's: the classic image store keeps one image for a
+// digest, so an index pulled for a second platform fails with "cannot
+// overwrite digest".
+func (d docker) imageIn(ctx context.Context, index, platform string) (string, error) {
+	repository, digest, _ := strings.Cut(index, "@")
+	raw, err := d.do(ctx, "buildx", "imagetools", "inspect", "--raw", index)
+	if err != nil {
+		return "", err
+	}
+	if got := "sha256:" + hexSum([]byte(raw)); got != digest {
+		return "", fmt.Errorf("the index the registry serves for %s hashes to %s", index, got)
+	}
+	images, err := platformDigests([]byte(raw))
+	if err != nil {
+		return "", err
+	}
+	return repository + "@" + images[platform], nil
+}
+
+// examine pulls platform's image from the index and records what it shows when
+// run as platform. What fails to show is recorded as failed and stops no other
+// probe, so an image that cannot run still gets a whole report.
+func (d docker) examine(ctx context.Context, index, platform string, db *database) facts {
 	var f facts
-	if _, err := d.do(ctx, "pull", "--quiet", "--platform", platform, ref); err != nil {
+	ref, err := d.imageIn(ctx, index, platform)
+	if err == nil {
+		_, err = d.do(ctx, "pull", "--quiet", "--platform", platform, ref)
+	}
+	if err != nil {
 		for _, o := range f.all() {
 			*o = unseen(err)
 		}
