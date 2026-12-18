@@ -185,9 +185,15 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 
 // soundWhy is the sound part of a conversion's why: first, that the app reported the sound as one that did not
 // start, the cause of the rest; then a converted default whose own sound the player cannot have, and fewer channels
-// than the film carried. A prepared rendition is not said to have "unplayed" sound merely for being converted: its
-// stereo AAC is what the selected device asked for.
+// than the film carried. silent is the live conversion's: the app reported the track it sends or the one it passed
+// over. A prepared rendition is not said to have "unplayed" sound merely for being converted: its stereo AAC is what the
+// selected device asked for.
 func soundWhy(why []string, silent bool, sound collection.Track, audioCopy string, sent SoundSent, capWidth int, prepared bool, device Device, version collection.Version) []string {
+	if prepared {
+		// A prepared rendition carries the selected track whatever a live conversion would have sent in its place,
+		// so a report on another track says nothing of it: only a report on its own track is why its sound changed.
+		silent = device.silent(version.ID, sound.ID)
+	}
 	if silent {
 		why = append(why, soundDidNotStart)
 	}

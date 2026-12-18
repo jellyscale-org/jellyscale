@@ -226,6 +226,110 @@ func TestAReportOnTheTrackPassedOverMakesTheConversionSilent(t *testing.T) {
 	}
 }
 
+// The app was last sent the best track it could play, so a report names a track
+// that was passed over only when that track would have been sent before the
+// report: it outranks every unreported track still left, or ties with the best
+// of them and comes first. A report on a track that ranked behind the one still
+// sent is not why the sound is what it is.
+func TestOnlyAReportOnTheTrackThatWouldHaveBeenSentIsWhyTheSoundChanged(t *testing.T) {
+	def := collection.Track{ID: "tl.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	alternate := func(id, codec string, channels int) collection.Track {
+		return collection.Track{ID: id, Kind: "audio", Codec: codec, Channels: channels, Language: "eng"}
+	}
+	for _, row := range []struct {
+		name     string
+		tracks   []collection.Track
+		reported []string
+		declared []AudioCapability
+		want     string
+		copied   bool
+		silent   bool
+	}{
+		{"a codec ranked behind the one sent",
+			[]collection.Track{alternate("tl.1", "eac3", 6), alternate("tl.2", "ac3", 6)}, []string{"tl.2"},
+			[]AudioCapability{{"eac3", 6}, {"ac3", 6}, {"aac", 2}}, "tl.1", true, false},
+		{"a codec ranked ahead of the one left, its format dropped",
+			[]collection.Track{alternate("tl.1", "eac3", 6), alternate("tl.2", "ac3", 6)}, []string{"tl.1"},
+			[]AudioCapability{{"ac3", 6}, {"aac", 2}}, "tl.2", true, true},
+		{"a codec ranked ahead of the one left, its format kept",
+			[]collection.Track{alternate("tl.1", "eac3", 6), alternate("tl.2", "ac3", 6)}, []string{"tl.1"},
+			[]AudioCapability{{"eac3", 6}, {"ac3", 6}, {"aac", 2}}, "tl.2", true, true},
+		{"fewer channels than the one sent",
+			[]collection.Track{alternate("tl.1", "eac3", 8), alternate("tl.2", "eac3", 6)}, []string{"tl.2"},
+			[]AudioCapability{{"eac3", 8}, {"aac", 2}}, "tl.1", true, false},
+		{"more channels than the one left",
+			[]collection.Track{alternate("tl.1", "eac3", 8), alternate("tl.2", "eac3", 6)}, []string{"tl.1"},
+			[]AudioCapability{{"eac3", 6}, {"aac", 2}}, "tl.2", true, true},
+		{"a tie, the reported track first",
+			[]collection.Track{alternate("tl.1", "eac3", 6), alternate("tl.2", "eac3", 6)}, []string{"tl.1"},
+			[]AudioCapability{{"eac3", 6}, {"aac", 2}}, "tl.2", true, true},
+		{"a tie, the reported track later",
+			[]collection.Track{alternate("tl.1", "eac3", 6), alternate("tl.2", "eac3", 6)}, []string{"tl.2"},
+			[]AudioCapability{{"eac3", 6}, {"aac", 2}}, "tl.1", true, false},
+		// Several are reported: the one that would have been sent is the best of them, whatever their order.
+		{"the best reported track ranks ahead of the one left, first",
+			[]collection.Track{alternate("tl.1", "eac3", 6), alternate("tl.2", "aac", 6), alternate("tl.3", "ac3", 6)}, []string{"tl.1", "tl.2"},
+			[]AudioCapability{{"ac3", 6}, {"aac", 6}, {"aac", 2}}, "tl.3", true, true},
+		{"the best reported track ranks ahead of the one left, last",
+			[]collection.Track{alternate("tl.1", "aac", 6), alternate("tl.2", "eac3", 6), alternate("tl.3", "ac3", 6)}, []string{"tl.1", "tl.2"},
+			[]AudioCapability{{"ac3", 6}, {"aac", 6}, {"aac", 2}}, "tl.3", true, true},
+		{"every reported track ranks behind the one left",
+			[]collection.Track{alternate("tl.1", "aac", 6), alternate("tl.2", "ac3", 6), alternate("tl.3", "eac3", 6)}, []string{"tl.1", "tl.2"},
+			[]AudioCapability{{"eac3", 6}, {"ac3", 6}, {"aac", 6}, {"aac", 2}}, "tl.3", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			version, found, source := soundFixture(append([]collection.Track{def}, row.tracks...)...)
+			device := soundDevice(row.declared...)
+			for _, track := range row.tracks {
+				if slices.Contains(row.reported, track.ID) {
+					device.CannotPlay = append(device.CannotPlay, silentOn(version, track))
+				}
+			}
+			choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
+			if choice.track.ID != row.want || choice.copied != row.copied || choice.silent != row.silent {
+				t.Errorf("the sound is %+v, want track %s copied %v silent %v", choice, row.want, row.copied, row.silent)
+			}
+		})
+	}
+}
+
+// Reports of one track, however many and of whatever kind, are one silence when
+// any of them gives the reason, and say so once.
+func TestSeveralReportsOfOneTrackAreOneSilence(t *testing.T) {
+	film := collection.Track{ID: "tl.0", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng", Default: true}
+	version, found, source := soundFixture(film)
+	report := func(reason string) CannotPlay {
+		return CannotPlay{VersionID: version.ID, TrackID: &film.ID, Reason: reason}
+	}
+	const silent = "sound-did-not-start"
+	for _, row := range []struct {
+		name    string
+		reports []CannotPlay
+		silent  bool
+	}{
+		{"an ordinary report then the silent one", []CannotPlay{report(""), report(silent)}, true},
+		{"the silent report then an ordinary one", []CannotPlay{report(silent), report("")}, true},
+		{"an unknown reason then the silent one", []CannotPlay{report("something-new"), report(silent)}, true},
+		{"the silent report then an unknown reason", []CannotPlay{report(silent), report("something-new")}, true},
+		{"the silent report twice", []CannotPlay{report(silent), report(silent)}, true},
+		{"an ordinary and an unknown report", []CannotPlay{report(""), report("something-new")}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			device := soundDevice(AudioCapability{"aac", 2})
+			device.CannotPlay = row.reports
+			choice := device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
+			if choice.silent != row.silent {
+				t.Fatalf("silent = %v, want %v", choice.silent, row.silent)
+			}
+			sent := soundSentOf(choice.track, "", choice.encodeCodec, choice.encodeChannels)
+			told := strings.Count(strings.Join(soundWhy(nil, choice.silent, choice.track, "", sent, 0, false, device, version), " "), silent)
+			if want := map[bool]int{true: 1, false: 0}[row.silent]; told != want {
+				t.Errorf("%s is said %d times, want %d", silent, told, want)
+			}
+		})
+	}
+}
+
 // A viewer's explicit pick is silent only when it was itself reported: another
 // track's report, even a same-language one the app was last sent, is not why
 // the pick is converted.
@@ -279,6 +383,44 @@ func TestUnderACapOnlyTheDefaultsReportIsSilent(t *testing.T) {
 	}
 }
 
+// A prepared rendition carries the track the viewer selected, whatever a live
+// conversion would have sent in its place: a report on that other track says
+// nothing of the rendition's sound, and only a report on the track it carries is
+// why that sound did not start. The whole rendition and the one Play makes on
+// demand are told the same way.
+func TestAPreparedRenditionIsSilentOnlyWhenItsOwnTrackWasReported(t *testing.T) {
+	version := collection.Version{ID: "11111111-2222-3333-4444-555555555555"}
+	film := collection.Track{ID: "tl.0", Codec: "flac", Channels: 6}
+	other := collection.Track{ID: "tl.1", Codec: "ac3", Channels: 6}
+	converted := SoundSent{Sent: "converted", Codec: "aac", Channels: 2}
+	for _, row := range []struct {
+		name     string
+		live     bool
+		reported []collection.Track
+		want     []string
+	}{
+		{"the live sound was reported on another track", true, []collection.Track{other},
+			[]string{"standard-range", "sound-not-played", "fewer-channels"}},
+		{"the rendition's own track was reported", false, []collection.Track{film},
+			[]string{"standard-range", "sound-did-not-start", "sound-not-played", "fewer-channels"}},
+		{"both were reported", true, []collection.Track{film, other},
+			[]string{"standard-range", "sound-did-not-start", "sound-not-played", "fewer-channels"}},
+		{"neither was reported", false, nil,
+			[]string{"standard-range", "sound-not-played", "fewer-channels"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			device := soundDevice(AudioCapability{"aac", 2})
+			for _, track := range row.reported {
+				device.CannotPlay = append(device.CannotPlay, silentOn(version, track))
+			}
+			got := soundWhy([]string{"standard-range"}, row.live, film, "", converted, 0, true, device, version)
+			if !slices.Equal(got, row.want) {
+				t.Errorf("why = %v, want %v", got, row.want)
+			}
+		})
+	}
+}
+
 // The sound's reasons come after the picture's, with the silence first: it is
 // why the sound was changed, and the rest say what changing it cost.
 func TestSoundDidNotStartLeadsTheSoundsReasons(t *testing.T) {
@@ -293,18 +435,16 @@ func TestSoundDidNotStartLeadsTheSoundsReasons(t *testing.T) {
 		silent    bool
 		audioCopy string
 		sent      SoundSent
-		prepared  bool
 		want      []string
 	}{
-		{"converted", nil, true, "", converted, false, []string{"sound-did-not-start", "sound-not-played", "fewer-channels"}},
-		{"after the picture's reasons", []string{"fewer-lines"}, true, "", converted, false,
+		{"converted", nil, true, "", converted, []string{"sound-did-not-start", "sound-not-played", "fewer-channels"}},
+		{"after the picture's reasons", []string{"fewer-lines"}, true, "", converted,
 			[]string{"fewer-lines", "sound-did-not-start", "sound-not-played", "fewer-channels"}},
-		{"copied", nil, true, "eac3", copied, false, []string{"sound-did-not-start"}},
-		{"not silent", nil, false, "", converted, false, []string{"sound-not-played", "fewer-channels"}},
-		{"prepared", nil, true, "", converted, true, []string{"sound-did-not-start", "sound-not-played", "fewer-channels"}},
+		{"copied", nil, true, "eac3", copied, []string{"sound-did-not-start"}},
+		{"not silent", nil, false, "", converted, []string{"sound-not-played", "fewer-channels"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got := soundWhy(slices.Clone(row.before), row.silent, film, row.audioCopy, row.sent, 0, row.prepared, device, version)
+			got := soundWhy(slices.Clone(row.before), row.silent, film, row.audioCopy, row.sent, 0, false, device, version)
 			if !slices.Equal(got, row.want) {
 				t.Errorf("why = %v, want %v", got, row.want)
 			}

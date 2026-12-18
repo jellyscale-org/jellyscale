@@ -95,17 +95,18 @@ func specialSoundTitle(title string) bool {
 // device, has at least the channels conversion would deliver, is neither
 // commentary nor audio description by flag or title, and the engine can copy
 // it into fMP4 under the conversion's limits. It returns its stream index in
-// the copy, or -1 when there is no such track, and whether a track that would
-// have qualified is one the app reported as silent, which is why the default is
-// converted though the app was last sent that track.
+// the copy, or -1 when there is no such track, and whether the app reported as
+// silent the track it was last sent: one that would have qualified and ranks
+// ahead of the best left, or ties with it and comes first. That is why the
+// default is converted or replaced; a report on a track that ranked behind the
+// one still sent is not.
 func (device Device) copiedSound(version collection.Version, found collection.Copy, sound collection.Track) (collection.Track, int, bool) {
 	_, channels, _ := device.convertedSound(sound)
 	if sound.Language == "" {
 		return collection.Track{}, -1, false
 	}
-	var best collection.Track
-	index := -1
-	silent := false
+	var best, silent collection.Track
+	index, bestAt, silentAt := -1, -1, -1
 	for position, each := range version.Tracks {
 		if each.Kind != "audio" || each.Beside || each.Commentary || each.AudioDescription ||
 			specialSoundTitle(each.Title) || each.ID == sound.ID || each.Language != sound.Language ||
@@ -119,16 +120,19 @@ func (device Device) copiedSound(version collection.Version, found collection.Co
 		if !spec.CanCopyAudio(stream, params) {
 			continue
 		}
-		// Before the skip below: a format the app dropped does not hide it.
-		silent = silent || device.silent(version.ID, each.ID)
+		// Ranked before the skip below: a format the app dropped does not hide the track it reported.
+		if device.silent(version.ID, each.ID) && (silentAt < 0 || betterSound(each, silent)) {
+			silent, silentAt = each, position
+		}
 		if device.cannot(version.ID, each.ID) || !device.playsOverHLS(each) {
 			continue
 		}
 		if index < 0 || betterSound(each, best) {
-			best, index = each, stream.Index
+			best, index, bestAt = each, stream.Index, position
 		}
 	}
-	return best, index, silent
+	passedOver := silentAt >= 0 && (index < 0 || betterSound(silent, best) || (!betterSound(best, silent) && silentAt < bestAt))
+	return best, index, passedOver
 }
 
 // soundChoice is the sound a conversion sends: which track, whether the device
