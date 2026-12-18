@@ -201,7 +201,9 @@ func (video VideoCapability) shows(picture media.Picture) (string, bool) {
 }
 
 // baseRange is the range a screen that can't show the picture's own shows it
-// in: HDR10+ as HDR10, and Dolby Vision profile 8 as its base layer.
+// in: HDR10+ as HDR10, and Dolby Vision profiles 7 and 8 as their base layer.
+// Profile 10 has no fallback, as the contract publishes none: a device that
+// does not list profile 10 is not shown it.
 func baseRange(picture media.Picture) string {
 	if picture.DolbyVision == nil {
 		if picture.HDR() == "hdr10-plus" {
