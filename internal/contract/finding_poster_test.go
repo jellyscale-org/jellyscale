@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -72,13 +75,18 @@ func TestAnImmutablePictureIsServedWhateverVersionItsFileHas(t *testing.T) {
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 	for _, folder := range []string{"posters", "backdrops", "stills"} {
 		t.Run(folder, func(t *testing.T) {
-			made := store.NewPosix(t.TempDir())
+			root := t.TempDir()
+			made := store.NewPosix(root)
 			key := "metadata/" + folder + "/title/" + digest + ".png"
 			putPicture(t, made, key, content)
 			picture := collection.PictureFile{Location: "made", Key: key, Version: digest, Immutable: true}
 			assertServed(t, servePicture(t, made, picture), content)
 
-			putPicture(t, made, key, content)
+			// A restored copy has the same bytes under a file time of its own.
+			restored := time.Unix(1_000_000_000, 0)
+			if err := os.Chtimes(filepath.Join(root, filepath.FromSlash(key)), restored, restored); err != nil {
+				t.Fatal(err)
+			}
 			assertServed(t, servePicture(t, made, picture), content)
 		})
 	}
