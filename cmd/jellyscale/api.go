@@ -72,6 +72,7 @@ func runAPI(args []string) {
 		PublicAddress: cfg.PublicAddress,
 		ClientSecret:  clientSecret,
 		SealKey:       sealKey,
+		ProfileLimit:  cfg.PeopleProfileLimit,
 	})
 	if err != nil {
 		fmt.Printf("Not started: an unexpected error at %s. Report it with its location.\n", contract.Location())

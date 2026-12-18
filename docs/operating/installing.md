@@ -52,6 +52,8 @@ Secrets come from the environment only:
 
 `playback.accountLimit` is optional: the most live playbacks one account may hold at once, across its signed-in devices, as a whole number above 0 such as `4`. Unset, there is no limit. The `api` role reads it when it starts, so after a change restart every `api` pod and keep the same value on all of them; it applies to Plays asked after that and ends no playback that is running ([Playing films](playback.md#limiting-playbacks-per-account)). Every role and command that reads the file refuses a key its release doesn't know, so upgrade all of them to a release that knows this setting before you add the line (a pod still on an older release that restarts during the rollout would not start), and remove the line before rolling back to one.
 
+`people.profileLimit` is optional: the most people one account may have, the first included, as a whole number above 0 such as `6`. Unset, it is 10. The `api` role reads it when it starts, so after a change restart every `api` pod and keep the same value on all of them; it applies to additions asked after that and removes no one, so an account already over a lowered limit keeps its people and can still rename them, but adds none until it is under it. A limit of 1 lets no account add a person. A device that adds a person over the limit is refused with `too-many-people`, which tells the viewer to ask you. Every role and command that reads the file refuses a key its release doesn't know, so upgrade all of them to a release that knows this setting before you add the line (a pod still on an older release that restarts during the rollout would not start), and remove the line before rolling back to one.
+
 ## Roles
 
 Each is a Deployment of the same image.

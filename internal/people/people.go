@@ -62,6 +62,10 @@ const (
 	ProviderDidNotAsk   Refusal = "provider-did-not-ask"
 	PermissionLeftOut   Refusal = "permission-left-out"
 	TooBusy             Refusal = "too-busy"
+	NameTaken           Refusal = "name-taken"
+	NameNotValid        Refusal = "name-not-valid"
+	TooManyPeople       Refusal = "too-many-people"
+	NotAllowed          Refusal = "not-allowed"
 )
 
 const (
@@ -81,6 +85,8 @@ type Settings struct {
 	PublicAddress string
 	ClientSecret  string
 	SealKey       []byte // 32 bytes.
+	// ProfileLimit is the most people one account may have; below 1 is defaultProfileLimit.
+	ProfileLimit int
 	// Optional periodic-check and logging parameters; zero values use defaults.
 	CheckInterval time.Duration
 	RetryPause    time.Duration

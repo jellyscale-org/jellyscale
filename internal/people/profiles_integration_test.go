@@ -439,7 +439,9 @@ func TestProfileRequestsWithoutCredentialsRevealNothing(t *testing.T) {
 		{"the list with a credential in a cookie", http.MethodGet, "/api/v1/profiles", map[string]string{"Cookie": "credential=" + credential}, "", http.StatusUnauthorized, "not-signed-in", "sign-in"},
 		{"the select without a credential", http.MethodPut, "/api/v1/profiles/selected", nil, fmt.Sprintf(`{"profileId":%q}`, second), http.StatusUnauthorized, "not-signed-in", "sign-in"},
 		{"the select with a made-up bearer and malformed body", http.MethodPut, "/api/v1/profiles/selected", bearer(randomToken(t, 32)), `{"profileId":`, http.StatusUnauthorized, "not-signed-in", "sign-in"},
-		{"the list with the wrong method", http.MethodPost, "/api/v1/profiles", nil, `{}`, http.StatusNotFound, "not-offered", "ask-operator"},
+		{"the add without a credential", http.MethodPost, "/api/v1/profiles", nil, `{"name":"Nobody"}`, http.StatusUnauthorized, "not-signed-in", "sign-in"},
+		{"the rename without a credential", http.MethodPut, "/api/v1/profiles/" + second + "/name", nil, `{"name":"Nobody"}`, http.StatusUnauthorized, "not-signed-in", "sign-in"},
+		{"the list with the wrong method", http.MethodDelete, "/api/v1/profiles", nil, "", http.StatusNotFound, "not-offered", "ask-operator"},
 		{"the select with the wrong method", http.MethodGet, "/api/v1/profiles/selected", nil, "", http.StatusNotFound, "not-offered", "ask-operator"},
 	}
 	for _, row := range cases {
