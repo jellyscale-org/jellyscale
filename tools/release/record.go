@@ -83,7 +83,7 @@ func build(in inputs, index, contract []byte) (files map[string][]byte, summary 
 	if got := "sha256:" + hexSum(index); got != in.digest {
 		return nil, "", fmt.Errorf("the registry's index for %s hashes to %s, not the %q the build pushed", in.image, got, in.digest)
 	}
-	platforms, err := platformDigests(index)
+	platforms, err := platformDigests(index, published)
 	if err != nil {
 		return nil, "", err
 	}
@@ -110,12 +110,12 @@ var (
 	manifestTypes = []string{"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
 )
 
-// platformDigests reads the digest of each published platform's image from
-// the index. A build that pushes with attestations adds entries for them,
+// platformDigests reads the digest of the image of each of platforms from the
+// index. A build that pushes with attestations adds entries for them,
 // annotated as such and for the platform unknown/unknown; those are not images
 // and are skipped. Anything else in the index that is not the image of a
-// published platform, a platform twice, or a platform missing is an error.
-func platformDigests(index []byte) (map[string]string, error) {
+// published platform, a platform twice, or one of platforms missing is an error.
+func platformDigests(index []byte, platforms []string) (map[string]string, error) {
 	var document struct {
 		SchemaVersion int    `json:"schemaVersion"`
 		MediaType     string `json:"mediaType"`
@@ -160,7 +160,7 @@ func platformDigests(index []byte) (map[string]string, error) {
 		}
 		found[platform] = manifest.Digest
 	}
-	for _, platform := range published {
+	for _, platform := range platforms {
 		if found[platform] == "" {
 			return nil, fmt.Errorf("the image index holds no image for %s", platform)
 		}
