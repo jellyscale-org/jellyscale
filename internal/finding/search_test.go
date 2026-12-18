@@ -69,6 +69,22 @@ func TestSearchRefusesAPageThatIsNotOne(t *testing.T) {
 	}
 }
 
+// A query of no letter or digit finds nothing, so that no page of it has a
+// cursor: any given is not one the server gave.
+func TestSearchOfNothingToFindTakesNoCursor(t *testing.T) {
+	found := row{entry: Entry{ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f"}}
+	cursor, err := found.cursor(searchSort, searchOrder(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Search(context.Background(), nil, Viewer{}, "%", cursor, 10); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a cursor of a query of nothing to find: %v, want it invalid", err)
+	}
+	if page, err := Search(context.Background(), nil, Viewer{}, "%", "", 10); err != nil || len(page.Entries) != 0 || page.Next != "" {
+		t.Errorf("a query of nothing to find: %+v, %v; want an empty page", page, err)
+	}
+}
+
 // Each start of a name, as it is typed, is a start of the name as it is stored:
 // a number, an article or an apostrophe never stops a title from being found
 // while it is typed.
@@ -110,5 +126,9 @@ func TestASearchCursorIsTheQuerys(t *testing.T) {
 	}
 	if _, err := decode(listCursor, searchSort, searchOrder("quiet")); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a list cursor in a search: %v, want it invalid", err)
+	}
+	// Only a search says how well it found a title.
+	if _, err := decode(listCursor, "name", "asc"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a list cursor with a tier: %v, want it invalid", err)
 	}
 }

@@ -103,6 +103,7 @@ func TestSearchTitlesStatesTheBoundsItHolds(t *testing.T) {
 		Schema   struct {
 			MinLength int `json:"minLength"`
 			MaxLength int `json:"maxLength"`
+			Minimum   int `json:"minimum"`
 			Maximum   int `json:"maximum"`
 			Default   int `json:"default"`
 		} `json:"schema"`
@@ -122,8 +123,11 @@ func TestSearchTitlesStatesTheBoundsItHolds(t *testing.T) {
 	if query := parameters["q"]; !query.Required || query.Schema.MinLength != 1 || query.Schema.MaxLength != finding.MaxQueryRunes {
 		t.Errorf("the contract's q = %+v, want it required, of 1 to %d characters", query, finding.MaxQueryRunes)
 	}
-	if limit := parameters["limit"]; limit.Schema.Maximum != finding.MaxLimit || limit.Schema.Default != defaultLimit {
-		t.Errorf("the contract's limit = %+v, want a most of %d and %d when not given", limit, finding.MaxLimit, defaultLimit)
+	if from := parameters["from"]; from.Schema.MaxLength != 1024 {
+		t.Errorf("the contract's from = %+v, want it of at most 1024 characters, as a list's", from)
+	}
+	if limit := parameters["limit"]; limit.Schema.Minimum != 1 || limit.Schema.Maximum != finding.MaxLimit || limit.Schema.Default != defaultLimit {
+		t.Errorf("the contract's limit = %+v, want 1 to %d and %d when not given", limit, finding.MaxLimit, defaultLimit)
 	}
 }
 

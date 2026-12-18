@@ -16,15 +16,16 @@ func TestNoCursorGivenIsLongerThanTheOneTaken(t *testing.T) {
 	year := math.MinInt32
 	longest := row{
 		entry: Entry{ID: "5eb97db7-0e14-4f7e-a883-38f7173f875f", Year: &year},
-		at:    position{Name: strings.Repeat("n", collection.SortNameBytes), Label: strings.Repeat("\x01", labelRunes), Added: math.MinInt64, Tier: lastTier},
+		at:    position{Name: strings.Repeat("n", collection.SortNameBytes), Label: strings.Repeat("\x01", labelRunes), Added: math.MinInt64},
 	}
 	want := longest.at
 	want.ID, want.Year = longest.entry.ID, math.MinInt32
 	for _, sort := range append(slices.Clone(sorts), searchSort) {
-		order := "desc"
+		order, tier := "desc", 0
 		if sort == searchSort {
-			order = searchOrder(strings.Repeat("n", MaxQueryRunes))
+			order, tier = searchOrder(strings.Repeat("n", MaxQueryRunes)), lastTier // No other cursor has a tier.
 		}
+		longest.at.Tier, want.Tier = tier, tier
 		cursor, err := longest.cursor(sort, order)
 		if err != nil {
 			t.Fatal(err)

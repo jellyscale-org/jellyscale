@@ -54,15 +54,20 @@ func Search(ctx context.Context, pool *pgxpool.Pool, _ Viewer, query, from strin
 	if err != nil {
 		return FoundPage{}, err
 	}
+	// A query of no letter or digit finds nothing and so has no page after the
+	// first: no cursor of it is one the server gave.
+	if term == "" {
+		if from != "" {
+			return FoundPage{}, ErrInvalid
+		}
+		return FoundPage{Entries: []Found{}}, nil
+	}
 	order := searchOrder(term)
 	var at position
 	if from != "" {
 		if at, err = decode(from, searchSort, order); err != nil {
 			return FoundPage{}, err
 		}
-	}
-	if term == "" {
-		return FoundPage{Entries: []Found{}}, nil
 	}
 	way := directions["asc"]
 	values := []any{term, query}
@@ -136,26 +141,31 @@ func searchOrder(term string) string {
 
 // foldSQL is a text as collection.Fold folds a name, but for the capitals of
 // every script, which Unicode's rules, and not the database's locale, lower: no
-// accents, no capitals, and a space for each run of what is no letter or digit.
-// A control character, which no query holds, is kept to bound names.
+// accents, no capitals, a sigma that is the one letter it is at the end of a
+// word and inside it, and a space for each run of what is no letter or digit.
 func foldSQL(text string) string {
-	return `regexp_replace(lower(regexp_replace(normalize(` + text + `, NFD), '[\u0300-\u036f''\u2019]', '', 'g') COLLATE "pg_unicode_fast")
-		COLLATE "pg_unicode_fast", '[^[:alnum:]\x01]+', ' ', 'g')`
+	return `regexp_replace(replace(lower(regexp_replace(normalize(` + text + `, NFD), '[\u0300-\u036f''\u2019]', '', 'g') COLLATE "pg_unicode_fast"), 'ς', 'σ')
+		COLLATE "pg_unicode_fast", '[^[:alnum:]]+', ' ', 'g')`
 }
 
-// peopleText is the names of a title's facts: its director, then its cast, each
-// name ended by a control character so that no query is found across two. Facts
-// of any other shape than the enricher stores give less text, never an error.
-const peopleText = `' ' || replace(coalesce(facts->>'director', ''), ', ', E'\x01 ') || E'\x01 '
-	|| replace(regexp_replace(coalesce(facts->>'cast', ''), '^\["|"\]$', '', 'g'), '", "', E'\x01 ')`
+// names are the names of a title's facts, one row each: its director's, which
+// the enricher joins with commas, and its cast members'. A fact of any other
+// shape than the enricher stores holds no name, and is never an error.
+const names = `SELECT director AS name FROM string_to_table(
+			CASE WHEN jsonb_typeof(facts->'director') = 'string' THEN facts->>'director' END, ', ') AS director
+		UNION ALL
+		SELECT member #>> '{}' FROM jsonb_array_elements(
+			CASE WHEN jsonb_typeof(facts->'cast') = 'array' THEN facts->'cast' END) AS member
+		WHERE jsonb_typeof(member) = 'string'`
 
 // rank is the tier a title is found at, NULL where it is not found. The name is
 // read as the catalogue stored it, folded; the people are as the provider gave
-// them, and folded as the query is. The query is text and never a pattern.
+// them, a name at a time, and folded as the query is. The query is text and
+// never a pattern.
 var rank = fmt.Sprintf(`CASE
 		WHEN split_part(name_key, '|', 2) = $1 THEN %d
 		WHEN starts_with(split_part(name_key, '|', 2), $1) THEN %d
 		WHEN strpos(' ' || split_part(name_key, '|', 2), ' ' || $1) > 0 THEN %d
-		WHEN EXISTS (SELECT 1 FROM title_enrichment WHERE item_id = items.id
-			AND strpos(%s, ' ' || wanted.person) > 0) THEN %d
-	END`, tierName, tierStart, tierWord, foldSQL(peopleText), tierPerson)
+		WHEN EXISTS (SELECT 1 FROM title_enrichment CROSS JOIN LATERAL (%s) AS person
+			WHERE item_id = items.id AND strpos(' ' || %s, ' ' || wanted.person) > 0) THEN %d
+	END`, tierName, tierStart, tierWord, names, foldSQL("person.name"), tierPerson)

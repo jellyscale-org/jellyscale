@@ -300,15 +300,17 @@ func TestSearchFindsOnlyListedFilmsAndShows(t *testing.T) {
 	wantFound(t, rows, "vox", "show Harbour", "film Lantern Kept")
 }
 
-// Facts of a shape the enricher does not store answer less and never fail a
-// search; a name with quotes or a backslash in it is found as it reads.
+// Facts of a shape the enricher does not store hold fewer names and never fail a
+// search: a name is a text of the facts and what is not one, a number, a
+// null or the key of an object, is no name. A name with quotes or a backslash in
+// it is found as it reads.
 func TestSearchIsNotBrokenByFactsOfAnotherShape(t *testing.T) {
 	rows := openSearchRows(t)
 	for number, odd := range []struct{ name, facts string }{
 		{"Empty Facts", `{}`},
 		{"Cast Text", `{"cast": "Solo Player"}`},
 		{"Cast Object", `{"cast": {"a": 1}}`},
-		{"Cast Null", `{"cast": null, "director": null}`},
+		{"Cast Nothing", `{"cast": null, "director": null}`},
 		{"Numbers", `{"director": 5, "cast": 7}`},
 		{"Mixed Cast", `{"cast": [1, null, true, "Mixed Player"]}`},
 		{"Empty Cast", `{"cast": []}`},
@@ -318,15 +320,52 @@ func TestSearchIsNotBrokenByFactsOfAnotherShape(t *testing.T) {
 		rows.enrich(rows.add(number+1, "film", odd.name, 2001), odd.facts)
 	}
 
-	// Each query goes past every title's name to its facts; none fails.
-	for _, query := range []string{"solo", "player", "mixed", "person", "5", "null", "true", "1", "a"} {
-		rows.find(query)
+	for _, query := range []string{"solo", "5", "7", "1", "null", "true", "a"} {
+		wantFound(t, rows, query)
 	}
+	wantFound(t, rows, "player", "film Mixed Cast")
+	wantFound(t, rows, "mixed player", "film Mixed Cast")
 	wantFound(t, rows, "quote marks person", "film Escaped Names")
 	wantFound(t, rows, "marks", "film Escaped Names")
 	wantFound(t, rows, "back slash person", "film Escaped Names")
 	wantFound(t, rows, "slash", "film Escaped Names")
 	wantFound(t, rows, "empty", "film Empty Cast", "film Empty Director", "film Empty Facts")
+}
+
+// A name is found as it reads, and no letter of how JSON writes a control
+// character is a letter of it: a tab or a newline in a name is a space, as any
+// mark is, and no name runs into the next.
+func TestSearchReadsANameAsItReadsAndNotAsItIsEscaped(t *testing.T) {
+	rows := openSearchRows(t)
+	rows.enrich(rows.add(1, "film", "Lantern", 2001), people(t, "Dee\x01Poe, Eve\tRay", "Ann\tSmith", "Bob\nJones", "Cy\u0001Dunn"))
+
+	for _, query := range []string{"ann smith", "bob jones", "cy dunn", "dee poe", "eve ray"} {
+		wantFound(t, rows, query, "film Lantern")
+	}
+	for _, query := range []string{"tsmith", "njones", "u0001dunn", "smith bob", "poe eve", "ray ann"} {
+		wantFound(t, rows, query)
+	}
+}
+
+// A Greek name is found by the capitals typed of it too: its sigma is one letter,
+// whether it ends a word or not, as it is typed or as it is written.
+func TestSearchFindsAGreekNameByAnySigmaTyped(t *testing.T) {
+	rows := openSearchRows(t)
+	rows.enrich(rows.add(1, "film", "Lantern", 2001), people(t, "", "ΛΥΣΣΙΟΣ ΜΑΡΟΣ"))
+
+	for _, query := range []string{"ΛΥΣ", "ΛΥΣΣΙΟΣ", "λυσσιος", "λυσσιοσ", "ΜΑΡΟΣ", "μαροσ"} {
+		wantFound(t, rows, query, "film Lantern")
+	}
+}
+
+// The sharp s is a letter of its own, as the catalogue folds it: a name with
+// one is found by it, and not by the two s that some write in its place.
+func TestSearchKeepsTheSharpSApartFromTwoS(t *testing.T) {
+	rows := openSearchRows(t)
+	rows.enrich(rows.add(1, "film", "Lantern", 2001), people(t, "", "Hana Strauß"))
+
+	wantFound(t, rows, "strauß", "film Lantern")
+	wantFound(t, rows, "STRAUSS")
 }
 
 // Typing a title's name, a letter at a time, finds the title at each step: a

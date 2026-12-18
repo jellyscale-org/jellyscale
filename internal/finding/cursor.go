@@ -46,6 +46,10 @@ func decode(cursor, sort, order string) (position, error) {
 	if err != nil || at.Sort != sort || at.Order != order || strings.ContainsRune(at.Name+at.Label, 0) || at.Tier < 0 || at.Tier > lastTier {
 		return position{}, ErrInvalid
 	}
+	// Only a search says how well it found a title.
+	if sort != searchSort && at.Tier != 0 {
+		return position{}, ErrInvalid
+	}
 	// The added order holds no name, so its cursors outlive the name rules.
 	if sort != "added" && at.Rule != collection.SortRule {
 		return position{}, ErrListChanged
