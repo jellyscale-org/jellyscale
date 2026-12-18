@@ -24,9 +24,6 @@ metadata:
 spec:
   scaleTargetRef:
     name: jellyscale-worker
-  # The HPA asks the external metric on its own sync period (15 s by default),
-  # so this bounds the conditions KEDA reports, not how fast an HPA can react.
-  pollingInterval: 5
   # Two workers stay as warm spare capacity; no scale-to-zero here.
   minReplicaCount: 2
   # A stock Postgres (max_connections=100) holds an estimated three workers
