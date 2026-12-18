@@ -263,7 +263,7 @@ func (service *Service) exchange(ctx context.Context, pending Pending, code stri
 		}
 		return signedIn{}, unavailable("the provider's userinfo could not be read")
 	}
-	name, _ := claims["name"].(string)
+	name, _ := claims[service.settings.NameClaim].(string)
 	email, _ := claims["email"].(string)
 	return signedIn{
 		subject:      idToken.Subject,

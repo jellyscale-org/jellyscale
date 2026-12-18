@@ -18,6 +18,7 @@ type Identity struct {
 	ClientID      string
 	GroupsScope   string
 	GroupsClaim   string
+	NameClaim     string
 	OperatorGroup string
 	Operators     []string // Subjects who are operators whatever the provider says.
 }
@@ -32,6 +33,7 @@ func identityKeys() []key {
 		{name: "identity.clientId", required: true, rule: plain, valid: validPlain},
 		{name: "identity.groupsScope", rule: plain, valid: validPlain},
 		{name: "identity.groupsClaim", rule: plain, valid: validPlain},
+		{name: "identity.nameClaim", rule: plain, valid: validPlain},
 		{name: "identity.operatorGroup", rule: plain, valid: validPlain},
 		{name: "identity.operators", rule: "subjects separated by commas, none empty, with no spaces", valid: validSubjects},
 	}
@@ -53,6 +55,7 @@ func identityFrom(values map[string]string) Identity {
 		ClientID:      values["identity.clientId"],
 		GroupsScope:   values["identity.groupsScope"],
 		GroupsClaim:   values["identity.groupsClaim"],
+		NameClaim:     values["identity.nameClaim"],
 		OperatorGroup: values["identity.operatorGroup"],
 	}
 	if identity.GroupsScope == "" {
@@ -60,6 +63,9 @@ func identityFrom(values map[string]string) Identity {
 	}
 	if identity.GroupsClaim == "" {
 		identity.GroupsClaim = "groups"
+	}
+	if identity.NameClaim == "" {
+		identity.NameClaim = "name"
 	}
 	if values["identity.operators"] != "" {
 		identity.Operators = strings.Split(values["identity.operators"], ",")

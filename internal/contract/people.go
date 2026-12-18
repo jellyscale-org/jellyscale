@@ -448,7 +448,18 @@ func (server *Server) signOutDevice(writer http.ResponseWriter, request *http.Re
 }
 
 func (server *Server) me(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
-	writeJSON(writer, http.StatusOK, map[string]any{"isOperator": viewerOf(request).IsOperator})
+	viewer := viewerOf(request)
+	name, err := server.deps.People.AccountName(request.Context(), viewer)
+	if err != nil {
+		server.refuseError(writer, "me", err)
+		return
+	}
+	answer := map[string]any{"isOperator": viewer.IsOperator}
+	// Left out, as the contract says, so a client tests for the field and not for an empty string.
+	if name != "" {
+		answer["accountName"] = name
+	}
+	writeJSON(writer, http.StatusOK, answer)
 }
 
 // languagePreferences is the shape of the read answer and the write request:
