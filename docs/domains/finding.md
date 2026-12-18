@@ -13,12 +13,14 @@ Every read of titles for a viewer: Films, Shows, details, search, filters and li
 
 ## Must not
 
-Read a title without a viewer, except its public artwork; write a title; rank by other people's viewing.
+Read a title without a viewer, except its public artwork (per-viewer access filtering is not built yet; see rules 1–2); write a title; rank by other people's viewing.
 
 ## Rules
 
-1. No title is read for a viewer except through that viewer's access. Lists, counts, positions, search, suggestions, Continue watching and next episode all go through it.
-2. A viewer is never shown that something they may not see exists, counts included.
+1. **Viewer-access filtering (not built yet).** The planned invariant is that no title is read for a viewer except through that viewer's access (lists, counts, positions, search, suggestions, Continue watching and next episode). Today, Finding does not filter by viewer access and every account sees the whole listed collection; any future access filtering work is a separate issue.
+   - `List(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, query Query) (Page, error)`, `Letters(ctx context.Context, pool *pgxpool.Pool, _ Viewer, kind Kind, order string) ([]Letter, error)`, and `Title(ctx context.Context, pool *pgxpool.Pool, _ Viewer, id string) (Details, error)` in `internal/finding` accept a `Viewer` parameter (`_ Viewer`) and currently ignore it.
+   - `ContinueWatching(ctx context.Context, pool *pgxpool.Pool, viewer Viewer, from string, limit int) (ContinuingPage, error)` in `internal/finding` uses `viewer.ProfileID` when calling `place.ContinueWatching` to read that profile's history, and ignores `viewer` (`AccountID` / viewer access) for access filtering.
+2. **Hiding restricted titles (not built yet).** The planned invariant is that a viewer is never shown that something they may not see exists, counts included. Because per-viewer access filtering is not built yet (rule 1), no title is hidden by viewer access today; any future work to enforce this is a separate issue.
 3. Nothing is ranked or hidden by what other people watch. A suggestion comes from the titles themselves and from the viewer, and shows its reason.
 4. Films and Shows hold everything the viewer may see, however the operator keeps the files.
 5. Lists filter and sort on stored facts. An answer is shaped at the edge.
