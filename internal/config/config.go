@@ -38,6 +38,10 @@ type Config struct {
 	// once, from playback.accountLimit; 0 where not set, and then there is no
 	// account limit.
 	PlaybackAccountLimit int
+	// PeopleProfileLimit is the most people (profiles) one account may hold, from
+	// people.profileLimit; 0 where not set, and then the people domain's default
+	// applies.
+	PeopleProfileLimit int
 }
 
 // key is one setting the release knows.
@@ -49,8 +53,14 @@ type key struct {
 }
 
 func allKeys() []key {
-	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey})
+	return slices.Concat(listenKeys(), databaseKeys(), identityKeys(), []key{{name: madeKey}, mebibytes(madeBudgetKey), mebibytes("worker.memory"), mebibytes("worker.scratch"), coresKey, accountLimitKey, profileLimitKey})
 }
+
+// profileLimitKey is people.profileLimit, a whole number of people above 0, bounded to 32 bits as accountLimitKey is.
+var profileLimitKey = key{name: "people.profileLimit", rule: "a whole number of people above 0", valid: func(v string) bool {
+	n, err := strconv.ParseInt(v, 10, 32)
+	return err == nil && n > 0
+}}
 
 // accountLimitKey is playback.accountLimit, a whole number of playbacks above 0. The 32-bit bound keeps the value an int on
 // every platform.
@@ -181,6 +191,7 @@ func Read(path string) (Config, error) {
 
 	port, _ := strconv.ParseUint(values["database.port"], 10, 16)
 	accountLimit, _ := strconv.ParseInt(values[accountLimitKey.name], 10, 32)
+	profileLimit, _ := strconv.ParseInt(values[profileLimitKey.name], 10, 32)
 	tls := values["database.tls"]
 	if tls == "" {
 		tls = "verify-full"
@@ -205,5 +216,6 @@ func Read(path string) (Config, error) {
 			CAFile: values["database.caFile"],
 		},
 		PlaybackAccountLimit: int(accountLimit),
+		PeopleProfileLimit:   int(profileLimit),
 	}, nil
 }

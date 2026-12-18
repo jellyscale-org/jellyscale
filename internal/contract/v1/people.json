@@ -13,7 +13,11 @@
     "code-ended": { "status": 404, "action": "reload", "owner": "People", "meaning": "No TV is waiting with this code: it ran out, was cancelled or already used, or was mistyped. Read the code on the TV again; it shows a new one when the old one ends.", "example": { "service": "jellyscale", "reason": "code-ended", "action": "reload" } },
     "proof-other-person": { "status": 403, "action": "sign-in", "owner": "People", "meaning": "The person who proved who they are at the provider isn't the one signed in here. Nothing is approved. Prove it as yourself, or sign in here as that person.", "example": { "service": "jellyscale", "reason": "proof-other-person", "action": "sign-in" } },
     "cannot-approve": { "status": 403, "action": "update-app", "owner": "People", "meaning": "This device can't approve another.", "example": { "service": "jellyscale", "reason": "cannot-approve", "action": "update-app" } },
-    "too-many-codes": { "status": 429, "action": "retry", "owner": "People", "meaning": "Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again.", "example": { "service": "jellyscale", "reason": "too-many-codes", "action": "retry" } }
+    "too-many-codes": { "status": 429, "action": "retry", "owner": "People", "meaning": "Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again.", "example": { "service": "jellyscale", "reason": "too-many-codes", "action": "retry" } },
+    "name-taken": { "status": 409, "action": "reload", "owner": "People", "meaning": "Another person on this account already has that name, ignoring letter case. Nothing is added or renamed. Read the list again, then pick another name.", "example": { "service": "jellyscale", "reason": "name-taken", "action": "reload" } },
+    "too-many-people": { "status": 409, "action": "ask-operator", "owner": "People", "meaning": "This account already has as many people as the operator allows. Nothing is added. The operator can raise the limit.", "example": { "service": "jellyscale", "reason": "too-many-people", "action": "ask-operator" } },
+    "name-not-valid": { "status": 400, "action": "update-app", "owner": "People", "meaning": "The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Ask for a name with something in it.", "example": { "service": "jellyscale", "reason": "name-not-valid", "action": "update-app" } },
+    "not-allowed": { "status": 403, "action": "reload", "owner": "People", "meaning": "This account has no person with that id to rename: the id is unknown, malformed or another account's, and each is answered alike. Nothing is renamed. Read the list again.", "example": { "service": "jellyscale", "reason": "not-allowed", "action": "reload" } }
   },
   "paths": {
     "/api/{version}/sign-in": {
@@ -424,6 +428,61 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
           }
         }
+      },
+      "post": {
+        "operationId": "createProfile",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Adds a person to the signed-in credential's account and answers the profile just added, with current false. Only name is read; unknown fields are ignored. The name is cleaned as every account text is: control characters become spaces, invisible and direction-control characters are removed, spaces are trimmed from both ends, and a name longer than 128 characters is cut at 128 characters, not refused. The answer carries the name as kept, which a client shows instead of what it sent. A name that is nothing once cleaned is name-not-valid. A name another person on the account already has, ignoring letter case, is name-taken. An account that already has as many people as the operator allows (10 unless the operator sets another limit, so a client takes the limit from the refusal and not from a number it holds) is too-many-people. A body that is malformed, names no name or gives one that is not text is invalid-request. Each refusal adds nothing. Any signed-in device of the account may add a person: there is no operator-only path and no separate role. The new profile starts with default language preferences and no kept track picks, places or history, and reaches nothing of another profile. Adding does not change the profile this device is signed in as, or any other device's: selectProfile does that, as its own step. Devices adding at the same moment cannot take the account past its limit or add one name twice. Additive in v1: an app calls this only when identity lists it, and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProfileName" },
+              "example": { "name": "Kids" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "name-not-valid", "name-taken", "too-many-people", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "201": {
+            "description": "The person added, with the name as kept and current false: this device keeps the profile it was signed in as.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" }, "example": { "id": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58", "name": "Kids", "current": false } } }
+          },
+          "400": {
+            "description": "invalid-request or name-not-valid; nothing is added.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "name-not-valid", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "409": {
+            "description": "name-taken or too-many-people; nothing is added.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-many-people", "action": "ask-operator" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
       }
     },
     "/api/{version}/profiles/selected": {
@@ -464,6 +523,66 @@
           "408": {
             "description": "request-timed-out",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }
+          },
+          "500": {
+            "description": "failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } }
+          }
+        }
+      }
+    },
+    "/api/{version}/profiles/{profileId}/name": {
+      "put": {
+        "operationId": "renameProfile",
+        "x-who-may-call": "signed-in-device",
+        "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
+        "description": "Renames one person of the signed-in credential's account and answers that profile with the name as kept and whether this device is signed in as it. profileId is the opaque UUID listProfiles gave, accepted in any letter case; clients must send the id verbatim without case-folding it. Only name is read, and it is cleaned and cut at 128 characters as createProfile does; unknown fields are ignored. A name that is nothing once cleaned is name-not-valid. A name another person on the account already has, ignoring letter case, is name-taken, but a person may take another letter case of their own name (kids to Kids) or keep it as it is. A body that is malformed, names no name or gives one that is not text is invalid-request. An unknown id, a malformed id and another account's profile id all receive the same not-allowed refusal, so the answer never reveals whether a profile exists. Each refusal renames nothing. Any signed-in device of the account may rename any of its people, whichever profile the device is signed in as: there is no operator-only path and no separate role. Renaming changes no device's selection and nothing of the profile but its name, and an account at or over its limit of people can still rename them. Additive in v1: an app calls this only when identity lists it, and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "profileId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProfileName" },
+              "example": { "name": "Kids" }
+            }
+          }
+        },
+        "x-refusals": ["invalid-request", "name-not-valid", "name-taken", "not-allowed", "not-signed-in", "wrong-origin", "request-timed-out", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {
+            "description": "The renamed person, with the name as kept and current true when this device is signed in as it.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" }, "example": { "id": "5b0e8d1c-3f7a-4d92-a6c4-2e9f1b7d3a58", "name": "Kids", "current": false } } }
+          },
+          "400": {
+            "description": "invalid-request or name-not-valid; nothing is renamed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "name-not-valid", "action": "update-app" } } }
+          },
+          "401": {
+            "description": "not-signed-in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-signed-in", "action": "sign-in" } } }
+          },
+          "403": {
+            "description": "wrong-origin, or not-allowed for an id that is unknown, malformed or another account's; nothing is renamed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "not-allowed", "action": "reload" } } }
+          },
+          "404": {
+            "description": "version-not-served",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } }
+          },
+          "408": {
+            "description": "request-timed-out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "request-timed-out", "action": "retry" } } }
+          },
+          "409": {
+            "description": "name-taken; nothing is renamed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "name-taken", "action": "reload" } } }
           },
           "503": {
             "description": "unavailable",
@@ -1008,6 +1127,14 @@
         "required": ["profileId"],
         "properties": {
           "profileId": { "type": "string", "description": "A server-supplied opaque profile UUID from listProfiles that belongs to the credential's account; accepted in any letter case, but clients must send the id verbatim without case-folding it. A malformed, unknown or other account's id is invalid-request with the same answer." }
+        }
+      },
+      "ProfileName": {
+        "type": "object",
+        "description": "The one field createProfile and renameProfile read. The name is cleaned as every account text is (control characters become spaces, invisible and direction-control characters are removed, spaces are trimmed from both ends) and cut at 128 characters, not refused for its length; a name that is nothing once cleaned is name-not-valid, and a name that is missing or not text is invalid-request. Unknown fields are ignored.",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "The person's display name. The answer carries it as kept, which is what a client shows.", "example": "Kids" }
         }
       },
       "LanguagePreferences": {

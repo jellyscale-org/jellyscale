@@ -50,6 +50,8 @@ func init() {
 	registerIn("people.json", "setLanguagePreferences", (*Server).setLanguagePreferences)
 	registerIn("people.json", "listProfiles", (*Server).listProfiles)
 	registerIn("people.json", "selectProfile", (*Server).selectProfile)
+	registerIn("people.json", "createProfile", (*Server).createProfile)
+	registerIn("people.json", "renameProfile", (*Server).renameProfile)
 	registerIn("people.json", "getTrackPicks", (*Server).getTrackPicks)
 	registerIn("people.json", "setTrackPicks", (*Server).setTrackPicks)
 }
@@ -726,4 +728,47 @@ func declaredProfileSelection(raw []byte) (string, bool) {
 		return "", false
 	}
 	return profileID, found
+}
+
+// declaredProfileName reads the name that adding or renaming a person sends,
+// and answers a body that has none: missing or not text is invalid-request,
+// while text that cleans to nothing is for the people service to refuse.
+func (server *Server) declaredProfileName(writer http.ResponseWriter, request *http.Request, operation string) (string, bool) {
+	var body struct {
+		Name *string `json:"name"`
+	}
+	if !server.readBody(writer, request, operation, bodyLimit, &body) {
+		return "", false
+	}
+	if body.Name == nil {
+		server.refuse(writer, "invalid-request", "")
+		return "", false
+	}
+	return *body.Name, true
+}
+
+func (server *Server) createProfile(writer http.ResponseWriter, request *http.Request, _ map[string]string) {
+	name, ok := server.declaredProfileName(writer, request, "createProfile")
+	if !ok {
+		return
+	}
+	profile, err := server.deps.People.CreateProfile(request.Context(), viewerOf(request), name)
+	if err != nil {
+		server.refuseError(writer, "createProfile", err)
+		return
+	}
+	writeJSON(writer, http.StatusCreated, profileAnswer(profile))
+}
+
+func (server *Server) renameProfile(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	name, ok := server.declaredProfileName(writer, request, "renameProfile")
+	if !ok {
+		return
+	}
+	profile, err := server.deps.People.RenameProfile(request.Context(), viewerOf(request), params["profileId"], name)
+	if err != nil {
+		server.refuseError(writer, "renameProfile", err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, profileAnswer(profile))
 }
