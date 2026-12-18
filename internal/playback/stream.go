@@ -115,7 +115,11 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 		if err != nil {
 			return nil, err
 		}
-		return service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
+		found, err := service.Making.PlanSegment(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, viewer, n, start)
+		if err == nil && stream.Reencoded {
+			service.keepAhead(ctx, stream, generation, viewer, n)
+		}
+		return found, err
 	}
 	fallback := stream.Fallback
 	first, generation, err := service.Making.WatchFirst(ctx, viewer, fallback.Hash, n)
@@ -144,6 +148,34 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 		return nil, err
 	}
 	return service.withInit(ctx, encoded, fallback.Hash, generation, n)
+}
+
+// keepAheadWait bounds a keep-ahead, which has no request to bound it.
+const keepAheadWait = 15 * time.Second
+
+// keepAhead has a helper queued ahead of a viewer where what is made ends within
+// the lead of segment n (transcode.KeepAhead). It runs beside the ask, one at a time
+// for a stream of a playback: a segment found is sent when it is found, and never
+// held up, or turned into a wait, by the placement locks keep-ahead may wait on. A
+// helper not queued here is queued by a later ask, or the viewer's job is started by
+// the ask that finds the segment missing.
+func (service *Service) keepAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
+	if n < 0 {
+		return // The init is no place in the film.
+	}
+	key := viewer.PlaySessionID + "/" + stream.Hash
+	if _, running := service.keeping.LoadOrStore(key, struct{}{}); running {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepAheadWait)
+	go func() {
+		defer cancel()
+		defer service.keeping.Delete(key)
+		layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
+		if err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, n); err != nil {
+			slog.Warn("queueing a conversion ahead of a playback failed", "playback", viewer.PlaySessionID, "error", err)
+		}
+	}()
 }
 
 // withInit puts the init of the segments named hash, at a generation, in front of media segment n.

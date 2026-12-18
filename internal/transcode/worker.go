@@ -1195,6 +1195,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 				// the generation so every segment and init.mp4 are freshly written in one run
 				// and prepared_renditions.made advances without stopping on each stored piece.
 				if !job.Prepare && w.stored(ctx, job.Hash, job.Generation, next) {
+					w.recordStoredRun(ctx, job, log, next, layout.Count())
 					return true, nil
 				}
 				// At a chunk start the same ffmpeg goes on unless another job has
