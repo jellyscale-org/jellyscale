@@ -237,6 +237,17 @@ function firstPicture() {
   return once("loadeddata");
 }
 
+// nextPicture asks for the picture the video element presents next; ask before the seek
+// that brings it. picture rejects if the element fails first, and cancel withdraws the ask.
+function nextPicture() {
+  let ask;
+  const picture = new Promise((resolve, reject) => {
+    ask = film.requestVideoFrameCallback(() => resolve());
+    film.addEventListener("error", () => reject(new Error("the video element failed: " + (film.error && film.error.message))), { once: true });
+  });
+  return { picture, cancel: () => film.cancelVideoFrameCallback(ask) };
+}
+
 // play plays the first film as it is, seeks, ends the playback and returns what it saw.
 window.play = async function play() {
   const films = await (await api("/api/v1/films?sort=name", "GET")).json();
@@ -300,10 +311,19 @@ window.playKinds = async function playKinds() {
 // off the chapter's.
 window.seekChapters = async function seekChapters(countsFromZero) {
   const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  // A seek's picture can come after "seeked", so ask for it before seeking. A seek
+  // that goes nowhere can show none, so only a seek that moves the playhead waits.
   const colourAt = async (seconds) => {
+    const from = film.currentTime;
     const seeked = once("seeked");
+    const next = nextPicture();
     film.currentTime = seconds;
     await seeked;
+    if (Math.abs(film.currentTime - from) > 0.1) {
+      await next.picture;
+    } else {
+      next.cancel();
+    }
     canvas.drawImage(film, 0, 0, 4, 4);
     const [red, , blue] = canvas.getImageData(1, 1, 1, 1).data;
     return red > 150 ? "red" : blue > 150 ? "blue" : "neither";
@@ -324,10 +344,10 @@ window.seekChapters = async function seekChapters(countsFromZero) {
     if (answer.status !== 201) {
       throw new Error("Play answered " + answer.status + " " + JSON.stringify(playback));
     }
-    const loaded = once("loadeddata");
     film.preload = "auto";
     film.src = playback.link;
-    await loaded;
+    // The opening picture can come after "loadeddata"; take it here so no seek mistakes it for its own.
+    await Promise.all([once("loadeddata"), firstPicture()]);
     const openedAt = film.currentTime;
     const target = (chapter.startMs - (countsFromZero ? playback.fileStartMs : 0)) / 1000;
     seen.push({ name: each.name, fileStartMs: playback.fileStartMs, chapterMs: chapter.startMs, openedAt,
