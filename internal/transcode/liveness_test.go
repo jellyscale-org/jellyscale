@@ -31,6 +31,30 @@ func TestALostLockIsNotHeldBeforeItIsLetGo(t *testing.T) {
 	w.setLock(&liveness{lost: make(chan struct{})})
 	lose(errLockLost)
 	if _, ok := w.jobContext(); ok {
-		t.Error("held after the lock was lost, before setHeld(nil)")
+		t.Error("held after the lock was lost, before the session ends")
 	}
+}
+
+// With no session, as before the first and between two, a worker has no context
+// of its own: a subtitle job it claims runs on the caller's, and no session is
+// named. A session whose context has ended is not that: it claims nothing.
+func TestAWorkerBetweenSessionsClaimsASubtitleJobOnTheCallersContext(t *testing.T) {
+	type callerKey struct{}
+	caller := context.WithValue(context.Background(), callerKey{}, true)
+	w := &Worker{}
+	claims := func(want context.Context, wantSession string, wantHeld bool, when string) {
+		t.Helper()
+		got, session, held := w.subtitleContext(caller)
+		if got != want || session != wantSession || held != wantHeld {
+			t.Errorf("%s: the context wanted %v, session %q, claims %v; wanted session %q, claims %v", when, got == want, session, held, wantSession, wantHeld)
+		}
+	}
+	claims(caller, "", true, "before any session")
+	held, lose := context.WithCancelCause(context.WithValue(caller, sessionKey{}, "first"))
+	w.setHeld(held, &liveness{lost: make(chan struct{})})
+	claims(held, "first", true, "in a session")
+	lose(errLockLost)
+	claims(nil, "", false, "in a session that has ended")
+	w.endHeld()
+	claims(caller, "", true, "between sessions")
 }
