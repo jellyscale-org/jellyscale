@@ -1,0 +1,173 @@
+name: Release
+
+# Pushing a tag vX.Y.Z publishes ghcr.io/<owner>/jellyscale:X.Y.Z for linux/amd64
+# and linux/arm64, then creates the GitHub Release with the release record
+# (tools/release) attached. Tag a commit on main whose CI passed; do not create
+# the GitHub Release by hand, this workflow does. A published version is never
+# rebuilt: to fix a release, cut the next version.
+#
+# Every other run, including a pull request that changes this path, takes the
+# same steps against a throwaway local registry and publishes nothing, so the
+# build, the record and its checks are exercised before a tag depends on them.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/release/**
+      - Dockerfile
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # create the GitHub Release
+      packages: write # push the image to GHCR
+    services:
+      # registry:3, the registry runs that do not publish push to.
+      registry:
+        image: registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Plan
+        id: plan
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          # The commit built is the one checked out, whatever the event calls it.
+          commit=$(git rev-parse HEAD)
+          if [ "$REF_TYPE" = tag ] && [ "${REF_NAME#v}" != "$REF_NAME" ]; then
+            # tools/release refuses any other version too, but only after the push.
+            semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
+            if ! [[ "${REF_NAME#v}" =~ $semver ]]; then
+              echo "::error::$REF_NAME is not vMAJOR.MINOR.PATCH, optionally followed by -prerelease"
+              exit 1
+            fi
+            owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+            {
+              echo "publish=true"
+              echo "version=${REF_NAME#v}"
+              echo "image=ghcr.io/$owner/jellyscale"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "publish=false"
+              echo "version=0.0.0-${commit::8}"
+              echo "image=localhost:5000/jellyscale"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # A rerun would push the version's tag to a new digest, then fail to create
+      # the Release it already has.
+      - name: Refuse a version that already has a release
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if answer=$(gh release view "$TAG" 2>&1); then
+            echo "::error::$TAG already has a GitHub Release, and a published version is never rebuilt. Cut the next version."
+            exit 1
+          fi
+          # Any other failure does not say that the version is free.
+          [ "$answer" = "release not found" ] || { echo "::error::could not tell whether $TAG has a release: $answer"; exit 1; }
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # So the builder can push to the local registry.
+          driver-opts: network=host
+
+      - name: Log in to GHCR
+        if: steps.plan.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          tags: ${{ steps.plan.outputs.image }}:${{ steps.plan.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=jellyscale
+            org.opencontainers.image.description=A self-hosted streaming server for a private collection of films and shows.
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.plan.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.version }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+
+      # By tag, not digest: the record's check then also proves the tag
+      # resolves to the digest the build pushed.
+      - name: Read back the pushed index
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > "$RUNNER_TEMP/image-index.json"
+
+      - name: Write the release record
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          go run ./tools/release \
+            -version "$VERSION" -commit "$COMMIT" -image "$IMAGE" -digest "$DIGEST" \
+            -index "$RUNNER_TEMP/image-index.json" -out release > "$RUNNER_TEMP/summary.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/summary.md"
+
+      - name: Keep the rehearsal's files
+        if: steps.plan.outputs.publish != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-rehearsal
+          path: release
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create the GitHub Release
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          flags=()
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" release/release.json release/image-index.json release/contract.json release/SHA256SUMS \
+            --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/summary.md" --generate-notes "${flags[@]}"
