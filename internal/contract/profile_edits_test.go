@@ -90,7 +90,28 @@ func TestContractPublishesAddingAndRenamingAPerson(t *testing.T) {
 	}
 }
 
-// Each refusal of adding or renaming a person is a reason of its own that reuses
+// Removing a person is an additive v1 operation beside the others: open to any
+// signed-in device of either kind, reading no body, and answering the refusals
+// it can meet and no others.
+func TestContractPublishesRemovingAPerson(t *testing.T) {
+	document := readPublishedPeople(t, readyServer(t))
+	remove := document.Paths["/api/{version}/profiles/{profileId}"]["delete"]
+	if remove.OperationID != "removeProfile" {
+		t.Fatalf("the operation is %q, want removeProfile", remove.OperationID)
+	}
+	if remove.WhoMayCall != "signed-in-device" {
+		t.Errorf("removeProfile is open to %q, want signed-in-device", remove.WhoMayCall)
+	}
+	if security := remove.Security; len(security) != 2 || security[0]["deviceCredential"] == nil || security[1]["webSessionCookie"] == nil || security[1]["webPageKey"] == nil {
+		t.Errorf("removeProfile security is %v, want a bearer credential, or a browser's cookie with its page key", security)
+	}
+	want := []string{"failed", "last-person", "not-allowed", "not-signed-in", "unavailable", "version-not-served", "wrong-origin"}
+	if got := slices.Sorted(slices.Values(remove.Refusals)); !slices.Equal(got, want) {
+		t.Errorf("removeProfile refusals are %v, want %v", got, want)
+	}
+}
+
+// Each refusal of adding, renaming or removing a person is a reason of its own that reuses
 // a published action, so an app built before it falls back to what it already
 // does for that action, and the server answers it as published.
 func TestAddingAndRenamingAPersonRefuseWithPublishedReasons(t *testing.T) {
@@ -106,7 +127,8 @@ func TestAddingAndRenamingAPersonRefuseWithPublishedReasons(t *testing.T) {
 		{people.NameTaken, "name-taken", http.StatusConflict, "reload", []string{"createProfile", "renameProfile"}},
 		{people.TooManyPeople, "too-many-people", http.StatusConflict, "ask-operator", []string{"createProfile"}},
 		{people.NameNotValid, "name-not-valid", http.StatusBadRequest, "update-app", []string{"createProfile", "renameProfile"}},
-		{people.NotAllowed, "not-allowed", http.StatusForbidden, "reload", []string{"renameProfile"}},
+		{people.NotAllowed, "not-allowed", http.StatusForbidden, "reload", []string{"renameProfile", "removeProfile"}},
+		{people.LastPerson, "last-person", http.StatusConflict, "reload", []string{"removeProfile"}},
 	} {
 		published, ok := document.Reasons[row.reason]
 		if !ok || published.Status != row.status || published.Action != row.action || published.Owner != "People" {

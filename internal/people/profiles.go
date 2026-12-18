@@ -18,14 +18,18 @@ type Profile struct {
 	ID      string
 	Name    string
 	Current bool
+	// Removed is a person taken off the account: no device lists or selects
+	// them, and they stay stored until the operator purges them.
+	Removed bool
 }
 
-// Profiles lists only the profiles the viewer's credential account holds.
+// Profiles lists only the people the viewer's credential account holds and has
+// not removed.
 func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	rows, err := service.pool.Query(ctx, `SELECT id::text, name, id = $2::uuid
-		FROM profiles WHERE account_id = $1::uuid ORDER BY created_at, id`,
+		FROM profiles WHERE account_id = $1::uuid AND hidden_at IS NULL ORDER BY created_at, id`,
 		viewer.AccountID, viewer.ProfileID)
 	if err != nil {
 		return nil, err
@@ -40,15 +44,16 @@ func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile,
 	})
 }
 
-// accountProfiles lists an account's profiles, in the order it made them.
+// accountProfiles lists an account's profiles, removed ones included, in the
+// order it made them.
 func accountProfiles(ctx context.Context, from querier, accountID string) ([]Profile, error) {
-	rows, err := from.Query(ctx, `SELECT id::text, name FROM profiles WHERE account_id = $1::uuid ORDER BY created_at, id`, accountID)
+	rows, err := from.Query(ctx, `SELECT id::text, name, hidden_at IS NOT NULL FROM profiles WHERE account_id = $1::uuid ORDER BY created_at, id`, accountID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Profile, error) {
 		var profile Profile
-		if err := row.Scan(&profile.ID, &profile.Name); err != nil {
+		if err := row.Scan(&profile.ID, &profile.Name, &profile.Removed); err != nil {
 			return Profile{}, err
 		}
 		profile.Name = cleanAccountText(profile.Name, maxAccountNameRunes)
@@ -57,10 +62,11 @@ func accountProfiles(ctx context.Context, from querier, accountID string) ([]Pro
 }
 
 // SelectProfile makes the viewer's device act as profileID for later requests
-// from this credential or web session. Only a profile of the credential's own
-// account is accepted; every other id, or a profile of another account, is
-// refused without saying which. The selection is written to the device row so
-// every replica resolves it, and a free pick needs no fresh sign-in.
+// from this credential or web session. Only a person of the credential's own
+// account who was not removed is accepted; every other id, a profile of another
+// account and a removed person are refused without saying which. The selection
+// is written to the device row so every replica resolves it, and a free pick
+// needs no fresh sign-in.
 func (service *Service) SelectProfile(ctx context.Context, viewer Viewer, profileID string) error {
 	if !idShape.MatchString(profileID) {
 		return ErrProfileNotAvailable
@@ -84,7 +90,7 @@ func (service *Service) SelectProfile(ctx context.Context, viewer Viewer, profil
 		changed, err := tx.Exec(ctx, `UPDATE devices SET profile_id = profiles.id
 			FROM profiles
 			WHERE devices.id = $1::uuid AND devices.account_id = $2::uuid
-				AND profiles.id = $3::uuid AND profiles.account_id = $2::uuid`,
+				AND profiles.id = $3::uuid AND profiles.account_id = $2::uuid AND profiles.hidden_at IS NULL`,
 			viewer.DeviceID, viewer.AccountID, profileID)
 		if err != nil {
 			return err

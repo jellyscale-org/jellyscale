@@ -77,7 +77,7 @@ prints one tab-separated line for each live playback, oldest start first:
 id	profile	device	title	delivery	state	startedAt	reportedAt
 ```
 
-`title` is the title's catalogue name: a film's name or an episode's name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. A playback whose device was signed out or whose account was turned off stays listed until it is stopped or falls silent for two minutes, even though its link already answers `playback-ended`. It names no link or link secret, watched history, preference, credential, network or location fact.
+`title` is the title's catalogue name: a film's name or an episode's name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. A playback whose device was signed out or whose account was turned off stays listed until it is stopped or falls silent for two minutes, even though its link already answers `playback-ended`. It names no link or link secret, watched history, preference, credential, network or location fact. A playback of a person removed since it started still shows that person's `profile`; `jellyscale people list` names them ([sign-in.md](sign-in.md#removed-people)).
 
 ```sh
 jellyscale playback stop --config FILE --playback ID

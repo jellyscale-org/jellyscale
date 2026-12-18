@@ -45,10 +45,13 @@ func (service *Service) CreateProfile(ctx context.Context, viewer Viewer, name s
 			return err
 		}
 		// A full account refuses every name alike, so what a name is answered
-		// never depends on who else the account holds.
-		if len(profiles) >= service.settings.profileLimit() {
+		// never depends on who else the account holds. The limit counts the
+		// people the account lists; the ceiling counts those removed too.
+		limit := service.settings.profileLimit()
+		if len(listed(profiles)) >= limit || len(profiles) >= limit*storedPeopleFactor {
 			return TooManyPeople
 		}
+		// A removed person keeps their name until they are purged.
 		if nameTaken(profiles, "", name) {
 			return NameTaken
 		}
@@ -80,11 +83,12 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 			return err
 		}
 		// Ids are matched in any letter case, as the database does for a selection.
-		at := slices.IndexFunc(profiles, func(profile Profile) bool { return strings.EqualFold(profile.ID, profileID) })
+		people := listed(profiles)
+		at := slices.IndexFunc(people, func(profile Profile) bool { return strings.EqualFold(profile.ID, profileID) })
 		if at < 0 {
 			return NotAllowed
 		}
-		target := profiles[at]
+		target := people[at]
 		if nameTaken(profiles, target.ID, name) {
 			return NameTaken
 		}
@@ -99,10 +103,11 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 }
 
 // lockedProfiles holds the viewer's account, checks that the viewer's device is
-// still signed in, and lists the account's people with the id of the one the device
-// acts as: what an addition or a rename decides on cannot change before its
-// transaction ends. The device's profile is read here, not taken from the viewer,
-// which was read before a selection that waited on the same lock could finish.
+// still signed in, and lists the account's people, removed ones included, with
+// the id of the one the device acts as: what an addition or a rename decides on
+// cannot change before its transaction ends. The device's profile is read here,
+// not taken from the viewer, which was read before a selection that waited on the
+// same lock could finish.
 func lockedProfiles(ctx context.Context, tx pgx.Tx, viewer Viewer) ([]Profile, string, error) {
 	if err := lockAccount(ctx, tx, viewer.AccountID); err != nil {
 		return nil, "", err
@@ -119,7 +124,7 @@ func lockedProfiles(ctx context.Context, tx pgx.Tx, viewer Viewer) ([]Profile, s
 }
 
 // nameTaken says whether a person other than exceptID already has the name, in any
-// capitals.
+// capitals. A removed person has it still, until they are purged.
 func nameTaken(profiles []Profile, exceptID, name string) bool {
 	return slices.ContainsFunc(profiles, func(profile Profile) bool {
 		return profile.ID != exceptID && strings.EqualFold(profile.Name, name)

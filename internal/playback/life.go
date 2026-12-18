@@ -166,8 +166,16 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	far := positionMs > lastMoved+moveMs || positionMs < lastMoved-moveMs
 	// While the device acts as another profile, the playback keeps running and
 	// its reported progress advances, but neither profile's place or watched
-	// state moves and position_ms (where it last moved the place) stays put.
-	moved := move.ProfileID == selectedProfile && (far || finishesNow(move, lastMoved-fileStart, neverMoved))
+	// state moves and position_ms (where it last moved the place) stays put. A
+	// profile removed meanwhile is the exception: it cannot be selected back,
+	// so the playback keeps its place until the operator purges it.
+	acts := move.ProfileID == selectedProfile
+	if !acts && selectedProfile != "" {
+		if acts, err = people.ProfileRemovedIn(ctx, tx, move.ProfileID); err != nil {
+			return out, err
+		}
+	}
+	moved := acts && (far || finishesNow(move, lastMoved-fileStart, neverMoved))
 
 	var sample madeSample
 	var nearing, fellBehind bool
@@ -357,6 +365,34 @@ func StopLive(ctx context.Context, pool *pgxpool.Pool, playbackID string) error 
 		}
 		return nil
 	})
+}
+
+// ErrPersonPlaying is a purge of a person one of whose playbacks is live: it
+// ends nothing that someone watches.
+var ErrPersonPlaying = errors.New("a playback of that person is live")
+
+// ForgetPersonIn deletes what a purged person's viewing left behind, inside the
+// purge's own transaction: their playbacks, the places those moved, and the
+// conversion work's record of who watched. A playback that is live refuses it.
+func ForgetPersonIn(ctx context.Context, tx pgx.Tx, profileID string) error {
+	var playing bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM playbacks WHERE profile_id = $1::uuid AND `+liveSQL(2)+`)`,
+		profileID, Silence.Milliseconds()).Scan(&playing); err != nil {
+		return err
+	}
+	if playing {
+		return ErrPersonPlaying
+	}
+	// The playbacks go before the places they moved: a report in flight holds its
+	// playback until it has written its place, so it finishes before they go,
+	// and one that comes after finds no playback and writes none.
+	if _, err := tx.Exec(ctx, `DELETE FROM playbacks WHERE profile_id = $1::uuid`, profileID); err != nil {
+		return err
+	}
+	if err := place.ForgetIn(ctx, tx, profileID); err != nil {
+		return err
+	}
+	return transcode.ForgetPersonIn(ctx, tx, profileID)
 }
 
 // Link is the live playback a link opens, and what it may send.

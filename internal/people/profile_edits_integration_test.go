@@ -338,6 +338,8 @@ func TestRenamingAProfileOutsideTheAccountRefusesIdenticallyAndChangesNothing(t 
 	guest := insertProfile(t, deploy, accountID, "Guest")
 	theirs := currentProfileScope(t, deploy, neighbour)
 	theirGuest := insertProfile(t, deploy, neighbourAccountID, "Their Guest")
+	gone := insertProfile(t, deploy, accountID, "Gone")
+	wantRemoved(t, "removing a person so that renaming them can be refused", removeProfile(t, base, credential, gone))
 
 	var firstBody []byte
 	var firstHeaders string
@@ -347,6 +349,9 @@ func TestRenamingAProfileOutsideTheAccountRefusesIdenticallyAndChangesNothing(t 
 		{"another account's profile in capitals", strings.ToUpper(theirs), "Renamed"},
 		{"another account's profile to the name it has", theirs, "Neighbour"},
 		{"another account's profile to a name of this account", theirs, "Ada"},
+		{"a removed person of this account", gone, "Renamed"},
+		{"a removed person of this account in capitals", strings.ToUpper(gone), "Renamed"},
+		{"a removed person of this account to a name of this account", gone, "Ada"},
 		{"an unknown profile", unknownProfileID, "Renamed"},
 		{"an unknown profile to a name of this account", unknownProfileID, "Ada"},
 		{"a malformed id", "not-a-uuid", "Renamed"},
@@ -356,7 +361,7 @@ func TestRenamingAProfileOutsideTheAccountRefusesIdenticallyAndChangesNothing(t 
 		wantRefusal(t, row.label, answer.reply, http.StatusForbidden, "not-allowed", "reload")
 		wantUncached(t, row.label, answer)
 		wantNoCookies(t, row.label, answer)
-		wantNoProfileSecrets(t, row.label, answer.reply, theirs, theirGuest, "Neighbour", "Their Guest", accountID, neighbourAccountID)
+		wantNoProfileSecrets(t, row.label, answer.reply, theirs, theirGuest, "Neighbour", "Their Guest", gone, "Gone", accountID, neighbourAccountID)
 		headers := refusalHeaders(answer.header)
 		if firstBody == nil {
 			firstBody, firstHeaders = append([]byte(nil), answer.body...), headers

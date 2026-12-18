@@ -234,8 +234,12 @@ func (service *Service) FinishTVSignIn(ctx context.Context, typed, verifier stri
 		if state == "off" {
 			return AccountOff
 		}
+		// The person who approved may have been removed since: the TV then
+		// starts as the earliest person the account still lists.
 		return tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at, last_used_at`,
+			SELECT account_id, id, $3, $4, $5, $6, $7 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL
+			ORDER BY id = $2::uuid DESC, created_at, id LIMIT 1
+			RETURNING devices.id, devices.created_at, devices.last_used_at`,
 			*approvedAccount, profileID, finished.Device.App, service.settings.Issuer, service.settings.ClientID, hashOf(finished.Credential), finished.Device.Name).
 			Scan(&finished.Device.ID, &finished.Device.SignedInAt, &finished.Device.LastUsedAt)
 	})

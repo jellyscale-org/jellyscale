@@ -188,9 +188,22 @@ devices:
 id	account	profile	app	name	signedInAt	lastUsedAt
 ```
 
-Each `accounts:` line is an account with at least one live device, with the same columns as `account list`. `profiles:` lists every profile those accounts hold. `devices:` lists each signed-in device with its current profile, app and name, and its sign-in and last-use times in UTC. It shows no watched place or played mark, profile preference or kept track pick, credential, provider token, network or location fact. Accounts with no signed-in device are left to `account list`.
+Each `accounts:` line is an account with at least one live device, with the same columns as `account list`. `profiles:` lists every person those accounts list (a removed person is left to `jellyscale people list`). `devices:` lists each signed-in device with its current profile, app and name, and its sign-in and last-use times in UTC. It shows no watched place or played mark, profile preference or kept track pick, credential, provider token, network or location fact. Accounts with no signed-in device are left to `account list`.
 
 The `check` column says whether removals and operator status at the provider are being confirmed: `ok`, `failing since <time>` (when `identity.operatorGroup` is set, operator status is also unconfirmed), `unconfirmed since <time> (operator status)`, `delayed since <time>` (when `identity.operatorGroup` is set, operator status is also unconfirmed), `not checked (other provider or client)`, `not checked (seal key changed)`, or `-` with no devices. Account commands accept account IDs in capitals or small letters.
+
+## Removed people
+
+Any signed-in device of an account can remove a person from it. The person is hidden from every list and picker, not deleted: their name, language choices, kept track picks and places stay kept until you purge them. Until then the name stays taken in the account, and they count toward the most people an account keeps (four times [`people.profileLimit`](installing.md), removed ones included) but no longer toward `people.profileLimit` itself. A playback of theirs that is running keeps running and keeps moving their place, and devices that acted as them act as the account's earliest remaining person.
+
+These run from the deployment like the account commands: they write the database only, work with the provider down, and need `JELLYSCALE_DATABASE_PASSWORD` and neither identity secret.
+
+| Command | Does |
+|---|---|
+| `jellyscale people list --config FILE` | One tab-separated line for each removed person not yet purged, after the header `id`, `account`, `name`, `removedAt` (UTC), the earliest removal first. |
+| `jellyscale people purge --profile ID --config FILE` | Deletes that removed person and what was kept of them. It cannot be undone. |
+
+A purge refuses a person their account still lists and a person with a live playback; wait for the playback to end, or end it with `jellyscale playback stop` ([Playing films](playback.md)), and run the purge again. Otherwise, in one transaction, it deletes the person with their language choices and kept track picks, their places and playbacks, and the TV sign-ins they approved (a TV they approved that has not yet signed in must start again); devices still on them move to the account's earliest remaining person; the made segments stay, but the record of who watched them no longer names the person. Their name and their room under the limits are free for the account at once. A playback's record is deleted seven days after it ends whether or not its person is purged.
 
 ## A device you don't recognise
 

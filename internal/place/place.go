@@ -57,6 +57,13 @@ func Record(ctx context.Context, tx pgx.Tx, move Move) error {
 	return err
 }
 
+// ForgetIn deletes every place a person kept, as the operator's purge of a
+// removed person does inside its own transaction.
+func ForgetIn(ctx context.Context, tx pgx.Tx, profileID string) error {
+	_, err := tx.Exec(ctx, `DELETE FROM places WHERE profile_id = $1::uuid`, profileID)
+	return err
+}
+
 // Read is the person's place in the title, 0 when they have none. A title
 // joined from others has the newest of their places, its own on a tie.
 func Read(ctx context.Context, pool *pgxpool.Pool, profileID, titleID string) (positionMs int64, err error) {

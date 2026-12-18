@@ -33,7 +33,7 @@ func TestIdentityAdvertisesProfileOperations(t *testing.T) {
 	if err := json.Unmarshal(answer.Body.Bytes(), &identity); err != nil || len(identity.Versions) != 1 {
 		t.Fatalf("identity is %q: %v", answer.Body.String(), err)
 	}
-	for _, operation := range []string{"listProfiles", "selectProfile", "createProfile", "renameProfile", "me", "listDevices", "getLanguagePreferences", "setLanguagePreferences"} {
+	for _, operation := range []string{"listProfiles", "selectProfile", "createProfile", "renameProfile", "removeProfile", "me", "listDevices", "getLanguagePreferences", "setLanguagePreferences"} {
 		if !slices.Contains(identity.Versions[0].Operations, operation) {
 			t.Errorf("identity does not advertise %s: %v", operation, identity.Versions[0].Operations)
 		}
