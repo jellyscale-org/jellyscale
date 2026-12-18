@@ -29,6 +29,9 @@ func startProfileSelection(base, credential, profileID string) <-chan inFlight {
 // changes nothing.
 func TestExpiredWebSessionCannotListOrSelectProfiles(t *testing.T) {
 	web := newWebServer(t)
+	// The periodic check sweeps an ended web sign-in away; held, its row stays to be
+	// refused by the requests and read back.
+	web.deploy.holdPeriodicChecks()
 	visitor := web.browser()
 	tab, _ := web.signIn(visitor, "expired-web-profile", "Expired Web")
 	accountID := web.deploy.accountOf("expired-web-profile")["id"]
