@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode"
 )
 
 // verification checks that an image rebuilt from the commit a release records
@@ -54,6 +55,12 @@ func runVerify(args []string, stdout io.Writer) error {
 	}
 	if v.dir == "" || v.rebuilt == "" || v.postgres == "" {
 		return errors.New("give -release DIR, -rebuilt IMAGE and -postgres IMAGE")
+	}
+	for _, image := range []struct{ flag, value string }{{"-rebuilt", v.rebuilt}, {"-postgres", v.postgres}} {
+		// Docker reads a value that starts with a dash as an option, and one with a space as two words.
+		if strings.HasPrefix(image.value, "-") || strings.ContainsFunc(image.value, unicode.IsSpace) {
+			return fmt.Errorf("%s: %q is not an image reference", image.flag, image.value)
+		}
 	}
 	v.platforms = strings.Split(platforms, ",")
 	for _, platform := range v.platforms {
@@ -117,6 +124,10 @@ func readRecord(dir string) (record, inputs, error) {
 	in := inputs{version: rec.Version, commit: rec.Commit, image: image, digest: rec.Image.Digest}
 	if err := in.check(); err != nil {
 		return rec, inputs{}, fmt.Errorf("release.json: %w", err)
+	}
+	// What this names is pulled, so it must be a digest before docker is asked for it.
+	if !digestForm.MatchString(rec.Image.Digest) {
+		return rec, inputs{}, fmt.Errorf("release.json: the image digest %q is not sha256: and 64 lowercase hexadecimal digits", rec.Image.Digest)
 	}
 	return rec, in, nil
 }

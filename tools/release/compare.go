@@ -56,8 +56,8 @@ type check struct {
 	published observation
 	rebuilt   observation
 	// want is what each image must show by itself. Without it, two images that
-	// cannot run would both show nothing and pass for equal. Nil when only the
-	// two agreeing matters.
+	// cannot run would both show nothing and pass for equal, and two that agree
+	// on a wrong value would pass. Nil when only the two agreeing matters.
 	want func(value string) error
 	// same is whether both must show the same value. A patch version of FFmpeg
 	// or Debian moves between builds, so only what the server needs of them is
@@ -92,10 +92,10 @@ func (c check) problem() string {
 // what both images must show.
 func checksFor(rec record, platform string, published, rebuilt facts) []check {
 	_, architecture, _ := strings.Cut(platform, "/")
-	// Only amd64 carries the Intel driver; elsewhere the two must agree on what they carry.
-	var driver func(string) error
-	if architecture == "amd64" {
-		driver = lists(amd64Driver)
+	// Only amd64 carries the Intel driver, and on every platform the two must agree on what they carry.
+	driver := lists(amd64Driver)
+	if architecture != "amd64" {
+		driver = lacks(amd64Driver)
 	}
 	return []check{
 		{"Runs as " + platform, published.architecture, rebuilt.architecture, shows(architecture), false},
@@ -128,6 +128,16 @@ func lists(names ...string) func(string) error {
 		missing := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(have, name) })
 		if len(missing) > 0 {
 			return fmt.Errorf("lacks %s", strings.Join(missing, ", "))
+		}
+		return nil
+	}
+}
+
+// lacks wants the name not to be one of the words of the value.
+func lacks(name string) func(string) error {
+	return func(value string) error {
+		if slices.Contains(strings.Fields(value), name) {
+			return fmt.Errorf("carries %s", name)
 		}
 		return nil
 	}

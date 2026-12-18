@@ -27,7 +27,7 @@ var (
 type fakeImage struct {
 	pullFails string // what docker says when it cannot pull it
 	cannotRun bool   // every container of it ends at once, as one of another architecture does where nothing emulates it
-	apiEnds   bool   // its api role ends at once
+	apiEnds   bool   // its api role ends once it has been asked for its port
 	contract  []byte // what its api role answers; none, it runs and never answers
 
 	labels                                                            map[string]string
@@ -55,26 +55,32 @@ func goodImage(platform string, rec record, contract []byte) *fakeImage {
 
 // fakeDocker answers the docker commands a verification makes from a
 // description of each image, and remembers what it was asked to start so that
-// a test can see it was all removed.
+// a test can see it was all removed, and that it was removed by the label the
+// run gave it: as a real docker keeps a container whose command was killed, and
+// lists it only by what it was labelled.
 type fakeDocker struct {
 	images       map[string]*fakeImage // by platform, a space and the reference
 	index        string                // what the registry serves for the version tag
 	removalFails string                // what docker says when it cannot remove a container
+	postgresEnds bool                  // its Postgres container ends at once
 	afterStart   func()                // called when a container has been started
+	duringProbe  func(args []string)   // called while a container that a command waits for is running
 	listen       string                // where the api role started last answers
 
 	mu      sync.Mutex
 	live    map[string]string // what was started and not yet removed, by name: container or network
+	labels  map[string]string // the label each of them was given
 	made    map[string]*fakeImage
 	pulled  []string
 	asked   int
+	ran     int
 	serving []byte
-	status  string
+	status  map[string]string // of each container
 }
 
 func newFakeDocker(t *testing.T) *fakeDocker {
 	t.Helper()
-	f := &fakeDocker{images: map[string]*fakeImage{}, live: map[string]string{}, made: map[string]*fakeImage{}}
+	f := &fakeDocker{images: map[string]*fakeImage{}, live: map[string]string{}, labels: map[string]string{}, made: map[string]*fakeImage{}, status: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		body := f.serving
@@ -97,10 +103,11 @@ func flagValue(args []string, name string) string {
 	return ""
 }
 
-func (f *fakeDocker) names(kind string) string {
+// labelled lists what of the kind carries the label that a --filter names.
+func (f *fakeDocker) labelled(kind, filter string) string {
 	var names []string
 	for name, k := range f.live {
-		if k == kind {
+		if k == kind && filter == "label="+f.labels[name] {
 			names = append(names, name)
 		}
 	}
@@ -129,24 +136,37 @@ func (f *fakeDocker) run(ctx context.Context, args ...string) (string, string, e
 		return last + "\n", "", nil
 	case "create":
 		name := "made" + strconv.Itoa(len(f.made))
-		f.live[name], f.made[name] = "container", f.images[platform+" "+last]
+		f.live[name], f.made[name], f.labels[name] = "container", f.images[platform+" "+last], flagValue(args, "--label")
 		return name + "\n", "", nil
 	case "inspect":
 		if flagValue(args, "--format") == "{{.State.Status}}" {
-			return f.status + "\n", "", nil
+			return f.status[last] + "\n", "", nil
 		}
 		image := f.made[last]
 		return encoded(imageConfig{Entrypoint: []string{"jellyscale"}, User: image.user, Env: []string{"PATH=/usr/bin"}, Labels: image.labels}), "", nil
 	case "run":
-		return f.runContainer(args, platform)
-	case "port":
+		return f.runContainer(ctx, args, platform)
+	case "port": // port NAME PORT/tcp
+		name := args[1]
+		if f.status[name] == "exited" {
+			return "", "Error: No public port '" + last + "' published for " + name, &exitError{1}
+		}
+		if f.made[name].apiEnds {
+			f.status[name] = "exited"
+		}
 		return f.listen + "\n", "", nil
 	case "logs":
+		if strings.HasSuffix(last, "-postgres") {
+			return "", "initdb: error: no space left on device\n", nil
+		}
 		return "", "listening\nfatal: no database\n", nil
 	case "exec":
+		if f.status[args[1]] == "exited" { // exec NAME COMMAND...
+			return "", "container " + args[1] + " is not running", &exitError{1}
+		}
 		return "", "", nil
 	case "ps":
-		return f.names("container"), "", nil
+		return f.labelled("container", flagValue(args, "--filter")), "", nil
 	case "rm":
 		if f.removalFails != "" {
 			return "", f.removalFails, &exitError{1}
@@ -158,9 +178,9 @@ func (f *fakeDocker) run(ctx context.Context, args ...string) (string, string, e
 	case "network":
 		switch args[1] {
 		case "create":
-			f.live[last] = "network"
+			f.live[last], f.labels[last] = "network", flagValue(args, "--label")
 		case "ls":
-			return f.names("network"), "", nil
+			return f.labelled("network", flagValue(args, "--filter")), "", nil
 		case "rm":
 			for _, name := range args[2:] {
 				delete(f.live, name)
@@ -173,26 +193,40 @@ func (f *fakeDocker) run(ctx context.Context, args ...string) (string, string, e
 	return "", "", fmt.Errorf("the fake docker was asked %v", args)
 }
 
-func (f *fakeDocker) runContainer(args []string, platform string) (string, string, error) {
+func (f *fakeDocker) runContainer(ctx context.Context, args []string, platform string) (string, string, error) {
 	if slices.Contains(args, "--detach") {
 		name := flagValue(args, "--name")
-		f.live[name] = "container"
+		f.live[name], f.labels[name], f.status[name] = "container", flagValue(args, "--label"), "running"
 		defer func() {
 			if f.afterStart != nil {
 				f.afterStart()
 			}
 		}()
 		if strings.HasSuffix(name, "-postgres") {
+			if f.postgresEnds {
+				f.status[name] = "exited"
+			}
 			return name + "\n", "", nil
 		}
 		image := f.images[platform+" "+args[len(args)-4]] // ... REF api --config PATH
-		f.serving, f.status = nil, "running"
-		if image.cannotRun || image.apiEnds {
-			f.status = "exited"
-		} else {
+		f.made[name], f.serving = image, nil
+		if image.cannotRun {
+			f.status[name] = "exited"
+		} else if !image.apiEnds {
 			f.serving = image.contract
 		}
 		return name + "\n", "", nil
+	}
+	// A command that waits for its container. The container stays when it ends,
+	// since nothing asked for it to go with it, and when the command is killed.
+	f.ran++
+	name := "ran" + strconv.Itoa(f.ran)
+	f.live[name], f.labels[name] = "container", flagValue(args, "--label")
+	if f.duringProbe != nil {
+		f.duringProbe(args)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
 	if i := slices.Index(args, "--entrypoint"); i >= 0 {
 		command, ref, rest := args[i+1], args[i+2], args[i+3:]
@@ -343,6 +377,10 @@ func TestAPlatformThatCannotRunFailsWhileTheOtherIsStillChecked(t *testing.T) {
 	if line := row(t, report, "linux/arm64", "Labelled with the recorded commit"); !strings.Contains(line, "PASS") {
 		t.Errorf("what could be seen of the image was not reported: %s", line)
 	}
+	// A role that ended before its port was read has none, and what it printed says why.
+	if line := row(t, report, "linux/arm64", "Serves the recorded contract"); !strings.Contains(line, "No public port") || !strings.Contains(line, "fatal: no database") {
+		t.Errorf("the row does not say that the role ended and what it printed: %s", line)
+	}
 	s.wantNothingRunning(t)
 }
 
@@ -440,6 +478,74 @@ func TestWhatWasStartedIsRemovedWhenTheRunIsCancelledHalfway(t *testing.T) {
 	}
 	if len(s.fake.live) != 0 {
 		t.Errorf("a cancelled run left %v", s.fake.live)
+	}
+}
+
+// Cancelling kills the docker command, not the container its daemon made: a
+// probe that was running then is found only by the label it was started with.
+func TestAProbeThatWasRunningWhenTheRunIsCancelledIsRemovedWithTheRest(t *testing.T) {
+	for name, cutAt := range map[string]func(args []string) bool{
+		"a command run in the image":     func(args []string) bool { return slices.Contains(args, "--entrypoint") },
+		"the image started with no role": func(args []string) bool { return !slices.Contains(args, "--entrypoint") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cut := false
+			s.fake.duringProbe = func(args []string) {
+				if !cut && cutAt(args) {
+					cut = true
+					cancel()
+				}
+			}
+			var out strings.Builder
+			if err := s.v.run(ctx, &out); err == nil {
+				t.Fatalf("a cancelled run passed:\n%s", out.String())
+			}
+			if !cut {
+				t.Fatal("the run was never cancelled during a probe")
+			}
+			s.wantNothingRunning(t)
+		})
+	}
+}
+
+func TestAPostgresThatEndsIsReportedAtOnceWithWhatItPrinted(t *testing.T) {
+	s := newScene(t)
+	// Reached only if the database's ending goes unnoticed, which the test then fails on.
+	s.v.wait = waiting{limit: 5 * time.Second, every: time.Millisecond}
+	s.fake.postgresEnds = true
+	report, err := s.run(t)
+	if err == nil {
+		t.Fatalf("run passed:\n%s", report)
+	}
+	for _, platform := range published {
+		line := row(t, report, platform, "Serves the recorded contract")
+		if !strings.Contains(line, "the database did not start: Postgres exited") || !strings.Contains(line, "no space left on device") {
+			t.Errorf("%s: the row does not say that the database ended and what it printed: %s", platform, line)
+		}
+	}
+	s.wantNothingRunning(t)
+}
+
+func TestAnApiRoleIsRemovedBeforeTheNextOneStarts(t *testing.T) {
+	s := newScene(t)
+	most := 0
+	s.fake.afterStart = func() {
+		running := 0
+		for name, kind := range s.fake.live {
+			if kind == "container" && strings.Contains(name, "-api-") {
+				running++
+			}
+		}
+		most = max(most, running)
+	}
+	if report, err := s.run(t); err != nil {
+		t.Fatalf("run = %v\n%s", err, report)
+	}
+	if most != 1 {
+		t.Errorf("%d api roles ran at once, want each removed before the next starts", most)
 	}
 }
 
@@ -557,6 +663,11 @@ func TestARecordThatCannotBeVerifiedStopsTheRunBeforeDockerIsAsked(t *testing.T)
 		"another schema":        func(old string) string { return strings.Replace(old, `"schema": 1`, `"schema": 2`, 1) },
 		"no version in the tag": func(old string) string { return strings.Replace(old, "jellyscale:1.2.3", "jellyscale", 1) },
 		"no commit":             func(old string) string { return strings.Replace(old, testCommit, "abc", 1) },
+		// What the record names is pulled, so a value docker would read as an option is refused first.
+		"a digest that is not a SHA-256": func(old string) string {
+			return strings.Replace(old, buildxIndexDigest, "sha1:"+strings.Repeat("a", 40), 1)
+		},
+		"a digest that is an option": func(old string) string { return strings.Replace(old, buildxIndexDigest, "--privileged", 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t)
@@ -581,16 +692,24 @@ func TestARecordThatCannotBeVerifiedStopsTheRunBeforeDockerIsAsked(t *testing.T)
 }
 
 func TestVerifyRefusesWhatItCouldNotRun(t *testing.T) {
-	good := []string{"-release", t.TempDir(), "-rebuilt", rebuiltRef, "-postgres", "postgres@" + digestOf('f')}
-	for name, args := range map[string][]string{
-		"no flags":                         nil,
-		"no Postgres":                      {"-release", "dir", "-rebuilt", rebuiltRef},
-		"a platform that is not published": append(slices.Clone(good), "-platforms", "linux/amd64,linux/s390x"),
-		"something besides the flags":      append(slices.Clone(good), "extra"),
+	dir := t.TempDir() // Holds no release, so that nothing that gets past a refusal gets as far as docker.
+	postgres := "postgres@" + digestOf('f')
+	for name, tc := range map[string]struct {
+		args []string
+		want string // what the refusal says, since without it the missing release would refuse too
+	}{
+		"no flags":                           {nil, "give -release"},
+		"no Postgres":                        {[]string{"-release", dir, "-rebuilt", rebuiltRef}, "give -release"},
+		"a platform that is not published":   {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", postgres, "-platforms", "linux/amd64,linux/s390x"}, `"linux/s390x" is not one of`},
+		"something besides the flags":        {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", postgres, "extra"}, `unexpected argument "extra"`},
+		"a rebuilt image that is an option":  {[]string{"-release", dir, "-rebuilt", "--privileged", "-postgres", postgres}, "-rebuilt"},
+		"a rebuilt image of two words":       {[]string{"-release", dir, "-rebuilt", rebuiltRef + " --privileged", "-postgres", postgres}, "-rebuilt"},
+		"a Postgres image that is an option": {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", "-v=/:/host"}, "-postgres"},
+		"a Postgres image of two words":      {[]string{"-release", dir, "-rebuilt", rebuiltRef, "-postgres", "postgres:18 --privileged"}, "-postgres"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := run(append([]string{"verify"}, args...), io.Discard); err == nil {
-				t.Errorf("verify %v accepted", args)
+			if err := run(append([]string{"verify"}, tc.args...), io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("verify %v = %v, want a refusal that says %q", tc.args, err, tc.want)
 			}
 		})
 	}

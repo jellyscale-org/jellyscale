@@ -164,10 +164,13 @@ func (d docker) config(ctx context.Context, ref, platform string) (imageConfig, 
 	return config, json.Unmarshal([]byte(inspected), &config)
 }
 
-// in runs command, in place of the image's entrypoint, in a container of ref
-// that is removed when it ends.
+// in runs command, in place of the image's entrypoint, in a container of ref.
+// The container carries the run's label and is not started with --rm: when this
+// run is cancelled the docker command is killed and the daemon keeps the
+// container, so removeStarted must be able to find it, and be the only one to
+// remove it.
 func (d docker) in(ctx context.Context, ref, platform, command string, args ...string) (string, error) {
-	return d.do(ctx, slices.Concat([]string{"run", "--rm", "--platform", platform, "--pull", "never", "--entrypoint", command, ref}, args)...)
+	return d.do(ctx, slices.Concat([]string{"run", "--label", d.label(), "--platform", platform, "--pull", "never", "--entrypoint", command, ref}, args)...)
 }
 
 func (d docker) firstLine(ctx context.Context, ref, platform, command string, args ...string) observation {
@@ -220,9 +223,10 @@ func (d docker) drivers(ctx context.Context, ref, platform string) observation {
 
 // refusal starts the image with no role named and records what it printed and
 // how it ended. The server's own refusal ends with status 1; any other status
-// is docker or the kernel unable to run the image, and says why.
+// is docker or the kernel unable to run the image, and says why. Its container
+// is kept and removed as in's is.
 func (d docker) refusal(ctx context.Context, ref, platform string) observation {
-	out, err := d.do(ctx, "run", "--rm", "--platform", platform, "--pull", "never", ref)
+	out, err := d.do(ctx, "run", "--label", d.label(), "--platform", platform, "--pull", "never", ref)
 	var exited *exitError
 	switch {
 	case errors.As(err, &exited) && exited.code == 1:

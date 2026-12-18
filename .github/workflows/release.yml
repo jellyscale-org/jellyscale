@@ -85,6 +85,11 @@ jobs:
           version: ${{ steps.plan.outputs.version }}
           commit: ${{ steps.plan.outputs.commit }}
 
+      # A build's layers and cache fill a runner's disk, and the rebuild uses
+      # none of the first build's: free them before the second build starts.
+      - name: Free the builder's cache before the rebuild
+        run: docker buildx prune --all --force
+
       # The commit built again from nothing, to a repository of its own, so that
       # what it builds can be compared with what was just released. The release
       # record stays the first build's.
@@ -98,8 +103,8 @@ jobs:
           fresh: 'true'
           record: 'false'
 
-      # Both builds' layers fill a runner's disk, and the checks pull four images more.
-      - name: Free the builder's cache
+      # And the second build's, before the checks pull four images more.
+      - name: Free the builder's cache before the checks
         run: docker buildx prune --all --force
 
       - name: Check the rebuild against the release
@@ -107,6 +112,7 @@ jobs:
           RELEASE: ${{ steps.release.outputs.directory }}
           REBUILT: localhost:5000/jellyscale-rebuild@${{ steps.rebuild.outputs.digest }}
           # What each image's api role runs against, pinned like the registry above.
+          # Dependabot reads neither: bump the tag and the digest by hand.
           POSTGRES: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         run: |
           # The report is the job's summary and an artifact whether or not it passes.
@@ -170,7 +176,8 @@ jobs:
           COMMIT: ${{ steps.plan.outputs.commit }}
         run: |
           git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
-          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+          # The whole name: a tag called origin/main would otherwise be read first.
+          if ! git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main; then
             echo "::error::$COMMIT is not on main. Tag a commit that main contains."
             exit 1
           fi

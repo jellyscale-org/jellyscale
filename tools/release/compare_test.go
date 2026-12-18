@@ -91,7 +91,8 @@ func TestEachDeviationFailsTheOneCheckItBreaksOnWhicheverImageShowsIt(t *testing
 			f.capabilities = seen("encoder:libx264 encoder:libx265 encoder:libsvtav1 filter:subtitles")
 		}, "Has the encoders, filter and acceleration the server needs"},
 		{"no Intel driver on amd64", "linux/amd64", func(f *facts) { f.drivers = seen("none") }, "Carries the same media drivers"},
-		{"an Intel driver on only one arm64 image", "linux/arm64", func(f *facts) { f.drivers = seen(amd64Driver) }, "Carries the same media drivers"},
+		{"the Intel driver on arm64", "linux/arm64", func(f *facts) { f.drivers = seen(amd64Driver) }, "Carries the same media drivers"},
+		{"another driver on arm64", "linux/arm64", func(f *facts) { f.drivers = seen("radeonsi_drv_video.so") }, "Carries the same media drivers"},
 		{"another contract", "linux/amd64", func(f *facts) { f.contract = seen("sha256:" + strings.Repeat("d", 64)) }, "Serves the recorded contract"},
 		{"a contract that is not shown", "linux/arm64", func(f *facts) { f.contract = seen("") }, "Serves the recorded contract"},
 	} {
@@ -105,7 +106,7 @@ func TestEachDeviationFailsTheOneCheckItBreaksOnWhicheverImageShowsIt(t *testing
 					tc.mutate(&rebuilt)
 				}
 				// Two images that deviate alike agree, so only a check with an absolute want fails them.
-				onlyComparesThem := tc.fails == "Starts with the same environment" || tc.platform == "linux/arm64" && tc.fails == "Carries the same media drivers"
+				onlyComparesThem := tc.fails == "Starts with the same environment" || tc.deviation == "another driver on arm64"
 				want := []string{tc.fails}
 				if side == "both images" && onlyComparesThem {
 					want = nil

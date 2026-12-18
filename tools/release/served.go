@@ -97,11 +97,35 @@ func (db *database) boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return poll(ctx, db.wait, "Postgres", func(ctx context.Context) (bool, error) {
+	return db.waitFor(ctx, d.name("postgres"), "Postgres", func(ctx context.Context) error {
 		// Over TCP: while it sets itself up, Postgres answers on a socket alone and then restarts.
 		_, err := d.do(ctx, "exec", d.name("postgres"), "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
-		return err == nil, err
+		return err
 	})
+}
+
+// waitFor asks ready until it succeeds. A container that has ended never will,
+// so that is reported at once, not when the limit is up; and a failure says
+// what the container printed.
+func (db *database) waitFor(ctx context.Context, container, what string, ready func(context.Context) error) error {
+	err := poll(ctx, db.wait, what, func(ctx context.Context) (bool, error) {
+		err := ready(ctx)
+		if err == nil {
+			return true, nil
+		}
+		state, inspectErr := db.docker.do(ctx, "inspect", "--format", "{{.State.Status}}", container)
+		if inspectErr != nil {
+			return false, inspectErr
+		}
+		if state = strings.TrimSpace(state); state == "exited" || state == "dead" {
+			return true, fmt.Errorf("%s %s", what, state)
+		}
+		return false, err
+	})
+	if err != nil {
+		return db.withLog(ctx, err, container)
+	}
+	return nil
 }
 
 // contractOf is the SHA-256 of what ref's api role answers to GET
@@ -145,32 +169,31 @@ func (db *database) serve(ctx context.Context, ref, platform string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
+	// Removed once it has answered or failed to, which frees its connections to
+	// the database and, under emulation, a good deal of memory. It goes before
+	// the settings it reads. What this cannot remove, removeStarted removes and
+	// reports.
+	defer func() { _, _ = d.do(context.WithoutCancel(ctx), "rm", "--force", "--volumes", api) }()
 	published, err := d.do(ctx, "port", api, apiPort+"/tcp")
 	if err != nil {
-		return nil, err
+		return nil, db.withLog(ctx, err, api)
 	}
 	address, _, _ := strings.Cut(strings.TrimSpace(published), "\n")
 
 	var body []byte
-	err = poll(ctx, db.wait, "the api role", func(ctx context.Context) (bool, error) {
-		var err error
-		if body, err = get(ctx, "http://"+address+contractPath); err == nil {
-			return true, nil
-		}
-		// A role that has ended never answers: say so now, not when the limit is up.
-		state, inspectErr := d.do(ctx, "inspect", "--format", "{{.State.Status}}", api)
-		if inspectErr != nil {
-			return false, inspectErr
-		}
-		if state = strings.TrimSpace(state); state == "exited" || state == "dead" {
-			return true, fmt.Errorf("the api role %s", state)
-		}
-		return false, err
+	err = db.waitFor(ctx, api, "the api role", func(ctx context.Context) (err error) {
+		body, err = get(ctx, "http://"+address+contractPath)
+		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w; it printed: %s", err, db.tail(ctx, api))
+		return nil, err
 	}
 	return body, nil
+}
+
+// withLog is err and the end of what the container printed.
+func (db *database) withLog(ctx context.Context, err error, container string) error {
+	return fmt.Errorf("%w; it printed: %s", err, db.tail(ctx, container))
 }
 
 // tail is the end of what a container printed, or why that cannot be read.
