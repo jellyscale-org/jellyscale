@@ -1,3 +1,6 @@
+// Package spec describes a transcode as a validated Spec, with the playlists and
+// segment layout it implies, and holds the rules for copying a source's streams
+// instead of re-encoding them. It does no I/O.
 package spec
 
 import (
@@ -25,6 +28,9 @@ const (
 
 	MinVideoBitrate = 50_000
 	MinAudioBitrate = 32_000
+	// Unlimited is the bitrate cap of a client that sets none: the largest
+	// 32-bit integer, which jellyfin-web sends as MaxStreamingBitrate for Auto.
+	Unlimited = 2147483647
 	// MaxAudioBitrate caps what the AAC encoder is asked for.
 	MaxAudioBitrate = 640_000
 	// maxCopiedAudioBitrate is the most a URL may say a copied track takes:
@@ -45,10 +51,10 @@ type Params struct {
 	Subtitle     *int   // The text track drawn into the picture; nil for none
 	VideoBitrate int64
 	AudioBitrate int64
-	// AudioCodecs are the codecs the client takes in fMP4 HLS, from the
-	// matching TranscodingProfile (the URL's AudioCodec), and MaxAudioChannels
-	// its channel limit (TranscodingMaxAudioChannels). They decide whether the
-	// audio is copied (Source.copyAudio); a URL without them copies nothing.
+	// AudioCodecs are the codecs the client takes in fMP4 HLS (the URL's
+	// AudioCodec), and MaxAudioChannels its channel limit
+	// (TranscodingMaxAudioChannels). They decide whether the audio is copied
+	// (Source.copyAudio); a URL without them copies nothing.
 	AudioCodecs      []string
 	MaxAudioChannels int
 	// Copy: the video is copied from the source, not re-encoded. A client may
@@ -408,32 +414,6 @@ func sizeUnder(video Stream, bitrate int64, ceiling int) (int, int) {
 	return max(width, 2), height
 }
 
-// Output is what the viewer gets of a source that is copied or re-encoded, for the decision line: the picture's codec, height
-// and range, whether the encode maps it to SDR, and whether MaxHeight lowered it.
-type Output struct {
-	Codec, Range   string
-	Height         int
-	ToneMapped     bool
-	CeilingLowered bool
-}
-
-// Output is what Decide's decision gives. A copy is the file's own codec and height, in the range it sends (a Dolby Vision
-// file as its base layer). A re-encode is H.264 SDR, at the height NewSpec gives it; the ceiling lowered it when the same bitrate
-// would have carried more lines without it. The source must have a video that NewSpec accepts.
-func (s Source) Output(d Decision) Output {
-	video, _ := s.video()
-	if d.Copy {
-		sent := video.VideoRangeType
-		if base, ok := baseLayer(video); ok {
-			sent = base
-		}
-		return Output{Codec: video.Codec, Height: video.Height, Range: sent}
-	}
-	_, height := outputSize(video, d.VideoBitrate)
-	_, uncapped := sizeUnder(video, d.VideoBitrate, math.MaxInt)
-	return Output{Codec: "h264", Height: height, Range: "SDR", ToneMapped: s.ToneMap() != "", CeilingLowered: uncapped > height}
-}
-
 // ParseSegment reads "-1.mp4" (the init segment, as -1) or "12.mp4" and
 // rejects numbers outside the playlist.
 func ParseSegment(name string, count int) (int, bool) {
@@ -459,8 +439,8 @@ func videoCodec(p Params) string {
 }
 
 // Query renders parameters the way Jellyfin's TranscodingUrl does, in its
-// order. An empty apiKey leaves the ApiKey pair out. extra is appended as it is.
-func Query(p Params, apiKey, tag, extra string) string {
+// order. An empty apiKey leaves the ApiKey pair out.
+func Query(p Params, apiKey, tag string) string {
 	pairs := [][2]string{
 		{"DeviceId", p.DeviceID}, {"MediaSourceId", p.SourceID}, {"VideoCodec", videoCodec(p)}, {"AudioCodec", strings.Join(p.AudioCodecs, ",")},
 		{"AudioStreamIndex", strconv.Itoa(p.AudioIndex)},
@@ -488,25 +468,7 @@ func Query(p Params, apiKey, tag, extra string) string {
 	if p.StartTicks > 0 {
 		out.WriteString("&StartTimeTicks=" + strconv.FormatInt(p.StartTicks, 10))
 	}
-	if extra != "" {
-		out.WriteString("&" + extra)
-	}
 	return out.String()
-}
-
-// MasterURL is the TranscodingUrl: relative, unsigned and Jellyfin-shaped.
-func MasterURL(itemDashed string, p Params, apiKey, tag string, d Decision, framerate float64) string {
-	extra := ""
-	if framerate > 0 {
-		extra = "MaxFramerate=" + strconv.FormatFloat(framerate, 'f', -1, 64)
-	}
-	if len(d.Reasons) > 0 {
-		if extra != "" {
-			extra += "&"
-		}
-		extra += "TranscodeReasons=" + strings.Join(d.Reasons, ",")
-	}
-	return "/videos/" + itemDashed + "/master.m3u8?" + Query(p, apiKey, tag, extra)
 }
 
 // Master is the one-variant master playlist.
@@ -546,7 +508,7 @@ func StreamInf(spec Spec, source Source) string {
 	} else if spec.AudioEncode != "" {
 		audio = audioCodecString(Stream{Codec: spec.AudioEncode, Profile: "LC"})
 	}
-	// A copied track whose file doesn't say its bitrate counts as Decide counted it.
+	// A copied track whose file doesn't say its bitrate counts as the copy rule counts it.
 	audioBitrate := spec.AudioBitrate
 	if spec.AudioCopy != "" && audioBitrate <= 0 {
 		audioBitrate = unknownAudioBitrate

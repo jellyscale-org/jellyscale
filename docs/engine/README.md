@@ -11,7 +11,7 @@ Technical facts and measured invariants of the video engine (`internal/transcode
 | Part | Package | Responsibility |
 |---|---|---|
 | Segments and jobs | `internal/transcode` | Runs ffmpeg jobs that workers claim, lease, pause, hand over, and share; serves stored segments |
-| Decision and layout | `internal/spec` | Chooses direct file, copy, or re-encode; defines specs and segment layouts |
+| Specs and layout | `internal/spec` | Defines specs and segment layouts, and which streams of a file a copy may carry |
 | Subtitles and fonts | `internal/subtitles` | Extracts text tracks, converts sidecar files, stores fonts and image tracks |
 | Stores | `internal/store` | Uniform interface over local disk and S3-compatible object storage |
 | File reading | `internal/library`, `internal/mediatool` | Probes streams, keyframes, cue points, chapters, sidecar tracks, and chapter pictures with bounded reads ([copy.md](copy.md)) |

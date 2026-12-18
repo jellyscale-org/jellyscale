@@ -10,9 +10,9 @@ import (
 	"jellyscale/internal/media"
 )
 
-// hdrCopyCapture is compat/captures/hdr-copy-12.4.json: what Jellyfin 12.4 did
-// with plain HDR10, HLG and HDR10+ films that need a transcode only for their
-// audio (see hdr-copy-12.4.md).
+// loadHDRCopyCapture reads compat/captures/hdr-copy-12.4.json: plain HDR10, HLG
+// and HDR10+ films as the scan stores their video, with the master playlists
+// Jellyfin 12.4 wrote for them.
 func loadHDRCopyCapture(t *testing.T) dolbyVisionCapture {
 	t.Helper()
 	raw, err := os.ReadFile("../../compat/captures/hdr-copy-12.4.json")
@@ -34,41 +34,6 @@ func plainHDRFilm(t *testing.T, video json.RawMessage) Source {
 		t.Fatal(err)
 	}
 	return source
-}
-
-// A client whose profile lists the range of an HDR10, HLG or HDR10+ film gets
-// the file's own video and a re-encoded audio track, as Jellyfin 12.4 sends it;
-// a client whose profile does not list the range gets the tone-mapped
-// re-encode, with VideoRangeTypeNotSupported among the reasons.
-func TestDecideCopiesPlainHDRAsJellyfinDid(t *testing.T) {
-	capture := loadHDRCopyCapture(t)
-	if len(capture.Files) != 3 || len(capture.DeviceProfiles) != 6 {
-		t.Fatalf("the capture has %d films and %d profiles", len(capture.Files), len(capture.DeviceProfiles))
-	}
-	copies := 0
-	for file, entry := range capture.Files {
-		for name, want := range entry.PlaybackInfo {
-			t.Run(file+"/"+name, func(t *testing.T) {
-				d := Decide(Request{DeviceProfile: capture.DeviceProfiles[name], AudioStreamIndex: ptr(Number(1))}, plainHDRFilm(t, entry.Video), true)
-				if d.DirectPlay != want.SupportsDirectPlay {
-					t.Fatalf("direct play %v, Jellyfin %v (%+v)", d.DirectPlay, want.SupportsDirectPlay, d)
-				}
-				if got, wantReasons := strings.Join(d.Reasons, ","), *want.TranscodeReasons; got != wantReasons {
-					t.Errorf("reasons %s, Jellyfin %s", got, wantReasons)
-				}
-				wantCopy := copiedByJellyfin(want.MasterVariants)
-				if d.Copy != wantCopy {
-					t.Errorf("copy %v, Jellyfin %v (%v)", d.Copy, wantCopy, want.MasterVariants)
-				}
-				if wantCopy {
-					copies++
-				}
-			})
-		}
-	}
-	if copies != 14 {
-		t.Errorf("%d decisions copy, the capture has 14", copies)
-	}
 }
 
 // The master playlist of a copied HDR film says what the client will be shown:
@@ -101,34 +66,6 @@ func TestMasterNamesTheRangeOfACopiedPlainHDRFile(t *testing.T) {
 	}
 }
 
-// Tone mapping stays for a client that cannot show the range: the decision is a
-// re-encode, and the spec made for it maps the picture by the transfer function
-// the file declares.
-func TestPlainHDRIsToneMappedForAClientThatCannotShowIt(t *testing.T) {
-	capture := loadHDRCopyCapture(t)
-	for file, tone := range map[string]string{"Plain Pq Film (1991)": PQ, "Plain Plus Film (1993)": PQ, "Plain Hlg Film (1992)": HLG} {
-		for _, name := range []string{"sdr", "hdr10only"} {
-			if name == "hdr10only" && tone != HLG {
-				continue // The profile lists HDR10 and HDR10+, so it copies those.
-			}
-			t.Run(file+"/"+name, func(t *testing.T) {
-				source := plainHDRFilm(t, capture.Files[file].Video)
-				d := Decide(Request{DeviceProfile: capture.DeviceProfiles[name], AudioStreamIndex: ptr(Number(1))}, source, true)
-				if d.Copy || !strings.Contains(strings.Join(d.Reasons, ","), "VideoRangeTypeNotSupported") {
-					t.Fatalf("got %+v", d)
-				}
-				spec, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: d.VideoBitrate, AudioBitrate: d.AudioBitrate}, source)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if spec.Copy || spec.ToneMap != tone {
-					t.Errorf("spec copy %v, tone map %q, want a re-encode mapped from %q", spec.Copy, spec.ToneMap, tone)
-				}
-			})
-		}
-	}
-}
-
 // The stream role accepts the copy of every plain HDR film in HEVC and AV1 that
 // the api offers, and still refuses what no client could show: a film whose
 // range was not scanned yet and a Dolby Vision profile 5 file.
@@ -152,41 +89,25 @@ func TestStreamAcceptsTheCopyOfPlainHDR(t *testing.T) {
 	}
 }
 
-// Rolling update, same release: whatever Decide offers as a copy a stream
-// replica of the same release serves, for every film and profile in the
-// captures (a guard: it passed before plain HDR was copied, because nothing plain HDR was
-// offered then, and fails if the decision outgrows what the spec accepts).
-func TestStreamServesEveryCopyDecideOffers(t *testing.T) {
-	var films []struct {
-		name  string
-		video json.RawMessage
-		d     map[string]*DeviceProfile
-	}
+// Rolling update, same release: a copy the api offers is one a stream replica of the same release serves, for every
+// film in the captures (a guard that fails if CanCopy outgrows what the spec accepts).
+func TestStreamServesEveryCopyTheAPIOffers(t *testing.T) {
+	offered := 0
 	for _, capture := range []dolbyVisionCapture{loadDolbyVisionCapture(t), loadHDRCopyCapture(t)} {
 		for file, entry := range capture.Files {
-			films = append(films, struct {
-				name  string
-				video json.RawMessage
-				d     map[string]*DeviceProfile
-			}{file, entry.Video, capture.DeviceProfiles})
-		}
-	}
-	offered := 0
-	for _, f := range films {
-		for name, profile := range f.d {
-			source := plainHDRFilm(t, f.video)
-			d := Decide(Request{DeviceProfile: profile, AudioStreamIndex: ptr(Number(1))}, source, true)
-			if !d.Copy {
+			source := plainHDRFilm(t, entry.Video)
+			if !source.CanCopy() {
 				continue
 			}
 			offered++
 			if _, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, source); err != nil {
-				t.Errorf("%s under %s: Decide offers a copy and the spec refuses it: %v", f.name, name, err)
+				t.Errorf("%s: CanCopy offers a copy and the spec refuses it: %v", file, err)
 			}
 		}
 	}
-	if offered < 30 {
-		t.Errorf("only %d copies were offered, so the check looked at too little", offered)
+	// Every captured film but the two without a base layer of their own.
+	if offered != 16 {
+		t.Errorf("%d copies were offered, want 16: the check must look at every film the rule copies", offered)
 	}
 }
 

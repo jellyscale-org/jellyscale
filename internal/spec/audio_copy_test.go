@@ -1,118 +1,12 @@
 package spec
 
 import (
-	"encoding/json"
 	"net/url"
-	"os"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
-
-type audioCopyCapture struct {
-	DeviceProfiles map[string]*DeviceProfile `json:"deviceProfiles"`
-	SourceAudio    map[string]struct {
-		Codec    string
-		Channels int
-		Profile  string
-	} `json:"sourceAudio"`
-	Results map[string]map[string]struct {
-		Audio struct {
-			BitRate int64
-		} `json:"audio"`
-		TranscodeReasons string
-		AudioBitrate     string
-		VideoBitrate     string
-		MaxChannels      string `json:"TranscodingMaxAudioChannels"`
-		FFmpegAudio      string `json:"ffmpegAudio"`
-		FFmpegSegments   string `json:"ffmpegSegments"`
-	} `json:"results"`
-}
-
-// audioFilm is the captured interlaced H.264 film with the audio the capture
-// says it has.
-func audioFilm(t *testing.T, capture audioCopyCapture, file string, bitrate int64) Source {
-	t.Helper()
-	container := file[strings.LastIndex(file, ".")+1:]
-	source := film(container, "h264", "x")
-	source.Streams[0].IsInterlaced = true
-	a := capture.SourceAudio[file]
-	source.Streams[1] = Stream{Index: 1, Type: "Audio", Codec: a.Codec, Profile: a.Profile, Channels: a.Channels, BitRate: bitrate, IsDefault: true}
-	return source
-}
-
-// Decide copies the audio where Jellyfin 12.4 did (its ffmpeg log says `-codec:a:0
-// copy`) and names the same reasons and channel limit, except where
-// jellyscale deliberately differs, each listed with why
-// (compat/captures/audio-copy-12.4.md).
-func TestAudioCopyMatchesJellyfin(t *testing.T) {
-	raw, err := os.ReadFile("../../compat/captures/audio-copy-12.4.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var capture audioCopyCapture
-	if err := json.Unmarshal(raw, &capture); err != nil {
-		t.Fatal(err)
-	}
-	differs := map[string]string{
-		// Jellyfin delivers MP3 for Chrome in MPEG-TS, the only profile that lists
-		// it; jellyscale makes fMP4 only (invariant 21), whose Chrome profile does not.
-		"Mp3 Mkv (3007).mkv/chrome@1440987881": "no mp3 in the fMP4 profile",
-		"Mp3 Mkv (3007).mkv/chrome@1500000":    "no mp3 in the fMP4 profile",
-		"Mp3 Mkv (3007).mkv/chrome@720000":     "no mp3 in the fMP4 profile",
-		// Jellyfin copies a 192 kbps track under a 720 kbps cap; here the track
-		// would take more than a quarter of it.
-		"Aac2 Mkv (3004).mkv/chrome@720000": "the cap is too low for the track",
-		// Jellyfin copies a 5.1 track, and so 960 kbps of FLAC, under no cap; a
-		// 1.5 Mbps one it re-encodes, as here.
-	}
-	// What the capture's profile lists is what Decide must read, so a run with a
-	// copy in Jellyfin's log is a copy here.
-	n := 0
-	for file, runs := range capture.Results {
-		for run, want := range runs {
-			name, limit, _ := strings.Cut(run, "@")
-			cap, _ := strconv.ParseInt(limit, 10, 64)
-			t.Run(file+"/"+run, func(t *testing.T) {
-				source := audioFilm(t, capture, file, want.Audio.BitRate)
-				// MKV files carry no bitrate, and the reply's figure is Jellyfin's guess.
-				d := Decide(Request{DeviceProfile: capture.DeviceProfiles[name], AudioStreamIndex: ptr(Number(1)), MaxStreamingBitrate: ptr(Number(cap))}, source, true)
-				// Under a cap Jellyfin names the bitrate and the audio and leaves the
-				// video's reasons out, and which cap a file exceeds depends on its
-				// size, so there only the channel reason is compared.
-				keep := func(r string) bool {
-					return r != "ContainerBitrateExceedsLimit" && (cap == 1440987881 || r == "AudioChannelsNotSupported")
-				}
-				wantReasons := slices.DeleteFunc(strings.Split(want.TranscodeReasons, ","), func(r string) bool { return !keep(r) })
-				gotReasons := slices.DeleteFunc(slices.Clone(d.Reasons), func(r string) bool { return !keep(r) })
-				if !reflect.DeepEqual(gotReasons, wantReasons) {
-					t.Errorf("reasons %v, Jellyfin %v", gotReasons, wantReasons)
-				}
-				if strconv.Itoa(d.MaxAudioChannels) != want.MaxChannels {
-					t.Errorf("max channels %d, Jellyfin %s", d.MaxAudioChannels, want.MaxChannels)
-				}
-				params := Params{AudioIndex: d.AudioIndex, AudioCodecs: d.AudioCodecs, MaxAudioChannels: d.MaxAudioChannels, VideoBitrate: d.VideoBitrate, AudioBitrate: d.AudioBitrate}
-				_, copied := source.copyAudio(params)
-				jellyfinCopies := strings.HasPrefix(want.FFmpegAudio, "-codec:a:0 copy")
-				if why, ok := differs[file+"/"+run]; ok {
-					if copied == jellyfinCopies {
-						t.Errorf("listed as different (%s) but copy is %v as Jellyfin's", why, copied)
-					}
-					return
-				}
-				if copied != jellyfinCopies {
-					t.Errorf("copy %v, Jellyfin %v (%s)", copied, jellyfinCopies, want.FFmpegAudio)
-				}
-				n++
-			})
-		}
-	}
-	if n < 40 {
-		t.Errorf("only %d runs compared", n)
-	}
-}
 
 // audioSource is an interlaced film with one audio track.
 func audioSource(codec, profile string, channels int, bitrate int64) Source {
@@ -122,56 +16,58 @@ func audioSource(codec, profile string, channels int, bitrate int64) Source {
 	return source
 }
 
-func TestDecideCopiesAudioWhenTheProfileTakesIt(t *testing.T) {
-	surround := &DeviceProfile{TranscodingProfiles: []TranscodingProfile{{Type: "Video", Protocol: "hls", Container: "mp4", VideoCodec: "h264",
-		AudioCodec: "aac,mp3,ac3,eac3,flac,opus,mp2", MaxAudioChannels: 6}}}
-	chrome := capturedProfile(t)
+// A track is copied when the URL lists its codec, it has no more channels than the URL's limit, the master playlist
+// can name it, and it takes no more than a quarter of the cap, which is the sum of the URL's video and audio
+// bitrates. A spec made from the URL alone decides the same.
+func TestAudioIsCopiedWhenTheURLListsItAndTheCapHoldsIt(t *testing.T) {
+	type client struct {
+		codecs   []string
+		channels int
+	}
+	chrome := client{[]string{"aac", "opus", "flac"}, 2}
+	surround := client{[]string{"aac", "mp3", "ac3", "eac3", "flac", "opus"}, 6}
 	tests := []struct {
-		name    string
-		profile *DeviceProfile
-		source  Source
-		cap     int64
-		copies  bool
+		name   string
+		client client
+		source Source
+		cap    int64 // The URL's video and audio bitrates, summed.
+		audio  int64 // The URL's audio bitrate: the track's own when it is copied.
+		copies bool
 	}{
-		{"aac stereo", chrome, audioSource("aac", "LC", 2, 128_000), Unlimited, true},
-		{"aac 5.1, the profile lists two channels", chrome, audioSource("aac", "LC", 6, 384_000), Unlimited, false},
-		{"aac 5.1, the profile lists six", surround, audioSource("aac", "LC", 6, 384_000), Unlimited, true},
-		{"he-aac", chrome, audioSource("aac", "HE-AAC", 2, 64_000), Unlimited, true},
-		{"aac main, which has no codec string", chrome, audioSource("aac", "Main", 2, 128_000), Unlimited, false},
-		{"opus", chrome, audioSource("opus", "", 2, 128_000), Unlimited, true},
-		{"flac", chrome, audioSource("flac", "", 2, 960_000), Unlimited, true},
-		{"ac3, which chrome does not list", chrome, audioSource("ac3", "", 2, 192_000), Unlimited, false},
-		{"ac3 in a profile that lists it", surround, audioSource("ac3", "", 6, 448_000), Unlimited, true},
-		{"eac3", surround, audioSource("eac3", "", 6, 448_000), Unlimited, true},
-		{"mp3, which only the ts profile of chrome lists", chrome, audioSource("mp3", "", 2, 192_000), Unlimited, false},
-		{"mp3 in a profile that lists it", surround, audioSource("mp3", "", 2, 192_000), Unlimited, true},
-		{"truehd, which no profile can name", surround, audioSource("truehd", "", 6, 4_000_000), Unlimited, false},
-		{"a track that fits a quarter of the cap", chrome, audioSource("aac", "LC", 2, 128_000), 2_000_000, true},
-		{"a track over a quarter of the cap", chrome, audioSource("aac", "LC", 2, 128_000), 400_000, false},
-		{"flac under an 8 Mbps cap", chrome, audioSource("flac", "", 2, 960_000), 8_000_000, true},
-		{"flac under a 3 Mbps cap", chrome, audioSource("flac", "", 2, 960_000), 3_000_000, false},
-		{"track below the URL's floor", chrome, audioSource("aac", "LC", 1, 24_000), 8_000_000, true},
-		{"track above what the URL can say", chrome, audioSource("flac", "", 2, 20_000_000), 100_000_000, false},
-		{"unknown bitrate at Auto", chrome, audioSource("aac", "LC", 2, 0), Unlimited, true},
-		{"unknown bitrate under a 8 Mbps cap", chrome, audioSource("aac", "LC", 2, 0), 8_000_000, false},
-		{"unknown bitrate under a 24 Mbps cap", chrome, audioSource("aac", "LC", 2, 0), 24_000_000, true},
-		{"unknown bitrate under a measured Auto of 1.4 Gbps", chrome, audioSource("aac", "LC", 2, 0), 1_440_987_881, true},
+		{"aac stereo", chrome, audioSource("aac", "LC", 2, 128_000), Unlimited, 128_000, true},
+		{"aac 5.1, the client takes two channels", chrome, audioSource("aac", "LC", 6, 384_000), Unlimited, 192_000, false},
+		{"aac 5.1, the client takes six", surround, audioSource("aac", "LC", 6, 384_000), Unlimited, 384_000, true},
+		{"he-aac", chrome, audioSource("aac", "HE-AAC", 2, 64_000), Unlimited, 64_000, true},
+		{"aac main, which has no codec string", chrome, audioSource("aac", "Main", 2, 128_000), Unlimited, 192_000, false},
+		{"opus", chrome, audioSource("opus", "", 2, 128_000), Unlimited, 128_000, true},
+		{"flac", chrome, audioSource("flac", "", 2, 960_000), Unlimited, 960_000, true},
+		{"ac3, which chrome does not list", chrome, audioSource("ac3", "", 2, 192_000), Unlimited, 192_000, false},
+		{"ac3 in a list that has it", surround, audioSource("ac3", "", 6, 448_000), Unlimited, 448_000, true},
+		{"eac3", surround, audioSource("eac3", "", 6, 448_000), Unlimited, 448_000, true},
+		{"mp3, which only the ts profile of chrome lists", chrome, audioSource("mp3", "", 2, 192_000), Unlimited, 192_000, false},
+		{"mp3 in a list that has it", surround, audioSource("mp3", "", 2, 192_000), Unlimited, 192_000, true},
+		{"truehd, which no list can name", surround, audioSource("truehd", "", 6, 4_000_000), Unlimited, 192_000, false},
+		{"a track that fits a quarter of the cap", chrome, audioSource("aac", "LC", 2, 128_000), 2_000_000, 128_000, true},
+		{"a track over a quarter of the cap", chrome, audioSource("aac", "LC", 2, 128_000), 400_000, 80_000, false},
+		{"flac under an 8 Mbps cap", chrome, audioSource("flac", "", 2, 960_000), 8_000_000, 960_000, true},
+		{"flac under a 3 Mbps cap", chrome, audioSource("flac", "", 2, 960_000), 3_000_000, 192_000, false},
+		{"track below the URL's floor", chrome, audioSource("aac", "LC", 1, 24_000), 8_000_000, 32_000, true},
+		{"track above what the URL can say", chrome, audioSource("flac", "", 2, 20_000_000), 100_000_000, 192_000, false},
+		{"unknown bitrate at Auto", chrome, audioSource("aac", "LC", 2, 0), Unlimited, 6_000_000, true},
+		{"unknown bitrate under a 8 Mbps cap", chrome, audioSource("aac", "LC", 2, 0), 8_000_000, 192_000, false},
+		{"unknown bitrate under a 24 Mbps cap", chrome, audioSource("aac", "LC", 2, 0), 24_000_000, 6_000_000, true},
+		{"unknown bitrate under a measured Auto of 1.4 Gbps", chrome, audioSource("aac", "LC", 2, 0), 1_440_987_881, 6_000_000, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			source := test.source
-			source.Bitrate = 50_000_000 // So the cap is never what forces the stream: the interlaced video is.
-			d := Decide(Request{DeviceProfile: test.profile, MaxStreamingBitrate: ptr(Number(test.cap))}, source, true)
-			if d.DirectPlay || d.Copy {
-				t.Fatalf("want a re-encode: %+v", d)
-			}
-			params := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: d.AudioIndex, AudioCodecs: d.AudioCodecs, MaxAudioChannels: d.MaxAudioChannels, VideoBitrate: d.VideoBitrate, AudioBitrate: d.AudioBitrate}
+			params := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, AudioCodecs: test.client.codecs, MaxAudioChannels: test.client.channels,
+				VideoBitrate: test.cap - test.audio, AudioBitrate: test.audio}
 			stream, copied := source.copyAudio(params)
 			if copied != test.copies {
-				t.Fatalf("copy %v, want %v (%+v)", copied, test.copies, d)
+				t.Fatalf("copy %v, want %v", copied, test.copies)
 			}
-			// The spec, built from the URL alone, decides the same.
-			query, err := parseQuery(Query(params, "tok", "etag", ""), source)
+			query, err := parseQuery(Query(params, "tok", "etag"), source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -180,27 +76,9 @@ func TestDecideCopiesAudioWhenTheProfileTakesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if (spec.AudioCopy != "") != test.copies {
-				t.Fatalf("spec copies %q, Decide %v", spec.AudioCopy, test.copies)
+				t.Fatalf("spec copies %q, want a copy %v", spec.AudioCopy, test.copies)
 			}
-			if !test.copies {
-				return
-			}
-			// A copied track counts against the cap by its own bitrate; the parts
-			// still sum to the cap, and the spec has the track's own bitrate.
-			if test.cap != Unlimited && d.VideoBitrate+d.AudioBitrate != test.cap {
-				t.Errorf("split %d + %d of %d for a %d track", d.VideoBitrate, d.AudioBitrate, test.cap, stream.BitRate)
-			}
-			want := stream.BitRate
-			if want == 0 {
-				want = unknownAudioBitrate
-			}
-			if want = min(max(want, MinAudioBitrate), maxCopiedAudioBitrate); d.AudioBitrate != want {
-				t.Errorf("the URL's audio bitrate is %d, want %d", d.AudioBitrate, want)
-			}
-			if d.AudioBitrate < MinAudioBitrate || d.AudioBitrate > maxCopiedAudioBitrate {
-				t.Errorf("the URL's audio bitrate %d is out of range", d.AudioBitrate)
-			}
-			if spec.AudioBitrate != stream.BitRate || spec.AudioCopy != stream.Codec {
+			if test.copies && (spec.AudioBitrate != stream.BitRate || spec.AudioCopy != stream.Codec) {
 				t.Errorf("spec %+v", spec)
 			}
 		})
@@ -350,28 +228,12 @@ func TestAudioCodecListIsWhitelisted(t *testing.T) {
 	}
 }
 
-// The profile's own limits on the audio stream keep a track from being copied.
-func TestCodecProfileLimitsKeepAudioFromBeingCopied(t *testing.T) {
-	profile := &DeviceProfile{
-		TranscodingProfiles: []TranscodingProfile{{Type: "Video", Protocol: "hls", Container: "mp4", VideoCodec: "h264", AudioCodec: "aac,flac", MaxAudioChannels: 6}},
-		CodecProfiles:       []CodecProfile{{Type: "VideoAudio", Codec: "flac", Conditions: []Condition{{Condition: "LessThanEqual", Property: "AudioChannels", Value: "2"}}}},
-	}
-	for channels, copies := range map[int]bool{2: true, 6: false} {
-		source := audioSource("flac", "", channels, 960_000)
-		d := Decide(Request{DeviceProfile: profile}, source, true)
-		_, copied := source.copyAudio(Params{AudioIndex: 1, AudioCodecs: d.AudioCodecs, MaxAudioChannels: d.MaxAudioChannels, VideoBitrate: d.VideoBitrate, AudioBitrate: d.AudioBitrate})
-		if copied != copies && !d.DirectPlay {
-			t.Errorf("%d channels: copy %v, want %v (%+v)", channels, copied, copies, d)
-		}
-	}
-}
-
-// The URL carries the profile's audio list with plain commas and the channel
+// The URL carries the client's audio list with plain commas and the channel
 // limit, as Jellyfin's does, and the list round trips.
 func TestQueryCarriesTheAudioList(t *testing.T) {
 	source := audioSource("aac", "LC", 2, 128_000)
 	p := Params{SourceID: sourceID, PlaySessionID: "abc", AudioIndex: 1, AudioCodecs: []string{"aac", "opus", "flac"}, MaxAudioChannels: 6, VideoBitrate: 1_000_000, AudioBitrate: 128_000}
-	query := Query(p, "tok", "etag", "")
+	query := Query(p, "tok", "etag")
 	if !strings.Contains(query, "&AudioCodec=aac,opus,flac&") || !strings.Contains(query, "&TranscodingMaxAudioChannels=6&") {
 		t.Fatalf("query: %s", query)
 	}

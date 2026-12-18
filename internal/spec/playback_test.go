@@ -1,9 +1,7 @@
 package spec
 
 import (
-	"encoding/json"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,23 +9,6 @@ import (
 
 	"jellyscale/internal/media"
 )
-
-// capturedProfile is the DeviceProfile jellyfin-web 12.4 sent from Chrome,
-// recorded in compat/captures/transcode-12.4.json.
-func capturedProfile(t *testing.T) *DeviceProfile {
-	t.Helper()
-	raw, err := os.ReadFile("../../compat/captures/transcode-12.4.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var capture struct {
-		DeviceProfile *DeviceProfile `json:"deviceProfile"`
-	}
-	if err := json.Unmarshal(raw, &capture); err != nil || capture.DeviceProfile == nil {
-		t.Fatalf("no deviceProfile in the capture: %v", err)
-	}
-	return capture.DeviceProfile
-}
 
 func stream(kind, codec string, index int) Stream {
 	return Stream{Index: index, Type: kind, Codec: codec}
@@ -43,123 +24,6 @@ func film(container, videoCodec string, audioCodecs ...string) Source {
 		source.Streams = append(source.Streams, audio)
 	}
 	return source
-}
-
-func request(t *testing.T, body string) Request {
-	t.Helper()
-	r, err := ParseRequest([]byte(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.DeviceProfile = capturedProfile(t)
-	return r
-}
-
-func TestDecideAgainstTheCapturedProfile(t *testing.T) {
-	hdr := film("mkv", "h264", "aac")
-	hdr.Streams[0].Profile = "High 4:4:4 Predictive"
-	heavy := film("mp4", "h264", "aac")
-	heavy.Bitrate = 8_000_000
-	twoTracks := film("mkv", "h264", "aac", "aac")
-	with := func(change func(*Stream)) Source {
-		source := film("mp4", "h264", "aac")
-		change(&source.Streams[0])
-		return source
-	}
-	level53 := with(func(v *Stream) { v.Level = 53 })
-	level52 := with(func(v *Stream) { v.Level = 52 })
-	interlaced := with(func(v *Stream) { v.IsInterlaced = true })
-	hdr10 := with(func(v *Stream) { v.VideoRangeType = "HDR10" })
-	// Stored before level, field order and range were probed: plays directly
-	// until the next scan fills them in.
-	unprobed := with(func(v *Stream) { v.Level, v.VideoRangeType = 0, "" })
-
-	tests := []struct {
-		name    string
-		source  Source
-		body    string
-		direct  bool
-		reasons []string
-		audio   int
-	}{
-		{"h264 and aac in mp4", film("mp4", "h264", "aac"), `{}`, true, nil, 1},
-		{"h264 and aac in mkv", film("mkv", "h264", "aac"), `{}`, true, nil, 1},
-		{"hevc", film("mkv", "hevc", "aac"), `{}`, false, []string{"VideoCodecNotSupported"}, 1},
-		{"ac3 audio", film("mkv", "h264", "ac3"), `{}`, false, []string{"AudioCodecNotSupported"}, 1},
-		{"hevc and ac3", film("mkv", "hevc", "ac3"), `{}`, false, []string{"VideoCodecNotSupported", "AudioCodecNotSupported"}, 1},
-		{"container the profile lacks", film("avi", "h264", "aac"), `{}`, false, []string{"ContainerNotSupported"}, 1},
-		{"a profile h264 doesn't allow", hdr, `{}`, false, []string{"VideoProfileNotSupported"}, 1},
-		{"level 5.3", level53, `{}`, false, []string{"VideoLevelNotSupported"}, 1},
-		{"level 5.2 is the limit", level52, `{}`, true, nil, 1},
-		{"interlaced", interlaced, `{}`, false, []string{"InterlacedVideoNotSupported"}, 1},
-		{"hdr10", hdr10, `{}`, false, []string{"VideoRangeTypeNotSupported"}, 1},
-		{"scanned before the probe saw level and range", unprobed, `{}`, true, nil, 1},
-		{"bitrate over the cap", heavy, `{"MaxStreamingBitrate": 720000}`, false, []string{"ContainerBitrateExceedsLimit"}, 1},
-		{"bitrate under the cap", heavy, `{"MaxStreamingBitrate": 20000000}`, true, nil, 1},
-		{"auto means no cap", heavy, `{"MaxStreamingBitrate": 2147483647}`, true, nil, 1},
-		{"cap from the profile when the request has none", heavy, `{}`, true, nil, 1},
-		{"audio track by number", twoTracks, `{"AudioStreamIndex": 2}`, false, nil, 2},
-		{"audio track by string", twoTracks, `{"AudioStreamIndex": "2"}`, false, nil, 2},
-		{"the default track by string", twoTracks, `{"AudioStreamIndex": "1"}`, true, nil, 1},
-		{"a track that doesn't exist", twoTracks, `{"AudioStreamIndex": 9}`, true, nil, 1},
-		{"subtitle index is ignored", film("mp4", "h264", "aac"), `{"SubtitleStreamIndex": "3"}`, true, nil, 1},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			d := Decide(request(t, test.body), test.source, true)
-			if d.DirectPlay != test.direct || !reflect.DeepEqual(d.Reasons, test.reasons) || d.AudioIndex != test.audio {
-				t.Fatalf("got %+v", d)
-			}
-			if !d.DirectPlay && (d.VideoBitrate <= 0 || d.AudioBitrate <= 0) {
-				t.Fatalf("a transcode needs bitrates: %+v", d)
-			}
-		})
-	}
-}
-
-func TestDirectPlayStaysWhenThereIsNothingToDecideWith(t *testing.T) {
-	hevc := film("mkv", "hevc", "aac")
-	if d := Decide(Request{}, hevc, true); !d.DirectPlay {
-		t.Error("a body with no DeviceProfile must stay direct play")
-	}
-	if d := Decide(request(t, `{}`), hevc, false); !d.DirectPlay {
-		t.Error("with transcoding off the file is all there is")
-	}
-	noOutput := request(t, `{}`)
-	noOutput.DeviceProfile.TranscodingProfiles = nil
-	if d := Decide(noOutput, hevc, true); !d.DirectPlay {
-		t.Error("a client that accepts no output we make gets the file")
-	}
-	audioOnly := Source{Container: "mkv", Streams: []Stream{stream("Audio", "flac", 0)}}
-	if d := Decide(request(t, `{}`), audioOnly, true); !d.DirectPlay {
-		t.Error("a file with no video can't be transcoded here")
-	}
-}
-
-// The bitrate split is the shape the capture shows: the parts sum to the cap,
-// and Auto leaves 2147483647 minus the audio.
-func TestBitrateSplit(t *testing.T) {
-	d := Decide(request(t, `{"MaxStreamingBitrate": 720000}`), func() Source { s := film("mp4", "h264", "aac"); s.Bitrate = 5_000_000; return s }(), true)
-	if d.VideoBitrate+d.AudioBitrate != 720000 {
-		t.Errorf("720k cap split into %d + %d", d.VideoBitrate, d.AudioBitrate)
-	}
-	d = Decide(request(t, `{"MaxStreamingBitrate": 2147483647}`), film("mkv", "hevc", "aac"), true)
-	if d.VideoBitrate != 2147291647 || d.AudioBitrate != 192000 {
-		t.Errorf("auto split into %d + %d, the capture has 2147291647 + 192000", d.VideoBitrate, d.AudioBitrate)
-	}
-}
-
-func TestParseRequestAcceptsNumbersAndStrings(t *testing.T) {
-	r, err := ParseRequest([]byte(`{"AudioStreamIndex":"1","SubtitleStreamIndex":-1,"StartTimeTicks":44550970,"MaxStreamingBitrate":720000,"MediaSourceId":"abc"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *r.AudioStreamIndex != 1 || *r.SubtitleStreamIndex != -1 || *r.StartTimeTicks != 44550970 || *r.MaxStreamingBitrate != 720000 || r.MediaSourceID != "abc" {
-		t.Fatalf("got %+v", r)
-	}
-	if r, err := ParseRequest(nil); err != nil || r.DeviceProfile != nil {
-		t.Fatalf("empty body: %+v %v", r, err)
-	}
 }
 
 func params(t *testing.T, query string, source Source) (Params, error) {
@@ -223,7 +87,7 @@ func TestStartTimeTicksPicksTheSegmentAndLeavesTheSpec(t *testing.T) {
 	if far := (Params{StartTicks: MaxStartTicks}); far.StartSegment(EncodedLayout(200_000_000)) != 4 {
 		t.Errorf("a start past the end gave segment %d of 5", far.StartSegment(EncodedLayout(200_000_000)))
 	}
-	if !strings.Contains(Query(start, "tok", "etag", ""), "&StartTimeTicks=400000000") || strings.Contains(Query(Params{}, "tok", "etag", ""), "StartTimeTicks") {
+	if !strings.Contains(Query(start, "tok", "etag"), "&StartTimeTicks=400000000") || strings.Contains(Query(Params{}, "tok", "etag"), "StartTimeTicks") {
 		t.Error("the query carries the start only when there is one")
 	}
 }
@@ -360,20 +224,6 @@ func TestMainPlaylistIsCompleteVODWithoutDiscontinuities(t *testing.T) {
 	}
 }
 
-func TestMasterURLIsJellyfinShaped(t *testing.T) {
-	p := Params{SourceID: sourceID, AudioIndex: 1, VideoBitrate: 650544, AudioBitrate: 69456, PlaySessionID: "abc", DeviceID: "dev 1"}
-	got := MasterURL("11111111-2222-3333-4444-555555555555", p, "tok", "etag", Decision{Reasons: []string{"ContainerBitrateExceedsLimit"}}, 24)
-	for _, part := range []string{"/videos/11111111-2222-3333-4444-555555555555/master.m3u8?DeviceId=dev+1&MediaSourceId=" + sourceID,
-		"AudioStreamIndex=1&VideoBitrate=650544&AudioBitrate=69456", "SegmentContainer=mp4", "PlaySessionId=abc&ApiKey=tok", "MaxFramerate=24&TranscodeReasons=ContainerBitrateExceedsLimit"} {
-		if !strings.Contains(got, part) {
-			t.Errorf("missing %q in %s", part, got)
-		}
-	}
-	if strings.Contains(got, "Signature") || strings.Contains(got, "Expires") {
-		t.Error("TranscodingUrl must stay unsigned")
-	}
-}
-
 // withSubtitles adds a text track (10), a bitmap one that nothing draws (11), and
 // the image tracks a transcode can draw: PGS (12) and VobSub (13).
 func withSubtitles(source Source) Source {
@@ -385,82 +235,13 @@ func withSubtitles(source Source) Source {
 	return source
 }
 
-// An image track is drawn into a transcode unless the client draws it: only
-// PGS, and only for a client whose profile says it renders PGS.
-func TestDecideBurnsInImageSubtitles(t *testing.T) {
+// Only a subtitle track has a subtitle codec: the index of an audio stream, and one the file lacks, name none.
+func TestSubtitleCodecIsOfASubtitleTrack(t *testing.T) {
 	source := withSubtitles(film("mkv", "h264", "aac"))
-	renders := func(body string) Request {
-		r := request(t, body)
-		r.DeviceProfile.SubtitleProfiles = append(r.DeviceProfile.SubtitleProfiles,
-			SubtitleProfile{Format: "pgssub", Method: "External"}, SubtitleProfile{Format: "vobsub", Method: "External"})
-		return r
-	}
-	burnt := func(name string, r Request, index int) {
-		t.Helper()
-		d := Decide(r, source, true)
-		if d.DirectPlay || d.Subtitle == nil || *d.Subtitle != index || !reflect.DeepEqual(d.Reasons, []string{"SubtitleCodecNotSupported"}) {
-			t.Errorf("%s: %+v", name, d)
+	for index, want := range map[int]string{10: "subrip", 12: "PGSSUB", 13: "DVDSUB", 1: "", 99: ""} {
+		if got := source.SubtitleCodec(index); got != want {
+			t.Errorf("track %d: codec %q, want %q", index, got, want)
 		}
-	}
-	burnt("PGS for a client that doesn't render it", request(t, `{"SubtitleStreamIndex": 12}`), 12)
-	burnt("VobSub for a client that doesn't render it", request(t, `{"SubtitleStreamIndex": "13"}`), 13)
-	// Jellyscale sends VobSub as nothing but a picture, whatever the profile says.
-	burnt("VobSub for a client that renders it", renders(`{"SubtitleStreamIndex": 13}`), 13)
-	if d := Decide(renders(`{"SubtitleStreamIndex": 12}`), source, true); !d.DirectPlay || d.Subtitle != nil {
-		t.Errorf("PGS for a client that renders it: %+v", d)
-	}
-	// A client that renders PGS gets it drawn in when the viewer's setting says so
-	// and the film is transcoded anyway.
-	always := renders(`{"SubtitleStreamIndex": 12, "MaxStreamingBitrate": 1000000, "AlwaysBurnInSubtitleWhenTranscoding": true}`)
-	if d := Decide(always, source, true); d.DirectPlay || d.Subtitle == nil || *d.Subtitle != 12 {
-		t.Errorf("always burn, PGS: %+v", d)
-	}
-	// With no subtitle profile at all it is drawn in, as a text track is.
-	none := request(t, `{"SubtitleStreamIndex": 12}`)
-	none.DeviceProfile.SubtitleProfiles = nil
-	burnt("PGS for a client with no subtitle profile", none, 12)
-	// A bitmap codec that isn't listed has nothing to draw it with.
-	if d := Decide(request(t, `{"SubtitleStreamIndex": 11}`), source, true); !d.DirectPlay || d.Subtitle != nil {
-		t.Errorf("an unlisted bitmap codec: %+v", d)
-	}
-	// A chosen image track forces a re-encode even when the client plays the video.
-	copied := withSubtitles(copyable("mkv", "ac3"))
-	if d := Decide(request(t, `{"SubtitleStreamIndex": 12}`), copied, true); d.Copy || d.Subtitle == nil {
-		t.Errorf("a copied stream can't have a track drawn in: %+v", d)
-	}
-}
-
-func TestDecideBurnsInSubtitlesOnlyWhenTheClientCantShowThem(t *testing.T) {
-	source := withSubtitles(film("mkv", "h264", "aac"))
-	none := request(t, `{"SubtitleStreamIndex": 10}`)
-	none.DeviceProfile.SubtitleProfiles = nil // jellyfin-web sends none when the viewer burns all.
-	always := request(t, `{"SubtitleStreamIndex": "10", "AlwaysBurnInSubtitleWhenTranscoding": true}`)
-	capped := request(t, `{"SubtitleStreamIndex": 10, "MaxStreamingBitrate": 1000000, "AlwaysBurnInSubtitleWhenTranscoding": true}`)
-
-	// A client that shows subtitles itself gets the file as it is.
-	if d := Decide(request(t, `{"SubtitleStreamIndex": 10}`), source, true); !d.DirectPlay || d.Subtitle != nil {
-		t.Errorf("client-rendered: %+v", d)
-	}
-	// With none to show, a chosen text track is drawn in, which takes a transcode.
-	d := Decide(none, source, true)
-	if d.DirectPlay || d.Subtitle == nil || *d.Subtitle != 10 || !reflect.DeepEqual(d.Reasons, []string{"SubtitleCodecNotSupported"}) {
-		t.Errorf("no subtitle profile: %+v", d)
-	}
-	// No track chosen, or an image one, or one that doesn't exist: nothing to draw.
-	for _, body := range []string{`{"SubtitleStreamIndex": -1}`, `{"SubtitleStreamIndex": 11}`, `{"SubtitleStreamIndex": 99}`, `{}`} {
-		none := request(t, body)
-		none.DeviceProfile.SubtitleProfiles = nil
-		if d := Decide(none, source, true); !d.DirectPlay || d.Subtitle != nil {
-			t.Errorf("%s: %+v", body, d)
-		}
-	}
-	// The viewer's setting burns in only when the film is transcoded anyway.
-	if d := Decide(always, source, true); !d.DirectPlay || d.Subtitle != nil {
-		t.Errorf("always burn, direct play: %+v", d)
-	}
-	d = Decide(capped, source, true)
-	if d.DirectPlay || d.Subtitle == nil || !reflect.DeepEqual(d.Reasons, []string{"ContainerBitrateExceedsLimit", "SubtitleCodecNotSupported"}) {
-		t.Errorf("always burn, transcode: %+v", d)
 	}
 }
 
@@ -487,11 +268,11 @@ func TestSubtitleIsInTheSpecAndTheURL(t *testing.T) {
 		t.Error("the same request must hash the same")
 	}
 	// Without a subtitle the URL and hash are what they were before subtitles.
-	if !strings.Contains(Query(p, "tok", "etag", ""), "AudioStreamIndex=1&SubtitleStreamIndex=10&VideoBitrate=") {
-		t.Errorf("query: %s", Query(p, "tok", "etag", ""))
+	if !strings.Contains(Query(p, "tok", "etag"), "AudioStreamIndex=1&SubtitleStreamIndex=10&VideoBitrate=") {
+		t.Errorf("query: %s", Query(p, "tok", "etag"))
 	}
 	p.Subtitle = nil
-	if strings.Contains(Query(p, "tok", "etag", ""), "SubtitleStreamIndex") {
+	if strings.Contains(Query(p, "tok", "etag"), "SubtitleStreamIndex") {
 		t.Error("a subtitle in the query that isn't one")
 	}
 	for _, query := range []string{"subtitlestreamindex=11", "subtitlestreamindex=1", "subtitlestreamindex=99", "subtitlestreamindex=x"} {
@@ -516,7 +297,7 @@ func seconds(times ...float64) []int64 {
 	return ticks
 }
 
-// capturedKeyframes are those of the fixture in compat/captures/transcode-12.4.md.
+// capturedKeyframes are those of the fixture file the Jellyfin captures were made on.
 var capturedKeyframes = seconds(0, 3, 7, 13, 18, 26, 31, 39, 44, 52, 57, 65, 70, 78, 83)
 
 func TestCopyLayoutCutsOnKeyframes(t *testing.T) {
@@ -600,73 +381,6 @@ func copyable(container string, audio ...string) Source {
 	return source
 }
 
-func TestDecideCopiesVideoTheClientPlays(t *testing.T) {
-	hevc := copyable("mkv", "ac3")
-	hevc.Streams[0].Codec = "hevc"
-	level53 := copyable("mkv", "ac3")
-	level53.Streams[0].Level = 53
-	interlaced := copyable("mkv", "ac3")
-	interlaced.Streams[0].IsInterlaced = true
-	hdr := copyable("mkv", "ac3")
-	hdr.Streams[0].VideoRangeType = "HDR10"
-	noIndex := copyable("mkv", "ac3")
-	noIndex.Keyframes = nil
-	emptyIndex := copyable("mkv", "ac3")
-	emptyIndex.Keyframes = []int64{}
-	longGap := copyable("mkv", "ac3")
-	longGap.Keyframes = seconds(0, 30, 60, 90)
-	heavy := copyable("mkv", "ac3")
-	heavy.Bitrate = 8_000_000
-	noBitrate := copyable("mkv", "ac3")
-	noBitrate.Bitrate = 0
-
-	for _, test := range []struct {
-		name    string
-		source  Source
-		body    string
-		copy    bool
-		reasons []string
-	}{
-		{"ac3 in mkv", copyable("mkv", "ac3"), `{}`, true, []string{"AudioCodecNotSupported"}},
-		{"ac3 in mp4", copyable("mp4", "ac3"), `{}`, true, []string{"AudioCodecNotSupported"}},
-		{"a container the client lacks", copyable("avi", "aac"), `{}`, true, []string{"ContainerNotSupported"}},
-		{"another audio track", copyable("mkv", "aac", "aac"), `{"AudioStreamIndex": 2}`, true, nil},
-		{"hevc is re-encoded", hevc, `{}`, false, []string{"VideoCodecNotSupported", "AudioCodecNotSupported"}},
-		{"a level the profile refuses", level53, `{}`, false, []string{"AudioCodecNotSupported", "VideoLevelNotSupported"}},
-		{"interlaced", interlaced, `{}`, false, []string{"AudioCodecNotSupported", "InterlacedVideoNotSupported"}},
-		{"hdr", hdr, `{}`, false, []string{"AudioCodecNotSupported", "VideoRangeTypeNotSupported"}},
-		{"no index", noIndex, `{}`, false, []string{"AudioCodecNotSupported"}},
-		{"a file with no index to read", emptyIndex, `{}`, false, []string{"AudioCodecNotSupported"}},
-		{"keyframes too far apart", longGap, `{}`, false, []string{"AudioCodecNotSupported"}},
-		{"a cap above the file", heavy, `{"MaxStreamingBitrate": 20000000}`, true, []string{"AudioCodecNotSupported"}},
-		{"a cap below the file", heavy, `{"MaxStreamingBitrate": 4000000}`, false, []string{"AudioCodecNotSupported", "ContainerBitrateExceedsLimit"}},
-		{"a cap and a file of unknown bitrate", noBitrate, `{"MaxStreamingBitrate": 4000000}`, false, []string{"AudioCodecNotSupported"}},
-		{"no cap and a file of unknown bitrate", noBitrate, `{"MaxStreamingBitrate": 2147483647}`, true, []string{"AudioCodecNotSupported"}},
-		{"a text subtitle drawn in", copyable("mkv", "ac3"), `{"SubtitleStreamIndex": 2, "AlwaysBurnInSubtitleWhenTranscoding": true}`, false, []string{"AudioCodecNotSupported", "SubtitleCodecNotSupported"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			source := test.source
-			source.Streams = append(source.Streams, Stream{Index: 2, Type: "Subtitle", Codec: "subrip", IsTextSubtitleStream: true})
-			d := Decide(request(t, test.body), source, true)
-			if d.DirectPlay || d.Copy != test.copy || !reflect.DeepEqual(d.Reasons, test.reasons) {
-				t.Fatalf("got %+v", d)
-			}
-		})
-	}
-	// A client with no subtitle profiles can't show a chosen track, so it is drawn in.
-	r := request(t, `{"SubtitleStreamIndex": 2}`)
-	r.DeviceProfile.SubtitleProfiles = nil
-	source := copyable("mkv", "ac3")
-	source.Streams = append(source.Streams, Stream{Index: 2, Type: "Subtitle", Codec: "subrip", IsTextSubtitleStream: true})
-	if d := Decide(r, source, true); d.Copy || d.Subtitle == nil {
-		t.Errorf("a burnt subtitle: %+v", d)
-	}
-	// What plays as it is stays direct play.
-	if d := Decide(request(t, `{}`), copyable("mp4", "aac"), true); !d.DirectPlay || d.Copy {
-		t.Errorf("direct play: %+v", d)
-	}
-}
-
 func TestCopySpecNeverMixesWithAnEncodedOne(t *testing.T) {
 	source := copyable("mkv", "ac3")
 	source.ID, source.ETag = "0123456789abcdef0123456789abcdef", "etag"
@@ -706,7 +420,7 @@ func TestCopySpecNeverMixesWithAnEncodedOne(t *testing.T) {
 	if _, err := NewSpec("item", copied, source); err == nil {
 		t.Error("copy asked for HEVC")
 	}
-	if !strings.Contains(Query(copied, "tok", "etag", ""), "&VideoCodec=copy&") || !strings.Contains(Query(encoded, "tok", "etag", ""), "&VideoCodec=h264&") {
+	if !strings.Contains(Query(copied, "tok", "etag"), "&VideoCodec=copy&") || !strings.Contains(Query(encoded, "tok", "etag"), "&VideoCodec=h264&") {
 		t.Error("the URL says which")
 	}
 }
@@ -827,84 +541,9 @@ func TestBurntSubtitleThatBecameUnreadableIsDropped(t *testing.T) {
 	}
 }
 
-// hevcAV1Capture is Jellyfin 12.4's reply for HEVC and AV1 files under three
-// profiles (compat/captures/hevc-av1-12.4.md).
-type hevcAV1Capture struct {
-	DeviceProfiles map[string]*DeviceProfile `json:"deviceProfiles"`
-	PlaybackInfo   map[string]map[string]struct {
-		Video struct {
-			Codec, Profile, VideoRangeType string
-			Level, BitDepth                int
-		} `json:"video"`
-		SupportsDirectPlay bool
-		TranscodeReasons   *string
-	} `json:"playbackInfo"`
-}
-
-func loadHEVCAV1Capture(t *testing.T) hevcAV1Capture {
-	t.Helper()
-	raw, err := os.ReadFile("../../compat/captures/hevc-av1-12.4.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var capture hevcAV1Capture
-	if err := json.Unmarshal(raw, &capture); err != nil {
-		t.Fatal(err)
-	}
-	return capture
-}
-
-// Decide gives what Jellyfin 12.4 reported for each captured file: direct play
-// or not, and the TranscodeReasons in order. Whether the video is copied is
-// the capture's ffmpeg log (DirectStream copies, Transcode encodes). HDR10 is
-// copied by both, with a master playlist that says PQ.
-func TestDecideMatchesJellyfinForHEVCAndAV1(t *testing.T) {
-	capture := loadHEVCAV1Capture(t)
-	// copied: Jellyfin ran FFmpeg.DirectStream for it, and jellyscale copies too.
-	copied := map[string]bool{
-		"Hevc Mkv (2001).mkv/hevc-client": true, "Hevc Ten (2003).mkv/hevc-client": true,
-		"Av1 Mkv (2005).mkv/chrome": true, "Av1 Ten (2008).mkv/chrome": true,
-		"Av1 Mkv (2005).mkv/hevc-client": true, "Av1 Ten (2008).mkv/hevc-client": true,
-		"Hevc Hdr (2004).mkv/hevc-client": true, "Av1 Hdr (2007).mkv/chrome": true, "Av1 Hdr (2007).mkv/hevc-client": true,
-		// The H.264 control.
-		"H264 Ac3 (2009).mkv/chrome": true, "H264 Ac3 (2009).mkv/hevc-client": true, "H264 Ac3 (2009).mkv/hevc-direct-only": true,
-	}
-	for file, byProfile := range capture.PlaybackInfo {
-		for name, want := range byProfile {
-			t.Run(file+"/"+name, func(t *testing.T) {
-				container := strings.TrimPrefix(file[strings.LastIndex(file, "."):], ".")
-				audio := "ac3"
-				if container == "mp4" {
-					audio = "aac"
-				}
-				source := copyable(container, audio)
-				video := &source.Streams[0]
-				video.Codec, video.Profile, video.Level = want.Video.Codec, want.Video.Profile, want.Video.Level
-				video.VideoRangeType, video.BitDepth = want.Video.VideoRangeType, want.Video.BitDepth
-				r := Request{DeviceProfile: capture.DeviceProfiles[name], AudioStreamIndex: ptr(Number(1))}
-				d := Decide(r, source, true)
-				if d.DirectPlay != want.SupportsDirectPlay {
-					t.Fatalf("direct play %v, Jellyfin %v (%+v)", d.DirectPlay, want.SupportsDirectPlay, d)
-				}
-				var wantReasons []string
-				if want.TranscodeReasons != nil {
-					wantReasons = strings.Split(*want.TranscodeReasons, ",")
-				}
-				if !reflect.DeepEqual(d.Reasons, wantReasons) {
-					t.Errorf("reasons %v, Jellyfin %v", d.Reasons, wantReasons)
-				}
-				if !d.DirectPlay && d.Copy != copied[file+"/"+name] {
-					t.Errorf("copy %v, want %v", d.Copy, copied[file+"/"+name])
-				}
-			})
-		}
-	}
-}
-
-func ptr[T any](v T) *T { return &v }
-
+// HEVC and AV1 are copied when the master playlist can name the stream: HEVC Main and Main 10, AV1 profile 0 at 8 or 10
+// bits, in SDR or HDR10. A source scanned before the range was recorded is re-encoded.
 func TestCopyOfHEVCAndAV1(t *testing.T) {
-	capture := loadHEVCAV1Capture(t)
 	source := func(codec, profile string, level, depth int, mutate ...func(*Stream)) Source {
 		s := copyable("mkv", "ac3")
 		v := &s.Streams[0]
@@ -915,46 +554,56 @@ func TestCopyOfHEVCAndAV1(t *testing.T) {
 		return s
 	}
 	for _, test := range []struct {
-		name    string
-		profile string
-		source  Source
-		copy    bool
-		codecs  string
-		reasons []string
+		name   string
+		source Source
+		copy   bool
+		codecs string
 	}{
-		{"hevc main", "hevc-client", source("hevc", "Main", 120, 8), true, "hvc1.1.6.L120.B0", []string{"AudioCodecNotSupported"}},
-		{"hevc main 10", "hevc-client", source("hevc", "Main 10", 153, 10), true, "hvc1.2.4.L153.B0", []string{"AudioCodecNotSupported"}},
-		{"av1 8 bit", "chrome", source("av1", "Main", 8, 8), true, "av01.0.08M.08", []string{"AudioCodecNotSupported"}},
-		{"av1 10 bit", "chrome", source("av1", "Main", 9, 10), true, "av01.0.09M.10", []string{"AudioCodecNotSupported"}},
-		// The client's HLS profile doesn't list the codec: re-encoded, as Jellyfin does.
-		{"hevc, hls profile lists h264 only", "hevc-direct-only", source("hevc", "Main", 120, 8), false, "hvc1.1.6.L120.B0", []string{"VideoCodecNotSupported", "AudioCodecNotSupported"}},
-		{"av1, hls profile lists h264 only", "hevc-direct-only", source("av1", "Main", 8, 8), false, "av01.0.08M.08", []string{"VideoCodecNotSupported", "AudioCodecNotSupported"}},
-		// HDR10 is copied and its master playlist says PQ. A source
-		// scanned before the range was recorded is re-encoded.
-		{"hevc hdr10", "hevc-client", source("hevc", "Main 10", 153, 10, func(v *Stream) { v.VideoRangeType = "HDR10" }), true, "hvc1.2.4.L153.B0", []string{"AudioCodecNotSupported"}},
-		{"av1 hdr10", "chrome", source("av1", "Main", 8, 10, func(v *Stream) { v.VideoRangeType = "HDR10" }), true, "av01.0.08M.10", []string{"AudioCodecNotSupported"}},
-		{"hevc, range not scanned yet", "hevc-client", source("hevc", "Main", 120, 8, func(v *Stream) { v.VideoRangeType = "" }), false, "hvc1.1.6.L120.B0", []string{"AudioCodecNotSupported"}},
-		// Profiles the master playlist can't name are re-encoded, and say why.
-		{"hevc rext", "hevc-client", source("hevc", "Rext", 120, 12), false, "", []string{"AudioCodecNotSupported", "VideoProfileNotSupported"}},
-		{"av1 12 bit", "chrome", source("av1", "Main", 8, 12), false, "", []string{"AudioCodecNotSupported", "VideoProfileNotSupported"}},
-		{"av1 depth not scanned yet", "chrome", source("av1", "Main", 8, 0), false, "", []string{"AudioCodecNotSupported", "VideoProfileNotSupported"}},
-		{"av1 professional", "chrome", source("av1", "Professional", 8, 10), false, "", []string{"AudioCodecNotSupported", "VideoProfileNotSupported"}},
+		{"hevc main", source("hevc", "Main", 120, 8), true, "hvc1.1.6.L120.B0"},
+		{"hevc main 10", source("hevc", "Main 10", 153, 10), true, "hvc1.2.4.L153.B0"},
+		{"av1 8 bit", source("av1", "Main", 8, 8), true, "av01.0.08M.08"},
+		{"av1 10 bit", source("av1", "Main", 9, 10), true, "av01.0.09M.10"},
+		{"hevc hdr10", source("hevc", "Main 10", 153, 10, func(v *Stream) { v.VideoRangeType = "HDR10" }), true, "hvc1.2.4.L153.B0"},
+		{"av1 hdr10", source("av1", "Main", 8, 10, func(v *Stream) { v.VideoRangeType = "HDR10" }), true, "av01.0.08M.10"},
+		{"hevc, range not scanned yet", source("hevc", "Main", 120, 8, func(v *Stream) { v.VideoRangeType = "" }), false, "hvc1.1.6.L120.B0"},
+		// Profiles the master playlist can't name are re-encoded.
+		{"hevc rext", source("hevc", "Rext", 120, 12), false, ""},
+		{"av1 12 bit", source("av1", "Main", 8, 12), false, ""},
+		{"av1 depth not scanned yet", source("av1", "Main", 8, 0), false, ""},
+		{"av1 professional", source("av1", "Professional", 8, 10), false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// The captured profiles' codec limits (level, profile) allow these.
-			r := Request{DeviceProfile: capture.DeviceProfiles[test.profile], AudioStreamIndex: ptr(Number(1))}
 			if test.source.codecs() != test.codecs {
 				t.Errorf("codecs %q, want %q", test.source.codecs(), test.codecs)
 			}
-			d := Decide(r, test.source, true)
-			if d.DirectPlay || d.Copy != test.copy {
-				t.Fatalf("got %+v, copy want %v", d, test.copy)
+			if test.source.CanCopy() != test.copy {
+				t.Errorf("CanCopy %v, want %v", !test.copy, test.copy)
 			}
-			if test.source.CanCopy() && !test.copy && test.codecs == "" {
-				t.Error("CanCopy for a profile with no name")
-			}
-			if !reflect.DeepEqual(d.Reasons, test.reasons) {
-				t.Errorf("reasons %v, want %v", d.Reasons, test.reasons)
+		})
+	}
+}
+
+// A copy is cut on the file's keyframes, so a file with no index to read, or with gaps too long to cut segments on,
+// is not copied.
+func TestCanCopyNeedsKeyframesThatCanBeCut(t *testing.T) {
+	noIndex := copyable("mkv", "ac3")
+	noIndex.Keyframes = nil
+	emptyIndex := copyable("mkv", "ac3")
+	emptyIndex.Keyframes = []int64{}
+	longGap := copyable("mkv", "ac3")
+	longGap.Keyframes = seconds(0, 30, 60, 90)
+	for name, test := range map[string]struct {
+		source Source
+		copy   bool
+	}{
+		"keyframes every few seconds":  {copyable("mkv", "ac3"), true},
+		"no index":                     {noIndex, false},
+		"a file with no index to read": {emptyIndex, false},
+		"keyframes too far apart":      {longGap, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if test.source.CanCopy() != test.copy {
+				t.Errorf("CanCopy %v, want %v", !test.copy, test.copy)
 			}
 		})
 	}

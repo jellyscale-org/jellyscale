@@ -4,21 +4,18 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// dolbyVisionCapture is compat/captures/dolby-vision-12.4.json: what Jellyfin
-// 12.4 did with a film of each kind of HDR (see dolby-vision-12.4.md).
+// dolbyVisionCapture is compat/captures/dolby-vision-12.4.json: a film of each
+// kind of HDR as the scan stores its video, with the master playlists Jellyfin
+// 12.4 wrote for it.
 type dolbyVisionCapture struct {
-	DeviceProfiles map[string]*DeviceProfile `json:"deviceProfiles"`
-	Files          map[string]struct {
+	Files map[string]struct {
 		Video        json.RawMessage `json:"video"`
 		PlaybackInfo map[string]struct {
-			SupportsDirectPlay bool
-			TranscodeReasons   *string
-			MasterVariants     []map[string]string `json:"masterVariants"`
+			MasterVariants []map[string]string `json:"masterVariants"`
 		} `json:"playbackInfo"`
 	} `json:"files"`
 }
@@ -54,38 +51,6 @@ func copiedByJellyfin(variants []map[string]string) bool {
 	return len(variants) > 0 && !strings.HasPrefix(variants[0]["CODECS"], "avc1")
 }
 
-// Decide gives what Jellyfin 12.4 did for each kind of HDR film against each
-// kind of jellyfin-web profile: direct play or not, the reasons, and whether
-// the video is sent as it is. A Dolby Vision file whose base layer the profile
-// plays (DOVIWithHDR10 for a profile with HDR10, DOVIWithSDR for SDR and so on)
-// is copied, not re-encoded; profile 5 never is.
-func TestDecideMatchesJellyfinForEveryKindOfHDR(t *testing.T) {
-	capture := loadDolbyVisionCapture(t)
-	if len(capture.Files) != 15 || len(capture.DeviceProfiles) != 5 {
-		t.Fatalf("the capture has %d films and %d profiles", len(capture.Files), len(capture.DeviceProfiles))
-	}
-	for file, entry := range capture.Files {
-		for name, want := range entry.PlaybackInfo {
-			t.Run(file+"/"+name, func(t *testing.T) {
-				source := capturedFilm(t, entry.Video)
-				d := Decide(Request{DeviceProfile: capture.DeviceProfiles[name], AudioStreamIndex: ptr(Number(1))}, source, true)
-				if d.DirectPlay != want.SupportsDirectPlay {
-					t.Fatalf("direct play %v, Jellyfin %v (%+v)", d.DirectPlay, want.SupportsDirectPlay, d)
-				}
-				if d.DirectPlay {
-					return
-				}
-				if got, wantReasons := strings.Join(d.Reasons, ","), *want.TranscodeReasons; got != wantReasons {
-					t.Errorf("reasons %s, Jellyfin %s", got, wantReasons)
-				}
-				if wantCopy := copiedByJellyfin(want.MasterVariants); d.Copy != wantCopy {
-					t.Errorf("copy %v, Jellyfin %v (%v)", d.Copy, wantCopy, want.MasterVariants)
-				}
-			})
-		}
-	}
-}
-
 // The master playlist of a copied file names the base layer the client will
 // play: its range, the plain codec string, and for Dolby Vision the codec
 // string and the compatibility brand of the Dolby Vision stream it also is
@@ -93,7 +58,7 @@ func TestDecideMatchesJellyfinForEveryKindOfHDR(t *testing.T) {
 func TestMasterNamesTheBaseLayerOfACopiedDolbyVisionFile(t *testing.T) {
 	capture := loadDolbyVisionCapture(t)
 	// jellyscale writes hvc1.1.6 for Main, where Jellyfin writes hvc1.1.4: the
-	// same stream (compat/captures/hevc-av1-12.4.md).
+	// same stream.
 	main := strings.NewReplacer("hvc1.1.4.", "hvc1.1.6.")
 	copies := 0
 	for file, entry := range capture.Files {
@@ -177,70 +142,5 @@ func TestCopyOfDolbyVisionIsOnlyForABaseLayerThatIsAPicture(t *testing.T) {
 				t.Errorf("CanCopy %v, want %v", !copy, copy)
 			}
 		})
-	}
-}
-
-// Profile 5 is never sent as it is, or direct played, to a client whose profile
-// lists no Dolby Vision, whatever else the profile allows; with HDR, SDR and
-// HLG in its list a profile 5 file is still re-encoded, and tone mapped as before.
-func TestDolbyVisionProfile5IsNeverSentToAClientWithoutDolbyVision(t *testing.T) {
-	capture := loadDolbyVisionCapture(t)
-	for _, file := range []string{"Dolby Five Film (1994)", "Dolby Five Plus Film (2004)"} {
-		for _, name := range []string{"sdr", "hdr10", "hdr10only"} {
-			t.Run(file+"/"+name, func(t *testing.T) {
-				d := Decide(Request{DeviceProfile: capture.DeviceProfiles[name], AudioStreamIndex: ptr(Number(1))}, capturedFilm(t, capture.Files[file].Video), true)
-				if d.DirectPlay || d.Copy || !slices.Contains(d.Reasons, "VideoRangeTypeNotSupported") {
-					t.Errorf("got %+v", d)
-				}
-			})
-		}
-	}
-}
-
-// The labels jellyfin-web writes into its profiles' VideoRangeType conditions
-// (the hevc CodecProfile of a browser with no HDR, with HDR10, with HLG, with
-// Dolby Vision, and of a TV with every type) are matched against every
-// VideoRangeType Jellyfin gives a file. The video is not copyable here, so the
-// answer is the condition's alone: direct play when the label is listed, else
-// VideoRangeTypeNotSupported. HDR10+ is HDR10 with more, so a list with HDR10 takes it.
-func TestEveryVideoRangeTypeAgainstJellyfinWebsConditions(t *testing.T) {
-	capture := loadDolbyVisionCapture(t)
-	listed := map[string]string{
-		"no hdr":       "SDR",
-		"hdr10":        "SDR|HDR10|HDR10Plus",
-		"hdr10, hlg":   "SDR|HDR10|HDR10Plus|HLG",
-		"hdr10 alone":  "SDR|HDR10",
-		"dolby vision": "SDR|HDR10|HDR10Plus|HLG|DOVI|DOVIWithHDR10|DOVIWithHLG|DOVIWithSDR|DOVIWithHDR10Plus",
-		"a tv":         "SDR|DOVIWithSDR|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVIWithEL|DOVIWithELHDR10Plus|DOVIInvalid|HLG|DOVIWithHLG",
-	}
-	types := []string{"SDR", "HDR10", "HDR10Plus", "HLG", "DOVI", "DOVIWithHDR10", "DOVIWithHDR10Plus", "DOVIWithHLG", "DOVIWithSDR",
-		"DOVIWithEL", "DOVIWithELHDR10Plus", "DOVIInvalid", "Unknown"}
-	for name, ranges := range listed {
-		for _, rangeType := range types {
-			t.Run(name+"/"+rangeType, func(t *testing.T) {
-				raw, _ := json.Marshal(capture.DeviceProfiles["hdr10"])
-				var profile DeviceProfile
-				_ = json.Unmarshal(raw, &profile)
-				for _, codec := range profile.CodecProfiles {
-					for i, c := range codec.Conditions {
-						if c.Property == "VideoRangeType" {
-							codec.Conditions[i].Value = ranges
-						}
-					}
-				}
-				source := capturedFilm(t, capture.Files["Plain Pq Film (1991)"].Video)
-				source.Keyframes = nil // a copy cannot be cut, so it is direct play or a re-encode
-				source.Streams[0].VideoRangeType = rangeType
-				d := Decide(Request{DeviceProfile: &profile, AudioStreamIndex: ptr(Number(1))}, source, true)
-				// Jellyfin plays HDR10+ where HDR10 is listed (Plain Plus Film, profile hdr10only).
-				want := slices.Contains(strings.Split(ranges, "|"), rangeType) || rangeType == "HDR10Plus" && strings.Contains(ranges+"|", "|HDR10|")
-				if d.DirectPlay != want {
-					t.Fatalf("direct play %v, want %v: %+v", d.DirectPlay, want, d)
-				}
-				if !d.DirectPlay && (d.Copy || !slices.Contains(d.Reasons, "VideoRangeTypeNotSupported")) {
-					t.Errorf("got %+v", d)
-				}
-			})
-		}
 	}
 }
