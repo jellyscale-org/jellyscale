@@ -110,6 +110,8 @@ func (at position) keys(sort string, way direction) []key {
 		return []key{byYear, byName, byLabel, byID}
 	case "added":
 		return []key{{"added_order", at.Added}, byID}
+	case searchSort:
+		return []key{{"matched.tier", at.Tier}, byName, byYear, byLabel, byID}
 	}
 	return []key{byName, byYear, byLabel, byID}
 }
@@ -148,6 +150,7 @@ type row struct {
 	entry  Entry
 	at     position
 	poster collection.PictureFile
+	kind   Kind // What a search found; a list holds one kind.
 }
 
 func (found *row) targets() []any {
@@ -163,7 +166,7 @@ func (found row) cursor(sort, order string) (string, error) {
 		at.Added = found.at.Added
 		return at.encode()
 	}
-	at.Rule, at.Name, at.Label = collection.SortRule, found.at.Name, found.at.Label
+	at.Rule, at.Name, at.Label, at.Tier = collection.SortRule, found.at.Name, found.at.Label, found.at.Tier
 	if found.entry.Year != nil {
 		at.Year = int32(*found.entry.Year)
 	}

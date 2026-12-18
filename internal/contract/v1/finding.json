@@ -122,6 +122,30 @@
         }
       }
     },
+    "/api/{version}/search": {
+      "get": {
+        "operationId": "searchTitles",
+        "x-who-may-call": "signed-in-device",
+        "security": [{"deviceCredential": []}, {"webSessionCookie": [], "webPageKey": []}],
+        "description": "The films and shows a query finds, best match first. A title is found by its name, and by the name of its director or of one of its cast that the server holds for it from TMDB: a film's director or directors and up to ten of its cast, a show's up to ten cast. A title with none held, or while metadata lookups are off, is found by its name alone and by no person. The server reads only what it has stored and asks no provider, so a provider outage changes nothing here. Names compare without capitals, accents, apostrophes or punctuation, each other run of characters counting as one space; a letter no accent makes, such as ø or ß, compares as written. A title is found when the query starts its name, or starts a word of its name and runs on as typed, or likewise starts a person's name: quiet co finds The Quiet Coast; coast quiet does not. A query with no letter or digit, such as %, finds nothing: an empty list is an answer, never a refusal. The order is a name that is the query, then one that starts with it, then one with a later word that starts with it, then a person; within each, by name as the films list orders it, then year, label and id. A title is listed once, at its best. A cut or a part of a film is its own entry; seasons and episodes are never found, and neither is a title the lists leave out. A page holds at most limit entries (1 to 200, 60 when not given), and next is the cursor of the first entry after it, or null at the end; there are no offsets and no counts. A title added or removed between two pages neither repeats nor skips another. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "parameters": [
+          {"name": "version", "in": "path", "required": true, "schema": {"type": "string"}, "example": "v1"},
+          {"name": "q", "in": "query", "required": true, "description": "What to look for, 1 to 100 characters. A query of only spaces, with a control character in it, or that is not valid UTF-8 is invalid-request. Once only; percent-encode it as a URL needs.", "schema": {"type": "string", "minLength": 1, "maxLength": 100}, "example": "quiet co"},
+          {"name": "from", "in": "query", "required": false, "description": "An opaque cursor: next of a page of this search. The page starts at it, inclusive. One from another search or from a list, or longer than 1,024 characters, is invalid-request. No cursor the server gives is longer. One given before the server's name order changed is list-changed: search again from the start. Once only.", "schema": {"type": "string", "maxLength": 1024}},
+          {"name": "limit", "in": "query", "required": false, "description": "The most entries in the page. Once only; a whole number written without signs or leading zeros.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60}, "example": 60}
+        ],
+        "x-refusals": ["invalid-request", "list-changed", "not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
+        "responses": {
+          "200": {"description": "The films and shows found, best match first.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchResults"}, "example": {"entries": [{"film": {"id": "5eb97db7-0e14-4f7e-a883-38f7173f875f", "name": "The Quiet Coast", "label": null, "year": 1961, "poster": null, "widePicture": null}}, {"show": {"id": "0d8c3a52-7b1e-4a4c-9c2f-6f1b2a9d4e11", "name": "The Harbour", "year": 2012, "poster": null, "widePicture": null}}], "next": null}}}},
+          "400": {"description": "invalid-request or list-changed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "examples": {"invalid-request": {"value": {"service": "jellyscale", "reason": "invalid-request", "action": "update-app"}}, "list-changed": {"value": {"service": "jellyscale", "reason": "list-changed", "action": "reload"}}}}}},
+          "401": {"description": "not-signed-in", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "not-signed-in", "action": "sign-in"}}}},
+          "403": {"description": "wrong-origin", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "wrong-origin", "action": "ask-operator"}}}},
+          "404": {"description": "version-not-served", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "version-not-served", "action": "ask-operator"}}}},
+          "503": {"description": "unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "unavailable", "action": "retry"}}}},
+          "500": {"description": "failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Refusal"}, "example": {"service": "jellyscale", "reason": "failed", "action": "retry"}}}}
+        }
+      }
+    },
     "/api/{version}/titles/{titleId}": {
       "get": {
         "operationId": "getTitle",
@@ -281,6 +305,23 @@
           "episode": {"$ref": "#/components/schemas/Episode"},
           "positionMs": {"type": "integer", "minimum": 0, "description": "Where Play with no startMs starts, counted from the title's first moment (startMs less fileStartMs); 0 for a next episode not started."},
           "lengthMs": {"type": ["integer", "null"], "description": "The length of the version Play with no startMs would start, on the same clock; null when unknown, and then no progress is drawn."}
+        }
+      },
+      "SearchResults": {
+        "type": "object",
+        "required": ["entries", "next"],
+        "properties": {
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/SearchEntry"}, "description": "Best match first; empty when nothing is found."},
+          "next": {"type": ["string", "null"], "description": "The cursor of the first entry after the page, null at the end of the list."}
+        }
+      },
+      "SearchEntry": {
+        "type": "object",
+        "description": "A film or a show, as the lists give it: exactly one of film and show.",
+        "oneOf": [{"required": ["film"]}, {"required": ["show"]}],
+        "properties": {
+          "film": {"$ref": "#/components/schemas/Film"},
+          "show": {"$ref": "#/components/schemas/Show"}
         }
       },
       "LetterList": {

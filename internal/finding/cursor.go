@@ -25,6 +25,7 @@ type position struct {
 	Label string `json:"l,omitempty"`
 	Added int64  `json:"a,omitempty"`
 	Rule  int    `json:"v,omitempty"` // The sort rule of the name.
+	Tier  int    `json:"t,omitempty"` // How well a search found the title.
 	ID    string `json:"i"`
 }
 
@@ -42,7 +43,11 @@ func decode(cursor, sort, order string) (position, error) {
 	}
 	id, err := uuid.Parse(at.ID)
 	// Postgres takes no text with a NUL in it.
-	if err != nil || at.Sort != sort || at.Order != order || strings.ContainsRune(at.Name+at.Label, 0) {
+	if err != nil || at.Sort != sort || at.Order != order || strings.ContainsRune(at.Name+at.Label, 0) || at.Tier < 0 || at.Tier > lastTier {
+		return position{}, ErrInvalid
+	}
+	// Only a search says how well it found a title.
+	if sort != searchSort && at.Tier != 0 {
 		return position{}, ErrInvalid
 	}
 	// The added order holds no name, so its cursors outlive the name rules.
