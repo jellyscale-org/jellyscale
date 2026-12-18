@@ -49,7 +49,7 @@ func TestHiddenProfilesMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0044" {
+		if entry.Name() >= "0045" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
