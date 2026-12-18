@@ -363,13 +363,13 @@
         "operationId": "me",
         "x-who-may-call": "signed-in-device",
         "security": [{ "deviceCredential": [] }, { "webSessionCookie": [], "webPageKey": [] }],
-        "description": "Who this device is signed in as. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
+        "description": "Who this device is signed in as: whether it is an operator's and, when the sign-in provider gave one, the account's display name. accountName is the account's own name as the provider gave it at the account's latest sign-in, so a changed name shows from the next sign-in. It is cleaned as every account text is (control characters become spaces, invisible and direction-control characters are removed, spaces are trimmed from both ends) and cut at 128 characters, and it is omitted when the provider gave none or nothing is left of it. It is the same whichever profile this device is signed in as, so a client may show it before a person picks a profile. It carries no history, preferences or playback position, and no email address or picture comes with it. A device reads only its own account's name. Additive in v1: an old server leaves accountName out and an old client ignores it. Accepts either a native app's Authorization: Bearer credential or Octave Web's session cookie together with Jellyscale-Page-Key from the server's own origin. Sent with Cache-Control: no-store and Vary: Authorization, Cookie, Jellyscale-Page-Key.",
         "parameters": [{ "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" }],
         "x-refusals": ["not-signed-in", "wrong-origin", "version-not-served", "unavailable", "failed"],
         "responses": {
           "200": {
             "description": "Who this device is signed in as.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Me" }, "example": { "isOperator": false } } }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Me" }, "example": { "isOperator": false, "accountName": "Ada" } } }
           },
           "401": {
             "description": "not-signed-in",
@@ -1101,7 +1101,10 @@
       "Me": {
         "type": "object",
         "required": ["isOperator"],
-        "properties": { "isOperator": { "type": "boolean" } }
+        "properties": {
+          "isOperator": { "type": "boolean" },
+          "accountName": { "type": "string", "minLength": 1, "maxLength": 128, "description": "The signed-in account's own display name as the provider gave it at the account's latest sign-in, cleaned and cut at 128 characters; omitted when absent, that is when the provider gave none or nothing is left of it. It is the account's, not a profile's: no profile's name changes with it. No email address or picture is published." }
+        }
       },
       "Profile": {
         "type": "object",

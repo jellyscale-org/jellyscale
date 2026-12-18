@@ -243,12 +243,13 @@ func TestProfilesAreListedSelectedAcrossReplicasAndFreshSessions(t *testing.T) {
 	}
 	wantNoProfileSecrets(t, "the profile list", send(t, appClient, http.MethodGet, base1+"/api/v1/profiles", bearer(firstCredential), nil),
 		otherProfile, "Other Guest")
-	// Existing single-profile sign-in and existing operation answer stay unchanged.
+	// Existing single-profile sign-in and existing operation answer stay unchanged,
+	// but for the account's own name, which no profile alters.
 	meAnswer := me(t, base1, otherCredential)
 	if meAnswer.status != http.StatusOK {
 		t.Fatalf("me for the single-profile account: status %d, want 200: %s", meAnswer.status, meAnswer.body)
 	}
-	if object := meAnswer.object(t); len(object) != 1 || object["isOperator"] != false {
+	if object := meAnswer.object(t); len(object) != 2 || object["isOperator"] != false || object["accountName"] != "Other Person" {
 		t.Fatalf("me's answer changed: %s", meAnswer.body)
 	}
 

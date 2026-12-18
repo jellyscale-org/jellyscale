@@ -40,8 +40,11 @@ These keys go in the configuration file every role reads.
 | `identity.clientId` | yes | The client's id. |
 | `identity.groupsScope` | no, `groups` | The scope that releases the groups claim. |
 | `identity.groupsClaim` | no, `groups` | The claim that holds the groups. |
+| `identity.nameClaim` | no, `name` | The claim of the ID token that holds the person's display name, such as `given_name`. |
 | `identity.operatorGroup` | one of these two | Members of this group are operators. |
 | `identity.operators` | one of these two | Subjects (`sub`) separated by commas, no spaces: operators whatever the provider says. |
+
+`identity.nameClaim` names a top-level claim the provider puts in the ID token under the scopes above; jellyscale does not ask the provider's user-info address for it. Its value is cleaned and cut at 128 characters. Octave's apps may show it before anyone picks who is watching, and the first person of a new account starts with it. It is read at each sign-in, so a changed name shows from that person's next sign-in and renames no one already added. An account whose provider gives no value has no display name. jellyscale publishes no email address, and `email` is refused here in any case; name a claim that holds a name. Every role and command that reads the file refuses a key its release doesn't know: upgrade all of them before you add the line, and remove the line before rolling back.
 
 Two secrets come from the environment only, never the file:
 
