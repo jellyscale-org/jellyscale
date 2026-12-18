@@ -464,9 +464,7 @@ func TestAPreparedRenditionIsToldOnlyOfItsOwnTracksReport(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Copper Ridge (2004).mkv": hdrWithCompatAndDub(t, "maroon", 9),
 	}, withOptions(rigOptions{workerCores: 2, sweepEvery: 500 * time.Millisecond}), preparing)
-	waitFor(t, "every in-file audio track to be prepared", func() bool {
-		return deploy.count("SELECT count(*) FROM prepared_renditions WHERE ready_at IS NOT NULL") == 3
-	})
+	deploy.waitForPrepared(3)
 	// With no worker, a Play that falls back to a live re-encode fails.
 	deploy.worker.Terminate()
 	deploy.wantRenditionToldOnlyOfItsOwnTrack()
