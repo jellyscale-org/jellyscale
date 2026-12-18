@@ -320,22 +320,23 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 
 // reserve asks Making to admit and transactionally reserve capacity for the
 // conversion alongside onAdmit, and says why not as the viewer is told it and
-// as the operator's log tells it. fromMs, on the version's clock, is where the
-// playback starts: a live job covering that start is joined, and any other
-// reserves room of its own. join is the one wait shared by this Play decision.
-// onAdmit is given the candidate that won admission, so the playback's plan and
-// answer describe the spec actually reserved, not the one first offered.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, error) {
+// as the operator's log tells it, with what Making counted when it refused as
+// machines-too-slow, for the failure record. fromMs, on the version's clock, is
+// where the playback starts: a live job covering that start is joined, and any
+// other reserves room of its own. join is the one wait shared by this Play
+// decision. onAdmit is given the candidate that won admission, so the playback's
+// plan and answer describe the spec actually reserved, not the one first offered.
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
 		if err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return onAdmit(tx, converted) }); err != nil {
-			return "", "", cause{}, err
+			return "", "", cause{}, nil, err
 		}
-		return transcode.DeliveryMade, "", cause{}, nil
+		return transcode.DeliveryMade, "", cause{}, nil, nil
 	}
 	if service.Making == nil {
 		slog.Error("a conversion was asked of a role that can't start one")
-		return "", CannotConvertNow, noRoleConverts, nil
+		return "", CannotConvertNow, noRoleConverts, nil, nil
 	}
 	// No job of the device's other playbacks counts as about to free its room: each is a playback of its own.
 	start := converted.layout.At(fromMs*ticksPerMs - converted.firstKeyframe)
@@ -371,7 +372,7 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 	}
 	admission, err := service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 	if err != nil {
-		return "", "", cause{}, err
+		return "", "", cause{}, nil, err
 	}
 	if fallsBackToLive(admission, candidate != converted) {
 		// No machine or pair can hold the prepared spec even empty: the slow-worker case. Capacity that is merely
@@ -381,17 +382,18 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		candidate = converted
 		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 		if err != nil {
-			return "", "", cause{}, err
+			return "", "", cause{}, nil, err
 		}
 	}
 	if admission.Reason == "" {
 		if admission.How != "" {
 			slog.Info("a conversion was admitted", "how", admission.How, "cost", admission.Cost, "capacities", admission.Capacities)
 		}
-		return admission.Delivery, "", cause{}, nil
+		return admission.Delivery, "", cause{}, nil, nil
 	}
 	logAdmission(admission, service.Making.SegmentsURI)
-	return "", admissionRefusal(admission), admissionWhy(admission), nil
+	refusal := admissionRefusal(admission)
+	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), nil
 }
 
 // fallsBackToLive says whether a refused prepared on-demand job should stream the ordinary 1080p conversion instead.

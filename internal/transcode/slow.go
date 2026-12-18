@@ -322,6 +322,7 @@ func (j *Jobs) applySlow(ctx context.Context, q interface {
 			return admission // A worker not in the slow arrangement may help.
 		}
 		admission.Reason = playback.NoWorkerHoldsIt
+		admission.SlowPair = true
 		admission.Text = "the workers that held this film's last playback could not keep up, so the same pair is not tried again until another worker can help"
 		return admission
 	}

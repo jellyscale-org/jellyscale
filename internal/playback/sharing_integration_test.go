@@ -350,6 +350,12 @@ func TestSlowPairEndsBeforeFreezeAndRefusesMachinesTooSlowUntilAnotherWorkerJoin
 	// Unchanged slow pair refuses standalone 4K with machines-too-slow.
 	wantRefused(t, "Play again on unchanged slow pair", deploy.play(deploy.credential, uhdOnly),
 		http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+	// Its failure record counts the two workers and says the refusal is the pair's record,
+	// not their cores, which the operator would otherwise read as a fault in the counting.
+	servertest.WaitUntil(t, "the slow pair's failure record", func() bool {
+		return deploy.count(`SELECT count(*) FROM playback_failures WHERE title_id = $1::uuid AND reason = 'machines-too-slow'
+			AND inputs->>'slowPair' = 'true' AND jsonb_array_length(inputs->'workers') = 2`, titleID) == 1
+	})
 
 	// Adding a playable 480p sibling falls back to it with chosen.because = machines-too-slow.
 	deploy.put("Slow Pair (2004) - 480p.mp4", sdClip)
