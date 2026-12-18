@@ -264,7 +264,8 @@ func validImagePath(path string) bool {
 	return true
 }
 
-// imageFormat names the extension and size of a PNG, JPEG or WebP picture.
+// imageFormat names the extension and size of a PNG, JPEG or WebP picture, as it
+// is shown.
 func imageFormat(data []byte) (extension string, width, height int, ok bool) {
 	var config image.Config
 	var err error
@@ -275,6 +276,9 @@ func imageFormat(data []byte) (extension string, width, height int, ok bool) {
 	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
 		extension = ".jpg"
 		config, err = jpeg.DecodeConfig(bytes.NewReader(data))
+		if jpegOrientation(data) >= 5 { // EXIF orientations 5 to 8 turn the picture a quarter.
+			config.Width, config.Height = config.Height, config.Width
+		}
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 		extension = ".webp"
 		config, err = webp.DecodeConfig(bytes.NewReader(data))

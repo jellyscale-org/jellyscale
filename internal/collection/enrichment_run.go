@@ -720,7 +720,18 @@ func (enricher *Enricher) saveNoMatch(ctx context.Context, itemID, fingerprint s
 			itemID, fingerprint, now, now.Add(enricher.Refresh)); err != nil {
 			return err
 		}
-		return tx.Commit(ctx)
+		// A title with no row can still have pictures: a worker stopped after saving them and before recording the title.
+		retiredPictures, err := retirePictures(ctx, tx, itemID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		for _, key := range retiredPictures {
+			enricher.deleteRetiredObject(ctx, key)
+		}
+		return nil
 	}
 	if err != nil {
 		return err

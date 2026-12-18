@@ -3,6 +3,7 @@ package collection
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -986,6 +987,29 @@ func sizedPNG(t *testing.T, width, height int, shade uint8) []byte {
 	return out.Bytes()
 }
 
+func sizedJPEG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, image.NewGray(image.Rect(0, 0, width, height)), nil); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// orientedJPEG is a JPEG with an EXIF segment first that gives its orientation.
+func orientedJPEG(picture []byte, orientation int) []byte {
+	order := binary.LittleEndian
+	exif := order.AppendUint32([]byte("Exif\x00\x00II*\x00"), 8)
+	exif = order.AppendUint16(exif, 1)      // One entry:
+	exif = order.AppendUint16(exif, 0x0112) // the orientation,
+	exif = order.AppendUint16(exif, 3)      // a short,
+	exif = order.AppendUint32(exif, 1)      // one of them.
+	exif = order.AppendUint32(exif, uint32(orientation))
+	exif = order.AppendUint32(exif, 0) // No second directory.
+	segment := binary.BigEndian.AppendUint16([]byte{0xff, 0xd8, 0xff, 0xe1}, uint16(len(exif)+2))
+	return append(append(segment, exif...), picture[2:]...)
+}
+
 // A poster comes from the image base and a backdrop from its own, neither sent
 // the credential; each is read for its size, and a backdrop that is not wider
 // than tall is not one.
@@ -1051,5 +1075,63 @@ func TestAProviderJPEGIsReadForItsSizeAndKeepsItsExtension(t *testing.T) {
 	poster, err := newEnricherForTest(server, "key").client.image(context.Background(), "/poster.jpg")
 	if err != nil || poster.width != 20 || poster.height != 30 || poster.extension != ".jpg" {
 		t.Fatalf("poster = %dx%d %q, %v, want 20x30 .jpg", poster.width, poster.height, poster.extension, err)
+	}
+}
+
+// A picture is sized as it is shown: EXIF orientations 5 to 8 turn a JPEG a
+// quarter, so its width and height are the other way about, while any other
+// JPEG, a PNG and a WebP are as stored.
+func TestAPictureIsSizedAsItIsShown(t *testing.T) {
+	type picture struct {
+		name          string
+		data          []byte
+		width, height int // As shown.
+	}
+	stored := sizedJPEG(t, 32, 18)
+	pictures := []picture{
+		{"a JPEG with no orientation", stored, 32, 18},
+		{"a PNG", sizedPNG(t, 32, 18, 40), 32, 18},
+		// The head of an extended WebP, which states its size.
+		{"a WebP", []byte("RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x1f\x00\x00\x11\x00\x00"), 32, 18},
+	}
+	for orientation := 1; orientation <= 8; orientation++ {
+		width, height := 32, 18
+		if orientation >= 5 {
+			width, height = height, width
+		}
+		pictures = append(pictures, picture{"a JPEG of orientation " + strconv.Itoa(orientation), orientedJPEG(stored, orientation), width, height})
+	}
+	for _, each := range pictures {
+		if _, width, height, ok := imageFormat(each.data); !ok || width != each.width || height != each.height {
+			t.Errorf("%s is %dx%d (read: %v), want %dx%d", each.name, width, height, ok, each.width, each.height)
+		}
+	}
+}
+
+// A backdrop is wider than tall as it is shown: a JPEG stored upright that its
+// EXIF turns wide is one, and a JPEG stored wide that its EXIF turns upright is
+// not.
+func TestABackdropIsWiderThanTallAsItIsShown(t *testing.T) {
+	turnedWide, turnedUpright := orientedJPEG(sizedJPEG(t, 18, 32), 6), orientedJPEG(sizedJPEG(t, 32, 18), 6)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/backdrop/wide.jpg":
+			writer.Write(turnedWide)
+		case "/backdrop/upright.jpg":
+			writer.Write(turnedUpright)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := newEnricherForTest(server, "key").client
+
+	backdrop, err := client.backdrop(context.Background(), "/wide.jpg")
+	if err != nil || backdrop.width != 32 || backdrop.height != 18 {
+		t.Errorf("a JPEG stored upright and turned wide = %dx%d, %v, want a 32x18 backdrop", backdrop.width, backdrop.height, err)
+	}
+	var failed *providerError
+	if _, err := client.backdrop(context.Background(), "/upright.jpg"); !errors.As(err, &failed) || failed.reason != failureBadResponse || failed.notFound {
+		t.Errorf("a JPEG stored wide and turned upright gave %v, want a bad response that is not a missing one", err)
 	}
 }
