@@ -136,7 +136,8 @@ func TestAPosixReadIsMadeAgainOnlyWhenItsFaultMayPass(t *testing.T) {
 }
 
 // A caller that gives up, before the read or in the pause between two
-// attempts, gets its own error, and no further attempt reaches the disk.
+// attempts, gets its own error, and no further attempt reaches the disk or is
+// counted as a retry.
 func TestAPosixReadIsNotMadeAgainForACallerThatGaveUp(t *testing.T) {
 	t.Run("before the read", func(t *testing.T) {
 		location, waits := blinking(t)
@@ -152,6 +153,7 @@ func TestAPosixReadIsNotMadeAgainForACallerThatGaveUp(t *testing.T) {
 	t.Run("in the pause", func(t *testing.T) {
 		location := NewPosix(filepath.Join(t.TempDir(), "unmounted"))
 		location.Name = t.Name()
+		retries := counterValue(t, storeRetries.WithLabelValues(location.Name))
 		ctx, cancel := context.WithCancel(context.Background())
 		var waits int
 		location.pause = func(context.Context, time.Duration) { waits++; cancel() }
@@ -160,6 +162,9 @@ func TestAPosixReadIsNotMadeAgainForACallerThatGaveUp(t *testing.T) {
 		}
 		if waits != 1 {
 			t.Errorf("paused %d times, want once", waits)
+		}
+		if got := counterValue(t, storeRetries.WithLabelValues(location.Name)) - retries; got != 0 {
+			t.Errorf("retries counted = %v, want none: the read was never made again", got)
 		}
 	})
 }

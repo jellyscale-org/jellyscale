@@ -10,8 +10,11 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // What counts as Postgres being away: a connection that ended or could not be
@@ -65,6 +68,42 @@ func TestRetryRunsAgainOnlyForAnOutage(t *testing.T) {
 	cancel()
 	if err := Retry(ctx, nil, func() error { return io.EOF }); !errors.Is(err, io.EOF) {
 		t.Errorf("a request that was given up on: %v", err)
+	}
+}
+
+// A call is not run again once ctx ends in the wait for Postgres to come back,
+// whether its deadline passed or its caller gave up. A call that keeps its caller's
+// own deadline instead of ctx's (the playback reads do) would otherwise be a read
+// nobody waits for. The bubble's clock puts the end of ctx in the wait, past the
+// pause before it, whatever the host's speed.
+func TestRetryIsNotRunAgainAfterItsContextEndsWhilePostgresIsAway(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+	}{
+		{"its deadline passes", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), time.Second)
+		}},
+		{"its caller gives up", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(time.Second, cancel)
+			return ctx, cancel
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pool := new(pgxpool.Pool) // Only the key the tracker is looked up by.
+				outages.Store(pool, &Outage{away: true, back: make(chan struct{})})
+				defer outages.Delete(pool)
+				ctx, cancel := test.ctx()
+				defer cancel()
+				calls := 0
+				err := Retry(ctx, pool, func() error { calls++; return io.EOF })
+				if !errors.Is(err, io.EOF) || calls != 1 {
+					t.Errorf("after ctx ended in the wait for Postgres: %d calls, %v; want one call, and its failure", calls, err)
+				}
+			})
+		})
 	}
 }
 

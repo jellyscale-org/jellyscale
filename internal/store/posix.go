@@ -218,8 +218,11 @@ func readRoot[Result any](ctx context.Context, location *Posix, call func(*os.Ro
 		case attempt == len(pauses) || !errors.Is(err, ErrFailed) && !errors.Is(err, ErrUnreachable):
 			return none, err
 		}
-		countRetry(location.Name)
 		location.wait(bounded, pauses[attempt])
+		// A pause that ended the call is no retry: the next pass returns its error.
+		if bounded.Err() == nil {
+			countRetry(location.Name)
+		}
 	}
 }
 

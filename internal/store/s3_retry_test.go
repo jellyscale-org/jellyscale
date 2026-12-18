@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -35,4 +38,32 @@ func TestAnS3RequestSentAgainIsCounted(t *testing.T) {
 	if got := counterValue(t, storeRetries.WithLabelValues(t.Name())) - retries; got != 1 {
 		t.Errorf("retries counted = %v, want 1", got)
 	}
+}
+
+// A request is counted as sent again only once it is: a caller that gives up in
+// the pause before the second attempt gets its own error, and nothing is sent or
+// counted. The bubble's clock puts the caller's end in the middle of the pause,
+// whatever the host's speed.
+func TestAnS3RequestIsNotCountedAsSentAgainForACallerThatGaveUpInThePause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remote := &S3{name: t.Name(), requestBound: time.Minute}
+		caller, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(pauses[0]/2, cancel)
+		retries := counterValue(t, storeRetries.WithLabelValues(remote.name))
+		sent := 0
+		err := remote.request(caller, func(context.Context) error {
+			sent++
+			return &droppedError{err: io.EOF}
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("a request whose caller gave up in the pause: %v, want context.Canceled", err)
+		}
+		if sent != 1 {
+			t.Errorf("sent %d times, want once: the caller left before the second", sent)
+		}
+		if got := counterValue(t, storeRetries.WithLabelValues(remote.name)) - retries; got != 0 {
+			t.Errorf("retries counted = %v, want none: the request was never sent again", got)
+		}
+	})
 }

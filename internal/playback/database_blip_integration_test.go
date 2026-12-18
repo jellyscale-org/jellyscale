@@ -247,6 +247,8 @@ func TestASegmentIsCutWhenPostgresBlinksReadingItsKeyframeIndex(t *testing.T) {
 
 // Postgres that stays away is still reported, as before: the request is refused
 // unavailable once the short wait for it is over, and is sent again when it is back.
+// Postgres is seen away from the first read, so no read is made again for the wait:
+// one made when the wait ends would be a read the viewer's player is not waiting for.
 func TestAFilmIsRefusedUnavailableWhenPostgresStaysAway(t *testing.T) {
 	r := startReplica(t)
 	link := r.play(r.filmPlan())
@@ -255,8 +257,11 @@ func TestAFilmIsRefusedUnavailableWhenPostgresStaysAway(t *testing.T) {
 	t.Cleanup(r.proxy.Back)
 	wantRefused(t, "a film request while Postgres stays away",
 		fetch(t, r.address, link+"film.mkv", map[string]string{"Range": "bytes=0-99"}), http.StatusServiceUnavailable, "unavailable", "retry")
-	if r.retries()-before < 1 {
-		t.Error("the link check was never made again while Postgres was away")
+	if !db.Of(r.pool).Away() {
+		t.Fatal("the replica never saw Postgres away, so it never waited for it")
+	}
+	if made := r.retries() - before; made != 0 {
+		t.Errorf("Postgres was asked again %v times while it stayed away, want none", made)
 	}
 
 	r.proxy.Back()
