@@ -156,7 +156,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		converted.sound = SoundSent{Sent: "as-it-is"}
 	} else {
 		converted.sound = soundSentOf(sound, made.AudioCopy, "aac", convertedAudioChannels)
-		converted.why = soundWhy(converted.why, sound, made.AudioCopy, converted.sound, capWidth, prepared, device, version)
+		converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, capWidth, prepared, device, version)
 	}
 	if option.offered {
 		// Play makes the prepared spec itself while the viewer watches. Its plan and answer report that spec and the
@@ -170,7 +170,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		if selectedSound, has := picks.sound(version); has {
 			candidate.sound = soundSentOf(selectedSound, option.onDemand.AudioCopy, "aac", convertedAudioChannels)
 			candidate.soundID = selectedSound.ID
-			candidate.why = soundWhy(candidate.why, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
+			candidate.why = soundWhy(candidate.why, choice.silent, selectedSound, option.onDemand.AudioCopy, candidate.sound, capWidth, true, device, version)
 		}
 		converted.onDemand = &candidate
 	}
@@ -183,10 +183,14 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	return converted, nil
 }
 
-// soundWhy is the sound part of a conversion's why: a converted default whose own sound the player cannot have, and
-// fewer channels than the film carried. A prepared rendition is not said to have "unplayed" sound merely for being
-// converted: its stereo AAC is what the selected device asked for.
-func soundWhy(why []string, sound collection.Track, audioCopy string, sent SoundSent, capWidth int, prepared bool, device Device, version collection.Version) []string {
+// soundWhy is the sound part of a conversion's why: first, that the app reported the sound as one that did not
+// start, the cause of the rest; then a converted default whose own sound the player cannot have, and fewer channels
+// than the film carried. A prepared rendition is not said to have "unplayed" sound merely for being converted: its
+// stereo AAC is what the selected device asked for.
+func soundWhy(why []string, silent bool, sound collection.Track, audioCopy string, sent SoundSent, capWidth int, prepared bool, device Device, version collection.Version) []string {
+	if silent {
+		why = append(why, soundDidNotStart)
+	}
 	if audioCopy == "" {
 		if (capWidth == 0 && !prepared) || device.cannot(version.ID, sound.ID) || !device.playsOverHLS(sound) {
 			why = append(why, "sound-not-played")
