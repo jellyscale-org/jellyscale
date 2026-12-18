@@ -117,7 +117,8 @@ type imageConfig struct {
 // repository and the index's digest, names. The image is pulled by its own
 // digest and not by the index's: the classic image store keeps one image for a
 // digest, so an index pulled for a second platform fails with "cannot
-// overwrite digest".
+// overwrite digest". The index need hold no other platform's image, as the
+// index of a rebuild that names only the host's architecture does not.
 func (d docker) imageIn(ctx context.Context, index, platform string) (string, error) {
 	repository, digest, _ := strings.Cut(index, "@")
 	raw, err := d.do(ctx, "buildx", "imagetools", "inspect", "--raw", index)
@@ -127,7 +128,7 @@ func (d docker) imageIn(ctx context.Context, index, platform string) (string, er
 	if got := "sha256:" + hexSum([]byte(raw)); got != digest {
 		return "", fmt.Errorf("the index the registry serves for %s hashes to %s", index, got)
 	}
-	images, err := platformDigests([]byte(raw))
+	images, err := platformDigests([]byte(raw), []string{platform})
 	if err != nil {
 		return "", err
 	}

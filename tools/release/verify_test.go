@@ -637,6 +637,34 @@ func TestPlatformsThatAreNotAskedForAreNeitherRunNorMistakenForPassing(t *testin
 	}
 }
 
+// A rebuild that names only the host's architecture pushes an index of that
+// platform's image and its attestation, which the platforms flag is there to check.
+func TestARebuildOfOnePlatformIsCheckedOnThatPlatformAndFailsOnTheOther(t *testing.T) {
+	one := indexOf(image("linux", "amd64", digestOf('1'), ""), attestation("unknown", "unknown", digestOf('3')))
+	rebuiltOfOne := func(t *testing.T, platforms ...string) *scene {
+		s := newScene(t)
+		s.v.rebuilt = "localhost:5000/jellyscale-rebuild@sha256:" + hexSum(one)
+		s.fake.indexes[s.v.rebuilt] = string(one)
+		s.v.platforms = platforms
+		return s
+	}
+	t.Run("asked for that platform alone", func(t *testing.T) {
+		report, err := rebuiltOfOne(t, "linux/amd64").run(t)
+		if err != nil || !strings.Contains(report, "| linux/amd64 | PASS |") {
+			t.Errorf("run = %v, want the platform to pass:\n%s", err, report)
+		}
+	})
+	t.Run("asked for both", func(t *testing.T) {
+		report, err := rebuiltOfOne(t, published...).run(t)
+		if err == nil || !strings.Contains(report, "| linux/amd64 | PASS |") {
+			t.Fatalf("run = %v, want the platform it holds to pass and the run to fail:\n%s", err, report)
+		}
+		if line := row(t, report, "linux/arm64", "FFmpeg 9.1"); !strings.Contains(line, "FAIL: the rebuilt image: the image index holds no image for linux/arm64") {
+			t.Errorf("the platform the rebuild lacks does not fail with why: %s", line)
+		}
+	})
+}
+
 func TestAVersionTagThatNowNamesAnotherIndexIsCaught(t *testing.T) {
 	s := newScene(t)
 	s.fake.indexes[s.rec.Image.Reference] += "\n"
