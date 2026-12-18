@@ -158,3 +158,36 @@ func TestToneMapSurvivesTheJobsJSON(t *testing.T) {
 		t.Fatal("the hash does not include the tone mapping")
 	}
 }
+
+// A tone-mapped re-encode produces an 8-bit SDR picture, so StreamInf must
+// declare VIDEO-RANGE=SDR even though the source is HDR.
+func TestToneMappedReEncodeStreamInfIsSDR(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		toneMap string
+		change  func(*Stream)
+	}{
+		{"hdr10", PQ, func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HDR10", media.Ptr(PQ) }},
+		{"hlg", HLG, func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "HLG", media.Ptr(HLG) }},
+		{"dolby vision 8.1", PQ, func(v *Stream) { v.VideoRangeType, v.ColorTransfer = "DOVIWithHDR10", media.Ptr(PQ) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := hdrFilm("hevc", test.change)
+			p, err := params(t, "mediasourceid="+sourceID+"&playsessionid=abc", source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := NewSpec("11111111-2222-3333-4444-555555555555", p, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Copy || s.ToneMap != test.toneMap {
+				t.Fatalf("got Copy=%v ToneMap=%q, want Copy=false ToneMap=%q", s.Copy, s.ToneMap, test.toneMap)
+			}
+			inf := StreamInf(s, source)
+			if !strings.Contains(inf, "VIDEO-RANGE=SDR") {
+				t.Errorf("StreamInf does not declare VIDEO-RANGE=SDR:\n%s", inf)
+			}
+		})
+	}
+}
