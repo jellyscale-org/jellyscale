@@ -325,9 +325,48 @@ You also provide:
 - A host name of jellyscale's own, its TLS certificate, and an ingress controller as the cluster's default class. The controller must not rewrite paths or cache `/api`, and must pass the headers [sign-in.md](sign-in.md#addresses-https-and-reverse-proxies) lists unchanged.
 - For `filesystem`: a PersistentVolume named `jellyscale-films` for your films share, `ReadOnlyMany`, with `persistentVolumeReclaimPolicy: Retain`. It must bind to the claim in `overlays/filesystem/volumes.yaml`: its `storageClassName` empty, like the claim's, or the same as the claim's if you change the claim's; its capacity at least the claim's request (1 Gi); and an access mode the claim asks for. The share must be readable by UID 1000, which every role runs as. A root-owned NFS share ignores the pods' `fsGroup`: make the share readable by everyone, or owned by UID 1000, rather than relying on group access. And a default storage class that offers `ReadWriteMany`, for made files.
 - For `s3`: two buckets and a key for each: `films`, read-only — `s3:ListBucket` and `s3:GetObject`, nothing that writes or deletes; and `made`, read-write-delete — `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject`. The delete matters: the worker's sweep removes made pieces nothing has watched for a day, and without it that sweep fails on every delete.
-- The pilot server image, built, pushed where your cluster pulls from and recorded by digest as [The pilot image and its digest](backup-restore-and-removal.md#the-pilot-image-and-its-digest) says.
+- The server image, pushed where your cluster pulls from and pinned by digest as [The server image](#the-server-image) says. The supported pilot image is built as [The pilot image and its digest](backup-restore-and-removal.md#the-pilot-image-and-its-digest) says.
 
 These manifests don't serve Octave Web. To serve it, run your Octave Web release and add a `/` path for it to the Ingress, as [Routing](#routing) says.
+
+### The server image
+
+Every role runs the one image the repository's `Dockerfile` builds. A release publishes it for `linux/amd64` and `linux/arm64` as `ghcr.io/jellyscale-org/jellyscale:<version>`; the Intel VAAPI driver is in the `linux/amd64` image only ([GPU decode](#gpu-decode-optional)). Pin it by digest, never by tag, so every node runs the bytes you checked. Publishing a release does not by itself change which image is supported ([What you provide](#what-you-provide)).
+
+**From a release.** A tag `v<version>` publishes the image and attaches four files to that tag's GitHub Release:
+
+| File | Holds |
+|---|---|
+| `release.json` | `version`, `commit`, `image.digest` (the image index, for every architecture), `image.platforms` (each architecture's digest) and `contract.sha256` |
+| `image-index.json` | The image index that `image.digest` names: its SHA-256 is that digest |
+| `contract.json` | The exact answer of `GET /api/v1/contract`: its SHA-256 is `contract.sha256` |
+| `SHA256SUMS` | The SHA-256 of the other three |
+
+`SHA256SUMS` checks the download; it is not a signature. Download the files, check them and read the digest:
+
+```sh
+gh release download v<version> --repo jellyscale-org/jellyscale --dir release
+(cd release && sha256sum -c SHA256SUMS)
+image=ghcr.io/jellyscale-org/jellyscale
+digest=$(jq -r .image.digest release/release.json)   # sha256:…, the image index for every architecture
+```
+
+A running server shows which contract it serves: the `api` role answers `GET /api/v1/contract` with the same bytes whatever its configuration, so `curl -fsS https://<your host>/api/v1/contract | sha256sum` gives `contract.sha256` when it runs that release. The answer has no final newline, so the hash of a client's copy of the contract that ends in one differs by that newline (the joined document in [client-compatibility.md](client-compatibility.md) does).
+
+**From a commit.** To run a commit no release names (every commit, until the first tag), build and push it yourself, then read the digest the registry gave it. A new install of Docker Desktop, or of Docker Engine 29 or later, keeps multi-platform images in its image store, so these commands work on it; an older Engine, or one upgraded from an older version that still uses classic storage drivers, needs the containerd image store or a `docker-container` builder ([Docker's multi-platform guide](https://docs.docker.com/build/building/multi-platform/)). The architecture you are not running is built under emulation, which is slow. A build step that fails with `exec format error` ran a binary of the other architecture on a host with no emulator for it: [install QEMU](https://docs.docker.com/build/building/multi-platform/#install-qemu-manually), or name only your own architecture in `--platform`.
+
+```sh
+image=registry.example.org/jellyscale   # where your cluster pulls from
+tag=$(git rev-parse --short=8 HEAD)
+docker buildx build --platform linux/amd64,linux/arm64 --push --tag "$image:$tag" .
+digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')   # sha256:…
+```
+
+**Pin it.** Put `$image` and `$digest` in your overlay's `kustomization.yaml` ([Deploy](#deploy), step 1), and record the digest with the deployment ([backup-restore-and-removal.md](backup-restore-and-removal.md)): a rebuild of the same commit may digest differently, so deploy the digest you recorded.
+
+```sh
+sed -i "s|^    newName:.*|    newName: $image|; s|^    digest:.*|    digest: $digest|" deploy/kustomize/overlays/filesystem/kustomization.yaml   # or overlays/s3
+```
 
 ### Deploy
 

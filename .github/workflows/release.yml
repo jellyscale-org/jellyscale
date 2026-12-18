@@ -1,0 +1,188 @@
+name: Release
+
+# Only a pushed tag vX.Y.Z publishes: it pushes ghcr.io/<owner>/jellyscale:X.Y.Z
+# for linux/amd64 and linux/arm64, then creates the GitHub Release with the
+# release record (tools/release) attached. Tag a commit on main whose CI passed;
+# do not create the GitHub Release by hand, this workflow does. A published
+# version is never rebuilt: to fix a release, cut the next version.
+#
+# A pull request that changes this path and a manual run (workflow_dispatch),
+# even one on a v* tag, only rehearse: the same build and record steps
+# (.github/actions/release-image) against a throwaway local registry, in a job
+# whose token can only read. They publish nothing, so the build, the record and
+# its checks are exercised before a tag depends on them.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/actions/release-image/**
+      - tools/release/**
+      - Dockerfile
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rehearse:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      # registry:3, which the image and its record are pushed to instead of GHCR.
+      registry:
+        image: registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Plan
+        id: plan
+        run: |
+          commit=$(git rev-parse HEAD)
+          # The g keeps a hash of digits alone from being a number with a leading zero.
+          version="0.0.0-g${commit::8}"
+          go run ./tools/release -check -version "$version" -commit "$commit" -image localhost:5000/jellyscale
+          {
+            echo "commit=$commit"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # So the builder can push to the local registry.
+          driver-opts: network=host
+
+      - name: Build the image and write the release record
+        id: release
+        uses: ./.github/actions/release-image
+        with:
+          image: localhost:5000/jellyscale
+          version: ${{ steps.plan.outputs.version }}
+          commit: ${{ steps.plan.outputs.commit }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-rehearsal
+          path: ${{ steps.release.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # create the GitHub Release
+      packages: write # push the image to GHCR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # The commit built is the one checked out, whatever the event calls it.
+      # The check refuses a tag that is not vMAJOR.MINOR.PATCH, optionally
+      # followed by -prerelease, before anything is pushed.
+      - name: Plan
+        id: plan
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          version="${REF_NAME#v}"
+          image="ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')/jellyscale"
+          go run ./tools/release -check -version "$version" -commit "$commit" -image "$image"
+          {
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "image=$image"
+          } >> "$GITHUB_OUTPUT"
+
+      # A rerun would push the version's tag to a new digest, then fail to
+      # create the Release it already has. Only a 404 says there is none: any
+      # other answer, an error or a rate limit, does not, and stops the run.
+      - name: Refuse a version that already has a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG") || status=unreachable
+          case "$status" in
+            404) ;;
+            200)
+              echo "::error::$TAG already has a GitHub Release, and a published version is never rebuilt. Cut the next version."
+              exit 1
+              ;;
+            *)
+              echo "::error::could not tell whether $TAG has a release: the GitHub API answered $status"
+              exit 1
+              ;;
+          esac
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the image and write the release record
+        id: release
+        uses: ./.github/actions/release-image
+        with:
+          image: ${{ steps.plan.outputs.image }}
+          version: ${{ steps.plan.outputs.version }}
+          commit: ${{ steps.plan.outputs.commit }}
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          FILES: ${{ steps.release.outputs.directory }}
+          NOTES: ${{ steps.release.outputs.summary }}
+        run: |
+          # The record names COMMIT, so the tag must not have moved while the image built.
+          tagged=$(git ls-remote origin "refs/tags/$TAG^{}" "refs/tags/$TAG" | tail -n 1 | cut -f1)
+          if [ "$tagged" != "$COMMIT" ]; then
+            echo "::error::$TAG points to '$tagged' now, not to the $COMMIT the image was built from"
+            exit 1
+          fi
+          flags=()
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" "$FILES/release.json" "$FILES/image-index.json" "$FILES/contract.json" "$FILES/SHA256SUMS" \
+            --verify-tag --title "$TAG" --notes-file "$NOTES" --generate-notes "${flags[@]}"

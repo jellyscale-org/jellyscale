@@ -23,8 +23,9 @@ patches:
       kind: Deployment
       name: jellyscale-(api|stream|worker)
 
-# The image the repository's Dockerfile builds, pushed where your cluster pulls from.
-# Pin it by digest.
+# The image the repository's Dockerfile builds (linux/amd64 and linux/arm64), pushed
+# where your cluster pulls from. Pin it by digest: a release records one, and
+# docs/operating/installing.md ("The server image") says how to find it or build your own.
 images:
   - name: jellyscale
     newName: registry.example.org/jellyscale
