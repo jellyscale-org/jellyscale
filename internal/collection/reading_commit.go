@@ -132,7 +132,7 @@ func storeFacts(ctx context.Context, tx pgx.Tx, readingID string, held heldReadi
 	if _, _, err := decodeFacts(tracks, chapters); err != nil {
 		return storeUndecodable(ctx, tx, readingID, held, err)
 	}
-	return nil
+	return storePeak(ctx, tx, readingID, probe.Peak)
 }
 
 // storeUndecodable records facts that do not decode as a failed read, to be
@@ -143,8 +143,12 @@ func storeUndecodable(ctx context.Context, tx pgx.Tx, readingID string, held hel
 		retry_at = clock_timestamp() + make_interval(secs => $2), track_list_id = NULL, container = NULL,
 		length_ms = NULL, start_ms = NULL, tracks = NULL, chapters = NULL, keyframes = NULL, video_end = NULL,
 		image_cues = NULL, keyframe_state = NULL, cue_state = NULL, keyframe_limit = NULL, cue_limit = NULL,
-		picture_start_ms = NULL WHERE id = $1::uuid`, readingID, retryDelay(held.attempts).Seconds())
-	return err
+		picture_start_ms = NULL, peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL
+		WHERE id = $1::uuid`, readingID, retryDelay(held.attempts).Seconds())
+	if err != nil {
+		return err
+	}
+	return dropScan(ctx, tx, readingID)
 }
 
 // pictureStart is where the reading's picture starts, nil when it has none or
@@ -189,14 +193,20 @@ func (reader *Reader) finishStoreFault(ctx context.Context, job readingJob, reas
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE media_sources SET reason = $2, attempts = attempts + 1,
-			retry_at = clock_timestamp() + make_interval(secs => $3) WHERE id = $1::uuid`,
-			job.sourceID, reason, retryDelay(held.copyAttempts+1).Seconds())
-		if err == nil && reason != held.copyReason {
-			slog.Warn("a store could not give a film", "location", job.location, "reading", job.readingID, "reason", reason)
-		}
-		return err
+		return faultCopy(ctx, tx, job, held, reason)
 	})
+}
+
+// faultCopy records a store's fault on the copy it would not give: the copy
+// waits for its own retry time, longer for each fault in a row.
+func faultCopy(ctx context.Context, tx pgx.Tx, job readingJob, held heldReading, reason string) error {
+	_, err := tx.Exec(ctx, `UPDATE media_sources SET reason = $2, attempts = attempts + 1,
+		retry_at = clock_timestamp() + make_interval(secs => $3) WHERE id = $1::uuid`,
+		job.sourceID, reason, retryDelay(held.copyAttempts+1).Seconds())
+	if err == nil && reason != held.copyReason {
+		slog.Warn("a store could not give a film", "location", job.location, "reading", job.readingID, "reason", reason)
+	}
+	return err
 }
 
 func indexState(read bool, entries int, overLimit bool) *string {
