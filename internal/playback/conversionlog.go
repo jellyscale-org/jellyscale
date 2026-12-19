@@ -103,7 +103,7 @@ func (service *Service) emitBehind(notice *behindNotice) {
 		return
 	}
 	attrs := []any{"playback", notice.playback, "job", notice.job, "spec", notice.sample.hash, "item", notice.sample.item,
-		"film_ahead_s", float64(notice.sample.aheadMs) / 1000, "made_s", float64(notice.sample.acrossMs) / 1000,
+		"film_ahead_s", float64(notice.sample.aheadMs) / 1000, "held", notice.sample.held, "made_s", float64(notice.sample.acrossMs) / 1000,
 		"shortfall_s", float64(notice.sample.shortfallMs) / 1000}
 	if notice.jobErr != nil {
 		attrs = append(attrs, "job_error", notice.jobErr)

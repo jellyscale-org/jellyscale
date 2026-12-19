@@ -69,6 +69,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 			return "", err
 		}
 	}
+	countReport(out)
 	service.emitBehind(out.behind)
 	if out.ended != nil {
 		service.emitFallBehind(out.notice)
@@ -104,6 +105,7 @@ type reportOutcome struct {
 	behind    *behindNotice
 	endsSoon  Refusal
 	hold      *madeSample
+	sample    madeSample // What the report judged of a re-encode, for the operator's figures.
 }
 
 // report is one of Report's short transactions. The device lock comes before
@@ -133,11 +135,13 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var madeBefore *int64
 	var madeAtBefore *time.Time
 	var behindWarned *time.Time
+	var held bool
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms,
 			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
-			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at
+			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at,
+			COALESCE(held_at > reported_at, false)
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
+		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -181,6 +185,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var nearing, fellBehind bool
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused, clock, madeBefore, madeAtBefore)
+		sample.held = held
 		switch {
 		case fellBehind && decision == joinCheck:
 			// Nothing is written: joining capacity is read on the pool, never
@@ -196,6 +201,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		}
 		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.endsSoon()
+		out.sample = sample
 	}
 
 	var live bool
@@ -215,10 +221,13 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
 			ended_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN $9::timestamptz
 				WHEN `+liveAtSQL(9, 8)+` THEN NULL
-				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
+				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END,
+			behind_flagged_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $11 THEN $9::timestamptz
+				WHEN `+liveAtSQL(9, 8)+` THEN NULL
+				ELSE behind_flagged_at END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
-		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock, paused).Scan(&live, &because, &move.At)
+		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock, paused, out.behind != nil).Scan(&live, &because, &move.At)
 	if err != nil {
 		return out, err
 	}
