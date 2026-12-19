@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/library"
@@ -40,6 +41,19 @@ type peakStored struct {
 	Scan                     bool
 	Attempts                 int
 	Reason, Worker           *string
+}
+
+// shown is what a column holds, or NULL, for a failure to say what it found.
+func shown[T any](value *T) any {
+	if value == nil {
+		return "NULL"
+	}
+	return *value
+}
+
+func (found peakStored) String() string {
+	return fmt.Sprintf("{peak %v, picture %v, init %v, exact %v; scan %v, tried %d, reason %v, worker %v}", shown(found.Bps),
+		shown(found.VideoBps), shown(found.InitBytes), shown(found.Exact), found.Scan, found.Attempts, shown(found.Reason), shown(found.Worker))
 }
 
 func storedPeakOf(t *testing.T, pool *pgxpool.Pool, reading string) (found peakStored) {
@@ -370,6 +384,86 @@ func TestAScanThatMayNotCommitCommitsNothing(t *testing.T) {
 					got, got.Worker, bound, each.tried, each.worker)
 			}
 		})
+	}
+}
+
+// A scan, as a read, takes nothing while workers disagree on the locations: what
+// each would count may not be the same files.
+func TestNoScanIsTakenWhileWorkersDisagreeOnTheLocations(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	disagree := true
+	reader.Disagree = func(context.Context, pgx.Tx) (bool, error) { return disagree, nil }
+
+	if scanCounts(t, reader) {
+		t.Error("a scan was taken while the workers disagreed")
+	}
+	if got := storedPeakOf(t, pool, reading); !got.Scan || got.Attempts != 0 || got.Worker != nil || got.Reason != nil || *got.Exact {
+		t.Errorf("a scan left while the workers disagreed holds %+v; want it queued, untried and not held", got)
+	}
+
+	disagree = false
+	if !scanCounts(t, reader) {
+		t.Fatal("the scan was not taken once the workers agreed")
+	}
+	if got := storedPeakOf(t, pool, reading); got.Exact == nil || !*got.Exact || got.Scan {
+		t.Errorf("the scan left the reading %+v; want an exact peak and no scan", got)
+	}
+}
+
+// A scan counts the packets of a copy only while the copy is checked as the one
+// its reading was made from, as a read does. A copy seen to change is checked
+// again first, and until then its peak is neither counted nor served.
+func TestNoScanIsTakenForACopyThatIsUnchecked(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, reading, title := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	var source, token string
+	err := pool.QueryRow(context.Background(), "SELECT id::text, object_etag FROM media_sources WHERE reading_id = $1::uuid", reading).Scan(&source, &token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Uncheck(context.Background(), pool, source, token); err != nil {
+		t.Fatal(err)
+	}
+
+	if scanCounts(t, reader) {
+		t.Error("a scan was taken from a copy that is not checked")
+	}
+	if got := storedPeakOf(t, pool, reading); !got.Scan || got.Attempts != 0 || got.Worker != nil || got.Reason != nil || *got.Exact {
+		t.Errorf("a scan of an unchecked copy left the reading %+v; want it queued, untried and not held", got)
+	}
+	if copies, err := PresentCopies(context.Background(), pool, title); err != nil || len(copies) != 0 {
+		t.Errorf("PresentCopies gives %+v (%v) for a copy that is not checked; want none", copies, err)
+	}
+
+	takeEverythingDue(t, reader)
+	if !scanCounts(t, reader) {
+		t.Fatal("the scan was not taken once the copy was checked again")
+	}
+	if got := storedPeakOf(t, pool, reading); got.Exact == nil || !*got.Exact || got.Scan {
+		t.Errorf("the scan left the reading %+v; want an exact peak and no scan", got)
+	}
+}
+
+// A film whose picture has no packets to count ends its scan at once with the
+// bound its Cues gave, as another try would find the same, and is not scanned
+// again until it is read again.
+func TestAFilmWithNoPicturePacketsHasItsScanConcludedAndKeepsItsBound(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	bound := storedPeakOf(t, pool, reading)
+	// The reading says the picture is a stream the film has no packet of.
+	run(t, pool, "UPDATE readings SET tracks = jsonb_set(tracks, '{picture,index}', '99') WHERE id = $1::uuid", reading)
+
+	scanTried(t, reader)
+
+	got := storedPeakOf(t, pool, reading)
+	if got.Reason == nil || *got.Reason != "no-peak" || got.Worker != nil || got.Attempts != 1 || got.peak() != bound.peak() {
+		t.Errorf("a scan with no picture packets left the reading %+v; want it concluded as no-peak after one try, with the bound %+v kept", got, bound.peak())
+	}
+	run(t, pool, "UPDATE peak_scans SET retry_at = NULL")
+	if scanCounts(t, reader) {
+		t.Error("a scan concluded as no-peak was taken again")
 	}
 }
 

@@ -354,11 +354,18 @@ func (deploy *rig) queuesNoMore(table string) {
 	}
 }
 
+// busyScans counts the scans of a film's packets that are being done, or that a
+// reader can take now from a copy that is there and checked.
+const busyScans = `SELECT count(*) FROM peak_scans s WHERE s.worker IS NOT NULL OR (s.reason IS NULL
+	AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
+	AND EXISTS (SELECT 1 FROM media_sources m WHERE m.reading_id = s.id AND m.state = 'present' AND NOT m.unchecked))`
+
 // busyReaders counts what the readers still have to do or are doing.
 const busyReaders = `SELECT
 	(SELECT count(*) FROM media_sources WHERE state = 'present'
 		AND (checked_token IS DISTINCT FROM object_etag OR worker IS NOT NULL)) +
-	(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL)`
+	(SELECT count(*) FROM readings WHERE state = 'waiting' OR worker IS NOT NULL) +
+	(` + busyScans + `)`
 
 // awaitReadersAtRest waits until the readers have nothing left to do. They work
 // behind the scans, so until then they may still write rows, or find a file gone.
