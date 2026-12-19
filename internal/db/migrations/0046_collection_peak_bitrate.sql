@@ -10,8 +10,8 @@
 -- Cues): a figure that is not there is never taken for a low one.
 --
 -- peak_scans is the queue of the packet counts that make a bound exact: one row
--- for each reading whose figures are a bound, with the lease and retry columns
--- the readers' claims use. A row with a reason is concluded without an exact
+-- for each reading whose figures are a bound and that a Play asked to have
+-- counted, with the lease and retry columns the readers' claims use. A row with a reason is concluded without an exact
 -- figure and is not claimed again until the film is read again.
 --
 -- Additive and forward-only: an earlier release neither reads nor writes the

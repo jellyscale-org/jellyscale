@@ -196,8 +196,6 @@ func TestAReaderResumedAfterAnotherTookItsFilmWritesNothing(t *testing.T) {
 		now, found := deploy.storedNow("films", key)
 		return found && now.State == "read", now.State + " " + now.Reason
 	})
-	// The second worker counts the film's packets too, and writes its reading again.
-	deploy.awaitNumber("the scans with nothing left to do", 0, busyScans)
 	const written = `SELECT string_agg(line, ';' ORDER BY line) AS state FROM (
 		SELECT 'reading ' || id::text || ' ' || xmin::text AS line FROM readings
 		UNION ALL SELECT 'copy ' || id::text || ' ' || xmin::text FROM media_sources) AS lines`

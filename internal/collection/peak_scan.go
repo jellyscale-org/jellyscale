@@ -18,8 +18,9 @@ import (
 // Cues give, which makes the peak exact. It reads the whole film from its store,
 // at the lowest priority, so it is not work for the readers that take checks and
 // first reads: one reader of its own takes the scans, one at a time, and a film
-// that is checked or read never waits behind one. A scan is never made for a
-// Play, and a film is scanned once for each reading of it.
+// that is checked or read never waits behind one. A film is scanned only when a
+// Play has asked (QueueScan), never inside that Play, and once for each reading
+// of it.
 const (
 	// scanAttempt is as long as one scan may run: a whole film read from a store
 	// that may be slow, in the background.
@@ -37,15 +38,16 @@ type scanJob struct {
 
 // scanFromSQL is every scan that may be attempted now, with the copy it is made
 // from: one not concluded or leased, not tried too often or too lately, of a
-// reading that is read and is not being read again. $1 is the locations and $2
-// the attempts a scan has.
+// reading that is read, is not being read again, and has a bound for a peak: a
+// Play may ask for a count a moment before another count makes the peak exact.
+// $1 is the locations and $2 the attempts a scan has.
 const scanFromSQL = ` FROM peak_scans s JOIN readings r ON r.id = s.id CROSS JOIN LATERAL (
 		SELECT m.id, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes
 		FROM media_sources m WHERE m.reading_id = r.id AND ` + copyWantedSQL + `
 		LIMIT 1) AS holder
 	WHERE s.reason IS NULL AND s.worker IS NULL AND s.attempts < $2
 		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
-		AND r.state = 'read' AND r.worker IS NULL`
+		AND r.state = 'read' AND r.worker IS NULL AND r.peak_exact = false`
 
 // claimedScanSQL picks the next scan: the films waiting for fewest attempts first, the
 // newest of them first, as a first read is.

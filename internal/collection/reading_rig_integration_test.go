@@ -241,10 +241,8 @@ func (deploy *rig) workerWith(settings ...string) *servertest.Process {
 }
 
 // ffprobeStandIn is the PATH setting for a worker whose ffprobe runs script
-// first, except when it lists a film's packets, as a scan does in the
-// background: that is no read of the film, and runs as it is. In the script
-// $real is the real ffprobe and $log a file of its own, whose path is also
-// returned.
+// first. In the script $real is the real ffprobe and $log a file of its own,
+// whose path is also returned.
 func ffprobeStandIn(t *testing.T, script string) (pathSetting, log string) {
 	t.Helper()
 	real, err := exec.LookPath("ffprobe")
@@ -253,8 +251,7 @@ func ffprobeStandIn(t *testing.T, script string) (pathSetting, log string) {
 	}
 	folder := t.TempDir()
 	log = filepath.Join(folder, "log")
-	scan := `case "$*" in *packet=stream_index,dts,size*) exec "$real" "$@" ;; esac`
-	text := "#!/bin/sh\nreal='" + real + "'\nlog='" + log + "'\n" + scan + "\n" + script + "\n"
+	text := "#!/bin/sh\nreal='" + real + "'\nlog='" + log + "'\n" + script + "\n"
 	if err := os.WriteFile(filepath.Join(folder, "ffprobe"), []byte(text), 0o755); err != nil {
 		t.Fatal(err)
 	}

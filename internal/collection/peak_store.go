@@ -4,15 +4,16 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/media"
 )
 
-// storePeak records the peak a read measured on its reading. A peak that is only
-// a bound is queued for the packet count that makes it exact; an exact one, and
-// none at all, leave nothing to count. A film read again keeps an exact peak it
-// has: the packets are those of the same content. A release that counts an
-// exact peak otherwise must clear the ones stored.
+// storePeak records the peak a read measured on its reading. A read queues no
+// count of the film's packets, which reads the whole film: only a Play that needs
+// the count asks for one (QueueScan). A film read again keeps an exact peak it
+// has: the packets are those of the same content. A release that counts an exact
+// peak otherwise must clear the ones stored.
 func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak) error {
 	var counted bool
 	if err := tx.QueryRow(ctx, "SELECT COALESCE(peak_exact, false) FROM readings WHERE id = $1::uuid", readingID).Scan(&counted); err != nil {
@@ -20,7 +21,8 @@ func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak
 	}
 	exact := peak.Measured() && peak.Exact
 	if counted && !exact {
-		return nil
+		// A row left here is one a Play queued as the count committed.
+		return dropScan(ctx, tx, readingID)
 	}
 	// Left nil, the four are NULL: the film's peak is not known.
 	var bps, video, initBytes *int64
@@ -33,17 +35,30 @@ func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak
 		return err
 	}
 	if peak.Measured() && !exact {
-		return queueScan(ctx, tx, readingID)
+		return reopenScan(ctx, tx, readingID)
 	}
 	return dropScan(ctx, tx, readingID)
 }
 
-// queueScan puts a reading in line for the count of its packets. A scan
-// concluded before is open again, as the film is read again: a later release may
-// count what an earlier could not. A scan that is under way is left to end.
-func queueScan(ctx context.Context, tx pgx.Tx, readingID string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO peak_scans (id) VALUES ($1::uuid)
-		ON CONFLICT (id) DO UPDATE SET attempts = 0, retry_at = NULL, reason = NULL WHERE peak_scans.worker IS NULL`, readingID)
+// QueueScan asks for the packets of a film to be counted in the background, so
+// that the bound its Cues gave is replaced by the exact peak. A Play asks when the
+// bound does not settle whether the original fits a viewer's cap, and never waits
+// for the count: it reads the whole film, and takes as long as that does. versionID
+// is the Copy's. A film whose peak is exact or not known is not queued, and a
+// count already queued, under way or concluded is left as it is, so that a Play
+// never restarts a count that failed: it is open again when the film is read again.
+func QueueScan(ctx context.Context, pool *pgxpool.Pool, versionID string) error {
+	_, err := pool.Exec(ctx, `INSERT INTO peak_scans (id) SELECT id FROM readings WHERE id = $1::uuid AND peak_exact = false
+		ON CONFLICT (id) DO NOTHING`, versionID)
+	return err
+}
+
+// reopenScan opens again a count that concluded without a result, as the film is
+// read again: a later release may count what an earlier could not. A count under
+// way is left to end, and a film nobody asked a count of is not queued.
+func reopenScan(ctx context.Context, tx pgx.Tx, readingID string) error {
+	_, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = 0, retry_at = NULL, reason = NULL
+		WHERE id = $1::uuid AND worker IS NULL`, readingID)
 	return err
 }
 

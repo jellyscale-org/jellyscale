@@ -94,6 +94,26 @@ func peakRead(t *testing.T, pool *pgxpool.Pool, film []byte, key string) (reader
 	return reader, reading, title
 }
 
+// scanAsked has a Play ask for the film's scan, as the playback does when the
+// bound a film's Cues give does not settle whether it fits a cap.
+func scanAsked(t *testing.T, pool *pgxpool.Pool, reading string) {
+	t.Helper()
+	if err := QueueScan(context.Background(), pool, reading); err != nil {
+		t.Fatalf("asking for the film's scan: %v", err)
+	}
+}
+
+// peakQueued is peakRead for a film whose scan a Play has asked for.
+func peakQueued(t *testing.T, pool *pgxpool.Pool, film []byte, key string) (reader *Reader, reading, title string) {
+	t.Helper()
+	reader, reading, title = peakRead(t, pool, film, key)
+	scanAsked(t, pool, reading)
+	if !storedPeakOf(t, pool, reading).Scan {
+		t.Fatal("the film's scan is not queued once a Play asked for it")
+	}
+	return reader, reading, title
+}
+
 // probedPeak is the peak the library finds when it reads the film at key.
 func probedPeak(t *testing.T, reader *Reader, key string) media.Peak {
 	t.Helper()
@@ -159,8 +179,9 @@ func TestAFilmReadHasItsPeakStoredWithIt(t *testing.T) {
 			if each.measured && stored.peak() != want || !each.measured && !stored.none() {
 				t.Errorf("the reading stores %+v; want %+v, and every column NULL when there is none", stored, want)
 			}
-			if queued := each.measured && !each.exact; stored.Scan != queued {
-				t.Errorf("a scan is queued: %v; want %v", stored.Scan, queued)
+			// A film's packets are read whole to be counted, so only a Play that needs them asks.
+			if stored.Scan {
+				t.Error("a read queued a scan; want none until a Play asks for one")
 			}
 
 			present, err := PresentCopies(context.Background(), pool, title)
@@ -184,10 +205,14 @@ func TestAScanCountsAMatroskaFilmsPacketsOnceAndNeverAgain(t *testing.T) {
 	pool := tracedPool(t, nil)
 	reader, reading, title := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	bound := storedPeakOf(t, pool, reading)
-	if bound.Exact == nil || *bound.Exact || !bound.Scan {
-		t.Fatalf("a Matroska film is read with a bound and a scan queued; its reading holds %+v", bound)
+	if bound.Exact == nil || *bound.Exact || bound.Scan {
+		t.Fatalf("a Matroska film is read with a bound and no scan; its reading holds %+v", bound)
+	}
+	if scanCounts(t, reader) {
+		t.Fatal("the reader counted the packets of a film nobody asked about")
 	}
 
+	scanAsked(t, pool, reading)
 	if !scanCounts(t, reader) {
 		t.Fatal("the reader took no scan, with one queued")
 	}
@@ -214,13 +239,15 @@ func TestAScanCountsAMatroskaFilmsPacketsOnceAndNeverAgain(t *testing.T) {
 	if copies, err := PresentCopies(context.Background(), pool, title); err != nil || len(copies) != 1 || copies[0].Peak != want {
 		t.Errorf("PresentCopies gives %+v (%v); want the one copy with the peak %+v", copies, err, want)
 	}
-	if scanCounts(t, reader) {
-		t.Error("a film whose packets were counted was scanned again")
+	// A Play that asks again has nothing left to ask for.
+	scanAsked(t, pool, reading)
+	if storedPeakOf(t, pool, reading).Scan || scanCounts(t, reader) {
+		t.Error("a film whose packets were counted was queued or scanned again")
 	}
 }
 
-// A release before peaks were stored read every film with no peak and queued
-// nothing, so each is read again by this one, and a Matroska film is scanned.
+// A release before peaks were stored read every film with no peak, so each is
+// read again by this one, which stores its peak and queues no scan.
 func TestAFilmAnEarlierReaderReadIsReadAgainForItsPeak(t *testing.T) {
 	for _, each := range []struct {
 		name string
@@ -239,7 +266,6 @@ func TestAFilmAnEarlierReaderReadIsReadAgainForItsPeak(t *testing.T) {
 			}
 			run(t, pool, `UPDATE readings SET reader = 5, peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL
 				WHERE id = $1::uuid`, reading)
-			run(t, pool, "DELETE FROM peak_scans WHERE id = $1::uuid", reading)
 
 			takeEverythingDue(t, reader)
 
@@ -266,7 +292,7 @@ CREATE TRIGGER spoil_chapters BEFORE UPDATE OF state ON readings
 
 func TestAReadThatDoesNotDecodeLeavesNoPeakAndNoScan(t *testing.T) {
 	pool := tracedPool(t, nil)
-	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	before := storedPeakOf(t, pool, reading)
 	if before.none() || !before.Scan {
 		t.Fatalf("the film has a peak and a scan to lose; its reading holds %+v", before)
@@ -286,8 +312,9 @@ func TestAReadThatDoesNotDecodeLeavesNoPeakAndNoScan(t *testing.T) {
 	run(t, pool, "DROP TRIGGER spoil_chapters ON readings")
 	madeDue(t, pool)
 	takeEverythingDue(t, reader)
-	if again := storedPeakOf(t, pool, reading); !reflect.DeepEqual(again, before) {
-		t.Errorf("the film read again holds %+v; want %+v", again, before)
+	// The scan a Play asked for was lost with the read; the next Play asks again.
+	if again := storedPeakOf(t, pool, reading); again.peak() != before.peak() || again.Scan {
+		t.Errorf("the film read again holds %+v; want its peak %+v and no scan", again, before.peak())
 	}
 }
 
@@ -295,7 +322,7 @@ func TestAReadThatDoesNotDecodeLeavesNoPeakAndNoScan(t *testing.T) {
 // later, so a film read again keeps its exact peak, and is not scanned again.
 func TestAFilmReadAgainKeepsItsExactPeak(t *testing.T) {
 	pool := tracedPool(t, nil)
-	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	if !scanCounts(t, reader) {
 		t.Fatal("the film was not scanned")
 	}
@@ -304,6 +331,9 @@ func TestAFilmReadAgainKeepsItsExactPeak(t *testing.T) {
 		t.Fatalf("the scan left the reading %+v; want an exact peak and no scan", exact)
 	}
 
+	// A Play that asks as the count commits can queue a scan of a film that is exact
+	// by then; the read that follows must not leave it behind.
+	run(t, pool, "INSERT INTO peak_scans (id) VALUES ($1::uuid)", reading)
 	run(t, pool, "UPDATE readings SET reader = 5 WHERE id = $1::uuid", reading)
 	takeEverythingDue(t, reader)
 
@@ -311,7 +341,7 @@ func TestAFilmReadAgainKeepsItsExactPeak(t *testing.T) {
 		t.Fatal("the film was not read again")
 	}
 	if again := storedPeakOf(t, pool, reading); !reflect.DeepEqual(again, exact) {
-		t.Errorf("the film read again holds %+v; want the exact peak kept: %+v", again, exact)
+		t.Errorf("the film read again holds %+v; want the exact peak kept and no scan: %+v", again, exact)
 	}
 	if scanCounts(t, reader) {
 		t.Error("a film read again was scanned again with its exact peak kept")
@@ -334,7 +364,7 @@ func TestAFilmReadAgainOpensItsConcludedScanButNotOneUnderWay(t *testing.T) {
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			pool := tracedPool(t, nil)
-			reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+			reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 			run(t, pool, "UPDATE peak_scans SET "+each.scan+" WHERE id = $1::uuid", reading)
 			run(t, pool, "UPDATE readings SET reader = 5 WHERE id = $1::uuid", reading)
 
@@ -346,6 +376,71 @@ func TestAFilmReadAgainOpensItsConcludedScanButNotOneUnderWay(t *testing.T) {
 			}
 			if each.open && !scanCounts(t, reader) {
 				t.Error("the reopened scan was not taken")
+			}
+		})
+	}
+}
+
+// A Play asks for the scan of a film whose peak is a bound, and of no other: a
+// peak that is exact or not known has no packets worth counting.
+func TestAPlayQueuesTheScanOfAFilmWhosePeakIsABoundAndOfNoOther(t *testing.T) {
+	for _, each := range []struct {
+		name   string
+		film   []byte
+		key    string
+		queued bool
+	}{
+		{"a Matroska film whose peak is a bound", peakFilm(t, ".mkv"), "film.mkv", true},
+		{"an MP4 film whose peak is exact", peakFilm(t, ".mp4"), "film.mp4", false},
+		{"a fragmented MP4 film, which has none", peakFilm(t, ".mp4", "-movflags", "frag_keyframe+empty_moov"), "film.mp4", false},
+		{"a Matroska film without Cues, which has none", peakFilm(t, ".mkv", "-live", "1"), "film.mkv", false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			pool := tracedPool(t, nil)
+			_, reading, _ := peakRead(t, pool, each.film, each.key)
+			before := storedPeakOf(t, pool, reading)
+
+			scanAsked(t, pool, reading)
+
+			got := storedPeakOf(t, pool, reading)
+			if got.Scan != each.queued || got.Attempts != 0 || got.Reason != nil || got.Worker != nil {
+				t.Errorf("after a Play asked, the reading holds %+v; want a scan queued, untried and not held: %v", got, each.queued)
+			}
+			if got.peak() != before.peak() {
+				t.Errorf("asking for a scan changed the peak from %+v to %+v", before.peak(), got.peak())
+			}
+		})
+	}
+}
+
+// scanRow is the whole row of a reading's scan.
+func scanRow(t *testing.T, pool *pgxpool.Pool, reading string) (row string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(), "SELECT to_jsonb(s)::text FROM peak_scans s WHERE id = $1::uuid", reading).Scan(&row); err != nil {
+		t.Fatalf("reading the scan: %v", err)
+	}
+	return row
+}
+
+// A Play that asks again changes nothing: a scan that was tried, concluded or is
+// under way stays as it is, so that no Play restarts a count that failed. It is
+// open again when the film is read again.
+func TestAPlayAskingAgainLeavesAScanAsItIs(t *testing.T) {
+	for _, each := range []struct{ name, scan string }{
+		{"a scan tried and waiting", "attempts = 2, retry_at = clock_timestamp() + interval '1 hour'"},
+		{"a concluded scan", "reason = 'no-peak', attempts = 1"},
+		{"a scan under way", "worker = 'another', lease_expires_at = clock_timestamp() + interval '1 hour', attempts = 1"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			pool := tracedPool(t, nil)
+			_, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+			run(t, pool, "UPDATE peak_scans SET "+each.scan+" WHERE id = $1::uuid", reading)
+			before := scanRow(t, pool, reading)
+
+			scanAsked(t, pool, reading)
+
+			if got := scanRow(t, pool, reading); got != before {
+				t.Errorf("a Play that asked again left the scan %s; want it as it was: %s", got, before)
 			}
 		})
 	}
@@ -367,7 +462,7 @@ func TestAScanThatMayNotCommitCommitsNothing(t *testing.T) {
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			pool := tracedPool(t, nil)
-			reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+			reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 			bound := storedPeakOf(t, pool, reading)
 			job, err := reader.claimScan(context.Background())
 			if err != nil || job == nil {
@@ -391,7 +486,7 @@ func TestAScanThatMayNotCommitCommitsNothing(t *testing.T) {
 // each would count may not be the same files.
 func TestNoScanIsTakenWhileWorkersDisagreeOnTheLocations(t *testing.T) {
 	pool := tracedPool(t, nil)
-	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	disagree := true
 	reader.Disagree = func(context.Context, pgx.Tx) (bool, error) { return disagree, nil }
 
@@ -416,7 +511,7 @@ func TestNoScanIsTakenWhileWorkersDisagreeOnTheLocations(t *testing.T) {
 // again first, and until then its peak is neither counted nor served.
 func TestNoScanIsTakenForACopyThatIsUnchecked(t *testing.T) {
 	pool := tracedPool(t, nil)
-	reader, reading, title := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader, reading, title := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	var source, token string
 	err := pool.QueryRow(context.Background(), "SELECT id::text, object_etag FROM media_sources WHERE reading_id = $1::uuid", reading).Scan(&source, &token)
 	if err != nil {
@@ -445,12 +540,39 @@ func TestNoScanIsTakenForACopyThatIsUnchecked(t *testing.T) {
 	}
 }
 
+// A scan is taken only for a film whose peak is a bound: a Play may ask for one
+// just as another count makes the peak exact, and reading the whole film then
+// would count nothing.
+func TestNoScanIsTakenForAFilmWhosePeakIsNotABound(t *testing.T) {
+	for _, each := range []struct {
+		name string
+		film []byte
+		key  string
+	}{
+		{"an exact peak", peakFilm(t, ".mp4"), "film.mp4"},
+		{"no peak", peakFilm(t, ".mp4", "-movflags", "frag_keyframe+empty_moov"), "film.mp4"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			pool := tracedPool(t, nil)
+			reader, reading, _ := peakRead(t, pool, each.film, each.key)
+			run(t, pool, "INSERT INTO peak_scans (id) VALUES ($1::uuid)", reading)
+
+			if scanCounts(t, reader) {
+				t.Error("a scan was taken for a film whose peak is not a bound")
+			}
+			if got := storedPeakOf(t, pool, reading); got.Attempts != 0 || got.Worker != nil {
+				t.Errorf("the scan was left %+v; want it untried and not held", got)
+			}
+		})
+	}
+}
+
 // A film whose picture has no packets to count ends its scan at once with the
 // bound its Cues gave, as another try would find the same, and is not scanned
 // again until it is read again.
 func TestAFilmWithNoPicturePacketsHasItsScanConcludedAndKeepsItsBound(t *testing.T) {
 	pool := tracedPool(t, nil)
-	reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+	reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 	bound := storedPeakOf(t, pool, reading)
 	// The reading says the picture is a stream the film has no packet of.
 	run(t, pool, "UPDATE readings SET tracks = jsonb_set(tracks, '{picture,index}', '99') WHERE id = $1::uuid", reading)
@@ -486,7 +608,7 @@ func (refusingFiles) ReadRange(context.Context, string, int64, int64, string) ([
 func TestAScanThatWasCutShortOrRefusedIsNotCounted(t *testing.T) {
 	t.Run("a worker that is stopping", func(t *testing.T) {
 		pool := tracedPool(t, nil)
-		reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+		reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 		job, err := reader.claimScan(context.Background())
 		if err != nil || job == nil {
 			t.Fatalf("claiming the scan: %v, %v", job, err)
@@ -506,7 +628,7 @@ func TestAScanThatWasCutShortOrRefusedIsNotCounted(t *testing.T) {
 
 	t.Run("a store that refuses the film", func(t *testing.T) {
 		pool := tracedPool(t, nil)
-		reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+		reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 		files := reader.Locations[0].Files
 		reader.Locations[0].Files = refusingFiles{files}
 		var readAttempts int
@@ -579,7 +701,7 @@ func (brokenFiles) ReadRange(context.Context, string, int64, int64, string) ([]b
 func TestAScanThatFailedIsConcludedWhenAnotherTryCouldNotDoBetter(t *testing.T) {
 	t.Run("a film that is no video is concluded at once", func(t *testing.T) {
 		pool := tracedPool(t, nil)
-		reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+		reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 		reader.Locations[0].Files = garbledFiles{reader.Locations[0].Files}
 
 		scanTried(t, reader)
@@ -596,7 +718,7 @@ func TestAScanThatFailedIsConcludedWhenAnotherTryCouldNotDoBetter(t *testing.T) 
 
 	t.Run("a failure no one can name is tried scanAttempts times", func(t *testing.T) {
 		pool := tracedPool(t, nil)
-		reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+		reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 		reader.Locations[0].Files = brokenFiles{reader.Locations[0].Files}
 
 		for attempt := 1; attempt <= scanAttempts; attempt++ {
@@ -628,7 +750,7 @@ func TestAScanWhoseWorkerWentAwayIsEndedAndConcludedAfterScanAttempts(t *testing
 	}{{1, false}, {scanAttempts, true}} {
 		t.Run(fmt.Sprintf("tried %d times", each.tried), func(t *testing.T) {
 			pool := tracedPool(t, nil)
-			reader, reading, _ := peakRead(t, pool, peakFilm(t, ".mkv"), "film.mkv")
+			reader, reading, _ := peakQueued(t, pool, peakFilm(t, ".mkv"), "film.mkv")
 			run(t, pool, `UPDATE peak_scans SET worker = 'gone', attempts = $2, lease_expires_at = clock_timestamp() - interval '1 second',
 				retry_at = clock_timestamp() + interval '1 hour' WHERE id = $1::uuid`, reading, each.tried)
 
