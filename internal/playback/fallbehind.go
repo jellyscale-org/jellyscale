@@ -13,30 +13,46 @@ import (
 )
 
 // fallBehindWindow is 20 s of film: the 10 s report interval, the 7 s hold and
-// a margin. A film ahead under it, making more than three pieces short of real
-// time over at least it, ends its playback before the picture freezes.
+// a margin. It is the shortest span production is judged over, the film ahead
+// that lets a healthy span start afresh, and the seek that starts a new one.
 const fallBehindWindow = 20 * time.Second
+
+// recoveryWindow is ten whole pieces. A conversion at real time or better makes
+// every whole piece that elapses, so over any window it loses under one piece;
+// one at 0.86x or less loses one or more over a window this long.
+const recoveryWindow = 10 * spec.SegmentSeconds * time.Second
 
 // madeSlackMs is the quantisation slack: three 4 s pieces cover whole-segment
 // boundaries, an in-flight upload and a shared pair's chunk sawtooth so a film
 // keeping up at real time is never ended as fallen behind.
 const madeSlackMs = 3 * spec.SegmentSeconds * 1000
 
+// pieceMs is one piece of film: what a conversion at real time or better never
+// loses over a window, and the loss that tells one still falling behind.
+const pieceMs = spec.SegmentSeconds * 1000
+
+// filmSpentMs is the film ahead under which the made film is spent: not a whole
+// piece is made beyond the one playing, so the next piece is what the viewer
+// waits for. Only a viewer this near a wait can be ended.
+const filmSpentMs = pieceMs
+
 // madeSample is what one report found of a re-encode: how much film is stored
 // ahead of the reported position, and whether the film as a whole kept up over
-// the span anchored on the playback row.
+// the span the playback row keeps.
 type madeSample struct {
 	valid   bool
 	hash    string
 	version int // Output version the plan was made on, for joining capacity.
 	item    string
-	write   bool // Starts or rolls the span anchor on the playback row.
+	write   bool // Writes span to the playback row.
+	span    span // The span this report leaves.
 	madeMs  int64
 	at      time.Time
 
 	aheadMs, acrossMs, shortfallMs int64
-	spanned                        bool // The span reached the window, so across and shortfall were judged.
-	held                           bool // A segment ask of the playback was held since the report before.
+	spanned                        bool  // The span reached the window, so across and shortfall were judged.
+	lostMs                         int64 // Film lost against real time since an earlier report found the film spent; 0 while none did.
+	held                           bool  // A segment ask of the playback was held since the report before.
 }
 
 // joinDecision says how a report treats a sample that fell behind. joinCheck
@@ -54,18 +70,18 @@ const (
 
 // fallBehind samples a live re-encode from Postgres alone (no film or store
 // reads) and reports whether it fell behind real time. now is Postgres's clock
-// from the same transaction, so replica clock skew never enters.
+// from the same transaction, so replica clock skew never enters. row is the
+// span the playback row kept, nil before a report anchored one.
 //
 // It never ends a playback when:
 //   - the rest of the film is already made to its end;
 //   - the viewer is paused;
 //   - the viewer sought by more than the window (starts a new span);
-//   - the span is shorter than the 20 s window.
-//
-// When a healthy film has kept up over at least the window with at least the
-// window buffered ahead, the span anchor rolls forward so early fast surplus
-// never hides a later slowdown.
-func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byte, positionMs, lastPosition int64, paused bool, now time.Time, before *int64, beforeAt *time.Time) (madeSample, bool) {
+//   - the span is shorter than the 20 s window;
+//   - a piece or more of film is made ahead of the viewer, however slowly it is made;
+//   - no earlier report found the film spent, or less than a piece was lost since
+//     one did: a dip that recovers is not an end.
+func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byte, positionMs, lastPosition int64, paused bool, now time.Time, row *span) (madeSample, bool) {
 	var plan Plan
 	if json.Unmarshal(rawPlan, &plan) != nil {
 		return madeSample{}, false
@@ -116,39 +132,112 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 	if layout.Count() > 0 && end >= layout.Count() {
 		return sample, false
 	}
-	if before == nil || beforeAt == nil || paused || distance(positionMs, lastPosition) > fallBehindWindow.Milliseconds() {
-		sample.write = true
-		return sample, false
-	}
-	elapsed := now.Sub(*beforeAt)
-	if elapsed < fallBehindWindow {
-		return sample, false
-	}
-	sample.acrossMs = sample.madeMs - *before
-	sample.shortfallMs = elapsed.Milliseconds() - sample.acrossMs
-	sample.spanned = true
-	if sample.aheadMs >= fallBehindWindow.Milliseconds() && sample.shortfallMs <= 0 {
-		sample.write = true
+	if row == nil || paused || distance(positionMs, lastPosition) > fallBehindWindow.Milliseconds() {
+		sample.restart()
 		return sample, false
 	}
 	// A fallen sample keeps its span: report decides whether this one ends the
 	// playback, and only an end writes the final made frontier to the row.
-	return sample, sample.fell()
+	return sample, sample.judge(*row)
 }
 
-// fell says a judged sample ends its playback: less than the window made ahead
-// and production more than the slack behind real time over the span.
+// here is the made frontier this report read, with its clock.
+func (sample madeSample) here() anchor { return anchor{sample.madeMs, sample.at} }
+
+// restart starts the span afresh at this report's frontier.
+func (sample *madeSample) restart() {
+	sample.span = span{since: sample.here()}
+	sample.write = true
+}
+
+// lostSince is the film production fell behind real time since the anchor: the
+// time that went by less the film made. It is a piece or more over any window
+// only for a conversion slower than real time, as made frontiers are whole pieces.
+func (sample madeSample) lostSince(from anchor) int64 {
+	return sample.at.Sub(from.at).Milliseconds() - (sample.madeMs - from.madeMs)
+}
+
+// measure judges production over the span from the anchor.
+func (sample *madeSample) measure(from anchor) {
+	sample.acrossMs = sample.madeMs - from.madeMs
+	sample.shortfallMs = sample.lostSince(from)
+	sample.spanned = true
+}
+
+// judge measures the film made over the span the row keeps and says whether the
+// playback fell behind. A span shorter than the window is not judged. Three
+// things move the span, each written to the row (a fell sample writes nothing):
+//
+//   - A film that kept up with the window buffered ahead starts the span afresh,
+//     so early fast surplus never hides a later slowdown.
+//   - A recovery window that lost under a piece forgives the span: it starts
+//     afresh where that window began. Only a conversion at real time or better
+//     loses so little over ten pieces' time, so a dip that recovered, however
+//     many came before, cannot add up to an end, and a conversion that keeps
+//     running slow is told apart from it.
+//   - A report that finds the film spent arms a checkpoint, and an end waits for a
+//     later report that finds a whole piece lost since: a brief dip that drains
+//     the film ahead is given the time to recover.
+func (sample *madeSample) judge(row span) bool {
+	sample.span = row
+	if sample.at.Sub(row.since.at) < fallBehindWindow {
+		return false
+	}
+	sample.measure(row.since)
+	here := sample.here()
+	if sample.aheadMs >= fallBehindWindow.Milliseconds() && sample.shortfallMs <= 0 {
+		sample.span = span{since: here}
+		sample.write = true
+		return false
+	}
+	window := row.recovery
+	if !window.set() {
+		window = row.since
+	}
+	if sample.at.Sub(window.at) >= recoveryWindow {
+		sample.span.recovery = here
+		if sample.lostSince(window) < pieceMs {
+			// The span restarts where the window began, not here, so a stall that
+			// follows is judged by the next report and not left for one 20 s on.
+			sample.span = span{since: window, recovery: here}
+			sample.measure(window)
+			sample.write = true
+			return false
+		}
+	}
+	if sample.aheadMs >= fallBehindWindow.Milliseconds() {
+		sample.span.spent = anchor{}
+	}
+	if sample.aheadMs < filmSpentMs {
+		if sample.span.spent.set() {
+			sample.lostMs = sample.lostSince(sample.span.spent)
+		} else {
+			sample.span.spent = here
+		}
+	}
+	fell := sample.fell()
+	sample.write = !fell
+	return fell
+}
+
+// fell says a judged sample ends its playback: the film made ahead is spent, an
+// earlier report found it spent and a whole piece has been lost since, and
+// production is more than the slack behind real time over the span. A viewer with
+// film ahead is never ended, however slow the conversion: it plays until that
+// film is spent, and a dip the film ahead covers cannot end it. One whose film is
+// spent is ended only once a later report shows the conversion still behind.
 func (sample madeSample) fell() bool {
-	return sample.aheadMs < fallBehindWindow.Milliseconds() && sample.shortfallMs > madeSlackMs
+	return sample.aheadMs < filmSpentMs && sample.lostMs >= pieceMs && sample.shortfallMs > madeSlackMs
 }
 
 // endsSoon says a judged sample is heading for a fall-behind end: projected one
 // report interval ahead, at the rate the film was made over the span the end
-// decision measures and with the viewer playing on, it meets the end's own
-// threshold. It is a forecast, not a precondition: a report that meets the
-// threshold ends the playback whether or not one came before. The rate is
-// clamped to [0, 1], so a fast span never projects an improvement, and a film
-// keeping up projects onto itself.
+// decision measures and with the viewer playing on, its film ahead is spent and
+// production is more than the slack behind. It is a forecast, not a precondition:
+// a report that meets the end's conditions ends the playback whether or not one
+// came before, and a dip that recovers leaves a forecast that stands until the
+// span is forgiven. The rate is clamped to [0, 1], so a fast span never projects
+// an improvement, and a film keeping up projects onto itself.
 func (sample madeSample) endsSoon() bool {
 	elapsedMs := float64(sample.acrossMs + sample.shortfallMs)
 	if elapsedMs <= 0 {
@@ -156,7 +245,7 @@ func (sample madeSample) endsSoon() bool {
 	}
 	rate := min(max(float64(sample.acrossMs)/elapsedMs, 0), 1)
 	lostMs := float64(ReportEvery.Milliseconds()) * (1 - rate)
-	return float64(sample.aheadMs)-lostMs < float64(fallBehindWindow.Milliseconds()) && float64(sample.shortfallMs)+lostMs > madeSlackMs
+	return float64(sample.aheadMs)-lostMs < filmSpentMs && float64(sample.shortfallMs)+lostMs > madeSlackMs
 }
 
 type fallBehindNotice struct {

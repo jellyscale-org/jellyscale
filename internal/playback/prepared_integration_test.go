@@ -123,9 +123,12 @@ func TestPreparedRenditionsPlayWithNoWorkerFromTheirStoredSegments(t *testing.T)
 		t.Fatal("the playback of the rendition ended")
 	}
 	// Once the sweep has removed the rendition, what the viewer plays is made again while it waits, and is judged as
-	// any re-encode: with no worker to make it, the playback ends.
+	// any re-encode: with no worker to make it, the report that finds the film spent leaves the playback live and the
+	// next ends it.
 	deploy.sql("DELETE FROM prepared_renditions WHERE spec_hash = (SELECT plan->'streams'->'p'->>'hash' FROM playbacks WHERE id = $1::uuid)", playing.ID)
 	deploy.sql(`UPDATE playbacks SET made_ms = 0, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
+	deploy.stillLive(playing.ID, 8_000)
+	deploy.ageSpan(playing.ID)
 	if got := deploy.report(deploy.credential, playing.ID, 8_000); got.status != http.StatusGone {
 		t.Errorf("a report on a removed rendition that nothing makes: %d %s, want the playback ended", got.status, got.body)
 	}

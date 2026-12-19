@@ -126,10 +126,10 @@ func TestTwoReplicasReportingAtOnceLogOneFallingBehindWarning(t *testing.T) {
 		"Replica Tide (2004).mp4": sdr360(t, "navy", 120),
 	}, withOptions(rigOptions{silence: playbacks.Silence, workerCores: 2, maxProcs: 4}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Replica Tide"), "device": mp4Browser()})
-	// 21 s of film remains made ahead of the reported position, over a span
+	// 13 s of film remains made ahead of the reported position, over a span
 	// a minute old with nothing made across it: behind by more than the
 	// slack, forecast to end within a report interval, not ended yet.
-	position := deploy.stoppedWithAhead(playing, 25_000) + 4_000
+	position := deploy.stoppedWithAhead(playing, 25_000) + 12_000
 	if got := deploy.recordsFor(fallingBehind, playing.ID); len(got) != 0 {
 		t.Fatalf("setup warned falling behind %d times, want none yet: %v", len(got), got)
 	}

@@ -67,10 +67,10 @@ spec:
         #     a prepared rendition's job is not demand: it waits for spare room;
         #   - a machine-caused fall-behind record (never a store-caused one);
         #   - a refused Play with a capacity or budget reason.
-        # A fall-behind warning asks for nothing: playbacks.behind_warned_at is
-        # marked only while at least 20 s of film stays ahead, so the viewer is
-        # buffered; genuine shortfall is the machine-caused record above, left
-        # when a playback ends with too little made film ahead.
+        # A fall-behind warning asks for nothing: playbacks.behind_warned_at only
+        # remembers a stall was warned about, and the scaler may not read it;
+        # genuine shortfall is the machine-caused record above, left when a
+        # playback ends with its made film spent and the conversion still behind.
         # Each of the last two asks for one worker's capacity, read from the
         # live workers' own transcode_nodes.cores, the figure admission counts,
         # so a worker given more CPUs is worth more with no hand tuning. Each
