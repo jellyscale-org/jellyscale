@@ -5,6 +5,7 @@ package library
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -12,9 +13,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"jellyscale/internal/media"
+	"jellyscale/internal/mediatool"
+	"jellyscale/internal/store"
 	"jellyscale/internal/testenv"
 )
 
@@ -267,29 +272,41 @@ func matroskaInitBytes(t *testing.T, body []byte) int64 {
 	return total
 }
 
+type peakCase struct {
+	name  string
+	delay string
+	extra []string
+}
+
+// matroskaPeakCases are films that lay their packets out differently: where the
+// cues are, how late the sound is, which track comes first, how the sound is
+// coded.
+var matroskaPeakCases = []peakCase{
+	{"cues at the end", "", nil},
+	{"cues in front", "", []string{"-cues_to_front", "1"}},
+	{"sound after the picture", "1.5", nil},
+	{"video second", "1.5", []string{"-map", "1:a", "-map", "0:v"}},
+	{"ac3 sound", "", []string{"-c:a", "ac3"}},
+}
+
+func matroskaPeakFilm(t *testing.T, c peakCase) []byte {
+	t.Helper()
+	args := slices.Concat(peakInputs(90, c.delay),
+		[]string{"-af", "volume='if(between(t,12,16)+between(t,50,51),1,0)':eval=frame",
+			"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
+			"-force_key_frames", capturedKeyframes, "-c:a", "aac"},
+		c.extra)
+	return describedFilm(t, ".mkv", args...)
+}
+
 // A Matroska film's peak read with its index is a bound: never under what the
 // packets say, never over what the file holds in four seconds, and said not to
 // be exact. The bound is not tight (it counts whole stretches between cues, and
 // the stretches next to them), which is what the background scan is for.
 func TestMatroskaPeakIsABoundOnThePackets(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		delay string
-		extra []string
-	}{
-		{"cues at the end", "", nil},
-		{"cues in front", "", []string{"-cues_to_front", "1"}},
-		{"sound after the picture", "1.5", nil},
-		{"video second", "1.5", []string{"-map", "1:a", "-map", "0:v"}},
-		{"ac3 sound", "", []string{"-c:a", "ac3"}},
-	} {
+	for _, c := range matroskaPeakCases {
 		t.Run(c.name, func(t *testing.T) {
-			args := slices.Concat(peakInputs(90, c.delay),
-				[]string{"-af", "volume='if(between(t,12,16)+between(t,50,51),1,0)':eval=frame",
-					"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
-					"-force_key_frames", capturedKeyframes, "-c:a", "aac"},
-				c.extra)
-			body := describedFilm(t, ".mkv", args...)
+			body := matroskaPeakFilm(t, c)
 			packets, picture := listPackets(t, writtenFile(t, "film.mkv", body))
 			probe := peakRead(t, ".mkv", body)
 
@@ -310,5 +327,128 @@ func TestMatroskaPeakIsABoundOnThePackets(t *testing.T) {
 				t.Errorf("init bytes %d, the file's header, Info, Tracks and Cues are %d", peak.InitBytes, want)
 			}
 		})
+	}
+}
+
+// The scan counts what ffprobe lists of the packets, and gives what they say to
+// the byte: exact, and never over the bound the index gave.
+func TestMatroskaScanIsThePeakOfThePackets(t *testing.T) {
+	for _, c := range matroskaPeakCases {
+		t.Run(c.name, func(t *testing.T) {
+			body := matroskaPeakFilm(t, c)
+			packets, picture := listPackets(t, writtenFile(t, "film.mkv", body))
+			films, object := onDiskFilm(t, ".mkv", body)
+			probe, err := quietRead(films, object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scanned, err := ScanPeak(context.Background(), films, object, probe.Picture.Index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := media.Peak{
+				Bps:      heaviestFourSeconds(packets, func(listedPacket) bool { return true }),
+				VideoBps: heaviestFourSeconds(packets, func(p listedPacket) bool { return p.stream == picture }),
+				Exact:    true,
+			}
+			if scanned != want {
+				t.Errorf("scan %+v, ffprobe's packets say %+v", scanned, want)
+			}
+			if scanned.Bps > probe.Peak.Bps || scanned.VideoBps > probe.Peak.VideoBps {
+				t.Errorf("scan %+v is over the bound %+v the index gave", scanned, probe.Peak)
+			}
+			t.Logf("bound %d, scan %d bit/s; picture %d, scan %d", probe.Peak.Bps, scanned.Bps, probe.Peak.VideoBps, scanned.VideoBps)
+		})
+	}
+}
+
+// A scan reads a film from its store once, and no more than a little again.
+func TestAScanReadsAFilmOnce(t *testing.T) {
+	films, object := onDiskFilm(t, ".mkv", matroskaPeakFilm(t, matroskaPeakCases[0]))
+	var read atomic.Int64
+	if _, err := ScanPeak(context.Background(), countedStore{films, &read}, object, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := read.Load(); got < object.Size || got > object.Size+object.Size/4 {
+		t.Errorf("%d bytes read of a film of %d; want the film once", got, object.Size)
+	}
+}
+
+// pausingStore holds the first read of a film until the test lets it go.
+type pausingStore struct {
+	store.Store
+	reached chan struct{} // Closed when a read is held.
+	release chan struct{}
+	once    sync.Once
+}
+
+type pausingBody struct {
+	io.ReadCloser
+	films *pausingStore
+}
+
+func (body pausingBody) Read(into []byte) (int, error) {
+	read, err := body.ReadCloser.Read(into)
+	body.films.once.Do(func() { close(body.films.reached) })
+	<-body.films.release
+	return read, err
+}
+
+func (films *pausingStore) Open(ctx context.Context, key string, from int64, version string) (io.ReadCloser, store.Object, error) {
+	body, object, err := films.Store.Open(ctx, key, from, version)
+	if err != nil {
+		return nil, object, err
+	}
+	return pausingBody{body, films}, object, nil
+}
+
+// A scan runs for as long as the film takes to read, beside everything else the
+// worker does: it is no extraction the worker is making, which would hold its
+// transcodes from being timed for as long as it has films to scan.
+func TestAScanIsNotAnExtractionTheWorkerIsMaking(t *testing.T) {
+	films, object := onDiskFilm(t, ".mkv", matroskaPeakFilm(t, matroskaPeakCases[0]))
+	paused := &pausingStore{Store: films, reached: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(paused.release) })
+	t.Cleanup(release)
+	done := make(chan error, 1)
+	go func() {
+		_, err := ScanPeak(context.Background(), paused, object, 0)
+		done <- err
+	}()
+	select {
+	case <-paused.reached:
+	case err := <-done:
+		t.Fatalf("the scan ended before it read the film: %v", err)
+	}
+	extracting := mediatool.Extracting(0)
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if extracting {
+		t.Error("the worker is making an extraction while a film is scanned")
+	}
+}
+
+// Whichever request the store gives up on, a scan gives the store's refusal and
+// never the peak of the part of the film it was given.
+func TestAStoreThatRefusesAnyRequestNeverGivesAPartScan(t *testing.T) {
+	films, object := shortFilm(t, "film.mkv")
+	whole, err := ScanPeak(context.Background(), films, object, 0)
+	if err != nil || !whole.Measured() {
+		t.Fatalf("the film scans as %+v: %v", whole, err)
+	}
+	for allowed := int64(0); ; allowed++ {
+		refusing := &refusingStore{Store: films, allowed: allowed}
+		peak, err := ScanPeak(context.Background(), refusing, object, 0)
+		if refusing.asked.Load() <= allowed {
+			if err != nil || peak != whole {
+				t.Errorf("nothing refused, and the scan gave %+v: %v; want %+v", peak, err, whole)
+			}
+			break
+		}
+		if !errors.Is(err, store.ErrRefused) || peak != (media.Peak{}) {
+			t.Errorf("refused after %d requests, the scan gave %+v: %v; want the refusal", allowed, peak, err)
+		}
 	}
 }

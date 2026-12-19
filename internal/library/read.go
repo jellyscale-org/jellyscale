@@ -44,7 +44,13 @@ func (film *Film) Read(ctx context.Context, log *slog.Logger) (Probe, error) {
 // withInput gives use the loopback input of the file, which counts and bounds
 // what the tools are given of it, and says how the use of it ended.
 func (film *Film) withInput(ctx context.Context, use func(string, *servedStore, *readingInput) error) error {
-	served := &servedStore{Store: film.films}
+	return film.withInputUpTo(ctx, maxToolBytes, use)
+}
+
+// withInputUpTo is withInput for a use that may be given as many bytes as limit
+// of the film, as one that reads all of it is.
+func (film *Film) withInputUpTo(ctx context.Context, limit int64, use func(string, *servedStore, *readingInput) error) error {
+	served := &servedStore{Store: film.films, limit: limit}
 	object := film.object
 	failed := func(err error) {
 		// Our own bound is no fault of the store's.
@@ -280,6 +286,7 @@ var errToolBytes = errors.New("the tools were given all of the film an attempt a
 type servedStore struct {
 	store.Store
 	bytes, requests atomic.Int64
+	limit           int64 // The most bytes the tools may be given.
 }
 
 func (served *servedStore) admit() bool { return served.requests.Add(1) <= maxToolRequests }
@@ -290,7 +297,7 @@ func (served *servedStore) passed() error {
 	switch {
 	case served.requests.Load() > maxToolRequests:
 		return &Limit{What: "requests"}
-	case served.bytes.Load() > maxToolBytes:
+	case served.bytes.Load() > served.limit:
 		return &Limit{What: "bytes"}
 	}
 	return nil
@@ -301,16 +308,17 @@ func (served *servedStore) Open(ctx context.Context, key string, from int64, ver
 	if err != nil {
 		return nil, object, err
 	}
-	return servedBody{body, &served.bytes}, object, nil
+	return servedBody{body, &served.bytes, served.limit}, object, nil
 }
 
 type servedBody struct {
 	io.ReadCloser
 	count *atomic.Int64
+	limit int64
 }
 
 func (body servedBody) Read(into []byte) (int, error) {
-	if body.count.Load() > maxToolBytes {
+	if body.count.Load() > body.limit {
 		return 0, errToolBytes
 	}
 	read, err := body.ReadCloser.Read(into)

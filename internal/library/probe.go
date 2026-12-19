@@ -112,14 +112,23 @@ func runProbe(ctx context.Context, args []string, reading *readingInput) (mediat
 		}
 		return res, nil
 	}
+	res, err := mediatool.Run(ctx, "ffprobe", readingArgs(args), readingOptions(reading))
+	return res, readingRun("ffprobe", res, err)
+}
+
+// readingArgs are the options every probe of a reading runs with, before args,
+// which end with the input.
+func readingArgs(args []string) []string {
 	// ffmpeg's own bound on a file's streams is under ours: it is raised to one
 	// past ours, so that a file within ours is read and one past it is told apart.
 	own := []string{"-threads", "1", "-max_streams", strconv.Itoa(maxTracks + 1)}
-	args = slices.Concat(own, mediatool.Confined(args[len(args)-1], mediatool.FilmFormats), args)
-	res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{
+	return slices.Concat(own, mediatool.Confined(args[len(args)-1], mediatool.FilmFormats), args)
+}
+
+func readingOptions(reading *readingInput) mediatool.Options {
+	return mediatool.Options{
 		Background: true, Stall: readingStall, Progress: reading.progress, AddressSpace: readingAddressSpace,
-	})
-	return res, readingRun("ffprobe", res, err)
+	}
 }
 
 // wantsKeyframes: only the codecs playback copies need an index, and only
