@@ -1,0 +1,314 @@
+//go:build integration
+
+package library
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"log/slog"
+	"math/big"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"jellyscale/internal/media"
+	"jellyscale/internal/testenv"
+)
+
+// listedPacket is a packet as ffprobe lists it: the stream it is of, the second
+// it is decoded at, and its bytes.
+type listedPacket struct {
+	stream int
+	at     *big.Rat
+	size   int64
+}
+
+// listPackets asks ffprobe for every packet of a film and the index of its
+// first picture stream. Times are rational seconds, so that nothing is rounded
+// before it is compared.
+func listPackets(t *testing.T, file string) (packets []listedPacket, picture int) {
+	t.Helper()
+	out, err := testenv.Command(t, "ffprobe", "-v", "error",
+		"-show_entries", "stream=index,codec_type,time_base:packet=stream_index,dts,size",
+		"-of", "csv=p=1", file).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type base struct{ num, den int64 }
+	type raw struct {
+		stream int
+		dts    int64
+		known  bool
+		size   int64
+	}
+	bases := map[int]base{}
+	var listed []raw
+	first := map[int]int64{}
+	picture = -1
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(line, ",")
+		switch fields[0] {
+		case "packet":
+			stream, _ := strconv.Atoi(fields[1])
+			dts, err := strconv.ParseInt(fields[2], 10, 64)
+			size, _ := strconv.ParseInt(fields[3], 10, 64)
+			if _, seen := first[stream]; err == nil && !seen {
+				first[stream] = dts
+			}
+			listed = append(listed, raw{stream, dts, err == nil, size})
+		case "stream":
+			index, _ := strconv.Atoi(fields[1])
+			num, den, _ := strings.Cut(fields[3], "/")
+			n, _ := strconv.ParseInt(num, 10, 64)
+			d, _ := strconv.ParseInt(den, 10, 64)
+			bases[index] = base{n, d}
+			if fields[2] == "video" && picture < 0 {
+				picture = index
+			}
+		}
+	}
+	// Matroska gives a block no decode time: ffprobe works it out, and cannot for
+	// the first packets of a stream with B-frames, which are then said to be
+	// decoded when the first of the rest is.
+	started := map[int]bool{}
+	for _, p := range listed {
+		if p.known {
+			started[p.stream] = true
+		} else if started[p.stream] {
+			t.Fatalf("ffprobe gives no time for a packet of %s after the first of its stream", file)
+		} else {
+			p.dts = first[p.stream]
+		}
+		b := bases[p.stream]
+		packets = append(packets, listedPacket{p.stream, new(big.Rat).SetFrac64(p.dts*b.num, b.den), p.size})
+	}
+	return packets, picture
+}
+
+// heaviestFourSeconds is the most bytes in any four seconds, as bits per
+// second, worked the slow way: every time a packet is decoded at starts a
+// window, and the window counts the packets from then to four seconds later,
+// the later end not counted. It shares with the code under test only that
+// definition.
+func heaviestFourSeconds(packets []listedPacket, counted func(listedPacket) bool) int64 {
+	var kept []listedPacket
+	for _, p := range packets {
+		if counted(p) {
+			kept = append(kept, p)
+		}
+	}
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].at.Cmp(kept[j].at) < 0 })
+	before := make([]int64, len(kept)+1)
+	for i, p := range kept {
+		before[i+1] = before[i] + p.size
+	}
+	four := big.NewRat(4, 1)
+	var heaviest int64
+	for i, p := range kept {
+		if i > 0 && kept[i-1].at.Cmp(p.at) == 0 {
+			continue
+		}
+		end := new(big.Rat).Add(p.at, four)
+		to := sort.Search(len(kept), func(j int) bool { return kept[j].at.Cmp(end) >= 0 })
+		heaviest = max(heaviest, before[to]-before[i])
+	}
+	return heaviest * 2
+}
+
+// moovBytes is what the MP4's moov box takes, header and all, found by walking
+// the file's boxes and not by reading the movie.
+func moovBytes(t *testing.T, body []byte) int64 {
+	t.Helper()
+	for at := int64(0); at+8 <= int64(len(body)); {
+		size := int64(binary.BigEndian.Uint32(body[at:]))
+		if size == 1 {
+			size = int64(binary.BigEndian.Uint64(body[at+8:]))
+		} else if size == 0 {
+			size = int64(len(body)) - at
+		}
+		if string(body[at+4:at+8]) == "moov" {
+			return size
+		}
+		at += size
+	}
+	t.Fatal("no moov box in the file")
+	return 0
+}
+
+// peakRead reads a film whole, as the reader does, and gives what it measured.
+func peakRead(t *testing.T, extension string, body []byte) Probe {
+	t.Helper()
+	films, object := onDiskFilm(t, extension, body)
+	probe, err := ReadFilm(context.Background(), films, object, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return probe
+}
+
+// peakInputs make a film of three kinds of second: a picture that is light but
+// for a keyframe now and then, and a sound that is silent but for two bursts.
+// The bursts are what makes a window's place matter, so that a sound set a
+// little off from the picture is told from one that is not.
+func peakInputs(seconds int, delay string) []string {
+	picture := []string{"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=" + strconv.Itoa(seconds)}
+	sound := []string{"-f", "lavfi", "-i", "anoisesrc=color=white:seed=3:sample_rate=48000:amplitude=0.4:duration=" + strconv.Itoa(seconds)}
+	if delay != "" {
+		sound = slices.Concat([]string{"-itsoffset", delay}, sound)
+	}
+	return slices.Concat(picture, sound)
+}
+
+// The peak of an MP4 is what ffprobe's packets say, whatever the film's edit
+// lists, the time scales of its tracks, or where its moov is.
+func TestMP4PeakMatchesPackets(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		delay string
+		extra []string
+	}{
+		{"moov at the end", "", nil},
+		{"moov in front", "", []string{"-movflags", "+faststart"}},
+		{"sound after the picture", "1.5", nil},
+		{"sound three seconds late", "3", []string{"-movflags", "+faststart"}},
+		{"no edit list", "1.5", []string{"-use_editlist", "0"}},
+		{"video second", "1.5", []string{"-map", "1:a", "-map", "0:v"}},
+		{"ac3 sound", "", []string{"-c:a", "ac3"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			args := slices.Concat(peakInputs(40, c.delay),
+				[]string{"-af", "volume='if(between(t,12,16)+between(t,30,31),1,0)':eval=frame",
+					"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
+					"-force_key_frames", capturedKeyframes, "-c:a", "aac"},
+				c.extra)
+			body := describedFilm(t, ".mp4", args...)
+			packets, picture := listPackets(t, writtenFile(t, "film.mp4", body))
+			probe := peakRead(t, ".mp4", body)
+
+			want := media.Peak{
+				Bps:       heaviestFourSeconds(packets, func(listedPacket) bool { return true }),
+				VideoBps:  heaviestFourSeconds(packets, func(p listedPacket) bool { return p.stream == picture }),
+				InitBytes: moovBytes(t, body),
+				Exact:     true,
+			}
+			if probe.Peak != want {
+				t.Errorf("peak %+v, ffprobe's packets say %+v", probe.Peak, want)
+			}
+			if probe.Peak.Bps <= probe.Peak.VideoBps {
+				t.Errorf("the whole film's peak %d is not over the picture's %d: the sound is not counted", probe.Peak.Bps, probe.Peak.VideoBps)
+			}
+		})
+	}
+}
+
+// A film cut into fragments has no sample tables to count packets in: it has no
+// peak, and is read all the same.
+func TestMP4PeakOfAFragmentedFilmIsNothing(t *testing.T) {
+	args := slices.Concat(peakInputs(10, ""),
+		[]string{"-c:v", "libx264", "-preset", "veryfast", "-force_key_frames", capturedKeyframes, "-c:a", "aac",
+			"-movflags", "+frag_keyframe+delay_moov"})
+	probe := peakRead(t, ".mp4", describedFilm(t, ".mp4", args...))
+	if probe.Peak != (media.Peak{}) {
+		t.Errorf("peak %+v, want none: a fragmented film is not measured", probe.Peak)
+	}
+	if probe.Picture == nil || probe.Keyframes == nil || len(probe.Keyframes) != 0 {
+		t.Errorf("picture %v and keyframes %v, want a picture read and an index found empty", probe.Picture, probe.Keyframes)
+	}
+}
+
+// matroskaInitBytes adds up what a Matroska film needs read before its first
+// frame plays: the EBML header, and the segment's Info, Tracks and Cues, found
+// by walking the file's elements and not by reading the index.
+func matroskaInitBytes(t *testing.T, body []byte) int64 {
+	t.Helper()
+	// An element id keeps its length marker; a size does not.
+	header := func(at int) (id uint32, whole, size int64) {
+		idLen := 1
+		for mask := byte(0x80); body[at]&mask == 0; mask >>= 1 {
+			idLen++
+		}
+		for _, b := range body[at : at+idLen] {
+			id = id<<8 | uint32(b)
+		}
+		sizeLen := 1
+		for mask := byte(0x80); body[at+idLen]&mask == 0; mask >>= 1 {
+			sizeLen++
+		}
+		size = int64(body[at+idLen] & (0xff >> sizeLen))
+		for _, b := range body[at+idLen+1 : at+idLen+sizeLen] {
+			size = size<<8 | int64(b)
+		}
+		return id, int64(idLen + sizeLen), size
+	}
+	var total int64
+	for at := 0; at < len(body); {
+		id, head, size := header(at)
+		switch id {
+		case 0x1A45DFA3: // the EBML header
+			total += head + size
+			at += int(head + size)
+		case 0x18538067: // the segment, whose children are walked
+			at += int(head)
+			for at < len(body) {
+				id, head, size := header(at)
+				switch id {
+				case 0x1549A966, 0x1654AE6B, 0x1C53BB6B: // Info, Tracks, Cues
+					total += head + size
+				}
+				at += int(head + size)
+			}
+		default:
+			t.Fatalf("unexpected element %x at %d", id, at)
+		}
+	}
+	return total
+}
+
+// A Matroska film's peak read with its index is a bound: never under what the
+// packets say, never over what the file holds in four seconds, and said not to
+// be exact. The bound is not tight (it counts whole stretches between cues, and
+// the stretches next to them), which is what the background scan is for.
+func TestMatroskaPeakIsABoundOnThePackets(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		delay string
+		extra []string
+	}{
+		{"cues at the end", "", nil},
+		{"cues in front", "", []string{"-cues_to_front", "1"}},
+		{"sound after the picture", "1.5", nil},
+		{"video second", "1.5", []string{"-map", "1:a", "-map", "0:v"}},
+		{"ac3 sound", "", []string{"-c:a", "ac3"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			args := slices.Concat(peakInputs(90, c.delay),
+				[]string{"-af", "volume='if(between(t,12,16)+between(t,50,51),1,0)':eval=frame",
+					"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
+					"-force_key_frames", capturedKeyframes, "-c:a", "aac"},
+				c.extra)
+			body := describedFilm(t, ".mkv", args...)
+			packets, picture := listPackets(t, writtenFile(t, "film.mkv", body))
+			probe := peakRead(t, ".mkv", body)
+
+			truth := heaviestFourSeconds(packets, func(listedPacket) bool { return true })
+			truthVideo := heaviestFourSeconds(packets, func(p listedPacket) bool { return p.stream == picture })
+			peak := probe.Peak
+			t.Logf("bound %d bit/s over %d, picture %d over %d", peak.Bps, truth, peak.VideoBps, truthVideo)
+			if peak.Bps < truth || peak.VideoBps < truthVideo {
+				t.Errorf("bound %+v is under the packets' %d and the picture's %d", peak, truth, truthVideo)
+			}
+			if limit := int64(len(body)) * 2; peak.Bps > limit || peak.VideoBps > limit {
+				t.Errorf("bound %+v is over the %d bit/s a file of %d bytes holds in four seconds", peak, limit, len(body))
+			}
+			if peak.Exact {
+				t.Errorf("the peak %+v is said to be exact: a Cue bound is not", peak)
+			}
+			if want := matroskaInitBytes(t, body); peak.InitBytes != want {
+				t.Errorf("init bytes %d, the file's header, Info, Tracks and Cues are %d", peak.InitBytes, want)
+			}
+		})
+	}
+}

@@ -182,7 +182,10 @@ func fillIndexWith(ctx context.Context, file *indexFile, input string, probe *Pr
 	case err != nil:
 		return fmt.Errorf("reading the keyframe index: %w", err)
 	default:
-		probe.Keyframes, probe.VideoEnd = keyframes, end
+		probe.Keyframes, probe.VideoEnd, probe.Peak = keyframes, end, file.peak
+		if file.noPeak != nil {
+			log.Info("the film's peak bitrate is not measured", "key", file.key, "why", file.noPeak)
+		}
 	}
 	return nil
 }

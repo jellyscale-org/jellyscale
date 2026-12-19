@@ -55,6 +55,10 @@ type Probe struct {
 	// VideoEnd is where the last video frame ends, from ReadVideoEnd, on the
 	// same clock as Keyframes. Set with them.
 	VideoEnd int64
+	// Peak is the film's heaviest rolling four seconds, read with the index it
+	// has for Keyframes. Zero: not measured, which is no finding that the film
+	// is light.
+	Peak media.Peak
 	// ImageCues are where the packets of the film's image subtitle tracks lie
 	// (Matroska only). Nil: not read.
 	ImageCues ImageCues
