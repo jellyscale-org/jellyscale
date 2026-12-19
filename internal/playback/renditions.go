@@ -32,6 +32,8 @@ type RenditionPicture struct {
 	FilmCodec     string
 	FilmWidth     int
 	FilmHeight    int
+	// RangePreservation is what the delivery keeps of the film's own range.
+	RangePreservation string
 }
 
 func reencodedRenditionID(width, height int) string {
@@ -56,7 +58,7 @@ func renditionsFor(device Device, version collection.Version, found collection.C
 	if playsFile {
 		renditions = append(renditions, Rendition{ID: originalRenditionID, Delivery: "file",
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
-				HDR: picture.HDR(), Shown: shownFile}})
+				HDR: picture.HDR(), Shown: shownFile, RangePreservation: rangePreservation(*picture, shownFile, false)}})
 	} else if playsHLS {
 		shown := shownOverHLS(device, *picture)
 		hdr := picture.HDR()
@@ -65,13 +67,14 @@ func renditionsFor(device Device, version collection.Version, found collection.C
 		}
 		renditions = append(renditions, Rendition{ID: originalRenditionID, Delivery: "hls",
 			Picture: RenditionPicture{Sent: "as-it-is", Codec: picture.Codec, Width: picture.Width, Height: picture.Height,
-				HDR: hdr, Shown: shown}})
+				HDR: hdr, Shown: shown, RangePreservation: rangePreservation(*picture, shown, false)}})
 	}
 	if !device.reencodesPicture(version, found) {
 		return renditions
 	}
 	original := len(renditions) > 0
 	displayed := displayedArea(*picture)
+	kept := rangePreservation(*picture, "sdr", true)
 	seen := map[string]bool{}
 	var reencoded []Rendition
 	for _, box := range device.reencodeBoxes() {
@@ -89,7 +92,8 @@ func renditionsFor(device Device, version collection.Version, found collection.C
 		seen[id] = true
 		reencoded = append(reencoded, Rendition{ID: id, Delivery: "hls", box: box,
 			Picture: RenditionPicture{Sent: "re-encoded", Codec: "h264", Width: width, Height: height,
-				HDR: picture.HDR(), Shown: "sdr", FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}})
+				HDR: picture.HDR(), Shown: "sdr", RangePreservation: kept,
+				FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}})
 	}
 	slices.SortStableFunc(reencoded, func(left, right Rendition) int {
 		leftPixels, rightPixels := left.Picture.Width*left.Picture.Height, right.Picture.Width*right.Picture.Height
@@ -191,9 +195,11 @@ func renditionOfStarted(started Started) Rendition {
 		return Rendition{ID: reencodedRenditionID(started.Picture.Width, started.Picture.Height), Delivery: started.Delivery,
 			Picture: RenditionPicture{Sent: "re-encoded", Codec: started.Picture.Codec, Width: started.Picture.Width,
 				Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
-				FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight}}
+				FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight,
+				RangePreservation: started.Picture.RangePreservation}}
 	}
 	return Rendition{ID: originalRenditionID, Delivery: started.Delivery,
 		Picture: RenditionPicture{Sent: "as-it-is", Codec: started.Picture.Codec, Width: started.Picture.Width,
-			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown}}
+			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
+			RangePreservation: started.Picture.RangePreservation}}
 }

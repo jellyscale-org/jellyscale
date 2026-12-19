@@ -172,3 +172,102 @@ func TestPlayAnswerCarriesDeliveredRendition(t *testing.T) {
 		t.Errorf("Play answer rendition = %+v, want re-encoded-1280x720 h264 sdr", got.Rendition)
 	}
 }
+
+// The Play answer says what the delivery kept of the film's range in how.picture
+// and in the delivered rendition's picture alike. A delivery that says nothing
+// leaves the key out, which a client reads as unknown and never as a kept range.
+func TestPlayAnswerCarriesWhatTheDeliveryKeptOfTheRange(t *testing.T) {
+	for _, test := range []struct{ name, kept string }{
+		{"a base layer kept", "base-layer-preservation"},
+		{"nothing said", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			started := playback.Started{
+				ID: "playback", TitleID: "title", VersionID: "version", Delivery: "hls",
+				Picture: playback.PictureSent{Codec: "hevc", Width: 3840, Height: 2160, HDR: "hdr10", Shown: "hdr10",
+					RangePreservation: test.kept},
+				Rendition: playback.Rendition{ID: "original", Delivery: "hls",
+					Picture: playback.RenditionPicture{Sent: "as-it-is", Codec: "hevc", Width: 3840, Height: 2160,
+						HDR: "hdr10", Shown: "hdr10", RangePreservation: test.kept}},
+			}
+			encoded, err := json.Marshal(playAnswerOf(started, "v1", &playback.Service{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				How struct {
+					Picture map[string]any `json:"picture"`
+				} `json:"how"`
+				Rendition struct {
+					Picture map[string]any `json:"picture"`
+				} `json:"rendition"`
+			}
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			for where, picture := range map[string]map[string]any{"how.picture": got.How.Picture, "rendition.picture": got.Rendition.Picture} {
+				value, present := picture["rangePreservation"]
+				switch {
+				case test.kept == "" && present:
+					t.Errorf("%s says rangePreservation %v for a delivery that said nothing, want the key left out", where, value)
+				case test.kept != "" && value != test.kept:
+					t.Errorf("%s rangePreservation = %v (present %v), want %q", where, value, present, test.kept)
+				}
+			}
+		})
+	}
+}
+
+// What the delivery kept of the film's range is additive and open in the
+// published contract, on how.picture and on every rendition's picture: an
+// optional string whose values the description names, so an older replica's
+// answer without it, or a value a newer one adds, is read as unknown.
+func TestTheContractPublishesWhatTheDeliveryKeptOfTheRangeAsAnOpenFact(t *testing.T) {
+	answer := httptest.NewRecorder()
+	readyServer(t).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/api/v1/contract", nil))
+	if answer.Code != http.StatusOK {
+		t.Fatalf("contract: status %d, body %q", answer.Code, answer.Body.String())
+	}
+	type picture struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Type        string `json:"type"`
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	var document struct {
+		Components struct {
+			Schemas struct {
+				How struct {
+					Properties struct {
+						Picture picture `json:"picture"`
+					} `json:"properties"`
+				} `json:"How"`
+				RenditionPicture picture `json:"RenditionPicture"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	for where, schema := range map[string]picture{
+		"How.picture":      document.Components.Schemas.How.Properties.Picture,
+		"RenditionPicture": document.Components.Schemas.RenditionPicture,
+	} {
+		kept, present := schema.Properties["rangePreservation"]
+		if !present || kept.Type != "string" {
+			t.Errorf("%s rangePreservation = %+v (present %v), want a string", where, kept, present)
+		}
+		if slices.Contains(schema.Required, "rangePreservation") {
+			t.Errorf("%s requires rangePreservation, which breaks rolling upgrades with an older replica", where)
+		}
+		for _, value := range []string{"full-preservation", "base-layer-preservation", "range-conversion", "unknown"} {
+			if !strings.Contains(kept.Description, value) {
+				t.Errorf("%s rangePreservation does not name %q: %q", where, value, kept.Description)
+			}
+		}
+		if !strings.Contains(kept.Description, "Open:") {
+			t.Errorf("%s rangePreservation does not state open-value handling: %q", where, kept.Description)
+		}
+	}
+}
