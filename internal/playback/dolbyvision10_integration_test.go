@@ -52,14 +52,15 @@ func av1Player(delivery, ranges []string, profiles []int, reencode bool) map[str
 	}
 }
 
-// A Dolby Vision profile 10 film is sent as it is only to a device that lists
-// profile 10: as the file when the device plays it, else as an HLS copy named
-// as Dolby Vision in its playlist. A device that lists only the range of its
-// base layer, or profile 8, is not shown it as a copy of its base layer: it
-// gets the SDR re-encode where it takes one, and is refused where it takes
-// none. A profile 10 film with no base layer is never re-encoded, and has no
-// HLS copy to name: only a device that plays the file is sent it.
-func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t *testing.T) {
+// A Dolby Vision profile 10 film is sent as it is, as the file when the device
+// plays it and else as an HLS copy named as Dolby Vision in its playlist, to a
+// device that lists profile 10, shown as Dolby Vision, and to one that lists the
+// range of its base layer (HDR10 for 10.1, with or without profile 8), shown as
+// that range. A device that lists another range gets the SDR re-encode where it
+// takes one, and is refused where it takes none. A profile 10 film with no base
+// layer is never re-encoded, and has no HLS copy to name: only a device that
+// lists profile 10 and plays the file is sent it.
+func TestADolbyVisionProfile10FilmIsSentAsItIsToADeviceThatListsProfile10OrTheRangeOfItsBaseLayer(t *testing.T) {
 	// Eight CPUs with a ceiling of four: the worker starts at its ceiling, above the 3.2 a re-encode of the film costs.
 	deploy := started(t, map[string][]byte{
 		"Deep Tide (2004).mp4": dv10Film(t, 1),
@@ -72,6 +73,8 @@ func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t 
 		reencoded = "re-encoded hls dolby-vision sdr range-conversion"
 		hlsCopy   = "as-it-is hls dolby-vision dolby-vision full-preservation"
 		file      = "as-it-is file dolby-vision dolby-vision full-preservation"
+		baseCopy  = "as-it-is hls dolby-vision hdr10 base-layer-preservation"
+		baseFile  = "as-it-is file dolby-vision hdr10 base-layer-preservation"
 		refused   = "refused"
 	)
 	// A copy's master playlist names the Dolby Vision stream the base layer also is.
@@ -84,11 +87,13 @@ func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t 
 		want   string
 		master *regexp.Regexp
 	}{
-		{"10.1 on a device that lists hdr10", "Deep Tide", av1Player(hls, hdr10, nil, true), reencoded, nil},
+		{"10.1 on a device that lists hdr10", "Deep Tide", av1Player(hls, hdr10, nil, true), baseCopy, namedAsDolbyVision},
 		{"10.1 on a device that lists hlg", "Deep Tide", av1Player(hls, hlg, nil, true), reencoded, nil},
 		{"10.1 on a device that lists sdr", "Deep Tide", av1Player(hls, sdr, nil, true), reencoded, nil},
-		{"10.1 on a device that lists profile 8", "Deep Tide", av1Player(hls, withDolbyVision, []int{8}, true), reencoded, nil},
-		{"10.1 on a device that lists hdr10 and takes no re-encode", "Deep Tide", av1Player(hls, hdr10, nil, false), refused, nil},
+		{"10.1 on a device that lists profile 8", "Deep Tide", av1Player(hls, withDolbyVision, []int{8}, true), baseCopy, namedAsDolbyVision},
+		{"10.1 on a device that lists hdr10 and takes no re-encode", "Deep Tide", av1Player(hls, hdr10, nil, false), baseCopy, namedAsDolbyVision},
+		{"10.1 on a device that lists hdr10 and plays the file", "Deep Tide", av1Player(fileAndHLS, hdr10, nil, true), baseFile, nil},
+		{"10.1 on a device that lists hlg and takes no re-encode", "Deep Tide", av1Player(hls, hlg, nil, false), refused, nil},
 		{"10.1 over HLS on a device that lists profile 10", "Deep Tide", av1Player(hls, withDolbyVision, []int{10}, true), hlsCopy, namedAsDolbyVision},
 		{"10.1 on a device that lists profile 10 and plays the file", "Deep Tide", av1Player(fileAndHLS, withDolbyVision, []int{10}, true), file, nil},
 		{"10.0 on a device that lists hdr10", "Dim Tide", av1Player(hls, hdr10, nil, true), refused, nil},
