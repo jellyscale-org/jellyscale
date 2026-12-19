@@ -217,6 +217,7 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 	size := d.Chunk
 	var helper int64 // The helper queued, if one was.
 	var preempted bool
+	var gaveWay []int64 // The helpers stopped for it, of viewers with more film ahead.
 	err = pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
 			return err
@@ -247,12 +248,12 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 			return err
 		}
 		priced.Start = start
-		fits, tookPrepare, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version)
+		fits, tookRoom, stopped, err := roomForHelper(ctx, tx, orDefault(d.QueueTimeout, queueTimeout), orDefault(d.ReserveTimeout, reserveTimeout), priced, version)
 		if err != nil || !fits {
 			noRoom = err == nil
 			return err
 		}
-		preempted = tookPrepare
+		preempted, gaveWay = tookRoom, stopped
 		// The spec's generation, read under its lock, as ensure's job takes it: the job it helps may be of one the
 		// spec has since moved past. The helper carries the job's own output version, never the build constant.
 		return tx.QueryRow(ctx, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, output_version, cost, memory, scratch, generation)
@@ -263,6 +264,10 @@ func (d helperDesk) try(ctx context.Context, job claimed, chunk, start int) (don
 	}
 	if err == nil && done && !noRoom {
 		Notify(ctx, d.Pool, jobHint)
+	}
+	if err == nil && len(gaveWay) > 0 {
+		d.Log.Info("helpers gave way to a viewer with less film ahead", "jobs", gaveWay, "helper", helper, "replica", d.Replica,
+			"spec", job.Hash, "item", job.Spec.Item, "output_version", job.outputVersion())
 	}
 	if err == nil && helper != 0 {
 		d.Log.Info("a helper conversion job was queued", "job", helper, "parent", job.ID, "state", "queued", "replica", d.Replica,
@@ -294,13 +299,15 @@ func (w *Worker) chunkFree(ctx context.Context, job claimed, next int) (bool, er
 // not asked (D-046): the operator and the autoscaler keep it. Prepare jobs are the
 // lowest class (Making rule 6), so when no room is free beside them, a helper
 // preempts the prepare job(s) holding the worker(s) needed and reports preempted.
-// Under the helpers lock, so that helpers decided at once do not each see the room
-// the others take.
-func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int) (fits, preempted bool, err error) {
+// Where no room is free beside them either, helpers of viewers with a margin more
+// film ahead than this spec's give way to it, the deepest first (displace), and
+// are returned as gaveWay. Under the helpers lock, so that helpers decided at once
+// do not each see the room the others take.
+func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration, helper capJob, version int) (fits, preempted bool, gaveWay []int64, err error) {
 	spec, cost := helper.Spec, helper.Cost
 	nodes, jobs, err := readCapacity(ctx, tx, capQuery{Filter: "true", Queue: queue, Reserve: reserve, OutputVersion: version})
 	if err != nil {
-		return false, false, err
+		return false, false, nil, err
 	}
 	barred := map[string]bool{}
 	for _, j := range jobs {
@@ -315,48 +322,38 @@ func roomForHelper(ctx context.Context, tx pgx.Tx, queue, reserve time.Duration,
 	// of its memory and scratch.
 	wanted.Share = sharedSpec(nodes, jobs, spec, cost)
 
-	place := func(keepRunning func(capJob) bool) (map[string]bool, bool) {
-		l := newLedger(nodes, jobs, keepRunning)
-		used := map[string]bool{}
-		for _, j := range jobs {
-			if j.Worker != "" || j.Prepare {
-				continue
-			}
-			var worker string
-			var ok bool
-			if j.Helper && j.Spec == spec {
-				worker, ok = l.placeOff(j, barred)
-			} else {
-				worker, ok = l.place(j)
-			}
-			if ok {
-				used[worker] = true
-			}
-		}
-		worker, ok := l.placeOff(wanted, barred)
-		if ok {
-			used[worker] = true
-		}
-		return used, ok
+	if _, ok := helperFits(nodes, jobs, wanted, barred, func(capJob) bool { return true }); ok {
+		return true, false, nil, nil
 	}
-
-	if _, ok := place(func(capJob) bool { return true }); ok {
-		return true, false, nil
-	}
-	used, ok := place(func(j capJob) bool { return !j.Prepare })
+	used, ok := helperFits(nodes, jobs, wanted, barred, func(j capJob) bool { return !j.Prepare })
 	if !ok {
-		return false, false, nil
+		if gaveWay, used, ok, err = displaceFor(ctx, tx, nodes, jobs, wanted, barred); err != nil || !ok {
+			return false, false, nil, err
+		}
 	}
-	var cancel []int64
+	var prepared []int64
 	for _, j := range jobs {
 		if j.Worker != "" && j.Prepare && used[j.Worker] {
-			cancel = append(cancel, j.ID)
+			prepared = append(prepared, j.ID)
 		}
 	}
-	if len(cancel) == 0 {
-		return true, false, nil
+	stopped, err := stopJobs(ctx, tx, prepared, "a helper needed its slot")
+	if err != nil {
+		return false, false, nil, err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'a helper needed its slot', ended_at = now()
-		WHERE id = ANY($1) AND state IN ('queued', 'running')`, cancel)
-	return true, tag.RowsAffected() > 0, err
+	gaveWay, err = stopJobs(ctx, tx, gaveWay, stoppedForNeedier)
+	return true, len(stopped)+len(gaveWay) > 0, gaveWay, err
+}
+
+// stopJobs cancels those of ids that are still queued or running, for the reason, and says which it stopped.
+func stopJobs(ctx context.Context, tx pgx.Tx, ids []int64, reason string) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = $2, ended_at = now()
+		WHERE id = ANY($1) AND state IN ('queued', 'running') RETURNING id`, ids, reason)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }

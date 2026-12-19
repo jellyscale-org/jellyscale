@@ -97,6 +97,9 @@ type capJob struct {
 	// Kept: a helper a live viewer's next fall-behind window depends on, which no
 	// new viewer takes the room of.
 	Kept bool
+	// Ahead: for a helper, the film its viewers have made ahead, in segments (aheadOf); zero, the
+	// neediest, where the job was not ranked.
+	Ahead int
 	// Reserved: placed by admission at Play and waiting for the playback's first
 	// media request to promote it; workers do not claim it yet, and must not
 	// spend the room it holds.
@@ -228,39 +231,34 @@ const keptSegments = 20 / playback.SegmentSeconds
 // viewer or the made film (a seek's leftover) or past the window (beyond what a
 // paused viewer needs on resume) is not kept. A viewer is live while it asks
 // within defaultIdle, so a paused one stops keeping anything after that.
-// Helpers give way only while the playback they help stays healthy.
+// Helpers give way only while the playback they help stays healthy. It also
+// says how much film every helper's viewers have made ahead (Ahead), queued ones too.
 func keepHelpers(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, jobs []capJob) error {
-	type need struct{ at, end int } // From the segment asked for last to the end of the film made from it.
-	near, read := map[string][]need{}, map[string]bool{}
+	needs := map[string][]viewerNeed{}
 	for i, j := range jobs {
-		if !j.Helper || j.Prepare || j.Worker == "" {
+		if !j.Helper {
 			continue
 		}
-		if !read[j.Spec] {
-			read[j.Spec] = true
-			rows, err := q.Query(ctx, `SELECT segment FROM transcode_viewers WHERE spec_hash = $1 AND NOT stopped AND segment >= 0
-				AND last_seen_at > now() - make_interval(secs => $2)`, j.Spec, defaultIdle.Seconds())
-			if err != nil {
-				return err
-			}
-			asked, err := pgx.CollectRows(rows, pgx.RowTo[int])
-			if err != nil {
-				return err
-			}
-			for _, at := range asked {
-				end, _, err := madeRun(ctx, q, j.Spec, at)
-				if err != nil {
-					return err
-				}
-				if end-at < keptSegments {
-					near[j.Spec] = append(near[j.Spec], need{at, end})
-				}
-			}
+		jobs[i].Ahead = aheadUnknown // No viewer waits on a prepared rendition.
+		if j.Prepare {
+			continue
 		}
-		for _, n := range near[j.Spec] {
-			jobs[i].Kept = jobs[i].Kept || n.end <= j.Next && j.Next < n.at+keptSegments
+		viewers, read := needs[j.Spec]
+		if !read {
+			var err error
+			if viewers, err = viewerNeeds(ctx, q, j.Spec); err != nil {
+				return err
+			}
+			needs[j.Spec] = viewers
+		}
+		jobs[i].Ahead = aheadOf(viewers)
+		if j.Worker == "" {
+			continue // A queued helper keeps nothing.
+		}
+		for _, v := range viewers {
+			jobs[i].Kept = jobs[i].Kept || v.end-v.at < keptSegments && v.end <= j.Next && j.Next < v.at+keptSegments
 		}
 	}
 	return nil
@@ -707,10 +705,12 @@ func judge(nodes []capNode, jobs []capJob, job capJob) Admission {
 }
 
 // preemptHelpers cancels the fewest helpers that make a waiting viewer's job
-// fit, furthest ahead first, on the one worker or pair where fewest do. A
-// viewer's own job is never cancelled, nor is a helper a live viewer's next
-// fall-behind window depends on (Kept), nor a helper of the job's own spec
-// unless the job is stuck waiting in the queue. Called under the helpers lock.
+// fit, the ones whose viewers have the most film ahead first, on the one worker
+// or pair where fewest do; where as few do on more than one, it leaves running
+// the helper of the viewer with the least film ahead. A viewer's own job is
+// never cancelled, nor is a helper a live viewer's next fall-behind window
+// depends on (Kept), nor a helper of the job's own spec unless the job is stuck
+// waiting in the queue. Called under the helpers lock.
 func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJob, job capJob, stuck bool) (bool, error) {
 	l := newLedger(nodes, jobs, func(capJob) bool { return true })
 	l.placeQueued(jobs, func(j capJob) bool { return !j.Helper && (job.ID == 0 || j.ID != job.ID) })
@@ -731,7 +731,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 				}
 				return 1
 			}
-			return cmp.Or(cmp.Compare(b.Start, a.Start), cmp.Compare(b.ID, a.ID))
+			return cmp.Or(cmp.Compare(b.Ahead, a.Ahead), cmp.Compare(b.Start, a.Start), cmp.Compare(b.ID, a.ID))
 		})
 		helpersByWorker[id] = helpers
 	}
@@ -748,9 +748,24 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 		}
 		return stop, fits()
 	}
+	// The plan that stops fewest helpers wins, and of equal ones the one that stops the viewers with the most film ahead.
+	ahead := map[int64]int{}
+	for _, held := range jobs {
+		ahead[held.ID] = held.Ahead
+	}
+	neediest := func(ids []int64) int {
+		least := aheadUnknown
+		for _, id := range ids {
+			least = min(least, ahead[id])
+		}
+		return least
+	}
 	var cancel []int64
+	better := func(stop []int64) bool {
+		return len(stop) > 0 && (cancel == nil || len(stop) < len(cancel) || len(stop) == len(cancel) && neediest(stop) > neediest(cancel))
+	}
 	for _, n := range nodes {
-		if stop, ok := plan(n, job); ok && len(stop) > 0 && (cancel == nil || len(stop) < len(cancel)) {
+		if stop, ok := plan(n, job); ok && better(stop) {
 			cancel = stop
 		}
 	}
@@ -795,7 +810,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 				continue
 			}
 			stop := append(slices.Clone(hostStop), partner.stop...)
-			if len(stop) > 0 && (cancel == nil || len(stop) < len(cancel)) {
+			if better(stop) {
 				cancel = stop
 			}
 		}
@@ -803,7 +818,7 @@ func preemptHelpers(ctx context.Context, tx pgx.Tx, nodes []capNode, jobs []capJ
 	if len(cancel) == 0 {
 		return false, nil
 	}
-	tag, err := tx.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = 'a new viewer needed its slot', ended_at = now()
-		WHERE id = ANY($1) AND state IN ('queued', 'running')`, cancel)
+	tag, err := tx.Exec(ctx, `UPDATE transcode_jobs SET state = 'cancelled', error = $2, ended_at = now()
+		WHERE id = ANY($1) AND state IN ('queued', 'running')`, cancel, stoppedForNewViewer)
 	return tag.RowsAffected() > 0, err
 }

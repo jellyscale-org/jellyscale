@@ -16,7 +16,8 @@ const channel = "jellyscale_transcode"
 const jobHint = "job"
 
 // preemptHint tells workers a helper was cancelled for a new viewer
-// (preemptHelper), so the worker running it stops it now.
+// (preemptHelpers) or for a viewer with less film ahead (roomForHelper), so the
+// worker running it stops it now.
 const preemptHint = "preempt"
 
 func segmentHint(hash string) string { return "segment:" + hash }
