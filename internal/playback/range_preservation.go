@@ -44,7 +44,7 @@ func rangePreservation(picture media.Picture, shown string, reencoded bool) stri
 // HDR10 under HDR10+, and under Dolby Vision the one its compatibility id
 // names. It is "" for a picture with no such layer, as Dolby Vision profile 5
 // and profile 10.0 have none. It is not baseRange, the range a device is shown
-// in the picture's place, which has none for profile 10; an encode reads the
+// in the picture's place, which only some profiles have; an encode reads the
 // layer whatever the profile.
 func baseLayerRange(picture media.Picture) string {
 	if picture.DolbyVision == nil {
