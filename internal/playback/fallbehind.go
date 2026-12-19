@@ -36,6 +36,7 @@ type madeSample struct {
 
 	aheadMs, acrossMs, shortfallMs int64
 	spanned                        bool // The span reached the window, so across and shortfall were judged.
+	held                           bool // A segment ask of the playback was held since the report before.
 }
 
 // joinDecision says how a report treats a sample that fell behind. joinCheck
@@ -192,7 +193,7 @@ func (service *Service) emitFallBehind(notice *fallBehindNotice) {
 	transcode.CountFallBehind(notice.cause)
 	attrs := []any{
 		"spec", notice.sample.hash, "workers", notice.workers, "cause", notice.cause,
-		"film_ahead_s", float64(notice.sample.aheadMs) / 1000,
+		"film_ahead_s", float64(notice.sample.aheadMs) / 1000, "held", notice.sample.held,
 		"made_s", float64(notice.sample.acrossMs) / 1000,
 		"shortfall_s", float64(notice.sample.shortfallMs) / 1000,
 	}

@@ -81,6 +81,11 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	// read lives with the request.
 	reading, cancel := context.WithCancel(ctx)
 	held := time.AfterFunc(service.hold(), cancel)
+	// An ask for a re-encode that waits is noted on its playback, for the operator's
+	// figures only. No report judges a copy, so nothing would read the note of one.
+	if stream.Reencoded {
+		defer service.watchHold(ctx, link.PlaybackID)()
+	}
 	found, err := service.made(reading, stream, cut.fellBack, viewer, n, start)
 	var failed transcode.FailedError
 	if errors.As(err, &failed) && !cut.fellBack {
