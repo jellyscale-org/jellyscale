@@ -169,18 +169,20 @@ func TestConversionFallBehindContinuesWhileAnotherProfileIsSelected(t *testing.T
 		}
 	}
 
-	// Each report is a window on from the one before, so none is a seek; the
-	// stalled playback ends at the one that finds under a piece of film ahead.
-	for offset := firstOffset + 20_000; ; offset += 20_000 {
-		got := deploy.report(deploy.credential, playing.ID, streamStart+offset)
-		if made-offset < 4_000 {
-			wantRefused(t, "a later mismatched report past the window after the stall", got, http.StatusGone, "conversion-stopped", "play-again")
-			break
-		}
-		if got.status != http.StatusNoContent {
+	// Each report is a window or less on from the one before, so none is a seek:
+	// the viewer plays on through the film made and stalls at the end of it, and the
+	// report that finds under a piece of it ahead is followed, a report interval
+	// on, by the one that ends the stalled playback.
+	stalled := made - 2_000
+	for offset := firstOffset; offset < stalled; {
+		offset = min(offset+20_000, stalled)
+		if got := deploy.report(deploy.credential, playing.ID, streamStart+offset); got.status != http.StatusNoContent {
 			t.Fatalf("a mismatched report at %d ms with %d ms of film ahead: %d %s, want 204", offset, made-offset, got.status, got.body)
 		}
 	}
+	deploy.ageSpan(playing.ID)
+	wantRefused(t, "a later mismatched report at the stall",
+		deploy.report(deploy.credential, playing.ID, streamStart+stalled), http.StatusGone, "conversion-stopped", "play-again")
 }
 
 // A re-encode that reports progress while another profile is selected counts as

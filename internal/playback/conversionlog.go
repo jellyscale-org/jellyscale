@@ -66,11 +66,11 @@ type behindNotice struct {
 }
 
 // fallingBehind collects the warning for a re-encode that makes film slower
-// than real time over a judged span. While the film made ahead is not spent it
-// warns once per stall, marking the playback row in this transaction so every
-// replica suppresses repeats; a spanned report that kept up clears the mark, so
-// falling behind afresh warns again. Once it is spent it warns on the ending
-// report whatever the mark says. Nil when this report is not one.
+// than real time over a judged span. It warns once per stall, marking the
+// playback row in this transaction so every replica suppresses repeats; a
+// spanned report that finds production within the slack of real time clears the
+// mark, so falling behind afresh warns again. The report that ends the playback
+// warns whatever the mark says. Nil when this report is not one.
 //
 // The warning also flags the playback with the report's clock, for the
 // operator's count of asks held after it. The flag goes with the mark, or sooner

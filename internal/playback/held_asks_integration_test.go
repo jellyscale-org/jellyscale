@@ -95,9 +95,13 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 	})
 
 	// Under a piece is made ahead of the viewer after a minute with nothing
-	// made: the next report ends the playback.
+	// made: the report that finds it so leaves the playback live, the player's ask
+	// is held again after it, and the next report ends the playback.
 	end := streamStart + deploy.madeMsOf(playing.ID) - 2_000
 	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, end)
+	deploy.stillLive(playing.ID, end)
+	servertest.WaitUntil(t, "an ask held after the report that found the film spent", func() bool { return deploy.heldSinceReport(playing.ID) })
+	deploy.ageSpan(playing.ID)
 	wantRefused(t, "the report that ends the playback", deploy.report(deploy.credential, playing.ID, end),
 		http.StatusGone, "conversion-stopped", "play-again")
 	resume()
@@ -135,14 +139,14 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 
 	// Every judged report is counted: the first with no ask held, the anchoring
 	// report with one, the report repeating the warning (whether an ask was held
-	// in the instant between it and the warning is not fixed), the warning and
-	// the end.
+	// in the instant between it and the warning is not fixed), the report that
+	// found the film spent, the warning and the end.
 	body := deploy.apiMetrics()
 	count := func(event, held string) float64 {
 		return series(t, body, fmt.Sprintf(`jellyscale_playback_report_film_ahead_seconds_count{event=%q,held=%q}`, event, held))
 	}
-	if notHeld, held := count("ok", "false"), count("ok", "true"); notHeld < 1 || held < 1 || notHeld+held != 3 {
-		t.Errorf("reports that brought nothing: %v with no ask held and %v with one, want three, at least one of each", notHeld, held)
+	if notHeld, held := count("ok", "false"), count("ok", "true"); notHeld < 1 || held < 1 || notHeld+held != 4 {
+		t.Errorf("reports that brought nothing: %v with no ask held and %v with one, want four, at least one of each", notHeld, held)
 	}
 	for _, event := range []string{"warned", "ended"} {
 		if notHeld, held := count(event, "false"), count(event, "true"); notHeld != 0 || held != 1 {

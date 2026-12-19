@@ -278,8 +278,9 @@ func TestSharedPlayAdmitsPairAndSeekPastMadeEndDoesNotEndIt(t *testing.T) {
 }
 
 // A pair that cannot keep up plays on while the film it made ahead lasts, and
-// ends playback by the report that finds that film spent, via reports a report
-// interval apart on the row's clock. It writes one operator warning with cause=machine,
+// ends playback by the report that finds that film still spent a piece's time
+// after the one that first did, via reports a report interval apart on the row's
+// clock. It writes one operator warning with cause=machine,
 // cancels the live jobs, ignores a duplicate post-end report, refuses Play with
 // machines-too-slow (and falls back to a playable sibling with chosen.because),
 // and admits again as soon as a third worker joins. When a capable pair has one
@@ -300,28 +301,35 @@ func TestSlowPairEndsOnceItsFilmAheadIsSpentAndRefusesMachinesTooSlowUntilAnothe
 	// Build 24 s of contiguous made buffer (init + segments 0..5) before real-time reporting starts.
 	deploy.waitForSegments(playing, names, 6)
 
+	// The first report anchors the span at the frontier of the film made. The
+	// viewer plays on through that film and then waits in the first piece the pair
+	// has not made, so a piece it makes meanwhile still leaves under a piece ahead.
+	deploy.stillLive(playing.ID, 0)
+	waiting := deploy.madeMsOf(playing.ID) + 2_000
 	var stoppedPos int64
 	var stopped bool
-	for pos := int64(0); pos <= 50000; pos += 10000 {
-		ans := deploy.report(deploy.credential, playing.ID, pos)
+	for pos := int64(10_000); pos <= 60_000; pos += 10_000 {
+		// The span is aged a report interval in place of the wait between a
+		// player's reports, so the judgement never waits on the machine's speed.
+		deploy.ageSpan(playing.ID)
+		position := min(pos, waiting)
+		ans := deploy.report(deploy.credential, playing.ID, position)
 		if ans.status == http.StatusGone {
 			wantRefused(t, "report when slow pair fell behind", ans, http.StatusGone, "conversion-stopped", "play-again")
-			stoppedPos = pos
+			stoppedPos = position
 			stopped = true
 			break
 		}
 		if ans.status != http.StatusNoContent {
-			t.Fatalf("report at %dms: %d %s", pos, ans.status, ans.body)
+			t.Fatalf("report at %dms: %d %s", position, ans.status, ans.body)
 		}
-		// The span is aged a report interval in place of the wait between a
-		// player's reports, so the judgement never waits on the machine's speed.
-		deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
 	}
 	if !stopped {
 		t.Fatal("slow pair never ended playback via reports a report interval apart")
 	}
 	// The 24 s made first still held 4 s of film at 20 s, so the pair plays on
-	// there and ends only once less than a piece is left ahead of the viewer.
+	// there and ends only once less than a piece is left ahead of the viewer and
+	// the report before it found it so.
 	if ahead := max(deploy.madeMsOf(playing.ID)-stoppedPos, 0); ahead >= 4_000 {
 		t.Errorf("ended at position %dms with %dms of film made ahead; want it spent, under 4000", stoppedPos, ahead)
 	}
@@ -421,22 +429,28 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	servertest.WaitUntil(t, "a job to find the made location slow", func() bool {
 		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'running' AND slow_cause = 'store'`) > 0
 	})
+	// The first report anchors the span at the frontier of the film made; the
+	// viewer then waits in the first piece the store has not taken, so a piece it
+	// takes meanwhile still leaves under a piece ahead.
+	deploy.stillLive(playing.ID, 0)
+	waiting := deploy.madeMsOf(playing.ID) + 2_000
 	var stoppedPos int64
 	var stopped bool
-	for pos := int64(0); pos <= 50000; pos += 10000 {
-		ans := deploy.report(deploy.credential, playing.ID, pos)
+	for pos := int64(10_000); pos <= 60_000; pos += 10_000 {
+		// The span is aged a report interval in place of the wait between a
+		// player's reports, so the judgement never waits on the machine's speed.
+		deploy.ageSpan(playing.ID)
+		position := min(pos, waiting)
+		ans := deploy.report(deploy.credential, playing.ID, position)
 		if ans.status == http.StatusGone {
 			wantRefused(t, "report when made store fell behind", ans, http.StatusGone, "conversion-stopped", "play-again")
-			stoppedPos = pos
+			stoppedPos = position
 			stopped = true
 			break
 		}
 		if ans.status != http.StatusNoContent {
-			t.Fatalf("report at %dms: %d %s", pos, ans.status, ans.body)
+			t.Fatalf("report at %dms: %d %s", position, ans.status, ans.body)
 		}
-		// The span is aged a report interval in place of the wait between a
-		// player's reports, so the judgement never waits on the machine's speed.
-		deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
 	}
 	if !stopped {
 		t.Fatal("slow made store never ended playback via reports a report interval apart")
@@ -647,7 +661,10 @@ func TestPlayResumesAtTheLastPlaceAfterAFallBehindEnd(t *testing.T) {
 	// Under a piece of film is left ahead of the viewer, so its next piece is what the viewer waits for.
 	stoppedPos := streamStart + max(deploy.madeMsOf(playing.ID)-2_000, 0)
 	// The span is aged; the report's own move from 0 records the place, as a player's would.
+	// That report finds the film spent and the playback goes on; the next ends it.
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
+	deploy.stillLive(playing.ID, stoppedPos)
+	deploy.ageSpan(playing.ID)
 	wantRefused(t, "report of a playback fallen behind", deploy.report(deploy.credential, playing.ID, stoppedPos), http.StatusGone, "conversion-stopped", "play-again")
 	before := storedSegmentNames(t, deploy.madePath())
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	playbacks "jellyscale/internal/playback"
 	"jellyscale/internal/testenv/servertest"
@@ -163,8 +164,14 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
 		t.Fatalf("%d falling-behind records with 12 s of film ahead, want still two", len(got))
 	}
-	// With the film ahead spent the next report ends the playback, and warns again.
+	// The report that finds the film ahead spent leaves the playback live and warns
+	// nothing more; the next, with nothing made since, ends it and warns again.
 	endAt := made - 2_000
+	deploy.stillLive(behind.ID, endAt)
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
+		t.Fatalf("%d falling-behind records on the report that found the film spent, want still two", len(got))
+	}
+	deploy.ageSpan(behind.ID)
 	if got := deploy.report(deploy.credential, behind.ID, endAt); got.status != http.StatusGone {
 		t.Fatalf("report at %d ms: %d %s, want the playback ended", endAt, got.status, got.body)
 	}
@@ -221,11 +228,11 @@ func TestAPlaybackThatReusesAConversionInProgressLogsIt(t *testing.T) {
 
 // A conversion that is behind when its first span qualifies — the viewer has
 // its film ahead spent, under a piece, and production is more than the slack
-// behind over that span — is warned on that very report, before the end
-// lines: the warning and the ended line name the same playback, and the end
-// still answers conversion-stopped with play-again. The span is aged in its
-// row and the worker is gone, so the first qualifying report is the ending
-// one and no earlier live report could have warned.
+// behind over that span — is warned on the report that finds the film spent,
+// which leaves the playback live, and again on the report that ends it, before
+// the end lines: the warnings and the ended line name the same playback, and the
+// end still answers conversion-stopped with play-again. The span is aged in its
+// row and the worker is gone, so no earlier live report could have warned.
 func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Slow Start (2004).mp4": sdr360(t, "plum", 120),
@@ -247,11 +254,17 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	position := streamStart + max(made-2_000, 0)
 	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
 
+	// The first report to qualify finds the film spent: it warns, and the playback goes on.
+	deploy.stillLive(playing.ID, position)
+	if got := deploy.countLog(fallingBehind); got != 1 {
+		t.Fatalf("falling-behind warnings = %d, want 1 on the report that found the film spent", got)
+	}
+	deploy.ageSpan(playing.ID)
 	wantRefused(t, "report ending a conversion behind from its first span",
 		deploy.report(deploy.credential, playing.ID, position), http.StatusGone, "conversion-stopped", "play-again")
 
-	if got := deploy.countLog(fallingBehind); got != 1 {
-		t.Errorf("falling-behind warnings = %d, want 1 on the ending report", got)
+	if got := deploy.countLog(fallingBehind); got != 2 {
+		t.Errorf("falling-behind warnings = %d, want 2: the report that found the film spent and the ending one", got)
 	}
 	var warning, ended map[string]any
 	warnedAt, fellAt, endedAt := -1, -1, -1
@@ -287,14 +300,15 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	}
 }
 
-// A conversion that stops is noticed a report interval before its end, and no
-// sooner: the report with 25 s made ahead answers 204 with no notice, the report
-// with 13 s ahead, within an interval and a piece of the film being spent, answers
-// 204 with Jellyscale-Ends-Soon: conversion-stopped, as does one 5 s further on,
-// and the report 10 s on from the first notice, with 3 s ahead, ends it with
-// conversion-stopped and play-again. The span is aged in its row and the worker
-// is gone, so nothing more is made.
-func TestAConversionFallingBehindIsNoticedAReportIntervalBeforeItEnds(t *testing.T) {
+// A conversion that stops is noticed before its end, and no sooner: the report
+// with 25 s made ahead answers 204 with no notice, the report with 13 s ahead,
+// within an interval and a piece of the film being spent, answers 204 with
+// Jellyscale-Ends-Soon: conversion-stopped, as does one 5 s further on, and the
+// report 10 s on from the first notice, with 3 s ahead, finds the film spent and
+// answers 204 with the notice still. The report a report interval after that, with
+// nothing more made, ends it with conversion-stopped and play-again. The span is
+// aged in its row and the worker is gone, so nothing more is made.
+func TestAConversionFallingBehindIsNoticedBeforeItEnds(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Slow Notice (2004).mp4": sdr360(t, "plum", 120),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
@@ -309,8 +323,14 @@ func TestAConversionFallingBehindIsNoticedAReportIntervalBeforeItEnds(t *testing
 				at-position, got.status, endsSoon(got), got.body)
 		}
 	}
-	wantRefused(t, "report a report interval after the first notice",
-		deploy.report(deploy.credential, playing.ID, position+playbacks.ReportEvery.Milliseconds()), http.StatusGone, "conversion-stopped", "play-again")
+	spent := position + playbacks.ReportEvery.Milliseconds()
+	if got := deploy.report(deploy.credential, playing.ID, spent); got.status != http.StatusNoContent || endsSoon(got) != "conversion-stopped" {
+		t.Fatalf("report a report interval after the first notice: %d %q %s, want 204 with Jellyscale-Ends-Soon: conversion-stopped",
+			got.status, endsSoon(got), got.body)
+	}
+	deploy.ageSpan(playing.ID)
+	wantRefused(t, "report a report interval after the film was found spent",
+		deploy.report(deploy.credential, playing.ID, spent), http.StatusGone, "conversion-stopped", "play-again")
 }
 
 // A conversion that catches up after a notice is noticed no more: the next
@@ -331,6 +351,45 @@ func TestARecoveredConversionClearsTheNoticeAndDoesNotEnd(t *testing.T) {
 	deploy.reportedLive(playing.ID, position)
 }
 
+// A conversion that kept up over a whole recovery window is forgiven what it lost
+// before: the span its row keeps starts again where that window began, with the
+// window's end beside it, the spent checkpoint and the warning mark are cleared,
+// and the playback goes on with no notice. The window is moved back in its row,
+// as if a minute of film had been made over a minute.
+func TestAConversionThatKeptUpOverARecoveryWindowIsForgiven(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Forgiven Tide (2004).mp4": sdr360(t, "olive", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Forgiven Tide"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 3_000)
+
+	// A minute with nothing made: the report finds the film spent and warns, and the
+	// playback goes on, with the window it closed and the film it found spent kept.
+	deploy.stillLive(playing.ID, position)
+	if got := deploy.countLog(fallingBehind); got != 1 {
+		t.Fatalf("falling-behind warnings = %d, want 1 on the report that found the film spent", got)
+	}
+	conn := servertest.Connect(t, deploy.db.Name)
+	defer conn.Close(context.Background())
+	var windowMs, spentMs *int64
+	var windowAt *time.Time
+	if err := conn.QueryRow(context.Background(),
+		`SELECT recovery_ms, recovery_at, spent_ms FROM playbacks WHERE id = $1::uuid`, playing.ID).Scan(&windowMs, &windowAt, &spentMs); err != nil {
+		t.Fatal(err)
+	}
+	if windowMs == nil || windowAt == nil || spentMs == nil {
+		t.Fatalf("the report left window %v at %v and spent %v, want both kept", windowMs, windowAt, spentMs)
+	}
+
+	deploy.sql(`UPDATE playbacks SET recovery_ms = recovery_ms - 60000, recovery_at = recovery_at - interval '1 minute' WHERE id = $1::uuid`, playing.ID)
+	deploy.reportedLive(playing.ID, position)
+	if got := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL
+			AND made_ms = $2 AND made_at = $3 AND recovery_ms = $4 AND spent_ms IS NULL AND spent_at IS NULL AND behind_warned_at IS NULL`,
+		playing.ID, *windowMs-60_000, windowAt.Add(-time.Minute), *windowMs); got != 1 {
+		t.Errorf("after the forgiving report the row does not hold the span from where the window began, its end beside it, no spent checkpoint and no warning mark")
+	}
+}
+
 // stoppedWithAhead makes the playback's film to more than the window and an
 // interval ahead, stops its conversion, starts its span with a report at 0 and
 // ages the span a minute, and returns a position with aheadMs made ahead of it.
@@ -349,6 +408,17 @@ func (deploy *rig) stoppedWithAhead(playing converted, aheadMs int64) int64 {
 	}
 	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
 	return position
+}
+
+// ageSpan ages the playback's span in its row by a report interval, every anchor
+// of it together, as the wait between two reports would. A conversion whose film
+// is spent is ended by a report that finds nothing more made a piece's time after
+// the one that found it spent.
+func (deploy *rig) ageSpan(playbackID string) {
+	deploy.t.Helper()
+	deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds',
+		recovery_at = recovery_at - interval '10 seconds', spent_at = spent_at - interval '10 seconds'
+		WHERE id = $1::uuid`, playbackID)
 }
 
 // endsSoon is the end a report's answer gives notice its playback may come to.

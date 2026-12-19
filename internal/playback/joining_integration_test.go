@@ -138,6 +138,10 @@ func TestAFallingBehindReportWaitsForJoiningCapacity(t *testing.T) {
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, joinTicks: clock}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Joining End"), "device": mp4Browser()})
 	position := deploy.stoppedWithAhead(playing, 2_000) // Under a piece ahead: the film is spent.
+	// The report that finds the film spent leaves the playback live; the one a
+	// piece's time on is the one that would end it.
+	deploy.stillLive(playing.ID, position)
+	deploy.ageSpan(playing.ID)
 
 	// A worker that registered but has not published its capacity is a real
 	// join: the end guard must read it through the plan's output version.
@@ -166,7 +170,7 @@ func TestAFallingBehindReportWaitsForJoiningCapacity(t *testing.T) {
 	}
 
 	// With no join in progress, the next spanned report ends on its own sample.
-	deploy.sql(`UPDATE playbacks SET made_at = made_at - interval '10 seconds' WHERE id = $1::uuid`, playing.ID)
+	deploy.ageSpan(playing.ID)
 	wantRefused(t, "report after the join resolved", deploy.report(deploy.credential, playing.ID, position+1000),
 		http.StatusGone, "conversion-stopped", "play-again")
 }
@@ -203,6 +207,8 @@ func TestAFallingBehindJoiningWaitEndsOnAnExpiredContext(t *testing.T) {
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, joinTicks: clock}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Joining End"), "device": mp4Browser()})
 	position := deploy.stoppedWithAhead(playing, 2_000)
+	deploy.stillLive(playing.ID, position) // Finds the film spent; the next report is the one that would end the playback.
+	deploy.ageSpan(playing.ID)
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
 
