@@ -17,5 +17,9 @@ type Peak struct {
 	Exact bool
 }
 
-// Measured says whether the file's peak is known at all.
-func (p Peak) Measured() bool { return p.Bps > 0 }
+// Measured says whether the file's peak is known at all, and holds together:
+// the picture is a part of the whole, and nothing is negative. What it does not
+// say is never stored, as a figure that is not there is not a low one.
+func (p Peak) Measured() bool {
+	return p.Bps > 0 && p.VideoBps >= 0 && p.VideoBps <= p.Bps && p.InitBytes >= 0
+}

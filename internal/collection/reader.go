@@ -28,7 +28,7 @@ const (
 
 	// readerVersion is raised when what a reading finds changes: every film an
 	// older reader concluded is then read again.
-	readerVersion = 5
+	readerVersion = 6
 )
 
 var errCrashed = errors.New("reading the film crashed")
@@ -60,6 +60,9 @@ func (reader *Reader) Run(ctx context.Context) {
 		workers.Go(func() { reader.work(ctx, general) })
 	}
 	workers.Go(func() { reader.work(ctx, checks) })
+	// A scan reads a whole film, so one reader of its own takes them, one at a
+	// time: no check or first read ever waits behind one.
+	workers.Go(func() { reader.scans(ctx) })
 	workers.Wait()
 }
 

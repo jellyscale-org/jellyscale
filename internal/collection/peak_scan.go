@@ -1,0 +1,348 @@
+package collection
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"runtime/debug"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/library"
+	"jellyscale/internal/media"
+	"jellyscale/internal/store"
+)
+
+// A scan counts every packet of a Matroska film whose peak is only a bound its
+// Cues give, which makes the peak exact. It reads the whole film from its store,
+// at the lowest priority, so it is not work for the readers that take checks and
+// first reads: one reader of its own takes the scans, one at a time, and a film
+// that is checked or read never waits behind one. A scan is never made for a
+// Play, and a film is scanned once for each reading of it.
+const (
+	// scanAttempt is as long as one scan may run: a whole film read from a store
+	// that may be slow, in the background.
+	scanAttempt = 6 * time.Hour
+	// scanAttempts is how many times a scan that fails for no reason we know of
+	// is tried before it is concluded. A store's fault is not counted.
+	scanAttempts = 3
+)
+
+type scanJob struct {
+	readingJob
+	attempts int // The scan's, this one included.
+	picture  int // The index of the film's picture stream, -1 when its reading has none.
+}
+
+// scanFromSQL is every scan that may be attempted now, with the copy it is made
+// from: one not concluded or leased, not tried too often or too lately, of a
+// reading that is read and is not being read again. $1 is the locations and $2
+// the attempts a scan has.
+const scanFromSQL = ` FROM peak_scans s JOIN readings r ON r.id = s.id CROSS JOIN LATERAL (
+		SELECT m.id, m.location, m.store_key, m.object_etag, m.content_identity, m.size, m.changes
+		FROM media_sources m WHERE m.reading_id = r.id AND ` + copyWantedSQL + `
+		LIMIT 1) AS holder
+	WHERE s.reason IS NULL AND s.worker IS NULL AND s.attempts < $2
+		AND (s.retry_at IS NULL OR s.retry_at <= clock_timestamp())
+		AND r.state = 'read' AND r.worker IS NULL`
+
+// claimedScanSQL picks the next scan: the films waiting for fewest attempts first, the
+// newest of them first, as a first read is.
+const claimedScanSQL = `SELECT holder.id::text, r.id::text, holder.location, holder.store_key, holder.object_etag,
+		holder.content_identity, holder.size, holder.changes, s.attempts,
+		COALESCE((r.tracks -> 'picture' ->> 'index')::int, -1)` + scanFromSQL + `
+	ORDER BY s.attempts, r.queued_at DESC, r.id
+	FOR UPDATE OF s SKIP LOCKED LIMIT 1`
+
+// anyScanDueSQL says whether there is anything for the scans' reader to do: a
+// lease that lapsed, or a scan that can be claimed. Its parameters are claimedScanSQL's.
+const anyScanDueSQL = `SELECT EXISTS (SELECT 1 FROM peak_scans WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp())
+	OR EXISTS (SELECT 1` + scanFromSQL + `)`
+
+// scans takes the scans one at a time until ctx ends.
+func (reader *Reader) scans(ctx context.Context) {
+	ticker := time.NewTicker(readerPoll)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		worked, err := reader.nextScan(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("taking a scan of a film from the queue failed", "error", err)
+		}
+		if worked {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+// nextScan takes one scan, if there is one, and does it. With nothing due it
+// asks that one question and no more.
+func (reader *Reader) nextScan(ctx context.Context) (bool, error) {
+	var due bool
+	if err := reader.Pool.QueryRow(ctx, anyScanDueSQL, reader.locationNames(), scanAttempts).Scan(&due); err != nil || !due {
+		return false, err
+	}
+	if err := reader.endLapsedScans(ctx); err != nil {
+		return false, err
+	}
+	job, err := reader.claimScan(ctx)
+	if err != nil || job == nil {
+		return false, err
+	}
+	reader.scan(ctx, *job)
+	return true, nil
+}
+
+// claimScan takes a scan from the queue, or nil when there is none to take. As
+// a reading's claim does, it counts the attempt and sets the next retry time, so
+// that a file that takes its worker down waits rather than being taken again at once.
+func (reader *Reader) claimScan(ctx context.Context) (*scanJob, error) {
+	var job *scanJob
+	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		var next scanJob
+		err := tx.QueryRow(ctx, claimedScanSQL, reader.locationNames(), scanAttempts).Scan(&next.sourceID, &next.readingID,
+			&next.location, &next.key, &next.etag, &next.identity, &next.size, &next.changes, &next.attempts, &next.picture)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		disagree, err := reader.Disagree(ctx, tx)
+		if err != nil || disagree {
+			return err
+		}
+		next.attempts++
+		_, err = tx.Exec(ctx, `UPDATE peak_scans SET attempts = $2, worker = $3,
+			lease_expires_at = clock_timestamp() + make_interval(secs => $4),
+			retry_at = clock_timestamp() + make_interval(secs => $5)
+			WHERE id = $1::uuid`, next.readingID, next.attempts, reader.Worker,
+			readerLease.Seconds(), retryDelay(next.attempts).Seconds())
+		job = &next
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// endLapsedScans ends each scan whose worker stopped renewing its lease without
+// a result. It is tried again at the retry time its claim set, until it has
+// been tried scanAttempts times.
+func (reader *Reader) endLapsedScans(ctx context.Context) error {
+	rows, err := reader.Pool.Query(ctx, `WITH lapsed AS (
+			SELECT id FROM peak_scans WHERE worker IS NOT NULL AND lease_expires_at < clock_timestamp()
+			FOR UPDATE SKIP LOCKED)
+		UPDATE peak_scans s SET worker = NULL, lease_expires_at = NULL,
+			reason = CASE WHEN s.attempts >= $1 THEN 'read-failed' END
+		FROM lapsed WHERE s.id = lapsed.id RETURNING s.id::text, s.reason IS NOT NULL`, scanAttempts)
+	if err != nil {
+		return err
+	}
+	var readingID string
+	var concluded bool
+	_, err = pgx.ForEachRow(rows, []any{&readingID, &concluded}, func() error {
+		if concluded {
+			slog.Warn("a film's packets could not be counted: its scan ended without a result", "reading", readingID, "reason", "read-failed")
+		}
+		return nil
+	})
+	return err
+}
+
+// scan makes one attempt at a claimed scan, and records how it ended.
+func (reader *Reader) scan(ctx context.Context, job scanJob) {
+	attempt, cancel := context.WithTimeout(ctx, scanAttempt)
+	defer cancel()
+	working, lost := context.WithCancelCause(attempt)
+	defer lost(nil)
+	go reader.keep(working, lost, "peak_scans", job.readingID)
+
+	peak, err := reader.scanFilm(working, job)
+	record := context.WithoutCancel(ctx)
+	switch {
+	case ctx.Err() != nil:
+		reader.giveBackScan(record, job, 0)
+	case errors.Is(context.Cause(working), errLeaseLost):
+		// The scan may be another worker's now.
+	case errors.Is(attempt.Err(), context.DeadlineExceeded):
+		// Another attempt would take as long: our limit, not the file's.
+		reader.endScan(record, job, "over-limit")
+	case storeReason(err) != "":
+		reader.finishScanStoreFault(record, job, storeReason(err))
+		reader.uncheckChanged(record, job.copyJob, job.etag, err)
+	case errors.Is(err, library.ErrNoPeak):
+		reader.endScan(record, job, "no-peak")
+	case err != nil:
+		reason, limit := readingFailure(err)
+		if retriedOnItsOwn(reason, limit) && job.attempts < scanAttempts {
+			reason = ""
+		}
+		reader.endScan(record, job, reason)
+	default:
+		reader.finishScanned(record, job, peak)
+	}
+}
+
+// scanFilm counts the claimed copy's packets. A crash in our own parsing of
+// what the tool lists fails the attempt, not the worker.
+func (reader *Reader) scanFilm(ctx context.Context, job scanJob) (peak media.Peak, err error) {
+	defer func() {
+		if crashed := recover(); crashed != nil {
+			slog.Error("scanning a film crashed", "location", job.location, "reading", job.readingID,
+				"crash", crashed, "stack", string(debug.Stack()))
+			err = errCrashed
+		}
+	}()
+	object := store.Object{Key: job.key, Size: job.size, ETag: job.etag}
+	peak, err = library.ScanPeak(ctx, reader.films(job.location), object, job.picture)
+	if err == nil && !peak.Measured() {
+		err = library.ErrNoPeak
+	}
+	return peak, err
+}
+
+// commitScan records the end of a scan in one transaction, if the scan may still
+// commit: it holds its lease, and the copy is the one it started from, with
+// nothing seen of it since. An overtaken scan only gives up its lease. A commit
+// the database refuses ends the scan as a fault of our own, recorded against
+// nothing.
+func (reader *Reader) commitScan(ctx context.Context, job scanJob, record func(context.Context, pgx.Tx, heldReading) error) {
+	giveBack := ctx
+	ctx, cancel := context.WithTimeout(ctx, recordBound)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, reader.Pool, func(tx pgx.Tx) error {
+		// The order a reading's commit locks in: the copies, the reading, then
+		// its scan.
+		if _, err := tx.Exec(ctx, "SELECT id FROM media_sources WHERE reading_id = $1::uuid ORDER BY id FOR UPDATE", job.readingID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SELECT id FROM readings WHERE id = $1::uuid FOR UPDATE", job.readingID); err != nil {
+			return err
+		}
+		var leased bool
+		err := tx.QueryRow(ctx, `SELECT COALESCE(worker = $2 AND lease_expires_at > clock_timestamp(), false)
+			FROM peak_scans WHERE id = $1::uuid FOR UPDATE`, job.readingID, reader.Worker).Scan(&leased)
+		// A reading read again without a peak has no scan left to end.
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !leased {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var held heldReading
+		err = tx.QueryRow(ctx, `SELECT COALESCE(reason, ''), attempts FROM media_sources
+			WHERE id = $1::uuid AND reading_id = $2::uuid AND object_etag = $3 AND content_identity = $4 AND changes = $5`,
+			job.sourceID, job.readingID, job.etag, job.identity, job.changes).Scan(&held.copyReason, &held.copyAttempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dropOvertakenScan(ctx, tx, job)
+		}
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, held)
+	})
+	if err != nil {
+		slog.Warn("recording the end of a film's scan failed", "location", job.location, "reading", job.readingID, "error", err)
+		reader.giveBackScan(giveBack, job, readerRetry)
+	}
+}
+
+// dropOvertakenScan gives up the lease of a scan that must not commit, as it
+// read a file that has changed. The scan is not counted, and is due as soon as a
+// copy of the reading can be read.
+func dropOvertakenScan(ctx context.Context, tx pgx.Tx, job scanJob) error {
+	_, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1, retry_at = clock_timestamp(),
+		worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.readingID)
+	return err
+}
+
+// finishScanned makes the reading's peak the one counted from its packets.
+func (reader *Reader) finishScanned(ctx context.Context, job scanJob, peak media.Peak) {
+	reader.commitScan(ctx, job, func(ctx context.Context, tx pgx.Tx, _ heldReading) error {
+		if err := makeExact(ctx, tx, job, peak); err != nil {
+			return err
+		}
+		if err := dropScan(ctx, tx, job.readingID); err != nil {
+			return err
+		}
+		return clearCopyFault(ctx, tx, job.readingJob)
+	})
+}
+
+// makeExact replaces the bound a reading holds with the peak counted from its
+// packets, which keeps the init bytes the bound came with. A reading with no
+// bound has nothing to replace.
+func makeExact(ctx context.Context, tx pgx.Tx, job scanJob, peak media.Peak) error {
+	var bound, boundVideo int64
+	err := tx.QueryRow(ctx, "SELECT peak_bps, video_peak_bps FROM readings WHERE id = $1::uuid AND peak_exact = false",
+		job.readingID).Scan(&bound, &boundVideo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The Cues' bound is never under the packets' peak. One that is means a
+	// viewer may already have been given a film heavier than their cap.
+	if peak.Bps > bound || peak.VideoBps > boundVideo {
+		slog.Warn("a film's peak counted from its packets is above the bound its Cues gave", "location", job.location,
+			"reading", job.readingID, "bound", bound, "counted", peak.Bps, "videoBound", boundVideo, "videoCounted", peak.VideoBps)
+	}
+	_, err = tx.Exec(ctx, `UPDATE readings SET peak_bps = $2, video_peak_bps = $3, peak_exact = true
+		WHERE id = $1::uuid`, job.readingID, peak.Bps, peak.VideoBps)
+	if err == nil {
+		slog.Info("a film's peak was counted from its packets", "location", job.location, "reading", job.readingID,
+			"bound", bound, "counted", peak.Bps)
+	}
+	return err
+}
+
+// endScan ends a scan that counted nothing. With a reason, it is concluded, and
+// is not tried again until the film is read again; without one, it is tried
+// again at the retry time its claim set.
+func (reader *Reader) endScan(ctx context.Context, job scanJob, reason string) {
+	reader.commitScan(ctx, job, func(ctx context.Context, tx pgx.Tx, _ heldReading) error {
+		_, err := tx.Exec(ctx, `UPDATE peak_scans SET reason = NULLIF($2, ''), worker = NULL, lease_expires_at = NULL
+			WHERE id = $1::uuid`, job.readingID, reason)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			slog.Warn("a film's packets could not be counted", "location", job.location, "reading", job.readingID, "reason", reason)
+		}
+		return clearCopyFault(ctx, tx, job.readingJob)
+	})
+}
+
+// finishScanStoreFault records a store's fault on the copy it would not give,
+// never on the film or its scan: the scan is due for its other copies at once
+// and is not counted, and this copy waits for its own retry time.
+func (reader *Reader) finishScanStoreFault(ctx context.Context, job scanJob, reason string) {
+	reader.commitScan(ctx, job, func(ctx context.Context, tx pgx.Tx, held heldReading) error {
+		_, err := tx.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1, retry_at = clock_timestamp(),
+			worker = NULL, lease_expires_at = NULL WHERE id = $1::uuid`, job.readingID)
+		if err != nil {
+			return err
+		}
+		return faultCopy(ctx, tx, job.readingJob, held, reason)
+	})
+}
+
+// giveBackScan gives up a scan's lease without counting the attempt, for one a
+// stopping worker cut short or a fault of our own ended. The scan is due after wait.
+func (reader *Reader) giveBackScan(ctx context.Context, job scanJob, wait time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, recordBound)
+	defer cancel()
+	_, err := reader.Pool.Exec(ctx, `UPDATE peak_scans SET attempts = attempts - 1,
+		retry_at = clock_timestamp() + make_interval(secs => $3), worker = NULL, lease_expires_at = NULL
+		WHERE id = $1::uuid AND worker = $2`, job.readingID, reader.Worker, wait.Seconds())
+	if err != nil {
+		slog.Warn("giving back a film's scan failed", "location", job.location, "reading", job.readingID, "error", err)
+	}
+}
