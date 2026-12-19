@@ -349,6 +349,45 @@ func TestAnEntryStartsWhereAndLastsAsLongAsWhatPlayStarts(t *testing.T) {
 	}
 }
 
+// An entry lasts as long as the version Play starts: for a device that shows
+// HDR, a smaller HDR picture before a larger SDR one, though the two differ in
+// length.
+func TestAnEntryLastsAsLongAsTheHDRVersionPlayStartsBeforeALargerPicture(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Glow Tide (2004) - 720p.mp4": sixChannel(t, ".mp4", "gray", 720),
+		"Glow Tide (2004) - 360p.mp4": hdr360(t, "olive", 2),
+	})
+	mine, glow := deploy.credential, deploy.filmID("Glow Tide")
+	var hdr, larger int64
+	for _, each := range deploy.versions(glow) {
+		if each.Picture != nil && each.Picture.Height == 360 {
+			hdr = each.LengthMs
+		} else {
+			larger = each.LengthMs
+		}
+	}
+	if hdr == 0 || hdr == larger {
+		t.Fatalf("the HDR version is %d ms long and the larger one %d ms; this check needs two lengths", hdr, larger)
+	}
+
+	var watching startedAt
+	deploy.decode(deploy.play(mine, map[string]any{"titleId": glow, "startMs": 0, "device": hdrBrowser()}),
+		http.StatusCreated, &watching)
+	if watching.LengthMs != hdr {
+		t.Fatalf("Play starts a version %d ms long, and this check needs the HDR one's %d ms", watching.LengthMs, hdr)
+	}
+	deploy.reached(mine, watching.ID, watching.FileStartMs+1500)
+	deploy.end(mine, watching.ID)
+
+	entries := deploy.wantContinuing("after a watch", mine, "Glow Tide@1500")
+	if len(entries) != 1 || entries[0].LengthMs == nil {
+		t.Fatal("the entry has no lengthMs, and Play starts a version of known length")
+	}
+	if got := *entries[0].LengthMs; got != hdr {
+		t.Errorf("lengthMs %d, and Play starts the HDR version, %d ms long", got, hdr)
+	}
+}
+
 // A show is listed at the regular episode after the last one watched to its
 // end, into the next season, also once the episodes watched are gone. Specials
 // never move it: one stopped part-way is listed on its own.
