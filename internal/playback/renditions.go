@@ -129,11 +129,14 @@ func findRendition(renditions []Rendition, id string) *Rendition {
 	return &renditions[at]
 }
 
-// renditionFitsCap says whether the rendition's delivered picture ceiling fits
-// inside the cap's box: the ceiling is six bits per pixel per second, so it
-// fits exactly when the picture's pixel count does.
-func renditionFitsCap(chosen Rendition, capWidth, capHeight int) bool {
-	return int64(chosen.Picture.Width)*int64(chosen.Picture.Height) <= int64(capWidth)*int64(capHeight)
+// renditionFitsCap says whether the cap holds the rendition by its own ceiling:
+// six bits per pixel per second of the picture it delivers, with the converted
+// sound beside it and the cap's headroom above both. It is not the cap's box
+// that counts: a film wider than it is tall delivers less than the box it fills
+// the width of.
+func renditionFitsCap(chosen Rendition, maxBitrate int64) bool {
+	ceiling := int64(chosen.Picture.Width)*int64(chosen.Picture.Height)*6 + convertedAudioBitrate
+	return spec.CapHolds(maxBitrate, ceiling)
 }
 
 // reencodeBoxes are the boxes this device's H.264 High SDR entries can be
