@@ -56,6 +56,14 @@ type Options struct {
 	// OfTranscode says the tool is a step of a transcode job (the audio grid, a probe of a segment), not an extraction
 	// the worker makes beside its jobs, so that Extracting does not count it.
 	OfTranscode bool
+	// Uncounted says the run is one that takes hours (a whole film read for its packets), which only ever takes what the
+	// jobs beside it leave, so that Extracting does not count it: counted, it would leave no moment in which a
+	// transcode's speed could be measured for as long as the worker has films to read.
+	Uncounted bool
+	// Stdout, when set, is given the tool's standard output as it is written, to read output of any length: none of it
+	// is kept in the Result, and the output bound does not apply to it. A write that fails ends the tool, and Run
+	// returns that error.
+	Stdout io.Writer
 }
 
 // extractions counts the runs of tools that are the worker's own work beside its transcodes (a subtitle, a chapter
@@ -197,7 +205,7 @@ func Start(cmd *exec.Cmd) error {
 func Run(ctx context.Context, tool string, args []string, o Options) (Result, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	if !o.OfTranscode {
+	if !o.OfTranscode && !o.Uncounted {
 		extractions.Add(1)
 		defer func() {
 			endedAt.Store(time.Now().UnixNano())
@@ -211,6 +219,10 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 	cmd.Dir, cmd.Stdin, cmd.WaitDelay = o.Dir, o.Stdin, o.WaitDelay
 	captured := &outputCapture{flooded: func() { cancel(ErrOutput) }}
 	cmd.Stdout = outputWriter{capture: captured}
+	var sunk sinkFailure
+	if o.Stdout != nil {
+		cmd.Stdout = &sink{to: o.Stdout, failed: &sunk, end: cancel}
+	}
 	cmd.Stderr = outputWriter{capture: captured, stderr: true}
 	err := Start(cmd)
 	if err == nil {
@@ -233,6 +245,10 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 	if err != nil && errors.Is(context.Cause(ctx), ErrStalled) {
 		err = ErrStalled
 	}
+	// The write that failed is why the tool was ended, whatever it died of.
+	if failed := sunk.get(); failed != nil {
+		err = failed
+	}
 	res, outputExceeded := captured.finish()
 	if outputExceeded {
 		err = errors.Join(err, ErrOutput)
@@ -242,6 +258,43 @@ func Run(ctx context.Context, tool string, args []string, o Options) (Result, er
 		return res, &Error{Err: err, Output: text, cut: ctx.Err() != nil}
 	}
 	return res, nil
+}
+
+// sink gives a tool's standard output to Options.Stdout, and ends the tool at the first write that fails: left to
+// run, it would block on a pipe nobody reads, and would be killed only when its own bound ended it.
+type sink struct {
+	to     io.Writer
+	failed *sinkFailure
+	end    context.CancelCauseFunc
+}
+
+func (s *sink) Write(data []byte) (int, error) {
+	n, err := s.to.Write(data)
+	if err != nil {
+		s.failed.set(err)
+		s.end(err)
+	}
+	return n, err
+}
+
+// sinkFailure is the first error a sink gave, which the goroutine copying the tool's output sets and Run reads.
+type sinkFailure struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (f *sinkFailure) set(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err == nil {
+		f.err = err
+	}
+}
+
+func (f *sinkFailure) get() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
 }
 
 // outputCapture drains a flooded tool without holding its discarded output, so
