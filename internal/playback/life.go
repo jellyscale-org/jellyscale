@@ -112,6 +112,9 @@ type reportOutcome struct {
 // the row is read, so a report cannot refresh a playback a Play is counting or
 // evicting. The clock is read after the lock too: now() is the transaction's
 // start, which can be before a lock wait and would move reported_at backwards.
+// A report is never timed before the ask held it read (held_at): one noted after
+// the clock was read, while the row was waited for, is consumed by this report
+// and not read again by the next.
 // On the first pass a sample that fell behind returns a hold and writes nothing,
 // so the bounded wait runs between transactions, not inside either one.
 // A playback that is no longer live (already ended or past the silence limit)
@@ -209,7 +212,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	// moved_at is taken at the row write, after the row lock: a move that
 	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
-			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
+			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN GREATEST($9::timestamptz, held_at) ELSE reported_at END,
 			reported_position_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $2 ELSE reported_position_ms END,
 			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
 			paused = CASE WHEN `+liveAtSQL(9, 8)+` THEN $10 ELSE paused END,
@@ -221,13 +224,10 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
 			ended_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN $9::timestamptz
 				WHEN `+liveAtSQL(9, 8)+` THEN NULL
-				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END,
-			behind_flagged_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $11 THEN $9::timestamptz
-				WHEN `+liveAtSQL(9, 8)+` THEN NULL
-				ELSE behind_flagged_at END
+				ELSE COALESCE(ended_at, `+silentEndSQL(8)+`) END
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
-		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock, paused, out.behind != nil).Scan(&live, &because, &move.At)
+		playbackID, positionMs, moved, sample.madeMs, sample.at, sample.write, fellBehind, service.silenceMs(), clock, paused).Scan(&live, &because, &move.At)
 	if err != nil {
 		return out, err
 	}

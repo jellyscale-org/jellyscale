@@ -24,7 +24,7 @@ import (
 
 const (
 	fellBehindEnded = "a conversion fell behind real time and its playback ended"
-	askHeldLate     = "a segment ask was held more than 4 s after the report that warned of a fall behind or ended its playback"
+	askHeldLate     = "a segment ask was held more than 4 s after the report that warned of a fall behind"
 )
 
 // Two workers each paced at 0.8x real time make a film that a player taking it
@@ -34,18 +34,19 @@ const (
 // any ask was held says none was; the reports made while the player waits say
 // one was. The warning and the end carry that on their log lines beside the film
 // ahead, and every judged report is counted on the api's /metrics by the film
-// ahead it found and whether an ask was held. An ask still held more than 4 s
-// after the report that warned is counted once, by the stream replica, and
-// logged. The warning is answered 204 and the end 410 conversion-stopped as
-// ever: measuring changes neither.
+// ahead it found and whether an ask was held. An ask held more than 4 s after
+// the report that warned, though the player's asks end at the 7 s hold and are
+// asked again, and though a report repeating the warning comes between, is
+// counted once, by the stream replica, and logged. The warning is answered 204
+// and the end 410 conversion-stopped as ever: measuring changes neither.
 func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Held Tide (2004).mp4": hdr360(t, "navy", 80)},
 		withMetrics(),
-		withOptions(rigOptions{workerCores: 1.65, ffmpegRate: "0.8", segmentHold: time.Minute}))
+		withOptions(rigOptions{workerCores: 1.65, ffmpegRate: "0.8", segmentHold: playbacks.Hold}))
 	deploy.anotherWorker(workerOptions{cores: 1.65, ffmpegRate: "0.8"})
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Held Tide"), "device": mp4Browser()})
 	streamStart := *playing.StreamStartMs
-	heldLateBefore := heldLate(t, "warned")
+	heldLateBefore := heldLate(t)
 
 	// No ask has been held yet.
 	deploy.reportedLive(playing.ID, streamStart)
@@ -80,11 +81,17 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 	if got := deploy.report(deploy.credential, playing.ID, streamStart); got.status != http.StatusNoContent {
 		t.Fatalf("the warning report: %d %s, want 204", got.status, got.body)
 	}
+	// The stall goes on, so the next report finds the warning given and warns no
+	// more. It must not forget the warning, which asks still to be held are late after.
+	if got := deploy.report(deploy.credential, playing.ID, streamStart); got.status != http.StatusNoContent {
+		t.Fatalf("the report repeating the warning: %d %s, want 204", got.status, got.body)
+	}
 
-	// The ask is still held more than 4 s after that report: the stream replica
-	// counts it, once, and logs it.
+	// An ask is held more than 4 s after the warning, in one of the player's asks
+	// that the 7 s hold ends and the player asks again: the stream replica counts
+	// it, once, and logs it.
 	servertest.WaitUntil(t, "an ask counted as held more than 4 s after the warning", func() bool {
-		return heldLate(t, "warned") > heldLateBefore && len(deploy.recordsFor(askHeldLate, playing.ID)) > 0
+		return heldLate(t) > heldLateBefore && len(deploy.recordsFor(askHeldLate, playing.ID)) > 0
 	})
 
 	// Less than the window is made ahead of the viewer after a minute with nothing
@@ -117,29 +124,54 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 	}
 
 	late := deploy.recordsFor(askHeldLate, playing.ID)
-	if len(late) != 1 || late[0]["event"] != "warned" {
-		t.Errorf("late-hold records %v, want one, of the warning", late)
+	if len(late) != 1 {
+		t.Errorf("late-hold records %v, want one", late)
+	} else if held, _ := late[0]["held_s"].(float64); held <= 4 {
+		t.Errorf("the late-hold record %v, want an ask held more than 4 s", late[0])
 	}
-	if got := heldLate(t, "warned") - heldLateBefore; got != 1 {
+	if got := heldLate(t) - heldLateBefore; got != 1 {
 		t.Errorf("asks counted held more than 4 s after a warning: %v, want 1", got)
 	}
 
 	// Every judged report is counted: the first with no ask held, the anchoring
-	// report with one, the warning and the end.
+	// report with one, the report repeating the warning (whether an ask was held
+	// in the instant between it and the warning is not fixed), the warning and
+	// the end.
 	body := deploy.apiMetrics()
-	counted := map[string]float64{"ok/false": 1, "ok/true": 1, "warned/true": 1, "ended/true": 1}
-	for _, event := range []string{"ok", "warned", "ended"} {
-		for _, held := range []string{"false", "true"} {
-			name := fmt.Sprintf(`jellyscale_playback_report_film_ahead_seconds_count{event=%q,held=%q}`, event, held)
-			if got := series(t, body, name); got != counted[event+"/"+held] {
-				t.Errorf("%s = %v, want %v", name, got, counted[event+"/"+held])
-			}
+	count := func(event, held string) float64 {
+		return series(t, body, fmt.Sprintf(`jellyscale_playback_report_film_ahead_seconds_count{event=%q,held=%q}`, event, held))
+	}
+	if notHeld, held := count("ok", "false"), count("ok", "true"); notHeld < 1 || held < 1 || notHeld+held != 3 {
+		t.Errorf("reports that brought nothing: %v with no ask held and %v with one, want three, at least one of each", notHeld, held)
+	}
+	for _, event := range []string{"warned", "ended"} {
+		if notHeld, held := count(event, "false"), count(event, "true"); notHeld != 0 || held != 1 {
+			t.Errorf("reports that brought %s: %v with no ask held and %v with one, want one, with one", event, notHeld, held)
 		}
 	}
 	warned := series(t, body, `jellyscale_playback_report_film_ahead_seconds_sum{event="warned",held="true"}`)
 	ending := series(t, body, `jellyscale_playback_report_film_ahead_seconds_sum{event="ended",held="true"}`)
 	if warned < 20 || ending != 12 {
 		t.Errorf("the film ahead summed %v s over the warning and %v s over the end, want at least 20 and 12", warned, ending)
+	}
+}
+
+// An ask for a copy of the film's own picture that waits is noted nowhere: no
+// report judges a copy, so a note would only write to the playback's row for
+// nothing. A copy reads its film at five times its speed and this film has a
+// keyframe every 12 s, so its first piece takes 2.3 s at least to be made, longer
+// than the second after which an ask counts as held.
+func TestAnAskThatWaitsForACopyIsNotNotedAsHeld(t *testing.T) {
+	film := made(t, ".mkv", "-f", "lavfi", "-i", "color=c=maroon:size=320x180:rate=24:duration=30",
+		"-f", "lavfi", "-i", "sine=duration=30", "-ac", "6", "-c:a", "ac3",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "288", "-keyint_min", "288", "-sc_threshold", "0")
+	deploy := started(t, map[string][]byte{"Slow Tide (2004).mkv": film})
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Tide"), "device": mp4Browser()})
+	if got := deploy.segment(playing, deploy.segmentNames(playing)[1]); got.status != http.StatusOK {
+		t.Fatalf("the first piece: %d %s", got.status, got.body)
+	}
+	if got := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND held_at IS NOT NULL`, playing.ID); got != 0 {
+		t.Error("an ask for a copy that waited for its piece left a time on its playback, want none")
 	}
 }
 
@@ -167,13 +199,13 @@ func (deploy *rig) apiMetrics() string {
 	return string(got.Body)
 }
 
-// heldLate is the count of asks held more than 4 s after a report of the event,
+// heldLate is the count of asks held more than 4 s after the report that warned,
 // as the roles running in this process serve it.
-func heldLate(t *testing.T, event string) float64 {
+func heldLate(t *testing.T) float64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	metrics.Handler(playbacks.Collectors(nil, playbacks.Silence)...).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	return series(t, recorder.Body.String(), fmt.Sprintf(`jellyscale_playback_held_after_report_total{event=%q}`, event))
+	return series(t, recorder.Body.String(), "jellyscale_playback_held_after_warning_total")
 }
 
 // series is the value of one series of a /metrics body, 0 while it has none.
@@ -260,22 +292,43 @@ func (deploy *rig) startPlayer(playing converted, names []string) *player {
 	return taking
 }
 
-// take asks for one piece and reads it whole.
+// take asks for one piece and reads it whole. A piece answered unavailable is
+// asked for again after the seconds the answer says to wait, as a player does.
 func take(ctx context.Context, address string) error {
+	for {
+		wait, err := takeOnce(ctx, address)
+		if err != nil || wait == 0 {
+			return err
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// takeOnce asks once, and says how long to wait before asking again when the
+// answer is unavailable.
+func takeOnce(ctx context.Context, address string) (wait time.Duration, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	response, err := appClient.Do(request)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer response.Body.Close()
 	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		return err
+		return 0, err
 	}
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s answered %d", address, response.StatusCode)
+	switch response.StatusCode {
+	case http.StatusOK:
+		return 0, nil
+	case http.StatusServiceUnavailable:
+		seconds, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+		return time.Duration(max(1, seconds)) * time.Second, nil
 	}
-	return nil
+	return 0, fmt.Errorf("%s answered %d", address, response.StatusCode)
 }

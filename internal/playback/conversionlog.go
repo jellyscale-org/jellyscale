@@ -72,14 +72,19 @@ type behindNotice struct {
 // the mark, so falling behind afresh warns again. Under the window ahead it
 // warns on the ending report whatever the mark says. Nil when this report is
 // not one.
+//
+// The warning also flags the playback with the report's clock, for the
+// operator's count of asks held after it. The flag goes with the mark, or sooner
+// when an ask is counted, so a stall is counted once however many reports it
+// outlasts.
 func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID string, sample madeSample, warned *time.Time) *behindNotice {
 	if !sample.valid || !sample.spanned {
 		return nil
 	}
 	if sample.shortfallMs <= madeSlackMs {
 		if warned != nil {
-			// Recovered: the next stall warns afresh.
-			if _, err := tx.Exec(ctx, `UPDATE playbacks SET behind_warned_at = NULL WHERE id = $1::uuid`, playbackID); err != nil {
+			// Recovered: the next stall warns afresh, and is flagged afresh.
+			if _, err := tx.Exec(ctx, `UPDATE playbacks SET behind_warned_at = NULL, behind_flagged_at = NULL WHERE id = $1::uuid`, playbackID); err != nil {
 				slog.Warn("clearing a playback's falling-behind warning mark failed; it may not warn afresh", "error", err)
 			}
 		}
@@ -89,7 +94,7 @@ func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID
 		if warned != nil {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE playbacks SET behind_warned_at = now() WHERE id = $1::uuid`, playbackID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE playbacks SET behind_warned_at = now(), behind_flagged_at = $2::timestamptz WHERE id = $1::uuid`, playbackID, sample.at); err != nil {
 			slog.Warn("marking a playback's falling-behind warning failed; it may warn again", "error", err)
 		}
 	}
