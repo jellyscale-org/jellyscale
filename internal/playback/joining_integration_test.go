@@ -137,7 +137,7 @@ func TestAFallingBehindReportWaitsForJoiningCapacity(t *testing.T) {
 		"Joining End (2004).mp4": sdr360(t, "plum", 120),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, joinTicks: clock}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Joining End"), "device": mp4Browser()})
-	position := deploy.stoppedWithAhead(playing, 15_000)
+	position := deploy.stoppedWithAhead(playing, 2_000) // Under a piece ahead: the film is spent.
 
 	// A worker that registered but has not published its capacity is a real
 	// join: the end guard must read it through the plan's output version.
@@ -202,7 +202,7 @@ func TestAFallingBehindJoiningWaitEndsOnAnExpiredContext(t *testing.T) {
 		"Joining End (2004).mp4": sdr360(t, "plum", 120),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, joinTicks: clock}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Joining End"), "device": mp4Browser()})
-	position := deploy.stoppedWithAhead(playing, 15_000)
+	position := deploy.stoppedWithAhead(playing, 2_000)
 	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
 		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
 

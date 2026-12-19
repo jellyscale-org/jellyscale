@@ -54,7 +54,8 @@ const (
 // never logs falling behind. A conversion that stops making film logs falling
 // behind on the first live report it is behind on, no more while film stays
 // buffered ahead of the viewer, once more after a recovery and falling behind
-// afresh, and once more on the report that ends it.
+// afresh, and once more on the report that ends it, which comes only once the
+// film made ahead is spent: a viewer with film ahead plays on.
 // No record holds a credential, a link's secret, or who watched.
 func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy := started(t, map[string][]byte{
@@ -156,8 +157,14 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
 		t.Fatalf("%d falling-behind records after falling behind afresh, want two", len(got))
 	}
-	// Under the window ahead the next report ends the playback, and warns again.
-	endAt := made - 12_000
+	// Film made ahead keeps the playback going, however far behind the conversion
+	// is: no warning is repeated while it does.
+	deploy.stillLive(behind.ID, made-12_000)
+	if got := deploy.recordsFor(fallingBehind, behind.ID); len(got) != 2 {
+		t.Fatalf("%d falling-behind records with 12 s of film ahead, want still two", len(got))
+	}
+	// With the film ahead spent the next report ends the playback, and warns again.
+	endAt := made - 2_000
 	if got := deploy.report(deploy.credential, behind.ID, endAt); got.status != http.StatusGone {
 		t.Fatalf("report at %d ms: %d %s, want the playback ended", endAt, got.status, got.body)
 	}
@@ -213,7 +220,7 @@ func TestAPlaybackThatReusesAConversionInProgressLogsIt(t *testing.T) {
 }
 
 // A conversion that is behind when its first span qualifies — the viewer has
-// less than the window made ahead and production is more than the slack
+// its film ahead spent, under a piece, and production is more than the slack
 // behind over that span — is warned on that very report, before the end
 // lines: the warning and the ended line name the same playback, and the end
 // still answers conversion-stopped with play-again. The span is aged in its
@@ -237,7 +244,7 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	if playing.StreamStartMs != nil {
 		streamStart = *playing.StreamStartMs
 	}
-	position := streamStart + max(made-4_000, 0)
+	position := streamStart + max(made-2_000, 0)
 	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, position)
 
 	wantRefused(t, "report ending a conversion behind from its first span",
@@ -280,12 +287,13 @@ func TestAConversionBehindFromItsFirstReportIsWarnedBeforeItEnds(t *testing.T) {
 	}
 }
 
-// A conversion that stops with more than the window made ahead is noticed a
-// report interval before its end: the report with 25 s made ahead answers 204
-// with Jellyscale-Ends-Soon: conversion-stopped, as does one 5 s further on, and
-// the report 10 s on from the first notice, with 15 s ahead, ends it with
-// conversion-stopped and play-again. The span is aged in its row and the
-// worker is gone, so nothing more is made.
+// A conversion that stops is noticed a report interval before its end, and no
+// sooner: the report with 25 s made ahead answers 204 with no notice, the report
+// with 13 s ahead, within an interval and a piece of the film being spent, answers
+// 204 with Jellyscale-Ends-Soon: conversion-stopped, as does one 5 s further on,
+// and the report 10 s on from the first notice, with 3 s ahead, ends it with
+// conversion-stopped and play-again. The span is aged in its row and the worker
+// is gone, so nothing more is made.
 func TestAConversionFallingBehindIsNoticedAReportIntervalBeforeItEnds(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Slow Notice (2004).mp4": sdr360(t, "plum", 120),
@@ -293,6 +301,8 @@ func TestAConversionFallingBehindIsNoticedAReportIntervalBeforeItEnds(t *testing
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Slow Notice"), "device": mp4Browser()})
 	position := deploy.stoppedWithAhead(playing, 25_000)
 
+	deploy.reportedLive(playing.ID, position)
+	position += 12_000
 	for _, at := range []int64{position, position + 5_000} {
 		if got := deploy.report(deploy.credential, playing.ID, at); got.status != http.StatusNoContent || endsSoon(got) != "conversion-stopped" {
 			t.Fatalf("report %d ms after the first notice: %d %q %s, want 204 with Jellyscale-Ends-Soon: conversion-stopped",
@@ -312,7 +322,7 @@ func TestARecoveredConversionClearsTheNoticeAndDoesNotEnd(t *testing.T) {
 		"Caught Up (2004).mp4": sdr360(t, "olive", 120),
 	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Caught Up"), "device": mp4Browser()})
-	position := deploy.stoppedWithAhead(playing, 25_000)
+	position := deploy.stoppedWithAhead(playing, 13_000)
 	if got := deploy.report(deploy.credential, playing.ID, position); endsSoon(got) != "conversion-stopped" {
 		t.Fatalf("report behind: %d %q %s, want a notice", got.status, endsSoon(got), got.body)
 	}

@@ -74,8 +74,8 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 	deploy.reportedLive(playing.ID, streamStart)
 
 	// The span is aged as the wait between a player's reports would, after an
-	// ask was noted held since the report that anchored it. More than the window
-	// is made ahead, so the report warns and the playback goes on.
+	// ask was noted held since the report that anchored it. Film is made ahead,
+	// so the report warns and the playback goes on.
 	servertest.WaitUntil(t, "an ask held after the anchoring report", func() bool { return deploy.heldSinceReport(playing.ID) })
 	deploy.sql(`UPDATE playbacks SET made_at = now() - interval '30 seconds' WHERE id = $1::uuid`, playing.ID)
 	if got := deploy.report(deploy.credential, playing.ID, streamStart); got.status != http.StatusNoContent {
@@ -94,9 +94,9 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 		return heldLate(t) > heldLateBefore && len(deploy.recordsFor(askHeldLate, playing.ID)) > 0
 	})
 
-	// Less than the window is made ahead of the viewer after a minute with nothing
+	// Under a piece is made ahead of the viewer after a minute with nothing
 	// made: the next report ends the playback.
-	end := streamStart + deploy.madeMsOf(playing.ID) - 12_000
+	end := streamStart + deploy.madeMsOf(playing.ID) - 2_000
 	deploy.sql(`UPDATE playbacks SET position_ms = $2, reported_position_ms = $2, made_at = now() - interval '1 minute' WHERE id = $1::uuid`, playing.ID, end)
 	wantRefused(t, "the report that ends the playback", deploy.report(deploy.credential, playing.ID, end),
 		http.StatusGone, "conversion-stopped", "play-again")
@@ -114,12 +114,12 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 			t.Errorf("the %s line %v, want held true: an ask was held when it was made", what, line)
 		}
 	}
-	if ahead, _ := warnings[0]["film_ahead_s"].(float64); ahead < 20 {
-		t.Errorf("the warning line %v, want at least the 20 s window of film ahead", warnings[0])
+	if ahead, _ := warnings[0]["film_ahead_s"].(float64); ahead < 4 {
+		t.Errorf("the warning line %v, want a piece or more of film ahead", warnings[0])
 	}
 	for what, line := range map[string]map[string]any{"ending warning": warnings[1], "end": ended} {
-		if ahead, _ := line["film_ahead_s"].(float64); ahead != 12 {
-			t.Errorf("the %s line %v, want 12 s of film ahead", what, line)
+		if ahead, _ := line["film_ahead_s"].(float64); ahead != 2 {
+			t.Errorf("the %s line %v, want 2 s of film ahead", what, line)
 		}
 	}
 
@@ -151,8 +151,8 @@ func TestAHeldAskIsMeasuredAgainstTheReportsThatWarnAndEnd(t *testing.T) {
 	}
 	warned := series(t, body, `jellyscale_playback_report_film_ahead_seconds_sum{event="warned",held="true"}`)
 	ending := series(t, body, `jellyscale_playback_report_film_ahead_seconds_sum{event="ended",held="true"}`)
-	if warned < 20 || ending != 12 {
-		t.Errorf("the film ahead summed %v s over the warning and %v s over the end, want at least 20 and 12", warned, ending)
+	if warned < 4 || ending != 2 {
+		t.Errorf("the film ahead summed %v s over the warning and %v s over the end, want at least 4 and 2", warned, ending)
 	}
 }
 

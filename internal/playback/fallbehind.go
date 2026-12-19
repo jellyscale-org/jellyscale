@@ -13,14 +13,19 @@ import (
 )
 
 // fallBehindWindow is 20 s of film: the 10 s report interval, the 7 s hold and
-// a margin. A film ahead under it, making more than three pieces short of real
-// time over at least it, ends its playback before the picture freezes.
+// a margin. It is the shortest span production is judged over, the film ahead
+// that lets a healthy span start afresh, and the seek that starts a new one.
 const fallBehindWindow = 20 * time.Second
 
 // madeSlackMs is the quantisation slack: three 4 s pieces cover whole-segment
 // boundaries, an in-flight upload and a shared pair's chunk sawtooth so a film
 // keeping up at real time is never ended as fallen behind.
 const madeSlackMs = 3 * spec.SegmentSeconds * 1000
+
+// filmSpentMs is the film ahead under which the made film is spent: not a whole
+// piece is made beyond the one playing, so the next piece is what the viewer
+// waits for. Only a viewer this near a wait can be ended.
+const filmSpentMs = spec.SegmentSeconds * 1000
 
 // madeSample is what one report found of a re-encode: how much film is stored
 // ahead of the reported position, and whether the film as a whole kept up over
@@ -60,7 +65,8 @@ const (
 //   - the rest of the film is already made to its end;
 //   - the viewer is paused;
 //   - the viewer sought by more than the window (starts a new span);
-//   - the span is shorter than the 20 s window.
+//   - the span is shorter than the 20 s window;
+//   - a piece or more of film is made ahead of the viewer, however slowly it is made.
 //
 // When a healthy film has kept up over at least the window with at least the
 // window buffered ahead, the span anchor rolls forward so early fast surplus
@@ -120,26 +126,37 @@ func (service *Service) fallBehind(ctx context.Context, tx pgx.Tx, rawPlan []byt
 		sample.write = true
 		return sample, false
 	}
-	elapsed := now.Sub(*beforeAt)
+	// A fallen sample keeps its span: report decides whether this one ends the
+	// playback, and only an end writes the final made frontier to the row.
+	return sample, sample.judge(*before, now.Sub(*beforeAt))
+}
+
+// judge measures the film made over the span since the anchor (the made frontier
+// before, elapsed ago) and says whether the playback fell behind. A span shorter
+// than the window is not judged. A film that kept up with the window buffered
+// ahead starts the span afresh, so early fast surplus never hides a later
+// slowdown.
+func (sample *madeSample) judge(before int64, elapsed time.Duration) bool {
 	if elapsed < fallBehindWindow {
-		return sample, false
+		return false
 	}
-	sample.acrossMs = sample.madeMs - *before
+	sample.acrossMs = sample.madeMs - before
 	sample.shortfallMs = elapsed.Milliseconds() - sample.acrossMs
 	sample.spanned = true
 	if sample.aheadMs >= fallBehindWindow.Milliseconds() && sample.shortfallMs <= 0 {
 		sample.write = true
-		return sample, false
+		return false
 	}
-	// A fallen sample keeps its span: report decides whether this one ends the
-	// playback, and only an end writes the final made frontier to the row.
-	return sample, sample.fell()
+	return sample.fell()
 }
 
-// fell says a judged sample ends its playback: less than the window made ahead
-// and production more than the slack behind real time over the span.
+// fell says a judged sample ends its playback: the film made ahead is spent and
+// production more than the slack behind real time over the span. A viewer with
+// film ahead is never ended, however slow the conversion: it plays until that
+// film is spent, and a dip the film ahead covers cannot end it. The shortfall
+// only spares a viewer at the made frontier whose conversion keeps up.
 func (sample madeSample) fell() bool {
-	return sample.aheadMs < fallBehindWindow.Milliseconds() && sample.shortfallMs > madeSlackMs
+	return sample.aheadMs < filmSpentMs && sample.shortfallMs > madeSlackMs
 }
 
 // endsSoon says a judged sample is heading for a fall-behind end: projected one
@@ -156,7 +173,7 @@ func (sample madeSample) endsSoon() bool {
 	}
 	rate := min(max(float64(sample.acrossMs)/elapsedMs, 0), 1)
 	lostMs := float64(ReportEvery.Milliseconds()) * (1 - rate)
-	return float64(sample.aheadMs)-lostMs < float64(fallBehindWindow.Milliseconds()) && float64(sample.shortfallMs)+lostMs > madeSlackMs
+	return float64(sample.aheadMs)-lostMs < filmSpentMs && float64(sample.shortfallMs)+lostMs > madeSlackMs
 }
 
 type fallBehindNotice struct {

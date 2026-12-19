@@ -128,7 +128,8 @@ func TestProfileSwitchSuppressesFinishingAndWatchedState(t *testing.T) {
 
 // A conversion switched to another profile keeps reporting its progress:
 // fall-behind detection still judges sequential reports after 20 s and ends a
-// stalled playback, not treating them as seeks because the place is frozen.
+// stalled playback once its film ahead is spent, not treating them as seeks
+// because the place is frozen.
 func TestConversionFallBehindContinuesWhileAnotherProfileIsSelected(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Slow Away (2004).mp4": sdr360(t, "plum", 120),
@@ -140,13 +141,7 @@ func TestConversionFallBehindContinuesWhileAnotherProfileIsSelected(t *testing.T
 	streamStart := *playing.StreamStartMs
 	deploy.reportedLive(playing.ID, streamStart)
 	made := deploy.madeMsOf(playing.ID)
-	lower := max(int64(0), made-40_000)
-	upper := min(int64(20_000), made-20_000)
-	firstOffset := max(lower+500, int64(1_000))
-	if firstOffset >= upper {
-		t.Fatalf("setup made %d ms ahead, not suitable for sequential reports", made)
-	}
-	secondOffset := firstOffset + 20_000
+	const firstOffset = int64(1_000)
 	firstProfile, secondProfile := profilePair(t, deploy, deploy.credential)
 	if got := selectProfileTo(t, deploy.base, deploy.credential, secondProfile); got.status != http.StatusNoContent {
 		t.Fatalf("selecting the second profile: %d %s, want 204", got.status, got.body)
@@ -174,9 +169,18 @@ func TestConversionFallBehindContinuesWhileAnotherProfileIsSelected(t *testing.T
 		}
 	}
 
-	wantRefused(t, "a later mismatched report past the window after the stall",
-		deploy.report(deploy.credential, playing.ID, streamStart+secondOffset),
-		http.StatusGone, "conversion-stopped", "play-again")
+	// Each report is a window on from the one before, so none is a seek; the
+	// stalled playback ends at the one that finds under a piece of film ahead.
+	for offset := firstOffset + 20_000; ; offset += 20_000 {
+		got := deploy.report(deploy.credential, playing.ID, streamStart+offset)
+		if made-offset < 4_000 {
+			wantRefused(t, "a later mismatched report past the window after the stall", got, http.StatusGone, "conversion-stopped", "play-again")
+			break
+		}
+		if got.status != http.StatusNoContent {
+			t.Fatalf("a mismatched report at %d ms with %d ms of film ahead: %d %s, want 204", offset, made-offset, got.status, got.body)
+		}
+	}
 }
 
 // A re-encode that reports progress while another profile is selected counts as
