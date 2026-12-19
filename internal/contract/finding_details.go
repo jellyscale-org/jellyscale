@@ -113,6 +113,8 @@ type trackAnswer struct {
 	Profile          *string `json:"profile,omitempty"`
 	Atmos            *bool   `json:"atmos,omitempty"`
 	Language         *string `json:"language"`
+	Original         *bool   `json:"original,omitempty"`
+	OriginalSource   *string `json:"originalSource,omitempty"`
 	Title            *string `json:"title"`
 	Channels         *int    `json:"channels"`
 	Text             bool    `json:"text"`
@@ -238,6 +240,9 @@ func trackOf(track collection.Track) trackAnswer {
 	}
 	if track.Language != "" {
 		answer.Language = &track.Language
+	}
+	if track.Original != nil {
+		answer.Original, answer.OriginalSource = track.Original, &track.OriginalSource
 	}
 	if track.Title != "" {
 		answer.Title = &track.Title

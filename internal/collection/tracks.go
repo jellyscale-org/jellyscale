@@ -62,6 +62,10 @@ type Track struct {
 	HearingImpaired  bool
 	AudioDescription bool
 	Commentary       bool
+	// Original says whether the sound is in the film's original language, nil when
+	// nothing says; OriginalSource is who says so, empty when nothing does.
+	Original       *bool
+	OriginalSource string // file.
 }
 
 // Chapter is a chapter's start on the file's own clock, and its name as the
@@ -114,9 +118,7 @@ func readVersion(id, trackList string, length *int64, tracks, chapters []byte) V
 	if reading.Picture != nil {
 		version.Picture = pictureOf(*reading.Picture)
 	}
-	for position, track := range reading.Tracks {
-		version.Tracks = append(version.Tracks, trackOf(trackList, position, track))
-	}
+	version.Tracks = tracksOf(trackList, reading.Tracks)
 	return version
 }
 
@@ -180,9 +182,7 @@ func addBesideTracks(ctx context.Context, pool *pgxpool.Pool, titleID string, ve
 			slog.Warn("the stored tracks of a file beside a film do not decode", "reading", versionID, "error", err)
 			return nil
 		}
-		for position, stream := range reading.Tracks {
-			versions[at].Tracks = append(versions[at].Tracks, trackOf(trackList, position, stream))
-		}
+		versions[at].Tracks = append(versions[at].Tracks, tracksOf(trackList, reading.Tracks)...)
 		return nil
 	})
 	return err
@@ -211,7 +211,7 @@ func LookUpTrack(ctx context.Context, pool *pgxpool.Pool, titleID, trackID strin
 	case reading == nil || position >= len(reading.Tracks):
 		return Track{}, ErrTrackGone
 	}
-	return trackOf(trackList, position, reading.Tracks[position]), nil
+	return tracksOf(trackList, reading.Tracks)[position], nil
 }
 
 // absentTrack says why no checked copy holds a track list: a copy that last
@@ -242,6 +242,27 @@ func pictureOf(picture media.Picture) Picture {
 		Height: picture.Height,
 		HDR:    picture.HDR(),
 	}
+}
+
+// tracksOf are the tracks one reading lists, each named by the list and its
+// place in it. The film's own marks say which sound is original: a track it
+// marks original is, one it marks a dub is not, and once it marks one track
+// original, the sound tracks it leaves unmarked are not.
+func tracksOf(trackList string, stored []media.Track) []Track {
+	marked := slices.ContainsFunc(stored, func(track media.Track) bool {
+		return track.Kind == "audio" && track.Original != nil && *track.Original
+	})
+	var tracks []Track
+	for position, track := range stored {
+		listed := trackOf(trackList, position, track)
+		if track.Original != nil {
+			listed.Original, listed.OriginalSource = track.Original, "file"
+		} else if marked && track.Kind == "audio" {
+			listed.Original, listed.OriginalSource = media.Ptr(false), "file"
+		}
+		tracks = append(tracks, listed)
+	}
+	return tracks
 }
 
 func trackOf(trackList string, position int, track media.Track) Track {
