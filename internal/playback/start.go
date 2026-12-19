@@ -47,8 +47,9 @@ type Request struct {
 	StartMs                                           *int64
 	Device                                            Device
 	// MaxBitrate is the viewer's cap on the media delivered, in bits per
-	// second; 0 for none. Only a re-encode holds a rate ceiling, so a capped
-	// Play is always one, or refused.
+	// second; 0 for none. A film's own picture is delivered under it only where
+	// what was measured of it holds the cap (keeps); else a capped Play is
+	// re-encoded to a rate ceiling the cap holds, or refused.
 	MaxBitrate int64
 }
 
@@ -196,6 +197,8 @@ type candidate struct {
 	rendition  *Rendition // The explicit rendition asked for, when one was.
 	webVTT     *int
 	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
+	// capReason is why the film's own picture was not sent under the viewer's cap, when it was not.
+	capReason string
 	// inputs is what Making counted when it refused as machines-too-slow, for the failure record.
 	inputs *admissionInputs
 }
@@ -225,6 +228,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	if err != nil {
 		return Started{}, err
 	}
+	countCappedPlay(request, chosen)
 	service.logConversion(ctx, started.ID, request.TitleID, chosen, started.StartMs, delivery)
 	return started, nil
 }
@@ -318,7 +322,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				return nil, err
 			}
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, false, false)
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, 0, false)
 				if err != nil {
 					return nil, err
 				}
@@ -351,20 +355,24 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 var MaxBitrateFloor = spec.CapFloor(convertedAudioBitrate)
 
 // capped weighs a version that plays, as it is or otherwise, under the viewer's
-// cap: re-encoded to the largest box the cap holds, with its sound converted to
-// AAC at a known rate, or refused data-cap-not-met with the cap's cause. The
-// film's own bytes are never sent under a cap: their peaks are unknown, and a
-// re-encode's rate ceiling is the only one the server holds. A film this
-// device can't play even without the cap stays device-cannot-play.
+// cap: the film's own picture where what was measured of it holds the cap
+// (keeps), else re-encoded to the largest box the cap holds, with its sound
+// converted to AAC at a known rate, or refused data-cap-not-met with the cap's
+// cause. A film this device can't play even without the cap stays
+// device-cannot-play.
 func (service *Service) capped(ctx context.Context, who Who, request Request, each *candidate) error {
 	playsUncapped := each.refusal == ""
-	each.shown, each.webVTT = "", nil
 	width, height, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
 	if !ok {
+		each.shown, each.webVTT = "", nil
 		each.refusal, each.cause = DataCapNotMet, capTooLow
 		return nil
 	}
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, true, false)
+	if kept, err := service.keeps(ctx, request, each, width, playsUncapped); err != nil || kept {
+		return err
+	}
+	each.shown, each.webVTT = "", nil
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, request.MaxBitrate, false)
 	if err != nil {
 		return err
 	}
@@ -506,7 +514,7 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 func (service *Service) reencodedRendition(ctx context.Context, who Who, request Request, each *candidate) error {
 	chosen := each.rendition
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
-		chosen.box.Width, chosen.box.Height, false, true)
+		chosen.box.Width, chosen.box.Height, 0, true)
 	if err != nil {
 		return err
 	}
@@ -523,26 +531,26 @@ func (service *Service) reencodedRendition(ctx context.Context, who Who, request
 	return nil
 }
 
-// cappedRendition delivers an explicit rendition under the viewer's data cap.
-// The cap always re-encodes: a cap that does not hold the chosen rendition is
-// refused data-cap-not-met, never met by another rendition.
+// cappedRendition delivers an explicit rendition under the viewer's data cap:
+// the original where what was measured of it holds the cap, else a re-encode
+// of the chosen box. A cap that does not hold the chosen rendition is refused
+// data-cap-not-met, never met by another rendition.
 func (service *Service) cappedRendition(ctx context.Context, who Who, request Request, each *candidate) error {
 	chosen := each.rendition
-	if chosen.ID == originalRenditionID {
-		each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
-		return nil
-	}
-	capWidth, capHeight, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
+	capWidth, _, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
 	if !ok {
 		each.refusal, each.cause = DataCapNotMet, capTooLow
 		return nil
 	}
-	if !renditionFitsCap(*chosen, capWidth, capHeight) {
+	if chosen.ID == originalRenditionID {
+		return service.cappedOriginal(ctx, request, each, capWidth)
+	}
+	if !renditionFitsCap(*chosen, request.MaxBitrate) {
 		each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
 		return nil
 	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
-		chosen.box.Width, chosen.box.Height, true, true)
+		chosen.box.Width, chosen.box.Height, request.MaxBitrate, true)
 	if err != nil {
 		return err
 	}

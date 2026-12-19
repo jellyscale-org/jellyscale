@@ -338,6 +338,20 @@ func (s Spec) Framed(width, height, level int, sourceCodec string) Spec {
 	return s
 }
 
+// SoundBitrate is what the spec's sound takes of a viewer's data: nothing for a
+// film without sound, the track's own rate when it is copied (counted as the
+// copy rule counts a track whose file gives none), else what the encoder is
+// asked for.
+func (s Spec) SoundBitrate() int64 {
+	switch {
+	case s.AudioIndex < 0:
+		return 0
+	case s.AudioCopy != "" && s.AudioBitrate <= 0:
+		return unknownAudioBitrate
+	}
+	return s.AudioBitrate
+}
+
 // Provisional says a job's price is a guess rather than a measurement, so a
 // sample of its speed must not teach a worker what it holds.
 func (s Spec) Provisional() bool {

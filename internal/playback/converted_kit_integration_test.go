@@ -79,8 +79,8 @@ func (playing converted) in(name string) string {
 	return path.Dir(playing.Link) + "/" + name
 }
 
-// segmentNames are the names a stream's playlist lists, its init segment first.
-func (deploy *rig) segmentNames(playing converted) []string {
+// mediaPlaylist is the lines of the stream's media playlist, and the folder it lists its names in.
+func (deploy *rig) mediaPlaylist(playing converted) (folder string, lines []string) {
 	deploy.t.Helper()
 	master := fetch(deploy.t, deploy.base, playing.Link, nil)
 	if master.status != http.StatusOK || master.header.Get("Content-Type") != "application/vnd.apple.mpegurl" {
@@ -96,9 +96,15 @@ func (deploy *rig) segmentNames(playing converted) []string {
 	if media.status != http.StatusOK {
 		deploy.t.Fatalf("the stream's playlist %s: %d %s", variant, media.status, media.body)
 	}
-	folder := path.Dir(variant)
+	return path.Dir(variant), strings.Split(string(media.body), "\n")
+}
+
+// segmentNames are the names a stream's playlist lists, its init segment first.
+func (deploy *rig) segmentNames(playing converted) []string {
+	deploy.t.Helper()
+	folder, lines := deploy.mediaPlaylist(playing)
 	var names []string
-	for _, line := range strings.Split(string(media.body), "\n") {
+	for _, line := range lines {
 		if uri, ok := strings.CutPrefix(line, `#EXT-X-MAP:URI="`); ok {
 			names = append(names, folder+"/"+strings.TrimSuffix(uri, `"`))
 			continue
@@ -108,6 +114,24 @@ func (deploy *rig) segmentNames(playing converted) []string {
 		}
 	}
 	return names
+}
+
+// segmentSeconds are the lengths the stream's playlist gives its segments, in the order it lists them.
+func (deploy *rig) segmentSeconds(playing converted) []float64 {
+	deploy.t.Helper()
+	_, lines := deploy.mediaPlaylist(playing)
+	var lengths []float64
+	for _, line := range lines {
+		if listed, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
+			seconds, _, _ := strings.Cut(listed, ",")
+			length, err := strconv.ParseFloat(seconds, 64)
+			if err != nil {
+				deploy.t.Fatalf("the playlist's length %q: %v", line, err)
+			}
+			lengths = append(lengths, length)
+		}
+	}
+	return lengths
 }
 
 // segment asks for one name of the playback's folder until it is answered with

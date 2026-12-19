@@ -205,15 +205,24 @@ func TestAnUnavailableExplicitRenditionIsRefusedWithoutSubstitution(t *testing.T
 }
 
 // A cap holds an explicit rendition by the picture actually delivered, not by
-// the box it was fitted in.
+// the box it was fitted in: its six bits per pixel per second, the converted
+// sound of 192 kbit/s and a quarter's headroom are the least cap.
 func TestRenditionCapComparesTheDeliveredPicture(t *testing.T) {
-	small := Rendition{Picture: RenditionPicture{Width: 354, Height: 200}, box: spec.Box{Width: 500, Height: 200}}
-	if !renditionFitsCap(small, 426, 240) {
-		t.Error("a delivered 354x200 picture does not fit a 426x240 cap box")
-	}
-	large := Rendition{Picture: RenditionPicture{Width: 960, Height: 540}, box: spec.Box{Width: 960, Height: 540}}
-	if renditionFitsCap(large, 640, 360) {
-		t.Error("a delivered 960x540 picture fits a 640x360 cap box")
+	for _, c := range []struct {
+		width, height int
+		least         int64
+	}{
+		{354, 200, 771_000},     // (354×200×6 + 192 000) × 1.25, in the 426×240 box.
+		{960, 540, 4_128_000},   // (960×540×6 + 192 000) × 1.25
+		{1920, 800, 11_760_000}, // (1920×800×6 + 192 000) × 1.25, in the 1920×1080 box.
+	} {
+		picture := Rendition{Picture: RenditionPicture{Width: c.width, Height: c.height}}
+		if !renditionFitsCap(picture, c.least) {
+			t.Errorf("a delivered %dx%d picture does not fit a cap of %d", c.width, c.height, c.least)
+		}
+		if renditionFitsCap(picture, c.least-1) {
+			t.Errorf("a delivered %dx%d picture fits a cap of %d", c.width, c.height, c.least-1)
+		}
 	}
 }
 

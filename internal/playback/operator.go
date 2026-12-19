@@ -24,29 +24,31 @@ type cause struct{ code, why, fix string }
 
 // The causes Making's refusals and a playback's ends are told by.
 var (
-	noRoleConverts       = cause{"role_cannot_convert", "this role was asked for a conversion it can't start", "run a worker beside the api role"}
-	workersBusy          = cause{"workers_busy", "every worker is busy", "add conversion capacity: another worker, or more cores for one"}
-	capacityJoining      = cause{"capacity_joining", "the conversion's capacity is still joining", "wait for the worker, or add another"}
-	tooSlow              = cause{"machines_too_slow", "no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
-	storeSlow            = cause{"store_slow", "the made location could not keep up", "restore the made location, or give it more throughput"}
-	lastFailed           = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
-	noWorker             = cause{"no_worker", "no worker is running", "start a worker"}
-	noWorkerTook         = cause{"no_worker_took", "no worker took its job", "start a worker, or add capacity"}
-	jobFailed            = cause{"job_failed", "its job failed", "read the worker's log for the failed job"}
-	storeKeptFailing     = cause{"store_failing", "the made location kept failing", "restore the made location"}
-	indexChanged         = cause{"index_changed", "its film's keyframe index changed", ""}
-	fellBehindMachines   = cause{"fell_behind_machine", "the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
-	fellBehindStore      = cause{"fell_behind_store", "the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
-	databaseAway         = cause{"database_away", "the database did not answer within the wait", "restore the database"}
-	capTooLow            = cause{"cap_too_low", "the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
-	capSoundNotPlayed    = cause{"cap_sound_not_played", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
-	capNotReencoded      = cause{"cap_not_reencoded", "the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed"}
-	capRenditionNotMet   = cause{"cap_rendition_not_met", "the viewer chose a rendition that can't be held under their data cap", "none on the server: the viewer plays without a cap, or chooses a rendition the cap holds"}
-	renditionUnavailable = cause{"rendition_unavailable", "the chosen rendition is not available for this film on this device", "none on the server: the viewer chooses a rendition the version offers on this device"}
-	accountStreamLimit   = cause{"account_stream_limit", "the viewer's account already holds as many live playbacks as playback.accountLimit allows", "raise playback.accountLimit to allow more at once; otherwise the viewer stops a playback of the account or waits for one to end"}
-	lockWaitExpired      = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
-	requestWaitRanOut    = cause{"request_wait_ran_out", "the request's wait ran out", ""}
-	timedOutStarting     = cause{"timed_out_starting", "timed out while starting the playback", ""}
+	noRoleConverts        = cause{"role_cannot_convert", "this role was asked for a conversion it can't start", "run a worker beside the api role"}
+	workersBusy           = cause{"workers_busy", "every worker is busy", "add conversion capacity: another worker, or more cores for one"}
+	capacityJoining       = cause{"capacity_joining", "the conversion's capacity is still joining", "wait for the worker, or add another"}
+	tooSlow               = cause{"machines_too_slow", "no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one"}
+	storeSlow             = cause{"store_slow", "the made location could not keep up", "restore the made location, or give it more throughput"}
+	lastFailed            = cause{"last_failed", "its last conversion failed, and neither the film nor a worker was found at fault", "read the worker's log for the failed job"}
+	noWorker              = cause{"no_worker", "no worker is running", "start a worker"}
+	noWorkerTook          = cause{"no_worker_took", "no worker took its job", "start a worker, or add capacity"}
+	jobFailed             = cause{"job_failed", "its job failed", "read the worker's log for the failed job"}
+	storeKeptFailing      = cause{"store_failing", "the made location kept failing", "restore the made location"}
+	indexChanged          = cause{"index_changed", "its film's keyframe index changed", ""}
+	fellBehindMachines    = cause{"fell_behind_machine", "the conversion fell behind real time: the machines could not keep up", "add a faster worker or a second one"}
+	fellBehindStore       = cause{"fell_behind_store", "the conversion fell behind real time: the made location could not keep up", "restore the made location, or give it more throughput"}
+	databaseAway          = cause{"database_away", "the database did not answer within the wait", "restore the database"}
+	capTooLow             = cause{"cap_too_low", "the viewer's data cap is under the smallest re-encode with its sound and headroom", "none on the server: the viewer plays with a higher cap, or none"}
+	capSoundNotPlayed     = cause{"cap_sound_not_played", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS", "none on the server: the viewer plays without a cap"}
+	capNotReencoded       = cause{"cap_not_reencoded", "the viewer asked for a data cap, which the film's own picture was not shown to hold, and this film is not re-encoded for this device", "none on the server: the viewer plays without a cap; an earlier line says when the film's re-encode failed or why its own picture was not sent"}
+	capRenditionNotMet    = cause{"cap_rendition_not_met", "the viewer chose a rendition that can't be held under their data cap", "none on the server: the viewer plays without a cap, or chooses a rendition the cap holds"}
+	capOriginalUnmeasured = cause{"cap_original_unmeasured", "the viewer chose the original under a data cap, and the film's peak bitrate was never measured", "none on the server until the film is read again, which measures it: the viewer plays without a cap, or chooses a rendition the cap holds"}
+	capOriginalCounting   = cause{"cap_original_counting", "the viewer chose the original under a data cap, and the film's Cues bound its peak over the cap: its packets are being counted in the background", "none on the server: once the count is done a later Play sends the original if its peak holds the cap; meanwhile the viewer plays without a cap, or chooses a rendition the cap holds"}
+	renditionUnavailable  = cause{"rendition_unavailable", "the chosen rendition is not available for this film on this device", "none on the server: the viewer chooses a rendition the version offers on this device"}
+	accountStreamLimit    = cause{"account_stream_limit", "the viewer's account already holds as many live playbacks as playback.accountLimit allows", "raise playback.accountLimit to allow more at once; otherwise the viewer stops a playback of the account or waits for one to end"}
+	lockWaitExpired       = cause{"lock_wait_expired", "a worker's lock was not retaken within the wait", ""}
+	requestWaitRanOut     = cause{"request_wait_ran_out", "the request's wait ran out", ""}
+	timedOutStarting      = cause{"timed_out_starting", "timed out while starting the playback", ""}
 )
 
 // admissionCause is why Making refused a conversion, by its reason. A reason

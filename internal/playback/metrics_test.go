@@ -80,7 +80,8 @@ func TestPlaybackLabelVocabulariesAreClosed(t *testing.T) {
 	causes := []cause{
 		noRoleConverts, workersBusy, capacityJoining, tooSlow, storeSlow, lastFailed, noWorker,
 		noWorkerTook, jobFailed, storeKeptFailing, indexChanged, fellBehindMachines, fellBehindStore,
-		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, capRenditionNotMet, renditionUnavailable, lockWaitExpired,
+		databaseAway, capTooLow, capSoundNotPlayed, capNotReencoded, capRenditionNotMet, capOriginalUnmeasured, capOriginalCounting,
+		renditionUnavailable, lockWaitExpired,
 		requestWaitRanOut, timedOutStarting,
 		admissionCause(spec.NoWorkerWithFreeMemory), admissionCause(spec.NoWorkerWithFreeScratch),
 		admissionCause(spec.NoWorkerHasTheMemory), admissionCause(spec.NoWorkerHasTheScratch),

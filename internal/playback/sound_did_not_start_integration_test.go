@@ -394,11 +394,13 @@ func TestReplayAfterSilentSoundKeepsTheTrackTheViewerPicked(t *testing.T) {
 	})
 }
 
-// A viewer's data cap re-encodes the picture and encodes the sound whatever the
-// app reports, so the report changes nothing of what is sent. The answer still
-// says the sound did not start: after the cap, before what encoding cost.
+// A viewer's data cap that a film's picture is over re-encodes the picture and
+// encodes the sound whatever the app reports, so the report changes nothing of
+// what is sent. The answer still says the sound did not start: after the cap,
+// before what encoding cost.
 func TestReplayAfterSilentSoundUnderADataCapSaysSo(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Lone Tide (2004).mkv": eac3Film(t)})
+	deploy.weighHeavy()
 	titleID := deploy.filmID("Lone Tide")
 	film := deploy.onlyVersion(titleID)
 	track := soundTracks(t, film)[0]

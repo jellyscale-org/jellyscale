@@ -162,3 +162,19 @@ func CapFloor(audioBitrate int64) int64 {
 	need := (int64(smallest.Width)*int64(smallest.Height)*6 + audioBitrate) * (100 + capHeadroomPercent)
 	return (need + 99) / 100
 }
+
+// CapHolds says a stream of rate bits per second fits under a viewer's cap with
+// the headroom CapBox keeps above a re-encode's ceiling: the test a picture
+// sent as it is must pass, since no encoder holds it to a ceiling.
+func CapHolds(maxBitrate, rate int64) bool {
+	maxBitrate = min(maxBitrate, Unlimited) // Keeps the product below from overflowing.
+	return rate >= 0 && rate <= maxBitrate && rate*(100+capHeadroomPercent) <= maxBitrate*100
+}
+
+// CapCeiling is the bitrate ceiling of the box CapBox snaps the cap to, which
+// is all an encode made under the cap is told to stay under. Taking the box's
+// and not the cap's own keeps a cap from adding specs.
+func CapCeiling(maxBitrate, audioBitrate int64) (int64, bool) {
+	width, height, ok := CapBox(maxBitrate, audioBitrate)
+	return int64(width) * int64(height) * 6, ok
+}

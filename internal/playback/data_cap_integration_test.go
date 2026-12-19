@@ -153,12 +153,17 @@ func TestACapHoldsForMixedMotion(t *testing.T) {
 }
 
 // wantUnderCap fetches every segment of the playback and fails the check when
-// one of them, its init segment counted with the first, or any 4 s of what is
-// delivered, takes more than the cap.
+// one of them, its init segment counted with the first, takes more than the
+// cap over its own length (4 s at the least), or any 4 s of what is delivered
+// takes more than the cap.
 func (deploy *rig) wantUnderCap(t *testing.T, playing converted, maxBitrate int64) {
 	t.Helper()
 	limit := maxBitrate * 4 / 8 // Bytes in 4 s.
 	names := deploy.segmentNames(playing)
+	lengths := deploy.segmentSeconds(playing)
+	if len(lengths) != len(names)-1 {
+		t.Fatalf("the playlist lists %d segments and %d lengths", len(names)-1, len(lengths))
+	}
 	init := deploy.segment(playing, names[0])
 	if init.status != http.StatusOK {
 		t.Fatalf("the init segment: %d %s", init.status, init.body)
@@ -177,16 +182,22 @@ func (deploy *rig) wantUnderCap(t *testing.T, playing converted, maxBitrate int6
 		if index == 0 {
 			delivered += int64(len(init.body))
 		}
-		t.Logf("segment %d: %d bytes of %d", index, delivered, limit)
-		if delivered > limit {
-			t.Errorf("segment %d is %d bytes, over the cap's %d", index, delivered, limit)
+		held := int64(float64(maxBitrate) * max(4, lengths[index]) / 8)
+		t.Logf("segment %d of %.1f s: %d bytes of %d", index, lengths[index], delivered, held)
+		if delivered > held {
+			t.Errorf("segment %d is %d bytes, over the cap's %d for its %.1f s", index, delivered, held, lengths[index])
 		}
 		// The segment's bytes beyond its packets' (its boxes, and the init
 		// segment's) count at its first packet, so every window that reaches
 		// into the segment pays for them.
 		var payload int64
 		first := len(packets)
-		for _, line := range strings.Fields(packetsOf(t, append(slices.Clone(init.body), got.body...))) {
+		// A segment made after a copy's index proved wrong leads with its own init.
+		content := got.body
+		if !isInit(content) {
+			content = append(slices.Clone(init.body), content...)
+		}
+		for _, line := range strings.Fields(packetsOf(t, content)) {
 			at, size, _ := strings.Cut(line, ",")
 			seconds, errAt := strconv.ParseFloat(at, 64)
 			bytes, errSize := strconv.ParseInt(size, 10, 64)
@@ -260,7 +271,7 @@ func TestACapThatCannotBeHeldIsRefused(t *testing.T) {
 	}{
 		// (426×240×6 + 192000) × 1.25 is 1 006 800.
 		{"under the smallest box", mp4Browser(), 1_006_799, "data-cap-not-met", "the viewer's data cap is under the smallest re-encode with its sound and headroom"},
-		{"on a device that plays the file but takes no stream", phone(), 4_000_000, "data-cap-not-met", "the viewer asked for a data cap, which only a re-encode holds, and this film is not re-encoded for this device"},
+		{"on a device that plays the file but takes no stream", phone(), 4_000_000, "data-cap-not-met", "the viewer asked for a data cap, which the film's own picture was not shown to hold, and this film is not re-encoded for this device"},
 		{"on a device that takes no stereo AAC", noAAC, 4_000_000, "track-unavailable", "the viewer asked for a data cap, which converts the sound to stereo AAC, and this device doesn't take that over HLS"},
 		{"on a device that can't play the film at all", noMP4, 4_000_000, "device-cannot-play", ""},
 	} {

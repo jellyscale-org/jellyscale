@@ -191,6 +191,8 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 		t.Error("the operator log carries the requested rendition id")
 	}
 
+	// The original is held under the cap while the film's peak is; over it, the Play is refused.
+	deploy.weighHeavy()
 	wantRefused(t, "original under a data cap", deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "versionId": h264Version, "renditionId": "original", "maxBitrate": 1_968_000, "device": device,
 	}), http.StatusUnprocessableEntity, "data-cap-not-met", "choose-another")

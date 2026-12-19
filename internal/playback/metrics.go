@@ -16,6 +16,10 @@ var (
 		Name: "jellyscale_play_refusals_total",
 		Help: "Refused Plays, by published reason and cause.",
 	}, []string{"reason", "cause"})
+	playCapped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_play_capped_total",
+		Help: "Started Plays under a viewer's data cap that left the delivery to the server, by what was delivered: file, copy (the film's picture over HLS) or prepared, or a re-encode and why the film's own picture was not sent (unmeasured, counting, over_cap or no_copy).",
+	}, []string{"result"})
 	playbackEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_ended_total",
 		Help: "Playbacks that ended mid-film, by published reason and cause.",
@@ -49,7 +53,7 @@ var (
 
 // Collectors returns the playback counters and the cluster-wide active gauge.
 func Collectors(pool *pgxpool.Pool, silence time.Duration) []prometheus.Collector {
-	return []prometheus.Collector{playRefusals, playbackEnds, traceRecords, traceRecoveries, databaseRetries, reportFilmAhead, heldAfterWarning, Active{Pool: pool, Silence: silence}}
+	return []prometheus.Collector{playRefusals, playCapped, playbackEnds, traceRecords, traceRecoveries, databaseRetries, reportFilmAhead, heldAfterWarning, Active{Pool: pool, Silence: silence}}
 }
 
 func countPlayRefusal(r Refusal, why cause) {
@@ -109,6 +113,8 @@ var causeCodes = map[string]struct{}{
 	"cap_sound_not_played":        {},
 	"cap_not_reencoded":           {},
 	"cap_rendition_not_met":       {},
+	"cap_original_unmeasured":     {},
+	"cap_original_counting":       {},
 	"rendition_unavailable":       {},
 	"lock_wait_expired":           {},
 	"request_wait_ran_out":        {},
