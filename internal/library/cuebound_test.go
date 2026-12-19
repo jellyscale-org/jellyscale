@@ -11,7 +11,7 @@ const second = ticksPerSecond
 
 func TestCueBoundOfAFilmUnderFourSecondsIsAllOfIt(t *testing.T) {
 	points := []cuePoint{{0, 0}, {1 * second, 400}}
-	if got := cueBound(points, 1000, 1200); got.Bps != 1000*2 || got.Exact {
+	if got := cueBound(points, 0, 1000, 1200); got.Bps != 1000*2 || got.Exact {
 		t.Errorf("bound %+v; want the 1000 bytes between the first cue and the end, as bits in four seconds, not exact", got)
 	}
 }
@@ -23,26 +23,64 @@ func TestCueBoundOfAFilmUnderFourSecondsIsAllOfIt(t *testing.T) {
 // fifth are 1500 bytes, which is the bound.
 func TestCueBoundSumsTheStretchesAWindowCanReach(t *testing.T) {
 	points := []cuePoint{{0, 0}, {3 * second, 100}, {6 * second, 300}, {9 * second, 600}, {12 * second, 1000}}
-	if got := cueBound(points, 1500, 2000); got.Bps != 1500*2 || got.VideoBps != 1500*2 || got.Exact {
+	if got := cueBound(points, 0, 1500, 2000); got.Bps != 1500*2 || got.VideoBps != 1500*2 || got.Exact {
 		t.Errorf("bound %+v; want 1500 bytes in four seconds as bits, not exact", got)
 	}
 	// Stretches of 100, 100 and 800 bytes, 10 s apart: the second's window ends
 	// before 24 s, in the third, and its neighbours add the first and the end.
-	if got := cueBound([]cuePoint{{0, 0}, {10 * second, 100}, {20 * second, 200}}, 1000, 1000); got.Bps != 1000*2 {
+	if got := cueBound([]cuePoint{{0, 0}, {10 * second, 100}, {20 * second, 200}}, 0, 1000, 1000); got.Bps != 1000*2 {
 		t.Errorf("bound %+v; want the whole 1000 bytes: the last stretch is 800 and the margin reaches it", got)
 	}
 	// A film of one stretch is bounded by it, whatever the file holds past it.
-	if got := cueBound([]cuePoint{{0, 40}}, 240, 1000); got.Bps != 200*2 {
+	if got := cueBound([]cuePoint{{0, 40}}, 40, 240, 1000); got.Bps != 200*2 {
 		t.Errorf("bound %+v; want the 200 bytes from the cue to the end", got)
+	}
+}
+
+// The bytes before the first cue point are the first stretch's, which is what a
+// film whose sound starts before its picture has there: 5,000 bytes of sound
+// ahead of a first keyframe at 6 s, the heaviest of the film. A window that
+// starts in the first stretch reaches the two after it, and the bound is the
+// stretches from the Segment's start to the fourth, as the window of the second
+// is: 5,400 bytes, where the picture's own stretches hold 400.
+func TestCueBoundCountsTheBytesAheadOfTheFirstCue(t *testing.T) {
+	points := []cuePoint{{6 * second, 5100}, {11 * second, 5200}, {16 * second, 5300}, {21 * second, 5400}}
+	if got := cueBound(points, 100, 5500, 6000); got.Bps != 5400*2 {
+		t.Errorf("bound %+v; want the 5,400 bytes from the start of the Segment to the end of the film, as bits in four seconds", got)
+	}
+	// The same film with the Segment starting where the first cue is has no sound
+	// ahead of it.
+	if got := cueBound(points, 5100, 5500, 6000); got.Bps != 400*2 {
+		t.Errorf("bound %+v; want the 400 bytes of the picture's stretches", got)
+	}
+}
+
+// Stretches a quarter of a second apart, of 100 bytes but for one of 10,100: a
+// window that starts in a stretch reaches the 20 that begin within five seconds
+// of the next, and the margin is one past them and not one before it only: the 4
+// before that begin within a second of it, which a muxer may have written ahead
+// of them, 26 stretches in all, 12,600 bytes of them with the heavy one.
+func TestCueBoundReachesAsFarAsTheSkewWhenStretchesAreCloser(t *testing.T) {
+	var points []cuePoint
+	position := int64(1000)
+	for index := range int64(40) {
+		points = append(points, cuePoint{at: index * second / 4, position: position})
+		position += 100
+		if index == 16 {
+			position += 10_000
+		}
+	}
+	if got := cueBound(points, 1000, position, position+1000); got.Bps != 12_600*2 {
+		t.Errorf("bound %+v; want 12,600 bytes in four seconds as bits", got)
 	}
 }
 
 // Stretches of the picture are told by where they lie, so keyframes that share a
 // position are one stretch and not a stretch of no bytes between two others.
 func TestCueBoundKeyframesAtOnePositionAreOneStretch(t *testing.T) {
-	apart := cueBound([]cuePoint{{0, 0}, {6 * second, 500}, {12 * second, 1000}, {18 * second, 1500}}, 2000, 2100)
+	apart := cueBound([]cuePoint{{0, 0}, {6 * second, 500}, {12 * second, 1000}, {18 * second, 1500}}, 0, 2000, 2100)
 	// The same film with two more keyframes in the first and last stretches.
-	shared := cueBound([]cuePoint{{0, 0}, {1 * second, 0}, {6 * second, 500}, {12 * second, 1000}, {18 * second, 1500}, {19 * second, 1500}}, 2000, 2100)
+	shared := cueBound([]cuePoint{{0, 0}, {1 * second, 0}, {6 * second, 500}, {12 * second, 1000}, {18 * second, 1500}, {19 * second, 1500}}, 0, 2000, 2100)
 	if apart != shared {
 		t.Errorf("bound %+v with keyframes sharing a position; %+v without", shared, apart)
 	}
@@ -50,9 +88,9 @@ func TestCueBoundKeyframesAtOnePositionAreOneStretch(t *testing.T) {
 
 func TestCueBoundDoesNotDependOnTheOrderOfTheCues(t *testing.T) {
 	points := []cuePoint{{0, 0}, {5 * second, 300}, {10 * second, 700}, {15 * second, 800}, {20 * second, 1500}}
-	want := cueBound(slices.Clone(points), 2000, 2100)
+	want := cueBound(slices.Clone(points), 0, 2000, 2100)
 	slices.Reverse(points)
-	if got := cueBound(points, 2000, 2100); got != want {
+	if got := cueBound(points, 0, 2000, 2100); got != want {
 		t.Errorf("bound %+v from reversed cues; %+v in order", got, want)
 	}
 }
@@ -72,12 +110,15 @@ func TestCueBoundOfCuesThatContradictThemselvesIsTheWholeFile(t *testing.T) {
 		{"a time past what ticks count", []cuePoint{{maxPeakTicks + 1, 0}}, 1000},
 	} {
 		t.Run(each.name, func(t *testing.T) {
-			if got := cueBound(each.points, each.end, 2000); got.Bps != 2000*2 || got.VideoBps != 2000*2 || got.Exact {
+			if got := cueBound(each.points, 0, each.end, 2000); got.Bps != 2000*2 || got.VideoBps != 2000*2 || got.Exact {
 				t.Errorf("bound %+v; want the whole file, 2000 bytes, as the bound", got)
 			}
 		})
 	}
-	if got := cueBound(nil, 1000, 2000); got.Measured() {
+	if got := cueBound([]cuePoint{{0, 50}}, 100, 1000, 2000); got.Bps != 2000*2 {
+		t.Errorf("a first cue before where the Segment starts gave bound %+v; want the whole file", got)
+	}
+	if got := cueBound(nil, 0, 1000, 2000); got.Measured() {
 		t.Errorf("no cues gave bound %+v; want none", got)
 	}
 }
@@ -174,7 +215,7 @@ func TestCueBoundIsNeverUnderThePacketsPeak(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bound := cueBound(slices.Clone(film.cues), film.end, film.size)
+		bound := cueBound(slices.Clone(film.cues), 0, film.end, film.size)
 		if bound.Bps < exact.Bps {
 			t.Errorf("film %d: the Cues bound the peak at %d bits per second; its packets hold %d", seed, bound.Bps, exact.Bps)
 		}

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -331,9 +332,6 @@ func TestAFilmReadAgainKeepsItsExactPeak(t *testing.T) {
 		t.Fatalf("the scan left the reading %+v; want an exact peak and no scan", exact)
 	}
 
-	// A Play that asks as the count commits can queue a scan of a film that is exact
-	// by then; the read that follows must not leave it behind.
-	run(t, pool, "INSERT INTO peak_scans (id) VALUES ($1::uuid)", reading)
 	run(t, pool, "UPDATE readings SET reader = 5 WHERE id = $1::uuid", reading)
 	takeEverythingDue(t, reader)
 
@@ -443,6 +441,65 @@ func TestAPlayAskingAgainLeavesAScanAsItIs(t *testing.T) {
 				t.Errorf("a Play that asked again left the scan %s; want it as it was: %s", got, before)
 			}
 		})
+	}
+}
+
+// A Play that asks as the count of the film's packets commits queues nothing:
+// the film is counted by then, and a scan queued for it would never be taken
+// or ended.
+func TestAPlayThatAsksAsTheCountCommitsQueuesNothing(t *testing.T) {
+	pool := tracedPool(t, nil)
+	ctx := context.Background()
+	const reading = "9c4a1f3e-0000-4000-8000-000000000001"
+	run(t, pool, `INSERT INTO readings (id, kind, content_identity, fingerprint, media_source_id, token, state, reader,
+			peak_bps, video_peak_bps, init_bytes, peak_exact)
+		VALUES ($1::uuid, 'video', 'identity', 'f', $1::uuid, 't', 'read', $2, 8000000, 6000000, 1000, false)`, reading, readerVersion)
+
+	// The count has made the peak exact and ended the scan, and is yet to commit.
+	counting, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { counting.Rollback(ctx) }) //nolint:errcheck // Closed by the commit when the test goes well.
+	for _, statement := range []string{
+		"SELECT id FROM readings WHERE id = $1::uuid FOR UPDATE",
+		"UPDATE readings SET peak_exact = true WHERE id = $1::uuid",
+		"DELETE FROM peak_scans WHERE id = $1::uuid",
+	} {
+		if _, err := counting.Exec(ctx, statement, reading); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	// The ask is made with the commit still to come. It waits on the count, or it
+	// does not, and has ended.
+	asking, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	asked := make(chan error, 1)
+	go func() { asked <- QueueScan(asking, pool, reading) }()
+	var askErr error
+	var ended bool
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for !ended && !holds(t, pool, "EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')") {
+		select {
+		case askErr = <-asked:
+			ended = true
+		case <-poll.C:
+		}
+	}
+	if err := counting.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !ended {
+		askErr = <-asked
+	}
+
+	if askErr != nil {
+		t.Fatalf("asking for the film's scan: %v", askErr)
+	}
+	if got := storedPeakOf(t, pool, reading); got.Scan || got.Exact == nil || !*got.Exact {
+		t.Errorf("the reading holds %+v; want its exact peak and no scan queued", got)
 	}
 }
 

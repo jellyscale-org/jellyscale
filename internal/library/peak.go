@@ -2,6 +2,7 @@ package library
 
 import (
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -112,10 +113,14 @@ func mp4Peak(moov []byte, picture int, movieScale, fileSize int64) (media.Peak, 
 			tracks = append(tracks, trak)
 		}
 	})
+	chapters := mp4ChapterTracks(tracks)
 	// Every track is put on one clock that every timescale divides, so that a
 	// packet 4s after another is told from one a tick short of it.
 	clock := movieScale
-	for _, trak := range tracks {
+	for number, trak := range tracks {
+		if chapters[number] {
+			continue
+		}
 		scale := timescale(inside(inside(trak, "mdia"), "mdhd"))
 		if scale <= 0 || scale > maxPeakScale {
 			return media.Peak{}, noPeak("a track has no usable timescale")
@@ -129,6 +134,9 @@ func mp4Peak(moov []byte, picture int, movieScale, fileSize int64) (media.Peak, 
 	var video, others []peakSample
 	var held int64
 	for number, trak := range tracks {
+		if chapters[number] {
+			continue
+		}
 		samples, bytes, err := mp4PeakSamples(trak, movieScale, clock, maxPeakSamples-len(video)-len(others))
 		if err != nil {
 			return media.Peak{}, err
@@ -166,12 +174,22 @@ func mp4PeakSamples(trak []byte, movieScale, clock int64, room int) ([]peakSampl
 	}
 	// A packet's time on the movie's clock is its decode time less where the
 	// edit starts in the media, plus the empty edit before it.
+	//
+	// shortcut: an edit that starts a keyframe (picture) or a second (sound) or
+	// more into the media makes ffmpeg drop the packets before it, and put the
+	// first picture it shows at the start. They are all counted here, where they
+	// fall, so a copy cut that way is counted a fraction of a percent off in the
+	// ones tried. Port the index rebuild of ffmpeg's mov demuxer if that is not
+	// close enough.
 	scale := timescale(inside(inside(trak, "mdia"), "mdhd"))
 	factor, movieFactor := clock/scale, clock/movieScale
-	if delay < 0 || delay > maxPeakTicks/movieFactor || shift > maxPeakTicks/factor {
+	// ffmpeg decodes a track whose composition offsets dip below zero that much
+	// earlier, so that its decode times lead its presentation times.
+	dip := compositionDip(table)
+	if delay < 0 || delay > maxPeakTicks/movieFactor || shift > maxPeakTicks/factor || dip > maxPeakTicks/factor-shift {
 		return nil, 0, noPeak("a track's edit list is too large to count in ticks")
 	}
-	offset := delay*movieFactor - shift*factor
+	offset := delay*movieFactor - (shift+dip)*factor
 	// Decode times only climb, so the last is the one that could overflow.
 	if times[len(times)-1] > (maxPeakTicks-max(offset, -offset))/factor {
 		return nil, 0, noPeak("a track's times are too large to count in ticks")
@@ -187,6 +205,54 @@ func mp4PeakSamples(trak []byte, movieScale, clock int64, room int) ([]peakSampl
 		bytes += size
 	}
 	return samples, bytes, nil
+}
+
+// compositionDip is how far below zero the composition offsets (ctts) of a track
+// go, in its ticks, as ffmpeg finds it: every offset is signed, whatever the
+// version of the box; a run of no samples is no offset; and the last two runs
+// the box says it holds are left out.
+func compositionDip(table []byte) int64 {
+	ctts := inside(table, "ctts")
+	if len(ctts) < 8 {
+		return 0
+	}
+	runs, declared := ctts[8:], int64(binary.BigEndian.Uint32(ctts[4:]))
+	var lowest int64
+	for index := int64(0); index+2 < declared && len(runs) >= 8; index++ {
+		if int32(binary.BigEndian.Uint32(runs)) > 0 {
+			lowest = min(lowest, int64(int32(binary.BigEndian.Uint32(runs[4:]))))
+		}
+		runs = runs[8:]
+	}
+	return -lowest
+}
+
+// mp4ChapterTracks says which of the tracks another names, in a tref/chap box,
+// as the text of the film's chapters. ffmpeg reads its samples as the chapters
+// and lists no packet of it.
+func mp4ChapterTracks(tracks [][]byte) []bool {
+	ids := map[uint32]bool{}
+	for _, trak := range tracks {
+		ids[mp4TrackID(trak)] = true
+	}
+	named := map[uint32]bool{}
+	for _, trak := range tracks {
+		boxes(inside(trak, "tref"), func(kind uint32, references []byte) {
+			if kind != fourcc("chap") {
+				return
+			}
+			for ; len(references) >= 4; references = references[4:] {
+				if id := binary.BigEndian.Uint32(references); id != 0 && ids[id] {
+					named[id] = true
+				}
+			}
+		})
+	}
+	chapters := make([]bool, len(tracks))
+	for number, trak := range tracks {
+		chapters[number] = named[mp4TrackID(trak)]
+	}
+	return chapters
 }
 
 // mp4NoPeak is a sample table that does not read, or holds more than a peak

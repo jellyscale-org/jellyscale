@@ -21,8 +21,7 @@ func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak
 	}
 	exact := peak.Measured() && peak.Exact
 	if counted && !exact {
-		// A row left here is one a Play queued as the count committed.
-		return dropScan(ctx, tx, readingID)
+		return nil
 	}
 	// Left nil, the four are NULL: the film's peak is not known.
 	var bps, video, initBytes *int64
@@ -47,9 +46,12 @@ func storePeak(ctx context.Context, tx pgx.Tx, readingID string, peak media.Peak
 // is the Copy's. A film whose peak is exact or not known is not queued, and a
 // count already queued, under way or concluded is left as it is, so that a Play
 // never restarts a count that failed: it is open again when the film is read again.
+// The reading is locked as it is looked at, so that a count that commits as a Play
+// asks is waited for, and the film then seen as counted: a row queued for it
+// would stay for good.
 func QueueScan(ctx context.Context, pool *pgxpool.Pool, versionID string) error {
 	_, err := pool.Exec(ctx, `INSERT INTO peak_scans (id) SELECT id FROM readings WHERE id = $1::uuid AND peak_exact = false
-		ON CONFLICT (id) DO NOTHING`, versionID)
+		FOR SHARE ON CONFLICT (id) DO NOTHING`, versionID)
 	return err
 }
 

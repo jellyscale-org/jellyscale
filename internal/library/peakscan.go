@@ -39,7 +39,7 @@ func scanPeak(ctx context.Context, input string, picture int, size int64, readin
 	options := readingOptions(reading)
 	// The run takes hours, and what it writes is more than a result may hold.
 	options.Uncounted, options.Stdout = true, listing
-	args := []string{"-v", "error", "-show_entries", "stream=index,time_base:packet=stream_index,dts,size",
+	args := []string{"-v", "error", "-show_entries", "stream=index,time_base:stream_disposition=attached_pic:packet=stream_index,dts,size",
 		"-of", "csv=p=1", input}
 	res, err := mediatool.Run(ctx, "ffprobe", readingArgs(args), options)
 	// A listing that cannot be counted ended the tool, and is why before how the
@@ -59,9 +59,9 @@ const maxListedLine = 256
 
 // A packetListing is the output of ffprobe's listing of a film's packets, taken
 // as it is written: a "packet,<stream>,<dts>,<size>" line for each packet in the
-// order the file holds them, and a "stream,<index>,<time base>" line for each
-// stream, after them. What it cannot count it does not skip, since a packet left
-// out makes a peak less than it is: the film is not measured.
+// order the file holds them, and a "stream,<index>,<time base>,<attached>" line
+// for each stream, after them. What it cannot count it does not skip, since a
+// packet left out makes a peak less than it is: the film is not measured.
 type packetListing struct {
 	picture       int    // The index of the picture's stream.
 	size          int64  // What the film holds, which its packets cannot hold more than.
@@ -73,10 +73,15 @@ type packetListing struct {
 
 type listedStream struct {
 	packets bool
-	// timed says a packet has been given a decode time. The first packets of a
-	// stream with B-frames may have none, which ffprobe cannot work out until it
-	// has seen the packets after them: they are counted as decoded when the first
-	// that has one is, and waiting holds their bytes until then.
+	// attached says the stream is a picture the file carries, such as a cover.
+	// Its one packet has no decode time, and is no part of what plays.
+	attached bool
+	// timed says a packet has been given a decode time. ffprobe cannot work out
+	// the decode time of a packet of a stream with B-frames until it has seen those
+	// after it, so it gives none to the first packets, and to some where it learns
+	// that the stream has more of them than it thought. Such a packet is counted as
+	// decoded when the next of its stream that has a time is, and waiting holds its
+	// bytes until then.
 	timed    bool
 	waiting  int64
 	num, den int64 // The time base, 0 until the listing gives it.
@@ -108,8 +113,8 @@ func (l *packetListing) take(line string) error {
 	switch {
 	case kind == "packet" && len(fields) == 3:
 		return l.packet(fields[0], fields[1], fields[2])
-	case kind == "stream" && len(fields) == 2:
-		return l.base(fields[0], fields[1])
+	case kind == "stream" && len(fields) == 3:
+		return l.base(fields[0], fields[1], fields[2])
 	}
 	return noPeak("the listing has a line that is neither a packet nor a stream")
 }
@@ -138,9 +143,6 @@ func (l *packetListing) packet(index, dts, size string) error {
 	stream := l.stream(of)
 	stream.packets = true
 	if dts == "N/A" {
-		if stream.timed {
-			return noPeak("a packet has no decode time after the first that has one")
-		}
 		stream.waiting += payload
 		return nil
 	}
@@ -158,7 +160,7 @@ func (l *packetListing) packet(index, dts, size string) error {
 	return nil
 }
 
-func (l *packetListing) base(index, timeBase string) error {
+func (l *packetListing) base(index, timeBase, attached string) error {
 	of, errOf := strconv.Atoi(index)
 	num, den, cut := strings.Cut(timeBase, "/")
 	n, errNum := strconv.ParseInt(num, 10, 64)
@@ -166,8 +168,11 @@ func (l *packetListing) base(index, timeBase string) error {
 	if errOf != nil || of < 0 || !cut || errNum != nil || errDen != nil || n <= 0 || d <= 0 {
 		return noPeak("a stream has no time base")
 	}
+	if attached != "0" && attached != "1" {
+		return noPeak("a stream is not said to be a picture the file carries or not")
+	}
 	stream := l.stream(of)
-	stream.num, stream.den = n, d
+	stream.num, stream.den, stream.attached = n, d, attached == "1"
 	return nil
 }
 
@@ -181,9 +186,12 @@ func (l *packetListing) peak() (media.Peak, error) {
 	var perSecond int64
 	for _, stream := range l.streams {
 		switch {
-		case !stream.packets:
+		case !stream.packets || stream.attached:
 		case !stream.timed:
 			return media.Peak{}, noPeak("no packet of a stream has a decode time")
+		case stream.waiting > 0:
+			// There is no packet after them to count them with.
+			return media.Peak{}, noPeak("a stream ends in packets that have no decode time")
 		case stream.num != 1 || (perSecond != 0 && stream.den != perSecond):
 			return media.Peak{}, noPeak("the streams do not share one clock of whole ticks")
 		default:

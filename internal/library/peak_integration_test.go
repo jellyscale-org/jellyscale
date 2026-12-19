@@ -33,11 +33,11 @@ type listedPacket struct {
 
 // listPackets asks ffprobe for every packet of a film and the index of its
 // first picture stream. Times are rational seconds, so that nothing is rounded
-// before it is compared.
+// before it is compared. A cover the film carries is no packet of it.
 func listPackets(t *testing.T, file string) (packets []listedPacket, picture int) {
 	t.Helper()
 	out, err := testenv.Command(t, "ffprobe", "-v", "error",
-		"-show_entries", "stream=index,codec_type,time_base:packet=stream_index,dts,size",
+		"-show_entries", "stream=index,codec_type,time_base:stream_disposition=attached_pic:packet=stream_index,dts,size",
 		"-of", "csv=p=1", file).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +50,8 @@ func listPackets(t *testing.T, file string) (packets []listedPacket, picture int
 		size   int64
 	}
 	bases := map[int]base{}
+	carried := map[int]bool{}
 	var listed []raw
-	first := map[int]int64{}
 	picture = -1
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Split(line, ",")
@@ -60,9 +60,6 @@ func listPackets(t *testing.T, file string) (packets []listedPacket, picture int
 			stream, _ := strconv.Atoi(fields[1])
 			dts, err := strconv.ParseInt(fields[2], 10, 64)
 			size, _ := strconv.ParseInt(fields[3], 10, 64)
-			if _, seen := first[stream]; err == nil && !seen {
-				first[stream] = dts
-			}
 			listed = append(listed, raw{stream, dts, err == nil, size})
 		case "stream":
 			index, _ := strconv.Atoi(fields[1])
@@ -70,25 +67,33 @@ func listPackets(t *testing.T, file string) (packets []listedPacket, picture int
 			n, _ := strconv.ParseInt(num, 10, 64)
 			d, _ := strconv.ParseInt(den, 10, 64)
 			bases[index] = base{n, d}
-			if fields[2] == "video" && picture < 0 {
+			carried[index] = fields[4] == "1"
+			if fields[2] == "video" && !carried[index] && picture < 0 {
 				picture = index
 			}
 		}
 	}
 	// Matroska gives a block no decode time: ffprobe works it out, and cannot for
-	// the first packets of a stream with B-frames, which are then said to be
-	// decoded when the first of the rest is.
-	started := map[int]bool{}
+	// the first packets of a stream with B-frames, nor where it finds the stream
+	// has more of them than it thought. Such a packet is said to be decoded when
+	// the next of its stream that has a time is.
+	waiting := map[int]int64{}
 	for _, p := range listed {
-		if p.known {
-			started[p.stream] = true
-		} else if started[p.stream] {
-			t.Fatalf("ffprobe gives no time for a packet of %s after the first of its stream", file)
-		} else {
-			p.dts = first[p.stream]
+		if carried[p.stream] {
+			continue
+		}
+		if !p.known {
+			waiting[p.stream] += p.size
+			continue
 		}
 		b := bases[p.stream]
-		packets = append(packets, listedPacket{p.stream, new(big.Rat).SetFrac64(p.dts*b.num, b.den), p.size})
+		packets = append(packets, listedPacket{p.stream, new(big.Rat).SetFrac64(p.dts*b.num, b.den), p.size + waiting[p.stream]})
+		waiting[p.stream] = 0
+	}
+	for stream, size := range waiting {
+		if size > 0 {
+			t.Fatalf("ffprobe gives no time for the last packets of stream %d of %s", stream, file)
+		}
 	}
 	return packets, picture
 }
@@ -182,31 +187,49 @@ func TestMP4PeakMatchesPackets(t *testing.T) {
 		{"no edit list", "1.5", []string{"-use_editlist", "0"}},
 		{"video second", "1.5", []string{"-map", "1:a", "-map", "0:v"}},
 		{"ac3 sound", "", []string{"-c:a", "ac3"}},
+		{"picture decoded before it is shown", "", []string{"-x264-params", "bframes=4:scenecut=0", "-movflags", "+negative_cts_offsets", "-c:a", "flac"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			args := slices.Concat(peakInputs(40, c.delay),
-				[]string{"-af", "volume='if(between(t,12,16)+between(t,30,31),1,0)':eval=frame",
-					"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
-					"-force_key_frames", capturedKeyframes, "-c:a", "aac"},
-				c.extra)
-			body := describedFilm(t, ".mp4", args...)
-			packets, picture := listPackets(t, writtenFile(t, "film.mp4", body))
-			probe := peakRead(t, ".mp4", body)
-
-			want := media.Peak{
-				Bps:       heaviestFourSeconds(packets, func(listedPacket) bool { return true }),
-				VideoBps:  heaviestFourSeconds(packets, func(p listedPacket) bool { return p.stream == picture }),
-				InitBytes: moovBytes(t, body),
-				Exact:     true,
-			}
-			if probe.Peak != want {
-				t.Errorf("peak %+v, ffprobe's packets say %+v", probe.Peak, want)
-			}
-			if probe.Peak.Bps <= probe.Peak.VideoBps {
-				t.Errorf("the whole film's peak %d is not over the picture's %d: the sound is not counted", probe.Peak.Bps, probe.Peak.VideoBps)
-			}
+			args := slices.Concat(peakInputs(40, c.delay), peakEncoding, c.extra)
+			matchesPackets(t, describedFilm(t, ".mp4", args...))
 		})
 	}
+}
+
+// peakEncoding makes the sound burst twice, and the picture show B-frames.
+var peakEncoding = []string{"-af", "volume='if(between(t,12,16)+between(t,30,31),1,0)':eval=frame",
+	"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
+	"-force_key_frames", capturedKeyframes, "-c:a", "aac"}
+
+// matchesPackets fails the test unless the peak read of an MP4 is what the
+// packets ffprobe lists say.
+func matchesPackets(t *testing.T, body []byte) {
+	t.Helper()
+	packets, picture := listPackets(t, writtenFile(t, "film.mp4", body))
+	probe := peakRead(t, ".mp4", body)
+
+	want := media.Peak{
+		Bps:       heaviestFourSeconds(packets, func(listedPacket) bool { return true }),
+		VideoBps:  heaviestFourSeconds(packets, func(p listedPacket) bool { return p.stream == picture }),
+		InitBytes: moovBytes(t, body),
+		Exact:     true,
+	}
+	if probe.Peak != want {
+		t.Errorf("peak %+v, ffprobe's packets say %+v", probe.Peak, want)
+	}
+	if probe.Peak.Bps <= probe.Peak.VideoBps {
+		t.Errorf("the whole film's peak %d is not over the picture's %d: the sound is not counted", probe.Peak.Bps, probe.Peak.VideoBps)
+	}
+}
+
+// A track that names the text of the film's chapters is read for them, and is
+// no packet of the film: ffprobe lists none. Its text is heavy where the
+// sound is, so that counting it would be told.
+func TestMP4PeakLeavesOutTheTrackOfTheChapters(t *testing.T) {
+	titles := writtenFile(t, "chapters.srt", []byte("1\n00:00:00,000 --> 00:00:13,000\nOpening\n\n"+
+		"2\n00:00:13,000 --> 00:00:40,000\n"+strings.Repeat("Middle Part ", 50)+"\n"))
+	args := slices.Concat(peakInputs(40, ""), []string{"-i", titles, "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:s", "mov_text"}, peakEncoding)
+	matchesPackets(t, pointVideoAtTextTrack(t, describedFilm(t, ".mp4", args...)))
 }
 
 // A film cut into fragments has no sample tables to count packets in: it has no
@@ -299,14 +322,51 @@ func matroskaPeakFilm(t *testing.T, c peakCase) []byte {
 	return describedFilm(t, ".mkv", args...)
 }
 
+// soundFirstFilm has a sound that begins before its picture and is at its
+// heaviest there, noise for six seconds and silence after, and a black picture
+// with B-frames that starts at six seconds: the film's heaviest four seconds
+// lie in front of the first keyframe its Cues name, and ffprobe cannot say when
+// one of the picture's first packets is decoded until it has seen those after it.
+func soundFirstFilm(t *testing.T) []byte {
+	t.Helper()
+	return describedFilm(t, ".mkv",
+		"-itsoffset", "6", "-f", "lavfi", "-i", "color=c=black:size=160x90:rate=24:duration=60",
+		"-f", "lavfi", "-i", "anoisesrc=color=white:seed=3:sample_rate=48000:amplitude=0.9:duration=60",
+		"-af", "volume='if(between(t,0,6),1,0)':eval=frame",
+		"-c:v", "libx264", "-preset", "veryfast", "-x264-params", "bframes=2:scenecut=0",
+		"-force_key_frames", "6,9,13,19,24,32,37,45,50,58", "-c:a", "flac")
+}
+
+// coverFilm carries a cover, which ffprobe lists as a picture of its own, on a
+// clock of its own, with a packet that has no time.
+func coverFilm(t *testing.T) []byte {
+	t.Helper()
+	cover := writtenFile(t, "cover.png", describedFilm(t, ".png", "-f", "lavfi", "-i", "color=c=red:size=64x96", "-frames:v", "1"))
+	return matroskaPeakFilm(t, peakCase{extra: []string{"-attach", cover, "-metadata:s:t:0", "mimetype=image/png"}})
+}
+
+type matroskaFilm struct {
+	name string
+	made func(*testing.T) []byte
+}
+
+// matroskaFilms are the films a Matroska peak is tried on.
+func matroskaFilms() []matroskaFilm {
+	films := []matroskaFilm{{"sound before the picture", soundFirstFilm}, {"a cover the film carries", coverFilm}}
+	for _, c := range matroskaPeakCases {
+		films = append(films, matroskaFilm{c.name, func(t *testing.T) []byte { return matroskaPeakFilm(t, c) }})
+	}
+	return films
+}
+
 // A Matroska film's peak read with its index is a bound: never under what the
 // packets say, never over what the file holds in four seconds, and said not to
 // be exact. The bound is not tight (it counts whole stretches between cues, and
 // the stretches next to them), which is what the background scan is for.
 func TestMatroskaPeakIsABoundOnThePackets(t *testing.T) {
-	for _, c := range matroskaPeakCases {
-		t.Run(c.name, func(t *testing.T) {
-			body := matroskaPeakFilm(t, c)
+	for _, film := range matroskaFilms() {
+		t.Run(film.name, func(t *testing.T) {
+			body := film.made(t)
 			packets, picture := listPackets(t, writtenFile(t, "film.mkv", body))
 			probe := peakRead(t, ".mkv", body)
 
@@ -333,9 +393,9 @@ func TestMatroskaPeakIsABoundOnThePackets(t *testing.T) {
 // The scan counts what ffprobe lists of the packets, and gives what they say to
 // the byte: exact, and never over the bound the index gave.
 func TestMatroskaScanIsThePeakOfThePackets(t *testing.T) {
-	for _, c := range matroskaPeakCases {
-		t.Run(c.name, func(t *testing.T) {
-			body := matroskaPeakFilm(t, c)
+	for _, film := range matroskaFilms() {
+		t.Run(film.name, func(t *testing.T) {
+			body := film.made(t)
 			packets, picture := listPackets(t, writtenFile(t, "film.mkv", body))
 			films, object := onDiskFilm(t, ".mkv", body)
 			probe, err := quietRead(films, object)

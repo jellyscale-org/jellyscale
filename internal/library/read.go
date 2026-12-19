@@ -188,13 +188,21 @@ func fillIndexWith(ctx context.Context, file *indexFile, input string, probe *Pr
 	case err != nil:
 		return fmt.Errorf("reading the keyframe index: %w", err)
 	default:
-		probe.Keyframes, probe.VideoEnd, probe.Peak = keyframes, end, file.peak
+		probe.Keyframes, probe.VideoEnd = keyframes, end
+	}
+	// A film that can't be cut still has the peak its index gave, whole.
+	if err == nil || errors.Is(err, errLongTail) {
+		probe.Peak = file.peak
 		if file.noPeak != nil {
 			log.Info("the film's peak bitrate is not measured", "key", file.key, "why", file.noPeak)
 		}
 	}
 	return nil
 }
+
+// errLongTail is why a film whose keyframes were read is not cut on them: the
+// last lies too far from the end.
+var errLongTail = noIndex("the last keyframe is more than 12 seconds before the end")
 
 // readCutPoints reads the keyframes a copy is cut on and where the video ends.
 func readCutPoints(ctx context.Context, file *indexFile, input string, probe Probe, reading *readingInput) ([]int64, int64, error) {
@@ -206,7 +214,7 @@ func readCutPoints(ctx context.Context, file *indexFile, input string, probe Pro
 	// A longer gap can't be cut into segments, so don't pay for it.
 	last := keyframes[len(keyframes)-1]
 	if probe.RunTimeTicks-last > playback.MaxCopySegment {
-		return nil, 0, noIndex("the last keyframe is more than 12 seconds before the end")
+		return nil, 0, errLongTail
 	}
 	var frameRate float64
 	if probe.Picture != nil {

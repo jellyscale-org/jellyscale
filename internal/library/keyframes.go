@@ -385,7 +385,7 @@ func (f *indexFile) matroskaKeyframes() ([]int64, error) {
 	if cuesAt := where[mkvCues]; cuesAt >= furthest {
 		end = cuesAt
 	}
-	f.peak = cueBound(points, end, f.size)
+	f.peak = cueBound(points, base, end, f.size)
 	f.peak.InitBytes = initBytes + cuesBytes
 	if !f.peak.Measured() {
 		f.peak = media.Peak{}
