@@ -106,10 +106,10 @@ func NextEpisodes(ctx context.Context, pool *pgxpool.Pool, episodeIDs []string) 
 }
 
 // StartLengths are, for each title, the length of the version Play starts on a
-// device that plays every version: the read one with a present copy and the
-// largest picture, the earliest listed first. Read for all of them at once. A
-// title with no such version, or whose version's length isn't known, is left
-// out.
+// device that plays every version: the read one with a present copy, an HDR
+// picture before an SDR one, then the largest picture, the earliest listed
+// first. Read for all of them at once. A title with no such version, or whose
+// version's length isn't known, is left out.
 func StartLengths(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (map[string]int64, error) {
 	rows, err := pool.Query(ctx, `WITH listed AS (
 			SELECT DISTINCT ON (item_id, reading_id) item_id, reading_id, added_at, id
@@ -117,6 +117,8 @@ func StartLengths(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (m
 			ORDER BY item_id, reading_id, added_at, id
 		), playable AS (
 			SELECT DISTINCT ON (item_id, reading_id) item_id, reading_id, length_ms,
+				COALESCE(tracks->'picture'->>'transfer' IN ('smpte2084', 'arib-std-b67')
+					OR jsonb_typeof(tracks->'picture'->'dolbyVision') = 'object', false) AS hdr,
 				COALESCE((tracks->'picture'->>'width')::bigint * (tracks->'picture'->>'height')::bigint, 0) AS pixels
 			FROM checked_sources WHERE item_id = ANY($1::uuid[]) AND state = 'present' AND reading_state = 'read'
 			ORDER BY item_id, reading_id, added_at, id
@@ -124,7 +126,7 @@ func StartLengths(ctx context.Context, pool *pgxpool.Pool, titleIDs []string) (m
 		SELECT item_id::text, length_ms FROM (
 			SELECT DISTINCT ON (l.item_id) l.item_id, p.length_ms
 			FROM listed l JOIN playable p USING (item_id, reading_id)
-			ORDER BY l.item_id, p.pixels DESC, l.added_at, l.id
+			ORDER BY l.item_id, p.hdr DESC, p.pixels DESC, l.added_at, l.id
 		) AS started WHERE length_ms IS NOT NULL`, titleIDs)
 	if err != nil {
 		return nil, err

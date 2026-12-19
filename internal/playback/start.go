@@ -593,24 +593,8 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 	if asked != nil {
 		askedInfo = &Chosen{Asked: asked.version.ID, Because: asked.refusal}
 	}
-	var plain *candidate
-	for index, each := range candidates {
-		if each.refusal == "" && each.conversion == nil && (plain == nil || pixels(each) > pixels(*plain)) {
-			plain = &candidates[index]
-		}
-	}
-	if plain != nil {
-		started, delivery, _, err := service.commitCandidate(ctx, &who, request, plain, askedInfo, all, join)
-		return *plain, started, delivery, err
-	}
-	order := make([]int, 0, len(candidates))
-	for index, each := range candidates {
-		if each.refusal == "" {
-			order = append(order, index)
-		}
-	}
-	slices.SortStableFunc(order, func(left, right int) int { return pixels(candidates[right]) - pixels(candidates[left]) })
-	for _, index := range order {
+	// A version that ranks first but cannot start now, for want of a machine, gives way to the next.
+	for _, index := range bestPictureFirst(request.Device, candidates) {
 		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, &candidates[index], askedInfo, all, join)
 		if err != nil || ok {
 			return candidates[index], started, delivery, err
@@ -766,11 +750,6 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 	return started, delivery, true, nil
 }
 
-func pixels(each candidate) int {
-	picture := each.copy.Reading.Picture
-	return picture.Width * picture.Height
-}
-
 func lengthOf(version collection.Version) int64 {
 	if version.LengthMs == nil {
 		return 0
@@ -781,11 +760,10 @@ func lengthOf(version collection.Version) int64 {
 // answer is how the chosen version plays: every part sent as it is, or its
 // picture as it is and the rest converted.
 func answer(request Request, chosen candidate, asked *Chosen, start int64) Started {
-	picture := chosen.copy.Reading.Picture
 	started := Started{
 		TitleID: request.TitleID, VersionID: chosen.version.ID, Chosen: asked, Delivery: "file",
 		LengthMs: lengthOf(chosen.version), FileStartMs: chosen.copy.StartMs, StartMs: start,
-		Picture: PictureSent{Codec: picture.Codec, Width: picture.Width, Height: picture.Height, HDR: picture.HDR(), Shown: chosen.shown},
+		Picture: pictureSent(request.Device, chosen),
 		Sound:   SoundSent{Sent: "as-it-is"}, Why: []string{},
 		SelectedAudioTrackID: chosen.picks.audio.ID, SelectedSubtitleTrackID: chosen.picks.subtitle.ID,
 	}
@@ -798,20 +776,30 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 	converted := chosen.conversion
 	started.Delivery, started.MimeType = "hls", "application/vnd.apple.mpegurl"
 	started.StreamStartMs = &converted.streamStartMs
-	if converted.reencoded {
-		started.Picture = converted.picture
-	} else {
-		started.Picture.Shown = shownOverHLS(request.Device, *picture)
-		if converted.made.StripDolbyVision {
-			// The Dolby Vision layers are gone, so the picture's own range is
-			// the HDR10 base the player shows.
-			started.Picture.HDR = started.Picture.Shown
-		}
-	}
 	started.Sound, started.Why = converted.sound, converted.why
 	started.Audio, started.Subtitles = tracksInStream(chosen.version, chosen.picks, converted.soundID)
 	started.Rendition = renditionOfStarted(started)
 	return started
+}
+
+// pictureSent is the picture the player receives from the chosen version: the
+// film's own, as the file or copied into an HLS stream, or a re-encode of it.
+func pictureSent(device Device, chosen candidate) PictureSent {
+	picture := chosen.copy.Reading.Picture
+	sent := PictureSent{Codec: picture.Codec, Width: picture.Width, Height: picture.Height, HDR: picture.HDR(), Shown: chosen.shown}
+	switch converted := chosen.conversion; {
+	case converted == nil:
+	case converted.reencoded:
+		sent = converted.picture
+	default:
+		sent.Shown = shownOverHLS(device, *picture)
+		if converted.made.StripDolbyVision {
+			// The Dolby Vision layers are gone, so the picture's own range is
+			// the HDR10 base the player shows.
+			sent.HDR = sent.Shown
+		}
+	}
+	return sent
 }
 
 // shownOverHLS is the range the player shows the picture in over HLS.

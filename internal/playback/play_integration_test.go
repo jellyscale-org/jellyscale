@@ -202,11 +202,11 @@ func TestFirefoxIsRefusedOnlyAnMP4OrQuickTimeFileWhoseClockStartsLate(t *testing
 	}
 }
 
-// Criterion 1. With no version named, one the device plays as it is is chosen,
-// the larger picture first; a version asked for that the device can't play
-// gives way to one it can, and the answer says which was asked and why. HDR10+
-// plays on a device that shows HDR10, shown as HDR10.
-func TestPlayChoosesAVersionThatPlaysAsItIsThenTheLargerPicture(t *testing.T) {
+// Criterion 1. With no version named, the larger picture is chosen among the
+// versions the device plays as they are; a version asked for that the device
+// can't play gives way to one it can, and the answer says which was asked and
+// why. HDR10+ plays on a device that shows HDR10, shown as HDR10.
+func TestPlayChoosesTheLargerPictureAmongVersionsThatPlayAsTheyAre(t *testing.T) {
 	hdr := filepath.Join(t.TempDir(), "hdr.mp4")
 	if err := testenv.MakeHDRFilm(hdr, testenv.HDRFilm{Base: "pq", HDR10Plus: true}); err != nil {
 		t.Fatal(err)

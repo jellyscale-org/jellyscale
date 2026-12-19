@@ -439,42 +439,65 @@ func TestRenditionChoiceCombinesWithTrackPicksAndRejectsMalformedIDs(t *testing.
 }
 
 // Without versionId an explicit rendition is chosen among versions offering
-// it by Play's usual version order, and with versionId that version is pinned.
+// it by the order Play uses with no rendition, by the picture each would
+// deliver, and with versionId that version is pinned. A rendition no version
+// offers is refused, not swapped for another.
 func TestRenditionWithoutVersionChoosesAmongOfferingVersions(t *testing.T) {
-	deploy := started(t, map[string][]byte{
-		"Select Tide (2004) - 1080p.mp4": clip(t, ".mp4", "navy", 1080),
-		"Select Tide (2004) - 720p.mp4":  clip(t, ".mp4", "green", 720),
-	})
+	deploy := started(t, map[string][]byte{"Select Tide (2004) - 720p.mp4": clip(t, ".mp4", "green", 720)})
 	titleID := deploy.filmID("Select Tide")
+	small := deploy.onlyVersion(titleID).ID
+	// A later scan lists its film later: one scan gives its films no order.
+	deploy.put("Select Tide (2004) - 1080p.mp4", clip(t, ".mp4", "navy", 1080))
+	deploy.rescan()
 	big := deploy.versionOfHeight(titleID, 1080)
-	small := deploy.versionOfHeight(titleID, 720)
+	if listed := versionIDs(deploy.versions(titleID)); !slices.Equal(listed, []string{small, big}) {
+		t.Fatalf("the title lists %v, want the 720p version %s, then the 1080p version %s", listed, small, big)
+	}
 	device := mp4Browser()
 
 	var chosen struct {
 		converted
 		Rendition map[string]any `json:"rendition"`
 	}
+	// Both would deliver the same 640x360 picture, whatever size their film is.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": titleID, "renditionId": "re-encoded-640x360", "device": device,
 	}), http.StatusCreated, &chosen)
-	if chosen.VersionID != big {
-		t.Errorf("rendition without versionId played %s, want the larger offering version %s", chosen.VersionID, big)
+	if chosen.VersionID != small {
+		t.Errorf("an equal re-encode without versionId played %s, want the version listed first, %s", chosen.VersionID, small)
 	}
-	same(t, "chosen larger version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1920, 1080))
+	same(t, "chosen first listed version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
 	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end chosen playback: %d %s", ended.status, ended.body)
 	}
 
+	// The film's own picture is larger from the 1080p version, which plays it as it is.
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
-		"titleId": titleID, "versionId": small, "renditionId": "re-encoded-640x360", "device": device,
+		"titleId": titleID, "renditionId": "original", "device": device,
 	}), http.StatusCreated, &chosen)
-	if chosen.VersionID != small {
-		t.Errorf("rendition with versionId played %s, want %s", chosen.VersionID, small)
+	if chosen.VersionID != big {
+		t.Errorf("original without versionId played %s, want the larger picture, %s", chosen.VersionID, big)
 	}
-	same(t, "chosen pinned version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
+	same(t, "chosen larger original rendition", chosen.Rendition, originalRenditionJSON("file", "h264", 1920, 1080))
+	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
+		t.Fatalf("end original playback: %d %s", ended.status, ended.body)
+	}
+
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": big, "renditionId": "re-encoded-640x360", "device": device,
+	}), http.StatusCreated, &chosen)
+	if chosen.VersionID != big {
+		t.Errorf("rendition with versionId played %s, want %s", chosen.VersionID, big)
+	}
+	same(t, "chosen pinned version rendition", chosen.Rendition, reencodedRenditionJSON(640, 360, 1920, 1080))
 	if ended := deploy.end(deploy.credential, chosen.ID); ended.status != http.StatusNoContent {
 		t.Fatalf("end pinned playback: %d %s", ended.status, ended.body)
 	}
+
+	// Neither film is larger than a 1920x1080 re-encode, so no version offers it.
+	wantRefused(t, "a rendition no version offers", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "renditionId": "re-encoded-1920x1080", "device": device,
+	}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
 }
 
 // A refused explicit rendition on one version leaves another version's
