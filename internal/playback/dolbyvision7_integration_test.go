@@ -47,11 +47,14 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 		Link     string `json:"link"`
 		How      struct {
 			Picture struct {
-				HDR   string `json:"hdr"`
-				Shown string `json:"shown"`
+				Sent              string `json:"sent"`
+				HDR               string `json:"hdr"`
+				Shown             string `json:"shown"`
+				RangePreservation string `json:"rangePreservation"`
 			} `json:"picture"`
 			Why []string `json:"why"`
 		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
 	}
 	request := map[string]any{"titleId": titleID, "device": hdr10Only()}
 	deploy.decode(deploy.play(deploy.credential, request), http.StatusCreated, &got)
@@ -61,6 +64,21 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 	if got.How.Picture.HDR != "hdr10" || got.How.Picture.Shown != "hdr10" {
 		t.Errorf("the plan names the picture %q shown %q, want hdr10 for both",
 			got.How.Picture.HDR, got.How.Picture.Shown)
+	}
+	// The Dolby Vision layers are gone, though the picture is not re-encoded:
+	// the plan names the base layer, and says that is all that was kept.
+	if got.How.Picture.Sent != "as-it-is" || got.How.Picture.RangePreservation != "base-layer-preservation" {
+		t.Errorf("the plan sends the picture %q and says it keeps %q, want as-it-is and base-layer-preservation",
+			got.How.Picture.Sent, got.How.Picture.RangePreservation)
+	}
+	// The title lists the same copy for the device, and says the same of it.
+	offered := playableRenditionMaps(t, deploy.playability(titleID, hdr10Only()).entry(t, deploy.onlyVersion(titleID).ID))
+	if len(offered) == 0 {
+		t.Fatal("the title lists no rendition for the device")
+	}
+	same(t, "the rendition Play confirms", got.Rendition, asJSON(t, offered[0]))
+	if listed, _ := offered[0]["picture"].(map[string]any); listed["sent"] != "as-it-is" || listed["rangePreservation"] != "base-layer-preservation" {
+		t.Errorf("the title lists the copy as %v, want it sent as it is with only its base layer kept", listed)
 	}
 	if !slices.Contains(got.How.Why, "range-not-played") {
 		t.Errorf("the plan's reasons %v don't say the film's own range isn't played", got.How.Why)
@@ -97,8 +115,10 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 		Delivery string `json:"delivery"`
 		How      struct {
 			Picture struct {
-				HDR   string `json:"hdr"`
-				Shown string `json:"shown"`
+				Sent              string `json:"sent"`
+				HDR               string `json:"hdr"`
+				Shown             string `json:"shown"`
+				RangePreservation string `json:"rangePreservation"`
 			} `json:"picture"`
 		} `json:"how"`
 	}
@@ -109,5 +129,8 @@ func TestADolbyVisionProfile7FilmIsSentAsItsHDR10BaseLayer(t *testing.T) {
 	if direct.How.Picture.HDR != "dolby-vision" || direct.How.Picture.Shown != "dolby-vision" {
 		t.Errorf("the direct play names the picture %q shown %q, want dolby-vision for both",
 			direct.How.Picture.HDR, direct.How.Picture.Shown)
+	}
+	if direct.How.Picture.RangePreservation != "full-preservation" {
+		t.Errorf("the direct play says it keeps %q, want full-preservation", direct.How.Picture.RangePreservation)
 	}
 }

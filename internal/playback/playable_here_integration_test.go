@@ -49,12 +49,12 @@ func (answer playabilityAnswer) order() []string {
 }
 
 func originalRenditionJSON(delivery, codec string, width, height int) string {
-	return fmt.Sprintf(`{"id":"original","delivery":%q,"picture":{"sent":"as-it-is","codec":%q,"width":%d,"height":%d,"hdr":"sdr","shown":"sdr"}}`,
+	return fmt.Sprintf(`{"id":"original","delivery":%q,"picture":{"sent":"as-it-is","codec":%q,"width":%d,"height":%d,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"}}`,
 		delivery, codec, width, height)
 }
 
 func reencodedRenditionJSON(width, height, filmWidth, filmHeight int) string {
-	return fmt.Sprintf(`{"id":"re-encoded-%dx%d","delivery":"hls","picture":{"sent":"re-encoded","codec":"h264","width":%d,"height":%d,"hdr":"sdr","shown":"sdr","filmCodec":"h264","filmWidth":%d,"filmHeight":%d}}`,
+	return fmt.Sprintf(`{"id":"re-encoded-%dx%d","delivery":"hls","picture":{"sent":"re-encoded","codec":"h264","width":%d,"height":%d,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation","filmCodec":"h264","filmWidth":%d,"filmHeight":%d}}`,
 		width, height, width, height, filmWidth, filmHeight)
 }
 

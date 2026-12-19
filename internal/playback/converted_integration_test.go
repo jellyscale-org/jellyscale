@@ -38,10 +38,10 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 	}
 	same(t, "the answer", got, `{"titleId":"`+titleID+`","versionId":"`+film.ID+`","chosen":null,
 		"delivery":"hls","mimeType":"application/vnd.apple.mpegurl",
-		"how":{"as":"converted","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"},
+		"how":{"as":"converted","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
 			"sound":{"sent":"converted","codec":"aac","channels":2,"filmCodec":"ac3","filmChannels":6},
 			"container":{"sent":"converted"},"why":["container-not-played","sound-not-played","fewer-channels"]},
-		"rendition":{"id":"original","delivery":"hls","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"}},
+		"rendition":{"id":"original","delivery":"hls","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"}},
 		"audio":[{"trackId":"`+sound+`","delivery":"in-stream","fileOrder":null,"reason":null}],
 		"subtitles":[],"reportEveryMs":10000,"endsAfterSilenceMs":120000}`)
 
@@ -58,7 +58,7 @@ func TestAFilmWhoseSoundOrFileTheDeviceCannotPlayIsSentWithItsOwnPicture(t *test
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": deploy.filmID("Soft Tide"), "device": mp4Browser()}), http.StatusCreated, &soft)
 	same(t, "a film whose sound the device plays", soft.How, `{"as":"converted",
-		"picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"},
+		"picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
 		"sound":{"sent":"as-it-is","codec":"aac","channels":2,"filmCodec":"aac","filmChannels":2},
 		"container":{"sent":"converted"},"why":["container-not-played"]}`)
 

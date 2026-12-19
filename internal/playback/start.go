@@ -106,6 +106,8 @@ type PictureSent struct {
 	FilmCodec     string
 	FilmWidth     int
 	FilmHeight    int
+	// RangePreservation is what the delivery keeps of the film's own range.
+	RangePreservation string
 }
 
 // TrackSent is how one track of the version reaches the player.
@@ -799,6 +801,10 @@ func pictureSent(device Device, chosen candidate) PictureSent {
 			sent.HDR = sent.Shown
 		}
 	}
+	// Read from the film's own picture: sent.HDR above can already be the base
+	// layer, which would make a stripped Dolby Vision film look untouched.
+	reencoded := chosen.conversion != nil && chosen.conversion.reencoded
+	sent.RangePreservation = rangePreservation(*picture, sent.Shown, reencoded)
 	return sent
 }
 

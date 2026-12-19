@@ -75,9 +75,9 @@ func TestAnHDRFilmTheDeviceCannotShowIsReEncodedToTheSizeAndLevelItTakes(t *test
 			picture := got.How.Picture
 			if picture["sent"] != "re-encoded" || picture["codec"] != "h264" ||
 				picture["width"] != float64(c.wantWidth) || picture["height"] != float64(c.wantHeight) ||
-				picture["hdr"] != "hdr10" || picture["shown"] != "sdr" ||
+				picture["hdr"] != "hdr10" || picture["shown"] != "sdr" || picture["rangePreservation"] != "range-conversion" ||
 				picture["filmCodec"] != "hevc" || picture["filmWidth"] != float64(1920) || picture["filmHeight"] != float64(1080) {
-				t.Errorf("picture %v, want h264 %dx%d, hdr10 shown sdr, film hevc 1920x1080", picture, c.wantWidth, c.wantHeight)
+				t.Errorf("picture %v, want h264 %dx%d, hdr10 shown sdr with its range converted, film hevc 1920x1080", picture, c.wantWidth, c.wantHeight)
 			}
 			if strings.Join(got.How.Why, ",") != strings.Join(c.wantWhy, ",") {
 				t.Errorf("why %v, want %v", got.How.Why, c.wantWhy)
@@ -314,8 +314,9 @@ func TestAFilmWhoseIndexIsOverTheReadingLimitIsReEncodedAndSaysWhy(t *testing.T)
 		} `json:"how"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": mp4Browser()}), http.StatusCreated, &got)
-	if got.How.Picture["sent"] != "re-encoded" || got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" {
-		t.Errorf("picture %v, want a re-encoded h264 shown sdr", got.How.Picture)
+	if got.How.Picture["sent"] != "re-encoded" || got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" ||
+		got.How.Picture["rangePreservation"] != "full-preservation" {
+		t.Errorf("picture %v, want a re-encoded h264 shown sdr that keeps the film's own range", got.How.Picture)
 	}
 	if strings.Join(got.How.Why, ",") != "container-not-played,picture-not-kept" {
 		t.Errorf("why %v, want the container and picture-not-kept", got.How.Why)

@@ -63,7 +63,7 @@ func TestPlayChoosesTheVersionWithTheBestOriginalPicture(t *testing.T) {
 		key     string
 		content []byte
 	}
-	const sdr = `{"sent":"as-it-is","codec":"h264","width":%d,"height":%d,"hdr":"sdr","shown":"sdr"}`
+	const sdr = `{"sent":"as-it-is","codec":"h264","width":%d,"height":%d,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"}`
 	cases := []struct {
 		title    string
 		device   map[string]any
@@ -99,7 +99,7 @@ func TestPlayChoosesTheVersionWithTheBestOriginalPicture(t *testing.T) {
 			title: "Range Tide", device: hdrBrowser(),
 			first:    film{"Range Tide (2004) - 720p.mp4", clip(t, ".mp4", "navy", 720)},
 			second:   film{"Range Tide (2004) - hdr.mp4", hdr360(t, "olive", 2)},
-			delivery: "file", picture: `{"sent":"as-it-is","codec":"hevc","width":640,"height":360,"hdr":"hdr10","shown":"hdr10"}`,
+			delivery: "file", picture: `{"sent":"as-it-is","codec":"hevc","width":640,"height":360,"hdr":"hdr10","shown":"hdr10","rangePreservation":"full-preservation"}`,
 		},
 		{
 			// The same handling and range: the larger picture is chosen.
@@ -210,5 +210,5 @@ func TestPlayFallsBackInPictureOrderWhenTheVersionAskedForCannotStart(t *testing
 	}
 	same(t, "none asked, the larger version cannot start: chosen", got.Chosen, `null`)
 	same(t, "none asked, the larger version cannot start: picture", got.How.Picture,
-		`{"sent":"as-it-is","codec":"h264","width":852,"height":480,"hdr":"sdr","shown":"sdr"}`)
+		`{"sent":"as-it-is","codec":"h264","width":852,"height":480,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"}`)
 }

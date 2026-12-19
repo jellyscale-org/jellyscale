@@ -69,9 +69,9 @@ func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t 
 	hdr10, hlg, sdr := []string{"sdr", "hdr10"}, []string{"sdr", "hlg"}, []string{"sdr"}
 	withDolbyVision := []string{"sdr", "hdr10", "dolby-vision"}
 	const (
-		reencoded = "re-encoded hls dolby-vision sdr"
-		hlsCopy   = "as-it-is hls dolby-vision dolby-vision"
-		file      = "as-it-is file dolby-vision dolby-vision"
+		reencoded = "re-encoded hls dolby-vision sdr range-conversion"
+		hlsCopy   = "as-it-is hls dolby-vision dolby-vision full-preservation"
+		file      = "as-it-is file dolby-vision dolby-vision full-preservation"
 		refused   = "refused"
 	)
 	// A copy's master playlist names the Dolby Vision stream the base layer also is.
@@ -104,7 +104,8 @@ func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t 
 			if entry["playable"] == true {
 				first := entry["renditions"].([]any)[0].(map[string]any)
 				picture := first["picture"].(map[string]any)
-				offered = strings.Join([]string{picture["sent"].(string), first["delivery"].(string), picture["hdr"].(string), picture["shown"].(string)}, " ")
+				offered = strings.Join([]string{picture["sent"].(string), first["delivery"].(string), picture["hdr"].(string), picture["shown"].(string),
+					picture["rangePreservation"].(string)}, " ")
 			} else {
 				same(t, "the playability entry", entry, `{"playable":false,"reason":"device-cannot-play","action":"choose-another"}`)
 			}
@@ -123,9 +124,10 @@ func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t 
 				Link     string `json:"link"`
 				How      struct {
 					Picture struct {
-						Sent  string `json:"sent"`
-						HDR   string `json:"hdr"`
-						Shown string `json:"shown"`
+						Sent              string `json:"sent"`
+						HDR               string `json:"hdr"`
+						Shown             string `json:"shown"`
+						RangePreservation string `json:"rangePreservation"`
 					} `json:"picture"`
 				} `json:"how"`
 			}
@@ -136,7 +138,7 @@ func TestADolbyVisionProfile10FilmIsSentAsItIsOnlyToADeviceThatListsProfile10(t 
 				t.Fatalf("%v: %s", err, got.body)
 			}
 			picture := played.How.Picture
-			if sent := strings.Join([]string{picture.Sent, played.Delivery, picture.HDR, picture.Shown}, " "); sent != test.want {
+			if sent := strings.Join([]string{picture.Sent, played.Delivery, picture.HDR, picture.Shown, picture.RangePreservation}, " "); sent != test.want {
 				t.Errorf("Play sends %q, want %q", sent, test.want)
 			}
 			if test.master != nil {
