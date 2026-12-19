@@ -9,7 +9,7 @@ A copy sends the film's own video in segments, without re-encoding, when the dev
 All of these must hold:
 
 - The video is H.264, HEVC or AV1, and passes what the device says it plays (profile, level, range, interlacing, size).
-- The picture can be named to the player: SDR; or HDR10, HDR10+ or HLG in HEVC or AV1 for a device that shows that range; or Dolby Vision with a base layer the device plays (profiles 7, 8.1, 8.2, 8.4), or profile 10.1, 10.2 or 10.4 for a device that lists profile 10; for any other device profile 10 is not copied, as it has no fallback to its base layer. HEVC must be Main or Main 10; AV1 profile 0 at 8 or 10 bits. Other profiles are re-encoded, because the codec string would need bytes read from an arbitrary stream.
+- The picture can be named to the player: SDR; or HDR10, HDR10+ or HLG in HEVC or AV1 for a device that shows that range; or Dolby Vision with a base layer the device plays (profiles 7, 8.1, 8.2, 8.4, 10.1, 10.2, 10.4). HEVC must be Main or Main 10; AV1 profile 0 at 8 or 10 bits. Other profiles are re-encoded, because the codec string would need bytes read from an arbitrary stream.
 - No bitrate cap is below the file's bitrate. With a cap and a file of unknown bitrate, the film is re-encoded.
 - No subtitle is to be drawn into the picture.
 - The file has a keyframe index, and no gap between keyframes, or from the last keyframe to the end, is longer than 12 s.
