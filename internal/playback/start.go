@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"path"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
+	"jellyscale/internal/people"
 	"jellyscale/internal/place"
 	"jellyscale/internal/spec"
 )
@@ -573,7 +575,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 		asked = &candidates[at]
 		if asked.refusal == "" {
-			started, delivery, ok, err := service.commitCandidate(ctx, who, request, asked, nil, all, join)
+			started, delivery, ok, err := service.commitCandidate(ctx, &who, request, asked, nil, all, join)
 			if err != nil || ok {
 				return *asked, started, delivery, err
 			}
@@ -598,7 +600,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 	}
 	if plain != nil {
-		started, delivery, _, err := service.commitCandidate(ctx, who, request, plain, askedInfo, all, join)
+		started, delivery, _, err := service.commitCandidate(ctx, &who, request, plain, askedInfo, all, join)
 		return *plain, started, delivery, err
 	}
 	order := make([]int, 0, len(candidates))
@@ -609,7 +611,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 	}
 	slices.SortStableFunc(order, func(left, right int) int { return pixels(candidates[right]) - pixels(candidates[left]) })
 	for _, index := range order {
-		started, delivery, ok, err := service.commitCandidate(ctx, who, request, &candidates[index], askedInfo, all, join)
+		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, &candidates[index], askedInfo, all, join)
 		if err != nil || ok {
 			return candidates[index], started, delivery, err
 		}
@@ -631,11 +633,50 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 	return candidate{}, Started{}, "", NotReady
 }
 
-// commitCandidate records a chosen playback, reserving conversion capacity in
+// personMoved says a playback was about to be written for the person its
+// request was read as, and the device acts as another by now. It never leaves
+// commitCandidate.
+type personMoved struct{ now string }
+
+func (personMoved) Error() string { return "the device acts as another person" }
+
+// attemptsPerCandidate is how many times a Play writes its playback for a person
+// before it answers WaitAgain: a device that changes person faster than a Play can
+// start would otherwise keep it, and the locks of its conversion, from every other Play.
+const attemptsPerCandidate = 4
+
+// commitCandidate is commitFor, started over as the person the device acts as
+// whenever the playback is about to be written for another: a person removed,
+// purged or selected since the request was read must neither hold the playback
+// nor set where it starts. who becomes that person, so the Play's next version
+// starts as them too.
+func (service *Service) commitCandidate(ctx context.Context, who *Who, request Request, each *candidate, asked *Chosen, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
+	return startOver(who, func(as Who) (Started, string, bool, error) {
+		return service.commitFor(ctx, as, request, each, asked, all, join)
+	})
+}
+
+// startOver runs commit as who, and again as the person the device is on each time
+// that is another, until commit has run attemptsPerCandidate times.
+func startOver(who *Who, commit func(Who) (Started, string, bool, error)) (Started, string, bool, error) {
+	for attempt := 1; ; attempt++ {
+		started, delivery, ok, err := commit(*who)
+		var moved personMoved
+		if !errors.As(err, &moved) {
+			return started, delivery, ok, err
+		}
+		if attempt == attemptsPerCandidate {
+			return Started{}, "", false, WaitAgain
+		}
+		who.ProfileID = moved.now
+	}
+}
+
+// commitFor records a chosen playback, reserving conversion capacity in
 // the same transaction when each needs conversion. It returns ok=false when the
 // conversion was refused for capacity or worker state, with each.refusal and
 // each.cause populated so the caller can try another version or refuse Play.
-func (service *Service) commitCandidate(ctx context.Context, who Who, request Request, each *candidate, asked *Chosen, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
+func (service *Service) commitFor(ctx context.Context, who Who, request Request, each *candidate, asked *Chosen, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
 	start, err := service.startFor(ctx, who, request, *each)
 	if err != nil {
 		return Started{}, "", false, err
@@ -670,12 +711,28 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 		if err != nil {
 			return err
 		}
-		if err := service.checkAccountLimit(ctx, tx, who.AccountID); err != nil {
+		if err := service.checkAccountLimit(ctx, tx, who); err != nil {
 			return err
 		}
 		evicted, err = service.makeRoom(ctx, tx, who.DeviceID)
 		if err != nil {
 			return err
+		}
+		// The device's row comes last, after the playbacks makeRoom ended, as in a report: a purge deletes a person's
+		// playbacks and then moves their devices, so a Play that held the row first could deadlock with it. The row
+		// stays shared to the end of the transaction, so a selection or a purge orders before or after the playback.
+		// Not the account's lock: this transaction may hold the conversion's locks, and a wait for an account would
+		// stall every conversion behind it. A Play that starts over, or finds the device signed out, rolls back what
+		// makeRoom ended with the rest, and nothing is stopped before the commit.
+		acting, err := people.DeviceProfileIn(ctx, tx, who.DeviceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return people.NotSignedIn
+		}
+		if err != nil {
+			return err
+		}
+		if acting != who.ProfileID {
+			return personMoved{now: acting}
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO playbacks (id, link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, reported_position_ms, length_ms)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,

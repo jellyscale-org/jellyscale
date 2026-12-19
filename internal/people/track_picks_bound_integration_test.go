@@ -198,10 +198,10 @@ func TestTrackPicksOverCapProfileTrimsOnNonClearingPut(t *testing.T) {
 	}
 }
 
-// One write held inside its transaction before eviction keeps the profile row
-// lock: a second concurrent write waits for it instead of racing past the
-// bound, and foreign-key key-share checks from an old-release insert are not
-// blocked while the lock is held.
+// One write held inside its transaction before eviction keeps the account's lock
+// and the profile row lock: a second concurrent write waits for it instead of
+// racing past the bound, and foreign-key key-share checks from an old-release
+// insert are not blocked while the locks are held.
 func TestTrackPicksConcurrentWritesSerializeWithProfileLock(t *testing.T) {
 	const bound = 1000
 	const seeded = bound - 1
@@ -253,16 +253,16 @@ func TestTrackPicksConcurrentWritesSerializeWithProfileLock(t *testing.T) {
 
 	secondAnswers := startTrackPickWrite(heldBase, credential, secondTitle,
 		map[string]any{"audioTrackId": "second-audio", "subtitleTrackId": nil})
-	servertest.WaitUntil(t, "the second track-pick write waiting on the first's profile lock", func() bool {
+	servertest.WaitUntil(t, "the second track-pick write waiting on the first's account lock", func() bool {
 		select {
 		case early := <-secondAnswers:
-			t.Fatalf("the second write answered %d before the first released its profile lock (error %v): %s",
+			t.Fatalf("the second write answered %d before the first released its locks (error %v): %s",
 				early.answer.status, early.err, early.answer.body)
 		default:
 		}
 		return servertest.CountRows(t, deploy.db.Name, `SELECT count(*) FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock'
-				AND query ILIKE '%FROM profiles%FOR NO KEY UPDATE%'`) >= 1
+				AND query ILIKE '%FROM accounts%FOR UPDATE%'`) >= 1
 	})
 	if got := countTrackPicksFor(t, conn, profileID); got != seeded {
 		t.Fatalf("committed rows while the first write is held: %d, want %d", got, seeded)
