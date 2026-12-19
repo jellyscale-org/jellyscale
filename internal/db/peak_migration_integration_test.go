@@ -50,7 +50,7 @@ func TestPeakMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() >= "0046" {
+		if entry.Name() >= "0047" {
 			continue
 		}
 		body, err := fs.ReadFile(original, "migrations/"+entry.Name())
