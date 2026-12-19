@@ -536,7 +536,7 @@ func TestVideoEndFromS3ReadsLittle(t *testing.T) {
 
 // A film whose only keyframe is at 0 can't be cut into segments, so reading it
 // must not go on to its end to find where the video stops, which for it is the
-// whole film, twice.
+// whole film, twice. The peak its index gave is still the film's.
 func TestReadingSkipsTheVideoEndOfAFilmItCannotCut(t *testing.T) {
 	for _, container := range []string{"mkv", "mp4"} {
 		t.Run(container, func(t *testing.T) {
@@ -561,7 +561,47 @@ func TestReadingSkipsTheVideoEndOfAFilmItCannotCut(t *testing.T) {
 			if !strings.Contains(log.String(), "more than 12 seconds") {
 				t.Errorf("the log doesn't say why: %s", log.String())
 			}
+			if !probe.Peak.Measured() || probe.Peak.Exact != (container == "mp4") {
+				t.Errorf("the peak is %+v; want one measured: exact for an MP4 film, the Cues' bound for a Matroska film", probe.Peak)
+			}
 		})
+	}
+}
+
+// A film copied only in part still lists keyframes it does not hold. It has no
+// index to cut from, and no peak: what its Cues bound is more than the file holds.
+func TestAFilmCopiedOnlyInPartHasNoIndexAndNoPeak(t *testing.T) {
+	dir := t.TempDir()
+	whole := filepath.Join(dir, "whole.mkv")
+	// The Cues are written ahead of the clusters, so that the part has them.
+	if out, err := testenv.Command(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=30", "-c:v", "libx264", "-preset", "ultrafast",
+		"-g", "48", "-keyint_min", "48", "-sc_threshold", "0", "-reserve_index_space", "65536", whole).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v: %s", err, out)
+	}
+	body, err := os.ReadFile(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := body[:len(body)*6/10]
+	if err := os.WriteFile(filepath.Join(dir, "part.mkv"), part, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := ProbeInput(context.Background(), filepath.Join(dir, "part.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	err = fillIndex(context.Background(), store.NewPosix(dir), store.Object{Key: "part.mkv", Size: int64(len(part))}, filepath.Join(dir, "part.mkv"),
+		&probe, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Keyframes == nil || len(probe.Keyframes) != 0 || probe.Peak.Measured() {
+		t.Errorf("keyframes %v, peak %+v; want an empty index and no peak", probe.Keyframes, probe.Peak)
+	}
+	if !strings.Contains(log.String(), "no picture after the last keyframe") {
+		t.Errorf("the log doesn't say why: %s", log.String())
 	}
 }
 

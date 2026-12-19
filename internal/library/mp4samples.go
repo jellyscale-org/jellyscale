@@ -32,6 +32,12 @@ func mp4SampleTable(trak []byte) []byte {
 }
 
 func readMP4SampleSizes(table []byte) (mp4SampleSizes, error) {
+	return parseMP4SampleSizes(table, maxChapters, &ChapterLimit{What: "chapters"})
+}
+
+// parseMP4SampleSizes reads a track's sample sizes, and says over when the track
+// has more samples than limit.
+func parseMP4SampleSizes(table []byte, limit int, over error) (mp4SampleSizes, error) {
 	body := inside(table, "stsz")
 	if body == nil {
 		body = inside(table, "stz2")
@@ -43,8 +49,8 @@ func readMP4SampleSizes(table []byte) (mp4SampleSizes, error) {
 		return mp4SampleSizes{}, errInvalidMP4
 	}
 	count := int(binary.BigEndian.Uint32(body[8:12]))
-	if count > maxChapters {
-		return mp4SampleSizes{}, &ChapterLimit{What: "chapters"}
+	if count > limit {
+		return mp4SampleSizes{}, over
 	}
 	if inside(table, "stsz") != nil {
 		uniform := binary.BigEndian.Uint32(body[4:8])

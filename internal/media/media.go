@@ -185,6 +185,11 @@ type Track struct {
 	Fingerprint      string `json:"fingerprint,omitempty"`
 	PairPosition     int    `json:"pairPosition,omitempty"`
 	Unreadable       bool   `json:"unreadable,omitempty"`
+	// Original is what the film's own Matroska file says of a sound track: true
+	// when it marks it as in the original language, false when it marks it a dub,
+	// nil when it says nothing. Only the file's mark is kept: what follows from it
+	// is worked out when it is asked for.
+	Original *bool `json:"original,omitempty"`
 }
 
 var engineImageCodecs = map[string]string{

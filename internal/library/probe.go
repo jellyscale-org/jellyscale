@@ -55,6 +55,10 @@ type Probe struct {
 	// VideoEnd is where the last video frame ends, from ReadVideoEnd, on the
 	// same clock as Keyframes. Set with them.
 	VideoEnd int64
+	// Peak is the film's heaviest rolling four seconds, read with the index it
+	// has for Keyframes. Zero: not measured, which is no finding that the film
+	// is light.
+	Peak media.Peak
 	// ImageCues are where the packets of the film's image subtitle tracks lie
 	// (Matroska only). Nil: not read.
 	ImageCues ImageCues
@@ -108,14 +112,23 @@ func runProbe(ctx context.Context, args []string, reading *readingInput) (mediat
 		}
 		return res, nil
 	}
+	res, err := mediatool.Run(ctx, "ffprobe", readingArgs(args), readingOptions(reading))
+	return res, readingRun("ffprobe", res, err)
+}
+
+// readingArgs are the options every probe of a reading runs with, before args,
+// which end with the input.
+func readingArgs(args []string) []string {
 	// ffmpeg's own bound on a file's streams is under ours: it is raised to one
 	// past ours, so that a file within ours is read and one past it is told apart.
 	own := []string{"-threads", "1", "-max_streams", strconv.Itoa(maxTracks + 1)}
-	args = slices.Concat(own, mediatool.Confined(args[len(args)-1], mediatool.FilmFormats), args)
-	res, err := mediatool.Run(ctx, "ffprobe", args, mediatool.Options{
+	return slices.Concat(own, mediatool.Confined(args[len(args)-1], mediatool.FilmFormats), args)
+}
+
+func readingOptions(reading *readingInput) mediatool.Options {
+	return mediatool.Options{
 		Background: true, Stall: readingStall, Progress: reading.progress, AddressSpace: readingAddressSpace,
-	})
-	return res, readingRun("ffprobe", res, err)
+	}
 }
 
 // wantsKeyframes: only the codecs playback copies need an index, and only
@@ -180,6 +193,9 @@ type ffprobeOutput struct {
 			AttachedPic     int `json:"attached_pic"`
 			// ffmpeg marks a video track that thumbnails the chapters.
 			TimedThumbnails int `json:"timed_thumbnails"`
+			// A Matroska track's FlagOriginal: original when it is 1, dub when it is 0.
+			Original int `json:"original"`
+			Dub      int `json:"dub"`
 		} `json:"disposition"`
 	} `json:"streams"`
 	Chapters []struct {

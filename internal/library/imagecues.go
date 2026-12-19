@@ -109,7 +109,7 @@ func ReadStoredTrack(ctx context.Context, s store.Store, key string, size int64)
 const storedHead = 16 << 10
 
 func readImageCues(file *indexFile) (ImageCues, error) {
-	base, where, unit, tracks, err := file.matroskaLayout()
+	base, where, unit, tracks, _, err := file.matroskaLayout()
 	if errors.Is(err, ErrNoIndex) {
 		return ImageCues{}, nil // The track's times are unknown.
 	}
@@ -152,7 +152,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 	if len(found) == 0 {
 		return found, nil
 	}
-	_, cues, err := file.element(where[mkvCues], ebml)
+	_, cues, _, err := file.element(where[mkvCues], ebml)
 	if err != nil {
 		return nil, err
 	}

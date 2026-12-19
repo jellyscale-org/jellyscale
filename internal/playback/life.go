@@ -69,6 +69,7 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 			return "", err
 		}
 	}
+	countReport(out)
 	service.emitBehind(out.behind)
 	if out.ended != nil {
 		service.emitFallBehind(out.notice)
@@ -104,12 +105,16 @@ type reportOutcome struct {
 	behind    *behindNotice
 	endsSoon  Refusal
 	hold      *madeSample
+	sample    madeSample // What the report judged of a re-encode, for the operator's figures.
 }
 
 // report is one of Report's short transactions. The device lock comes before
 // the row is read, so a report cannot refresh a playback a Play is counting or
 // evicting. The clock is read after the lock too: now() is the transaction's
 // start, which can be before a lock wait and would move reported_at backwards.
+// A report is never timed before the ask held it read (held_at): one noted after
+// the clock was read, while the row was waited for, is consumed by this report
+// and not read again by the next.
 // On the first pass a sample that fell behind returns a hold and writes nothing,
 // so the bounded wait runs between transactions, not inside either one.
 // A playback that is no longer live (already ended or past the silence limit)
@@ -133,11 +138,13 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var madeBefore *int64
 	var madeAtBefore *time.Time
 	var behindWarned *time.Time
+	var held bool
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms,
 			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
-			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at
+			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan, made_ms, made_at, behind_warned_at,
+			COALESCE(held_at > reported_at, false)
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
-		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned)
+		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan, &madeBefore, &madeAtBefore, &behindWarned, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -181,6 +188,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var nearing, fellBehind bool
 	if wasLive {
 		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused, clock, madeBefore, madeAtBefore)
+		sample.held = held
 		switch {
 		case fellBehind && decision == joinCheck:
 			// Nothing is written: joining capacity is read on the pool, never
@@ -196,6 +204,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		}
 		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.endsSoon()
+		out.sample = sample
 	}
 
 	var live bool
@@ -203,7 +212,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	// moved_at is taken at the row write, after the row lock: a move that
 	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
-			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $9::timestamptz ELSE reported_at END,
+			reported_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN GREATEST($9::timestamptz, held_at) ELSE reported_at END,
 			reported_position_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $2 ELSE reported_position_ms END,
 			position_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $3 THEN $2 ELSE position_ms END,
 			paused = CASE WHEN `+liveAtSQL(9, 8)+` THEN $10 ELSE paused END,

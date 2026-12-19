@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 
+	"jellyscale/internal/media"
 	"jellyscale/internal/store"
 )
 
@@ -71,6 +72,10 @@ type indexFile struct {
 	headSize int64
 	// bounded, set for a film being read, makes and counts every read.
 	bounded *boundedFile
+	// peak is the film's peak bitrate, which reading its keyframes' index also
+	// gives; zero when it could not be measured, and noPeak says why.
+	peak   media.Peak
+	noPeak error
 }
 
 // at reads n bytes from off, or fewer at the end of the file. A range that
@@ -111,24 +116,25 @@ func (f *indexFile) readHead() error {
 	return err
 }
 
-// element reads an EBML element or MP4 box at off in full.
-func (f *indexFile) element(off int64, parse func([]byte) (uint32, int64, int64, bool)) (id uint32, body []byte, err error) {
+// element reads an EBML element or MP4 box at off in full: its body, and its
+// length with its header.
+func (f *indexFile) element(off int64, parse func([]byte) (uint32, int64, int64, bool)) (id uint32, body []byte, whole int64, err error) {
 	prefix, err := f.at(off, 16)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, 0, err
 	}
 	id, header, length, ok := parse(prefix)
 	if !ok || length < 0 {
-		return 0, nil, noIndex("an element header is not valid")
+		return 0, nil, 0, noIndex("an element header is not valid")
 	}
-	whole, err := f.at(off, header+length)
+	all, err := f.at(off, header+length)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, 0, err
 	}
-	if int64(len(whole)) < header+length {
-		return 0, nil, noIndex("an element runs past the end of the file")
+	if int64(len(all)) < header+length {
+		return 0, nil, 0, noIndex("an element runs past the end of the file")
 	}
-	return id, whole[header:], nil
+	return id, all[header:], header + length, nil
 }
 
 // Matroska.
@@ -210,25 +216,27 @@ func ebmlUint(b []byte) uint64 {
 
 // matroskaLayout reads the head of a Matroska file for where its Segment's
 // children are, and the length of a timestamp step in nanoseconds. Its Tracks
-// are read, and its Cues named, or the file has no index.
-func (f *indexFile) matroskaLayout() (base int64, where map[uint32]int64, unit int64, tracks []byte, err error) {
+// are read, and its Cues named, or the file has no index. initBytes is what the
+// EBML header, Info and Tracks take of the file.
+func (f *indexFile) matroskaLayout() (base int64, where map[uint32]int64, unit int64, tracks []byte, initBytes int64, err error) {
 	if err := f.readHead(); err != nil {
-		return 0, nil, 0, nil, err
+		return 0, nil, 0, nil, 0, err
 	}
 	// The Segment follows the EBML header; its children are placed by the
 	// SeekHead, which every muxer writes first.
 	id, header, size, ok := ebml(f.head)
 	if !ok || id != ebmlHeader || size < 0 {
-		return 0, nil, 0, nil, noIndex("it does not start with an EBML header")
+		return 0, nil, 0, nil, 0, noIndex("it does not start with an EBML header")
 	}
 	if header+size > int64(len(f.head)) {
-		return 0, nil, 0, nil, noIndex("the EBML header runs past the start of the file that was read")
+		return 0, nil, 0, nil, 0, noIndex("the EBML header runs past the start of the file that was read")
 	}
 	id, segmentHeader, _, ok := ebml(f.head[header+size:])
 	if !ok || id != mkvSegment {
-		return 0, nil, 0, nil, noIndex("no Segment follows the EBML header")
+		return 0, nil, 0, nil, 0, noIndex("no Segment follows the EBML header")
 	}
 	base = header + size + segmentHeader
+	initBytes = header + size
 	where = map[uint32]int64{}
 	ebmlChildren(f.head[base:], func(id uint32, body []byte) {
 		if id != mkvSeekHead {
@@ -254,15 +262,16 @@ func (f *indexFile) matroskaLayout() (base int64, where map[uint32]int64, unit i
 		})
 	})
 	if _, ok := where[mkvCues]; !ok {
-		return 0, nil, 0, nil, noIndex("the SeekHead names no Cues")
+		return 0, nil, 0, nil, 0, noIndex("the SeekHead names no Cues")
 	}
 
 	unit = 1_000_000 // Nanoseconds per timestamp step, by default.
 	if at, ok := where[mkvInfo]; ok {
-		_, info, err := f.element(at, ebml)
+		_, info, whole, err := f.element(at, ebml)
 		if err != nil {
-			return 0, nil, 0, nil, err
+			return 0, nil, 0, nil, 0, err
 		}
+		initBytes += whole
 		ebmlChildren(info, func(id uint32, value []byte) {
 			if id == mkvTimecodeUnit {
 				unit = int64(ebmlUint(value))
@@ -271,17 +280,17 @@ func (f *indexFile) matroskaLayout() (base int64, where map[uint32]int64, unit i
 	}
 	at, ok := where[mkvTracks]
 	if !ok {
-		return 0, nil, 0, nil, noIndex("the SeekHead names no Tracks")
+		return 0, nil, 0, nil, 0, noIndex("the SeekHead names no Tracks")
 	}
-	_, tracks, err = f.element(at, ebml)
+	_, tracks, whole, err := f.element(at, ebml)
 	if err != nil {
-		return 0, nil, 0, nil, err
+		return 0, nil, 0, nil, 0, err
 	}
-	return base, where, unit, tracks, nil
+	return base, where, unit, tracks, initBytes + whole, nil
 }
 
 func (f *indexFile) matroskaKeyframes() ([]int64, error) {
-	_, where, unit, tracks, err := f.matroskaLayout()
+	base, where, unit, tracks, initBytes, err := f.matroskaLayout()
 	if err != nil {
 		return nil, err
 	}
@@ -307,28 +316,40 @@ func (f *indexFile) matroskaKeyframes() ([]int64, error) {
 		return nil, noIndex("no video track")
 	}
 
-	_, cues, err := f.element(where[mkvCues], ebml)
+	_, cues, cuesBytes, err := f.element(where[mkvCues], ebml)
 	if err != nil {
 		return nil, err
 	}
 	var keyframes []int64
+	var points []cuePoint
+	var furthest int64
 	tooLarge := false
 	ebmlChildren(cues, func(id uint32, point []byte) {
 		if id != mkvCuePoint {
 			return
 		}
 		var time uint64
+		var cluster, relative uint64
 		onVideo := false
 		ebmlChildren(point, func(id uint32, value []byte) {
 			switch id {
 			case mkvCueTime:
 				time = ebmlUint(value)
 			case mkvCuePosition:
-				ebmlChildren(value, func(id uint32, track []byte) {
-					if id == mkvCueTrack && ebmlUint(track) == video {
-						onVideo = true
+				var track, at, within uint64
+				ebmlChildren(value, func(id uint32, field []byte) {
+					switch id {
+					case mkvCueTrack:
+						track = ebmlUint(field)
+					case mkvCueCluster:
+						at = ebmlUint(field)
+					case mkvCueRelative:
+						within = ebmlUint(field)
 					}
 				})
+				if track == video {
+					onVideo, cluster, relative = true, at, within
+				}
 			}
 		})
 		if !onVideo {
@@ -341,7 +362,15 @@ func (f *indexFile) matroskaKeyframes() ([]int64, error) {
 		}
 		// One past the limit is enough to know it is passed.
 		if len(keyframes) <= maxKeyframes {
-			keyframes = append(keyframes, int64(time)*unit/100)
+			at := int64(time) * unit / 100
+			keyframes = append(keyframes, at)
+			// A position that does not fit makes the bound the whole file.
+			position := int64(math.MaxInt64)
+			if cluster <= math.MaxInt64/2 && relative <= math.MaxInt64/2 {
+				position = base + int64(cluster) + int64(relative)
+			}
+			points = append(points, cuePoint{at: at, position: position})
+			furthest = max(furthest, position)
 		}
 	})
 	if tooLarge {
@@ -349,6 +378,17 @@ func (f *indexFile) matroskaKeyframes() ([]int64, error) {
 	}
 	if len(keyframes) > maxKeyframes {
 		return nil, &Limit{What: keyframeLimit}
+	}
+	// The last stretch of the picture ends where the Cues begin when they follow
+	// the clusters, else where the file does.
+	end := f.size
+	if cuesAt := where[mkvCues]; cuesAt >= furthest {
+		end = cuesAt
+	}
+	f.peak = cueBound(points, base, end, f.size)
+	f.peak.InitBytes = initBytes + cuesBytes
+	if !f.peak.Measured() {
+		f.peak = media.Peak{}
 	}
 	return keyframes, nil
 }
@@ -415,6 +455,7 @@ func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]in
 	// Walk the top-level boxes by their headers to the moov, which a film not
 	// made for streaming keeps after its mdat.
 	var moov []byte
+	var moovBytes int64
 	for off := int64(0); off < f.size; {
 		prefix, err := f.at(off, 16)
 		if err != nil {
@@ -435,7 +476,7 @@ func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]in
 			if int64(len(whole)) < header+size {
 				return nil, noIndex("the moov box runs past the end of the file")
 			}
-			moov = whole[header:]
+			moov, moovBytes = whole[header:], header+size
 			break
 		}
 		off += header + size
@@ -446,7 +487,7 @@ func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]in
 
 	movieScale := timescale(inside(moov, "mvhd"))
 	var video []byte
-	videoNumber := 0
+	videoNumber, trackNumber, pictureTrack := 0, 0, 0
 	boxes(moov, func(kind uint32, trak []byte) {
 		if kind != fourcc("trak") {
 			return
@@ -454,13 +495,14 @@ func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]in
 		if hdlr := inside(inside(trak, "mdia"), "hdlr"); len(hdlr) >= 12 && string(hdlr[8:12]) == "vide" {
 			if pictureTrackID != 0 {
 				if mp4TrackID(trak) == pictureTrackID {
-					video = trak
+					video, pictureTrack = trak, trackNumber
 				}
 			} else if videoNumber == pictureNumber {
-				video = trak
+				video, pictureTrack = trak, trackNumber
 			}
 			videoNumber++
 		}
+		trackNumber++
 	})
 	if video == nil || movieScale == 0 {
 		return nil, noIndex("no video track")
@@ -477,22 +519,12 @@ func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]in
 		return nil, noIndex("the video has no stss, stts or stsz table")
 	}
 
-	// Edit lists shift the timeline. One edit that starts at a media time,
-	// perhaps after an empty one, is what muxers write; anything else isn't
-	// worth guessing at.
-	var shift, delay int64 // In media and movie ticks.
-	if elst := inside(inside(video, "edts"), "elst"); elst != nil {
-		entries, err := editList(elst)
-		if err != nil {
-			return nil, err
-		}
-		if len(entries) == 2 && entries[0].mediaTime == -1 {
-			delay, entries = entries[0].duration, entries[1:]
-		}
-		if len(entries) != 1 || entries[0].mediaTime < 0 {
-			return nil, noIndex("the edit list is not one the reader understands")
-		}
-		shift = entries[0].mediaTime
+	shift, delay, understood, err := trackEdits(video) // In media and movie ticks.
+	if err != nil {
+		return nil, err
+	}
+	if !understood {
+		return nil, noIndex("the edit list is not one the reader understands")
 	}
 
 	sync := binary.BigEndian.Uint32(stss[4:])
@@ -551,7 +583,33 @@ func (f *indexFile) mp4Keyframes(pictureNumber int, pictureTrackID uint32) ([]in
 		}
 		times = append(times, at+shifted)
 	}
+	// The sample tables are read, so the peak costs no read of the file.
+	if f.peak, f.noPeak = mp4Peak(moov, pictureTrack, movieScale, f.size); f.noPeak == nil {
+		f.peak.InitBytes = moovBytes
+	}
 	return times, nil
+}
+
+// trackEdits reads how a track's media time sits on the movie's: not shifted,
+// or by one edit that starts at media time shift, perhaps after an empty one of
+// delay movie ticks. That is what muxers write; any other list isn't worth
+// guessing at, and is not understood.
+func trackEdits(trak []byte) (shift, delay int64, understood bool, err error) {
+	elst := inside(inside(trak, "edts"), "elst")
+	if elst == nil {
+		return 0, 0, true, nil
+	}
+	entries, err := editList(elst)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if len(entries) == 2 && entries[0].mediaTime == -1 {
+		delay, entries = entries[0].duration, entries[1:]
+	}
+	if len(entries) != 1 || entries[0].mediaTime < 0 {
+		return 0, 0, false, nil
+	}
+	return entries[0].mediaTime, delay, true, nil
 }
 
 // timescale reads the ticks per second from an mvhd or mdhd box, or 0.

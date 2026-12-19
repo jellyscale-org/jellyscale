@@ -44,7 +44,13 @@ func (film *Film) Read(ctx context.Context, log *slog.Logger) (Probe, error) {
 // withInput gives use the loopback input of the file, which counts and bounds
 // what the tools are given of it, and says how the use of it ended.
 func (film *Film) withInput(ctx context.Context, use func(string, *servedStore, *readingInput) error) error {
-	served := &servedStore{Store: film.films}
+	return film.withInputUpTo(ctx, maxToolBytes, use)
+}
+
+// withInputUpTo is withInput for a use that may be given as many bytes as limit
+// of the film, as one that reads all of it is.
+func (film *Film) withInputUpTo(ctx context.Context, limit int64, use func(string, *servedStore, *readingInput) error) error {
+	served := &servedStore{Store: film.films, limit: limit}
 	object := film.object
 	failed := func(err error) {
 		// Our own bound is no fault of the store's.
@@ -107,6 +113,8 @@ func (film *Film) read(ctx context.Context, input string, reading *readingInput,
 	if err != nil {
 		return Probe{}, err
 	}
+	// Only now is a WebM film told from the Matroska one that may carry the mark.
+	probe.readOriginals(parsed)
 	return probe, nil
 }
 
@@ -182,8 +190,19 @@ func fillIndexWith(ctx context.Context, file *indexFile, input string, probe *Pr
 	default:
 		probe.Keyframes, probe.VideoEnd = keyframes, end
 	}
+	// A film that can't be cut still has the peak its index gave, whole.
+	if err == nil || errors.Is(err, errLongTail) {
+		probe.Peak = file.peak
+		if file.noPeak != nil {
+			log.Info("the film's peak bitrate is not measured", "key", file.key, "why", file.noPeak)
+		}
+	}
 	return nil
 }
+
+// errLongTail is why a film whose keyframes were read is not cut on them: the
+// last lies too far from the end.
+var errLongTail = noIndex("the last keyframe is more than 12 seconds before the end")
 
 // readCutPoints reads the keyframes a copy is cut on and where the video ends.
 func readCutPoints(ctx context.Context, file *indexFile, input string, probe Probe, reading *readingInput) ([]int64, int64, error) {
@@ -195,7 +214,7 @@ func readCutPoints(ctx context.Context, file *indexFile, input string, probe Pro
 	// A longer gap can't be cut into segments, so don't pay for it.
 	last := keyframes[len(keyframes)-1]
 	if probe.RunTimeTicks-last > playback.MaxCopySegment {
-		return nil, 0, noIndex("the last keyframe is more than 12 seconds before the end")
+		return nil, 0, errLongTail
 	}
 	var frameRate float64
 	if probe.Picture != nil {
@@ -275,6 +294,7 @@ var errToolBytes = errors.New("the tools were given all of the film an attempt a
 type servedStore struct {
 	store.Store
 	bytes, requests atomic.Int64
+	limit           int64 // The most bytes the tools may be given.
 }
 
 func (served *servedStore) admit() bool { return served.requests.Add(1) <= maxToolRequests }
@@ -285,7 +305,7 @@ func (served *servedStore) passed() error {
 	switch {
 	case served.requests.Load() > maxToolRequests:
 		return &Limit{What: "requests"}
-	case served.bytes.Load() > maxToolBytes:
+	case served.bytes.Load() > served.limit:
 		return &Limit{What: "bytes"}
 	}
 	return nil
@@ -296,16 +316,17 @@ func (served *servedStore) Open(ctx context.Context, key string, from int64, ver
 	if err != nil {
 		return nil, object, err
 	}
-	return servedBody{body, &served.bytes}, object, nil
+	return servedBody{body, &served.bytes, served.limit}, object, nil
 }
 
 type servedBody struct {
 	io.ReadCloser
 	count *atomic.Int64
+	limit int64
 }
 
 func (body servedBody) Read(into []byte) (int, error) {
-	if body.count.Load() > maxToolBytes {
+	if body.count.Load() > body.limit {
 		return 0, errToolBytes
 	}
 	read, err := body.ReadCloser.Read(into)

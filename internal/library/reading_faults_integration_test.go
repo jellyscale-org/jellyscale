@@ -170,7 +170,7 @@ func (films countedStore) Open(ctx context.Context, key string, from int64, vers
 	if err != nil {
 		return nil, object, err
 	}
-	return servedBody{body, films.bytes}, object, nil
+	return servedBody{body, films.bytes, maxToolBytes}, object, nil
 }
 
 // The picture's last group of frames is one second of a 40 second film, and the

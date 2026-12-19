@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -18,16 +19,19 @@ import (
 	"jellyscale/internal/testenv/servertest"
 )
 
+// ownPlaybackPool opens a migrated database no other test writes to. The path
+// of the DSN is set, not the parsed config: a config's ConnString is the string
+// it was parsed from, so a pool opened from it reaches the shared database,
+// where another test's live playbacks would be counted.
 func ownPlaybackPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx := context.Background()
 	database := servertest.NewDatabase(t)
-	settings, err := pgxpool.ParseConfig(testenv.DatabaseURL(t))
+	dsn, err := url.Parse(testenv.DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings.ConnConfig.Database = database.Name
-	pool, err := dbtest.OpenDSN(ctx, settings.ConnString())
+	dsn.Path = "/" + database.Name
+	pool, err := dbtest.OpenDSN(context.Background(), dsn.String())
 	if err != nil {
 		t.Fatal(err)
 	}

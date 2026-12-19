@@ -40,13 +40,24 @@ type Copy struct {
 	// kept one; nil otherwise. Playability uses it to tell whether the picture
 	// can be copied unchanged over HLS.
 	Keyframes []int64
-	Reading   media.Reading
+	// Peak is how heavy the film's heaviest four seconds are. A reading that
+	// has none, as until it is read again or when its file has no index to
+	// measure from, gives the zero Peak: unmeasured, never a light film.
+	Peak    media.Peak
+	Reading media.Reading
 	// Held is a copy that is missing but still listed: it can't be played.
 	Held bool
 }
 
 // lateBy is how much later than its file's clock a picture must start to be late.
 const lateBy = 100 * time.Millisecond
+
+// peakSQL are the reading's peak as Copy.Peak has it, four columns: 0 and false
+// where the reading has none.
+const peakSQL = `COALESCE((SELECT peak_bps FROM readings r WHERE r.id = checked_sources.reading_id), 0),
+			COALESCE((SELECT video_peak_bps FROM readings r WHERE r.id = checked_sources.reading_id), 0),
+			COALESCE((SELECT init_bytes FROM readings r WHERE r.id = checked_sources.reading_id), 0),
+			COALESCE((SELECT peak_exact FROM readings r WHERE r.id = checked_sources.reading_id), false)`
 
 // Copies are the title's checked copies of versions that were read, present
 // ones before those held, then the earliest added first. Checking names the
@@ -59,6 +70,7 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 				keyframes[1] > (COALESCE(start_ms, 0) + $2) * 10000, false),
 			COALESCE(video_end, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
+			`+peakSQL+`,
 			tracks,
 			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read'
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END,
@@ -71,7 +83,8 @@ func Copies(ctx context.Context, pool *pgxpool.Pool, titleID string) (copies []C
 	var found Copy
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
-		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs, &tracks, &found.Keyframes, &found.Held}, func() error {
+		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs,
+		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes, &found.Held}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
@@ -103,6 +116,7 @@ func PresentCopies(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]C
 				keyframes[1] > (COALESCE(start_ms, 0) + $2) * 10000, false),
 			COALESCE(video_end, 0),
 			COALESCE((SELECT picture_start_ms FROM readings r WHERE r.id = checked_sources.reading_id), 0),
+			`+peakSQL+`,
 			tracks,
 			CASE WHEN (SELECT keyframe_state FROM readings r WHERE r.id = checked_sources.reading_id) = 'read'
 				THEN COALESCE(keyframes, '{}') ELSE '{}' END
@@ -115,7 +129,8 @@ func PresentCopies(ctx context.Context, pool *pgxpool.Pool, titleID string) ([]C
 	var found Copy
 	var tracks []byte
 	_, err = pgx.ForEachRow(rows, []any{&found.ID, &found.VersionID, &found.Location, &found.Key, &found.Token, &found.Size, &found.TrackList,
-		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs, &tracks, &found.Keyframes}, func() error {
+		&found.Container, &found.StartMs, &found.PictureLate, &found.VideoEndTicks, &found.PictureStartMs,
+		&found.Peak.Bps, &found.Peak.VideoBps, &found.Peak.InitBytes, &found.Peak.Exact, &tracks, &found.Keyframes}, func() error {
 		each := found
 		if err := json.Unmarshal(tracks, &each.Reading); err != nil {
 			slog.Warn("a film's stored facts do not decode", "reading", each.VersionID, "error", err)
