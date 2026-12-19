@@ -218,10 +218,21 @@ type conversion struct {
 	onDemand *conversion
 }
 
-// converts says whether the version plays on the device with its picture as it
-// is and the rest converted, and how. A version the player failed on, a copy
-// whose own file failed, and a picture the engine can't copy never do.
-func (service *Service) converts(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks) (*conversion, error) {
+// copySource is what a version's picture is copied over HLS from: the film's
+// source and the keyframe index the stream is cut on.
+type copySource struct {
+	source    spec.Source
+	keyframes []int64
+	end       int64
+	layout    spec.Layout
+	picture   media.Picture
+	shown     string // The range the device shows the picture in over HLS.
+}
+
+// copyOf says whether the version's picture can be copied over HLS to the
+// device, and from what; nil when it can't. A version the player failed on, a
+// copy whose own file failed, and a picture the engine can't copy never can.
+func (service *Service) copyOf(ctx context.Context, device Device, version collection.Version, found collection.Copy) (*copySource, error) {
 	picture := found.Reading.Picture
 	if !slices.Contains(device.Delivery, "hls") || device.cannot(version.ID, "") || picture == nil {
 		return nil, nil
@@ -249,32 +260,48 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 			"version", version.ID, "why", failure)
 		return nil, nil
 	}
-	choice := device.soundToSend(version, found, picks, source.DefaultAudio(), 0)
+	return &copySource{source: source, keyframes: keyframes, end: end, layout: layout, picture: *picture, shown: shown}, nil
+}
+
+// converts says whether the version plays on the device with its picture as it
+// is and the rest converted, and how.
+func (service *Service) converts(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks) (*conversion, error) {
+	cut, err := service.copyOf(ctx, device, version, found)
+	if err != nil || cut == nil {
+		return nil, err
+	}
+	return cut.conversion(device, version, found, device.soundToSend(version, found, picks, cut.source.DefaultAudio(), 0), 0)
+}
+
+// conversion is the picture copied with the sound choice sends. A nonzero
+// capWidth says the viewer's cap is why the sound is converted, and not that
+// the device can't play it.
+func (cut *copySource) conversion(device Device, version collection.Version, found collection.Copy, choice soundChoice, capWidth int) (*conversion, error) {
 	sound, hasSound := choice.track, choice.track.ID != ""
 	params := spec.Params{SourceID: compact(found.ID), AudioIndex: choice.index, Copy: true,
 		VideoBitrate: spec.Unlimited - choice.encodeBitrate, AudioBitrate: choice.encodeBitrate}
 	if choice.copied {
 		params.AudioCodecs, params.MaxAudioChannels = []string{sound.Codec}, sound.Channels
 	}
-	made, err := spec.NewSpec(compact(version.ID), params, source)
+	made, err := spec.NewSpec(compact(version.ID), params, cut.source)
 	if err != nil {
 		return nil, err
 	}
-	if stripsDolbyVision(*picture, shown) {
+	if stripsDolbyVision(cut.picture, cut.shown) {
 		made.StripDolbyVision = true
 	}
 	if hasSound && made.AudioCopy == "" {
 		made.AudioEncode, made.AudioEncodeChannels = choice.encodeCodec, choice.encodeChannels
 	}
-	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
-		digest: indexDigest(keyframes, end), streamStartMs: keyframes[0] / ticksPerMs, why: []string{},
-		layout: layout, firstKeyframe: keyframes[0], soundID: sound.ID}
+	converted := &conversion{made: made, variant: spec.StreamInf(made, cut.source), readingID: version.ID,
+		digest: indexDigest(cut.keyframes, cut.end), streamStartMs: cut.keyframes[0] / ticksPerMs, why: []string{},
+		layout: cut.layout, firstKeyframe: cut.keyframes[0], soundID: sound.ID}
 	if made.StripDolbyVision {
 		// The film's own range is not played as it is; the HDR10 base is.
 		converted.why = append(converted.why, "range-not-played")
 	}
-	if codec := source.VideoCodec(); spec.CanRecode(codec) {
-		fallback := made.Recoded(codec, source.ToneMap())
+	if codec := cut.source.VideoCodec(); spec.CanRecode(codec) {
+		fallback := made.Recoded(codec, cut.source.ToneMap())
 		converted.fallback = &fallback
 	}
 	switch {
@@ -288,7 +315,7 @@ func (service *Service) converts(ctx context.Context, device Device, version col
 		return converted, nil
 	}
 	converted.sound = soundSentOf(sound, made.AudioCopy, choice.encodeCodec, choice.encodeChannels)
-	converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, 0, false, device, version)
+	converted.why = soundWhy(converted.why, choice.silent, sound, made.AudioCopy, converted.sound, capWidth, false, device, version)
 	return converted, nil
 }
 

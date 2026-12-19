@@ -191,3 +191,60 @@ func TestTheCapFloorIsTheSmallestCapABoxHolds(t *testing.T) {
 		t.Errorf("the floor with 192 kbit/s AAC is %d, want 1006800", floor)
 	}
 }
+
+// A stream holds a viewer's cap when its rate, with the quarter's headroom a re-encode keeps above its ceiling, is at or
+// under it. Mutants: no headroom (a rate of 8 000 001 passing a cap of 10 000 000), a rate counted over a cap that is
+// clamped or negative, or an overflow turning a huge rate into a small one.
+func TestARateHoldsACapWithAQuartersHeadroom(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		maxBitrate, rate int64
+		want             bool
+	}{
+		// 8 000 000 × 1.25 = 10 000 000.
+		{"exactly the headroom", 10_000_000, 8_000_000, true},
+		{"a bit over the headroom", 10_000_000, 8_000_001, false},
+		{"the cap itself", 10_000_000, 10_000_000, false},
+		{"far under", 10_000_000, 1_000_000, true},
+		{"a rate of nothing", 10_000_000, 0, true},
+		{"a rate below nothing", 10_000_000, -1, false},
+		{"the largest value a client can send", math.MaxInt64, 1_000_000_000, true},
+		{"a rate the clamped cap cannot hold", math.MaxInt64, Unlimited, false},
+		{"a rate whose headroom would overflow", 10_000_000, math.MaxInt64 / 100, false},
+		{"the largest rate", math.MaxInt64, math.MaxInt64, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := CapHolds(c.maxBitrate, c.rate); got != c.want {
+				t.Errorf("cap %d, rate %d: holds %t, want %t", c.maxBitrate, c.rate, got, c.want)
+			}
+		})
+	}
+}
+
+// The ceiling a capped encode is told to stay under is the ceiling of the box the cap snaps to, so a cap adds no specs
+// beyond the box's own.
+func TestACapsCeilingIsItsBoxsCeiling(t *testing.T) {
+	const aac = 192_000
+	for _, c := range []struct {
+		name              string
+		maxBitrate, audio int64
+		want              int64
+		wantOK            bool
+	}{
+		{"the 1080 threshold", 15_792_000, aac, 1920 * 1080 * 6, true},
+		{"a bit under it", 15_791_999, aac, 1280 * 720 * 6, true},
+		{"far above every box", 100_000_000, aac, 1920 * 1080 * 6, true},
+		{"the 360 threshold", 1_968_000, aac, 640 * 360 * 6, true},
+		{"the floor", 1_006_800, aac, 426 * 240 * 6, true},
+		{"one under the floor", 1_006_799, aac, 0, false},
+		{"heavier sound costs a box", 7_152_000, 640_000, 960 * 540 * 6, true},
+		{"sound the smallest box cannot hold", 1_500_000, 640_000, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := CapCeiling(c.maxBitrate, c.audio)
+			if got != c.want || ok != c.wantOK {
+				t.Errorf("cap %d with sound %d: ceiling %d %t, want %d %t", c.maxBitrate, c.audio, got, ok, c.want, c.wantOK)
+			}
+		})
+	}
+}

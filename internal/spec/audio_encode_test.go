@@ -81,3 +81,25 @@ func TestEncodedAudioCostsAreInThePrice(t *testing.T) {
 		}
 	}
 }
+
+// What a viewer's data carries for the sound is the track's own rate when it is copied (counted as the copy rule counts
+// a track the file gives no rate), the encoder's when it is converted, and nothing for a film without sound.
+func TestTheSoundTakesWhatItsSpecCarries(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		spec Spec
+		want int64
+	}{
+		{"converted to stereo aac", Spec{AudioIndex: 1, AudioBitrate: 192_000}, 192_000},
+		{"converted to surround", Spec{AudioIndex: 1, AudioBitrate: 640_000, AudioEncode: "eac3", AudioEncodeChannels: 6}, 640_000},
+		{"a copied track", Spec{AudioIndex: 1, AudioBitrate: 448_000, AudioCopy: "ac3"}, 448_000},
+		{"a copied track whose file gives no rate", Spec{AudioIndex: 1, AudioCopy: "ac3"}, unknownAudioBitrate},
+		{"a film without sound", Spec{AudioIndex: -1, AudioBitrate: 192_000}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.spec.SoundBitrate(); got != c.want {
+				t.Errorf("sound takes %d, want %d", got, c.want)
+			}
+		})
+	}
+}
