@@ -31,8 +31,9 @@ func aacDevice() Device {
 		HLS: &HLSCapability{Audio: []AudioCapability{{Codec: "aac", MaxChannels: 2}}}}
 }
 
-// A version Play must not prepare stays on the live conversion: a cap, a picture the engine never prepares, an explicit
-// pick of another track, a device that cannot play stereo AAC, and a live spec that does not hash to the rendition.
+// A version Play must not prepare stays on the live conversion: a cap the rendition's rate is over, a picture the
+// engine never prepares, an explicit pick of another track, a device that cannot play stereo AAC, and a live spec that
+// does not hash to the rendition.
 func TestOnDemandPreparedIsOfferedOnlyForEligibleVersions(t *testing.T) {
 	version, found, lengthTicks, rendition := preparedCopy(2160, "smpte2084")
 	if rendition.Hash() == "" {
@@ -46,8 +47,9 @@ func TestOnDemandPreparedIsOfferedOnlyForEligibleVersions(t *testing.T) {
 		name string
 		run  func() (preparedOption, error)
 	}{
-		{"data cap", func() (preparedOption, error) {
-			return service.prepared(nil, aacDevice(), version, found, trackPicks{}, &live, lengthTicks, true, 640)
+		// The rendition is 1080 lines of up to 12.4 Mbit/s and 192 kbit/s of sound: 15.8 Mbit/s with a quarter's headroom.
+		{"data cap under the rendition's rate", func() (preparedOption, error) {
+			return service.prepared(nil, aacDevice(), version, found, trackPicks{}, &live, lengthTicks, true, 15_791_999)
 		}},
 		{"not a 4K or HDR picture", func() (preparedOption, error) {
 			small, copy, ticks, _ := preparedCopy(1080, "")

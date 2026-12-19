@@ -23,10 +23,11 @@ import (
 //
 // boxWidth×boxHeight is the box the picture fits in: 0×0 for the device's own
 // largest box, a chosen rendition's box when one was picked, or the cap's box.
-// capped says the viewer's cap is set, so its sound is converted to a known
-// rate and a prepared rendition is not selected. chosen says the viewer asked
-// for an explicit re-encoded rendition.
-func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, capped, chosen bool) (*conversion, error) {
+// maxBitrate is the viewer's cap, 0 when none is set: its sound is converted to
+// a known rate, and a prepared rendition is selected only where the cap holds
+// it. chosen says the viewer asked for an explicit re-encoded rendition.
+func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool) (*conversion, error) {
+	capped := maxBitrate > 0
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return nil, nil
@@ -78,7 +79,7 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	source := spec.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
 		RunTimeTicks: lengthOf(version) * ticksPerMs, Streams: found.Reading.Streams()}
-	// soundToSend and prepared take a nonzero width to mean the viewer's cap is
+	// soundToSend and soundWhy take a nonzero width to mean the viewer's cap is
 	// set; a chosen box alone is not a cap.
 	capWidth := 0
 	if capped {
@@ -99,9 +100,29 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	made = made.Framed(width, height, level, picture.Codec)
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
-	option, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, capWidth)
+	option, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, maxBitrate)
 	if err != nil {
 		return nil, err
+	}
+	if !option.whole && !option.offered && capped && !chosen {
+		// The cap gives one of a few boxes, but a rendition holds a cap by its own
+		// rate, which prepared checks. The rendition of a film wider than it is tall
+		// is smaller than the box it fills the width of, so a ready one is looked
+		// for again at the size this device is sent without a cap. Only a ready one
+		// is taken: it needs no worker, where making it, or the live picture that
+		// stands in for it, would cost more than the cap's box does.
+		if ownWidth, ownHeight, ownLevel := device.reencodeFrame(*picture, 0, 0); ownLevel != 0 {
+			own := made
+			own.VideoBitrate = spec.Unlimited - convertedAudioBitrate
+			own = own.Framed(ownWidth, ownHeight, ownLevel, picture.Codec)
+			again, err := service.prepared(ctx, device, version, found, picks, &own, lengthTicks, measured, maxBitrate)
+			if err != nil {
+				return nil, err
+			}
+			if again.whole {
+				option, made, width, height, level = again, own, ownWidth, ownHeight, ownLevel
+			}
+		}
 	}
 	prepared := option.whole
 	if prepared {
@@ -217,7 +238,7 @@ type preparedOption struct {
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
-// subtitle match, no data cap is set, and the device plays stereo AAC over HLS. The rendition is of the selected
+// subtitle match, the data cap, if one is set, holds the rendition's rate, and the device plays stereo AAC over HLS. The rendition is of the selected
 // in-file audio track: the explicit pick when there is one, else the default. A device that would otherwise copy
 // AC-3 or E-AC-3 (such as Safari or Android TV) still selects the prepared stereo-AAC rendition rather than
 // falling back to a live re-encode, and how.sound reports that track's stereo AAC truthfully. Only a rendition made
@@ -225,11 +246,8 @@ type preparedOption struct {
 // rendition. Selecting it keeps it 30 days more. A version that is eligible but not whole is offered as an
 // on-demand job whenever its location opted in; Play then makes the rendition itself and promotes it once complete,
 // leaving budget admission to the sweep and the background preparer.
-func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, capWidth int) (preparedOption, error) {
+func (service *Service) prepared(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, made *spec.Spec, lengthTicks int64, measured bool, maxBitrate int64) (preparedOption, error) {
 	var option preparedOption
-	if capWidth > 0 {
-		return option, nil // A cap is a rate ceiling the rendition was not made under.
-	}
 	var rendition spec.Spec
 	var ok bool
 	if picks.audio.ID != "" {
@@ -250,6 +268,10 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 		if selectedTrack, ok := picks.sound(version); ok && rendition.AudioCopy != "" && device.cannot(version.ID, selectedTrack.ID) {
 			return option, nil
 		}
+	}
+	// A rendition is made under its own pixels' ceiling and its sound's rate, which is all it takes of a cap.
+	if maxBitrate > 0 && !spec.CapHolds(maxBitrate, rendition.VideoBitrate+rendition.SoundBitrate()) {
+		return option, nil
 	}
 	asked := *made
 	asked.Prepared = true
