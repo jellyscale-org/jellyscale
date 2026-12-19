@@ -29,10 +29,11 @@ const peakSkew = 1
 // the picture's first keyframe ahead of it, and a film whose picture starts late
 // has seconds of it there.
 //
-// shortcut: start is the Segment's first byte, so a large attachment or Cues
-// ahead of the first Cluster counts as sound in front of the first keyframe, and
-// the bound of such a film is a little looser; find where the first Cluster begins
-// if films with them are counted more than they should be.
+// shortcut: start is the Segment's first byte, so attachments or Cues ahead of
+// the first Cluster count as sound in front of the first keyframe, at 2 bit/s a
+// byte (9 MB of fonts raise the bound by 18 Mbit/s), and a film with many is
+// counted for more caps than it need be; find where the first Cluster begins if
+// that costs more reads than it should.
 //
 // The extra stretch on each side is the margin, and the stretches that begin
 // within peakSkew of it are too, when they are closer than that: packets are
