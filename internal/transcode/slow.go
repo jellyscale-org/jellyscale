@@ -30,9 +30,10 @@ func (j *Jobs) storeFailing() time.Duration {
 }
 
 // slowPutHold keeps slow-Put evidence across completing slow Puts so a
-// heartbeat between two slow Puts does not clear slow_cause during the 20 s
-// fall-behind window.
-const slowPutHold = 25 * time.Second
+// heartbeat between two slow Puts does not clear slow_cause before a playback's
+// end reads it: a recovery window (internal/playback's recoveryWindow, 40 s) and
+// a heartbeat after it.
+const slowPutHold = 45 * time.Second
 
 // uploadWatch tracks a running job's made-store Put activity alongside ffmpeg's
 // progress. The lease keeper reads it on every heartbeat on its own connection,

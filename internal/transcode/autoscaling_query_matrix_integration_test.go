@@ -15,9 +15,9 @@ import (
 // (internal/transcode/capacity.go costOf, costFor, shareFraction and the 6 s
 // queue, 10 s node, 60 s refusal windows), not of the query: value is
 // 2 + CEIL(demand.cores / AVG(live worker cores)), one worker's worth of cores
-// per machine fall-behind or capacity refusal. A buffered fall-behind warning
-// (playbacks.behind_warned_at, marked only while at least 20 s of film stays
-// ahead) adds nothing: genuine shortfall is the machine-caused fall-behind
+// per machine fall-behind or capacity refusal. A fall-behind warning
+// (playbacks.behind_warned_at, marked by a warning that did not end its
+// playback) adds nothing: genuine shortfall is the machine-caused fall-behind
 // record a playback that ran dry leaves, and the running job's own cost.
 //
 // Every case runs in one transaction: now() is the transaction's start, so
@@ -98,9 +98,9 @@ func scaleMatrixCases() []scaleMatrixCase {
 		{"running with live lease", 4, []string{matrixNode3, matrixRunning("3.6", "now() + interval '1 second'", matrixEmptySpec)}},
 		{"running with expired lease", 2, []string{matrixNode3, matrixRunning("3.6", expiredLease, matrixEmptySpec)}},
 		{"running at the lease edge", 2, []string{matrixNode3, matrixRunning("3.6", "now()", matrixEmptySpec)}},
-		// behind_warned_at is set only while at least 20 s of film stays ahead
+		// behind_warned_at is set by a warning that did not end its playback
 		// (internal/playback/conversionlog.go fallingBehind), so a warned
-		// playback is the buffered case: it adds no demand at any age.
+		// playback still plays: it adds no demand at any age.
 		{"warned playback while film stays ahead", 2, []string{matrixNode3, matrixWarned(inside, "NULL")}},
 		{"ended playback", 2, []string{matrixNode3, matrixWarned(inside, "now()")}},
 		// Beside a running job the warning still adds nothing: only the job's

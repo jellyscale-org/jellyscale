@@ -268,7 +268,9 @@ func reportOnce(ctx context.Context, pool *pgxpool.Pool, service *Service, devic
 // recovers, however many reports come between: a report that finds the warning
 // given already, and so warns no more, leaves the flag as it was, a flag spent on
 // a counted ask is not set again for the same stall, and a report that ends the
-// playback flags nothing.
+// playback flags nothing. The report that first finds the film ahead spent does
+// not end the playback, so it warns and flags as any other. Any film still ahead
+// of the viewer, 12 s of it as well as a minute, is warned and flagged alike.
 func TestAStallIsFlaggedByItsWarningAndForgottenWithItsRecovery(t *testing.T) {
 	ctx := context.Background()
 	pool := ownPlaybackPool(t)
@@ -276,6 +278,12 @@ func TestAStallIsFlaggedByItsWarningAndForgottenWithItsRecovery(t *testing.T) {
 	at := time.Now().Truncate(time.Microsecond)
 	judged := func(aheadMs, shortfallMs int64) madeSample {
 		return madeSample{valid: true, spanned: true, hash: "spec", at: at, aheadMs: aheadMs, shortfallMs: shortfallMs}
+	}
+	// A report ends the playback once an earlier one found its film spent and a piece was lost since.
+	ending := func(aheadMs, shortfallMs int64) madeSample {
+		sample := judged(aheadMs, shortfallMs)
+		sample.lostMs = pieceMs
+		return sample
 	}
 	behind := int64(madeSlackMs + 1000)
 	tenSecondsAgo := `behind_warned_at = now() - interval '10 seconds', behind_flagged_at = now() - interval '10 seconds'`
@@ -288,10 +296,13 @@ func TestAStallIsFlaggedByItsWarningAndForgottenWithItsRecovery(t *testing.T) {
 		flagged string // The flag after: "" for none, "kept" for the one before, "now" for this report's.
 	}{
 		{"the first report that warns", `behind_warned_at = NULL, behind_flagged_at = NULL`, judged(30_000, behind), true, true, "now"},
+		{"the first report that warns with 12 s ahead", `behind_warned_at = NULL, behind_flagged_at = NULL`, judged(12_000, behind), true, true, "now"},
 		{"a report after the warning, which warns no more", tenSecondsAgo, judged(26_000, behind), false, true, "kept"},
+		{"a report after the warning with 12 s ahead, which warns no more", tenSecondsAgo, judged(12_000, behind), false, true, "kept"},
 		{"a report after an ask was counted", `behind_warned_at = now() - interval '10 seconds', behind_flagged_at = NULL`, judged(26_000, behind), false, true, ""},
 		{"a report that finds the viewer recovered", tenSecondsAgo, judged(30_000, 0), false, false, ""},
-		{"the report that ends the playback", `behind_warned_at = NULL, behind_flagged_at = NULL`, judged(12_000, behind), true, false, ""},
+		{"the report that finds the film spent, which does not end the playback yet", `behind_warned_at = NULL, behind_flagged_at = NULL`, judged(2_000, behind), true, true, "now"},
+		{"the report that ends the playback", `behind_warned_at = NULL, behind_flagged_at = NULL`, ending(2_000, behind), true, false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, playbackID := livePlayback(t, pool)
