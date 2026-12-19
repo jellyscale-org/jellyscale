@@ -118,7 +118,7 @@ func TestASoundStepsDownOnlyToWhatTheDevicePlays(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			version, found, source := soundFixture(c.tracks...)
 			natural := c.device.soundToSend(version, found, trackPicks{}, source.DefaultAudio(), 0)
-			if got := describe(soundSteps(c.device, natural)); !slices.Equal(got, c.want) {
+			if got := describe(soundSteps(c.device, natural, natural)); !slices.Equal(got, c.want) {
 				t.Errorf("steps = %v, want %v", got, c.want)
 			}
 		})
@@ -321,6 +321,71 @@ func TestACapSubstitutesNoTrackForOnePicked(t *testing.T) {
 	}
 	if kept.soundID != picked.ID || kept.made.AudioIndex != 1 {
 		t.Errorf("the sound sent is %q from stream %d, want the picked %q from stream 1", kept.soundID, kept.made.AudioIndex, picked.ID)
+	}
+}
+
+// A sound the cap converts is the default's, as is any sound encoded anyway. The
+// same-language track a Play without a cap sends in the default's place is sent
+// as it is where that holds the cap, and is not the one converted when it does
+// not: that would send the wrong track, from the film's other sound, and leave
+// out what the viewer is told of the default's.
+func TestACapConvertsTheDefaultAndNotTheTrackSentInItsPlace(t *testing.T) {
+	trueHD := collection.Track{ID: "t.0", Kind: "audio", Codec: "truehd", Channels: 8, Language: "eng", Default: true}
+	flac := collection.Track{ID: "t.0", Kind: "audio", Codec: "flac", Channels: 2, Language: "eng", Default: true}
+	eac3 := collection.Track{ID: "t.1", Kind: "audio", Codec: "eac3", Channels: 6, Language: "eng"}
+	ac3 := collection.Track{ID: "t.2", Kind: "audio", Codec: "ac3", Channels: 6, Language: "eng"}
+	// The picture takes 8,000,000 at its heaviest and the tracks sent in the
+	// default's place 640,000: as they are they need a cap of 10,800,000, as AAC
+	// surround 10,480,000, as stereo AAC 10,240,000.
+	peak := media.Peak{Bps: 8_700_000, VideoBps: 8_000_000, Exact: true}
+	for _, c := range []struct {
+		name    string
+		tracks  []collection.Track
+		silent  []string // The tracks the app reported with sound-did-not-start.
+		maximum int64
+		want    SoundSent
+		wantID  string
+		wantAt  int // The stream sent.
+		wantWhy []string
+	}{
+		{"the track sent in its place, as it is, where that holds the cap", []collection.Track{trueHD, eac3}, nil, 10_800_000,
+			SoundSent{Sent: "as-it-is", Codec: "eac3", Channels: 6, FilmCodec: "eac3", FilmChannels: 6}, "t.1", 2, []string{}},
+		{"a surround default converted to AAC surround", []collection.Track{trueHD, eac3}, nil, 10_480_000,
+			SoundSent{Sent: "converted", Codec: "aac", Channels: 6, FilmCodec: "truehd", FilmChannels: 8}, "t.0", 1,
+			[]string{"data-cap", "sound-not-played", "fewer-channels"}},
+		{"a stereo default converted to stereo AAC, not the surround track to surround", []collection.Track{flac, eac3}, nil, 10_480_000,
+			SoundSent{Sent: "converted", Codec: "aac", Channels: 2, FilmCodec: "flac", FilmChannels: 2}, "t.0", 1,
+			[]string{"data-cap", "sound-not-played"}},
+		{"a track the app reported silent is still why", []collection.Track{trueHD, eac3, ac3}, []string{"t.1"}, 10_480_000,
+			SoundSent{Sent: "converted", Codec: "aac", Channels: 6, FilmCodec: "truehd", FilmChannels: 8}, "t.0", 1,
+			[]string{"data-cap", "sound-did-not-start", "sound-not-played", "fewer-channels"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			version, found, source := soundFixture(c.tracks...)
+			found.Container = "mkv"
+			source.Streams[0].Width, source.Streams[0].Height = 1920, 1080
+			for at := 1; at < len(source.Streams); at++ {
+				source.Streams[at].BitRate = 640_000
+			}
+			device := soundDevice(AudioCapability{"eac3", 6}, AudioCapability{"ac3", 6}, AudioCapability{"aac", 6}, AudioCapability{"aac", 2})
+			device.File = FileCapability{Containers: []string{"mkv"}}
+			for _, id := range c.silent {
+				device.CannotPlay = append(device.CannotPlay, CannotPlay{VersionID: version.ID, TrackID: &id, Reason: soundDidNotStart})
+			}
+			kept, err := cutOf(t, source).under(device, version, found, trackPicks{}, capAsk{maxBitrate: c.maximum, capWidth: 1280, peak: peak})
+			if err != nil || kept == nil {
+				t.Fatalf("kept = %+v, err = %v, want the picture kept", kept, err)
+			}
+			if kept.soundID != c.wantID || kept.made.AudioIndex != c.wantAt {
+				t.Errorf("the sound sent is %q from stream %d, want %q from stream %d", kept.soundID, kept.made.AudioIndex, c.wantID, c.wantAt)
+			}
+			if kept.sound != c.want {
+				t.Errorf("sound = %+v, want %+v", kept.sound, c.want)
+			}
+			if !slices.Equal(kept.why, c.wantWhy) {
+				t.Errorf("why = %v, want %v", kept.why, c.wantWhy)
+			}
+		})
 	}
 }
 

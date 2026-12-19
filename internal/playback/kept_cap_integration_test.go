@@ -6,12 +6,16 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -48,6 +52,15 @@ func (got cappedPlay) wantDelivered(t *testing.T, delivery, picture string, data
 	}
 	if slices.Contains(got.How.Why, "data-cap") != dataCap {
 		t.Errorf("why %v, want data-cap: %t", got.How.Why, dataCap)
+	}
+}
+
+// wantRange fails the check unless the Play's picture says it kept kept of the
+// film's own range.
+func (got cappedPlay) wantRange(t *testing.T, kept string) {
+	t.Helper()
+	if got.How.Picture["rangePreservation"] != kept {
+		t.Errorf("the picture keeps %v of the film's range, want %q", got.How.Picture["rangePreservation"], kept)
 	}
 }
 
@@ -323,6 +336,118 @@ func TestACappedPlayStepsTheSoundDownOnlyAsFarAsItMustToKeepThePicture(t *testin
 	}
 }
 
+// A film that holds the cap and starts slowly is sent as the file where its copy
+// over HLS would not carry what the file does: images a player shows from the
+// file, which WebVTT can't carry, and a sound the device declared nothing of over
+// HLS. Where the copy carries them, it is still sent, as the slow start asks.
+func TestAHeavyStartIsCopiedOnlyWhereTheCopyCarriesWhatTheFileDoes(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Two Tracks (2004).mkv": subtitled(t), "Image Sea (2004).mkv": pgsFilm(t)})
+	// Each film holds the cap with a quarter's headroom, and its init data take longer than a segment of it.
+	const maxBitrate = 1_500_000
+	deploy.sql(`UPDATE readings SET peak_bps = 900000, video_peak_bps = 800000, init_bytes = 5000000, peak_exact = true`)
+	twoTracks, imageSea := deploy.filmID("Two Tracks"), deploy.filmID("Image Sea")
+	var alternate, subtitle, image string
+	for _, track := range deploy.onlyVersion(twoTracks).Tracks {
+		switch {
+		case track.Kind == "audio" && !track.Default:
+			alternate = track.ID
+		case track.Kind == "subtitle" && subtitle == "":
+			subtitle = track.ID
+		}
+	}
+	for _, track := range deploy.onlyVersion(imageSea).Tracks {
+		if track.Kind == "subtitle" {
+			image = track.ID
+		}
+	}
+	if alternate == "" || subtitle == "" || image == "" {
+		t.Fatalf("a film is missing a track: alternate sound %q, subtitle %q, image subtitle %q", alternate, subtitle, image)
+	}
+	// A player that plays AAC stereo from an MKV, chooses its sound, and shows the subtitles as they are in a file.
+	player := func(hls []map[string]any, subtitles ...string) map[string]any {
+		return with(silentBrowser(formats("aac:2"), hls), "file",
+			map[string]any{"containers": []string{"mkv", "mp4"}, "choosesAudio": true, "subtitles": append([]string{}, subtitles...)})
+	}
+
+	for _, c := range []struct {
+		name     string
+		titleID  string
+		device   map[string]any
+		picks    map[string]any
+		delivery string
+		subtitle string // How the picked subtitle is sent, where one is picked.
+	}{
+		{"images the player shows from the file", imageSea, player(formats("aac:2"), "hdmv_pgs_subtitle"),
+			map[string]any{"subtitleTrackId": image}, "file", "in-file"},
+		{"text the player can't show, carried by the copy as WebVTT", twoTracks, player(formats("aac:2")),
+			map[string]any{"subtitleTrackId": subtitle}, "hls", "webvtt"},
+		{"a sound the device declared nothing of over HLS", twoTracks, player(formats("eac3:6")), nil, "file", ""},
+		{"a picked sound the device declared nothing of over HLS", twoTracks, player(formats("eac3:6")),
+			map[string]any{"audioTrackId": alternate}, "file", ""},
+		{"a picked sound the device plays over HLS, copied", twoTracks, player(formats("aac:2")),
+			map[string]any{"audioTrackId": alternate}, "hls", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inside := *deploy
+			inside.t = t
+			request := map[string]any{"titleId": c.titleID, "device": c.device, "maxBitrate": maxBitrate}
+			maps.Copy(request, c.picks)
+			var got struct {
+				cappedPlay
+				Subtitles []struct{ TrackID, Delivery string }
+			}
+			inside.decode(inside.play(inside.credential, request), http.StatusCreated, &got)
+			got.wantDelivered(t, c.delivery, "as-it-is", c.delivery == "hls")
+			if c.subtitle == "" {
+				return
+			}
+			at := slices.IndexFunc(got.Subtitles, func(each struct{ TrackID, Delivery string }) bool { return each.TrackID == c.picks["subtitleTrackId"] })
+			if at < 0 || got.Subtitles[at].Delivery != c.subtitle {
+				t.Errorf("the picked subtitle is among %+v, want it sent %q", got.Subtitles, c.subtitle)
+			}
+		})
+	}
+}
+
+// A cap that holds the picture of an HDR film does not map it to SDR: the file,
+// or the picture copied over HLS, keeps the range it has and says so, while a cap
+// that does not hold it re-encodes the film to SDR and says the range was converted.
+func TestACapKeepsAnHDRFilmsRangeWhereItDeliversTheFilmItself(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Plain Tide (2004).mp4": labelled(t, testenv.HDRFilm{Base: "pq"})})
+	titleID := deploy.filmID("Plain Tide")
+	// Its heaviest 4 s holds 1.5 Mbit/s with a quarter's headroom, and 1.2 Mbit/s, the smallest re-encode's, does not.
+	deploy.sql(`UPDATE readings SET peak_bps = 1000000, video_peak_bps = 900000, init_bytes = 100, peak_exact = true`)
+	hdr10 := func(delivery ...string) map[string]any { return hevcPlayer(delivery, []string{"hdr10"}, []int{}) }
+
+	for _, c := range []struct {
+		name                        string
+		device                      map[string]any
+		maxBitrate                  int64
+		delivery, sent, shown, kept string
+		dataCap                     bool
+	}{
+		{"the file", hdr10("file", "hls"), 1_500_000, "file", "as-it-is", "hdr10", "full-preservation", false},
+		{"the picture copied over HLS", hdr10("hls"), 1_500_000, "hls", "as-it-is", "hdr10", "full-preservation", false},
+		{"a re-encode", hdr10("file", "hls"), 1_200_000, "hls", "re-encoded", "sdr", "range-conversion", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inside := *deploy
+			inside.t = t
+			got := inside.playCapped(titleID, c.device, c.maxBitrate)
+			// Ended at once, so that the re-encode, which tone maps on both of the worker's cores, starts with the
+			// machines as free as the copy's did.
+			if ended := inside.end(inside.credential, got.ID); ended.status != http.StatusNoContent {
+				t.Fatalf("end playback: %d %s", ended.status, ended.body)
+			}
+			got.wantDelivered(t, c.delivery, c.sent, c.dataCap)
+			got.wantRange(t, c.kept)
+			if got.How.Picture["shown"] != c.shown {
+				t.Errorf("the picture is shown as %v, want %q", got.How.Picture["shown"], c.shown)
+			}
+		})
+	}
+}
+
 // A film's prepared 1080p rendition is made under its own pixels' ceiling, so a
 // cap that holds that ceiling and its sound, with a quarter's headroom, plays the
 // rendition from its stored segments. A cap under it is held by a live re-encode
@@ -340,6 +465,7 @@ func TestAPreparedRenditionIsPlayedUnderACapThatHoldsIt(t *testing.T) {
 	const holdsIt = 16_000_000
 	got := deploy.playCapped(titleID, mp4Browser(), holdsIt)
 	got.wantDelivered(t, "hls", "re-encoded", true)
+	got.wantRange(t, "range-conversion") // The film is HDR10 and the browser shows SDR.
 	if prepared(got.converted) != 1 {
 		t.Errorf("the Play under a cap of %d was not sent the film's prepared rendition", holdsIt)
 	}
@@ -348,6 +474,7 @@ func TestAPreparedRenditionIsPlayedUnderACapThatHoldsIt(t *testing.T) {
 	const holdsLess = 5_000_000
 	got = deploy.playCapped(titleID, mp4Browser(), holdsLess)
 	got.wantDelivered(t, "hls", "re-encoded", true)
+	got.wantRange(t, "range-conversion")
 	if prepared(got.converted) != 0 {
 		t.Errorf("the Play under a cap of %d was sent the prepared rendition, which that cap does not hold", holdsLess)
 	}
@@ -466,6 +593,20 @@ func slowGOP(t *testing.T) []byte {
 		"-f", "lavfi", "-i", "nullsrc=size=320x180:rate=24:duration=12,geq=lum='random(1)*255':cb=128:cr=128",
 		"-f", "lavfi", "-i", "sine=duration=12", "-ac", "2", "-c:a", "aac",
 		"-c:v", "libx264", "-preset", "ultrafast", "-g", "144", "-keyint_min", "144", "-sc_threshold", "0")
+}
+
+// pgsFilm is a 2 s H.264 MKV with one AAC track and one PGS subtitle track, the
+// images a player shows itself from the file or not at all.
+func pgsFilm(t *testing.T) []byte {
+	t.Helper()
+	sup := filepath.Join(t.TempDir(), "inside.sup")
+	if err := os.WriteFile(sup, testenv.PGS(1280, 720, testenv.Cue{Start: 0.2, End: 1.5, X: 100, Y: 500, W: 600, H: 120}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made(t, ".mkv",
+		"-f", "lavfi", "-i", "color=c=gray:size=320x180:rate=24:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-f", "sup", "-i", sup,
+		"-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy",
+		"-disposition:a:0", "default")
 }
 
 // looped is 16 s of 640×360 noise that is two frames shown over and over, with

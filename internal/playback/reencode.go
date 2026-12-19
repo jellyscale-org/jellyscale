@@ -108,10 +108,11 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		// The cap gives one of a few boxes, but a rendition holds a cap by its own
 		// rate, which prepared checks. The rendition of a film wider than it is tall
 		// is smaller than the box it fills the width of, so a ready one is looked
-		// for again at the size this device is sent without a cap. Only a ready one
-		// is taken: it needs no worker, where making it, or the live picture that
-		// stands in for it, would cost more than the cap's box does.
-		if ownWidth, ownHeight, ownLevel := device.reencodeFrame(*picture, 0, 0); ownLevel != 0 {
+		// for again at the size this device is sent without a cap, where that is not
+		// the box's. Only a ready one is taken: it needs no worker, where making it,
+		// or the live picture that stands in for it, would cost more than the cap's
+		// box does.
+		if ownWidth, ownHeight, ownLevel := device.reencodeFrame(*picture, 0, 0); ownLevel != 0 && (ownWidth != width || ownHeight != height) {
 			own := made
 			own.VideoBitrate = spec.Unlimited - convertedAudioBitrate
 			own = own.Framed(ownWidth, ownHeight, ownLevel, picture.Codec)

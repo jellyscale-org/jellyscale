@@ -22,7 +22,7 @@ const (
 // picture (the MP4 moov, or the Matroska header and Cues), takes no longer to
 // arrive at the viewer's cap than one segment does. A file whose init takes
 // longer is not sent under the cap while its picture can be copied over HLS,
-// whose init is a few hundred bytes.
+// whose init is a few hundred bytes, with what the file gives the viewer.
 func startsPromptly(peak media.Peak, maxBitrate int64) bool {
 	return peak.InitBytes*8 <= min(maxBitrate, spec.Unlimited)*spec.SegmentSeconds
 }
@@ -84,18 +84,19 @@ func (choice soundChoice) encoded(codec string, channels int, bitrate int64) sou
 }
 
 // soundSteps are the sounds a copy can send, from the one it would send without
-// a cap down to AAC surround and stereo AAC, each only where the device plays
-// it over HLS. A film without sound has the one.
-func soundSteps(device Device, natural soundChoice) []soundChoice {
+// a cap (natural) down to AAC surround and stereo AAC of the sound that stays
+// where a sound is encoded anyway (own, the default or the pick), each only where
+// the device plays it over HLS. A film without sound has the one.
+func soundSteps(device Device, natural, own soundChoice) []soundChoice {
 	steps := []soundChoice{natural}
-	if natural.track.ID == "" {
+	if own.track.ID == "" {
 		return steps
 	}
-	if natural.track.Channels >= 6 && device.playsOverHLS(collection.Track{Codec: "aac", Channels: 6}) {
-		steps = append(steps, natural.encoded("aac", 6, aacSurroundBitrate))
+	if own.track.Channels >= 6 && device.playsOverHLS(collection.Track{Codec: "aac", Channels: 6}) {
+		steps = append(steps, own.encoded("aac", 6, aacSurroundBitrate))
 	}
 	if device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
-		steps = append(steps, natural.encoded("aac", convertedAudioChannels, convertedAudioBitrate))
+		steps = append(steps, own.encoded("aac", convertedAudioChannels, convertedAudioBitrate))
 	}
 	return steps
 }
@@ -108,7 +109,12 @@ func (cut *copySource) under(device Device, version collection.Version, found co
 		return nil, nil
 	}
 	natural := device.soundToSend(version, found, picks, cut.source.DefaultAudio(), 0)
-	for step, choice := range soundSteps(device, natural) {
+	// The cap encodes the film's own sound, not a track sent in its place: that
+	// track was a copy of what the device plays, which the cap no longer asks for.
+	// The app's report that a sound did not start is still why it is not sent.
+	own := device.soundToSend(version, found, picks, cut.source.DefaultAudio(), ask.capWidth)
+	own.silent = natural.silent
+	for step, choice := range soundSteps(device, natural, own) {
 		// A sound the cap converts is the cap's doing, not the device's.
 		capWidth := 0
 		if step > 0 {
@@ -134,7 +140,8 @@ func (cut *copySource) under(device Device, version collection.Version, found co
 }
 
 // keeps sends the film's own picture under the viewer's cap where what was
-// measured of it holds the cap: the file as it is while its start is prompt,
+// measured of it holds the cap: the file as it is while its start is prompt or
+// its copy over HLS would carry less of what the viewer picked than the file,
 // else its picture copied over HLS, with the sound stepped down as far as the
 // cap needs. It says whether it did. A film it leaves is re-encoded or refused
 // as before, with the reason on its candidate. playsFile is whether the device
@@ -160,17 +167,17 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 		return false, err
 	}
 	switch {
-	case copied != nil:
+	case copied != nil && (!fileFits || each.copyCarries(request.Device, copied)):
 		each.refusal, each.conversion = "", copied
 		each.shown, each.webVTT = "", nil
-		if each.picks.audio.ID != "" && copied.made.AudioCopy == "" &&
-			!request.Device.playsOverHLS(collection.Track{Codec: copied.sound.Codec, Channels: copied.sound.Channels}) {
+		if each.picks.audio.ID != "" && !copied.soundPlays(request.Device) {
 			each.refusal = TrackUnavailable
 		}
 		each.offerWebVTT()
 		return true, nil
 	case fileFits:
-		// A heavy start is no reason to re-encode a picture that holds the cap.
+		// A heavy start is no reason to re-encode a picture that holds the cap, nor to
+		// refuse the viewer what the file gives and its copy can't.
 		return true, nil
 	}
 	each.capReason = capOverCap
@@ -187,6 +194,25 @@ func (service *Service) keeps(ctx context.Context, request Request, each *candid
 	}
 	notSent(request, each)
 	return false, nil
+}
+
+// soundPlays says the device plays the sound the conversion sends over HLS: a
+// track sent as it is was declared so, a sound encoded may not have been.
+func (converted *conversion) soundPlays(device Device) bool {
+	return converted.made.AudioCopy != "" || converted.sound.Codec == "" ||
+		device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels})
+}
+
+// copyCarries says a copy of the picture gives the viewer what the file would of
+// what they picked: a subtitle WebVTT can carry (images and unreadable text it
+// can't, which a player may show from the file), and a sound the device declared
+// over HLS (a converted one may be stereo AAC it did not).
+func (each *candidate) copyCarries(device Device, copied *conversion) bool {
+	subtitle := each.picks.subtitleStream
+	if each.picks.subtitle.ID != "" && (!subtitle.Text || subtitle.Unreadable) {
+		return false
+	}
+	return copied.soundPlays(device)
 }
 
 // notSent tells the operator why a capped film's own picture was not sent, which
