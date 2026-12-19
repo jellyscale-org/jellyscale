@@ -5,6 +5,7 @@ package collection
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -50,6 +51,7 @@ type pictureProvider struct {
 	hits    map[string]int
 	images  map[string][]byte // By request path.
 	forced  map[string]int    // A request path and the status it answers with.
+	asked   map[string]func() // A request path and what is done when it is asked for.
 	film    titleDetails
 	show    titleDetails
 	noFilm  bool // The film is no longer matched.
@@ -61,8 +63,11 @@ func (provider *pictureProvider) ServeHTTP(writer http.ResponseWriter, request *
 	provider.mu.Lock()
 	provider.hits[path]++
 	failing, noFilm, film, show := provider.failing, provider.noFilm, provider.film, provider.show
-	forced, data := provider.forced[path], provider.images[path]
+	forced, data, whenAsked := provider.forced[path], provider.images[path], provider.asked[path]
 	provider.mu.Unlock()
+	if whenAsked != nil {
+		whenAsked()
+	}
 	query := request.URL.Query().Get("query")
 	switch {
 	case failing:
@@ -134,7 +139,7 @@ func newPictureRig(t *testing.T) *pictureRig {
 	}
 	rig.made = store.NewPosix(rig.folder)
 	rig.provider = &pictureProvider{
-		hits: map[string]int{}, forced: map[string]int{},
+		hits: map[string]int{}, forced: map[string]int{}, asked: map[string]func(){},
 		images: map[string][]byte{
 			"/image/film-poster.png":      rig.filmPoster,
 			"/backdrop/film-backdrop.png": rig.filmBackdrop,
@@ -484,6 +489,40 @@ func TestNoMatchKeepsPicturesForUnchangedInputsAndClearsThemWhenInputsChange(t *
 	rig.wantNone(testFilmID, "poster")
 	rig.wantNone(testFilmID, "wide")
 	rig.wantObjects(pictureKey(testShowID, "poster", rig.showPoster), pictureKey(testShowID, "wide", rig.showBackdrop))
+}
+
+// A worker that stops after a title's poster is saved and before the title is
+// recorded leaves a picture no row of the title accounts for; when the provider
+// then matches nothing for the title, the picture goes rather than being given
+// to viewers until it expires.
+func TestNoMatchRetiresPicturesSavedBeforeTheTitleWasEverRecorded(t *testing.T) {
+	rig := newPictureRig(t)
+	rig.step() // The episode comes first, and enriches its show; the film is left.
+
+	stopped, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	rig.provider.change(func(provider *pictureProvider) {
+		provider.asked["/backdrop/film-backdrop.png"] = stop // The worker stops as the film's backdrop is asked for.
+		provider.forced["/backdrop/film-backdrop.png"] = http.StatusServiceUnavailable
+	})
+	if _, err := rig.enricher.runOnce(stopped); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the run that was to be stopped returned %v, want it cancelled", err)
+	}
+	rig.wantPicture(testFilmID, "poster", "/film-poster.png", rig.filmPoster, 20, 30, rig.clock)
+	rig.wantNone(testFilmID, "wide")
+	var recorded int
+	if err := rig.pool.QueryRow(context.Background(), `SELECT count(*) FROM title_enrichment WHERE item_id = $1::uuid`, testFilmID).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 0 {
+		t.Fatalf("the film was recorded although its worker stopped first: %d rows", recorded)
+	}
+
+	rig.provider.change(func(provider *pictureProvider) { provider.noFilm = true })
+	rig.drain()
+	rig.wantNone(testFilmID, "poster")
+	rig.wantObjects(pictureKey(testShowID, "poster", rig.showPoster), pictureKey(testShowID, "wide", rig.showBackdrop))
+	rig.wantFacts(testFilmID, "", 0, "")
 }
 
 // A show's pictures are fetched when the show is, once per show refresh, not

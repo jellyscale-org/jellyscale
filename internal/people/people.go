@@ -65,6 +65,7 @@ const (
 	NameTaken           Refusal = "name-taken"
 	NameNotValid        Refusal = "name-not-valid"
 	TooManyPeople       Refusal = "too-many-people"
+	LastPerson          Refusal = "last-person"
 	NotAllowed          Refusal = "not-allowed"
 )
 

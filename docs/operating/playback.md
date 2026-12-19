@@ -57,7 +57,7 @@ The `api` role reads the setting when it starts: a change applies to Plays asked
 
 ## Records
 
-A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
+A playback's record is deleted seven days after it ended, or fell silent. Every `api` replica deletes such records hourly; a failure is logged with its reason, and the next hour tries again. Watch history is not kept in these records, and deleting them leaves it alone. A refused Play and a playback that ends mid-film also leave a failure record — the film, version, viewer's reason, cause and fix, and the moment, never who watched or on what device — deleted on the same hourly cycle after the same seven days. A Play refused `machines-too-slow` also keeps what it counted when it decided — the workers with the cores each held and had started with, the conversion's cost and a summary of the conversion asked for, none of it naming a file, place, viewer or device — in the same record, for the same seven days. Failure records are written only by this release: during a rollback, older pods neither write nor delete them, so records written before the rollback wait until a new pod runs again. The writer's saved, failed and dropped records and its recoveries are counted while metrics are on ([Watching playbacks](#watching-playbacks)).
 
 ## Watching playbacks
 
@@ -77,7 +77,7 @@ prints one tab-separated line for each live playback, oldest start first:
 id	profile	device	title	delivery	state	startedAt	reportedAt
 ```
 
-`title` is the title's catalogue name: a film's name or an episode's name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. A playback whose device was signed out or whose account was turned off stays listed until it is stopped or falls silent for two minutes, even though its link already answers `playback-ended`. It names no link or link secret, watched history, preference, credential, network or location fact.
+`title` is the title's catalogue name: a film's name or an episode's name, `delivery` is `file`, `converted` or `reencoded` as the active-playback metric names it, and `state` is `playing` or `paused` from its latest report. Times are RFC 3339 in UTC. Only live playbacks are listed: not ended, and reported within the two-minute silence. A playback whose device was signed out or whose account was turned off stays listed until it is stopped or falls silent for two minutes, even though its link already answers `playback-ended`. It names no link or link secret, watched history, preference, credential, network or location fact. A playback of a person removed since it started still shows that person's `profile`; `jellyscale people list` names them ([sign-in.md](sign-in.md#removed-people)).
 
 ```sh
 jellyscale playback stop --config FILE --playback ID
@@ -94,6 +94,8 @@ jellyscale playback trace --config FILE --title "Film Name" --at 2026-12-12T15:0
 ```
 
 It prints, nearest first (up to five distinct failures, each with its distance from the given time), the film and year, version, refused or ended, how many times it repeated with its first and last moments, the viewer's reason and next action, and the cause with what to change. Titles are matched as the catalogue matches them — accents, capitals and punctuation do not matter — and films of the same name are searched together with the year shown. A playback before the retained seven days answers `Unavailable:` with the time failures are kept from, rather than a guess. Film titles appear only in this command's output, never in the shared logs.
+
+The last column, `inputs`, is blank for every failure but a `machines-too-slow` refusal, and for one written before it was kept. For a refusal it is one line of JSON from the occurrence nearest the given time, since a repeat counts what its own moment held: `workers`, one entry for each worker counted, with the `cores` it held then and the cores it `startedWith` before it learned its own; `cost`, the cores the conversion costs; and `spec`, a summary of what was asked for (its `hash`, size, source codec, tone mapping and sound re-encode, never a name, file or place). A worker missing from `workers` was not counted. `"slowPair": true` marks the refusal that follows a pair of workers falling behind real time: the workers listed may hold the job.
 
 ## Where viewers were
 

@@ -5,6 +5,8 @@ description: >-
   release workflow's publishing and rehearsing jobs both take these steps, so a
   rehearsal exercises exactly what a publication does. The calling job checks
   out the repository, sets up Go, QEMU and Buildx, and logs in to the registry.
+  The rehearsal takes the build alone a second time, from scratch, to rebuild
+  the recorded commit and compare the rebuild with the release.
 
 inputs:
   image:
@@ -16,8 +18,21 @@ inputs:
   commit:
     description: The 40-character commit that is checked out.
     required: true
+  fresh:
+    description: >-
+      "true" builds without the build cache and pulls the base images again, so
+      that every step runs from the checked-out files alone.
+    default: 'false'
+  record:
+    description: >-
+      "false" only builds and pushes: the index is not read back and no release
+      record is written.
+    default: 'true'
 
 outputs:
+  digest:
+    description: The digest of the pushed image index.
+    value: ${{ steps.build.outputs.digest }}
   directory:
     description: The directory holding the release files, which did not exist before.
     value: ${{ steps.record.outputs.directory }}
@@ -35,6 +50,8 @@ runs:
         context: .
         platforms: linux/amd64,linux/arm64
         push: true
+        no-cache: ${{ inputs.fresh == 'true' }}
+        pull: ${{ inputs.fresh == 'true' }}
         provenance: mode=max
         tags: ${{ inputs.image }}:${{ inputs.version }}
         labels: |
@@ -48,6 +65,7 @@ runs:
     # By tag, not digest: the record's check then also proves the tag
     # resolves to the digest the build pushed.
     - name: Read back the pushed index
+      if: inputs.record == 'true'
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
@@ -55,6 +73,7 @@ runs:
       run: docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > "$RUNNER_TEMP/image-index.json"
 
     - name: Write the release record
+      if: inputs.record == 'true'
       id: record
       shell: bash
       env:

@@ -110,6 +110,10 @@ func TestAnOperatorCanTraceARefusedAndAnEndedPlaybackByFilmAndTime(t *testing.T)
 	if ended.Reason != "film-changed" || ended.Cause != "the film's file was replaced or touched" {
 		t.Errorf("ended is %q with cause %q, want film-changed with its file replaced or touched", ended.Reason, ended.Cause)
 	}
+	// Only a machines-too-slow refusal has machines counted.
+	if refused.Inputs != "" || ended.Inputs != "" {
+		t.Errorf("the refused and the ended failure keep inputs %q and %q, want none", refused.Inputs, ended.Inputs)
+	}
 
 	// At the ended failure's moment, it is the nearest.
 	nearest, _, err := playbacks.Trace(ctx, pool, "Trace Tracks", ended.At)

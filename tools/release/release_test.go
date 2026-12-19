@@ -50,7 +50,7 @@ func contractOverHTTP(t *testing.T) []byte {
 }
 
 func TestAttestationEntriesAreSkippedAndBothPublishedPlatformsAreFound(t *testing.T) {
-	got, err := platformDigests([]byte(buildxIndex))
+	got, err := platformDigests([]byte(buildxIndex), published)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestAnIndexOfAnythingButTheTwoPublishedPlatformsIsRefused(t *testing.T) {
 		"something that is no JSON": {[]byte("not json"), "not JSON"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := platformDigests(test.index)
+			_, err := platformDigests(test.index, published)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Errorf("error = %v, want one naming %q", err, test.want)
 			}
@@ -136,7 +136,7 @@ func TestADocumentThatIsNotAnIndexOfImagesIsRefused(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := platformDigests(test.index)
+			_, err := platformDigests(test.index, published)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Errorf("error = %v, want one naming %q", err, test.want)
 			}
@@ -146,7 +146,7 @@ func TestADocumentThatIsNotAnIndexOfImagesIsRefused(t *testing.T) {
 
 func TestOnlyAnArm64VariantOfV8IsAccepted(t *testing.T) {
 	amd64, arm64 := image("linux", "amd64", digestOf('a'), ""), image("linux", "arm64", digestOf('b'), "")
-	got, err := platformDigests(indexOf(amd64, image("linux", "arm64", digestOf('b'), "v8")))
+	got, err := platformDigests(indexOf(amd64, image("linux", "arm64", digestOf('b'), "v8")), published)
 	if err != nil || got["linux/arm64"] != digestOf('b') {
 		t.Errorf("an arm64 v8 image: digests %v, error %v; want it read as linux/arm64", got, err)
 	}
@@ -158,7 +158,7 @@ func TestOnlyAnArm64VariantOfV8IsAccepted(t *testing.T) {
 		"arm64 v8x": indexOf(amd64, image("linux", "arm64", digestOf('b'), "v8x")),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := platformDigests(index); err == nil || !strings.Contains(err.Error(), "variant") {
+			if _, err := platformDigests(index, published); err == nil || !strings.Contains(err.Error(), "variant") {
 				t.Errorf("error = %v, want one refusing the variant", err)
 			}
 		})
@@ -167,7 +167,7 @@ func TestOnlyAnArm64VariantOfV8IsAccepted(t *testing.T) {
 
 func TestAnIndexInDockerFormIsRead(t *testing.T) {
 	got, err := platformDigests(indexWith(2, dockerList,
-		entry(dockerManifest, "linux", "amd64", digestOf('a'), ""), entry(dockerManifest, "linux", "arm64", digestOf('b'), "")))
+		entry(dockerManifest, "linux", "amd64", digestOf('a'), ""), entry(dockerManifest, "linux", "arm64", digestOf('b'), "")), published)
 	if err != nil {
 		t.Fatal(err)
 	}

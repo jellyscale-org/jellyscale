@@ -123,6 +123,8 @@ type trackAnswer struct {
 	HearingImpaired  bool    `json:"hearingImpaired"`
 	AudioDescription bool    `json:"audioDescription"`
 	Commentary       bool    `json:"commentary"`
+	Derived          bool    `json:"derived,omitempty"`
+	DerivedFrom      string  `json:"derivedFrom,omitempty"`
 }
 
 type chapterAnswer struct {

@@ -58,14 +58,14 @@ func ownWide(id string, lettering bool) *collection.WidePicture {
 }
 
 // givenPoster and givenWide are the provider's pictures of a title, as its rows
-// hold them.
+// hold them: kept by the enricher, so immutable.
 func givenPoster(id string) *collection.PictureFile {
-	return &collection.PictureFile{Location: "made", Key: "metadata/posters/" + id + "/given-poster.png", Version: "given-poster-sha"}
+	return &collection.PictureFile{Location: "made", Key: "metadata/posters/" + id + "/given-poster.png", Version: "given-poster-sha", Immutable: true}
 }
 
 func givenWide(id string) *collection.WidePicture {
 	return &collection.WidePicture{
-		PictureFile: collection.PictureFile{Location: "made", Key: "metadata/backdrops/" + id + "/given-wide.jpg", Version: "given-wide-sha"},
+		PictureFile: collection.PictureFile{Location: "made", Key: "metadata/backdrops/" + id + "/given-wide.jpg", Version: "given-wide-sha", Immutable: true},
 		Width:       64, Height: 36,
 	}
 }

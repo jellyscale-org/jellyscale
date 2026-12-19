@@ -40,7 +40,7 @@ func TestPlaybackEventsAreCountedByPublishedReasonAndCause(t *testing.T) {
 	refusal := FilmUnreadable
 	why := causeOf(refusal)
 	refusedBefore := counterValue(t, playRefusals.WithLabelValues(string(refusal), why.code))
-	service.logPlayRefused(titleID, versionID, refusal, why)
+	service.logPlayRefused(titleID, versionID, refusal, why, nil)
 	if got := counterValue(t, playRefusals.WithLabelValues(string(refusal), why.code)) - refusedBefore; got != 1 {
 		t.Errorf("a refused Play added %v refusals, want 1", got)
 	}

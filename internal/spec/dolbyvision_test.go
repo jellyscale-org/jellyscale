@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"jellyscale/internal/media"
 )
 
 // dolbyVisionCapture is compat/captures/dolby-vision-12.4.json: a film of each
@@ -140,6 +142,40 @@ func TestCopyOfDolbyVisionIsOnlyForABaseLayerThatIsAPicture(t *testing.T) {
 			}
 			if source.CanCopy() != copy {
 				t.Errorf("CanCopy %v, want %v", !copy, copy)
+			}
+		})
+	}
+}
+
+// A profile 10 file with no compatibility id is Dolby Vision alone, as profile 5
+// is: its base layer is no picture for a client without Dolby Vision, so no copy
+// can name one. Each other compatibility id of profile 10 is copied, named by
+// the base layer it promises.
+func TestCopyOfDolbyVisionProfile10NeedsABaseLayerOfItsOwn(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		compatibility int
+		transfer      string
+		copy          bool
+	}{
+		{"10.0 has no base layer", 0, PQ, false},
+		{"10.1 has an HDR10 base layer", 1, PQ, true},
+		{"10.2 has an SDR base layer", 2, "bt709", true},
+		{"10.4 has an HLG base layer", 4, HLG, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := copyable("mp4", "aac")
+			source.Streams[0] = media.Picture{
+				Codec: "av1", Profile: "Main", Level: 8, Width: 3840, Height: 2160, FrameRate: 24, BitDepth: 10,
+				Transfer:    test.transfer,
+				DolbyVision: &media.DolbyVision{Profile: 10, Level: 10, Compatibility: test.compatibility},
+			}.Stream()
+			_, err := NewSpec("11111111-2222-3333-4444-555555555555", Params{SourceID: sourceID, AudioIndex: 1, Copy: true}, source)
+			if (err == nil) != test.copy {
+				t.Errorf("copy spec: %v, want allowed %v", err, test.copy)
+			}
+			if got := source.CanCopy(); got != test.copy {
+				t.Errorf("CanCopy %v, want %v", got, test.copy)
 			}
 		})
 	}

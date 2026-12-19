@@ -20,8 +20,10 @@ func servedContract() ([]byte, error) {
 		return nil, err
 	}
 	server.Ready()
-	return served(server, "/api/v1/contract")
+	return served(server, contractPath)
 }
+
+const contractPath = "/api/v1/contract"
 
 // served makes one GET against the handler without a network, and returns the
 // body of a 200 that is a JSON document. Any other answer is an error: a
@@ -30,11 +32,18 @@ func servedContract() ([]byte, error) {
 func served(handler http.Handler, path string) ([]byte, error) {
 	result := httptest.NewRecorder()
 	handler.ServeHTTP(result, httptest.NewRequest(http.MethodGet, path, nil))
-	if result.Code != http.StatusOK {
-		return nil, fmt.Errorf("GET %s answered %d, not 200", path, result.Code)
+	return contractBody(path, result.Code, result.Body.Bytes())
+}
+
+// contractBody is the body of an answer to a GET of path, if the answer is a
+// 200 with a JSON document, which is what the contract is. It is the one
+// place that decides, for the in-process handler and a running server alike.
+func contractBody(path string, status int, body []byte) ([]byte, error) {
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("GET %s answered %d, not 200", path, status)
 	}
-	if body := result.Body.Bytes(); json.Valid(body) {
-		return body, nil
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("GET %s answered 200 with %d bytes that are not a JSON document", path, len(body))
 	}
-	return nil, fmt.Errorf("GET %s answered 200 with %d bytes that are not a JSON document", path, result.Body.Len())
+	return body, nil
 }

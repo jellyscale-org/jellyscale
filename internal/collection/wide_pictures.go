@@ -108,7 +108,7 @@ func (known *catalogue) chooseWidePicture(ctx context.Context, files map[string]
 		if ctx.Err() != nil {
 			return nil
 		}
-		chosen := WidePicture{PictureFile: PictureFile{candidate.location, candidate.object.Key, candidate.object.ETag},
+		chosen := WidePicture{PictureFile: PictureFile{Location: candidate.location, Key: candidate.object.Key, Version: candidate.object.ETag},
 			Width: owner.Wide.Width, Height: owner.Wide.Height, Lettering: lettered(candidate)}
 		if chosen.PictureFile != owner.Wide.PictureFile {
 			var err error

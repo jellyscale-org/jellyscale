@@ -71,6 +71,7 @@ func (remote *S3) retry(caller, bounded context.Context, send func() error) erro
 			}
 			return report(remote.timedOut())
 		}
+		countRetry(remote.name)
 	}
 }
 

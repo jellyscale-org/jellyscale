@@ -45,6 +45,11 @@ func TestPlaybackTraceFindsFailuresByTitleAndApproximateTime(t *testing.T) {
 		servertest.RunSQL(t, database.Name, insert, "refused", titleID, versionID, "machines-busy",
 			"every worker is busy", "add conversion capacity: another worker, or more cores for one", base.Add(time.Duration(minute)*time.Minute))
 	}
+	// A machines-too-slow refusal keeps what was counted when it was refused.
+	servertest.RunSQL(t, database.Name, `INSERT INTO playback_failures (kind, title_id, version_id, reason, cause, fix, inputs, at)
+		VALUES ('refused', $1, $2, 'machines-too-slow', $3, $4, $5::jsonb, $6)`, titleID, versionID,
+		"no machine, or pair of machines, makes it as fast as it is watched", "add a faster worker or a second one",
+		`{"cost": 3.6, "spec": {"sourceCodec": "hevc", "toneMap": "PQ"}, "workers": [{"cores": 1.2, "startedWith": 3}]}`, base.Add(58*time.Minute))
 	// Two films whose names the catalogue folds: accents and punctuation are
 	// not part of how a title is found.
 	servertest.RunSQL(t, database.Name, `INSERT INTO items (id, kind, name, year, name_key, created)
@@ -78,6 +83,33 @@ func TestPlaybackTraceFindsFailuresByTitleAndApproximateTime(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the trace is missing %q:\n%s", want, out)
 		}
+	}
+
+	// What was counted is the last column of its refusal's line, and no other line has it.
+	if header, _, _ := strings.Cut(out, "\n"); !strings.HasSuffix(header, "\tcause\tfix\tinputs") {
+		t.Errorf("the trace's last column is not the inputs:\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		counted := strings.Contains(line, `"cost": 3.6`) && strings.Contains(line, `"cores": 1.2`) && strings.Contains(line, `"startedWith": 3`) &&
+			strings.Contains(line, `"sourceCodec": "hevc"`) && strings.HasSuffix(line, "}")
+		if tooSlow := strings.Contains(line, "machines-too-slow"); tooSlow != counted {
+			t.Errorf("the line %q has what was counted: %v, want %v", line, counted, tooSlow)
+		}
+	}
+
+	// A moment as near to two occurrences as to each other shows the later one's
+	// inputs, though the database is made to read the earlier one first.
+	servertest.RunSQL(t, database.Name, "ALTER DATABASE "+servertest.Quote(database.Name)+" SET enable_indexscan = off")
+	servertest.RunSQL(t, database.Name, `INSERT INTO items (id, kind, name, year, name_key, created)
+		VALUES ($1, 'film', 'Even Tide', 2004, 'film|even tide|2004|', 5)`, "10000000-0000-4000-8000-000000000015")
+	for _, each := range []struct{ minute, cores int }{{58, 1}, {62, 2}} {
+		servertest.RunSQL(t, database.Name, `INSERT INTO playback_failures (kind, title_id, reason, cause, fix, inputs, at)
+			VALUES ('refused', $1, 'machines-too-slow', 'slow', '', jsonb_build_object('cores', $2::int), $3)`,
+			"10000000-0000-4000-8000-000000000015", each.cores, base.Add(time.Duration(each.minute)*time.Minute))
+	}
+	code, out = runCommand(t, env, "playback", "trace", "--config", config, "--title", "Even Tide", "--at", at)
+	if code != 0 || !strings.Contains(out, `"cores": 2`) || strings.Contains(out, `"cores": 1`) {
+		t.Errorf("two occurrences as near as each other exited %d without the later one's inputs:\n%s", code, out)
 	}
 
 	// Titles fold as the catalogue folds them.

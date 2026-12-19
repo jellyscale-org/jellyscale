@@ -68,6 +68,9 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 	case errors.Is(err, store.ErrNotFound):
 		server.endLink(writer, request.Context(), link, playback.FilmGone)
 		return
+	case errors.Is(err, context.Canceled):
+		// Nobody is left to answer, and the location did not fail.
+		return
 	case err != nil:
 		LogFailure("getPlaybackFile", "the film's location did not answer")
 		server.refuse(writer, "unavailable", "")

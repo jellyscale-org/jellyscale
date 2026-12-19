@@ -31,7 +31,16 @@ func AccountDevicesIn(ctx context.Context, tx pgx.Tx, accountID string) ([]strin
 // profile selection orders before or after the caller.
 func DeviceProfileIn(ctx context.Context, tx pgx.Tx, deviceID string) (string, error) {
 	var profileID string
-	err := tx.QueryRow(ctx, `SELECT devices.profile_id::text FROM devices JOIN accounts ON `+signedInPredicate+`
+	err := tx.QueryRow(ctx, `SELECT (`+actingProfileSQL+`)::text FROM devices JOIN accounts ON `+signedInPredicate+`
 		WHERE devices.id = $1::uuid FOR SHARE OF devices`, deviceID).Scan(&profileID)
 	return profileID, err
+}
+
+// ProfileRemovedIn says whether a person was removed from their account, read
+// in the caller's transaction. A removed person cannot be selected back, so a
+// playback started under them has no later moment at which to be theirs again.
+func ProfileRemovedIn(ctx context.Context, tx pgx.Tx, profileID string) (bool, error) {
+	var removed bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM profiles WHERE id = $1::uuid AND hidden_at IS NOT NULL)`, profileID).Scan(&removed)
+	return removed, err
 }

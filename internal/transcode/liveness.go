@@ -401,7 +401,7 @@ func (w *Worker) Present(ctx context.Context, roles, storeURI string, every time
 			lostOnce = true
 			w.Log.Error("the worker's row is gone, so another replica may have its jobs; they are stopped and it claims none until the lock is held again")
 		}
-		w.setHeld(nil, nil)
+		w.endHeld()
 		lose(nil)
 		if live != nil {
 			live.Close()
@@ -759,11 +759,19 @@ func (w *Worker) publishGPUProfiles(ctx context.Context, conn execer) error {
 }
 
 // setHeld says which context the worker's jobs run in, and the lock it holds:
-// the context ends when the worker's row is found gone, and is nil while there
-// is no session.
+// the context ends when the worker's row is found gone.
 func (w *Worker) setHeld(ctx context.Context, lock *liveness) {
 	w.heldMu.Lock()
 	w.held, w.lock = ctx, lock
+	w.heldMu.Unlock()
+}
+
+// endHeld ends the session as setHeld(nil, nil) did, without passing a nil Context: the
+// worker is left as before its first, with no context for its jobs. subtitleContext reads
+// that as no session, not as one whose context has ended, with which it claims nothing.
+func (w *Worker) endHeld() {
+	w.heldMu.Lock()
+	w.held, w.lock = nil, nil
 	w.heldMu.Unlock()
 }
 

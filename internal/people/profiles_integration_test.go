@@ -338,6 +338,10 @@ func TestSelectingOutsideTheCredentialAccountRefusesIdenticallyAndChangesNothing
 		t.Fatalf("baseline selection of a1 on the second device: status %d, want 204: %s", got.status, got.body)
 	}
 
+	// A person of this account who was removed is refused as a person who was never there.
+	a3 := insertProfile(t, deploy, accountA, "A Removed")
+	wantRemoved(t, "removing a person so that selecting them can be refused", removeProfile(t, base1, credentialA, a3))
+
 	uppercaseB2 := strings.ToUpper(b2)
 	cases := []struct {
 		name string
@@ -348,6 +352,8 @@ func TestSelectingOutsideTheCredentialAccountRefusesIdenticallyAndChangesNothing
 		{"unknown profile", fmt.Sprintf(`{"profileId":%q}`, unknownProfileID)},
 		{"unknown profile with an account ownership claim", fmt.Sprintf(`{"profileId":%q,"accountId":%q}`, unknownProfileID, accountA)},
 		{"another account's profile with an ownership claim", fmt.Sprintf(`{"profileId":%q,"accountId":%q}`, b2, accountB)},
+		{"a removed person of this account", fmt.Sprintf(`{"profileId":%q}`, a3)},
+		{"a removed person of this account in capitals", fmt.Sprintf(`{"profileId":%q}`, strings.ToUpper(a3))},
 		{"malformed id", `{"profileId":"not-a-uuid"}`},
 		{"empty id", `{"profileId":""}`},
 		{"null id", `{"profileId":null}`},
@@ -380,7 +386,7 @@ func TestSelectingOutsideTheCredentialAccountRefusesIdenticallyAndChangesNothing
 				t.Fatalf("%s: refusal headers differ from the first refusal:\n%s\nwant:\n%s", row.name, headers, firstHeaders)
 			}
 		}
-		wantNoProfileSecrets(t, row.name, answer.reply, a1, a2, b1, b2, "Account A", "A Second", "Account B", "B Second")
+		wantNoProfileSecrets(t, row.name, answer.reply, a1, a2, a3, b1, b2, "Account A", "A Second", "A Removed", "Account B", "B Second")
 	}
 	wantOnlyCurrentProfile(t, "the selecting device after every refusal", listProfilesAt(t, base1, credentialA), a2)
 	wantOnlyCurrentProfile(t, "another device of the selecting account after every refusal", listProfilesAt(t, base1, credentialA2), a1)
@@ -442,6 +448,7 @@ func TestProfileRequestsWithoutCredentialsRevealNothing(t *testing.T) {
 		{"the select with a made-up bearer and malformed body", http.MethodPut, "/api/v1/profiles/selected", bearer(randomToken(t, 32)), `{"profileId":`, http.StatusUnauthorized, "not-signed-in", "sign-in"},
 		{"the add without a credential", http.MethodPost, "/api/v1/profiles", nil, `{"name":"Nobody"}`, http.StatusUnauthorized, "not-signed-in", "sign-in"},
 		{"the rename without a credential", http.MethodPut, "/api/v1/profiles/" + second + "/name", nil, `{"name":"Nobody"}`, http.StatusUnauthorized, "not-signed-in", "sign-in"},
+		{"the remove without a credential", http.MethodDelete, "/api/v1/profiles/" + second, nil, "", http.StatusUnauthorized, "not-signed-in", "sign-in"},
 		{"the list with the wrong method", http.MethodDelete, "/api/v1/profiles", nil, "", http.StatusNotFound, "not-offered", "ask-operator"},
 		{"the select with the wrong method", http.MethodGet, "/api/v1/profiles/selected", nil, "", http.StatusNotFound, "not-offered", "ask-operator"},
 	}

@@ -2,15 +2,18 @@ name: Release
 
 # Only a pushed tag vX.Y.Z publishes: it pushes ghcr.io/<owner>/jellyscale:X.Y.Z
 # for linux/amd64 and linux/arm64, then creates the GitHub Release with the
-# release record (tools/release) attached. Tag a commit on main whose CI passed;
-# do not create the GitHub Release by hand, this workflow does. A published
-# version is never rebuilt: to fix a release, cut the next version.
+# release record (tools/release) attached. Tag a commit on main whose CI passed:
+# a tag on a commit that is not on main is refused before anything is built.
+# Do not create the GitHub Release by hand, this workflow does. A published
+# version is never published again: to fix a release, cut the next version.
 #
 # A pull request that changes this path and a manual run (workflow_dispatch),
 # even one on a v* tag, only rehearse: the same build and record steps
 # (.github/actions/release-image) against a throwaway local registry, in a job
 # whose token can only read. They publish nothing, so the build, the record and
-# its checks are exercised before a tag depends on them.
+# its checks are exercised before a tag depends on them. A rehearsal also
+# rebuilds the commit from scratch and checks, for each platform, that the
+# rebuilt image behaves as the one just built does (tools/release verify).
 
 on:
   push:
@@ -34,7 +37,8 @@ jobs:
   rehearse:
     if: github.event_name != 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Two builds, each compiling for arm64 under emulation, and the checks of both.
+    timeout-minutes: 60
     permissions:
       contents: read
     services:
@@ -81,10 +85,50 @@ jobs:
           version: ${{ steps.plan.outputs.version }}
           commit: ${{ steps.plan.outputs.commit }}
 
+      # A build's layers and cache fill a runner's disk, and the rebuild uses
+      # none of the first build's: free them before the second build starts.
+      - name: Free the builder's cache before the rebuild
+        run: docker buildx prune --all --force
+
+      # The commit built again from nothing, to a repository of its own, so that
+      # what it builds can be compared with what was just released. The release
+      # record stays the first build's.
+      - name: Rebuild the image from the recorded commit
+        id: rebuild
+        uses: ./.github/actions/release-image
+        with:
+          image: localhost:5000/jellyscale-rebuild
+          version: ${{ steps.plan.outputs.version }}
+          commit: ${{ steps.plan.outputs.commit }}
+          fresh: 'true'
+          record: 'false'
+
+      # And the second build's, before the checks pull four images more.
+      - name: Free the builder's cache before the checks
+        run: docker buildx prune --all --force
+
+      - name: Check the rebuild against the release
+        env:
+          RELEASE: ${{ steps.release.outputs.directory }}
+          REBUILT: localhost:5000/jellyscale-rebuild@${{ steps.rebuild.outputs.digest }}
+          # What each image's api role runs against, pinned like the registry above.
+          # Dependabot reads neither: bump the tag and the digest by hand.
+          POSTGRES: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        run: |
+          # The report is the job's summary and an artifact whether or not it passes.
+          status=0
+          go run ./tools/release verify -release "$RELEASE" -rebuilt "$REBUILT" -postgres "$POSTGRES" > "$RUNNER_TEMP/equivalence.md" || status=$?
+          cat "$RUNNER_TEMP/equivalence.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Whether or not the checks passed, but only once there is a record to keep.
+        if: ${{ !cancelled() && steps.release.outputs.directory != '' }}
         with:
           name: release-rehearsal
-          path: ${{ steps.release.outputs.directory }}
+          path: |
+            ${{ steps.release.outputs.directory }}
+            ${{ runner.temp }}/equivalence.md
           if-no-files-found: error
           retention-days: 7
 
@@ -99,6 +143,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # All of history, so that the commit's place in main can be judged.
+          fetch-depth: 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -122,6 +168,19 @@ jobs:
             echo "version=$version"
             echo "image=$image"
           } >> "$GITHUB_OUTPUT"
+
+      # Anyone who can push a tag can tag any commit, and a commit main does not
+      # contain was never reviewed or tested here. A failed fetch refuses too.
+      - name: Refuse a commit that is not on main
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+        run: |
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          # The whole name: a tag called origin/main would otherwise be read first.
+          if ! git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main; then
+            echo "::error::$COMMIT is not on main. Tag a commit that main contains."
+            exit 1
+          fi
 
       # A rerun would push the version's tag to a new digest, then fail to
       # create the Release it already has. Only a 404 says there is none: any

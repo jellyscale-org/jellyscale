@@ -41,6 +41,7 @@ type failureRecord struct {
 	kind, titleID, versionID string
 	reason                   Refusal
 	why                      cause
+	inputs                   *admissionInputs // nil but for a machines-too-slow refusal.
 	at                       time.Time
 }
 
@@ -49,8 +50,13 @@ type failureRecord struct {
 // change that fixes it, and the moment. Repeated identical failures (same
 // title, version, kind, reason and cause) are one Failure with their count
 // and first and last moments, so repeats cannot crowd out the nearest five.
-// At is the occurrence nearest the moment asked for. A Failure names no
-// viewer, device or link.
+// At is the occurrence nearest the moment asked for, the later of two as near,
+// and Inputs are its own. A Failure names no viewer, device or link.
+//
+// Inputs is what was counted at that occurrence of a machines-too-slow refusal,
+// as JSON (see admissionInputs): "" of any other failure, and of one recorded
+// before they were kept. Its figures differ between repeats, so they are no
+// part of what makes failures one.
 type Failure struct {
 	Title     string
 	Year      *int
@@ -63,6 +69,7 @@ type Failure struct {
 	Reason    string
 	Cause     string
 	Fix       string
+	Inputs    string
 }
 
 // recordFailure hands one traceable record of a refused Play or a failed
@@ -72,11 +79,11 @@ type Failure struct {
 // a database that does not answer loses it in the writer, which says so in
 // fixed words. Only a server-resolved version id is kept; anything else is
 // stored as none.
-func (service *Service) recordFailure(kind, titleID, versionID string, reason Refusal, why cause) {
+func (service *Service) recordFailure(kind, titleID, versionID string, reason Refusal, why cause, inputs *admissionInputs) {
 	if service.Pool == nil || !idShape.MatchString(titleID) {
 		return
 	}
-	record := failureRecord{kind: kind, titleID: titleID, reason: reason, why: why, at: time.Now()}
+	record := failureRecord{kind: kind, titleID: titleID, reason: reason, why: why, inputs: inputs, at: time.Now()}
 	if idShape.MatchString(versionID) {
 		record.versionID = versionID
 	}
@@ -147,8 +154,8 @@ func (service *Service) drainFailures() {
 			version = record.versionID
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
-		_, err := conn.Exec(ctx, `INSERT INTO playback_failures (kind, title_id, version_id, reason, cause, fix, at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`, record.kind, record.titleID, version, string(record.reason), record.why.why, record.why.fix, record.at)
+		_, err := conn.Exec(ctx, `INSERT INTO playback_failures (kind, title_id, version_id, reason, cause, fix, inputs, at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, record.kind, record.titleID, version, string(record.reason), record.why.why, record.why.fix, record.inputs, record.at)
 		cancel()
 		if err != nil {
 			_ = conn.Close(context.Background())
@@ -243,11 +250,12 @@ func Trace(ctx context.Context, pool *pgxpool.Pool, title string, at time.Time) 
 	if err != nil || len(ids) == 0 {
 		return nil, retainedFrom, err
 	}
-	rows, err := pool.Query(ctx, `SELECT name, year, version_id, kind, first_at, last_at, at, count, reason, cause, fix FROM (
+	rows, err := pool.Query(ctx, `SELECT name, year, version_id, kind, first_at, last_at, at, count, reason, cause, fix, COALESCE(inputs, '') FROM (
 		SELECT i.name, i.year, COALESCE(f.version_id::text, '') AS version_id, f.kind,
 			min(f.at) AS first_at, max(f.at) AS last_at,
-			(array_agg(f.at ORDER BY abs(extract(epoch FROM (f.at - $3)))))[1] AS at,
+			(array_agg(f.at ORDER BY abs(extract(epoch FROM (f.at - $3))), f.at DESC, f.id DESC))[1] AS at,
 			count(*) AS count, f.reason, f.cause, f.fix,
+			(array_agg(f.inputs::text ORDER BY abs(extract(epoch FROM (f.at - $3))), f.at DESC, f.id DESC))[1] AS inputs,
 			min(abs(extract(epoch FROM (f.at - $3)))) AS nearest
 		FROM playback_failures f JOIN items i ON i.id = f.title_id
 		WHERE f.title_id = ANY($1::uuid[]) AND f.at >= $2

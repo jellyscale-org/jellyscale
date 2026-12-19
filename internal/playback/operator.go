@@ -113,9 +113,9 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	var refusal Refusal
 	if !errors.As(err, &refusal) {
 		if db.IsAway(err) {
-			service.logPlayRefused(request.TitleID, "", WaitAgain, databaseAway)
+			service.logPlayRefused(request.TitleID, "", WaitAgain, databaseAway, nil)
 		} else if errors.Is(err, context.DeadlineExceeded) {
-			service.logPlayRefused(request.TitleID, "", WaitAgain, timeoutCause(ctx, err))
+			service.logPlayRefused(request.TitleID, "", WaitAgain, timeoutCause(ctx, err), nil)
 		}
 		return
 	}
@@ -128,14 +128,14 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	// Only a version the server resolved is ever named: the asked-for id is
 	// the device's own words, and a Play refused before any candidate was
 	// resolved names none.
-	version, why := "", causeOf(refusal)
+	version, why, inputs := "", causeOf(refusal), (*admissionInputs)(nil)
 	if at >= 0 {
-		version = all[at].version.ID
+		version, inputs = all[at].version.ID, all[at].inputs
 		if all[at].cause.why != "" {
 			why = all[at].cause
 		}
 	}
-	service.logPlayRefused(request.TitleID, version, refusal, why)
+	service.logPlayRefused(request.TitleID, version, refusal, why, inputs)
 }
 
 // timeoutCause is the fixed cause of a wait that ran out, told by what kind
@@ -174,11 +174,11 @@ func connectionTimedOut(err error) bool {
 		strings.Contains(err.Error(), "conn closed")
 }
 
-func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause) {
+func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, inputs *admissionInputs) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
 	slog.Info("a Play was refused", "title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix)
 	countPlayRefusal(refusal, why)
-	service.recordFailure("refused", titleID, versionID, refusal, why)
+	service.recordFailure("refused", titleID, versionID, refusal, why, inputs)
 }
 
 // resolvedIDs blanks any id that is not an id the server issued, so no raw
@@ -201,5 +201,5 @@ func (service *Service) logEnded(playbackID, titleID, versionID string, position
 	slog.Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
 		"position_ms", positionMs, "reason", string(reason), "cause", why.why, "fix", why.fix)
 	countPlaybackEnded(reason, why)
-	service.recordFailure("ended", titleID, versionID, reason, why)
+	service.recordFailure("ended", titleID, versionID, reason, why, nil)
 }

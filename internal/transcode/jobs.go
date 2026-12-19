@@ -903,7 +903,10 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 				}
 				if unreadable++; unreadable >= 2 {
 					reason := fmt.Sprintf("a worker stored segment %d but this replica cannot read it: transcodeStore must be the same on every role, and a directory shared by them", n)
-					j.Pool.Exec(ctx, "UPDATE transcode_jobs SET state = 'failed', error = $2, ended_at = now() WHERE id = $1", job, reason) //nolint:errcheck
+					// The viewer is told why either way; a refused update is for the operator.
+					if _, err := j.Pool.Exec(ctx, "UPDATE transcode_jobs SET state = 'failed', error = $2, ended_at = now() WHERE id = $1", job, reason); err != nil {
+						j.log().Error("recording the end of a transcode job failed", "job", job, "error", err)
+					}
 					return nil, FailedError{reason}
 				}
 				job = 0

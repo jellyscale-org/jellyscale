@@ -3,6 +3,9 @@
 // image index and contract document those were taken from, and a SHA256SUMS
 // that checks all three files. The release workflow runs it after pushing the
 // image and attaches what it writes to the GitHub Release.
+//
+// Its verify command checks an image rebuilt from the recorded commit against
+// the published one and the release files.
 package main
 
 import (
@@ -27,6 +30,9 @@ func main() {
 // With --check it only checks the version, commit and image, which a build
 // can do before it pushes anything.
 func run(args []string, stdout io.Writer) error {
+	if len(args) > 0 && args[0] == "verify" {
+		return runVerify(args[1:], stdout)
+	}
 	flags := flag.NewFlagSet("release", flag.ContinueOnError)
 	var in inputs
 	var indexFile, out string

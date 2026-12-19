@@ -143,7 +143,8 @@ func TestNoPutBeginsForASpecAReplacementTookOverWhileThePoolIsHeld(t *testing.T)
 // sample has the one moving alone.
 func TestAFenceRenewsOnlyTheJobThatAsked(t *testing.T) {
 	slowAt(t, "2")
-	s := newStack(t, 1, "JELLYSCALE_TEST_CORES=2.5", "JELLYSCALE_TEST_SLOTS=3", "JELLYSCALE_TEST_LEAD_SECONDS=8")
+	// Three slots are three cores on any host; a Cores ceiling above the CPUs the worker may use is not counted.
+	s := newStack(t, 1, "JELLYSCALE_TEST_CORES=0", "JELLYSCALE_TEST_SLOTS=3", "JELLYSCALE_TEST_LEAD_SECONDS=8")
 	r, w, ctx := s.r, s.workers[0], context.Background()
 	specs := []playback.Spec{r.spec, r.spec, r.spec}
 	specs[1].VideoBitrate, specs[2].VideoBitrate = 1_200_000, 1_000_000

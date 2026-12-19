@@ -23,12 +23,18 @@ var (
 		Name: "jellyscale_store_upload_failures_total",
 		Help: "Failed Put calls by store location and published cause: bad_key, unreachable, timeout, refused, interrupted, changed, canceled or failed.",
 	}, []string{"location", "cause"})
+	storeRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_store_retries_total",
+		Help: "Times a store location's request was sent again after a fault that may pass, by location.",
+	}, []string{"location"})
 )
 
 // Collectors returns the store traffic counters for /metrics.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{storeRequests, storeBytes, storeUploadFailures}
+	return []prometheus.Collector{storeRequests, storeBytes, storeUploadFailures, storeRetries}
 }
+
+func countRetry(location string) { storeRetries.WithLabelValues(location).Inc() }
 
 func countRequest(location, operation string, err error) {
 	result := "ok"

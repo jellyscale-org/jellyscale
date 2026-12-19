@@ -40,6 +40,8 @@ type Posix struct {
 	path     string
 	resolved atomic.Pointer[string] // The folder, once a use of it has succeeded.
 	slots    chan struct{}
+	// pause waits out the time before a read is made again; a timer when nil.
+	pause func(ctx context.Context, wait time.Duration)
 }
 
 // NewPosix returns a Store of the folder at root.
@@ -132,7 +134,7 @@ func onDisk[Result any](ctx context.Context, location *Posix, call func() (Resul
 		return none, ctx.Err()
 	case <-bound.C:
 		close(abandoned)
-		return none, &fault{kind: ErrTimeout, location: location.Name, cause: "no answer in time"}
+		return none, location.timedOut()
 	}
 }
 
@@ -194,6 +196,52 @@ func (location *Posix) unreachable(err error) error {
 	return &fault{kind: ErrUnreachable, location: location.Name, cause: cause}
 }
 
+// readRoot is onRoot for a read of a file, made again after the pauses of an
+// object store when the disk fails it as a mount that blinks does, failed or
+// unreachable. A timeout is not made again: the call that timed out may still
+// hold its slot and its thread. All the attempts are within one diskBound, and
+// what comes back is the caller's own cancellation or the location's fault.
+func readRoot[Result any](ctx context.Context, location *Posix, call func(*os.Root) (Result, error), discard func(Result)) (Result, error) {
+	var none Result
+	bounded, cancel := context.WithTimeout(ctx, diskBound)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		value, err := onRoot(bounded, location, call, discard)
+		switch {
+		case err == nil:
+			return value, nil
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			if ctx.Err() == nil {
+				err = report(location.timedOut())
+			}
+			return none, err
+		case attempt == len(pauses) || !errors.Is(err, ErrFailed) && !errors.Is(err, ErrUnreachable):
+			return none, err
+		}
+		location.wait(bounded, pauses[attempt])
+		// A pause that ended the call is no retry: the next pass returns its error.
+		if bounded.Err() == nil {
+			countRetry(location.Name)
+		}
+	}
+}
+
+// wait pauses before a read is made again, or until ctx ends.
+func (location *Posix) wait(ctx context.Context, pause time.Duration) {
+	if location.pause != nil {
+		location.pause(ctx, pause)
+		return
+	}
+	select {
+	case <-time.After(pause):
+	case <-ctx.Done():
+	}
+}
+
+func (location *Posix) timedOut() *fault {
+	return &fault{kind: ErrTimeout, location: location.Name, cause: "no answer in time"}
+}
+
 // onRoot makes a disk call on the location's folder.
 func onRoot[Result any](ctx context.Context, location *Posix, call func(*os.Root) (Result, error), discard func(Result)) (Result, error) {
 	value, err := onDisk(ctx, location, func() (Result, error) {
@@ -237,7 +285,7 @@ func (location *Posix) Stat(ctx context.Context, key string) (object Object, err
 	if !validKey(key) {
 		return Object{}, location.fail(location.badKey())
 	}
-	return onRoot(ctx, location, func(root *os.Root) (Object, error) {
+	return readRoot(ctx, location, func(root *os.Root) (Object, error) {
 		_, info, err := lookup(root, key)
 		if absent(err) || err == nil && !info.Mode().IsRegular() {
 			return Object{}, location.notFound()
@@ -260,7 +308,7 @@ func (location *Posix) Open(ctx context.Context, key string, from int64, version
 	if !validKey(key) {
 		return nil, Object{}, location.fail(location.badKey())
 	}
-	opened, err := onRoot(ctx, location, func(root *os.Root) (openFile, error) {
+	opened, err := readRoot(ctx, location, func(root *os.Root) (openFile, error) {
 		return location.openAt(root, key, from, version)
 	}, func(late openFile) { late.file.Close() })
 	if err != nil {

@@ -186,7 +186,7 @@ func runPlaybackTrace(args []string) {
 	if at.Before(retainedFrom) {
 		fmt.Printf("Unavailable: nothing is retained at the moment asked for. Later failures of %q are available from %s.\n", *title, keptFrom)
 	}
-	fmt.Println("title\tyear\tversion\tkind\tcount\tfirst\tlast\tdelta\treason\taction\tcause\tfix")
+	fmt.Println("title\tyear\tversion\tkind\tcount\tfirst\tlast\tdelta\treason\taction\tcause\tfix\tinputs")
 	for _, failure := range found {
 		year := ""
 		if failure.Year != nil {
@@ -196,7 +196,7 @@ func runPlaybackTrace(args []string) {
 			failure.Title, year, failure.VersionID, failure.Kind, strconv.FormatInt(failure.Count, 10),
 			failure.FirstAt.UTC().Format(time.RFC3339Nano), failure.LastAt.UTC().Format(time.RFC3339Nano),
 			failure.At.Sub(at).String(),
-			failure.Reason, contract.ReasonAction(failure.Reason), failure.Cause, failure.Fix,
+			failure.Reason, contract.ReasonAction(failure.Reason), failure.Cause, failure.Fix, failure.Inputs,
 		})
 	}
 }

@@ -110,7 +110,7 @@ type SignedIn struct {
 }
 
 // SignedInAccounts lists every account with a signed-in device, with every
-// profile it holds and each of its signed-in devices, in one snapshot.
+// person it lists and each of its signed-in devices, in one snapshot.
 func SignedInAccounts(ctx context.Context, pool *pgxpool.Pool, identity config.Identity) ([]SignedIn, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
@@ -132,7 +132,7 @@ func SignedInAccounts(ctx context.Context, pool *pgxpool.Pool, identity config.I
 			if err != nil {
 				return err
 			}
-			signedIn = append(signedIn, SignedIn{Account: account, Profiles: profiles, Devices: devices})
+			signedIn = append(signedIn, SignedIn{Account: account, Profiles: listed(profiles), Devices: devices})
 		}
 		return nil
 	})

@@ -43,7 +43,8 @@ func providerPictures(ctx context.Context, pool *pgxpool.Pool, ids []string) (ma
 		return nil, err
 	}
 	var id, kind string
-	var file collection.PictureFile
+	// Every row is a picture the enricher cached; the scan sets the rest.
+	file := collection.PictureFile{Immutable: true}
 	var width, height int
 	_, err = pgx.ForEachRow(rows, []any{&id, &kind, &file.Location, &file.Key, &file.Version, &width, &height}, func() error {
 		set := sets[id]

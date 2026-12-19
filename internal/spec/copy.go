@@ -76,7 +76,8 @@ func (s Source) canServeCopy() bool {
 
 // baseLayer is the range type of the picture a copy of a Dolby Vision file
 // sends: its base layer, which a client without Dolby Vision plays. It is false
-// for any other file, and for profile 5, whose base layer is no picture.
+// for any other file, for profile 5, and for profile 10 with no compatibility
+// id: their base layer is no picture.
 func baseLayer(v Stream) (string, bool) {
 	switch v.VideoRangeType {
 	case "DOVIWithHDR10", "DOVIWithEL":
@@ -88,6 +89,11 @@ func baseLayer(v Stream) (string, bool) {
 	case "DOVIWithSDR":
 		return "SDR", true
 	case "DOVIInvalid":
+		// Profile 10 reads as invalid when its compatibility id promises no
+		// base layer: it is Dolby Vision alone, as profile 5 is.
+		if media.Val(v.DvProfile) == 10 {
+			return "", false
+		}
 		switch v.Transfer() {
 		case PQ:
 			return "HDR10", true

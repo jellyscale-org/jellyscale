@@ -179,15 +179,21 @@ func PictureLength(ctx context.Context, pool *pgxpool.Pool, versionID string, pi
 
 // KeyframeIndex is a version's keyframe index, in ticks on its own clock, and
 // where its picture ends on the same clock: none when its file has no index that
-// was read.
+// was read. An index that could not be read is an error, not none.
 func KeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID string) (keyframes []int64, end int64, err error) {
 	var videoEnd *int64
 	err = pool.QueryRow(ctx, `SELECT COALESCE(keyframes, '{}'), video_end FROM readings
 		WHERE id = $1::uuid AND keyframe_state = 'read'`, versionID).Scan(&keyframes, &videoEnd)
-	if errors.Is(err, pgx.ErrNoRows) || videoEnd == nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, 0, nil
 	}
-	return keyframes, *videoEnd, err
+	if err != nil {
+		return nil, 0, err
+	}
+	if videoEnd == nil {
+		return nil, 0, nil
+	}
+	return keyframes, *videoEnd, nil
 }
 
 // PictureEnd is where a version's picture starts and ends on the file's clock,
@@ -214,15 +220,22 @@ func PictureEnd(ctx context.Context, pool *pgxpool.Pool, versionID string) (star
 }
 
 // DroppedKeyframeIndex is the keyframe index a job found wrong and set aside,
-// with where the version's picture ends: none when no index was found wrong.
+// with where the version's picture ends: none when no index was found wrong. An
+// index that could not be read is an error, not none.
 func DroppedKeyframeIndex(ctx context.Context, pool *pgxpool.Pool, versionID string) (keyframes []int64, end int64, err error) {
 	var videoEnd *int64
 	err = pool.QueryRow(ctx, `SELECT COALESCE(dropped_keyframes, '{}'), video_end FROM readings
 		WHERE id = $1::uuid AND keyframe_state = 'none'`, versionID).Scan(&keyframes, &videoEnd)
-	if errors.Is(err, pgx.ErrNoRows) || videoEnd == nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, 0, nil
 	}
-	return keyframes, *videoEnd, err
+	if err != nil {
+		return nil, 0, err
+	}
+	if videoEnd == nil {
+		return nil, 0, nil
+	}
+	return keyframes, *videoEnd, nil
 }
 
 // CopyGone and CopyChanged are what became of a copy a playback plays.

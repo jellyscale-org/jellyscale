@@ -24,13 +24,14 @@ Generated documentation of the published contract: every reason, action and oper
 | film-unreadable | 422 | ask-operator | This film's file couldn't be read. The operator's scan report says why; the operator replaces or repairs the file. |
 | invalid-range | 416 | update-app | The range asked for is not in the file. Content-Range gives the file's size. |
 | invalid-request | 400 | update-app | The app sent a value this server won't accept as sent. |
+| last-person | 409 | reload | This is the last person the account lists, and an account always keeps one. Nobody is removed. Add another person first, or keep this one. Here reload means reading listProfiles again before acting on a person. |
 | list-changed | 400 | reload | The list's order changed since this cursor was given. Read the list again from its start. |
 | machines-busy | 503 | retry | Every machine that converts films is busy, or none can take the film right now while real capacity is joining and may change that. Retry after the interval in Retry-After, or play a version that needs no converting. |
 | machines-too-slow | 422 | choose-another | No machine here, and no pair of machines, is fast enough to convert this film as it plays. Play another version, or ask the operator for a faster machine or a second one. |
 | name-not-valid | 400 | update-app | The name is nothing once spaces, control characters and invisible characters are taken out. Nothing is added or renamed. Apps word this refusal by its reason and ask the viewer to enter a name with something in it; they do not show the generic update-app prompt. The action is update-app because v1 has no action for input the viewer can correct. |
-| name-taken | 409 | reload | Another person on this account already has that name, ignoring letter case. Nothing is added or renamed. Here reload means reading listProfiles again before picking another name. |
+| name-taken | 409 | reload | Another person on this account already has that name, ignoring letter case, or a person removed from the account still does: a removed person keeps their name until the operator purges them. Nothing is added or renamed. Here reload means reading listProfiles again before picking another name. |
 | no-access | 302 | ask-operator | This person may not use jellyscale. The person who runs it can let them in. |
-| not-allowed | 403 | reload | This account has no person with that id to rename: the id is unknown, malformed or another account's, and each is answered alike. Nothing is renamed. Here reload means reading listProfiles again before acting on a person. |
+| not-allowed | 403 | reload | This account lists no person with that id to rename or remove: the id is unknown, malformed, another account's or of a person already removed, and each is answered alike. Nothing is renamed or removed. Here reload means reading listProfiles again before acting on a person. |
 | not-offered | 404 | ask-operator | Under /api, this release doesn't offer that operation or method, or this part of the server doesn't serve it: an address that sends /api/stream/ and the rest of /api to the same part is set up wrong. |
 | not-ready | 409 | retry | This film is still being got ready. Try again in a few minutes. |
 | not-signed-in | 401 | sign-in | No credential, or it has ended: signed out, shut out at the provider, or for a browser missing or mismatched cookie or page key or ended by time. |
@@ -48,7 +49,7 @@ Generated documentation of the published contract: every reason, action and oper
 | title-not-found | 404 | reload | No title in the collection has that id. It may have gone: read the list again. |
 | too-busy | 429 | retry | Too many requests are in progress or were sent recently. Try again shortly. |
 | too-many-codes | 429 | retry | Many codes tried from this account matched no TV. Wait the time given in Retry-After, then try again. |
-| too-many-people | 409 | ask-operator | This account already has as many people as the operator allows. Nothing is added. The operator can raise the limit. |
+| too-many-people | 409 | ask-operator | This account already lists as many people as the operator allows, or keeps four times that many once the people removed from it are counted. Nothing is added. The operator can raise the limit, or purge removed people. |
 | track-not-found | 404 | reload | The title has no matching audio or subtitle track on the requested version. Read the title again. |
 | track-unavailable | 422 | choose-another | The server or player cannot deliver the chosen track. Choose a different track; none was substituted. |
 | unavailable | 503 | retry | The server hasn't passed its start-up checks, or an operation's database didn't answer within the wait. |
@@ -103,8 +104,10 @@ Generated documentation of the published contract: every reason, action and oper
 | listShowLetters | GET | /api/{version}/shows/letters | signed-in-device | invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | listShows | GET | /api/{version}/shows | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | me | GET | /api/{version}/me | signed-in-device | not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| removeProfile | DELETE | /api/{version}/profiles/{profileId} | signed-in-device | not-allowed, last-person, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | renameProfile | PUT | /api/{version}/profiles/{profileId}/name | signed-in-device | invalid-request, name-not-valid, name-taken, not-allowed, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | reportPlayback | POST | /api/{version}/playbacks/{playbackId}/reports | signed-in-device | playback-ended, film-changed, film-gone, conversion-stopped, invalid-request, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
+| searchTitles | GET | /api/{version}/search | signed-in-device | invalid-request, list-changed, not-signed-in, wrong-origin, version-not-served, unavailable, failed | - |
 | selectProfile | PUT | /api/{version}/profiles/selected | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | setLanguagePreferences | PUT | /api/{version}/preferences/languages | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |
 | setTrackPicks | PUT | /api/{version}/titles/{titleId}/track-picks | signed-in-device | invalid-request, not-signed-in, wrong-origin, request-timed-out, version-not-served, unavailable, failed | - |

@@ -516,7 +516,7 @@ func (service *Service) CreateDevice(ctx context.Context, code, verifier, name s
 			return AccountOff
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name)
-			SELECT account_id, id, $2, $3, $4, $5, $6 FROM profiles WHERE account_id = $1 ORDER BY created_at, id LIMIT 1
+			SELECT account_id, id, $2, $3, $4, $5, $6 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL ORDER BY created_at, id LIMIT 1
 			RETURNING devices.id, devices.created_at, devices.last_used_at`,
 			accountID, device.App, service.settings.Issuer, service.settings.ClientID, hashOf(credential), device.Name).
 			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt)

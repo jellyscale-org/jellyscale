@@ -192,6 +192,8 @@ type candidate struct {
 	rendition  *Rendition // The explicit rendition asked for, when one was.
 	webVTT     *int
 	hintWebVTT bool // the WebVTT link came from a soft hint, not an explicit pick
+	// inputs is what Making counted when it refused as machines-too-slow, for the failure record.
+	inputs *admissionInputs
 }
 
 // refusalOrder is which refusal a title gives when none of its versions plays.
@@ -693,12 +695,12 @@ func (service *Service) commitCandidate(ctx context.Context, who Who, request Re
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback, join)
+	delivery, refusal, why, inputs, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback, join)
 	if err != nil {
 		return Started{}, "", false, err
 	}
 	if refusal != "" {
-		each.refusal, each.cause = refusal, why
+		each.refusal, each.cause, each.inputs = refusal, why, inputs
 		return Started{}, "", false, nil
 	}
 	for _, old := range evicted {
