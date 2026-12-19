@@ -24,17 +24,21 @@ type Profile struct {
 }
 
 // Profiles lists only the people the viewer's credential account holds and has
-// not removed.
+// not removed, and marks the one the device acts as. The viewer's was read before
+// this request ran, and a removal, a purge or a selection since can leave it
+// unlisted or not the device's, so the device's person is found in the statement
+// that lists them.
 func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	rows, err := service.pool.Query(ctx, `SELECT id::text, name, id = $2::uuid
-		FROM profiles WHERE account_id = $1::uuid AND hidden_at IS NULL ORDER BY created_at, id`,
-		viewer.AccountID, viewer.ProfileID)
+	rows, err := service.pool.Query(ctx, `SELECT profiles.id::text, profiles.name, profiles.id = (`+actingProfileSQL+`)
+		FROM devices JOIN accounts ON `+signedInPredicate+`
+		JOIN profiles ON profiles.account_id = devices.account_id AND profiles.hidden_at IS NULL
+		WHERE devices.id = $1::uuid ORDER BY profiles.created_at, profiles.id`, viewer.DeviceID)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Profile, error) {
+	listed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Profile, error) {
 		var profile Profile
 		if err := row.Scan(&profile.ID, &profile.Name, &profile.Current); err != nil {
 			return Profile{}, err
@@ -42,6 +46,11 @@ func (service *Service) Profiles(ctx context.Context, viewer Viewer) ([]Profile,
 		profile.Name = cleanAccountText(profile.Name, maxAccountNameRunes)
 		return profile, nil
 	})
+	if err == nil && len(listed) == 0 {
+		// An account always lists a person, so no row at all is a device that signed out.
+		return nil, NotSignedIn
+	}
+	return listed, err
 }
 
 // accountProfiles lists an account's profiles, removed ones included, in the

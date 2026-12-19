@@ -103,20 +103,26 @@ func (service *Service) RenameProfile(ctx context.Context, viewer Viewer, profil
 	return renamed, nil
 }
 
-// lockedProfiles holds the viewer's account, checks that the viewer's device is
-// still signed in, and lists the account's people, removed ones included, with
-// the id of the one the device acts as: what an addition or a rename decides on
-// cannot change before its transaction ends. The device's profile is read here,
-// not taken from the viewer, which was read before a selection that waited on the
-// same lock could finish.
-func lockedProfiles(ctx context.Context, tx pgx.Tx, viewer Viewer) ([]Profile, string, error) {
+// lockedProfile holds the viewer's account, checks that the viewer's device is
+// still signed in, and says which person the device acts as: what a write for
+// that person decides on cannot change before its transaction ends. The person
+// is read here, not taken from the viewer, which was read before a selection, a
+// removal or a purge that waited on the same lock could finish.
+func lockedProfile(ctx context.Context, tx pgx.Tx, viewer Viewer) (string, error) {
 	if err := lockAccount(ctx, tx, viewer.AccountID); err != nil {
-		return nil, "", err
+		return "", err
 	}
 	current, err := DeviceProfileIn(ctx, tx, viewer.DeviceID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, "", NotSignedIn
+		return "", NotSignedIn
 	}
+	return current, err
+}
+
+// lockedProfiles is lockedProfile and the account's people, removed ones
+// included: what an addition or a rename decides on cannot change either.
+func lockedProfiles(ctx context.Context, tx pgx.Tx, viewer Viewer) ([]Profile, string, error) {
+	current, err := lockedProfile(ctx, tx, viewer)
 	if err != nil {
 		return nil, "", err
 	}

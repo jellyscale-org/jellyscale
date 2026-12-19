@@ -3,8 +3,10 @@
 package playback_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"jellyscale/internal/people"
 	"jellyscale/internal/place"
 	playbacks "jellyscale/internal/playback"
+	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
 
@@ -103,5 +106,88 @@ func TestAPurgeWaitsForAReportInFlightAndLeavesNothingOfThePerson(t *testing.T) 
 	var acting string
 	if err := conn.QueryRow(ctx, `SELECT profile_id::text FROM devices WHERE id = $1::uuid`, deviceID).Scan(&acting); err != nil || acting != first {
 		t.Errorf("the device acts as %q (%v) after the purge, want the person left, %q", acting, err, first)
+	}
+}
+
+// A Play that makes room on a device and the purge of the person the device was
+// left on do not wait for each other: the Play ends the person's oldest playback
+// as the purge deletes it, and the device row the purge moves is the one the Play
+// reads, so each takes the playbacks before the device, as a report does. Held
+// where the Play ends the oldest playback, the purge reaches the device row
+// first; a Play that already held the device row would deadlock with it.
+func TestAPurgeAndAPlayThatMakesRoomOnTheDeviceNeverDeadlock(t *testing.T) {
+	ctx := context.Background()
+	deploy := started(t, filmsNamed(t, "Harbor End (2004).mkv"), withOptions(rigOptions{deleteEvery: time.Hour}))
+	player := map[string]any{"titleId": deploy.filmID("Harbor End"), "device": phone()}
+	first, guest := profilePair(t, deploy, deploy.credential)
+
+	// The device holds as many playbacks as it may: the guest's first, then seven of the first person's.
+	if got := selectProfileTo(t, deploy.base, deploy.credential, guest); got.status != http.StatusNoContent {
+		t.Fatalf("selecting the guest: %d %s, want 204", got.status, got.body)
+	}
+	oldest := deploy.played(deploy.credential, player)
+	if got := selectProfileTo(t, deploy.base, deploy.credential, first); got.status != http.StatusNoContent {
+		t.Fatalf("selecting the first person: %d %s, want 204", got.status, got.body)
+	}
+	for range 7 {
+		deploy.played(deploy.credential, player)
+	}
+	if got := deploy.removeProfile(deploy.credential, guest); got.status != http.StatusNoContent {
+		t.Fatalf("removing the guest: %d %s, want 204", got.status, got.body)
+	}
+	deviceID := whoOf(t, deploy, deploy.credential).DeviceID
+	// A replica that is older than the removal still lets a device select the person.
+	deploy.sql(`UPDATE devices SET profile_id = $2::uuid WHERE id = $1::uuid`, deviceID, guest)
+
+	proxy := testenv.NewDBProxy(t, testenv.DatabaseURL(t))
+	replica := deploy.apiReplica(proxy)
+	held := make(chan struct{})
+	var once sync.Once
+	release := proxy.HoldStatements(
+		func(sent []byte) bool { return bytes.Contains(sent, []byte("ended_because = 'replaced'")) },
+		func() { once.Do(func() { close(held) }) })
+	t.Cleanup(release)
+	played := make(chan answer, 1)
+	go func() { played <- playAt(t, replica, deploy.credential, player) }()
+	select {
+	case <-held:
+	case got := <-played:
+		t.Fatalf("the Play answered %d %s before it ended the oldest playback", got.status, got.body)
+	}
+
+	// The Play read the time before it was held, and the purge reads it after: the
+	// guest's playback is live to the one and silent to the other, so the purge may
+	// delete it and the Play still ends it.
+	var now time.Time
+	if err := deploy.apiService.Pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	deploy.sql(`UPDATE playbacks SET reported_at = CASE WHEN id = $1::uuid THEN $2::timestamptz - $3::bigint * interval '1 millisecond' ELSE $2::timestamptz END
+		WHERE device_id = $4::uuid`, oldest.ID, now, playbacks.Silence.Milliseconds(), deviceID)
+
+	purged := make(chan error, 1)
+	go func() { purged <- people.Purge(ctx, deploy.apiService.Pool, guest, playbacks.ForgetPersonIn) }()
+	var purgeErr error
+	purgeDone := false
+	servertest.WaitUntil(t, "the purge to end or to wait for the device", func() bool {
+		select {
+		case purgeErr = <-purged:
+			purgeDone = true
+			return true
+		default:
+			return deploy.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+				AND wait_event_type = 'Lock' AND query LIKE '%UPDATE devices SET profile_id%'`) == 1
+		}
+	})
+	release()
+
+	if got := <-played; got.status != http.StatusCreated {
+		t.Errorf("the Play that ended the oldest playback: %d %s, want 201", got.status, got.body)
+	}
+	if !purgeDone {
+		purgeErr = <-purged
+	}
+	if purgeErr != nil {
+		t.Errorf("the purge that deleted the oldest playback: %v", purgeErr)
 	}
 }
