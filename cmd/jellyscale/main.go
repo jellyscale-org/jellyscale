@@ -26,6 +26,8 @@ func main() {
 		runAccount(os.Args[2:])
 	case len(os.Args) >= 2 && os.Args[1] == "playback":
 		runPlayback(os.Args[2:])
+	case len(os.Args) >= 2 && os.Args[1] == "people":
+		runPeople(os.Args[2:])
 	case len(os.Args) >= 3 && os.Args[1] == "location" && os.Args[2] == "check":
 		runLocationCheck(os.Args[3:])
 	default:

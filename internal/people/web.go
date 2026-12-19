@@ -176,7 +176,7 @@ func (service *Service) FinishWebSignIn(ctx context.Context, pending Pending, co
 			return AccountOff
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, page_key_hash, name)
-			SELECT account_id, id, $2, $3, $4, $5, $6, $7 FROM profiles WHERE account_id = $1 ORDER BY created_at, id LIMIT 1
+			SELECT account_id, id, $2, $3, $4, $5, $6, $7 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL ORDER BY created_at, id LIMIT 1
 			RETURNING devices.id, devices.created_at, devices.last_used_at`,
 			accountID, WebApp, service.settings.Issuer, service.settings.ClientID, webCookieHash(sessionCookie), pageKeyHash, device.Name).
 			Scan(&device.ID, &device.SignedInAt, &device.LastUsedAt)
@@ -201,7 +201,7 @@ func (service *Service) WebViewerOf(ctx context.Context, cookie, pageKey string)
 	var issuer, subject string
 	var groups []string
 	var recordUse bool
-	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, devices.page_key_hash,
+	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, `+actingProfileSQL+`, devices.page_key_hash,
 		accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes'
 		FROM devices JOIN accounts ON `+signedInPredicate+`

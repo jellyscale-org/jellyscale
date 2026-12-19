@@ -52,6 +52,7 @@ func init() {
 	registerIn("people.json", "selectProfile", (*Server).selectProfile)
 	registerIn("people.json", "createProfile", (*Server).createProfile)
 	registerIn("people.json", "renameProfile", (*Server).renameProfile)
+	registerIn("people.json", "removeProfile", (*Server).removeProfile)
 	registerIn("people.json", "getTrackPicks", (*Server).getTrackPicks)
 	registerIn("people.json", "setTrackPicks", (*Server).setTrackPicks)
 }
@@ -782,4 +783,12 @@ func (server *Server) renameProfile(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	writeJSON(writer, http.StatusOK, profileAnswer(profile))
+}
+
+func (server *Server) removeProfile(writer http.ResponseWriter, request *http.Request, params map[string]string) {
+	if err := server.deps.People.RemoveProfile(request.Context(), viewerOf(request), params["profileId"]); err != nil {
+		server.refuseError(writer, "removeProfile", err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
 }

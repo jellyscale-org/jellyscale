@@ -234,8 +234,12 @@ func (service *Service) FinishTVSignIn(ctx context.Context, typed, verifier stri
 		if state == "off" {
 			return AccountOff
 		}
+		// The person who approved may have been removed since: the TV then
+		// starts as the earliest person the account still lists.
 		return tx.QueryRow(ctx, `INSERT INTO devices (account_id, profile_id, app, issuer, client_id, credential_hash, name)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at, last_used_at`,
+			SELECT account_id, id, $3, $4, $5, $6, $7 FROM profiles WHERE account_id = $1 AND hidden_at IS NULL
+			ORDER BY id = $2::uuid DESC, created_at, id LIMIT 1
+			RETURNING devices.id, devices.created_at, devices.last_used_at`,
 			*approvedAccount, profileID, finished.Device.App, service.settings.Issuer, service.settings.ClientID, hashOf(finished.Credential), finished.Device.Name).
 			Scan(&finished.Device.ID, &finished.Device.SignedInAt, &finished.Device.LastUsedAt)
 	})
@@ -313,6 +317,16 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 		if err != nil {
 			return err
 		}
+		// The person is read here, not taken from the viewer, which was read before
+		// a removal or purge that waited on the same lock could finish: an approval
+		// never names a person who is gone.
+		profileID, err := DeviceProfileIn(ctx, tx, viewer.DeviceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NotSignedIn
+		}
+		if err != nil {
+			return err
+		}
 		var proofAccount string
 		var sealed []byte
 		if viewer.Web {
@@ -327,7 +341,7 @@ func (service *Service) ApproveTVSignIn(ctx context.Context, viewer Viewer, type
 		}
 		err = tx.QueryRow(ctx, `UPDATE tv_sign_ins SET approved_account = $2, approved_profile = $3
 			WHERE code = $1 AND expires_at > now() AND approved_account IS NULL
-			RETURNING name`, code, viewer.AccountID, viewer.ProfileID).Scan(&name)
+			RETURNING name`, code, viewer.AccountID, profileID).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			refusal = CodeEnded
 			return recordMiss(ctx, tx, viewer.AccountID, code)

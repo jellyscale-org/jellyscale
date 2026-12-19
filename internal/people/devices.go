@@ -52,7 +52,7 @@ func (service *Service) ViewerOf(ctx context.Context, credential string) (Viewer
 	var issuer, subject string
 	var groups []string
 	var recordUse bool
-	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, devices.profile_id, devices.app, accounts.issuer, accounts.subject, accounts.groups,
+	err := service.pool.QueryRow(ctx, `SELECT devices.id, devices.account_id, `+actingProfileSQL+`, devices.app, accounts.issuer, accounts.subject, accounts.groups,
 		devices.last_used_at < now() - interval '5 minutes'
 		FROM devices JOIN accounts ON `+signedInPredicate+`
 		WHERE devices.credential_hash = $1 AND devices.app <> 'web'`, hashOf(credential)).
@@ -106,7 +106,7 @@ func (service *Service) ListDevices(ctx context.Context, viewer Viewer) ([]Devic
 }
 
 func listDevices(ctx context.Context, from querier, accountID, currentDeviceID string) ([]Device, error) {
-	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at, profile_id::text FROM devices
+	rows, err := from.Query(ctx, `SELECT id, app, name, created_at, last_used_at, (`+actingProfileSQL+`)::text FROM devices
 		WHERE account_id = $1 AND `+liveDeviceSQL+` ORDER BY created_at DESC, id`, accountID)
 	if err != nil {
 		return nil, err
