@@ -111,9 +111,9 @@ func TestPlayAnswersHowAFilmThatTheDevicePlaysIsSentAsItIs(t *testing.T) {
 	delete(got, "link")
 	same(t, "the answer", got, `{"titleId":"`+titleID+`","versionId":"`+film.ID+`","chosen":null,
 		"delivery":"file","mimeType":"video/x-matroska","lengthMs":`+asJSON(t, film.LengthMs)+`,"fileStartMs":`+start+`,"startMs":`+start+`,
-		"how":{"as":"as-it-is","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"},
+		"how":{"as":"as-it-is","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"},
 			"sound":{"sent":"as-it-is"},"container":{"sent":"as-it-is"},"why":[]},
-		"rendition":{"id":"original","delivery":"file","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr"}},
+		"rendition":{"id":"original","delivery":"file","picture":{"sent":"as-it-is","codec":"h264","width":320,"height":180,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation"}},
 		"audio":[{"trackId":"`+audio[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
 			{"trackId":"`+audio[1]+`","delivery":"unavailable","fileOrder":1,"reason":"player-plays-default-audio-only"}],
 		"subtitles":[{"trackId":"`+subtitles[0]+`","delivery":"in-file","fileOrder":0,"reason":null},
@@ -264,8 +264,9 @@ func TestPlayChoosesTheLargerPictureAmongVersionsThatPlayAsTheyAre(t *testing.T)
 		} `json:"how"`
 	}
 	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": bright, "device": hevcPlayer}), http.StatusCreated, &shown)
-	if shown.How.Picture["hdr"] != "hdr10-plus" || shown.How.Picture["shown"] != "hdr10" {
-		t.Errorf("HDR10+ on an HDR10 device: picture %v, want hdr10-plus shown as hdr10", shown.How.Picture)
+	if shown.How.Picture["hdr"] != "hdr10-plus" || shown.How.Picture["shown"] != "hdr10" ||
+		shown.How.Picture["rangePreservation"] != "base-layer-preservation" {
+		t.Errorf("HDR10+ on an HDR10 device: picture %v, want hdr10-plus shown as hdr10 with only its base layer kept", shown.How.Picture)
 	}
 }
 

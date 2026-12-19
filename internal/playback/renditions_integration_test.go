@@ -59,7 +59,7 @@ func TestPlayDeliversTheChosenRenditionAndConfirmsIt(t *testing.T) {
 		t.Errorf("chosen rendition why = %v, want rendition-chosen", chosen.How.Why)
 	}
 	same(t, "chosen picture", chosen.How.Picture,
-		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
+		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
 	same(t, "rendition picture matches how.picture", chosen.Rendition["picture"], asJSON(t, chosen.How.Picture))
 	if chosen.Rendition["delivery"] != chosen.Delivery {
 		t.Errorf("rendition delivery %v does not match delivery %s", chosen.Rendition["delivery"], chosen.Delivery)
@@ -136,9 +136,9 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	picture, _ := hdrRenditions[0]["picture"].(map[string]any)
 	if picture["sent"] != "re-encoded" || picture["codec"] != "h264" ||
 		picture["width"] != float64(1920) || picture["height"] != float64(1080) ||
-		picture["hdr"] != "hdr10" || picture["shown"] != "sdr" ||
+		picture["hdr"] != "hdr10" || picture["shown"] != "sdr" || picture["rangePreservation"] != "range-conversion" ||
 		picture["filmCodec"] != "hevc" || picture["filmWidth"] != float64(1920) || picture["filmHeight"] != float64(1080) {
-		t.Errorf("HDR 1080p rendition picture = %v, want h264 1920x1080 sdr from hevc hdr10 1920x1080", picture)
+		t.Errorf("HDR 1080p rendition picture = %v, want h264 1920x1080 sdr, its range converted, from hevc hdr10 1920x1080", picture)
 	}
 	for _, rendition := range hdrRenditions {
 		if rendition["id"] == "original" {
@@ -223,7 +223,7 @@ func TestExplicitRenditionsAreStrictAcrossVersionsAndCaps(t *testing.T) {
 	}
 	same(t, "capped chosen rendition", capped.Rendition, reencodedRenditionJSON(640, 360, 1280, 720))
 	same(t, "capped chosen picture", capped.How.Picture,
-		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
+		`{"sent":"re-encoded","codec":"h264","width":640,"height":360,"hdr":"sdr","shown":"sdr","rangePreservation":"full-preservation","filmCodec":"h264","filmWidth":1280,"filmHeight":720}`)
 	if !slices.Contains(capped.How.Why, "data-cap") {
 		t.Errorf("capped chosen rendition why = %v, want data-cap", capped.How.Why)
 	}

@@ -68,13 +68,17 @@ type renditionPictureAnswer struct {
 	FilmCodec  string `json:"filmCodec,omitempty"`
 	FilmWidth  int    `json:"filmWidth,omitempty"`
 	FilmHeight int    `json:"filmHeight,omitempty"`
+
+	// RangePreservation is left out when a delivery says nothing, which is read as unknown.
+	RangePreservation string `json:"rangePreservation,omitempty"`
 }
 
 func renditionOf(rendition playback.Rendition) renditionAnswer {
 	return renditionAnswer{ID: rendition.ID, Delivery: rendition.Delivery,
 		Picture: renditionPictureAnswer{Sent: rendition.Picture.Sent, Codec: rendition.Picture.Codec,
 			Width: rendition.Picture.Width, Height: rendition.Picture.Height, HDR: rendition.Picture.HDR, Shown: rendition.Picture.Shown,
-			FilmCodec: rendition.Picture.FilmCodec, FilmWidth: rendition.Picture.FilmWidth, FilmHeight: rendition.Picture.FilmHeight}}
+			FilmCodec: rendition.Picture.FilmCodec, FilmWidth: rendition.Picture.FilmWidth, FilmHeight: rendition.Picture.FilmHeight,
+			RangePreservation: rendition.Picture.RangePreservation}}
 }
 
 type chosenOne struct {
@@ -102,6 +106,9 @@ type pictureSent struct {
 	FilmCodec  string `json:"filmCodec,omitempty"`
 	FilmWidth  int    `json:"filmWidth,omitempty"`
 	FilmHeight int    `json:"filmHeight,omitempty"`
+
+	// RangePreservation is left out when a delivery says nothing, which is read as unknown.
+	RangePreservation string `json:"rangePreservation,omitempty"`
 }
 
 type partSent struct {
@@ -210,7 +217,8 @@ func playAnswerOf(started playback.Started, version string, service *playback.Se
 		MimeType: started.MimeType, LengthMs: started.LengthMs, FileStartMs: started.FileStartMs, StreamStartMs: started.StreamStartMs, StartMs: started.StartMs,
 		How: how{As: as, Picture: pictureSent{Sent: pictureSentOf(started), Codec: started.Picture.Codec, Width: started.Picture.Width,
 			Height: started.Picture.Height, HDR: started.Picture.HDR, Shown: started.Picture.Shown,
-			FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight},
+			FilmCodec: started.Picture.FilmCodec, FilmWidth: started.Picture.FilmWidth, FilmHeight: started.Picture.FilmHeight,
+			RangePreservation: started.Picture.RangePreservation},
 			Sound:     soundSent{Sent: sound.Sent, Codec: sound.Codec, Channels: sound.Channels, FilmCodec: sound.FilmCodec, FilmChannels: sound.FilmChannels},
 			Container: partSent{Sent: container}, Why: started.Why},
 		Audio: tracksAsked(started.Audio, folder), Subtitles: tracksAsked(started.Subtitles, folder),

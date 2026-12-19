@@ -333,11 +333,11 @@ func TestPlayabilityAnswerShapeAndOmission(t *testing.T) {
 	result := server.playabilityAnswerOf(versions, map[string]playback.Playable{
 		"can": {Playable: true, Renditions: []playback.Rendition{{
 			ID: "original", Delivery: "file",
-			Picture: playback.RenditionPicture{Sent: "as-it-is", Codec: "h264", Width: 320, Height: 180, HDR: "sdr", Shown: "sdr"},
+			Picture: playback.RenditionPicture{Sent: "as-it-is", Codec: "h264", Width: 320, Height: 180, HDR: "sdr", Shown: "sdr", RangePreservation: "full-preservation"},
 		}}},
 		"cannot": {Playable: false},
 	})
-	if got := asJSONOf(t, JSONOf(t, result)); got != `{"versions":[{"id":"can","playableHere":{"playable":true,"renditions":[{"delivery":"file","id":"original","picture":{"codec":"h264","hdr":"sdr","height":180,"sent":"as-it-is","shown":"sdr","width":320}}]}},{"id":"cannot","playableHere":{"action":"choose-another","playable":false,"reason":"device-cannot-play"}}]}` {
+	if got := asJSONOf(t, JSONOf(t, result)); got != `{"versions":[{"id":"can","playableHere":{"playable":true,"renditions":[{"delivery":"file","id":"original","picture":{"codec":"h264","hdr":"sdr","height":180,"rangePreservation":"full-preservation","sent":"as-it-is","shown":"sdr","width":320}}]}},{"id":"cannot","playableHere":{"action":"choose-another","playable":false,"reason":"device-cannot-play"}}]}` {
 		t.Errorf("answer = %s, want can with its rendition then cannot, unknown versions omitted", got)
 	}
 	empty := server.playabilityAnswerOf(versions, map[string]playback.Playable{})
