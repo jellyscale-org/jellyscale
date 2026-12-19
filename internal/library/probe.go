@@ -180,6 +180,9 @@ type ffprobeOutput struct {
 			AttachedPic     int `json:"attached_pic"`
 			// ffmpeg marks a video track that thumbnails the chapters.
 			TimedThumbnails int `json:"timed_thumbnails"`
+			// A Matroska track's FlagOriginal: original when it is 1, dub when it is 0.
+			Original int `json:"original"`
+			Dub      int `json:"dub"`
 		} `json:"disposition"`
 	} `json:"streams"`
 	Chapters []struct {

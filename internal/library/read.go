@@ -107,6 +107,8 @@ func (film *Film) read(ctx context.Context, input string, reading *readingInput,
 	if err != nil {
 		return Probe{}, err
 	}
+	// Only now is a WebM film told from the Matroska one that may carry the mark.
+	probe.readOriginals(parsed)
 	return probe, nil
 }
 
