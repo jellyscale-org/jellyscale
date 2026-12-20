@@ -1424,6 +1424,25 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 		t.Fatalf("%d prepared_renditions rows after HEVC demand, want 1", n)
 	}
 
+	// 0b. While the worker is still online, a dual-codec (AV1+HEVC) automatic Play
+	// must reuse the ready 4K HEVC prepared rendition directly instead of starting
+	// a fresh 4K AV1 on-demand encode (zero new jobs, still 1 prepared row).
+	deploy.sql("DELETE FROM transcode_jobs")
+	var onlineReuse playAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "device": dualCodecDevice,
+	}), http.StatusCreated, &onlineReuse)
+	if onlineReuse.Rendition["id"] != "re-encoded-hevc-hdr10-3840x2160" {
+		t.Fatalf("online dual-codec automatic 4K HDR Play = %v, want reused re-encoded-hevc-hdr10-3840x2160", onlineReuse.Rendition)
+	}
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions`); n != 1 {
+		t.Fatalf("%d prepared_renditions rows after online dual-codec Play, want 1 (must not start duplicate AV1 row)", n)
+	}
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs`); n != 0 {
+		t.Fatalf("%d transcode_jobs created during online dual-codec reuse, want 0", n)
+	}
+	deploy.end(deploy.credential, onlineReuse.ID)
+
 	// Shut down the worker completely so every ready-prepared Play below proves
 	// offline-worker delivery with zero live jobs.
 	deploy.worker.Terminate()
