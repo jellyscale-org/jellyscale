@@ -11,6 +11,8 @@ published worksheet copies from it.
 
 ## What it needs
 
+Run `mise install` at the repository root for the pinned Go and Node.js versions from [mise.toml](../../mise.toml), or provide:
+
 - Go, to build the runner (`go run ./tools/pilot …` from the top of a
   checkout).
 - Node 20 or later, and the browser tier's tools, for the reference player:

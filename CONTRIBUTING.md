@@ -6,7 +6,7 @@ Read [DOMAINS.md](DOMAINS.md) for the rules a change must keep, and [AGENTS.md](
 
 ## Setup
 
-You need Go. Docker, and ffmpeg with libx264, libx265, libsvtav1 and libass, and a font, are for the integration tier.
+Run `mise install` to install the pinned Go, Node.js, and `govulncheck` versions declared in [mise.toml](mise.toml), or provide Go matching `go.mod`. Docker, and ffmpeg with libx264, libx265, libsvtav1 and libass, and a font, are for the integration tier (or run under the pinned container via `test/ffmpeg.sh`).
 
 ```sh
 go test ./...        # Tests that need nothing outside Go

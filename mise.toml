@@ -1,0 +1,8 @@
+# Development and CI toolchain versions for Jellyscale.
+# OS/distro dependencies (Docker, FFmpeg 9.1, system browser libraries) stay
+# separate in Dockerfile and docker/ffmpeg.Dockerfile.
+
+[tools]
+go = "1.27.5"
+node = "26.15.1"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
