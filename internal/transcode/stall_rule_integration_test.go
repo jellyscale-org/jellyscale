@@ -4,6 +4,8 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"strings"
 	"syscall"
@@ -147,6 +149,51 @@ func TestAStallThatIsNotTheFilmsGivesTheViewerWhoWaitedAFreshJob(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "a fresh one makes the segment") {
 		t.Error("the log does not say a fresh job was started for the playback that waited")
+	}
+}
+
+// A stall that is not the film's is single until a job of the spec has failed for the worker's fault at the place it
+// stalled at: the fresh job made for the request that waited then stands still where the last one did, and ends as
+// nobody's. A job that stored a segment first stalls further on, and a failure that is old, nobody's, the film's or
+// another spec's leaves the stall single. The worker asks the rows, so a fresh job on another worker is judged alike.
+func TestAStallIsRepeatedOnlyAtThePlaceAJobFailedAtForTheWorkersFaultLately(t *testing.T) {
+	r := newRig(t, nil)
+	raw, err := json.Marshal(r.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &Worker{Pool: r.pool}
+	const place = 6
+	for _, each := range []struct {
+		name     string
+		failed   bool          // A job of the spec failed at all.
+		hash     string        // Its spec.
+		fault    string        // Whose fault, "" for nobody's.
+		next     int           // The first segment it had not stored.
+		ended    time.Duration // How long ago.
+		repeated bool          // A stall of r.spec at place is repeated.
+	}{
+		{name: "no job failed"},
+		{"a job failed at this place for the worker's fault", true, r.hash, faultWorker, place, time.Minute, true},
+		{"a job failed so just short of the memory", true, r.hash, faultWorker, place, workerFaultMemory - time.Minute, true},
+		{"a job failed so as long ago as the memory", true, r.hash, faultWorker, place, workerFaultMemory + time.Second, false},
+		{"a job failed so at the place before", true, r.hash, faultWorker, place - 1, time.Minute, false},
+		{"a job failed so at the place after", true, r.hash, faultWorker, place + 1, time.Minute, false},
+		{"a job failed here for nobody's fault", true, r.hash, "", place, time.Minute, false},
+		{"a job failed here for the film's fault", true, r.hash, faultFilm, place, time.Minute, false},
+		{"a job of another spec failed here for the worker's fault", true, "another", faultWorker, place, time.Minute, false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			r.exec(t, "DELETE FROM transcode_jobs")
+			if each.failed {
+				r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, fault, again, ended_at)
+					VALUES ($1, $2, 'viewer', 2, $3, 'failed', NULLIF($4, ''), $4 = 'worker', now() - make_interval(secs => $5))`,
+					each.hash, raw, each.next, each.fault, each.ended.Seconds())
+			}
+			if got := w.stalledBefore(context.Background(), claimed{Hash: r.hash}, place, slog.Default()); got != each.repeated {
+				t.Errorf("a stall at segment %d is repeated: %v, want %v", place, got, each.repeated)
+			}
+		})
 	}
 }
 

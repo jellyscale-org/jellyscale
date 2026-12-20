@@ -52,6 +52,7 @@ func TestWhoseAFailedCopysFailureIs(t *testing.T) {
 		"the working folder did not keep a piece":        {kept("g3.m4s", []byte{0, 0, 0, 24, 'm', 'o', 'o', 'f'}, "moof", "mdat"), faultWorker, true},
 		"ffmpeg stands still, nothing says the film's":   {&stallFault{err: errors.New("ffmpeg made no segment in 1m0s")}, faultWorker, true},
 		"ffmpeg stands still, the film's own":            {&stallFault{err: errors.New("ffmpeg made no segment in 1m0s"), counted: true}, "", false},
+		"ffmpeg stands still again at the same place":    {&stallFault{err: errors.New("ffmpeg made no segment in 1m0s"), repeated: true}, "", false},
 		"a store on a local disk is full":                {fromStore("file:///made", full), "", true},
 		"ffmpeg exits with a status nobody knows":        {ffmpeg(1, "Conversion failed!"), "", false},
 		"ffmpeg is given an argument it does not accept": {ffmpeg(234, "Invalid argument"), "", false},

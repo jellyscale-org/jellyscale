@@ -49,10 +49,13 @@ func (w *Worker) noteMade(job claimed, segment int) {
 // stallFault is a job whose ffmpeg stopped making progress while its worker
 // lived. counted says the stall is the film's by the evidence of stallEvidence:
 // it is then remembered against the film's place, and no fresh job is made for
-// the request that waited. Any other stall is the worker's fault (see whose).
+// the request that waited. repeated says a job of the spec already failed for
+// the worker's fault at this place (see stalledBefore), which ends the stall as
+// the film's does. Any other stall is the worker's fault (see whose).
 type stallFault struct {
-	err     error
-	counted bool
+	err      error
+	counted  bool
+	repeated bool
 }
 
 func (e *stallFault) Error() string { return e.err.Error() }
@@ -93,6 +96,25 @@ func (w *Worker) stallEvidence(job claimed, segment int, read *readWatch, decode
 		}
 	}
 	return madeElsewhere, waiting, forHow, slowest
+}
+
+// stalledBefore says a job of the spec already failed for the worker's fault
+// with segment its first not stored, within workerFaultMemory and on any
+// worker: the fresh job made for the request that waited stands still at the
+// same place, and a stall that is not the film's is no longer a single one. A
+// segment stored since has moved the place, so a stall further on is its own.
+// A failed lookup says no: the job is made again, as for any fault of the
+// worker's, and the owner's limit on such faults bounds the retries.
+func (w *Worker) stalledBefore(ctx context.Context, job claimed, segment int, log *slog.Logger) bool {
+	var before bool
+	err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transcode_jobs
+		WHERE spec_hash = $1 AND state = 'failed' AND fault = 'worker' AND next_segment = $2
+			AND ended_at > now() - make_interval(secs => $3))`,
+		job.Hash, segment, workerFaultMemory.Seconds()).Scan(&before)
+	if err != nil && ctx.Err() == nil {
+		log.Error("asking whether a job stalled at this place before failed", "error", err)
+	}
+	return before
 }
 
 // noteStall is the worker's side of one stall: it moves the worker's previous
