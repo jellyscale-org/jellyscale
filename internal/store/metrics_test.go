@@ -210,6 +210,22 @@ func uploadFailures(t *testing.T, loc string) float64 {
 	return total
 }
 
+// callersGivingUp are the ways a caller gives up: with a plain cancel, or, as a job's context is canceled,
+// with a cause of its own, whose error is not context.Canceled.
+var callersGivingUp = []struct {
+	name  string
+	cause error
+}{{"plain cancel", nil}, {"cancel with a cause", errors.New("the job was given up")}}
+
+// givingUp is a context and the cancel that gives it up the way cause says.
+func givingUp(cause error) (context.Context, func()) {
+	if cause == nil {
+		return context.WithCancel(context.Background())
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	return ctx, func() { cancel(cause) }
+}
+
 // A caller that gives up has not met a failing store: the call is counted canceled, not failed, and a
 // canceled Put is no upload failure. Each backend answers a canceled caller with the context's error.
 func TestCallsOfACallerThatGaveUpAreCountedCanceled(t *testing.T) {
@@ -221,41 +237,43 @@ func TestCallsOfACallerThatGaveUpAreCountedCanceled(t *testing.T) {
 	}
 	disk := NewPosix(t.TempDir())
 	disk.Name = "metrics-canceled-posix"
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	for _, location := range []struct {
-		name  string
-		store Store
-	}{{disk.Name, disk}, {"metrics-canceled-s3", remote}} {
-		calls := []struct {
-			name, operation string
-			call            func() error
-		}{
-			{"list", "list", func() error { _, _, err := location.store.List(ctx, ""); return err }},
-			{"stat", "stat", func() error { _, err := location.store.Stat(ctx, "a"); return err }},
-			{"open", "get", func() error { _, _, err := location.store.Open(ctx, "a", 0, ""); return err }},
-			{"read range", "get", func() error { _, err := location.store.ReadRange(ctx, "a", 0, 1, ""); return err }},
-			{"put", "put", func() error { return location.store.Put(ctx, "a", strings.NewReader("x")) }},
-			{"delete", "delete", func() error { return location.store.Delete(ctx, "a") }},
-		}
-		for _, c := range calls {
-			t.Run(location.name+"/"+c.name, func(t *testing.T) {
-				canceled := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled"))
-				failed := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed"))
-				uploads := uploadFailures(t, location.name)
-				if err := c.call(); !errors.Is(err, context.Canceled) {
-					t.Fatalf("%s with a canceled context returned %v, want context.Canceled", c.name, err)
-				}
-				if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled")) - canceled; got != 1 {
-					t.Errorf("canceled %s requests rose by %v, want 1", c.operation, got)
-				}
-				if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed")) - failed; got != 0 {
-					t.Errorf("failed %s requests rose by %v, want 0: the caller gave up, the store did not fail", c.operation, got)
-				}
-				if got := uploadFailures(t, location.name) - uploads; got != 0 {
-					t.Errorf("upload failures rose by %v, want 0", got)
-				}
-			})
+	for _, giving := range callersGivingUp {
+		ctx, cancel := givingUp(giving.cause)
+		cancel()
+		for _, location := range []struct {
+			name  string
+			store Store
+		}{{disk.Name, disk}, {"metrics-canceled-s3", remote}} {
+			calls := []struct {
+				name, operation string
+				call            func() error
+			}{
+				{"list", "list", func() error { _, _, err := location.store.List(ctx, ""); return err }},
+				{"stat", "stat", func() error { _, err := location.store.Stat(ctx, "a"); return err }},
+				{"open", "get", func() error { _, _, err := location.store.Open(ctx, "a", 0, ""); return err }},
+				{"read range", "get", func() error { _, err := location.store.ReadRange(ctx, "a", 0, 1, ""); return err }},
+				{"put", "put", func() error { return location.store.Put(ctx, "a", strings.NewReader("x")) }},
+				{"delete", "delete", func() error { return location.store.Delete(ctx, "a") }},
+			}
+			for _, c := range calls {
+				t.Run(giving.name+"/"+location.name+"/"+c.name, func(t *testing.T) {
+					canceled := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled"))
+					failed := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed"))
+					uploads := uploadFailures(t, location.name)
+					if err := c.call(); !errors.Is(err, context.Canceled) {
+						t.Fatalf("%s with a canceled context returned %v, want context.Canceled", c.name, err)
+					}
+					if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "canceled")) - canceled; got != 1 {
+						t.Errorf("canceled %s requests rose by %v, want 1", c.operation, got)
+					}
+					if got := counterValue(t, storeRequests.WithLabelValues(location.name, c.operation, "failed")) - failed; got != 0 {
+						t.Errorf("failed %s requests rose by %v, want 0: the caller gave up, the store did not fail", c.operation, got)
+					}
+					if got := uploadFailures(t, location.name) - uploads; got != 0 {
+						t.Errorf("upload failures rose by %v, want 0", got)
+					}
+				})
+			}
 		}
 	}
 }
@@ -263,40 +281,44 @@ func TestCallsOfACallerThatGaveUpAreCountedCanceled(t *testing.T) {
 // A Put that its caller cancels while the store is still taking it, as a job's upload is when the job is
 // replaced, is counted canceled and is no upload failure.
 func TestAPutCanceledWhileUploadingIsNotAnUploadFailure(t *testing.T) {
-	loc := "metrics-canceled-midflight"
-	received := make(chan struct{})
-	var once sync.Once
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		once.Do(func() { close(received) })
-		<-r.Context().Done() // The store holds its answer until the caller is gone.
-	}))
-	t.Cleanup(srv.Close)
-	remote, err := NewS3(S3Location{Name: loc, Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	put := make(chan error, 1)
-	go func() { put <- remote.Put(ctx, "a/b.bin", bytes.NewReader(bytes.Repeat([]byte("z"), 4096))) }()
-	select {
-	case <-received:
-	case err := <-put:
-		t.Fatalf("the Put ended before the store had it: %v", err)
-	}
-	cancel()
-	if err := <-put; !errors.Is(err, context.Canceled) {
-		t.Fatalf("a Put canceled while uploading returned %v, want context.Canceled", err)
-	}
-	if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled")); got != 1 {
-		t.Errorf("canceled put requests = %v, want 1", got)
-	}
-	if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed")); got != 0 {
-		t.Errorf("failed put requests = %v, want 0", got)
-	}
-	if got := uploadFailures(t, loc); got != 0 {
-		t.Errorf("upload failures = %v, want 0", got)
+	for _, giving := range callersGivingUp {
+		t.Run(giving.name, func(t *testing.T) {
+			loc := "metrics-canceled-midflight-" + giving.name
+			received := make(chan struct{})
+			var once sync.Once
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				once.Do(func() { close(received) })
+				<-r.Context().Done() // The store holds its answer until the caller is gone.
+			}))
+			t.Cleanup(srv.Close)
+			remote, err := NewS3(S3Location{Name: loc, Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := givingUp(giving.cause)
+			t.Cleanup(cancel)
+			put := make(chan error, 1)
+			go func() { put <- remote.Put(ctx, "a/b.bin", bytes.NewReader(bytes.Repeat([]byte("z"), 4096))) }()
+			select {
+			case <-received:
+			case err := <-put:
+				t.Fatalf("the Put ended before the store had it: %v", err)
+			}
+			cancel()
+			if err := <-put; !errors.Is(err, context.Canceled) {
+				t.Fatalf("a Put canceled while uploading returned %v, want context.Canceled", err)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "canceled")); got != 1 {
+				t.Errorf("canceled put requests = %v, want 1", got)
+			}
+			if got := counterValue(t, storeRequests.WithLabelValues(loc, "put", "failed")); got != 0 {
+				t.Errorf("failed put requests = %v, want 0", got)
+			}
+			if got := uploadFailures(t, loc); got != 0 {
+				t.Errorf("upload failures = %v, want 0", got)
+			}
+		})
 	}
 }
 

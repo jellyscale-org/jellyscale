@@ -255,6 +255,45 @@ func TestRequestsASeekLeftBehindAreSupersededAndStartNothing(t *testing.T) {
 	}
 }
 
+// A request is left behind only by a viewer whose last ask is outside the run its own would start: before it, or
+// catchUpSegments or more after it. The segments just after it are the next ones of that run, which a player asks for
+// in order, so a viewer who goes forward by less than that is not told to ask again.
+func TestARequestIsLeftBehindOnlyByAnAskOutsideTheRunItWouldStart(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		later int // The segment of the viewer's last ask, from the one of the request.
+		left  bool
+	}{
+		{"an earlier segment", -1, true},
+		{"the same segment", 0, false},
+		{"the next segment", 1, false},
+		{"the last segment the run reaches", catchUpSegments - 1, false},
+		{"the first segment after the run", catchUpSegments, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSeeker(t)
+			earlier := s.runningJob(t, psid(0), 530)
+			request := s.ask(t, psid(0), 512)
+			fire := s.settling(t, request)
+			s.settling(t, s.ask(t, psid(0), 512+c.later)) // The last ask settles as well.
+			fire <- time.Now()
+			if c.left {
+				if err := request.ended(t); !errors.Is(err, ErrSuperseded) {
+					t.Errorf("the request for segment 512 ended with %v after the viewer asked for segment %d, want it superseded", err, 512+c.later)
+				}
+				if jobs, state := s.jobsAt(t, psid(0), 512), s.state(t, earlier); jobs != 0 || state != "running" {
+					t.Errorf("a superseded request left %d jobs at its segment and the viewer's job %s, want none started and that job running", jobs, state)
+				}
+				return
+			}
+			s.reached(t, "the job at 512", 2, func() bool { return s.jobsAt(t, psid(0), 512) == 1 || request.over() })
+			if request.over() {
+				t.Fatalf("the request for segment 512 ended with %v after the viewer asked for segment %d, want a job started for it", request.err, 512+c.later)
+			}
+		})
+	}
+}
+
 // Only a request that would replace the viewer's own running job waits for it to settle. The others get what they
 // ask for as they did, and no one else waits on a viewer who is settling.
 func TestRequestsThatReplaceNoJobAreNotMadeToWait(t *testing.T) {
