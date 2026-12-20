@@ -13,9 +13,10 @@
 --
 -- healthy_since is the clock of the first healthy report after the latest
 -- refusal: the viewer played on at real time, with no pause, seek or rebuffer in
--- the interval. A refusal or a report that is not healthy clears it, and a
--- healthy report a recovery window after it forgives the incident, clearing all
--- three columns.
+-- the interval, and healthy_from_ms is the film position that report found,
+-- which the position is held to keep the clock's time from. A refusal or a report
+-- that is not healthy clears both, and a healthy report a recovery window after
+-- them forgives the incident, clearing all four columns.
 --
 -- Additive and forward-only: an earlier release neither reads nor writes the
 -- columns, so minimum_revision is not raised. Until every replica is upgraded, an
@@ -24,4 +25,5 @@
 ALTER TABLE playbacks
     ADD COLUMN incident_used_ms bigint,
     ADD COLUMN incident_at timestamptz,
-    ADD COLUMN healthy_since timestamptz;
+    ADD COLUMN healthy_since timestamptz,
+    ADD COLUMN healthy_from_ms bigint;

@@ -148,11 +148,11 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
 			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan,
 			made_ms, made_at, recovery_ms, recovery_at, spent_ms, spent_at, behind_warned_at,
-			COALESCE(held_at > reported_at, false), reported_at, paused, incident_used_ms, incident_at, healthy_since
+			COALESCE(held_at > reported_at, false), reported_at, paused, incident_used_ms, incident_at, healthy_since, healthy_from_ms
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
 		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan,
 		&spanBefore.madeMs, &spanBefore.madeAt, &spanBefore.recoveryMs, &spanBefore.recoveryAt, &spanBefore.spentMs, &spanBefore.spentAt, &behindWarned, &held,
-		&reportedAt, &wasPaused, &incidentBefore.usedMs, &incidentBefore.at, &incidentBefore.healthy)
+		&reportedAt, &wasPaused, &incidentBefore.usedMs, &incidentBefore.at, &incidentBefore.healthy, &incidentBefore.fromMs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -220,7 +220,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 
 		spent := incidentNow.used
 		var forgiven bool
-		incidentNow, forgiven = incidentNow.reported(clock, reportInterval{
+		incidentNow, forgiven = incidentNow.reported(clock, positionMs, reportInterval{
 			elapsed: clock.Sub(reportedAt),
 			advance: time.Duration(positionMs-lastReported) * time.Millisecond,
 			paused:  wasPaused || paused,
@@ -251,6 +251,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			incident_used_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $15::bigint ELSE incident_used_ms END,
 			incident_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $16::timestamptz ELSE incident_at END,
 			healthy_since = CASE WHEN `+liveAtSQL(9, 8)+` THEN $17::timestamptz ELSE healthy_since END,
+			healthy_from_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $18::bigint ELSE healthy_from_ms END,
 			ended_because = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN '`+string(ConversionStopped)+`'
 				WHEN `+liveAtSQL(9, 8)+` THEN NULL
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
@@ -261,7 +262,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
 		playbackID, positionMs, moved, written.madeMs, written.madeAt, sample.write, fellBehind, service.silenceMs(), clock, paused,
 		written.recoveryMs, written.recoveryAt, written.spentMs, written.spentAt,
-		incidentWritten.usedMs, incidentWritten.at, incidentWritten.healthy).Scan(&live, &because, &move.At)
+		incidentWritten.usedMs, incidentWritten.at, incidentWritten.healthy, incidentWritten.fromMs).Scan(&live, &because, &move.At)
 	if err != nil {
 		return out, err
 	}

@@ -131,8 +131,10 @@ func TestAnIncidentIsOpenForAReportIntervalAfterItsLastWait(t *testing.T) {
 	}
 }
 
-// Only a report that played on at real time counts toward a healthy stretch:
-// a pause, a rebuffer, a seek either way and a silence earn nothing.
+// Only a report that played on at real time counts toward a healthy stretch: a
+// pause, a rebuffer, a seek either way, a silence, a position that stood still or
+// a clock that ran backwards earn nothing, and neither does a player at another
+// speed than 1x, which moves the position by more or less than the clock's time.
 func TestAReportIntervalIsHealthyOnlyWhenTheViewerPlayedOnAtRealTime(t *testing.T) {
 	for _, each := range []struct {
 		name     string
@@ -141,13 +143,25 @@ func TestAReportIntervalIsHealthyOnlyWhenTheViewerPlayedOnAtRealTime(t *testing.
 	}{
 		{"plays at real time", reportInterval{elapsed: 10 * time.Second, advance: 10 * time.Second}, true},
 		{"a report a little late", reportInterval{elapsed: 11 * time.Second, advance: 10 * time.Second}, true},
-		{"a position a little ahead", reportInterval{elapsed: 10 * time.Second, advance: 13 * time.Second}, true},
+		{"a position a little ahead", reportInterval{elapsed: 10 * time.Second, advance: 12 * time.Second}, true},
+		{"a position well ahead", reportInterval{elapsed: 10 * time.Second, advance: 13 * time.Second}, false},
+		{"a short interval at real time", reportInterval{elapsed: 3 * time.Second, advance: 3 * time.Second}, true},
+		{"a very short interval at real time", reportInterval{elapsed: time.Second, advance: time.Second}, true},
 		{"paused", reportInterval{elapsed: 10 * time.Second, paused: true}, false},
 		{"resumed from a pause with the position moving", reportInterval{elapsed: 10 * time.Second, advance: 10 * time.Second, paused: true}, false},
 		{"stalled while not paused", reportInterval{elapsed: 10 * time.Second, advance: 2 * time.Second}, false},
+		{"a position that stood still in short intervals", reportInterval{elapsed: 3 * time.Second}, false},
+		{"a position that stood still in very short intervals", reportInterval{elapsed: time.Second}, false},
+		{"rebuffering four seconds in ten, or 0.6x", reportInterval{elapsed: 10 * time.Second, advance: 6 * time.Second}, false},
+		{"half speed", reportInterval{elapsed: 10 * time.Second, advance: 5 * time.Second}, false},
+		{"1.4x", reportInterval{elapsed: 10 * time.Second, advance: 14 * time.Second}, false},
+		{"double speed", reportInterval{elapsed: 10 * time.Second, advance: 20 * time.Second}, false},
 		{"a seek forward", reportInterval{elapsed: 10 * time.Second, advance: 40 * time.Second}, false},
 		{"a seek back", reportInterval{elapsed: 10 * time.Second, advance: -30 * time.Second}, false},
 		{"a report after a long silence", reportInterval{elapsed: 25 * time.Second, advance: 25 * time.Second}, false},
+		{"no time between the reports", reportInterval{advance: 500 * time.Millisecond}, false},
+		{"a clock that ran backwards", reportInterval{elapsed: -500 * time.Millisecond, advance: 400 * time.Millisecond}, false},
+		{"a clock and a position that both ran backwards", reportInterval{elapsed: -time.Second, advance: -time.Second}, false},
 	} {
 		if got := each.interval.healthy(); got != each.healthy {
 			t.Errorf("%s: healthy %v, want %v", each.name, got, each.healthy)
@@ -157,18 +171,24 @@ func TestAReportIntervalIsHealthyOnlyWhenTheViewerPlayedOnAtRealTime(t *testing.
 
 // A refusal ends the healthy stretch: film that is refused is not healthy.
 func TestARefusalBreaksTheHealthyStretch(t *testing.T) {
-	row := incident{healthy: clockAt(1)}
+	row := incident{healthy: clockAt(1), from: 5000}
 	row, _, _ = refused(row, 6, 0)
-	if !row.healthy.IsZero() {
-		t.Errorf("a refusal left the stretch begun at %v", row.healthy)
+	if !row.healthy.IsZero() || row.from != 0 {
+		t.Errorf("a refusal left the stretch begun at %v from %d", row.healthy, row.from)
 	}
 }
 
-func playedOn(row incident, clocks ...float64) (incident, []float64) {
+// playedAtSpeed is the incident after a viewer who plays at speed times real time, the
+// film position following the clock from zero, reports every ten seconds at each
+// of the clocks, in seconds, and the clocks at which a report forgave it.
+func playedAtSpeed(row incident, speed float64, clocks ...float64) (incident, []float64) {
 	var resets []float64
 	for _, clock := range clocks {
 		var reset bool
-		row, reset = row.reported(clockAt(clock), reportInterval{elapsed: 10 * time.Second, advance: 10 * time.Second})
+		row, reset = row.reported(clockAt(clock), int64(math.Round(clock*speed*1000)), reportInterval{
+			elapsed: 10 * time.Second,
+			advance: time.Duration(math.Round(10*speed*1000)) * time.Millisecond,
+		})
 		if reset {
 			resets = append(resets, clock)
 		}
@@ -176,17 +196,26 @@ func playedOn(row incident, clocks ...float64) (incident, []float64) {
 	return row, resets
 }
 
+// every is the clocks from first to last, in seconds, every step.
+func every(first, last, step float64) []float64 {
+	var clocks []float64
+	for clock := first; clock <= last; clock += step {
+		clocks = append(clocks, clock)
+	}
+	return clocks
+}
+
 // The recovery window of healthy playback forgives what the incidents cost:
 // the first healthy report begins the stretch, and the report a window after it
 // ends it.
 func TestAHealthyRecoveryWindowForgivesTheIncident(t *testing.T) {
 	spent := incident{used: 14 * time.Second, at: clockAt(14)}
-	row, resets := playedOn(spent, 20, 30, 40, 50)
+	row, resets := playedAtSpeed(spent, 1, 20, 30, 40, 50)
 	if len(resets) != 0 || row.used != 14*time.Second {
 		t.Fatalf("a window not yet over: resets at %v, used %v", resets, row.used)
 	}
-	row, resets = playedOn(row, 60)
-	if len(resets) != 1 || row.used != 0 || !row.at.IsZero() || !row.healthy.IsZero() {
+	row, resets = playedAtSpeed(row, 1, 60)
+	if len(resets) != 1 || row != (incident{}) {
 		t.Errorf("resets at %v, left %+v, want the incident forgotten at 60", resets, row)
 	}
 }
@@ -195,22 +224,22 @@ func TestAHealthyRecoveryWindowForgivesTheIncident(t *testing.T) {
 // stretch begun after it is counted from its own start.
 func TestAPauseEarnsNoRecoveryCredit(t *testing.T) {
 	spent := incident{used: 14 * time.Second, at: clockAt(14)}
-	row, _ := playedOn(spent, 20, 30, 40)
-	for clock := 50.0; clock <= 650; clock += 10 {
+	row, _ := playedAtSpeed(spent, 1, 20, 30, 40)
+	for _, clock := range every(50, 650, 10) {
 		var reset bool
-		row, reset = row.reported(clockAt(clock), reportInterval{elapsed: 10 * time.Second, paused: true})
+		row, reset = row.reported(clockAt(clock), 40_000, reportInterval{elapsed: 10 * time.Second, paused: true})
 		if reset {
 			t.Fatalf("a paused viewer was forgiven at %v", clock)
 		}
 	}
-	if row.used != 14*time.Second || !row.healthy.IsZero() {
+	if row.used != 14*time.Second || !row.healthy.IsZero() || row.from != 0 {
 		t.Fatalf("a pause left %+v, want the budget as it was and no stretch", row)
 	}
-	row, resets := playedOn(row, 660, 670, 680, 690)
+	row, resets := playedAtSpeed(row, 1, 660, 670, 680, 690)
 	if len(resets) != 0 {
 		t.Fatalf("a stretch of 30 s after the pause was forgiven at %v", resets)
 	}
-	_, resets = playedOn(row, 700)
+	_, resets = playedAtSpeed(row, 1, 700)
 	if len(resets) != 1 {
 		t.Errorf("a full window after the pause did not forgive: resets at %v", resets)
 	}
@@ -219,23 +248,114 @@ func TestAPauseEarnsNoRecoveryCredit(t *testing.T) {
 // A seek is no part of the window either, so jumping about never rewinds it.
 func TestASeekRestartsTheRecoveryWindow(t *testing.T) {
 	spent := incident{used: 14 * time.Second, at: clockAt(14)}
-	row, _ := playedOn(spent, 20, 30, 40)
-	row, reset := row.reported(clockAt(50), reportInterval{elapsed: 10 * time.Second, advance: 90 * time.Second})
+	row, _ := playedAtSpeed(spent, 1, 20, 30, 40)
+	row, reset := row.reported(clockAt(50), 130_000, reportInterval{elapsed: 10 * time.Second, advance: 90 * time.Second})
 	if reset || !row.healthy.IsZero() {
 		t.Fatalf("a seek left reset %v and stretch %v", reset, row.healthy)
 	}
-	row, resets := playedOn(row, 60, 70, 80, 90)
+	row, resets := playedAtSpeed(row, 1, 60, 70, 80, 90)
 	if len(resets) != 0 {
 		t.Errorf("30 s after the seek was forgiven at %v", resets)
+	}
+}
+
+// A player that is not at real time is never forgiven, however long it plays: one
+// that moves the position by far more or less than the clock's time in each interval
+// is not healthy in any, and one a little fast, within a quarter of it, is healthy in
+// each and drifts from the clock over the stretch, which begins again where the
+// drift is found. Real time is forgiven.
+func TestAPlayerAtAnotherSpeedThanRealTimeIsNeverForgiven(t *testing.T) {
+	spent := incident{used: 14 * time.Second, at: clockAt(14)}
+	for _, each := range []struct {
+		speed  float64
+		resets int
+	}{{0.5, 0}, {0.6, 0}, {0.75, 0}, {1.2, 0}, {1.25, 0}, {1.4, 0}, {2, 0}, {1, 1}} {
+		row, resets := playedAtSpeed(spent, each.speed, every(20, 320, 10)...)
+		if len(resets) > 0 && each.resets == 0 {
+			t.Errorf("a player at %vx was forgiven at %v", each.speed, resets)
+		}
+		if len(resets) == 0 && each.resets > 0 {
+			t.Errorf("a player at %vx was never forgiven, and is left %+v", each.speed, row)
+		}
+	}
+}
+
+// A position that stands still is no playing, however often the player reports it.
+func TestAFrozenPositionEarnsNoRecoveryCredit(t *testing.T) {
+	row := incident{used: 14 * time.Second, at: clockAt(14)}
+	for _, step := range []float64{1, 3} {
+		for _, clock := range every(20, 620, step) {
+			var reset bool
+			row, reset = row.reported(clockAt(clock), 20_000, reportInterval{elapsed: time.Duration(step) * time.Second})
+			if reset {
+				t.Fatalf("a position frozen for %v s, reported every %v s, was forgiven at %v", clock-20, step, clock)
+			}
+		}
+	}
+}
+
+// A report timed with the one it follows or before it, as a held ask's note can
+// leave it, is no time played, however little the position moved: it ends the stretch.
+func TestAClockThatRanBackwardsEarnsNoRecoveryCredit(t *testing.T) {
+	for _, interval := range []reportInterval{
+		{elapsed: 0, advance: 500 * time.Millisecond},
+		{elapsed: -500 * time.Millisecond, advance: 400 * time.Millisecond},
+	} {
+		spent := incident{used: 14 * time.Second, at: clockAt(14)}
+		row, _ := playedAtSpeed(spent, 1, 20, 30, 40)
+		row, reset := row.reported(clockAt(50), 40_500, interval)
+		if reset || !row.healthy.IsZero() || row.from != 0 {
+			t.Errorf("a report %v after the one before left reset %v and stretch %v from %d", interval.elapsed, reset, row.healthy, row.from)
+		}
+	}
+}
+
+// A stretch that drifted begins again where the drift was found, and is forgiven a
+// window after that: the time before earns nothing toward it.
+func TestAStretchThatDriftedFromRealTimeBeginsAgainWhereItWasFound(t *testing.T) {
+	row := incident{used: 14 * time.Second, at: clockAt(14)}
+	var resets []float64
+	// A quarter fast through 40, then at real time. Every interval is healthy, and
+	// the stretch begun at 20 is 5 s ahead of its clock by 40, more than a piece: it
+	// begins again there, and is forgiven at 80, where it would have been at 60.
+	type report struct{ clock, position float64 }
+	previous := report{10, 12_500}
+	for _, each := range []report{{20, 25_000}, {30, 37_500}, {40, 50_000}, {50, 60_000}, {60, 70_000}, {70, 80_000}, {80, 90_000}} {
+		var reset bool
+		row, reset = row.reported(clockAt(each.clock), int64(each.position), reportInterval{
+			elapsed: time.Duration(each.clock-previous.clock) * time.Second,
+			advance: time.Duration(each.position-previous.position) * time.Millisecond,
+		})
+		previous = each
+		if reset {
+			resets = append(resets, each.clock)
+		}
+	}
+	if len(resets) != 1 || resets[0] != 80 {
+		t.Errorf("forgiven at %v, want once, at 80", resets)
 	}
 }
 
 // A playback that never had a refusal has nothing to forgive, so a healthy
 // stretch is never reported as a reset.
 func TestAHealthyStretchOnACleanPlaybackResetsNothing(t *testing.T) {
-	row, resets := playedOn(incident{}, 10, 20, 30, 40, 50, 60, 70)
-	if len(resets) != 0 || row.used != 0 {
+	row, resets := playedAtSpeed(incident{}, 1, 10, 20, 30, 40, 50, 60, 70)
+	if len(resets) != 0 || row != (incident{}) {
 		t.Errorf("resets at %v, left %+v", resets, row)
+	}
+}
+
+// An incident is kept on its row with the position its stretch began at, and only with
+// a stretch: a position kept without one would be read as the next stretch's.
+func TestAnIncidentIsKeptOnItsRowWithItsStretchAndOnlyWithIt(t *testing.T) {
+	row := incident{used: 7 * time.Second, at: clockAt(7), healthy: clockAt(20), from: 61_000}
+	if got := row.columns().incident(); got != row {
+		t.Errorf("an incident with a stretch read back as %+v, want %+v", got, row)
+	}
+	row.healthy = time.Time{}
+	want := incident{used: 7 * time.Second, at: clockAt(7)}
+	if got := row.columns().incident(); got != want {
+		t.Errorf("an incident with no stretch read back as %+v, want %+v", got, want)
 	}
 }
 

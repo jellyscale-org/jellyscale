@@ -24,10 +24,13 @@ const RecoveryBudget = 20 * time.Second
 //	at      is when the latest wait charged ends; none means no incident.
 //	healthy is when the healthy stretch since the latest refusal began; none
 //	        means none has.
+//	from    is the film position, in ms, the stretch began at: the position it
+//	        is held to keep the clock's time from.
 type incident struct {
 	used    time.Duration
 	at      time.Time
 	healthy time.Time
+	from    int64
 }
 
 // open says the viewer is still waiting out an incident: the wait its latest
@@ -57,7 +60,7 @@ func (i incident) refuse(now time.Time, waited, remaining, budget time.Duration)
 		until = now
 	}
 	i.used += max(until.Sub(from), 0)
-	i.at, i.healthy = laterOf(i.at, until), time.Time{}
+	i.at, i.healthy, i.from = laterOf(i.at, until), time.Time{}, 0
 	return i, began, spent
 }
 
@@ -75,27 +78,40 @@ type reportInterval struct {
 	paused  bool          // Either report found the viewer paused.
 }
 
-// healthy says the viewer played on through the interval at real time, give or
-// take a piece: no pause, no rebuffer, no seek either way and no silence. A
-// player at another speed than 1x is none of that, and earns no credit.
+// healthy says the viewer played on through the interval at real time: the clock
+// ran, the position moved by as much of it as a report's timing and a hiccup take
+// from it (a quarter, or a second), and the viewer did not pause. A rebuffer, a
+// seek either way, a silence and a player at another speed than 1x are none of
+// that, and earn no credit.
 func (r reportInterval) healthy() bool {
-	return !r.paused && r.elapsed <= 2*ReportEvery && max(r.advance-r.elapsed, r.elapsed-r.advance) <= pieceMs*time.Millisecond
+	return !r.paused && r.elapsed > 0 && r.elapsed <= 2*ReportEvery && r.advance > 0 &&
+		max(r.advance-r.elapsed, r.elapsed-r.advance) <= max(r.elapsed/4, time.Second)
 }
 
-// reported is the incident after a report. A healthy report begins the healthy
-// stretch, and the healthy report a recovery window after it forgives what the
-// incidents spent; any other report ends the stretch. A playback with no
+// keptUp says the position moved by the clock's time since the stretch began,
+// give or take a piece. An interval a little fast or slow is healthy, and a player
+// that is so in every one drifts from real time over the stretch.
+func (i incident) keptUp(now time.Time, position int64) bool {
+	drift := time.Duration(position-i.from)*time.Millisecond - now.Sub(i.healthy)
+	return max(drift, -drift) <= pieceMs*time.Millisecond
+}
+
+// reported is the incident after a report that found the viewer at position. A
+// healthy report begins the healthy stretch, and the healthy report a recovery
+// window after it forgives what the incidents spent; any other report ends the
+// stretch, and so does one that finds the position has drifted from the clock
+// since the stretch began, which begins a stretch of its own. A playback with no
 // incident has nothing to forgive and keeps no stretch. It says whether the
 // report forgave an incident.
-func (i incident) reported(now time.Time, interval reportInterval) (next incident, reset bool) {
+func (i incident) reported(now time.Time, position int64, interval reportInterval) (next incident, reset bool) {
 	if i.at.IsZero() {
 		return i, false
 	}
 	switch {
 	case !interval.healthy():
-		i.healthy = time.Time{}
-	case i.healthy.IsZero():
-		i.healthy = now
+		i.healthy, i.from = time.Time{}, 0
+	case i.healthy.IsZero() || !i.keptUp(now, position):
+		i.healthy, i.from = now, position
 	case now.Sub(i.healthy) >= recoveryWindow:
 		return incident{}, true
 	}
@@ -105,8 +121,8 @@ func (i incident) reported(now time.Time, interval reportInterval) (next inciden
 // incidentColumns are a playback row's incident columns as read: all NULL until
 // a refusal is charged.
 type incidentColumns struct {
-	usedMs      *int64
-	at, healthy *time.Time
+	usedMs, fromMs *int64
+	at, healthy    *time.Time
 }
 
 // incident is the row's incident, none while it holds no refusal.
@@ -121,10 +137,13 @@ func (c incidentColumns) incident() incident {
 	if c.healthy != nil {
 		row.healthy = *c.healthy
 	}
+	if c.fromMs != nil {
+		row.from = *c.fromMs
+	}
 	return row
 }
 
-// columns are the incident's three row values, a none as NULL.
+// columns are the incident's row values, a none as NULL.
 func (i incident) columns() incidentColumns {
 	var c incidentColumns
 	if i.at.IsZero() {
@@ -133,7 +152,7 @@ func (i incident) columns() incidentColumns {
 	usedMs := i.used.Milliseconds()
 	c.usedMs, c.at = &usedMs, &i.at
 	if !i.healthy.IsZero() {
-		c.healthy = &i.healthy
+		c.healthy, c.fromMs = &i.healthy, &i.from
 	}
 	return c
 }
@@ -228,15 +247,16 @@ func (service *Service) charge(ctx context.Context, playbackID string, waited, r
 	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
 		var read incidentColumns
 		var now time.Time
-		if err := tx.QueryRow(ctx, `SELECT incident_used_ms, incident_at, healthy_since, clock_timestamp()
-			FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).Scan(&read.usedMs, &read.at, &read.healthy, &now); err != nil {
+		// A refusal ends the healthy stretch, so the row's is not read.
+		if err := tx.QueryRow(ctx, `SELECT incident_used_ms, incident_at, clock_timestamp()
+			FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL FOR UPDATE`, playbackID).Scan(&read.usedMs, &read.at, &now); err != nil {
 			return err
 		}
 		row, began, spent = read.incident().refuse(now, waited, remaining, service.recovery())
 		written := row.columns()
-		_, err := tx.Exec(ctx, `UPDATE playbacks SET incident_used_ms = $2, incident_at = $3, healthy_since = $4,
-			store_failing_since = CASE WHEN $5 THEN COALESCE(store_failing_since, $3) ELSE store_failing_since END
-			WHERE id = $1::uuid`, playbackID, written.usedMs, written.at, written.healthy, store)
+		_, err := tx.Exec(ctx, `UPDATE playbacks SET incident_used_ms = $2, incident_at = $3, healthy_since = $4, healthy_from_ms = $5,
+			store_failing_since = CASE WHEN $6 THEN COALESCE(store_failing_since, $3) ELSE store_failing_since END
+			WHERE id = $1::uuid`, playbackID, written.usedMs, written.at, written.healthy, written.fromMs, store)
 		return err
 	})
 	return row, began, spent, err

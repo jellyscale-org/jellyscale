@@ -14,7 +14,7 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// The incidents migration only adds three nullable columns an earlier release
+// The incidents migration only adds four nullable columns an earlier release
 // neither reads nor writes, empty on every playback it finds, without raising
 // minimum_revision: an earlier release's insert and report still work and leave
 // them as they were, the columns take the incident a refused ask writes and
@@ -91,13 +91,13 @@ func TestPlaybackIncidentsMigrationIsAdditive(t *testing.T) {
 		t.Fatalf("minimum_revision changed from %d to %d; the migration is additive", minimumBefore, minimumAfter)
 	}
 
-	const incident = `num_nonnulls(incident_used_ms, incident_at, healthy_since)`
+	const incident = `num_nonnulls(incident_used_ms, incident_at, healthy_since, healthy_from_ms)`
 	var set int
 	if err := pool.QueryRow(ctx, `SELECT `+incident+` FROM playbacks WHERE link_hash = convert_to('row-a', 'UTF8')`).Scan(&set); err != nil {
 		t.Fatal(err)
 	}
 	if set != 0 {
-		t.Errorf("an existing playback has %d of its three incident columns set, want none", set)
+		t.Errorf("an existing playback has %d of its four incident columns set, want none", set)
 	}
 
 	// An earlier release's insert names none of the new columns and leaves them empty.
@@ -113,7 +113,7 @@ func TestPlaybackIncidentsMigrationIsAdditive(t *testing.T) {
 
 	// A refused ask of this release writes the incident, and a report of an earlier
 	// release moves the position alone and leaves the incident where it was.
-	if _, err := pool.Exec(ctx, `UPDATE playbacks SET incident_used_ms = 7000, incident_at = '2026-01-02 03:00:00+00', healthy_since = '2026-01-02 03:00:10+00'
+	if _, err := pool.Exec(ctx, `UPDATE playbacks SET incident_used_ms = 7000, incident_at = '2026-01-02 03:00:00+00', healthy_since = '2026-01-02 03:00:10+00', healthy_from_ms = 61000
 		WHERE id = $1::uuid`, insertID); err != nil {
 		t.Fatalf("a refused ask charging the incident: %v", err)
 	}
@@ -122,15 +122,15 @@ func TestPlaybackIncidentsMigrationIsAdditive(t *testing.T) {
 	}
 	var kept bool
 	if err := pool.QueryRow(ctx, `SELECT COALESCE(incident_used_ms = 7000 AND incident_at = '2026-01-02 03:00:00+00'::timestamptz
-			AND healthy_since = '2026-01-02 03:00:10+00'::timestamptz AND position_ms = 15000, false)
+			AND healthy_since = '2026-01-02 03:00:10+00'::timestamptz AND healthy_from_ms = 61000 AND position_ms = 15000, false)
 		FROM playbacks WHERE id = $1::uuid`, insertID).Scan(&kept); err != nil {
 		t.Fatal(err)
 	}
 	if !kept {
 		t.Error("the incident a refused ask wrote, or the position an earlier release's report moved, did not read back as written")
 	}
-	// A report that forgives the incident writes NULL for all three.
-	if _, err := pool.Exec(ctx, `UPDATE playbacks SET incident_used_ms = NULL, incident_at = NULL, healthy_since = NULL WHERE id = $1::uuid`, insertID); err != nil {
+	// A report that forgives the incident writes NULL for all four.
+	if _, err := pool.Exec(ctx, `UPDATE playbacks SET incident_used_ms = NULL, incident_at = NULL, healthy_since = NULL, healthy_from_ms = NULL WHERE id = $1::uuid`, insertID); err != nil {
 		t.Fatalf("a report forgiving the incident: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT `+incident+` FROM playbacks WHERE id = $1::uuid`, insertID).Scan(&set); err != nil || set != 0 {

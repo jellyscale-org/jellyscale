@@ -131,58 +131,64 @@ func TestAMadeLocationThatFailsAtOnceChargesTheWholeHoldAndEndsWhereNoBudgetIsLe
 
 // A playback that played on for a whole recovery window at real time is forgiven
 // what its incidents spent, and nothing else is: a stretch short of the window,
-// a pause, a seek, or a resume from a pause earns no credit and ends the stretch.
-// The stretch is moved back in the row, as if its reports had been made over
-// that time.
+// a pause, a seek, a resume from a pause, a player that stood still or one that
+// fell behind the clock over the stretch earns no credit and ends the stretch,
+// or begins it again. The stretch is moved back in the row, as if its reports had
+// been made over that time.
 func TestAPlaybackThatPlayedOnForAWholeWindowIsForgivenItsIncidentsAndNoOtherIs(t *testing.T) {
 	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": surround(t, ".mkv", "maroon", 150)})
 	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Long Tide"), "device": mp4Browser()})
-	// seed leaves the playback's last report 10 s ago at 20 s, and an incident that
-	// spent 14 s, whose healthy stretch has lasted healthyFor.
-	seed := func(wasPaused bool, healthyFor time.Duration) {
+	// seed leaves the playback's last report 10 s ago at 60 s, and an incident that
+	// spent 14 s, whose healthy stretch has lasted healthyFor, over which the
+	// position moved by playedFor, to the 70 s the reports that follow find.
+	seed := func(wasPaused bool, healthyFor, playedFor time.Duration) {
 		t.Helper()
-		deploy.sql(`UPDATE playbacks SET paused = $2, reported_at = clock_timestamp() - interval '10 seconds', reported_position_ms = 20000,
-			incident_used_ms = 14000, healthy_since = clock_timestamp() - $3::bigint * interval '1 millisecond',
+		deploy.sql(`UPDATE playbacks SET paused = $2, reported_at = clock_timestamp() - interval '10 seconds', reported_position_ms = 60000,
+			incident_used_ms = 14000, healthy_since = clock_timestamp() - $3::bigint * interval '1 millisecond', healthy_from_ms = 70000 - $4::bigint,
 			incident_at = clock_timestamp() - $3::bigint * interval '1 millisecond' - interval '1 second'
-			WHERE id = $1::uuid`, playing.ID, wasPaused, healthyFor.Milliseconds())
+			WHERE id = $1::uuid`, playing.ID, wasPaused, healthyFor.Milliseconds(), playedFor.Milliseconds())
 	}
 	kept := func() int {
 		return deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL AND incident_used_ms = 14000 AND incident_at IS NOT NULL`, playing.ID)
 	}
-	healthy := func() int {
-		return deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND healthy_since IS NOT NULL`, playing.ID)
+	// stretch is where the healthy stretch began, -1 for none: its two columns are set together.
+	stretch := func() int {
+		return deploy.count(`SELECT CASE WHEN num_nonnulls(healthy_since, healthy_from_ms) = 2 THEN healthy_from_ms
+			WHEN num_nonnulls(healthy_since, healthy_from_ms) = 0 THEN -1 ELSE -2 END FROM playbacks WHERE id = $1::uuid`, playing.ID)
 	}
 	for _, each := range []struct {
 		name       string
 		wasPaused  bool
 		healthyFor time.Duration
+		playedFor  time.Duration
 		report     func() answer
-		stretch    bool // The stretch goes on after the report.
+		stretch    int // Where the stretch begins after the report.
 	}{
-		{"a stretch short of the window goes on", false, 30 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 30_000) }, true},
-		{"a pause earns no credit", false, 41 * time.Second, func() answer { return deploy.reportPaused(deploy.credential, playing.ID, 20_000, true) }, false},
-		{"a resume from a pause earns none", true, 41 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 30_000) }, false},
-		{"a seek earns none", false, 41 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 90_000) }, false},
-		{"a report from a player that stood still earns none", false, 41 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 20_000) }, false},
+		{"a stretch short of the window goes on", false, 30 * time.Second, 30 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 70_000) }, 40_000},
+		{"a pause earns no credit", false, 41 * time.Second, 41 * time.Second, func() answer { return deploy.reportPaused(deploy.credential, playing.ID, 60_000, true) }, -1},
+		{"a resume from a pause earns none", true, 41 * time.Second, 41 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 70_000) }, -1},
+		{"a seek earns none", false, 41 * time.Second, 41 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 130_000) }, -1},
+		{"a report from a player that stood still earns none", false, 41 * time.Second, 41 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 60_000) }, -1},
+		{"a player that fell behind the clock over the stretch begins it again", false, 41 * time.Second, 30 * time.Second, func() answer { return deploy.report(deploy.credential, playing.ID, 70_000) }, 70_000},
 	} {
-		seed(each.wasPaused, each.healthyFor)
+		seed(each.wasPaused, each.healthyFor, each.playedFor)
 		if got := each.report(); got.status != http.StatusNoContent {
 			t.Fatalf("%s: the report: %d %s", each.name, got.status, got.body)
 		}
-		if kept() != 1 || (healthy() == 1) != each.stretch {
-			t.Errorf("%s: the incident was not kept, or its stretch not left as it should be (goes on: %v)", each.name, each.stretch)
+		if kept() != 1 || stretch() != each.stretch {
+			t.Errorf("%s: the incident was not kept, or its stretch begins at %d, want %d", each.name, stretch(), each.stretch)
 		}
 	}
 	if strings.Contains(deploy.logs(), `"event":"reset"`) {
 		t.Errorf("an incident was forgiven without a whole window played on")
 	}
 
-	seed(false, 41*time.Second)
-	if got := deploy.report(deploy.credential, playing.ID, 30_000); got.status != http.StatusNoContent {
+	seed(false, 41*time.Second, 41*time.Second)
+	if got := deploy.report(deploy.credential, playing.ID, 70_000); got.status != http.StatusNoContent {
 		t.Fatalf("the report that played on over the window: %d %s", got.status, got.body)
 	}
 	if forgiven := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL
-		AND incident_used_ms IS NULL AND incident_at IS NULL AND healthy_since IS NULL`, playing.ID); forgiven != 1 {
+		AND num_nonnulls(incident_used_ms, incident_at, healthy_since, healthy_from_ms) = 0`, playing.ID); forgiven != 1 {
 		t.Errorf("a playback that played on over a whole window kept its incident")
 	}
 	if logs := deploy.logs(); strings.Count(logs, `"event":"reset"`) != 1 {
