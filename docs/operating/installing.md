@@ -138,7 +138,7 @@ The transcode counters, every role (each process counts the events it handles, f
 | `jellyscale_segment_stalls_total{kind}` | Segment requests that took longer than 5 seconds, whatever their outcome. |
 | `jellyscale_segment_requests_refused_total{reason}` | Requests refused: `stopped`, `no_worker`, `other_version`, `busy`. |
 | `jellyscale_copy_fallbacks_total` | Streams sent with their picture as it is that went on as an encode of the same codec, one per stream. |
-| `jellyscale_conversion_stalls_total{counted}` | Re-encodes that made no segment for the stall limit while their worker lived, by `counted`: `true` when the stall is the film's own (three at one place refuse the film), `false` when it is not, and the viewer who waited gets one fresh job. |
+| `jellyscale_conversion_stalls_total{counted}` | Re-encodes that made no segment for the stall limit while their worker lived, by `counted`: `true` when the stall is the film's own (three at one place refuse the film), `false` when it is not, and the viewer who waited gets one fresh job, unless a job of the spec stood still at the same place within five minutes. |
 | `jellyscale_conversion_early_starts_total` | Viewers' conversion jobs queued before their ask for the piece, because no worker had room for a helper and the film made ended within 20 seconds of the viewer. |
 | `jellyscale_transcode_check_opens_total{location,result}` | Made-store checks by a chunk check (`ok`, `not_found`, `failed`). |
 | `jellyscale_playback_fall_behind_total{cause}` | Converted playbacks ended because the film fell behind real time, by `machine` or `store`. |
