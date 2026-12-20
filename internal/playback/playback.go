@@ -95,8 +95,8 @@ type Service struct {
 	// Making is asked whether a conversion can start, for its segments, and to
 	// stop a playback's work. A role that converts nothing has none.
 	Making *transcode.Jobs
-	// Hold and StoreFailing are Hold and StoreFailing, unless a check shortens them.
-	Hold, StoreFailing time.Duration
+	// Hold and Recovery are Hold and RecoveryBudget, unless a check shortens them.
+	Hold, Recovery time.Duration
 	// Log is where the operator reads why a playback converts; slog's default when nil.
 	Log *slog.Logger
 	// failCh and failOnce are the failure-record writer's queue, started on the

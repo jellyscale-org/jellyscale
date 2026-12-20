@@ -1,0 +1,189 @@
+package playback
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// RecoveryBudget is how long a playback keeps waiting for what the server cannot
+// give it yet, a worker that takes no job or a made location that fails, before
+// it ends at the viewer's position. It is an engineering default and no part of
+// the contract: a viewer is told nothing of it, only that a segment is asked for
+// again.
+const RecoveryBudget = 20 * time.Second
+
+// incident is what a playback row keeps of its recovery: the budget its refused
+// asks have spent since the playback last played on healthily, and the clocks
+// that tell when. The zero incident is none.
+//
+//	used    is the budget spent, by the time the viewer waited on refusals.
+//	at      is when the latest refusal was charged; none means no incident.
+//	healthy is when the healthy stretch since the latest refusal began; none
+//	        means none has.
+type incident struct {
+	used    time.Duration
+	at      time.Time
+	healthy time.Time
+}
+
+// open says the viewer is still waiting out an incident: its latest refusal is
+// within the gap, so the player's next ask is due.
+func (i incident) open(now time.Time, gap time.Duration) bool {
+	return !i.at.IsZero() && now.Sub(i.at) <= gap
+}
+
+// refuse charges an ask refused at now, which waited so long for it. Within the
+// gap of the refusal before, the incident goes on and the time since it is the
+// wait the viewer had, retry included; later, a pause or a stall long recovered
+// is no wait, and a new incident charges only what this ask waited. Refusals
+// side by side, the picture's and the sound's, are one wait. It says whether the
+// refusal began an incident, and whether the budget is spent.
+func (i incident) refuse(now time.Time, waited, gap, budget time.Duration) (next incident, began, spent bool) {
+	began = !i.open(now, gap)
+	if began {
+		i.used += waited
+	} else {
+		i.used += max(now.Sub(i.at), 0)
+	}
+	i.at, i.healthy = now, time.Time{}
+	return i, began, i.used >= budget
+}
+
+// reportInterval is what a report shows of the time since the report before it.
+type reportInterval struct {
+	elapsed time.Duration // The clock between the two reports.
+	advance time.Duration // How far the position moved, back as negative.
+	paused  bool          // Either report found the viewer paused.
+}
+
+// healthy says the viewer played on through the interval at real time, give or
+// take a piece: no pause, no rebuffer, no seek either way and no silence. A
+// player at another speed than 1x is none of that, and earns no credit.
+func (r reportInterval) healthy() bool {
+	return !r.paused && r.elapsed <= 2*ReportEvery && max(r.advance-r.elapsed, r.elapsed-r.advance) <= pieceMs*time.Millisecond
+}
+
+// reported is the incident after a report. A healthy report begins the healthy
+// stretch, and the healthy report a recovery window after it forgives what the
+// incidents spent; any other report ends the stretch. A playback with no
+// incident has nothing to forgive and keeps no stretch. It says whether the
+// report forgave an incident.
+func (i incident) reported(now time.Time, interval reportInterval) (next incident, reset bool) {
+	if i.at.IsZero() {
+		return i, false
+	}
+	switch {
+	case !interval.healthy():
+		i.healthy = time.Time{}
+	case i.healthy.IsZero():
+		i.healthy = now
+	case now.Sub(i.healthy) >= recoveryWindow:
+		return incident{}, true
+	}
+	return i, false
+}
+
+// incidentColumns are a playback row's incident columns as read: all NULL until
+// a refusal is charged.
+type incidentColumns struct {
+	usedMs      *int64
+	at, healthy *time.Time
+}
+
+// incident is the row's incident, none while it holds no refusal.
+func (c incidentColumns) incident() incident {
+	var row incident
+	if c.usedMs != nil {
+		row.used = time.Duration(*c.usedMs) * time.Millisecond
+	}
+	if c.at != nil {
+		row.at = *c.at
+	}
+	if c.healthy != nil {
+		row.healthy = *c.healthy
+	}
+	return row
+}
+
+// columns are the incident's three row values, a none as NULL.
+func (i incident) columns() incidentColumns {
+	var c incidentColumns
+	if i.at.IsZero() {
+		return c
+	}
+	usedMs := i.used.Milliseconds()
+	c.usedMs, c.at = &usedMs, &i.at
+	if !i.healthy.IsZero() {
+		c.healthy = &i.healthy
+	}
+	return c
+}
+
+// recovery is the budget a playback's refused asks may spend.
+func (service *Service) recovery() time.Duration {
+	if service.Recovery > 0 {
+		return service.Recovery
+	}
+	return RecoveryBudget
+}
+
+// gap is how long after a refusal the player's next ask is due: the rest of the
+// hold that answered it, and a report interval for the player to ask again.
+func (service *Service) gap() time.Duration { return service.hold() + ReportEvery }
+
+// segmentAsk is a segment request of the stream role: when it began, and the
+// channel its hold closes when it ends.
+type segmentAsk struct {
+	begin   time.Time
+	expired chan struct{}
+}
+
+// waitOut is what an ask the server cannot answer for now means for its
+// playback: a segment no machine takes the job for, or a made location that
+// fails. The time the viewer waited is charged to the playback's incident, and
+// the ask is held to the end of its hold, so the player's retries pass no
+// faster than the wait does, then answered to be asked again. The ask that finds
+// the budget spent ends the playback at the viewer's place, for why, after
+// beforeStop has said so.
+func (service *Service) waitOut(ctx context.Context, link Link, ask segmentAsk, why cause, beforeStop func()) error {
+	_, _, spent, err := service.charge(ctx, link.PlaybackID, min(time.Since(ask.begin), service.hold()), why == storeKeptFailing)
+	if err != nil {
+		// Nothing says what the viewer has waited, so the wait goes on: a playback is not ended on a guess.
+		slog.Warn("charging a refused ask to its playback's recovery failed", "playback", link.PlaybackID, "error", err)
+		return WaitAgain
+	}
+	if spent {
+		return service.endWith(ctx, link, ConversionStopped, why, beforeStop)
+	}
+	select {
+	case <-ask.expired:
+		return WaitAgain
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// charge writes an ask the server refused, which waited so long, to the
+// playback's incident, and says whether the refusal began an incident and
+// whether the budget is spent. A made location that fails is also noted on the
+// playback, for the next Play and the autoscaler's figures.
+func (service *Service) charge(ctx context.Context, playbackID string, waited time.Duration, store bool) (row incident, began, spent bool, err error) {
+	err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+		var read incidentColumns
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT incident_used_ms, incident_at, healthy_since, clock_timestamp()
+			FROM playbacks WHERE id = $1::uuid FOR UPDATE`, playbackID).Scan(&read.usedMs, &read.at, &read.healthy, &now); err != nil {
+			return err
+		}
+		row, began, spent = read.incident().refuse(now, waited, service.gap(), service.recovery())
+		written := row.columns()
+		_, err := tx.Exec(ctx, `UPDATE playbacks SET incident_used_ms = $2, incident_at = $3, healthy_since = $4,
+			store_failing_since = CASE WHEN $5 THEN COALESCE(store_failing_since, $3) ELSE store_failing_since END
+			WHERE id = $1::uuid`, playbackID, written.usedMs, written.at, written.healthy, store)
+		return err
+	})
+	return row, began, spent, err
+}

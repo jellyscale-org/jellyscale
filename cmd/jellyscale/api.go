@@ -81,7 +81,7 @@ func runAPI(args []string) {
 	dependencies.People = signIns
 	playbacks := &playback.Service{Pool: pool, Silence: playback.Silence, Log: slog.Default(), AccountLimit: cfg.PlaybackAccountLimit,
 		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(),
-		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}, StoreFailing: playback.StoreFailing}
+		Making: &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playback.StoreFailing}}
 	dependencies.Playback = playbacks
 
 	serveMetrics(context.Background(), cfg, pool, transcode.Collectors()...)

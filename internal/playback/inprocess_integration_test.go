@@ -66,8 +66,9 @@ func (deploy *rig) inProcessLogger() *slog.Logger {
 type rigOptions struct {
 	silence      time.Duration
 	deleteEvery  time.Duration
-	storeFailing time.Duration
 	segmentHold  time.Duration
+	recovery     time.Duration
+	queueTimeout time.Duration
 	writeTimeout time.Duration
 	sendProgress time.Duration
 	maxConns     int
@@ -82,11 +83,11 @@ type rigOptions struct {
 }
 
 func (o rigOptions) hasAPI() bool {
-	return o.silence > 0 || o.deleteEvery > 0 || o.storeFailing > 0 || o.workerAlive != nil || o.joinWait > 0 || o.joinTicks != nil
+	return o.silence > 0 || o.deleteEvery > 0 || o.workerAlive != nil || o.joinWait > 0 || o.joinTicks != nil
 }
 
 func (o rigOptions) hasStream() bool {
-	return o.silence > 0 || o.storeFailing > 0 || o.segmentHold > 0 || o.writeTimeout > 0 || o.sendProgress > 0 || o.maxConns > 0
+	return o.silence > 0 || o.segmentHold > 0 || o.recovery > 0 || o.queueTimeout > 0 || o.writeTimeout > 0 || o.sendProgress > 0 || o.maxConns > 0
 }
 
 func (o rigOptions) hasWorker() bool {
@@ -249,13 +250,11 @@ func (deploy *rig) startAPIInProcess() string {
 		t.Fatal(err)
 	}
 	silence := cmp.Or(deploy.opts.silence, playbacks.Silence)
-	storeFailing := cmp.Or(deploy.opts.storeFailing, playbacks.StoreFailing)
 	svc := &playbacks.Service{
 		Pool:         pool,
 		Silence:      silence,
 		AccountLimit: cfg.PlaybackAccountLimit,
-		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
-		StoreFailing: storeFailing,
+		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: playbacks.StoreFailing},
 		Prepare:      cfg.Prepared(),
 		PrepareHDR:   cfg.PreparedHDR(),
 		JoinWait:     deploy.opts.joinWait,
@@ -323,7 +322,6 @@ func (deploy *rig) startStreamInProcess() string {
 	stores, _ := deploy.openStores(cfg)
 
 	silence := cmp.Or(deploy.opts.silence, playbacks.Silence)
-	storeFailing := cmp.Or(deploy.opts.storeFailing, playbacks.StoreFailing)
 	segmentHold := cmp.Or(deploy.opts.segmentHold, playbacks.Hold)
 	sendProgress := cmp.Or(deploy.opts.sendProgress, 30*time.Second)
 
@@ -349,17 +347,18 @@ func (deploy *rig) startStreamInProcess() string {
 		Replica:      replica,
 		Hub:          hub,
 		Log:          log,
-		StoreFailing: storeFailing,
+		StoreFailing: playbacks.StoreFailing,
+		QueueTimeout: deploy.opts.queueTimeout,
 	}
 	svc := &playbacks.Service{
-		Pool:         pool,
-		Silence:      silence,
-		Making:       jobs,
-		Hold:         segmentHold,
-		StoreFailing: storeFailing,
-		Prepare:      cfg.Prepared(),
-		PrepareHDR:   cfg.PreparedHDR(),
-		Log:          log,
+		Pool:       pool,
+		Silence:    silence,
+		Making:     jobs,
+		Hold:       segmentHold,
+		Recovery:   deploy.opts.recovery,
+		Prepare:    cfg.Prepared(),
+		PrepareHDR: cfg.PreparedHDR(),
+		Log:        log,
 	}
 	server, err := contract.New(&contract.Dependencies{
 		DB:            pool,
