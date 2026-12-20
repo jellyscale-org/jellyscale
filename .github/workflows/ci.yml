@@ -85,10 +85,11 @@ jobs:
         with:
           fetch-depth: 0
       # test/changes.sh asks the compiler what the engine depends on.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go
       - id: diff
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -188,14 +189,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go go:golang.org/x/vuln/cmd/govulncheck
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal spikes)"
       - run: go vet ./...
       # Known vulnerabilities in reachable code of the module, its dependencies and the Go release.
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - run: govulncheck ./...
       # The integration tier has a build tag; vet type-checks it and the second
       # command links its test binaries, so a tagged file can't rot unseen.
       - run: go vet -tags integration ./...
@@ -227,9 +229,10 @@ jobs:
       rest-total: ${{ steps.count.outputs.rest-total }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go
       - id: count
         env:
           ENGINE: ${{ needs.changes.outputs.engine }}
@@ -297,9 +300,10 @@ jobs:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go
       # Docker Hub and Google's mirror of it each refuse pulls past a quota now and then: the
       # daemon pulls the test containers through the mirror and falls back to Docker Hub.
       # First, as the restart would end the builder setup-buildx starts.
@@ -489,9 +493,10 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/playwright-browsers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go node
       # Docker Hub and Google's mirror of it each refuse pulls past a quota now and then: the
       # daemon pulls the test containers through the mirror and falls back to Docker Hub.
       # First, as the restart would end the builder setup-buildx starts.
@@ -667,6 +672,10 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/playwright-browsers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+          install_args: node
       - id: playwright
         run: echo "version=$(node -p "require('./test/browser/package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

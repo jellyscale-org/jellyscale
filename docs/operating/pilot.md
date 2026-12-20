@@ -12,11 +12,14 @@ published worksheet copies from it.
 ## What it needs
 
 - Go, to build the runner (`go run ./tools/pilot …` from the top of a
-  checkout).
-- Node 20 or later, and the browser tier's tools, for the reference player:
-  `npm ci` in `test/browser`, then `npx playwright-core install
-  chromium-headless-shell` there (see `test/browser.sh` for the full tier;
-  `--browser-dir` names the tier's folder when it is not `test/browser`).
+  checkout) — `mise install go` installs the version from `go.mod`, or provide
+  Go yourself.
+- Node 20 or later (`mise install node` installs the pinned version from
+  [mise.toml](../../mise.toml), or provide Node yourself), and the browser
+  tier's tools, for the reference player: `npm ci` in `test/browser`, then
+  `npx playwright-core install chromium-headless-shell` there (see
+  `test/browser.sh` for the full tier; `--browser-dir` names the tier's folder
+  when it is not `test/browser`).
 - A deployment to measure: a disposable `tools/devserver`, or any running
   jellyscale. The films measured are the deployment's own; the fixture
   matrix (`pilot fixtures`) makes the reference set, and a deployment that

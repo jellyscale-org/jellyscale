@@ -1,0 +1,11 @@
+# Development and CI toolchain configuration for Jellyscale (Go comes from go.mod).
+# OS/distro dependencies (Docker, FFmpeg 9.1, system browser libraries) stay
+# separate in Dockerfile and docker/ffmpeg.Dockerfile.
+
+[settings]
+idiomatic_version_file_enable_tools = ["go"]
+
+[tools]
+# Host-side Node for test/browser.sh and CI browser-cache / Playwright version lookup.
+node = "26.15.1"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"

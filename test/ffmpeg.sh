@@ -28,7 +28,7 @@ goroot=$(go env GOROOT)
 gomod=$(go env GOMODCACHE)
 cache=$(go env GOCACHE)
 test_root=${JELLYSCALE_TEST_ROOT:-/tmp/jellyscale-test}
-mkdir -p "$cache" "$test_root"
+mkdir -p "$gomod" "$cache" "$test_root"
 
 mounts=(
   -v "$repo:$repo"

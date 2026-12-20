@@ -24,6 +24,8 @@ on:
       - .github/actions/release-image/**
       - tools/release/**
       - Dockerfile
+      - mise.toml
+      - go.mod
   workflow_dispatch:
 
 permissions:
@@ -52,9 +54,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go
 
       - name: Plan
         id: plan
@@ -146,9 +149,10 @@ jobs:
           # All of history, so that the commit's place in main can be judged.
           fetch-depth: 0
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
+          cache: false
+          install_args: go
 
       # The commit built is the one checked out, whatever the event calls it.
       # The check refuses a tag that is not vMAJOR.MINOR.PATCH, optionally
