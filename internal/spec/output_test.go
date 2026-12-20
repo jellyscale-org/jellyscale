@@ -10,3 +10,11 @@ func TestOutputVersionIsRaisedForPreparedRenditions(t *testing.T) {
 		t.Errorf("OutputVersion = %d, want more than 13: a worker that does not know prepared renditions must not claim a prepared job", OutputVersion)
 	}
 }
+
+// A copy that keeps its Dolby Vision carries the file's configuration box in its init segment; a worker at output
+// version 16 would store a copy without it under the same hash, so OutputVersion must be above 16.
+func TestOutputVersionIsRaisedForTheCopiedDolbyVisionBox(t *testing.T) {
+	if OutputVersion <= 16 {
+		t.Errorf("OutputVersion = %d, want more than 16: a worker that drops the box of a copied Dolby Vision picture must not claim a copy job", OutputVersion)
+	}
+}

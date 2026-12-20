@@ -180,18 +180,20 @@ func containsRun(args, run []string) bool {
 // 15 live-grid 10-bit HDR re-encodes (x265 and SVT-AV1): a worker of 14 would drop VideoCodec and
 // store an 8-bit x264 SDR picture under the HDR hash,
 // 16 above-1080p 10-bit HDR live-grid re-encodes (1440p and 4K, x265 pools=8 above 1080p): a worker of
-// 15 only priced and tuned live HDR up to 1080p.
+// 15 only priced and tuned live HDR up to 1080p,
+// 17 a copy that keeps its Dolby Vision carries the file's configuration box (dvcC or dvvC, and hvcE of a
+// profile 7 file): a worker of 16 would store a copy without it under the new hash.
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 16 {
-		t.Errorf("OutputVersion is %d, want 16", playback.OutputVersion)
+	if playback.OutputVersion != 17 {
+		t.Errorf("OutputVersion is %d, want 17", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "ef84996070eb0ad51a93d830c4bd3bc5"; got != want {
+	if got, want := plain.Hash(), "d3d7ec7aa438c31fdbeed443945924f3"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "e97f4760bbbce2b190f332d7c6271608"; got != want {
+	if got, want := rich.Hash(), "4f3892fae400e8c6a685932c048997c5"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

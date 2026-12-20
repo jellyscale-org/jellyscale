@@ -228,3 +228,52 @@ func TestCopyOfAV1HDR10KeepsPQInTheInitSegmentAndTheMaster(t *testing.T) {
 		t.Errorf("master: %s", first)
 	}
 }
+
+// An AV1 Dolby Vision 10.1 film is copied with its configuration box, dvvC, which
+// the master's dav1 brand promises: a client with a Dolby Vision decoder takes it
+// from the init segment, one without plays the AV1 HDR10 picture.
+func TestCopyOfAV1DolbyVisionKeepsItsConfigurationBox(t *testing.T) {
+	input, source := hdrSource(t, testenv.HDRFilm{Base: "av1", DVProfile: 10, DVCompat: 1, Seconds: 12})
+	video := source.Streams[0]
+	if video.VideoRangeType != "DOVIWithHDR10" || video.Codec != "av1" {
+		t.Fatalf("the scan labels it %s %q, so this test proves nothing", video.Codec, video.VideoRangeType)
+	}
+	if !source.CanCopy() {
+		t.Fatal("CanCopy is false for AV1 Dolby Vision")
+	}
+	dir, _ := copySegments(t, input, source, 0)
+	init, err := os.ReadFile(filepath.Join(dir, "init.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(init, []byte("av01")) {
+		t.Error("the sample entry is not av01")
+	}
+	if !bytes.Contains(init, []byte("dvvC")) || bytes.Contains(init, []byte("dvcC")) {
+		t.Error("the init segment does not carry a dvvC box alone")
+	}
+	segment, err := os.ReadFile(filepath.Join(dir, "0.m4s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probed, err := ffprobeFrom(context.Background(), bytes.NewReader(append(init, segment...)), "-select_streams", "v:0",
+		"-show_entries", "stream=codec_name:stream_side_data=side_data_type,dv_profile,dv_level,dv_bl_signal_compatibility_id", "-of", "default=nw=1", "-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"codec_name=av1", "side_data_type=DOVI configuration record",
+		"dv_profile=" + strconv.Itoa(media.Val(video.DvProfile)),
+		"dv_level=" + strconv.Itoa(media.Val(video.DvLevel)),
+		"dv_bl_signal_compatibility_id=" + strconv.Itoa(media.Val(video.DvBlSignalCompatibilityID)),
+	} {
+		if !strings.Contains(string(probed), want+"\n") {
+			t.Errorf("the copy lacks %s:\n%s", want, probed)
+		}
+	}
+	text := playback.Master(playback.Spec{Copy: true, Width: 640, Height: 360, VideoBitrate: 4_000_000, AudioBitrate: 128_000}, source, "q")
+	first := strings.Split(strings.SplitN(text, "#EXT-X-STREAM-INF:", 2)[1], "\n")[0]
+	if !regexp.MustCompile(`SUPPLEMENTAL-CODECS="dav1\.10\.\d+/db1p"`).MatchString(first) {
+		t.Errorf("master: %s", first)
+	}
+}
