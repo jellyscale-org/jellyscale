@@ -3,12 +3,13 @@
 -- the report (api).
 --
 -- incident_used_ms is the time the viewer has waited on refusals since the
--- playback last played on healthily; NULL for none.
+-- playback last played on healthily, each refused ask charged the whole hold it
+-- was answered after; NULL for none.
 --
--- incident_at is the clock of the latest refusal charged. A report finds the
--- incident open while it is recent, and spares the playback the end a fall behind
--- would give it meanwhile. NULL for a playback no refusal charged, and once the
--- playback has played on healthily for a recovery window.
+-- incident_at is when the latest wait charged ends. A report finds the incident
+-- open until a report interval after it, and spares the playback the end a fall
+-- behind would give it meanwhile. NULL for a playback no refusal charged, and
+-- once the playback has played on healthily for a recovery window.
 --
 -- healthy_since is the clock of the first healthy report after the latest
 -- refusal: the viewer played on at real time, with no pause, seek or rebuffer in

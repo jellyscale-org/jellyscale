@@ -4,9 +4,13 @@ package playback_test
 
 import (
 	"net/http"
+	"net/http/httputil"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"jellyscale/internal/testenv/servertest"
 )
 
 // A machine that is gone for a while does not end a playback. What no machine
@@ -48,8 +52,10 @@ func TestASegmentNoMachineMakesYetIsWaitedOutAndMadeWhenAMachineReturns(t *testi
 
 // What a playback has spent of its recovery budget is on its row, so the
 // replica that finds the budget spent ends it wherever the earlier refusals were
-// answered. The end keeps the viewer's place, and says what to do.
-func TestAPlaybackWhoseRecoveryBudgetIsSpentEndsAtTheNextRefusalAndKeepsItsPlace(t *testing.T) {
+// answered. A refusal whose hold the budget cannot pay ends the playback at once,
+// as the viewer's place it keeps, and says what to do.
+// Seam: the budget is 5 s and the hold 1 s, and the incident has spent half a hold less than the budget.
+func TestAPlaybackWhoseRecoveryBudgetCannotPayTheNextHoldEndsAtOnceAndKeepsItsPlace(t *testing.T) {
 	const budget = 5 * time.Second
 	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": surround(t, ".mkv", "maroon", 150)},
 		withOptions(rigOptions{segmentHold: time.Second, queueTimeout: 200 * time.Millisecond, recovery: budget}))
@@ -63,15 +69,63 @@ func TestAPlaybackWhoseRecoveryBudgetIsSpentEndsAtTheNextRefusalAndKeepsItsPlace
 	}
 	deploy.worker.Kill()
 	deploy.sql(`UPDATE playbacks SET incident_used_ms = $2, incident_at = clock_timestamp() WHERE id = $1::uuid`,
-		playing.ID, budget.Milliseconds())
+		playing.ID, (budget - time.Second/2).Milliseconds())
 	last := names[len(names)-1]
-	wantRefused(t, "a segment no machine makes, the budget spent", deploy.segment(playing, last), http.StatusGone, "playback-ended", "play-again")
+	wantRefused(t, "a segment no machine makes, the budget unable to pay the hold", fetch(t, deploy.base, playing.in(last), nil), http.StatusGone, "playback-ended", "play-again")
 	wantRefused(t, "the report", deploy.report(deploy.credential, playing.ID, 30_000), http.StatusGone, "conversion-stopped", "play-again")
 	if kept := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NOT NULL AND position_ms = 30000`, playing.ID); kept != 1 {
 		t.Errorf("the playback did not end at the viewer's place")
 	}
 	if logs := deploy.logs(); strings.Count(logs, `"event":"exhausted"`) != 1 || !strings.Contains(logs, `"cause":"no worker took its job"`) {
 		t.Errorf("the log does not tell once that the budget was spent for no worker taking the job:\n%s", logs)
+	}
+}
+
+// A made location that fails at once keeps a viewer waiting for the whole hold, and
+// that wait is what the playback is charged however soon the refusal came: stalls
+// a report interval apart or more, which a playback may have between its healthy
+// windows, add up to what the viewer waited, and the ask whose hold the budget
+// cannot pay ends the playback at its place.
+// Seam: the made location answers 403 once everything is made, which the object
+// store's client does not retry, so every refusal comes at once; the hold is 1 s and
+// the budget 5 s; an earlier incident is moved back in the row.
+func TestAMadeLocationThatFailsAtOnceChargesTheWholeHoldAndEndsWhereNoBudgetIsLeft(t *testing.T) {
+	var failing atomic.Bool
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mp4": sdr360(t, "navy", 40)},
+		withMadeS3Handler(t, func(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
+			if failing.Load() {
+				http.Error(w, "made location refuses", http.StatusForbidden)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}),
+		withOptions(rigOptions{segmentHold: time.Second, recovery: 5 * time.Second}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Long Tide"), "device": mp4Browser()})
+	names := deploy.segmentNames(playing)
+	deploy.whole(playing)
+	servertest.WaitUntil(t, "every job done, so none is left to fail with the location", func() bool {
+		return deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state IN ('queued', 'running')`) == 0
+	})
+	if got := deploy.report(deploy.credential, playing.ID, 8_000); got.status != http.StatusNoContent {
+		t.Fatalf("the report: %d %s", got.status, got.body)
+	}
+	failing.Store(true)
+
+	// An incident that spent 3.5 s long ago is over: this refusal begins another, and is charged the 1 s it held the viewer.
+	deploy.sql(`UPDATE playbacks SET incident_used_ms = 3500, incident_at = clock_timestamp() - interval '30 seconds' WHERE id = $1::uuid`, playing.ID)
+	wantRefused(t, "a segment the made location fails at once", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusServiceUnavailable, "unavailable", "retry")
+	if charged := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL AND incident_used_ms = 4500`, playing.ID); charged != 1 {
+		t.Errorf("the refusal was not charged its whole hold: 3.5 s and 1 s make 4.5 s")
+	}
+
+	// The incident just charged is open, and the next hold of 1 s is more than the budget has left.
+	deploy.sql(`UPDATE playbacks SET incident_used_ms = 4500, incident_at = clock_timestamp() WHERE id = $1::uuid`, playing.ID)
+	wantRefused(t, "a segment the made location keeps failing", fetch(t, deploy.base, playing.in(names[1]), nil), http.StatusGone, "playback-ended", "play-again")
+	if kept := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NOT NULL AND ended_because = 'conversion-stopped' AND position_ms = 8000`, playing.ID); kept != 1 {
+		t.Errorf("the playback did not end at the viewer's place for the conversion having stopped")
+	}
+	if logs := deploy.logs(); strings.Count(logs, `"event":"started"`) != 1 || strings.Count(logs, `"event":"exhausted"`) != 1 || !strings.Contains(logs, `"cause":"the made location kept failing"`) {
+		t.Errorf("the log does not tell once that an incident began and once that the budget was spent for the made location failing:\n%s", logs)
 	}
 }
 

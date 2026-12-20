@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -14,75 +15,118 @@ import (
 
 // clockAt is the clock in seconds of a playback that began at a fixed instant.
 func clockAt(seconds float64) time.Time {
-	return time.Unix(1_000, 0).Add(time.Duration(seconds * float64(time.Second)))
+	return time.Unix(1_000, 0).Add(time.Duration(math.Round(seconds*1000)) * time.Millisecond)
 }
 
 const (
 	testBudget = 20 * time.Second
-	testGap    = 17 * time.Second
+	testHold   = 7 * time.Second
 )
 
-// A refusal charges what the viewer waited for it, then the time since the
-// refusal before while the viewer kept asking, and the one that finds the
-// budget used is the one that ends the playback.
-func TestRefusalsSpendTheBudgetByTheTimeTheViewerWaited(t *testing.T) {
+// refused charges an ask refused at the clock, which waited so long and is held
+// the rest of its hold.
+func refused(row incident, clock float64, waited time.Duration) (incident, bool, bool) {
+	return row.refuse(clockAt(clock), waited, testHold-waited, testBudget)
+}
+
+// A refusal charges the wait the viewer is given, the whole hold its ask is
+// answered after, however soon the refusal came. The next, while the viewer keeps
+// asking, charges the time since that wait ended, the retry included. The ask whose
+// wait the budget cannot pay is not given it: it ends the playback, charged what
+// the viewer has waited so far.
+func TestRefusalsSpendTheBudgetByTheWaitTheViewerIsGiven(t *testing.T) {
 	var row incident
 	for _, each := range []struct {
 		name         string
 		clock        float64
-		waited       time.Duration
 		used         time.Duration
 		began, spent bool
 	}{
-		{"the first refusal charges the wait that ended in it", 6, 6 * time.Second, 6 * time.Second, true, false},
-		{"the next charges the time since the one before, retry included", 14, 6 * time.Second, 14 * time.Second, false, false},
-		{"the one that finds the budget used is spent", 22, 6 * time.Second, 22 * time.Second, false, true},
+		{"a refusal at once charges its whole hold", 0.005, 7 * time.Second, true, false},
+		{"the next charges the retry and its hold", 8.005, 15 * time.Second, false, false},
+		{"the one whose hold the budget cannot pay is charged what was waited", 16.005, 16*time.Second + 5*time.Millisecond, false, true},
 	} {
 		var began, spent bool
-		row, began, spent = row.refuse(clockAt(each.clock), each.waited, testGap, testBudget)
+		row, began, spent = refused(row, each.clock, 5*time.Millisecond)
 		if row.used != each.used || began != each.began || spent != each.spent {
 			t.Errorf("%s: used %v began %v spent %v, want %v %v %v", each.name, row.used, began, spent, each.used, each.began, each.spent)
 		}
 	}
 }
 
-// Time that passed with nobody asking, a pause or a stall long recovered, is
-// no recovery: the next refusal begins an incident and charges its own wait.
-func TestARefusalLongAfterTheLastChargesOnlyItsOwnWait(t *testing.T) {
-	row, _, _ := incident{}.refuse(clockAt(6), 6*time.Second, testGap, testBudget)
-	row, began, spent := row.refuse(clockAt(600), 6*time.Second, testGap, testBudget)
-	if row.used != 12*time.Second || !began || spent {
-		t.Errorf("used %v began %v spent %v, want 12s true false", row.used, began, spent)
+// Refusals a report interval or more apart are each an incident that begins, and
+// each charges its whole hold, so stalls spread over a playback add up to what the
+// viewer waited and not to the few milliseconds the server took to refuse them.
+func TestRefusalsFarApartEachChargeTheirWholeHold(t *testing.T) {
+	var row incident
+	for _, each := range []struct {
+		clock float64
+		used  time.Duration
+		spent bool
+	}{
+		{0, 7 * time.Second, false},
+		{25, 14 * time.Second, false},
+		{50, 14 * time.Second, true}, // A third hold of 7 s is more than the budget has left; the ask waited none of it.
+	} {
+		var began, spent bool
+		row, began, spent = refused(row, each.clock, 0)
+		if row.used != each.used || !began || spent != each.spent {
+			t.Errorf("a refusal at %vs: used %v began %v spent %v, want %v true %v", each.clock, row.used, began, spent, each.used, each.spent)
+		}
+	}
+}
+
+// An ask refused after its hold ran out is held no longer, and charges the hold it
+// waited.
+func TestARefusalAfterItsHoldRanOutChargesTheHold(t *testing.T) {
+	row, _, spent := refused(incident{}, 9, testHold)
+	if row.used != testHold || spent {
+		t.Errorf("used %v spent %v, want %v false", row.used, spent, testHold)
 	}
 }
 
 // The picture and the sound of a playback are asked for side by side: a second
-// refusal an instant after the first is the same wait, charged once.
+// refusal an instant after the first is the same wait, charged for the little of
+// it that is later.
 func TestRefusalsAtTheSameTimeAreChargedOnce(t *testing.T) {
-	row, _, _ := incident{}.refuse(clockAt(6), 6*time.Second, testGap, testBudget)
-	row, began, _ := row.refuse(clockAt(6.2), 6*time.Second, testGap, testBudget)
-	if row.used != 6200*time.Millisecond || began {
-		t.Errorf("used %v began %v, want 6.2s false", row.used, began)
+	row, _, _ := refused(incident{}, 0, 0)
+	row, began, spent := refused(row, 0.2, 0)
+	if row.used != 7200*time.Millisecond || began || spent {
+		t.Errorf("used %v began %v spent %v, want 7.2s false false", row.used, began, spent)
+	}
+	if want := clockAt(7.2); !row.at.Equal(want) {
+		t.Errorf("the wait ends at %v, want %v", row.at, want)
 	}
 }
 
-// An incident is open while the viewer's asks keep being refused within the gap.
-func TestAnIncidentIsOpenForTheGapAfterItsLastRefusal(t *testing.T) {
-	row, _, _ := incident{}.refuse(clockAt(6), 6*time.Second, testGap, testBudget)
+// An ask refused while an earlier wait still holds the viewer longer cannot end it sooner.
+func TestARefusalNeverShortensTheWaitBefore(t *testing.T) {
+	row, _, _ := refused(incident{}, 0, 0)
+	row, _, _ = row.refuse(clockAt(1), 6*time.Second, time.Second, testBudget)
+	if want := clockAt(7); !row.at.Equal(want) || row.used != testHold {
+		t.Errorf("the wait ends at %v after %v charged, want %v after %v", row.at, row.used, want, testHold)
+	}
+}
+
+// An incident is open while the viewer's wait lasts and a report interval after
+// it, for the player's next ask to come.
+func TestAnIncidentIsOpenForAReportIntervalAfterItsLastWait(t *testing.T) {
+	row, _, _ := refused(incident{}, 0, 0)
 	for _, each := range []struct {
 		name  string
 		clock float64
 		open  bool
 	}{
-		{"just refused", 6, true},
-		{"at the gap", 6 + testGap.Seconds(), true},
-		{"past the gap", 6 + testGap.Seconds() + 0.001, false},
+		{"just refused", 0, true},
+		{"as the wait ends", 7, true},
+		{"at the report interval after it", 7 + ReportEvery.Seconds(), true},
+		{"past it", 7 + ReportEvery.Seconds() + 0.001, false},
 	} {
-		if got := row.open(clockAt(each.clock), testGap); got != each.open {
+		if got := row.open(clockAt(each.clock)); got != each.open {
 			t.Errorf("%s: open %v, want %v", each.name, got, each.open)
 		}
 	}
-	if (incident{}).open(clockAt(6), testGap) {
+	if (incident{}).open(clockAt(6)) {
 		t.Error("a playback never refused has an incident open")
 	}
 }
@@ -114,7 +158,7 @@ func TestAReportIntervalIsHealthyOnlyWhenTheViewerPlayedOnAtRealTime(t *testing.
 // A refusal ends the healthy stretch: film that is refused is not healthy.
 func TestARefusalBreaksTheHealthyStretch(t *testing.T) {
 	row := incident{healthy: clockAt(1)}
-	row, _, _ = row.refuse(clockAt(6), 6*time.Second, testGap, testBudget)
+	row, _, _ = refused(row, 6, 0)
 	if !row.healthy.IsZero() {
 		t.Errorf("a refusal left the stretch begun at %v", row.healthy)
 	}

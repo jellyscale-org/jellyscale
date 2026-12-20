@@ -199,7 +199,7 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		// A playback that waits out an incident is judged as a paused one: film that
 		// is not made while no machine answers is the incident's, and the budget, not
 		// the fall behind, says how long it is waited for.
-		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused || incidentNow.open(clock, service.gap()), clock, spanBefore.span())
+		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused || incidentNow.open(clock), clock, spanBefore.span())
 		sample.held = held
 		switch {
 		case fellBehind && decision == joinCheck:
