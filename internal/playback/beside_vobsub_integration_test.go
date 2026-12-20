@@ -77,7 +77,7 @@ func TestEveryLanguageOfAVobSubPairBesideAFilmIsListedAndAnswered(t *testing.T) 
 
 			var got struct {
 				ID        string
-				Subtitles []trackDelivery
+				Subtitles []answeredTrack
 			}
 			deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": titleID, "device": phone()}), http.StatusCreated, &got)
 			defer deploy.end(deploy.credential, got.ID)

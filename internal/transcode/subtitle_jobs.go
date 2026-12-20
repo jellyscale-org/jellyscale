@@ -131,14 +131,29 @@ func FetchSubtitle(ctx context.Context, pool *pgxpool.Pool, hub *Hub, assets sto
 }
 
 // OpenWebVTT opens the pinned copy's text track, using the existing shared
-// extraction pass on a cache miss. The send can outlive the wait for the job.
+// extraction pass on a cache miss. A text subtitle file beside the film is
+// opened from the job of its own, which reads that file and never the film. The
+// send can outlive the wait for the job.
 func (jobs *Jobs) OpenWebVTT(waiting, sending context.Context, titleID, copyID, token string, index int) (io.ReadCloser, error) {
 	sources := library.Sources{Pool: jobs.Pool, Made: jobs.SegmentsURI}
 	source, found, err := sources.Source(waiting, titleID, copyID)
 	if err != nil {
 		return nil, err
 	}
-	if !found || source.ETag != token || !slices.Contains(subtitles.TextTracks(source), index) {
+	if !found || source.ETag != token {
+		return nil, ErrUnreadable
+	}
+	if file, beside := subtitles.External(source, index); beside {
+		if !file.IsTextSubtitleStream {
+			return nil, ErrUnreadable
+		}
+		track, err := FetchSubtitle(waiting, jobs.Pool, jobs.Hub, jobs.Segments, titleID, source, index)
+		if err != nil {
+			return nil, err
+		}
+		return io.NopCloser(strings.NewReader(track.VTT)), nil
+	}
+	if !slices.Contains(subtitles.TextTracks(source), index) {
 		return nil, ErrUnreadable
 	}
 	key := subtitles.WebVTTKey(source, index)

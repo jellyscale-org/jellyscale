@@ -38,7 +38,7 @@ A check queues a scan when only a scan can settle what it found: a film replaced
 
 A file in the video's folder, named as the video and then any dot-separated words, belongs to it:
 
-- **Subtitles:** `.srt`, `.ass`, `.ssa`, `.vtt`, `.sup`, and `.idx` with its `.sub`. The name gives the language, `forced`, `default`, `sdh`, `cc` or `hi` (for the hard of hearing) and `commentary`; other words are the title. An `.idx` gives a track for each language it names. Only the first of them can be played for now.
+- **Subtitles:** `.srt`, `.ass`, `.ssa`, `.vtt`, `.sup`, and `.idx` with its `.sub`. The name gives the language, `forced`, `default`, `sdh`, `cc` or `hi` (for the hard of hearing) and `commentary`; other words are the title. An `.idx` gives a track for each language it names. The text files can be played; `.sup` and `.idx` are listed, and can't be played yet.
 - **Sound:** `.mka`, `.ac3`, `.eac3`, `.dts`, `.thd`, `.aac`, `.m4a`, `.flac`. What the file says of itself wins, and its name fills the rest. These are listed but can't be played yet.
 
 At most 128 files are used for a video, and 32 languages of an `.idx`; the report says what is left out. A file added or changed is picked up by a scan. A changed one is checked without one. A file that is not what its name says is reported, and costs the film nothing.

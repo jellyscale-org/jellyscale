@@ -93,6 +93,29 @@ func TestAPickedTextSubtitleFileBesideTheFilmIsDeliveredAsWebVTTFromTheCopyThatH
 	}
 }
 
+// The copy a version is played from is one of its own: the search for the copy
+// that has a picked file beside the film never reaches the copy of another
+// version, whether or not a track is picked.
+func TestAVersionIsNeverPlayedFromACopyOfAnotherVersion(t *testing.T) {
+	request, version, copy := besideFixture()
+	another := withoutFiles(copy)
+	another.ID, another.VersionID = "another", "another version"
+	for _, test := range []struct {
+		name string
+		pick *string
+	}{
+		{"no track picked", nil},
+		{"a subtitle in the film picked", media.Ptr("list.1")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request.SubtitleTrackID = test.pick
+			if each := assess(request, version, []collection.Copy{another, copy}); each.refusal != "" || each.copy.ID != "copy" {
+				t.Errorf("the film is refused as %q and played from copy %q, want no refusal and copy", each.refusal, each.copy.ID)
+			}
+		})
+	}
+}
+
 // Only a text subtitle file that was read can be picked from beside the film:
 // of the rest, nothing is played in its place.
 func TestAPickOfAnyOtherTrackBesideTheFilmIsRefusedAndNothingIsPlayedInItsPlace(t *testing.T) {
@@ -159,6 +182,8 @@ func TestAPlanOfATextSubtitleFileBesideTheFilmIsOfARevisionOlderBuildsWaitOn(t *
 	beside.picks.subtitle = collection.Track{ID: "text.0", Kind: "subtitle", Beside: true}
 	hdr1080 := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", spec.PQ)
 	hdr4K := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(3840, 2160, 13, "hevc", "av1", spec.PQ)
+	preparedHDR4K := hdr4K
+	preparedHDR4K.Prepared = true
 	reencoded := func(each candidate, made spec.Spec) candidate {
 		each.conversion = &conversion{made: made, reencoded: true}
 		return each
@@ -171,9 +196,10 @@ func TestAPlanOfATextSubtitleFileBesideTheFilmIsOfARevisionOlderBuildsWaitOn(t *
 		want    int
 	}{
 		{"in the file", inFile, Started{Delivery: "file"}, 3},
-		{"beside the film", beside, Started{Delivery: "file"}, 6},
-		{"beside the film, with a picture re-encoded in HDR to 1080p", reencoded(beside, hdr1080), Started{Delivery: "hls"}, 6},
-		{"beside the film, with a picture re-encoded in HDR above 1080p", reencoded(beside, hdr4K), Started{Delivery: "hls"}, 6},
+		{"beside the film", beside, Started{Delivery: "file"}, 7},
+		{"beside the film, with a picture re-encoded in HDR to 1080p", reencoded(beside, hdr1080), Started{Delivery: "hls"}, 7},
+		{"beside the film, with a picture re-encoded in HDR above 1080p", reencoded(beside, hdr4K), Started{Delivery: "hls"}, 7},
+		{"beside the film, with a picture prepared in HDR", reencoded(beside, preparedHDR4K), Started{Delivery: "hls"}, 7},
 		{"in the file, with a picture re-encoded in HDR above 1080p", reencoded(inFile, hdr4K), Started{Delivery: "hls"}, 5},
 	} {
 		if got := planOf(test.each, test.started).Revision; got != test.want {

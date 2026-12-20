@@ -248,10 +248,10 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	if cappedHDR.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
 		t.Errorf("capped HDR rendition = %v", cappedHDR.Rendition)
 	}
-	// A stored plan at revision 7 (> planRevision 6) answers 503 WaitAgain on OpenLink.
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '7'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
+	// A stored plan at revision 8 (> planRevision 7) answers 503 WaitAgain on OpenLink.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '8'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
 	if got := fetch(t, deploy.base, cappedHDR.Link, nil); got.status != http.StatusServiceUnavailable {
-		t.Errorf("fetching revision 7 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+		t.Errorf("fetching revision 8 plan = %d %s, want 503 WaitAgain", got.status, got.body)
 	}
 	deploy.end(deploy.credential, cappedHDR.ID)
 }
@@ -1151,7 +1151,7 @@ func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
 // budgets without hardcoded CPU cutoffs, keep explicit >1080p picks strict,
 // honour 4 bpp/s caps at 4K (41,712,000) and 1440p (18,672,000), stay truthful
 // machines-busy when a capable worker is occupied, and write plan revision 5
-// only for >1080p HDR plans (rejecting revision 6 with 503 WaitAgain).
+// only for >1080p HDR plans (rejecting revision 8 with 503 WaitAgain).
 func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 	fourKDevice := hlsHDRDevice(
 		capVideo("av1", []string{"main"}, 13, 3840, 2160, "hdr10"),
@@ -1203,9 +1203,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		!strings.Contains(string(master.body), "VIDEO-RANGE=PQ") || !strings.Contains(string(master.body), "RESOLUTION=3840x2160") {
 		t.Errorf("4K master playlist = %d %s", master.status, master.body)
 	}
-	big.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '7'::jsonb) WHERE id = $1::uuid`, auto4K.ID)
+	big.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '8'::jsonb) WHERE id = $1::uuid`, auto4K.ID)
 	if got := fetch(t, big.base, auto4K.Link, nil); got.status != http.StatusServiceUnavailable {
-		t.Errorf("fetching revision 7 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+		t.Errorf("fetching revision 8 plan = %d %s, want 503 WaitAgain", got.status, got.body)
 	}
 	big.end(big.credential, auto4K.ID)
 
@@ -1364,7 +1364,7 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 // viewer plays a 4K HDR film, its 4K HEVC prepared rendition is created on
 // demand and promoted; once ready, a dual-codec (AV1+HEVC) device's automatic
 // Play reuses that ready 4K HEVC prepared rendition offline (without duplicating
-// a second 4K AV1 variant), writes plan revision 6 (rejecting revision 7 with
+// a second 4K AV1 variant), writes plan revision 6 (rejecting revision 8 with
 // 503 WaitAgain), serves explicit HEVC picks and fitting data caps offline
 // while keeping explicit AV1 picks 100% strict, refuses expired automatic and
 // explicit Play truthfully offline, and clears the tombstone + completes in the
@@ -1479,10 +1479,10 @@ func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.
 	if got := probed(t, whole, "v:0", "stream=codec_name,width,height,pix_fmt,color_transfer"); got != "hevc,3840,2160,yuv420p10le,smpte2084" {
 		t.Errorf("delivered prepared 4K HDR stream = %q, want hevc,3840,2160,yuv420p10le,smpte2084", got)
 	}
-	// Revision 6 reads cleanly (just proved by deploy.whole); revision 7 answers 503 WaitAgain.
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '7'::jsonb) WHERE id = $1::uuid`, auto.ID)
+	// Revision 6 reads cleanly (just proved by deploy.whole); revision 8 answers 503 WaitAgain.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '8'::jsonb) WHERE id = $1::uuid`, auto.ID)
 	if got := fetch(t, deploy.base, auto.Link, nil); got.status != http.StatusServiceUnavailable {
-		t.Errorf("fetching revision 7 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+		t.Errorf("fetching revision 8 plan = %d %s, want 503 WaitAgain", got.status, got.body)
 	}
 	deploy.end(deploy.credential, auto.ID)
 

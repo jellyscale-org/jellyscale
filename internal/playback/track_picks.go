@@ -198,13 +198,27 @@ func copyTrack(copy collection.Copy, pick collection.Track) (media.Track, bool) 
 	if pick.ID == "" {
 		return media.Track{}, true
 	}
+	if pick.Beside {
+		// A file beside the film has a list of its own; only a text subtitle in one
+		// is delivered.
+		return copy.Besides.TextTrack(pick.ID)
+	}
 	list, ordinal, split := strings.Cut(pick.ID, ".")
 	index, err := strconv.Atoi(ordinal)
-	if pick.Beside || !split || list != copy.TrackList || err != nil || index < 0 || index >= len(copy.Reading.Tracks) {
+	if !split || list != copy.TrackList || err != nil || index < 0 || index >= len(copy.Reading.Tracks) {
 		return media.Track{}, false
 	}
 	track := copy.Reading.Tracks[index]
 	return track, track.Kind == pick.Kind && !track.Beside
+}
+
+// copyHolding is the place of the earliest copy of a version that is there and
+// has every track picked, -1 when none has. A file beside the film is beside one
+// copy of it, so a pick of one plays from that copy, whichever comes first.
+func copyHolding(copies []collection.Copy, versionID string, picks trackPicks) int {
+	return slices.IndexFunc(copies, func(found collection.Copy) bool {
+		return found.VersionID == versionID && !found.Held && picks.bind(found)
+	})
 }
 
 func (picks trackPicks) sound(version collection.Version) (collection.Track, bool) {

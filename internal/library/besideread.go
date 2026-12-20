@@ -3,6 +3,7 @@ package library
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -81,7 +82,8 @@ func readBesideSup(ctx context.Context, films store.Store, video string, beside 
 }
 
 // readBesidePair gives a track for each "id:" line of a VobSub index, with that
-// language and its place in the pair.
+// language, or the one in the file's name when the index leaves it out, and its
+// place in the pair.
 func readBesidePair(ctx context.Context, films store.Store, video string, beside Beside) (BesideTracks, error) {
 	if beside.File.Size > maxIndexFile {
 		return BesideTracks{}, &Limit{What: "bytes"}
@@ -104,9 +106,9 @@ func readBesidePair(ctx context.Context, films store.Store, video string, beside
 			width, _ = strconv.Atoi(size[1])
 			height, _ = strconv.Atoi(size[2])
 		}
-		language := indexLanguage.FindStringSubmatch(line)
+		id, isTrack := strings.CutPrefix(line, "id:")
 		switch {
-		case language == nil:
+		case !isTrack:
 		case len(found.Tracks) == maxPairLanguages:
 			found.Limits = []string{"languages"}
 		default:
@@ -114,7 +116,9 @@ func readBesidePair(ctx context.Context, films store.Store, video string, beside
 			track.Image = true
 			track.PairPosition = len(found.Tracks)
 			track.Index = track.PairPosition
-			track.Language = NormalizeLanguage(language[1])
+			// What the index says of a language wins, and the name fills the rest.
+			language, _, _ := strings.Cut(id, ",")
+			track.Language = cmp.Or(NormalizeLanguage(language), track.Language)
 			found.Tracks = append(found.Tracks, track)
 		}
 	}

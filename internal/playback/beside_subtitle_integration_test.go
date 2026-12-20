@@ -14,8 +14,8 @@ import (
 	"jellyscale/internal/testenv"
 )
 
-// trackDelivery is one track's place in a Play answer.
-type trackDelivery struct {
+// answeredTrack is one track's place in a Play answer.
+type answeredTrack struct {
 	TrackID   string  `json:"trackId"`
 	Delivery  string  `json:"delivery"`
 	Link      string  `json:"link"`
@@ -84,7 +84,7 @@ func TestPlayDeliversAPickedSubtitleFileBesideTheFilmAsWebVTTAndLeavesTheFilmAsI
 			var got struct {
 				converted
 				SelectedSubtitleTrackID string
-				Subtitles               []trackDelivery
+				Subtitles               []answeredTrack
 				How                     struct {
 					Picture map[string]any
 					Sound   map[string]any
@@ -122,7 +122,7 @@ func TestPlayDeliversAPickedSubtitleFileBesideTheFilmAsWebVTTAndLeavesTheFilmAsI
 			text := fetch(t, deploy.base, got.in("subtitles/selected.vtt"), nil)
 			body := string(text.body)
 			if text.status != http.StatusOK || text.header.Get("Content-Type") != "text/vtt" || !utf8.Valid(text.body) ||
-				!strings.HasPrefix(body, "WEBVTT") || !strings.Contains(body, "00:00:00.100 --> 00:00:01.500") || !strings.Contains(body, test.cue) {
+				!strings.HasPrefix(body, "WEBVTT") || !strings.Contains(body, "00:00.100 --> 00:01.500") || !strings.Contains(body, test.cue) {
 				t.Errorf("the subtitle: %d %v %q", text.status, text.header, text.body)
 			}
 			if ended := deploy.end(deploy.credential, got.ID); ended.status != http.StatusNoContent {
