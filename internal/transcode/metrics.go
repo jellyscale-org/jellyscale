@@ -40,7 +40,7 @@ var (
 		Help: "Streams sent with their picture as it is that went on as an encode of the same codec, their film's keyframe index having proved wrong; one per stream."})
 	conversionStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_conversion_stalls_total",
-		Help: "Re-encodes that made no segment for the stall limit while their worker lived: counted when the stall is the film's own, which refuses it after three at one place."}, []string{"counted"})
+		Help: "Re-encodes that made no segment for the stall limit while their worker lived. counted=true: the stall is the film's own, and three at one place refuse it. counted=false: it is the worker's, and the viewer who waited gets a fresh job."}, []string{"counted"})
 	checkOpens = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_transcode_check_opens_total",
 		Help: "Made-store Stat checks made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
