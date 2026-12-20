@@ -404,3 +404,45 @@ func TestASegmentStoredWhileTheViewerSettlesReplacesNoJob(t *testing.T) {
 		t.Errorf("the viewer has %d jobs and its job is %s, want that one job, running", jobs, state)
 	}
 }
+
+// Postgres going away as a request settles does not fail it: each of its two reads is made again when Postgres is
+// back, as every other read a request waiting for a segment makes is, and the viewer's job is replaced as if it had not.
+func TestASeekSettlesThroughPostgresGoingAway(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		statement string
+		whileWait bool // The cut is for the read after the wait, so it is armed once the wait has begun.
+	}{
+		{"as it checks for a job to replace", "owner = $4 AND NOT reserved", false},
+		{"as it reads where the viewer is", "SELECT COALESCE((SELECT segment FROM transcode_viewers", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newStack(t, 0)
+			timers := newSettleTimers()
+			st.jobs.QueueTimeout = time.Hour // No worker takes the viewer's job, and it stays live while the viewer seeks.
+			st.jobs.NewTimer = timers.newTimer
+			s := &seeker{r: st.r, j: st.jobs, timers: timers}
+			s.runningJob(t, psid(0), 530)
+
+			var cut <-chan struct{}
+			if !tc.whileWait {
+				cut = st.replica.SeverOn(tc.statement)
+			}
+			a := s.ask(t, psid(0), 512)
+			fire := s.settling(t, a)
+			if tc.whileWait {
+				cut = st.replica.SeverOn(tc.statement)
+			}
+			fire <- time.Now()
+			waitFor(t, "a job at the segment the viewer landed on", 30*time.Second, func() bool { return a.over() || s.jobsAt(t, psid(0), 512) == 1 })
+			if a.over() {
+				t.Fatalf("the request ended with %v when Postgres went away, want it to go on and start a job at 512", a.err)
+			}
+			select {
+			case <-cut:
+			default:
+				t.Fatal("the proxy never saw the statement it was armed for, so Postgres was never away")
+			}
+		})
+	}
+}
