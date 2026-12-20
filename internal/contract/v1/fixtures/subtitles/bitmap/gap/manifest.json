@@ -1,0 +1,12 @@
+{
+  "canvas": {"width":1280,"height":720},
+  "windowMs": 300000,
+  "windowCount": 3,
+  "complete": true,
+  "readyWindows": [0,1,2],
+  "forced": false,
+  "cues": [
+    {"startMs":2000,"endMs":4500,"window":0,"forced":false,"objects":[{"x":531,"y":610,"width":218,"height":50,"off":0,"len":436}]},
+    {"startMs":610000,"endMs":612500,"window":2,"forced":false,"objects":[{"x":531,"y":610,"width":218,"height":50,"off":0,"len":428}]}
+  ]
+}

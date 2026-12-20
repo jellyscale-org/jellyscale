@@ -35,7 +35,9 @@ type fixtureCase struct {
 		PositionMs int64  `json:"positionMs"`
 		CueClockMs int64  `json:"cueClockMs"`
 	} `json:"clock"`
-	Note string `json:"note"`
+	// ClockBasis says what a clock row that names a player stands on.
+	ClockBasis string `json:"clockBasis"`
+	Note       string `json:"note"`
 }
 
 func subtitleCases(t *testing.T) []fixtureCase {
@@ -81,7 +83,11 @@ func TestSubtitleAnswersAreWhatTheServerWrites(t *testing.T) {
 
 // The gate: an app that sent no device.subtitles is answered as it always was, a
 // link only on the track it picked and only as WebVTT, and one that listed
-// bitmap-cues-png gets a picture track as bitmap cues at its own manifest.
+// bitmap-cues-png gets a picture track as bitmap cues at its own manifest. Only
+// the picked track is ever WebVTT, so an app built before bitmap cues, which
+// fetches every WebVTT link it is given, fetches the picked track's and nothing
+// else. The offers (undeclared-none and offers-no-pick) are that rule with
+// nothing picked.
 func TestSubtitleAnswersFollowTheGate(t *testing.T) {
 	for _, c := range subtitleCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
@@ -106,11 +112,20 @@ func TestSubtitleAnswersFollowTheGate(t *testing.T) {
 				if cues && !strings.HasSuffix(track.Link, "/subtitles/"+track.TrackID+"/bitmap/manifest.json") {
 					t.Errorf("track %s is bitmap-cues at %q", track.TrackID, track.Link)
 				}
-				if track.Delivery == "webvtt" && track.TrackID == selected && !strings.HasSuffix(track.Link, "/subtitles/selected.vtt") {
-					t.Errorf("the selected WebVTT track %s is at %q", track.TrackID, track.Link)
+				webvtt := track.Delivery == "webvtt"
+				if webvtt && track.TrackID != selected {
+					t.Errorf("track %s is webvtt without being picked: an app built before bitmap cues would fetch it", track.TrackID)
 				}
-				if (track.Link != "") != (cues || track.Delivery == "webvtt") {
+				if webvtt && !strings.HasSuffix(track.Link, "/subtitles/selected.vtt") {
+					t.Errorf("the WebVTT track %s is at %q", track.TrackID, track.Link)
+				}
+				if (track.Link != "") != (cues || webvtt) {
 					t.Errorf("track %s is %s with link %q: a link goes with webvtt and bitmap-cues only", track.TrackID, track.Delivery, track.Link)
+				}
+				// A track the player does not pick from the file has no place in it.
+				placed := track.FileOrder != nil
+				if placed && (answer.Delivery == "hls" || webvtt || cues) || !placed && answer.Delivery == "file" && track.Delivery == "in-file" {
+					t.Errorf("track %s is %s in a %s answer, and has a fileOrder: %v", track.TrackID, track.Delivery, answer.Delivery, placed)
 				}
 				switch {
 				case track.Link == "":
@@ -119,7 +134,7 @@ func TestSubtitleAnswersFollowTheGate(t *testing.T) {
 				default:
 					unselectedLinked = true
 				}
-				if track.TrackID == selected && track.Delivery == "webvtt" {
+				if webvtt {
 					shipped = append(shipped, track.Link)
 				}
 			}
@@ -148,6 +163,9 @@ func TestSubtitleAnswersFollowTheGate(t *testing.T) {
 			for _, row := range c.Clock {
 				if got := cueClockMs(t, answer, row.Player, row.PositionMs); got != row.CueClockMs {
 					t.Errorf("%s position %d ms is %d ms on the cue clock, cases.json says %d", row.Player, row.PositionMs, got, row.CueClockMs)
+				}
+				if row.Player != "" && c.ClockBasis == "" {
+					t.Errorf("the %s row names a player but the case does not say what it was checked on", row.Player)
 				}
 			}
 		})

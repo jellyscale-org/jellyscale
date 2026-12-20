@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -103,7 +104,7 @@ func windowPack(t *testing.T, set string, window int) []byte {
 // one after another with nothing between, and each decodes to the pixels the
 // set's expected-cues.json holds.
 func TestBitmapPacksDecodeToTheirCues(t *testing.T) {
-	for _, set := range []string{"hd", "sd", "tv-small-memory"} {
+	for _, set := range []string{"hd", "sd", "gap", "tv-small-memory"} {
 		t.Run(set, func(t *testing.T) {
 			var manifest bitmapManifest
 			readFixture(t, "bitmap/"+set+"/manifest.json", &manifest)
@@ -153,9 +154,12 @@ func TestBitmapPacksDecodeToTheirCues(t *testing.T) {
 					}
 					want := expected.Objects[seen]
 					seen++
-					hash, opaque := pixelsOf(t, pack[object.Off:object.Off+object.Len])
+					hash, opaque, partial := pixelsOf(t, pack[object.Off:object.Off+object.Len])
 					if want.Cue != index || want.Object != position || want.Width != object.Width || want.Height != object.Height || want.PixelsSha256 != hash || want.OpaquePixels != opaque {
 						t.Errorf("cue %d object %d decodes to %s with %d opaque pixels; expected-cues.json has %+v", index, position, hash, opaque, want)
+					}
+					if partial != 0 {
+						t.Errorf("cue %d object %d has %d partly transparent pixels: the cue sets hold none, png/ holds the soft edges", index, position, partial)
 					}
 				}
 			}
@@ -191,11 +195,12 @@ func TestBitmapPacksDecodeToTheirCues(t *testing.T) {
 	}
 }
 
-// pixelsOf hashes a PNG's pixels as a client draws them: not premultiplied, a
-// fully transparent pixel as 0,0,0,0 because decoders disagree about its colour.
-// A pixel between the two would be rounded differently by each platform, so the
-// fixtures hold none.
-func pixelsOf(t *testing.T, data []byte) (hash string, opaque int) {
+// pixelsOf hashes a PNG's pixels as a client draws them: not premultiplied, four
+// bytes a pixel, row by row from the top, a fully transparent pixel as 0,0,0,0
+// because decoders disagree about its colour. A platform that premultiplies
+// converts back first; the partly transparent pixels in these fixtures are pure
+// black or pure white, which come back exactly whatever the rounding.
+func pixelsOf(t *testing.T, data []byte) (hash string, opaque, partial int) {
 	t.Helper()
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -205,31 +210,39 @@ func pixelsOf(t *testing.T, data []byte) (hash string, opaque int) {
 	flat := make([]byte, 0, bounds.Dx()*bounds.Dy()*4)
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			r, g, b, a := img.At(x, y).RGBA()
-			switch a {
+			pixel := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			switch pixel.A {
 			case 0:
-				flat = append(flat, 0, 0, 0, 0)
-			case 0xffff:
-				flat = append(flat, byte(r>>8), byte(g>>8), byte(b>>8), 255)
+				pixel = color.NRGBA{}
+			case 255:
 				opaque++
 			default:
-				t.Fatalf("pixel %d,%d has alpha %d of 65535: the fixtures hold only transparent and opaque pixels", x, y, a)
+				partial++
 			}
+			flat = append(flat, pixel.R, pixel.G, pixel.B, pixel.A)
 		}
 	}
 	sum := sha256.Sum256(flat)
-	return hex.EncodeToString(sum[:]), opaque
+	return hex.EncodeToString(sum[:]), opaque, partial
 }
 
 // An app's own PNG decoder meets both shapes real extraction can produce: an
 // 8-bit indexed picture whose transparency is a tRNS chunk, and RGBA. They draw
-// the same picture.
+// the same picture, soft edges included, and png/expected.json holds the pixels
+// an app must get from either.
 func TestStandalonePNGsAreTheColourTypesTheyName(t *testing.T) {
-	hashes := map[string]string{}
+	var expected struct {
+		Width         int    `json:"width"`
+		Height        int    `json:"height"`
+		OpaquePixels  int    `json:"opaquePixels"`
+		PartialPixels int    `json:"partialPixels"`
+		PixelsSha256  string `json:"pixelsSha256"`
+	}
+	readFixture(t, "png/expected.json", &expected)
 	for _, want := range []struct {
 		file       string
 		colourType byte
-		chunks     []string
+		kinds      []string
 	}{
 		{"png/indexed-8bit.png", 3, []string{"IHDR", "PLTE", "tRNS", "IDAT", "IEND"}},
 		{"png/rgba-8bit.png", 6, []string{"IHDR", "IDAT", "IEND"}},
@@ -238,27 +251,50 @@ func TestStandalonePNGsAreTheColourTypesTheyName(t *testing.T) {
 		if data[24] != 8 || data[25] != want.colourType {
 			t.Errorf("%s has bit depth %d and colour type %d, want 8 and %d", want.file, data[24], data[25], want.colourType)
 		}
-		if chunks := chunkTypes(t, data); !slices.Equal(chunks, want.chunks) {
-			t.Errorf("%s has chunks %v, want %v", want.file, chunks, want.chunks)
+		var kinds []string
+		var alphas []byte
+		for _, chunk := range chunksOf(t, data) {
+			kinds = append(kinds, chunk.kind)
+			if chunk.kind == "tRNS" {
+				alphas = chunk.data
+			}
 		}
-		hashes[want.file], _ = pixelsOf(t, data)
-	}
-	if hashes["png/indexed-8bit.png"] != hashes["png/rgba-8bit.png"] {
-		t.Error("the indexed and the RGBA picture are not the same picture")
+		if !slices.Equal(kinds, want.kinds) {
+			t.Errorf("%s has chunks %v, want %v", want.file, kinds, want.kinds)
+		}
+		if want.colourType == 3 && !slices.ContainsFunc(alphas, func(a byte) bool { return a > 0 && a < 255 }) {
+			t.Errorf("%s: tRNS %v has no entry between fully transparent and opaque", want.file, alphas)
+		}
+		config, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s: %v", want.file, err)
+		}
+		hash, opaque, partial := pixelsOf(t, data)
+		if config.Width != expected.Width || config.Height != expected.Height || opaque != expected.OpaquePixels || partial != expected.PartialPixels || hash != expected.PixelsSha256 {
+			t.Errorf("%s is %dx%d with %d opaque and %d partly transparent pixels, %s; png/expected.json has %+v", want.file, config.Width, config.Height, opaque, partial, hash, expected)
+		}
+		if partial == 0 {
+			t.Errorf("%s has no partly transparent pixel", want.file)
+		}
 	}
 }
 
-func chunkTypes(t *testing.T, data []byte) []string {
+type pngChunk struct {
+	kind string
+	data []byte
+}
+
+func chunksOf(t *testing.T, data []byte) (chunks []pngChunk) {
 	t.Helper()
-	var types []string
 	for rest := data[8:]; len(rest) > 0; {
 		if len(rest) < 12 || 12+int(binary.BigEndian.Uint32(rest)) > len(rest) {
 			t.Fatal("a PNG chunk runs past the end of the file")
 		}
-		types = append(types, string(rest[4:8]))
-		rest = rest[12+int(binary.BigEndian.Uint32(rest)):]
+		length := int(binary.BigEndian.Uint32(rest))
+		chunks = append(chunks, pngChunk{string(rest[4:8]), rest[8 : 8+length]})
+		rest = rest[12+length:]
 	}
-	return types
+	return chunks
 }
 
 // A TV keeps at most a few packs and decodes one cue at a time. The set made for
@@ -267,6 +303,8 @@ func chunkTypes(t *testing.T, data []byte) []string {
 func TestSmallMemoryFixtureOutgrowsAWindowCache(t *testing.T) {
 	var manifest bitmapManifest
 	readFixture(t, "bitmap/tv-small-memory/manifest.json", &manifest)
+	var expected expectedCues
+	readFixture(t, "bitmap/tv-small-memory/expected-cues.json", &expected)
 	if manifest.WindowCount <= 3 {
 		t.Errorf("%d windows; a cache of three packs would hold them all", manifest.WindowCount)
 	}
@@ -281,5 +319,45 @@ func TestSmallMemoryFixtureOutgrowsAWindowCache(t *testing.T) {
 		if held < 32<<20 || sent > 256<<10 {
 			t.Errorf("window %d is %d bytes sent and %d decoded, want at most 256 KiB and at least 32 MiB", window, sent, held)
 		}
+	}
+	// The pictures are a little text over a wide, empty picture: mostly transparent,
+	// as the case's note says. TestBitmapPacksDecodeToTheirCues holds the counts
+	// to the decoded pixels.
+	dense := 0
+	for _, object := range expected.Objects {
+		if object.OpaquePixels*10 > object.Width*object.Height {
+			dense++
+		}
+	}
+	if dense > 0 {
+		t.Errorf("%d of %d pictures are more than a tenth opaque", dense, len(expected.Objects))
+	}
+}
+
+// A manifest read while a window is still being read lists the cues of the
+// windows that are ready: window 0 alone, the same cues the complete manifest
+// lists for it, under the same header.
+func TestProgressiveManifestsAreTheFirstWindowOfTheCompleteOne(t *testing.T) {
+	for _, set := range []string{"hd", "sd"} {
+		t.Run(set, func(t *testing.T) {
+			var complete, progressive bitmapManifest
+			readFixture(t, "bitmap/"+set+"/manifest.json", &complete)
+			readFixture(t, "bitmap/"+set+"/manifest-progressive.json", &progressive)
+			var firstWindow []bitmapCue
+			for _, cue := range complete.Cues {
+				if cue.Window == 0 {
+					firstWindow = append(firstWindow, cue)
+				}
+			}
+			if progressive.Complete || !slices.Equal(progressive.ReadyWindows, []int{0}) {
+				t.Errorf("complete = %v, readyWindows = %v; a manifest with only window 0 read is not complete and lists [0]", progressive.Complete, progressive.ReadyWindows)
+			}
+			if progressive.Canvas != complete.Canvas || progressive.WindowMs != complete.WindowMs || progressive.WindowCount != complete.WindowCount || progressive.Forced != complete.Forced {
+				t.Errorf("the header is %+v %d %d %v; manifest.json has %+v %d %d %v", progressive.Canvas, progressive.WindowMs, progressive.WindowCount, progressive.Forced, complete.Canvas, complete.WindowMs, complete.WindowCount, complete.Forced)
+			}
+			if !reflect.DeepEqual(progressive.Cues, firstWindow) {
+				t.Errorf("the %d cues listed are not the %d of window 0 in manifest.json", len(progressive.Cues), len(firstWindow))
+			}
+		})
 	}
 }

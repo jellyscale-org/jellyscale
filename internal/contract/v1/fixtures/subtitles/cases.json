@@ -80,6 +80,7 @@
         { "player": "opens-at-0", "positionMs": 0, "cueClockMs": 0 },
         { "player": "opens-at-0", "positionMs": 120000, "cueClockMs": 120000 }
       ],
+      "clockBasis": "Chromium and Firefox playing the repository's synthetic MP4 and WebM films, whose clocks start at 0 or 2 s. Not checked on Media3, AVPlayer, Matroska files or a real film: check a player on a file whose clock starts late before relying on its row.",
       "note": "A text pick whose answer also offers both picture tracks, to switch to without a new Play. The app fetches the picked track's link, and a picture track's only when the viewer switches to it. The file's clock starts at 7500 ms: a player that opens at the file's own clock and one that counts from 0 meet the same cue clock differently."
     },
     {
@@ -95,7 +96,7 @@
       "clock": [
         { "positionMs": 299958, "cueClockMs": 300000 }
       ],
-      "note": "Nothing picked and two picture tracks offered: the app fetches no link until the viewer picks one."
+      "note": "Nothing picked and two picture tracks offered: the app fetches no link until the viewer picks one. No text track is linked, the film's and the one beside it alike, so an app built before bitmap cues, which fetches every WebVTT link it is given, fetches nothing."
     }
   ]
 }

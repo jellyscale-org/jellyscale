@@ -2425,7 +2425,7 @@
           },
           "subtitles": {
             "type": "object",
-            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that takes it. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. Nothing here asks the server to burn a subtitle into the picture.",
+            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that also serves the manifests and window packs of bitmap-cues tracks. What it lists is what the app is given: a text file beside the film as WebVTT, a picture track as bitmap-cues, picked or offered, and a format it does not list is never delivered. A track the app has not picked is never WebVTT; if it is a picture track and the app listed bitmap-cues-png, it may carry a bitmap-cues link as an offer. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. Reading a subtitle link never holds up the start of playback. Nothing here asks the server to burn a subtitle into the picture.",
             "properties": {
               "externalText": {
                 "type": "array",
@@ -2802,11 +2802,11 @@
           },
           "delivery": {
             "type": "string",
-            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the stream's sound; webvtt: a text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
+            "description": "in-file: the player picks it from the file, at fileOrder; in-stream: the track is the stream's sound; webvtt: the selected text subtitle is at link, outside the file or HLS; bitmap-cues: a picture subtitle is at link as timed PNG cues, only for an app that listed bitmap-cues-png in device.subtitles.externalBitmap, on the selected track or on one offered to switch to; unavailable: reason says why. Open: an app shows a value it doesn't know as converted, or by its action."
           },
           "link": {
             "type": "string",
-            "description": "Only with webvtt or bitmap-cues: the playback-scoped path of the track's subtitle, for bitmap-cues its manifest, whose window packs are beside it under windows/. Without device.subtitles only the selected track has one, and only with webvtt. With it a track that is not selected may have one too, as an offer to switch to it without a new Play: an app fetches only the link of the selected track and of the one it switches to, never the others. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
+            "description": "Only with webvtt or bitmap-cues: the playback-scoped path of the track's subtitle, for bitmap-cues its manifest, whose window packs are beside it under windows/. Without device.subtitles only the selected track has one, and only with webvtt. With it a picture track that is not selected may have one too, with bitmap-cues, as an offer to switch to it without a new Play, and a track that is not selected is never webvtt: an app fetches only the link of the selected track and of the one it switches to, never the others, and never waits for one before it starts playing. Draw cues on the file-relative clock, or use fileStartMs minus streamStartMs as the HLS cue offset.",
             "example": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"
           },
           "fileOrder": {
@@ -2814,7 +2814,7 @@
               "integer",
               "null"
             ],
-            "description": "Its place, from 0, among the file's tracks of its kind, with file delivery; null for a file beside the film and with hls."
+            "description": "Its place, from 0, among all the file's tracks of its kind, those delivered another way too, with file delivery; null for a file beside the film, with hls, and for a track delivered as webvtt or bitmap-cues, which the player does not pick from the file."
           },
           "reason": {
             "type": [
