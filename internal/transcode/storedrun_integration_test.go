@@ -439,6 +439,26 @@ func TestKeepAheadLeavesTheViewersLiveJobBeAndQueuesNoOther(t *testing.T) {
 	}
 }
 
+// The job another viewer owns and the viewer joined is as little stopped by a start: it makes what the viewer comes
+// to, and the start stops a job only where its worker's lease ran out.
+//
+// Mutants the checks must fail: a start that cancels a running job whatever its lease.
+func TestKeepAheadLeavesTheJobAViewerJoinedBe(t *testing.T) {
+	r := newRig(t, nil)
+	r.addNode(t, "a", r.spec.Cost(), playback.OutputVersion)
+	r.storedRun(t, 0, 16, 20)
+	r.otherRow(t, "done", "", 16, 20)
+	joined := r.addJob(t, r.spec, "running", "a", false, 0)
+	r.exec(t, "UPDATE transcode_jobs SET owner = $2, start_segment = 15, next_segment = 15 WHERE id = $1", joined, psid(1))
+	r.exec(t, "INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, job_id) VALUES ($1, $2, $3, 'device', $4)", psid(0), r.hash, r.user, joined)
+	if err := r.keepAhead(t, r.jobs(t), psid(0), 16); err != nil {
+		t.Fatal(err)
+	}
+	if state := r.state(t, joined); state != "running" {
+		t.Errorf("the running job another viewer owns and the viewer joined is %s after the ask for segment 16: the start ahead stopped it (rows %+v)", state, r.rowsOf(t, r.hash))
+	}
+}
+
 // The helper is the spec's, not the viewer's: the job of the viewer's own play is left running beside it, and it is
 // stopped only when no viewer of the spec is left.
 func TestTheHelperQueuedAheadOfAViewerIsNotTheViewersJob(t *testing.T) {
