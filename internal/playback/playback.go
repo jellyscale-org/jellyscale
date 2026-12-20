@@ -76,8 +76,9 @@ const (
 	// Hold is how long a segment request waits before it is answered to ask
 	// again: under Media3's 8 s read timeout and hls.js's 10 s to a first byte.
 	Hold = 7 * time.Second
-	// StoreFailing is how long every request of a playback may find the place
-	// made films are kept failing before the playback ends.
+	// StoreFailing is how long a fall-behind the made location caused refuses a
+	// Play (transcode.Jobs.StoreFailing). How long a playback waits out that
+	// location failing is RecoveryBudget.
 	StoreFailing = 20 * time.Second
 )
 
