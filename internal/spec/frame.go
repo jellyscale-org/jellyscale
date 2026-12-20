@@ -283,16 +283,24 @@ func twoHex(value int) string {
 // the ceiling in a 4 s window, under x264's two-second rate buffer.
 const capHeadroomPercent = 25
 
-// CapBox is the largest of the engine's boxes whose bitrate ceiling (six bits
-// per pixel per second), with audioBitrate beside it and the headroom above
-// both, fits under maxBitrate, in bits per second. ok is false when even the
-// smallest box doesn't. Snapping to a box keeps a cap from adding specs: a
+// CapBox is the largest of the engine's boxes whose H.264 SDR bitrate ceiling
+// (six bits per pixel per second), with audioBitrate beside it and the headroom
+// above both, fits under maxBitrate, in bits per second. ok is false when even
+// the smallest box doesn't. Snapping to a box keeps a cap from adding specs: a
 // capped playback shares segments with a device whose own limit is that box
 // and whose sound is converted too.
 func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
+	return CapBoxFor("h264", maxBitrate, audioBitrate)
+}
+
+// CapBoxFor is the largest of the engine's boxes whose bitrate ceiling for
+// codec (BitsPerPixel), with audioBitrate beside it and the headroom above
+// both, fits under maxBitrate, in bits per second.
+func CapBoxFor(codec string, maxBitrate, audioBitrate int64) (width, height int, ok bool) {
+	bpp := BitsPerPixel(codec)
 	maxBitrate = min(maxBitrate, Unlimited) // Keeps the sum below from overflowing.
 	for _, box := range outputBoxes {
-		ceiling := int64(box.Width) * int64(box.Height) * SDRBitsPerPixel
+		ceiling := int64(box.Width) * int64(box.Height) * bpp
 		if (ceiling+audioBitrate)*(100+capHeadroomPercent) <= maxBitrate*100 {
 			return box.Width, box.Height, true
 		}

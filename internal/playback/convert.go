@@ -216,6 +216,10 @@ type conversion struct {
 	// prepared says the re-encode is a prepared rendition, made whole before Play: its segments are sent as they
 	// are stored, and no job is asked for.
 	prepared bool
+	// preparedHash is the matching prepared rendition's spec hash when one applies,
+	// so committing a live fallback can clear an expiry/budget tombstone without
+	// planning-time writes touching abandoned candidates.
+	preparedHash string
 	// onDemand is the prepared spec Play makes itself while the viewer watches, when the rendition is not whole yet.
 	// It is the candidate the admission tries first; the fields above stay as the live fallback a slow worker forces.
 	onDemand *conversion
@@ -356,11 +360,25 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // other reserves room of its own. join is the one wait shared by this Play
 // decision. onAdmit is given the candidate that won admission, so the playback's
 // plan and answer describe the spec actually reserved, not the one first offered.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
-		if err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return onAdmit(tx, converted) }); err != nil {
+		// Lock shared and refresh kept_at in the same transaction as the playback insert so
+		// abandoned candidates never touch kept_at and a concurrent sweep cannot evict it mid-commit.
+		kept := false
+		err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error {
+			var err error
+			kept, err = transcode.SelectPreparedIn(ctx, tx, converted.made.Hash())
+			if err != nil || !kept {
+				return err
+			}
+			return onAdmit(tx, converted)
+		})
+		if err != nil {
 			return "", "", cause{}, nil, err
+		}
+		if !kept {
+			return "", WaitAgain, cause{}, nil, WaitAgain
 		}
 		return transcode.DeliveryMade, "", cause{}, nil, nil
 	}
@@ -387,13 +405,16 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 			if err := onAdmit(tx, candidate); err != nil {
 				return err
 			}
-			if candidate == converted || !candidate.made.Prepared {
-				return nil
+			if candidate != converted && candidate.made.Prepared {
+				// The rendition is now being made on demand: start or refresh its unready row in the same transaction as
+				// the playback and job, before any worker can claim it, so partial work is not aged out while watched and a
+				// later failure counts toward the preparer's attempts.
+				return transcode.TrackPrepared(ctx, tx, candidate.made.Hash(), candidate.made.Source, candidate.layout.Count())
 			}
-			// The rendition is now being made on demand: start or refresh its unready row in the same transaction as
-			// the playback and job, before any worker can claim it, so partial work is not aged out while watched and a
-			// later failure counts toward the preparer's attempts.
-			return transcode.TrackPrepared(ctx, tx, candidate.made.Hash(), candidate.made.Source, candidate.layout.Count())
+			if candidate.preparedHash != "" {
+				return transcode.DemandPreparedIn(ctx, tx, candidate.preparedHash)
+			}
+			return nil
 		})
 	}
 	candidate := converted
@@ -421,7 +442,11 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		}
 		return admission.Delivery, "", cause{}, nil, nil
 	}
-	logAdmission(admission, service.Making.SegmentsURI)
+	if admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && hasFallback {
+		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "cost", admission.Cost)
+	} else {
+		logAdmission(admission, service.Making.SegmentsURI)
+	}
 	refusal := admissionRefusal(admission)
 	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), nil
 }

@@ -9,7 +9,7 @@ import (
 // title's versions against each other.
 type delivered struct {
 	kept     bool // The film's own picture, as the file or copied into an HLS stream.
-	hdr      bool // The player is shown HDR: a re-encode is always SDR.
+	hdr      bool // The player is shown HDR, including a 10-bit HDR re-encode.
 	pixels   int  // Width times height of the picture the player receives, not of the film.
 	asStored bool // The file is sent as it is, with no conversion.
 }

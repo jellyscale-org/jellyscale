@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -11,12 +12,22 @@ import (
 	"jellyscale/internal/transcode"
 )
 
-// reencodeTarget names the delivered picture kind a re-encode targets: H.264
-// SDR by default, or a 10-bit HEVC/AV1 HDR keep for an explicit rendition pick.
+// reencodeTarget names the delivered picture kind a re-encode targets: 10-bit
+// HEVC/AV1 HDR when the device declares one for an HDR film, or H.264 SDR.
 type reencodeTarget struct {
 	codec    string // "h264", "hevc", or "av1"
 	shown    string // "sdr", "hdr10", or "hlg"
 	transfer string // "" for SDR, spec.PQ or spec.HLG for HDR
+}
+
+// reencodeOption is one automatic re-encode choice with its cap box and fitted
+// output size, ordered best-first for a device and film.
+type reencodeOption struct {
+	target    reencodeTarget
+	boxWidth  int
+	boxHeight int
+	width     int
+	height    int
 }
 
 var sdrTarget = reencodeTarget{codec: "h264", shown: "sdr"}
@@ -125,6 +136,95 @@ func defaultReencodeFailures(device Device, versionID string) reencodeFailures {
 	return reencodeFailures{}
 }
 
+// automaticReencodeOptions orders the automatic re-encode choices for picture
+// on device under maxBitrate (0 for uncapped) and failures: 10-bit HDR keeps
+// before H.264 SDR (larger pixel area first, preferring AV1 before HEVC on
+// equal area), then H.264 SDR. Under a data cap, HDR uses its 4 bits/pixel/sec
+// ceiling and SDR uses 6 bits/pixel/sec.
+func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate int64, failures reencodeFailures) []reencodeOption {
+	if compatibility(&picture) == 0 {
+		return nil
+	}
+	hasHDR := device.hasHDRReencode(picture)
+	var options []reencodeOption
+	if shown, transfer, ok := hdrReencodeTarget(picture); ok {
+		for _, codec := range []string{"av1", "hevc"} {
+			if failures.withholds(codec, shown, hasHDR) {
+				continue
+			}
+			capW, capH := 0, 0
+			if maxBitrate > 0 {
+				var fitsCap bool
+				capW, capH, fitsCap = spec.CapBoxFor(codec, maxBitrate, convertedAudioBitrate)
+				if !fitsCap {
+					continue
+				}
+			}
+			width, height, _, fits := device.reencodeFrameFor(picture, capW, capH, codec, shown)
+			if !fits {
+				continue
+			}
+			if maxBitrate > 0 && !spec.CapHolds(maxBitrate, int64(width)*int64(height)*spec.BitsPerPixel(codec)+convertedAudioBitrate) {
+				continue
+			}
+			options = append(options, reencodeOption{
+				target:    reencodeTarget{codec: codec, shown: shown, transfer: transfer},
+				boxWidth:  capW,
+				boxHeight: capH,
+				width:     width,
+				height:    height,
+			})
+		}
+		slices.SortStableFunc(options, func(left, right reencodeOption) int {
+			return cmp.Compare(right.width*right.height, left.width*left.height)
+		})
+	}
+	if !failures.withholds("h264", "sdr", hasHDR) {
+		capW, capH := 0, 0
+		fitsCap := true
+		if maxBitrate > 0 {
+			capW, capH, fitsCap = spec.CapBox(maxBitrate, convertedAudioBitrate)
+		}
+		if fitsCap {
+			if width, height, _, fits := device.reencodeFrameFor(picture, capW, capH, "h264", "sdr"); fits {
+				options = append(options, reencodeOption{
+					target:    sdrTarget,
+					boxWidth:  capW,
+					boxHeight: capH,
+					width:     width,
+					height:    height,
+				})
+			}
+		}
+	}
+	return options
+}
+
+// reencodeAutomatic picks the highest-ranked automatic re-encode for version
+// and returns the remaining fallback options to try only if admission refuses
+// with MachinesTooSlow (NoWorkerHoldsIt && !Joining). Building only the primary
+// option keeps HDR wins from touching prepared SDR state.
+func (service *Service) reencodeAutomatic(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, maxBitrate int64) (*conversion, []reencodeOption, error) {
+	picture := found.Reading.Picture
+	if picture == nil || !slices.Contains(device.Delivery, "hls") || compatibility(picture) == 0 {
+		return nil, nil, nil
+	}
+	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, device, version.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	options := automaticReencodeOptions(device, *picture, maxBitrate, failures)
+	if len(options) == 0 {
+		return nil, nil, nil
+	}
+	converted, err := service.reencodesWithFailures(ctx, device, version, found, picks,
+		options[0].boxWidth, options[0].boxHeight, maxBitrate, false, options[0].target, failures, false)
+	if err != nil || converted == nil {
+		return nil, nil, err
+	}
+	return converted, options[1:], nil
+}
+
 // reencodes decides whether a version plays with its picture re-encoded to one
 // this device shows, and how. It is the third step, tried when neither the file
 // as it is nor its picture as it is plays. It is offered only to a device that
@@ -138,6 +238,18 @@ func defaultReencodeFailures(device Device, versionID string) reencodeFailures {
 // a known rate, and a prepared rendition is selected only where the cap holds
 // it. chosen says the viewer asked for an explicit re-encoded rendition.
 func (service *Service) reencodes(ctx context.Context, who Who, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool, target reencodeTarget) (*conversion, error) {
+	picture := found.Reading.Picture
+	if picture == nil || !slices.Contains(device.Delivery, "hls") || compatibility(picture) == 0 {
+		return nil, nil
+	}
+	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, device, version.ID)
+	if err != nil {
+		return nil, err
+	}
+	return service.reencodesWithFailures(ctx, device, version, found, picks, boxWidth, boxHeight, maxBitrate, chosen, target, failures, false)
+}
+
+func (service *Service) reencodesWithFailures(ctx context.Context, device Device, version collection.Version, found collection.Copy, picks trackPicks, boxWidth, boxHeight int, maxBitrate int64, chosen bool, target reencodeTarget, failures reencodeFailures, hdrTooSlow bool) (*conversion, error) {
 	capped := maxBitrate > 0
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
@@ -147,10 +259,6 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		// Dolby Vision without a picture of its own beneath it, which the
 		// carried-over filters can't map: never re-encoded in the wrong colours.
 		return nil, nil
-	}
-	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, device, version.ID)
-	if err != nil {
-		return nil, err
 	}
 	if failures.withholds(target.codec, target.shown, device.hasHDRReencode(*picture)) {
 		return nil, nil
@@ -210,9 +318,12 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	made.LengthMs = lengthTicks / ticksPerMs
 	made.Estimated = estimated
-	option, err := service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, maxBitrate)
-	if err != nil {
-		return nil, err
+	var option preparedOption
+	if !target.hdr() {
+		option, err = service.prepared(ctx, device, version, found, picks, &made, lengthTicks, measured, maxBitrate)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !option.whole && !option.offered && capped && !chosen && !target.hdr() {
 		// The cap gives one of a few boxes, but a rendition holds a cap by its own
@@ -247,7 +358,8 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		streamStartMs: start / ticksPerMs, reencoded: true,
 		boundedFallback: !target.hdr() && failures.withholdHDR && device.hasHDRReencode(*picture),
 		lengthMs:        made.LengthMs, estimated: estimated,
-		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID, prepared: prepared,
+		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID,
+		prepared: prepared, preparedHash: option.preparedHash,
 		picture: PictureSent{Codec: target.codec, Width: width, Height: height, HDR: picture.HDR(), Shown: target.shown,
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
@@ -276,6 +388,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 	}
 	if made.ToneMap != "" {
 		converted.why = append(converted.why, "standard-range")
+		if hdrTooSlow {
+			converted.why = append(converted.why, string(MachinesTooSlow))
+		}
 	}
 	capBoxHeight := 0
 	if capped {
@@ -345,9 +460,10 @@ func soundWhy(why []string, silent bool, sound collection.Track, audioCopy strin
 // preparedOption is how a version's prepared rendition plays: a whole current one selected, an eligible but unready
 // one Play makes on demand while the viewer watches, or neither.
 type preparedOption struct {
-	whole    bool
-	onDemand spec.Spec
-	offered  bool
+	whole        bool
+	onDemand     spec.Spec
+	offered      bool
+	preparedHash string
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
@@ -396,11 +512,12 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if asked.Hash() != rendition.Hash() {
 		return option, nil
 	}
-	selected, err := transcode.SelectPrepared(ctx, service.Pool, rendition.Hash())
+	option.preparedHash = rendition.Hash()
+	whole, err := transcode.PreparedWhole(ctx, service.Pool, rendition.Hash())
 	if err != nil {
 		return option, err
 	}
-	if selected {
+	if whole {
 		*made = rendition
 		option.whole = true
 		return option, nil
@@ -524,13 +641,9 @@ func (device Device) reencodeFrameFor(picture media.Picture, capWidth, capHeight
 		if video.MaxFrameRate > 0 && frameRate > video.MaxFrameRate+frameRateSlack {
 			continue
 		}
-		fitWidth, fitHeight := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio,
-			tighter(video.MaxWidth, capWidth), tighter(video.MaxHeight, capHeight))
-		if fitWidth < 2 || fitHeight < 2 {
-			continue
-		}
-		foundLevel, fits := reencodeLevelFor(codec, fitWidth, fitHeight, frameRate)
-		if !fits || (video.MaxLevel > 0 && foundLevel > video.MaxLevel) {
+		limW, limH := tighter(video.MaxWidth, capWidth), tighter(video.MaxHeight, capHeight)
+		fitWidth, fitHeight, foundLevel, fits := fitReencodeLevel(picture, codec, frameRate, limW, limH, video.MaxLevel)
+		if !fits {
 			continue
 		}
 		if !ok || fitWidth*fitHeight > width*height {
@@ -538,6 +651,39 @@ func (device Device) reencodeFrameFor(picture media.Picture, capWidth, capHeight
 		}
 	}
 	return width, height, level, ok
+}
+
+// fitReencodeLevel fits picture into maxWidth×maxHeight at a level at most
+// maxLevel (0 for none). When maxLevel rejects the largest box, it steps down
+// through smaller engine boxes so automatic selection matches playability's
+// level-gated renditions.
+func fitReencodeLevel(picture media.Picture, codec string, frameRate float64, maxWidth, maxHeight, maxLevel int) (width, height, level int, ok bool) {
+	try := func(limW, limH int) (int, int, int, bool) {
+		w, h := spec.Fitted(picture.Width, picture.Height, picture.SampleAspectRatio, limW, limH)
+		if w < 2 || h < 2 {
+			return 0, 0, 0, false
+		}
+		lvl, fits := reencodeLevelFor(codec, w, h, frameRate)
+		if !fits || (maxLevel > 0 && lvl > maxLevel) {
+			return 0, 0, 0, false
+		}
+		return w, h, lvl, true
+	}
+	if w, h, lvl, fits := try(maxWidth, maxHeight); fits {
+		return w, h, lvl, true
+	}
+	if maxLevel <= 0 {
+		return 0, 0, 0, false
+	}
+	for _, box := range spec.Boxes() {
+		if (maxWidth > 0 && box.Width > maxWidth) || (maxHeight > 0 && box.Height > maxHeight) {
+			continue
+		}
+		if w, h, lvl, fits := try(box.Width, box.Height); fits {
+			return w, h, lvl, true
+		}
+	}
+	return 0, 0, 0, false
 }
 
 // hasHDRReencode reports whether this device declares any 10-bit HDR re-encode

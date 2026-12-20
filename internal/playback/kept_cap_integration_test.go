@@ -410,10 +410,13 @@ func TestAHeavyStartIsCopiedOnlyWhereTheCopyCarriesWhatTheFileDoes(t *testing.T)
 }
 
 // A cap that holds the picture of an HDR film does not map it to SDR: the file,
-// or the picture copied over HLS, keeps the range it has and says so, while a cap
-// that does not hold it re-encodes the film to SDR and says the range was converted.
+// or the picture copied over HLS, keeps the range it has and says so. When the
+// cap does not hold the film itself, a device declaring 10-bit HDR gets a
+// 10-bit HDR re-encode that keeps the range, while an SDR-only device gets a
+// tone-mapped SDR re-encode and says the range was converted.
 func TestACapKeepsAnHDRFilmsRangeWhereItDeliversTheFilmItself(t *testing.T) {
-	deploy := started(t, map[string][]byte{"Plain Tide (2004).mp4": labelled(t, testenv.HDRFilm{Base: "pq"})})
+	deploy := started(t, map[string][]byte{"Plain Tide (2004).mp4": labelled(t, testenv.HDRFilm{Base: "pq"})},
+		withOptions(rigOptions{workerCores: 8, maxProcs: 16}))
 	titleID := deploy.filmID("Plain Tide")
 	// Its heaviest 4 s holds 1.5 Mbit/s with a quarter's headroom, and 1.2 Mbit/s, the smallest re-encode's, does not.
 	deploy.sql(`UPDATE readings SET peak_bps = 1000000, video_peak_bps = 900000, init_bytes = 100, peak_exact = true`)
@@ -428,7 +431,8 @@ func TestACapKeepsAnHDRFilmsRangeWhereItDeliversTheFilmItself(t *testing.T) {
 	}{
 		{"the file", hdr10("file", "hls"), 1_500_000, "file", "as-it-is", "hdr10", "full-preservation", false},
 		{"the picture copied over HLS", hdr10("hls"), 1_500_000, "hls", "as-it-is", "hdr10", "full-preservation", false},
-		{"a re-encode", hdr10("file", "hls"), 1_200_000, "hls", "re-encoded", "sdr", "range-conversion", true},
+		{"a re-encode on an HDR device", hdr10("file", "hls"), 1_200_000, "hls", "re-encoded", "hdr10", "full-preservation", true},
+		{"a re-encode on an SDR device", mp4Browser(), 1_200_000, "hls", "re-encoded", "sdr", "range-conversion", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			inside := *deploy

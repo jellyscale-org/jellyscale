@@ -248,3 +248,40 @@ func TestACapsCeilingIsItsBoxsCeiling(t *testing.T) {
 		})
 	}
 }
+
+// CapBoxFor uses 4 bits/pixel/sec for 10-bit HEVC and AV1 HDR re-encodes and
+// 6 bits/pixel/sec for H.264 SDR, so HDR fits larger boxes under the same cap.
+func TestCapBoxForUsesCodecBitsPerPixel(t *testing.T) {
+	const aac = 192_000
+	for _, codec := range []string{"hevc", "av1"} {
+		for _, c := range []struct {
+			name                  string
+			maxBitrate            int64
+			wantWidth, wantHeight int
+			wantOK                bool
+		}{
+			// (1920×1080×4 + 192000) × 1.25 = 10 608 000.
+			{"1080p HDR threshold", 10_608_000, 1920, 1080, true},
+			{"under 1080p HDR threshold", 10_607_999, 1280, 720, true},
+			// (1280×720×4 + 192000) × 1.25 = 4 848 000.
+			{"720p HDR threshold", 4_848_000, 1280, 720, true},
+			{"under 720p HDR threshold", 4_847_999, 960, 540, true},
+			// (960×540×4 + 192000) × 1.25 = 2 832 000.
+			{"540p HDR threshold", 2_832_000, 960, 540, true},
+			{"under 540p HDR threshold", 2_831_999, 640, 360, true},
+			// (640×360×4 + 192000) × 1.25 = 1 392 000.
+			{"360p HDR threshold", 1_392_000, 640, 360, true},
+			{"under 360p HDR threshold", 1_391_999, 426, 240, true},
+			// (426×240×4 + 192000) × 1.25 = 751 200.
+			{"240p HDR threshold", 751_200, 426, 240, true},
+			{"under 240p HDR threshold", 751_199, 0, 0, false},
+		} {
+			t.Run(codec+"/"+c.name, func(t *testing.T) {
+				width, height, ok := CapBoxFor(codec, c.maxBitrate, aac)
+				if width != c.wantWidth || height != c.wantHeight || ok != c.wantOK {
+					t.Errorf("CapBoxFor(%q, %d) = %dx%d %v, want %dx%d %v", codec, c.maxBitrate, width, height, ok, c.wantWidth, c.wantHeight, c.wantOK)
+				}
+			})
+		}
+	}
+}
