@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -227,6 +228,8 @@ func TestObserveSegmentSplitsByOutcome(t *testing.T) {
 		{ErrTimeout, "waited", "timeout", "reencode", false},
 		{FailedError{"x"}, "started", "failed", "reencode", false},
 		{ErrBusy, "", "refused", "copy", true},
+		{context.Canceled, "", "canceled", "reencode", false},
+		{ErrSuperseded, "", "canceled", "reencode", false},
 		{errors.New("boom"), "", "error", "reencode", false},
 	} {
 		source := tc.source

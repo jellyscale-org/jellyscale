@@ -233,6 +233,8 @@ func (service *Service) segmentFailed(ctx context.Context, link Link, ask segmen
 			slog.Error("a conversion stopped: the made location kept failing")
 			service.noteSlowEnd(ctx, hash, "store")
 		})
+	case errors.Is(err, transcode.ErrSuperseded): // The viewer seeked on: the player asks again where it landed.
+		return WaitAgain
 	}
 	select {
 	case <-ask.expired: // The wait that ran out is the player's to ask again.

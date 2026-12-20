@@ -43,6 +43,9 @@ var (
 	ErrTimeout = errors.New("timed out waiting for the segment")
 	// ErrLockWaitExpired: a worker's liveness lock was not retaken within the grace AdmitAt waits.
 	ErrLockWaitExpired = errors.New("a worker's lock was not retaken within the wait")
+	// ErrSuperseded: the viewer asked for a segment elsewhere while this request waited for it to settle,
+	// so no job was started for this one. It is not a cancellation: the client may still be waiting.
+	ErrSuperseded = errors.New("the viewer asked for another segment")
 )
 
 // FailedError carries why a transcode job failed.
@@ -75,6 +78,10 @@ type Jobs struct {
 	// StoreFailing is how long a store-caused fall-behind refuses Play: 20 s
 	// unless a role or check sets another.
 	StoreFailing time.Duration
+	// SeekSettle is how long a request that would replace the viewer's own job waits for the viewer to stop
+	// seeking: 350 ms when zero. NewTimer makes the timer of that wait, time.NewTimer's channel and Stop when nil.
+	SeekSettle time.Duration
+	NewTimer   func(time.Duration) (<-chan time.Time, func() bool)
 
 	Log *slog.Logger // Optional.
 
@@ -814,7 +821,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 
 	var job int64
 	starts, unreadable := 0, 0
-	madeRoom := false
+	madeRoom, settled := false, false
 	var awayAtJob time.Duration // How long Postgres had been away when the job was found.
 	watched := time.Now()
 	// The store is looked at first, and again only when Postgres says the
@@ -836,6 +843,18 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 			look = false
 		}
 		if job == 0 {
+			// Once, before this request replaces the viewer's job: the viewer may be seeking on.
+			if n >= 0 && !settled {
+				settled = true
+				waited, err := j.settle(ctx, hash, viewer, n)
+				if err != nil {
+					return nil, err
+				}
+				if waited {
+					look = true // The segment may have been stored while it waited.
+					continue
+				}
+			}
 			var err error
 			if _, generation, err = j.WatchFirst(ctx, viewer, hash, -1); err != nil {
 				return nil, err

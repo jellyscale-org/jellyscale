@@ -29,7 +29,7 @@ var (
 
 	segmentWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "jellyscale_segment_wait_seconds",
-		Help:    "How long a segment request took. source: store (already there), waited (on a job that was queued or running), started (a job it started), none (ended before it looked). outcome: ok, timeout, failed, refused, canceled (the client left), error.",
+		Help:    "How long a segment request took. source: store (already there), waited (on a job that was queued or running), started (a job it started), none (ended before it looked). outcome: ok, timeout, failed, refused, canceled (the client left or asked for another segment), error.",
 		Buckets: []float64{.01, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 90}}, []string{"source", "kind", "outcome"})
 	segmentStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_segment_stalls_total", Help: "Segment requests that took longer than 5 seconds, whatever their outcome."}, []string{"kind"})
@@ -117,7 +117,7 @@ func observeSegment(began time.Time, copied bool, source string, err error) {
 	case errors.Is(err, ErrBusy):
 		outcome = "refused"
 		segmentRefused.WithLabelValues("busy").Inc()
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrSuperseded):
 		outcome = "canceled"
 	default:
 		outcome = "error"
