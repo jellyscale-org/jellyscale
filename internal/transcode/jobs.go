@@ -891,6 +891,7 @@ func (j *Jobs) segment(ctx context.Context, spec playback.Spec, hash string, gen
 				// maxRestarts of them, and ensure counts the spec's recent failures, so the bound also
 				// holds when the client abandoned the request and asked again. Requests waiting on one
 				// failed job join the same fresh one.
+				j.log().Info("a conversion job failed for no fault of the film's; a fresh one makes the segment", "job", job, "restarts", starts)
 				job, look = 0, true
 				continue
 			case state.State == "failed":

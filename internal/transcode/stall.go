@@ -47,11 +47,12 @@ func (w *Worker) noteMade(job claimed, segment int) {
 }
 
 // stallFault is a job whose ffmpeg stopped making progress while its worker
-// lived. It is remembered for failureMemory like a failure that is nobody's, so
-// the stalled place is not started again for the same viewers at once, and no
-// fresh job is made for the request that waited.
+// lived. counted says the stall is the film's by the evidence of stallEvidence:
+// it is then remembered against the film's place, and no fresh job is made for
+// the request that waited. Any other stall is the worker's fault (see whose).
 type stallFault struct {
-	err error
+	err     error
+	counted bool
 }
 
 func (e *stallFault) Error() string { return e.err.Error() }

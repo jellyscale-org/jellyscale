@@ -90,6 +90,66 @@ func TestThreeStallsAtOnePlaceRefuseTheRevisionAndMachineOrStoreStallsDoNotCount
 	}
 }
 
+// A stall that nothing says is the film's (here its stream has made nothing anywhere else) is the machine's or the
+// store's. The viewer who waited on it is not told the film failed: a fresh job makes the segment, nothing is counted
+// against the film, and the operator's log says the job was replaced.
+func TestAStallThatIsNotTheFilmsGivesTheViewerWhoWaitedAFreshJob(t *testing.T) {
+	slowAt(t, "1")
+	r := newRig(t, nil)
+	logs := &logBuffer{}
+	defer func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	}()
+	var worker *Worker
+	r.learner(t, &fakeKernel{cpus: 64}, func(w *Worker) {
+		worker = w
+		w.Log = logs.logger()
+		w.Stall, w.Lead = 12*time.Second, 4*time.Second
+		w.Lease = time.Minute // As above: the keeper must not end a job whose input is held before the stall limit.
+	})
+	j := r.jobs(t)
+	j.Log = logs.logger()
+	spec := r.costSpec(t, "sdr1080")
+	spec = spec.Framed(spec.Width, spec.Height, 40, "h264")
+	before := max(value(scrapeAll(t, worker), `jellyscale_conversion_stalls_total{counted="false"}`), 0) // -1: no series yet.
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := bytesOf(j.Segment(ctx, spec, spec.Hash(), r.viewerOf(10), 2, 0))
+		answered <- err
+	}()
+	var pid int
+	waitFor(t, "the job's ffmpeg", 30*time.Second, func() bool {
+		ffmpeg, found := r.ffmpegOfPid(os.Getpid())
+		pid = ffmpeg.Pid
+		return found
+	})
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("stopping ffmpeg: %v", err)
+	}
+	if err := <-answered; err != nil {
+		t.Fatalf("the viewer who waited on a stalled job was not given the segment: %v", err)
+	}
+	j.Stop(context.Background(), r.user, psid(10), deviceOf(10), "") //nolint:errcheck
+
+	if got := r.count(t, `SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault = 'worker' AND again`); got != 1 {
+		t.Errorf("%d jobs failed for the worker's fault, want the stalled one", got)
+	}
+	if got := r.count(t, `SELECT count(*) FROM conversion_stalls`); got != 0 {
+		t.Errorf("%d places were counted against the film, want none", got)
+	}
+	if got := value(scrapeAll(t, worker), `jellyscale_conversion_stalls_total{counted="false"}`) - before; got != 1 {
+		t.Errorf("the not-counted stalls counter rose by %v, want 1", got)
+	}
+	if !strings.Contains(logs.String(), "a fresh one makes the segment") {
+		t.Error("the log does not say a fresh job was started for the playback that waited")
+	}
+}
+
 // serve asks for a segment and waits for it, as a viewer would, then leaves: a job that made one segment elsewhere.
 func serve(t *testing.T, r *rig, j *Jobs, spec playback.Spec, segment, viewer int) {
 	t.Helper()
