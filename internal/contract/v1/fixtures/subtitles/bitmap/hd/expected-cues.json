@@ -32,8 +32,8 @@
     {"why":"after the last cue","cueClockMs":899500,"shows":[]}
   ],
   "scaling": [
-    {"picture":{"width":3840,"height":2160},"sx":2,"sy":2.0809248555},
-    {"picture":{"width":1920,"height":1080},"sx":1,"sy":1.0404624277},
-    {"picture":{"width":1280,"height":720},"sx":0.6666666667,"sy":0.6936416185}
+    {"picture":{"width":3840,"height":2076},"sx":2,"sy":2},
+    {"picture":{"width":1920,"height":1038},"sx":1,"sy":1},
+    {"picture":{"width":1280,"height":692},"sx":0.6666666667,"sy":0.6666666667}
   ]
 }

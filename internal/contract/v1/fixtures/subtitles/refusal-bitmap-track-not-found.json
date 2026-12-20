@@ -1,0 +1,12 @@
+{
+  "operation": "getPlaybackBitmapManifest",
+  "request": "GET /api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.9/bitmap/manifest.json",
+  "status": 404,
+  "headers": {},
+  "body": {
+    "service": "jellyscale",
+    "reason": "track-not-found",
+    "action": "reload"
+  },
+  "app": "The playback lists no such track: what the app holds is out of date. Show no subtitle from it, read the playback's tracks again before offering any."
+}

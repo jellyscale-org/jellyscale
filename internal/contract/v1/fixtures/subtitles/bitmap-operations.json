@@ -6,13 +6,13 @@
         "x-who-may-call": "playback-link",
         "x-why-open": "The link is permission for just this playback's subtitle tracks, while the playback lives and its device is signed in. No sign-in credential is read.",
         "x-served-by": "stream",
-        "description": "The cues of a picture subtitle whose delivery is bitmap-cues, at the link its playback answer gives it. Only an app that listed bitmap-cues-png in device.subtitles.externalBitmap is given one. The media link alone opens it, only while the playback lives. Times are in milliseconds and 0 is fileStartMs on the version clock, as with WebVTT cues. On the player's clock that is position + streamStartMs - fileStartMs in HLS; with a file it is the position less fileStartMs for a player whose position opens at the file's own clock, and the position itself for one that counts from 0. A cue shows from startMs up to, not including, endMs: draw every cue whose span holds the clock, in the order listed, a later one over an earlier one; a cue with no objects shows nothing. An object is one PNG, the bytes off to off+len of the pack of its cue's window, drawn at x, y, width and height on the canvas; scale each axis from the canvas to the picture on its own. A cue is in the window its startMs falls in, one of windowCount of windowMs each, even when it ends in the next, so an app asks for the pack of each cue's own window. While complete is false only the cues of readyWindows are listed: ask for the pack of the window the player needs, which the server then reads next, and read the manifest again. The server never holds a cold request open: while it cannot answer yet it answers unavailable with Retry-After, and the app asks again, so an app's own fetch timeout bounds one request, not the wait. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "description": "The cues of a picture subtitle whose delivery is bitmap-cues, at the link its playback answer gives it. Only an app that listed bitmap-cues-png in device.subtitles.externalBitmap is given one. The media link alone opens it, only while the playback lives. Times are in milliseconds and 0 is fileStartMs on the version clock, as with WebVTT cues. On the player's clock that is position + streamStartMs - fileStartMs in HLS; with a file it is the position less fileStartMs for a player whose position opens at the file's own clock, and the position itself for one that counts from 0. A cue shows from startMs up to, not including, endMs: draw every cue whose span holds the clock, in the order listed, a later one over an earlier one; a cue with no objects shows nothing. An object is one PNG, the bytes off to off+len of the pack of its cue's window, drawn at x, y, width and height on the canvas; scale each axis on its own from the canvas to the picture as the player shows it. A cue is in the window its startMs falls in, one of windowCount of windowMs each, even when it ends in the next, so an app asks for the pack of each cue's own window. While complete is false only the cues of readyWindows are listed: ask for the pack of the window the player needs, which the server then reads next, and read the manifest again. The server never holds a cold request open: while it cannot answer yet it answers unavailable with Retry-After, and the app asks again, so an app's own fetch timeout bounds one request, not the wait. Sent with Cache-Control: private, no-store, and never a cookie.",
         "parameters": [
           { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
           { "name": "link", "in": "path", "required": true, "schema": { "type": "string" }, "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4" },
           { "name": "trackId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4" }
         ],
-        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable"],
+        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable", "track-not-found"],
         "responses": {
           "200": {
             "description": "The cues of the track: every one when complete is true, those of readyWindows when it is false.",
@@ -26,7 +26,7 @@
               }
             }
           },
-          "404": { "description": "not-offered or version-not-served", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } } } } },
+          "404": { "description": "not-offered, version-not-served or track-not-found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } }, "track-not-found": { "value": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" } } } } } },
           "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
           "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
           "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
@@ -48,7 +48,7 @@
           { "name": "trackId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4" },
           { "name": "window", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 }, "example": 1 }
         ],
-        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable", "invalid-request"],
+        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable", "track-not-found", "invalid-request"],
         "responses": {
           "200": {
             "description": "The pack, with its Content-Length.",
@@ -56,7 +56,7 @@
             "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
           },
           "400": { "description": "invalid-request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } } },
-          "404": { "description": "not-offered or version-not-served", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } } } } } },
+          "404": { "description": "not-offered, version-not-served or track-not-found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } }, "track-not-found": { "value": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" } } } } } },
           "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
           "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
           "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
@@ -85,7 +85,7 @@
       "BitmapCanvas": {
         "type": "object",
         "required": ["width", "height"],
-        "description": "The size in pixels of the picture the cues were made for; objects lie on it. It is the film's own and need not be the picture's shape.",
+        "description": "The size in pixels that x, y, width and height are measured on, as the film's own subtitle track states it. The picture an app shows may be another size or shape (a 720x480 canvas is shown at 16:9): scale each axis on its own.",
         "properties": {
           "width": { "type": "integer", "example": 720 },
           "height": { "type": "integer", "example": 480 }

@@ -2425,7 +2425,7 @@
           },
           "subtitles": {
             "type": "object",
-            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that takes it. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. The server never burns a subtitle into the picture, and nothing here asks it to.",
+            "description": "Only for a player that draws subtitles from links, outside the file and HLS: the formats it takes from them. Optional: send it only when identity names device.subtitles among startPlayback's optional fields; identity names it only on a server that takes it. An app that sends none is answered as before: no bitmap-cues delivery, and a link only on the selected WebVTT track. Nothing here asks the server to burn a subtitle into the picture.",
             "properties": {
               "externalText": {
                 "type": "array",
