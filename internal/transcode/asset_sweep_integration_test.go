@@ -682,3 +682,63 @@ func TestTheAssetWantedStillQueryUsesThePrimaryKey(t *testing.T) {
 		t.Fatalf("the still orphan check does not use title_enrichment_pkey: %s", text)
 	}
 }
+
+// Bitmap manifests (<idx>.bitmap.json) and window packs (<idx>.win.<w>.pack)
+// are retained for current versions and active jobs, and swept when a film is
+// removed or replaced by a new version.
+func TestTheAssetSweepRetainsLiveBitmapAssetsAndRemovesStaleOnes(t *testing.T) {
+	for _, tg := range targets(t) {
+		t.Run(tg.name, func(t *testing.T) {
+			tg := tg.fresh(t)
+			e := newAssetEnv(t, tg)
+
+			putBitmap := func(id, etag string, st []media.Track) []string {
+				src := media.Source{ID: id, ETag: etag, Streams: (media.Reading{Tracks: st}).Streams()}
+				keys := []string{
+					subtitles.BitmapManifestKey(src, 1),
+					subtitles.BitmapWindowKey(src, 1, 0),
+					subtitles.BitmapWindowKey(src, 1, 1),
+					subtitles.BitmapWindowKey(src, 1, 12),
+				}
+				for _, k := range keys {
+					putSized(t, e.st, k, 32)
+				}
+				return keys
+			}
+
+			kept := e.addFilm(e.lib, "kept-bm", "k1", streams("fp"))
+			keptKeys := putBitmap(kept.id, "k1", streams("fp"))
+
+			changed := e.addFilm(e.lib, "changed-bm", "c2", streams("fp"))
+			oldKeys := putBitmap(changed.id, "c1", streams("fp"))
+			newKeys := putBitmap(changed.id, "c2", streams("fp"))
+
+			gone := e.addFilm(e.lib, "gone-bm", "g1", streams("fp"))
+			goneKeys := putBitmap(gone.id, "g1", streams("fp"))
+			e.remove(gone)
+
+			// Active images job protects stale-version bitmap files until it completes.
+			busy := e.addFilm(e.lib, "busy-bm", "b2", streams("fp"))
+			busyOldKeys := putBitmap(busy.id, "b1", streams("fp"))
+			e.exec(`INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, state, worker, lease_expires_at, attempts)
+				VALUES ($1, 'images', $2, $2, 0, 'running', 'w', now() + interval '1 hour', 1)`,
+				subtitles.ImagesKey(media.Source{ID: busy.id, ETag: "b1"}), busy.id)
+
+			if err := e.sweep(); err != nil {
+				t.Fatal(err)
+			}
+			e.expect(keptKeys, true, "bitmap assets of a live film")
+			e.expect(newKeys, true, "bitmap assets of a replaced film's current version")
+			e.expect(busyOldKeys, true, "bitmap assets protected by a running job")
+			e.expect(oldKeys, false, "bitmap assets of a replaced film's old version")
+			e.expect(goneKeys, false, "bitmap assets of a removed film")
+
+			e.exec("UPDATE subtitle_jobs SET state = 'done', ended_at = now()")
+			if err := e.sweep(); err != nil {
+				t.Fatal(err)
+			}
+			e.expect(busyOldKeys, false, "stale bitmap assets after the job ended")
+			e.expect(keptKeys, true, "live bitmap assets after second sweep")
+		})
+	}
+}

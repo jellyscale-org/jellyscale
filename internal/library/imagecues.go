@@ -26,26 +26,36 @@ import (
 // few small reads per run, however long the film or the gap since the cue.
 
 const (
-	mkvCluster          = 0x1F43B675
-	mkvBlockGroup       = 0xA0
-	mkvBlock            = 0xA1
-	mkvSimpleBlock      = 0xA3
-	mkvBlockDuration    = 0x9B
-	mkvTrackCodec       = 0x86
-	mkvEncodings        = 0x6D80
-	mkvEncoding         = 0x6240
-	mkvCompression      = 0x5034
-	mkvCompAlgo         = 0x4254
-	mkvCompSettings     = 0x4255
-	mkvEncryption       = 0x5035
-	mkvCueCluster       = 0xF1
-	mkvCueRelative      = 0xF0
-	mkvVideoTrack       = 1
-	mkvSubtitleTrack    = 17
-	mkvCompZlib         = 0
-	mkvCompHeaderStrip  = 3
-	packetWindow        = 4096 // Enough of a block to tell what its packet shows.
-	maxClusterHeaderLen = 16
+	mkvCluster           = 0x1F43B675
+	mkvClusterTimestamp  = 0xE7
+	mkvBlockGroup        = 0xA0
+	mkvBlock             = 0xA1
+	mkvSimpleBlock       = 0xA3
+	mkvBlockDuration     = 0x9B
+	mkvReferenceBlock    = 0xFB
+	mkvReferencePriority = 0xFD
+	mkvBlockAdditions    = 0x75A1
+	mkvCodecState        = 0xA4
+	mkvDiscardPadding    = 0x75A2
+	mkvTrackCodec        = 0x86
+	mkvCodecPrivate      = 0x63A2
+	mkvFlagForced        = 0x55AA
+	mkvEncodings         = 0x6D80
+	mkvEncoding          = 0x6240
+	mkvCompression       = 0x5034
+	mkvCompAlgo          = 0x4254
+	mkvCompSettings      = 0x4255
+	mkvEncryption        = 0x5035
+	mkvCueCluster        = 0xF1
+	mkvCueRelative       = 0xF0
+	mkvVideoTrack        = 1
+	mkvSubtitleTrack     = 17
+	mkvCompZlib          = 0
+	mkvCompHeaderStrip   = 3
+	packetWindow         = 4096 // Enough of a block to tell what its packet shows.
+	maxClusterHeaderLen  = 16
+	maxCodecPrivateBytes = 64 << 10
+	trailingDurationScan = 64
 )
 
 // ImageCues are the image subtitle tracks of a Matroska film, by stream index.
@@ -60,6 +70,16 @@ type ImageTrack struct {
 	// compresses a track).
 	Zlib  bool   `json:"zlib,omitempty"`
 	Strip []byte `json:"strip,omitempty"`
+	// CodecPrivate holds the track's Matroska CodecPrivate bytes (VobSub .idx
+	// palette/dimensions, DVB 5-byte descriptor), bounded to maxCodecPrivateBytes.
+	CodecPrivate []byte `json:"codecPrivate,omitempty"`
+	// FlagForced records the Matroska TrackEntry FlagForced bit.
+	FlagForced bool `json:"flagForced,omitempty"`
+	// HasRelativePos is true when every CuePoint of this track had an explicit
+	// CueRelativePosition element, so blocks can be fetched via ranged reads
+	// without scanning clusters. False on tracks from older readings (before this
+	// field was stored) or on files whose Cues omit relative positions.
+	HasRelativePos bool `json:"hasRelativePos,omitempty"`
 	// Unit is the length of a timestamp step in ticks (100 ns): a block's
 	// duration is counted in steps.
 	Unit int64 `json:"unit"`
@@ -87,6 +107,31 @@ var imageCodecs = map[string]string{"S_HDMV/PGS": "pgs", "S_VOBSUB": "vobsub", "
 // of the file.
 func ReadImageCues(ctx context.Context, s store.Store, key string, size int64) (ImageCues, error) {
 	return readImageCues(&indexFile{ctx: ctx, store: s, key: key, size: size})
+}
+
+// ReadImageCuesVersion is ReadImageCues pinned to a file version (ETag).
+func ReadImageCuesVersion(ctx context.Context, s store.Store, key string, size int64, version string) (ImageCues, error) {
+	return readImageCues(&indexFile{ctx: ctx, store: s, key: key, size: size, version: version})
+}
+
+// EnsureImageTrackMetadata ensures track has complete extraction metadata
+// (HasRelativePos, CodecPrivate, FlagForced). If track came from an older
+// reading row that did not record HasRelativePos, it re-reads only the Matroska
+// head and Cues pinned to object.ETag (never the whole film). ok is false when
+// the file has no usable Cues with relative positions for streamIndex.
+func EnsureImageTrackMetadata(ctx context.Context, s store.Store, object store.Object, streamIndex int, track ImageTrack) (ImageTrack, bool, error) {
+	if track.HasRelativePos && len(track.Points) > 0 {
+		return track, true, nil
+	}
+	cues, err := ReadImageCuesVersion(ctx, s, object.Key, object.Size, object.ETag)
+	if err != nil {
+		return ImageTrack{}, false, err
+	}
+	refreshed, found := cues[streamIndex]
+	if !found || len(refreshed.Points) == 0 || !refreshed.HasRelativePos {
+		return refreshed, false, nil
+	}
+	return refreshed, true, nil
 }
 
 // ReadStoredTrack is the cue points of the one track of a stored image track
@@ -118,6 +163,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 	}
 	found := ImageCues{}
 	byNumber := map[uint64]int{}
+	allRelative := map[int]bool{}
 	index := 0
 	video := uint64(0) // The first video track, whose keyframes the scan keeps.
 	ebmlChildren(tracks, func(id uint32, entry []byte) {
@@ -137,6 +183,12 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 				kind = ebmlUint(value)
 			case mkvTrackCodec:
 				codec = imageCodecs[string(value)]
+			case mkvCodecPrivate:
+				if len(value) <= maxCodecPrivateBytes {
+					track.CodecPrivate = bytes.Clone(value)
+				}
+			case mkvFlagForced:
+				track.FlagForced = ebmlUint(value) != 0
 			case mkvEncodings:
 				supported = track.compression(value)
 			}
@@ -146,7 +198,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 		}
 		if kind == mkvSubtitleTrack && codec != "" && supported {
 			track.Codec = codec
-			found[index], byNumber[number] = track, index
+			found[index], byNumber[number], allRelative[index] = track, index, true
 		}
 	})
 	if len(found) == 0 {
@@ -177,6 +229,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 		}
 		for _, position := range positions {
 			var number, cluster, relative uint64
+			hasRelative := false
 			ebmlChildren(position, func(id uint32, value []byte) {
 				switch id {
 				case mkvCueTrack:
@@ -185,6 +238,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 					cluster = ebmlUint(value)
 				case mkvCueRelative:
 					relative = ebmlUint(value)
+					hasRelative = true
 				}
 			})
 			if cluster >= math.MaxInt64/2 || relative >= math.MaxInt64/2 {
@@ -195,6 +249,9 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 			} else if i, ok := byNumber[number]; ok {
 				if points++; points > maxImageCuePoints {
 					continue
+				}
+				if !hasRelative {
+					allRelative[i] = false
 				}
 				track := found[i]
 				track.Points = append(track.Points, [4]int64{int64(time) * unit / 100, base + int64(cluster), int64(relative), 0})
@@ -211,6 +268,7 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 			delete(found, i)
 			continue
 		}
+		track.HasRelativePos = allRelative[i]
 		slices.SortStableFunc(track.Points, func(a, b [4]int64) int { return cmp.Compare(a[0], b[0]) })
 		for p := range track.Points {
 			// The last keyframe that lies at or before the packet's cluster; 0 if none
@@ -344,11 +402,12 @@ func (t ImageTrack) packet(file *indexFile, point [4]int64) (packetBlock, error)
 		return packetBlock{}, err
 	}
 	id, header, size, ok := ebml(raw)
-	if !ok || size < 0 || (id != mkvSimpleBlock && id != mkvBlockGroup) {
+	if !ok || size < 0 || (id != mkvSimpleBlock && id != mkvBlockGroup && id != mkvBlock) {
 		return packetBlock{}, fmt.Errorf("%w: no block at %d", ErrUnknownPicture, at)
 	}
 	block, duration := raw[header:], int64(-1)
-	if id == mkvBlockGroup {
+	switch id {
+	case mkvBlockGroup:
 		// The group's Block, then perhaps its BlockDuration after it, which may
 		// lie beyond the window.
 		blockID, blockHeader, blockSize, ok := ebml(block)
@@ -356,30 +415,33 @@ func (t ImageTrack) packet(file *indexFile, point [4]int64) (packetBlock, error)
 			return packetBlock{}, fmt.Errorf("%w: a block group at %d holds no block", ErrUnknownPicture, at)
 		}
 		if rest := size - blockHeader - blockSize; rest > 0 {
-			after, err := file.at(at+header+blockHeader+blockSize, min(rest, 16))
+			after, err := file.at(at+header+blockHeader+blockSize, min(rest, trailingDurationScan))
 			if err != nil {
 				return packetBlock{}, err
 			}
-			if id, h, n, ok := ebml(after); ok && id == mkvBlockDuration && n >= 0 && h+n <= int64(len(after)) {
-				duration = int64(ebmlUint(after[h:h+n])) * t.Unit
-			}
+			duration = scanBlockDuration(after, t.Unit)
 		}
 		block = block[blockHeader:min(int64(len(block)), blockHeader+blockSize)]
-	} else {
+	case mkvBlock:
+		// CueRelativePosition targeted Block (0xA1) directly inside a BlockGroup:
+		// check the trailing bytes immediately past Block for sibling BlockDuration (0x9B).
+		afterAt := at + header + size
+		if afterAt < file.size {
+			after, err := file.at(afterAt, min(file.size-afterAt, trailingDurationScan))
+			if err != nil {
+				return packetBlock{}, err
+			}
+			duration = scanBlockDuration(after, t.Unit)
+		}
+		block = block[:min(int64(len(block)), size)]
+	default:
 		block = block[:min(int64(len(block)), size)]
 	}
-	// The track number, the timestamp (2 bytes) and the flags; laced blocks are
-	// not what a subtitle track has.
-	number := 1
-	for mask := byte(0x80); number <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
-		number++
-	}
-	if len(block) < number+3 || block[number+2]&0x06 != 0 {
+	frame, ok := blockFramePayload(block)
+	if !ok {
 		return packetBlock{}, fmt.Errorf("%w: a laced or short block at %d", ErrUnknownPicture, at)
 	}
-	frame := block[number+3:]
-	switch {
-	case t.Zlib:
+	if t.Zlib {
 		reader, err := zlib.NewReader(bytes.NewReader(frame))
 		if err != nil {
 			return packetBlock{}, fmt.Errorf("%w: %v", ErrUnknownPicture, err)
@@ -387,10 +449,52 @@ func (t ImageTrack) packet(file *indexFile, point [4]int64) (packetBlock, error)
 		// The window cuts the stream off, which is an error after the bytes
 		// that were read, and those are all that is wanted.
 		frame, _ = io.ReadAll(io.LimitReader(reader, 256))
-	case len(t.Strip) > 0:
+		reader.Close()
+	}
+	if len(t.Strip) > 0 {
 		frame = append(bytes.Clone(t.Strip), frame...)
 	}
 	return packetBlock{prefix: frame, duration: duration}, nil
+}
+
+// isBlockGroupChild reports whether id is a valid sibling element inside a
+// Matroska BlockGroup after Block (0xA1). Stopping at any other ID prevents
+// reading into a subsequent BlockGroup or Cluster when scanning past 0xA1.
+func isBlockGroupChild(id uint32) bool {
+	switch id {
+	case mkvBlockDuration, mkvReferenceBlock, mkvReferencePriority, mkvBlockAdditions, mkvCodecState, mkvDiscardPadding:
+		return true
+	}
+	return false
+}
+
+// scanBlockDuration walks trailing BlockGroup sibling elements looking for
+// BlockDuration (0x9B) and returns it in ticks (or -1 if absent).
+func scanBlockDuration(after []byte, unit int64) int64 {
+	for len(after) > 0 {
+		id, h, n, ok := ebml(after)
+		if !ok || n < 0 || !isBlockGroupChild(id) || h+n > int64(len(after)) {
+			return -1
+		}
+		if id == mkvBlockDuration {
+			return int64(ebmlUint(after[h:h+n])) * unit
+		}
+		after = after[h+n:]
+	}
+	return -1
+}
+
+// blockFramePayload strips the Matroska Block/SimpleBlock header (track number
+// vint, 2-byte relative timestamp, 1-byte flags) and rejects laced blocks.
+func blockFramePayload(block []byte) ([]byte, bool) {
+	number := 1
+	for mask := byte(0x80); number <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
+		number++
+	}
+	if number > 8 || len(block) < number+3 || block[number+2]&0x06 != 0 {
+		return nil, false
+	}
+	return block[number+3:], true
 }
 
 // classify says whether a packet shows anything at the cut, age ticks after its

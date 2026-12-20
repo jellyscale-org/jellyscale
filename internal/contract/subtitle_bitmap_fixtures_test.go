@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
 	"image/png"
 	"math"
@@ -15,6 +16,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"jellyscale/internal/subtitles"
 )
 
 // subtitleFixtures is the plain-file bundle an app builds image-subtitle delivery
@@ -359,5 +362,149 @@ func TestProgressiveManifestsAreTheFirstWindowOfTheCompleteOne(t *testing.T) {
 				t.Errorf("the %d cues listed are not the %d of window 0 in manifest.json", len(progressive.Cues), len(firstWindow))
 			}
 		})
+	}
+}
+
+// verifyBitmapManifestAndPacks checks a serialized bitmap manifest and its
+// window packs against the published v1 bitmap-cues contract rules.
+func verifyBitmapManifestAndPacks(t *testing.T, rawManifest []byte, packs map[int][]byte) bitmapManifest {
+	t.Helper()
+	var manifest bitmapManifest
+	dec := json.NewDecoder(bytes.NewReader(rawManifest))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&manifest); err != nil {
+		t.Fatalf("manifest does not match contract schema: %v\n%s", err, rawManifest)
+	}
+	if manifest.WindowMs != subtitles.BitmapWindowMs {
+		t.Errorf("windowMs = %d, want %d", manifest.WindowMs, subtitles.BitmapWindowMs)
+	}
+	laidOut := make(map[int]int, len(packs))
+	for index, cue := range manifest.Cues {
+		if cue.Window != int(cue.StartMs/manifest.WindowMs) || cue.StartMs >= cue.EndMs {
+			t.Errorf("cue %d (%d-%d ms) is in window %d", index, cue.StartMs, cue.EndMs, cue.Window)
+		}
+		if index > 0 && cue.StartMs < manifest.Cues[index-1].StartMs {
+			t.Errorf("cue %d starts before cue %d", index, index-1)
+		}
+		pack, ok := packs[cue.Window]
+		if !ok {
+			t.Fatalf("cue %d references window %d, which has no pack", index, cue.Window)
+		}
+		for pos, obj := range cue.Objects {
+			if obj.X < 0 || obj.Y < 0 || obj.X+obj.Width > manifest.Canvas.Width || obj.Y+obj.Height > manifest.Canvas.Height {
+				t.Errorf("cue %d object %d lies outside %dx%d canvas", index, pos, manifest.Canvas.Width, manifest.Canvas.Height)
+			}
+			if obj.Off != laidOut[cue.Window] {
+				t.Errorf("cue %d object %d starts at %d; previous object ends at %d", index, pos, obj.Off, laidOut[cue.Window])
+			}
+			laidOut[cue.Window] += obj.Len
+			if obj.Off < 0 || obj.Len <= 0 || obj.Off+obj.Len > len(pack) {
+				t.Fatalf("cue %d object %d reads %d+%d of a %d-byte pack", index, pos, obj.Off, obj.Len, len(pack))
+			}
+			pngBytes := pack[obj.Off : obj.Off+obj.Len]
+			if len(pngBytes) < 26 || pngBytes[24] != 8 || pngBytes[25] != 3 {
+				t.Errorf("cue %d object %d PNG header bitDepth=%d colorType=%d, want 8 and 3", index, pos, pngBytes[24], pngBytes[25])
+			}
+			cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
+			if err != nil {
+				t.Fatalf("cue %d object %d DecodeConfig: %v", index, pos, err)
+			}
+			if _, indexed := cfg.ColorModel.(color.Palette); !indexed || cfg.Width != obj.Width || cfg.Height != obj.Height {
+				t.Errorf("cue %d object %d is %dx%d indexed=%v, want %dx%d indexed", index, pos, cfg.Width, cfg.Height, indexed, obj.Width, obj.Height)
+			}
+			if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+				t.Fatalf("cue %d object %d Decode: %v", index, pos, err)
+			}
+		}
+	}
+	for window, pack := range packs {
+		if laidOut[window] != len(pack) {
+			t.Errorf("window %d pack is %d bytes, its objects fill %d", window, len(pack), laidOut[window])
+		}
+	}
+	return manifest
+}
+
+// BuildBitmapWindow and BuildBitmapManifest produce manifests and packs that
+// satisfy the exact v1 contract schema, progressive window rules, empty gap
+// window rules, and 8-bit indexed PNG encoding verified against the fixtures.
+func TestSubtitlesBitmapOutputMatchesContract(t *testing.T) {
+	pal := make(color.Palette, 17)
+	pal[0] = color.NRGBA{}
+	pal[1] = color.NRGBA{R: 255, G: 255, B: 255, A: 128} // soft edge
+	pal[2] = color.NRGBA{R: 255, G: 235, B: 0, A: 255}   // opaque yellow
+	for i := 3; i < len(pal); i++ {
+		pal[i] = color.NRGBA{A: 255}
+	}
+	makeImg := func(w, h int) *image.Paletted {
+		img := image.NewPaletted(image.Rect(0, 0, w, h), pal)
+		for y := range h {
+			for x := range w {
+				switch {
+				case x == 0 || x == w-1:
+					img.SetColorIndex(x, y, 1)
+				default:
+					img.SetColorIndex(x, y, 2)
+				}
+			}
+		}
+		return img
+	}
+
+	cues := []subtitles.DecodedCue{
+		{StartMs: 1_000, EndMs: 3_500, Forced: true, Objects: []subtitles.DecodedObject{{X: 100, Y: 80, Image: makeImg(40, 16)}}},
+		{StartMs: 299_000, EndMs: 301_500, Objects: []subtitles.DecodedObject{
+			{X: 100, Y: 80, Image: makeImg(40, 16)},
+			{X: 100, Y: 900, Image: makeImg(48, 20)},
+		}},
+		// Window 1 has no cues (empty 0-byte pack); window 2 has one cue.
+		{StartMs: 650_000, EndMs: 652_500, Objects: []subtitles.DecodedObject{{X: 200, Y: 850, Image: makeImg(60, 18)}}},
+	}
+	canvas := subtitles.BitmapCanvas{Width: 1920, Height: 1038}
+	const lengthMs = 900_000
+
+	pack0, cues0, err := subtitles.BuildBitmapWindow(cues, 0)
+	if err != nil {
+		t.Fatalf("BuildBitmapWindow(0): %v", err)
+	}
+	pack1, cues1, err := subtitles.BuildBitmapWindow(cues, 1)
+	if err != nil {
+		t.Fatalf("BuildBitmapWindow(1): %v", err)
+	}
+	pack2, cues2, err := subtitles.BuildBitmapWindow(cues, 2)
+	if err != nil {
+		t.Fatalf("BuildBitmapWindow(2): %v", err)
+	}
+	if len(pack1) != 0 || len(cues1) != 0 {
+		t.Fatalf("empty gap window 1 produced %d bytes and %d cues, want 0", len(pack1), len(cues1))
+	}
+
+	// Progressive manifest (window 0 ready only).
+	prog := subtitles.BuildBitmapManifest(canvas, lengthMs, false, []int{0}, false, cues0)
+	progRaw, err := json.Marshal(prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotProg := verifyBitmapManifestAndPacks(t, progRaw, map[int][]byte{0: pack0})
+	if gotProg.Complete || !slices.Equal(gotProg.ReadyWindows, []int{0}) || gotProg.WindowCount != 3 || len(gotProg.Cues) != 2 {
+		t.Errorf("progressive manifest = %+v", gotProg)
+	}
+
+	// Complete manifest (all 3 windows ready, including 0-byte gap pack 1).
+	allCues := append(append(cues0, cues1...), cues2...)
+	complete := subtitles.BuildBitmapManifest(canvas, lengthMs, false, []int{0, 1, 2}, true, allCues)
+	compRaw, err := json.Marshal(complete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotComp := verifyBitmapManifestAndPacks(t, compRaw, map[int][]byte{0: pack0, 1: pack1, 2: pack2})
+	if !gotComp.Complete || !slices.Equal(gotComp.ReadyWindows, []int{0, 1, 2}) || len(gotComp.Cues) != 3 {
+		t.Errorf("complete manifest = %+v", gotComp)
+	}
+	// Verify soft-edge semi-transparent pixels survived PNG encoding without premultiplication loss.
+	obj0 := gotComp.Cues[0].Objects[0]
+	_, opaque, partial := pixelsOf(t, pack0[obj0.Off:obj0.Off+obj0.Len])
+	if opaque != 38*16 || partial != 2*16 {
+		t.Errorf("decoded pixel counts: opaque=%d partial=%d, want %d and %d", opaque, partial, 38*16, 2*16)
 	}
 }
