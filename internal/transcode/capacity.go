@@ -499,13 +499,23 @@ func (l *ledger) room(job capJob) (string, bool) {
 // capacity to share the job (each at least 0.65 of its cost, with one allowed
 // to ask for helpers), ignoring what is currently running on them.
 func (l *ledger) pairCouldHold(job capJob) bool {
+	return l.pairMeets(job, true, true)
+}
+
+func (l *ledger) pairMeets(job capJob, needMemory, needScratch bool) bool {
 	if !job.shareable() {
 		return false
 	}
 	hosts, partners := 0, 0
 	for _, n := range l.nodes {
 		share := job.costFor(n)*shareFraction - coresSlack
-		if n.Cores < share || n.Memory < job.Memory || n.Scratch < job.Scratch {
+		if n.Cores < share {
+			continue
+		}
+		if needMemory && n.Memory < job.Memory {
+			continue
+		}
+		if needScratch && n.Scratch < job.Scratch {
 			continue
 		}
 		partners++
@@ -527,7 +537,8 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		}
 	}
 	mostCores, mostFree, atBound := 0.0, 0.0, true
-	var mostMemory, mostScratch, freeMemory, freeScratch int64
+	var mostMemory, mostScratch, mostMemoryWithCores, mostScratchWithCores, freeMemory, freeScratch int64
+	var anyNodeCouldHold, anyNodeWithCores, anyNodeWithCoresAndMemory bool
 	coresFit, memoryFit := false, false
 	caps := make([]string, 0, len(l.nodes))
 	for _, n := range l.nodes {
@@ -536,6 +547,27 @@ func (l *ledger) why(job capJob) (reason, text string) {
 		atBound = atBound && l.copies[n.ID] >= copyBound
 		caps = append(caps, fmt.Sprintf("%g", n.Cores))
 		mostMemory, mostScratch = max(mostMemory, n.Memory), max(mostScratch, n.Scratch)
+
+		hasCores := n.Cores >= l.need(n.ID, job)-coresSlack && (!job.Prepare || n.Cores > 0) && (!job.Share || job.Helper || !n.NoHelpers)
+		hasMemory := n.Memory >= job.Memory
+		hasScratch := n.Scratch >= job.Scratch
+		if hasCores {
+			anyNodeWithCores = true
+			mostMemoryWithCores = max(mostMemoryWithCores, n.Memory)
+			if hasMemory {
+				anyNodeWithCoresAndMemory = true
+				mostScratchWithCores = max(mostScratchWithCores, n.Scratch)
+				if hasScratch {
+					anyNodeCouldHold = true
+				}
+			}
+		}
+		// Only workers that could hold the job empty count toward temporary
+		// busy-memory/scratch checks so a mixed cluster's small-RAM worker
+		// cannot misclassify a busy large worker or a permanent shortage.
+		if !hasMemory || !hasScratch {
+			continue
+		}
 		cores := l.free[n.ID] >= l.need(n.ID, job)-coresSlack && (!job.Copy || l.copies[n.ID] < copyBound)
 		coresFit = coresFit || cores
 		if cores {
@@ -546,13 +578,35 @@ func (l *ledger) why(job capJob) (reason, text string) {
 			freeScratch = max(freeScratch, l.scratch[n.ID])
 		}
 	}
+	if !anyNodeCouldHold && !l.pairCouldHold(job) {
+		switch {
+		case job.Memory > mostMemory:
+			return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
+				job.Memory/playback.MiB, mostMemory/playback.MiB, playback.OutputVersion)
+		case job.Scratch > mostScratch:
+			return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
+				job.Scratch/playback.MiB, mostScratch/playback.MiB, playback.OutputVersion)
+		case anyNodeWithCores && !anyNodeWithCoresAndMemory:
+			return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker with the cores has is %d MiB (output version %d)",
+				job.Memory/playback.MiB, mostMemoryWithCores/playback.MiB, playback.OutputVersion)
+		case anyNodeWithCores:
+			return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker with the cores and memory has is %d MiB (output version %d)",
+				job.Scratch/playback.MiB, mostScratchWithCores/playback.MiB, playback.OutputVersion)
+		case job.shareable() && l.pairMeets(job, false, false) && !l.pairMeets(job, true, false):
+			return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB on each worker of a shared pair (output version %d)",
+				job.Memory/playback.MiB, playback.OutputVersion)
+		case job.shareable() && l.pairMeets(job, false, false):
+			return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB on each worker of a shared pair (output version %d)",
+				job.Scratch/playback.MiB, playback.OutputVersion)
+		case job.shareable():
+			return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores (%.2f per worker shared) and no worker or pair can hold it (workers: %s; most: %g; output version %d)",
+				job.Cost, job.Cost*shareFraction, strings.Join(caps, ", "), mostCores, playback.OutputVersion)
+		default:
+			return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)",
+				job.Cost, mostCores, playback.OutputVersion)
+		}
+	}
 	switch {
-	case job.Memory > mostMemory:
-		return playback.NoWorkerHasTheMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
-			job.Memory/playback.MiB, mostMemory/playback.MiB, playback.OutputVersion)
-	case job.Scratch > mostScratch:
-		return playback.NoWorkerHasTheScratch, fmt.Sprintf("scratch space is short: the job needs %d MiB and the most any worker has is %d MiB (output version %d)",
-			job.Scratch/playback.MiB, mostScratch/playback.MiB, playback.OutputVersion)
 	case coresFit && !memoryFit:
 		return playback.NoWorkerWithFreeMemory, fmt.Sprintf("memory is short: the job needs %d MiB and the most free on a worker with the cores is %d MiB (output version %d)",
 			job.Memory/playback.MiB, max(freeMemory, 0)/playback.MiB, playback.OutputVersion)
@@ -561,11 +615,6 @@ func (l *ledger) why(job capJob) (reason, text string) {
 			job.Scratch/playback.MiB, max(freeScratch, 0)/playback.MiB, playback.OutputVersion)
 	case job.Copy && atBound:
 		return playback.WorkersAtCopyBound, fmt.Sprintf("every worker holds %d copies, the most it takes (output version %d)", copyBound, playback.OutputVersion)
-	case job.shareable() && mostCores < job.Cost-coresSlack && !l.pairCouldHold(job):
-		return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores (%.2f per worker shared) and no worker or pair can hold it (workers: %s; most: %g; output version %d)",
-			job.Cost, job.Cost*shareFraction, strings.Join(caps, ", "), mostCores, playback.OutputVersion)
-	case !job.shareable() && job.Cost > mostCores+coresSlack:
-		return playback.NoWorkerHoldsIt, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has is %g (output version %d)", job.Cost, mostCores, playback.OutputVersion)
 	}
 	return playback.NoWorkerWithFreeCores, fmt.Sprintf("cores are short: the job costs %.1f cores and the most any worker has free is %.1f (output version %d)", job.Cost, max(mostFree, 0), playback.OutputVersion)
 }

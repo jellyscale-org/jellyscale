@@ -80,6 +80,65 @@ func TestAJobPastEveryWorkersBudgetIsRefusedForTheBudget(t *testing.T) {
 	}
 }
 
+// On a mixed-capacity cluster where no single worker (even empty) and no pair
+// can hold a job — e.g. a 16-core / 4 GiB worker beside a 2-core / 8 GiB worker
+// asked for a 6.0-core / 3.7 GiB 4K AV1 HDR job — judge returns a permanent
+// refusal (NoWorkerHasTheMemory / NoWorkerHasTheScratch) rather than temporary
+// NoWorkerWithFreeMemory, while clusters where a capable worker IS occupied stay
+// temporary (NoWorkerWithFree*).
+func TestMixedCapacityClusterDistinguishesPermanentFromBusyRefusal(t *testing.T) {
+	fourKAV1 := capJob{Cost: 6.0, Memory: 37 * playback.GiB / 10, Scratch: 375 * playback.MiB, Spec: "4k-av1"}
+
+	// Permanent: A has cores (16c) but not memory (3296 MiB < 3788 MiB); B has
+	// memory (8 GiB) but not cores (2c < 6.0 and < 3.9 pair share).
+	mixedMem := []capNode{
+		{ID: "a", Cores: 16, Start: 16, Memory: 3296 * playback.MiB, Scratch: 10 * playback.GiB},
+		{ID: "b", Cores: 2, Start: 2, Memory: 8 * playback.GiB, Scratch: 10 * playback.GiB},
+	}
+	if a := judge(mixedMem, nil, fourKAV1); a.Reason != playback.NoWorkerHasTheMemory {
+		t.Errorf("mixed cores/memory cluster (empty) = %s (%s), want %s", a.Reason, a.Text, playback.NoWorkerHasTheMemory)
+	}
+
+	// Permanent: pair has cores (4c + 4c >= 3.9 share) but one lacks memory.
+	mixedPairMem := []capNode{
+		{ID: "a", Cores: 4, Start: 4, Memory: 3296 * playback.MiB, Scratch: 10 * playback.GiB},
+		{ID: "b", Cores: 4, Start: 4, Memory: 8 * playback.GiB, Scratch: 10 * playback.GiB},
+	}
+	if a := judge(mixedPairMem, nil, fourKAV1); a.Reason != playback.NoWorkerHasTheMemory {
+		t.Errorf("mixed pair memory cluster (empty) = %s (%s), want %s", a.Reason, a.Text, playback.NoWorkerHasTheMemory)
+	}
+
+	// Permanent: A has cores+memory (16c/8 GiB) but short scratch (200 MiB < 375 MiB);
+	// B has scratch (10 GiB) but short cores (2c).
+	mixedScratch := []capNode{
+		{ID: "a", Cores: 16, Start: 16, Memory: 8 * playback.GiB, Scratch: 200 * playback.MiB},
+		{ID: "b", Cores: 2, Start: 2, Memory: 8 * playback.GiB, Scratch: 10 * playback.GiB},
+	}
+	if a := judge(mixedScratch, nil, fourKAV1); a.Reason != playback.NoWorkerHasTheScratch {
+		t.Errorf("mixed cores/scratch cluster (empty) = %s (%s), want %s", a.Reason, a.Text, playback.NoWorkerHasTheScratch)
+	}
+
+	// Temporary busy: A can hold 4K AV1 empty (16c/8 GiB), currently occupied on memory; B is idle 2c/8 GiB.
+	capableBusyMem := []capNode{
+		{ID: "a", Cores: 16, Start: 16, Memory: 8 * playback.GiB, Scratch: 10 * playback.GiB},
+		{ID: "b", Cores: 2, Start: 2, Memory: 8 * playback.GiB, Scratch: 10 * playback.GiB},
+	}
+	heldMem := []capJob{heldJob(1, "a", 2.0, 5*playback.GiB, 100*playback.MiB)}
+	if a := judge(capableBusyMem, heldMem, fourKAV1); a.Reason != playback.NoWorkerWithFreeMemory {
+		t.Errorf("capable worker busy on memory beside small idle worker = %s (%s), want %s", a.Reason, a.Text, playback.NoWorkerWithFreeMemory)
+	}
+
+	// Temporary busy: A cannot hold empty (16c/3296 MiB), B CAN hold empty (16c/8 GiB) but is busy on cores.
+	mixedOneCapableBusy := []capNode{
+		{ID: "a", Cores: 16, Start: 16, Memory: 3296 * playback.MiB, Scratch: 10 * playback.GiB},
+		{ID: "b", Cores: 16, Start: 16, Memory: 8 * playback.GiB, Scratch: 10 * playback.GiB},
+	}
+	heldCores := []capJob{heldJob(1, "b", 12.0, 2*playback.GiB, 100*playback.MiB)}
+	if a := judge(mixedOneCapableBusy, heldCores, fourKAV1); a.Reason != playback.NoWorkerWithFreeCores {
+		t.Errorf("small-RAM idle worker beside capable core-busy worker = %s (%s), want %s", a.Reason, a.Text, playback.NoWorkerWithFreeCores)
+	}
+}
+
 // A worker that publishes no budget, as a release before budgets does, holds nothing: zero is never unlimited.
 func TestAWorkerWithNoBudgetHoldsNothing(t *testing.T) {
 	for _, n := range []capNode{budgetNode("w", 0, 8*playback.GiB), budgetNode("w", 8*playback.GiB, 0)} {

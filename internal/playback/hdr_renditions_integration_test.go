@@ -1330,4 +1330,31 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		t.Errorf("SDR fallback plan revision = %d, want 2", rev)
 	}
 	sdrFall.end(sdrFall.credential, stepSDR.ID)
+
+	// 5. Mixed-capacity cluster: Worker A (16 cores, 4 GiB limit -> 3296 MiB budget)
+	// + Worker B (2 cores, 9 GiB limit -> ~8.2 GiB budget). Neither holds 4K AV1
+	// HDR (6.0c, 3.7 GiB) even empty and they cannot pair (2c < 3.9c share);
+	// admission returns permanent NoWorkerHasTheMemory so automatic Play steps
+	// down to 1440p AV1 HDR on Worker A instead of returning 503 machines-busy.
+	mixed := started(t, map[string][]byte{
+		"UHD Mixed (2020).mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 16, workerMemory: 4 << 30, maxProcs: 16}))
+	mixed.anotherWorker(workerOptions{cores: 2, memory: 9 << 30, maxProcs: 16})
+	mixed.sql("UPDATE readings SET keyframes = NULL")
+
+	var mixedGot playAnswer
+	mixed.decode(mixed.play(mixed.credential, map[string]any{
+		"titleId": mixed.filmID("UHD Mixed"), "device": fourKDevice,
+	}), http.StatusCreated, &mixedGot)
+	if mixedGot.Rendition["id"] != "re-encoded-av1-hdr10-2560x1440" ||
+		mixedGot.How.Picture["codec"] != "av1" || mixedGot.How.Picture["shown"] != "hdr10" {
+		t.Errorf("mixed cluster (16c/4G + 2c/9G) = %v %v, want av1 hdr10 2560x1440", mixedGot.Rendition, mixedGot.How.Picture)
+	}
+	if !slices.Contains(mixedGot.How.Why, "fewer-lines") || slices.Contains(mixedGot.How.Why, "machines-too-slow") {
+		t.Errorf("mixed cluster 1440p HDR step-down why = %v, want fewer-lines without machines-too-slow", mixedGot.How.Why)
+	}
+	if rev := mixed.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, mixedGot.ID); rev != 5 {
+		t.Errorf("mixed cluster 1440p HDR plan revision = %d, want 5", rev)
+	}
+	mixed.end(mixed.credential, mixedGot.ID)
 }

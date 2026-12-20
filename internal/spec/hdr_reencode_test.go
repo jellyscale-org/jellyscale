@@ -199,6 +199,15 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		{"av1 PQ 4K->4K", "av1", PQ, 2160, 3840, 2160, 6.0, 37 * GiB / 10},
 		{"av1 HLG 4K->4K", "av1", HLG, 2160, 3840, 2160, 6.0, 37 * GiB / 10},
 		{"av1 PQ 4K scope->4K", "av1", PQ, 1606, 3840, 1606, 6.0, 37 * GiB / 10},
+		// Boundary rows pinning both width and height || guards in hdrBand.
+		{"av1 PQ ultrawide 3840x1391->4K band", "av1", PQ, 1391, 3840, 1391, 6.0, 37 * GiB / 10},
+		{"hevc PQ ultrawide 3840x1391->4K band", "hevc", PQ, 1391, 3840, 1391, 16.0, 36 * GiB / 10},
+		{"av1 PQ 4:3 1920x1440->1440p band", "av1", PQ, 1440, 1920, 1440, 4.4, 23 * GiB / 10},
+		{"hevc PQ 4:3 1920x1440->1440p band", "hevc", PQ, 1440, 1920, 1440, 8.2, 23 * GiB / 10},
+		{"av1 PQ 2561x1440->4K band", "av1", PQ, 1440, 2561, 1440, 6.0, 37 * GiB / 10},
+		{"av1 PQ 2560x1441->4K band", "av1", PQ, 1441, 2560, 1441, 6.0, 37 * GiB / 10},
+		{"av1 PQ 1920x1088->HD band", "av1", PQ, 1088, 1920, 1088, 1.8, 11 * GiB / 10},
+		{"av1 PQ 1920x1089->1440p band", "av1", PQ, 1089, 1920, 1089, 4.4, 23 * GiB / 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := Spec{SourceHeight: tc.srcHeight, AudioBitrate: 192_000}.
