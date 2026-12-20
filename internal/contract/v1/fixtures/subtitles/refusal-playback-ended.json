@@ -1,0 +1,12 @@
+{
+  "operation": "getPlaybackBitmapManifest",
+  "request": "GET /api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/manifest.json",
+  "status": 410,
+  "headers": {},
+  "body": {
+    "service": "jellyscale",
+    "reason": "playback-ended",
+    "action": "play-again"
+  },
+  "app": "The playback has ended, and every link it gave is refused, the packs too. Stop drawing its subtitle and play again for new links."
+}

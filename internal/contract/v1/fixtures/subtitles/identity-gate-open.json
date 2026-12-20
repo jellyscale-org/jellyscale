@@ -1,0 +1,31 @@
+{
+  "service": "jellyscale",
+  "release": "1.0.0",
+  "versions": [
+    {
+      "version": "v1",
+      "operations": [
+        "identity",
+        "contract",
+        "startPlayback",
+        "getPlaybackSubtitle",
+        "getPlaybackBitmapManifest",
+        "getPlaybackBitmapWindow"
+      ],
+      "optionalFields": {
+        "startPlayback": [
+          "device.hls",
+          "device.cannotPlay.picture",
+          "device.cannotPlay.reason",
+          "device.subtitles",
+          "audioTrackId",
+          "subtitleTrackId",
+          "renditionId",
+          "preferredAudioLanguage",
+          "preferredSubtitleLanguage",
+          "maxBitrate"
+        ]
+      }
+    }
+  ]
+}

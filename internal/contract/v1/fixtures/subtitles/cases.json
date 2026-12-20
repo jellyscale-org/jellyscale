@@ -1,0 +1,102 @@
+{
+  "cases": [
+    {
+      "name": "undeclared-text",
+      "answer": "playback-undeclared-text.json",
+      "sends": { "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3" },
+      "fetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
+      "shippedFetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
+      "unselectedLinks": false,
+      "note": "An app that sent no device.subtitles is answered as it always was: the picked text track at selected.vtt, and every other track plain unavailable."
+    },
+    {
+      "name": "undeclared-none",
+      "answer": "playback-undeclared-none.json",
+      "sends": {},
+      "fetch": [],
+      "shippedFetch": [],
+      "unselectedLinks": false,
+      "note": "No declaration and no pick: no subtitle link at all, so nothing to fetch."
+    },
+    {
+      "name": "text-beside-film",
+      "answer": "playback-text-beside-film.json",
+      "sends": {
+        "device": { "subtitles": { "externalText": ["webvtt"] } },
+        "subtitleTrackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0"
+      },
+      "fetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
+      "shippedFetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
+      "unselectedLinks": false,
+      "note": "A text file beside the film, picked by an app that listed webvtt, is delivered as WebVTT at selected.vtt. No picture track is offered to an app that listed no bitmap format."
+    },
+    {
+      "name": "picture-pick",
+      "answer": "playback-picture-pick.json",
+      "sends": {
+        "device": { "subtitles": { "externalText": ["webvtt"], "externalBitmap": ["bitmap-cues-png"] } },
+        "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4"
+      },
+      "fetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/manifest.json"],
+      "shippedFetch": [],
+      "unselectedLinks": false,
+      "bitmap": "bitmap/hd",
+      "clock": [
+        { "positionMs": 0, "cueClockMs": 42 },
+        { "positionMs": 119958, "cueClockMs": 120000 }
+      ],
+      "note": "A picture track picked by an app that listed bitmap-cues-png: bitmap cues at its manifest, and only the picked track has a link. The film's clock starts at 7500 ms and the stream's at 7542, so the cue clock is 42 ms ahead of the player's position."
+    },
+    {
+      "name": "picture-pick-small-tv",
+      "answer": "playback-picture-pick-small-tv.json",
+      "sends": {
+        "device": { "subtitles": { "externalText": ["webvtt"], "externalBitmap": ["bitmap-cues-png"] } },
+        "subtitleTrackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4"
+      },
+      "fetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/manifest.json"],
+      "shippedFetch": [],
+      "unselectedLinks": false,
+      "bitmap": "bitmap/tv-small-memory",
+      "clock": [
+        { "positionMs": 599958, "cueClockMs": 600000 }
+      ],
+      "note": "The small-memory TV case: four windows of wide, mostly empty pictures that are small to download and large once decoded, and a film that starts in window 2. Keep two or three packs, and decode a picture only while its cue shows."
+    },
+    {
+      "name": "offers-text-pick",
+      "answer": "playback-offers-text-pick.json",
+      "sends": {
+        "device": { "subtitles": { "externalText": ["webvtt"], "externalBitmap": ["bitmap-cues-png"] } },
+        "subtitleTrackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0"
+      },
+      "fetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
+      "shippedFetch": ["/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt"],
+      "unselectedLinks": true,
+      "bitmap": "bitmap/sd",
+      "clock": [
+        { "player": "opens-at-fileStartMs", "positionMs": 7500, "cueClockMs": 0 },
+        { "player": "opens-at-fileStartMs", "positionMs": 127500, "cueClockMs": 120000 },
+        { "player": "opens-at-0", "positionMs": 0, "cueClockMs": 0 },
+        { "player": "opens-at-0", "positionMs": 120000, "cueClockMs": 120000 }
+      ],
+      "clockBasis": "Chromium and Firefox playing the repository's synthetic MP4 and WebM films, whose clocks start at 0 or 2 s. Not checked on Media3, AVPlayer, Matroska files or a real film: check a player on a file whose clock starts late before relying on its row.",
+      "note": "A text pick whose answer also offers both picture tracks, to switch to without a new Play. The app fetches the picked track's link, and a picture track's only when the viewer switches to it. The file's clock starts at 7500 ms: a player that opens at the file's own clock and one that counts from 0 meet the same cue clock differently."
+    },
+    {
+      "name": "offers-no-pick",
+      "answer": "playback-offers-no-pick.json",
+      "sends": {
+        "device": { "subtitles": { "externalText": ["webvtt"], "externalBitmap": ["bitmap-cues-png"] } }
+      },
+      "fetch": [],
+      "shippedFetch": [],
+      "unselectedLinks": true,
+      "bitmap": "bitmap/sd",
+      "clock": [
+        { "positionMs": 299958, "cueClockMs": 300000 }
+      ],
+      "note": "Nothing picked and two picture tracks offered: the app fetches no link until the viewer picks one. No text track is linked, the film's and the one beside it alike, so an app built before bitmap cues, which fetches every WebVTT link it is given, fetches nothing."
+    }
+  ]
+}

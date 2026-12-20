@@ -1,0 +1,14 @@
+{
+  "operation": "getPlaybackBitmapManifest",
+  "request": "GET /api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/manifest.json",
+  "status": 503,
+  "headers": {
+    "Retry-After": "1"
+  },
+  "body": {
+    "service": "jellyscale",
+    "reason": "unavailable",
+    "action": "retry"
+  },
+  "app": "Show no subtitle yet and ask again after one second, for as long as the app is willing to wait in all. An app's own fetch timeout bounds one request, not this wait: the server answers at once and does not hold the request open."
+}

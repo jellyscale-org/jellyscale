@@ -1,0 +1,17 @@
+{
+  "objects": [
+    {"cue":0,"object":0,"width":218,"height":50,"opaquePixels":7716,"pixelsSha256":"c9fef50fd5ab6a6669488a1fa1f1913af0f8009969cbd0b52d14f76767a3d091"},
+    {"cue":1,"object":0,"width":218,"height":50,"opaquePixels":7020,"pixelsSha256":"b2c0b105d406a5c01846941d420cebf1e8aa7d054648be0bcc3b2e4b60757bfc"}
+  ],
+  "probes": [
+    {"why":"nothing before the first cue","cueClockMs":0,"shows":[]},
+    {"why":"the first cue","cueClockMs":2000,"shows":[0]},
+    {"why":"no cue starts in window 1","cueClockMs":450000,"shows":[]},
+    {"why":"the only cue of window 2","cueClockMs":611000,"shows":[1]},
+    {"why":"after the last cue","cueClockMs":612500,"shows":[]}
+  ],
+  "scaling": [
+    {"picture":{"width":1920,"height":1080},"sx":1.5,"sy":1.5},
+    {"picture":{"width":1280,"height":720},"sx":1,"sy":1}
+  ]
+}

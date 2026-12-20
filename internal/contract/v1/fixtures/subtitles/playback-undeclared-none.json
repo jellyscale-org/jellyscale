@@ -1,0 +1,95 @@
+{
+  "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+  "chosen": null,
+  "delivery": "hls",
+  "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/main.m3u8",
+  "mimeType": "application/vnd.apple.mpegurl",
+  "lengthMs": 5712000,
+  "fileStartMs": 0,
+  "streamStartMs": 42,
+  "startMs": 2712000,
+  "rendition": {
+    "id": "original",
+    "delivery": "hls",
+    "picture": {
+      "sent": "as-it-is",
+      "codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "hdr": "hdr10",
+      "shown": "hdr10",
+      "rangePreservation": "full-preservation"
+    }
+  },
+  "how": {
+    "as": "converted",
+    "picture": {
+      "sent": "as-it-is",
+      "codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "hdr": "hdr10",
+      "shown": "hdr10",
+      "rangePreservation": "full-preservation"
+    },
+    "sound": {
+      "sent": "converted",
+      "codec": "aac",
+      "channels": 2,
+      "filmCodec": "dts",
+      "filmChannels": 6
+    },
+    "container": {
+      "sent": "converted"
+    },
+    "why": [
+      "container-not-played",
+      "sound-not-played",
+      "fewer-channels"
+    ]
+  },
+  "audio": [
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+      "delivery": "in-stream",
+      "fileOrder": null,
+      "reason": null
+    },
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet"
+    }
+  ],
+  "subtitles": [
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet"
+    },
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet"
+    },
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.5",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet"
+    },
+    {
+      "trackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
+      "delivery": "unavailable",
+      "fileOrder": null,
+      "reason": "not-yet"
+    }
+  ],
+  "reportEveryMs": 10000,
+  "endsAfterSilenceMs": 120000
+}

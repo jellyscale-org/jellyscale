@@ -1,0 +1,39 @@
+{
+  "objects": [
+    {"cue":0,"object":0,"width":292,"height":68,"opaquePixels":14544,"pixelsSha256":"16a648b532972799f2f0bce37a254bf44c973898ebdd99964dc5e7bc195ecd8f"},
+    {"cue":1,"object":0,"width":292,"height":68,"opaquePixels":13344,"pixelsSha256":"3cd9e4bb89d7a1bfe4d5a024789855a6583e2191a136d05ed247f56dc58c22c3"},
+    {"cue":2,"object":0,"width":292,"height":68,"opaquePixels":14304,"pixelsSha256":"126717f52eb2a946caaf5b2e0f7a812200d781aed19033f9f204e709f1e455ee"},
+    {"cue":3,"object":0,"width":292,"height":68,"opaquePixels":14336,"pixelsSha256":"c99f130c816548c8007d0ffaa7c4048c04af9fd839dd4ede904015c210705bf5"},
+    {"cue":4,"object":0,"width":388,"height":68,"opaquePixels":16848,"pixelsSha256":"eceef3b3aa0d7e87148b2fc0777ef97a2ef3df39c4aa712964584b6378e90a89"},
+    {"cue":4,"object":1,"width":388,"height":68,"opaquePixels":17088,"pixelsSha256":"ebd36db1a3b08584a416f8b74486e3451a11fc10ba6d418d4cc1b44b7b758d1b"},
+    {"cue":5,"object":0,"width":292,"height":68,"opaquePixels":14464,"pixelsSha256":"a542ea693de45e1a0aafdb5e0e2ae7e699ec827b087bd25c7a2c31e640e84a72"},
+    {"cue":6,"object":0,"width":388,"height":68,"opaquePixels":17248,"pixelsSha256":"b56e4ec3d97b3edf56886425a4b054071ed87646bf3fd419ae95e243e513475a"},
+    {"cue":6,"object":1,"width":388,"height":68,"opaquePixels":17488,"pixelsSha256":"c364549348b044c77e95927e1ea40f693816227a8e001b46462da470f889d9dd"},
+    {"cue":8,"object":0,"width":292,"height":68,"opaquePixels":14480,"pixelsSha256":"c52bc0437f7660102b3bb599f118400a295907f48b2a9f5f70ab16b524d48c5e"},
+    {"cue":9,"object":0,"width":292,"height":68,"opaquePixels":14240,"pixelsSha256":"7731be1399560c17077fad3c7a7c29216657801b008cee47200a263a05ca89d6"},
+    {"cue":10,"object":0,"width":292,"height":68,"opaquePixels":13344,"pixelsSha256":"1894860b21312bc03a9e17bb6b31d6bad49bd175b8cfb65cc9eb1631dc2abf95"},
+    {"cue":11,"object":0,"width":292,"height":68,"opaquePixels":11936,"pixelsSha256":"ebcd2f1fd5d56fc40b90ad44214a9d273f445ac531742c792e0192805c51eb1c"},
+    {"cue":12,"object":0,"width":292,"height":68,"opaquePixels":13024,"pixelsSha256":"0eac356ab2734de7fd176e81f706d974fa996972145b2c485e07282c7286a84e"}
+  ],
+  "probes": [
+    {"why":"the first cue starts at 0","cueClockMs":0,"shows":[0]},
+    {"why":"endMs is not shown","cueClockMs":2000,"shows":[]},
+    {"why":"nothing between cues","cueClockMs":2500,"shows":[]},
+    {"why":"back-to-back: the first cue shows to its last millisecond","cueClockMs":5499,"shows":[1]},
+    {"why":"back-to-back: the next cue shows from its own start, with no clear between","cueClockMs":5500,"shows":[2]},
+    {"why":"a forced cue","cueClockMs":10000,"shows":[3]},
+    {"why":"two objects of one cue at once, top and bottom","cueClockMs":16000,"shows":[4]},
+    {"why":"overlapping cues are both drawn, in manifest order","cueClockMs":23000,"shows":[5,6]},
+    {"why":"the first of the overlapping cues has ended","cueClockMs":24000,"shows":[6]},
+    {"why":"a cue with no objects shows nothing","cueClockMs":31000,"shows":[]},
+    {"why":"a cue that began in window 0 outlives it: it and the cue that began in window 1 are drawn together","cueClockMs":300500,"shows":[8,9]},
+    {"why":"the cue of window 0 has ended","cueClockMs":301500,"shows":[9]},
+    {"why":"the last cue, ending near the end of the film","cueClockMs":898000,"shows":[12]},
+    {"why":"after the last cue","cueClockMs":899500,"shows":[]}
+  ],
+  "scaling": [
+    {"picture":{"width":3840,"height":2076},"sx":2,"sy":2},
+    {"picture":{"width":1920,"height":1038},"sx":1,"sy":1},
+    {"picture":{"width":1280,"height":692},"sx":0.6666666667,"sy":0.6666666667}
+  ]
+}

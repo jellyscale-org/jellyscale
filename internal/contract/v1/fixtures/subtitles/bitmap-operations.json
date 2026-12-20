@@ -1,0 +1,120 @@
+{
+  "paths": {
+    "/api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/manifest.json": {
+      "get": {
+        "operationId": "getPlaybackBitmapManifest",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is permission for just this playback's subtitle tracks, while the playback lives and its device is signed in. No sign-in credential is read.",
+        "x-served-by": "stream",
+        "description": "The cues of a picture subtitle whose delivery is bitmap-cues, at the link its playback answer gives it. Only an app that listed bitmap-cues-png in device.subtitles.externalBitmap is given one. The media link alone opens it, only while the playback lives. Times are in milliseconds on the cue clock: 0 is fileStartMs on the version clock, as with WebVTT cues. A player's position is on that clock at position + streamStartMs - fileStartMs in HLS; with a file, at position - fileStartMs for a player whose position opens at the file's own clock, and at the position itself for one that counts from 0. A cue shows from startMs up to, not including, endMs: draw every cue whose span holds the clock, in the order listed, a later one over an earlier one; a cue with no objects shows nothing. An object is one PNG, the bytes off to off+len of the pack of its cue's window, drawn at x, y, width and height on the canvas; scale each axis on its own from the canvas to the picture as the player shows it. A cue is in the window its startMs falls in, one of windowCount of windowMs each, even when it ends in the next, so an app draws a cue from the pack of the window it starts in: after a seek into window n it also asks for the pack of window n-1 when a cue starting there is still showing. While complete is false only the cues of readyWindows are listed: ask for the pack of the window the player needs, which the server then reads next, and read the manifest again. The server never holds a request open while it cannot answer yet: it answers unavailable at once, with Retry-After: 1, and the app asks again after that time; a 503 without Retry-After may not pass soon, so the app's own pause decides. An app limits its whole wait itself and shows no subtitle when it runs out: reading a manifest or a pack never holds up the start of playback or a seek, and an app's own fetch timeout bounds one request, not the wait. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "link", "in": "path", "required": true, "schema": { "type": "string" }, "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4" },
+          { "name": "trackId", "in": "path", "required": true, "description": "The track's id exactly as the playback answer's subtitles[].trackId gives it: a track-list UUID, a dot and a position, a whole number from 0 with no sign or leading zero. An app takes it from the answer and never builds one.", "schema": { "type": "string" }, "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4" }
+        ],
+        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable", "track-not-found"],
+        "responses": {
+          "200": {
+            "description": "The cues of the track: every one when complete is true, those of readyWindows when it is false.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BitmapCueManifest" },
+                "examples": {
+                  "complete": { "summary": "A film of two windows, every cue known.", "value": {"canvas":{"width":720,"height":480},"windowMs":300000,"windowCount":2,"complete":true,"readyWindows":[0,1],"forced":true,"cues":[{"startMs":1000,"endMs":3500,"window":0,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":0,"len":377}]},{"startMs":20000,"endMs":23000,"window":0,"forced":true,"objects":[{"x":287,"y":30,"width":146,"height":34,"off":377,"len":392}]},{"startMs":150000,"endMs":152500,"window":0,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":769,"len":406}]},{"startMs":300000,"endMs":302000,"window":1,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":0,"len":387}]},{"startMs":580000,"endMs":583000,"window":1,"forced":true,"objects":[{"x":287,"y":223,"width":146,"height":34,"off":387,"len":400}]}]} },
+                  "progressive": { "summary": "The same track while window 1 is not read yet: only window 0's cues are listed.", "value": {"canvas":{"width":720,"height":480},"windowMs":300000,"windowCount":2,"complete":false,"readyWindows":[0],"forced":true,"cues":[{"startMs":1000,"endMs":3500,"window":0,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":0,"len":377}]},{"startMs":20000,"endMs":23000,"window":0,"forced":true,"objects":[{"x":287,"y":30,"width":146,"height":34,"off":377,"len":392}]},{"startMs":150000,"endMs":152500,"window":0,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":769,"len":406}]}]} }
+                }
+              }
+            }
+          },
+          "404": { "description": "not-offered, version-not-served or track-not-found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } }, "track-not-found": { "value": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" } } } } } },
+          "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
+          "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
+          "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
+          "503": { "description": "unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }, "headers": { "Retry-After": { "schema": { "type": "integer" }, "description": "Sent when the wait will pass: ask again then." } } },
+          "500": { "description": "failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } } }
+        }
+      }
+    },
+    "/api/stream/{version}/playbacks/{link}/subtitles/{trackId}/bitmap/windows/{window}.pack": {
+      "get": {
+        "operationId": "getPlaybackBitmapWindow",
+        "x-who-may-call": "playback-link",
+        "x-why-open": "The link is permission for just this playback's subtitle tracks, while the playback lives and its device is signed in. No sign-in credential is read.",
+        "x-served-by": "stream",
+        "description": "The pictures of one window of a bitmap-cues track: the PNGs of its cues' objects one after another, nothing between them, in cue order. A cue's objects name their bytes in it by off and len. A window with no cue object is an empty body. Ask for the pack of a window the player needs, whether or not the manifest lists it as ready: if it is not, the server reads it next and answers unavailable at once, with Retry-After: 1, until it is, then 200, and the manifest lists its cues. An app asks again after Retry-After, limits its whole wait itself, and never lets a pack hold up the start of playback or a seek. A window the film does not have, windowCount or more, is an invalid-request. Packs measured on real films were up to 2.4 MiB for a window and usually 0.15 to 1 MiB, with up to a few hundred cues: sizes to plan for, not limits the server keeps. Decode a cue's PNG when it shows and let the picture go after, and keep at most two or three packs, not decoded pictures: a window's pictures decoded are many times its pack. Sent with Cache-Control: private, no-store, and never a cookie.",
+        "parameters": [
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" }, "example": "v1" },
+          { "name": "link", "in": "path", "required": true, "schema": { "type": "string" }, "example": "q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4" },
+          { "name": "trackId", "in": "path", "required": true, "description": "The track's id exactly as the playback answer's subtitles[].trackId gives it: a track-list UUID, a dot and a position, a whole number from 0 with no sign or leading zero. An app takes it from the answer and never builds one.", "schema": { "type": "string" }, "example": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4" },
+          { "name": "window", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 }, "example": 1 }
+        ],
+        "x-refusals": ["playback-ended", "not-offered", "version-not-served", "too-busy", "unavailable", "failed", "track-unavailable", "track-not-found", "invalid-request"],
+        "responses": {
+          "200": {
+            "description": "The pack, with its Content-Length.",
+            "headers": { "Content-Type": { "schema": { "type": "string" }, "description": "application/octet-stream" }, "Cache-Control": { "schema": { "type": "string" }, "description": "private, no-store" } },
+            "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "400": { "description": "invalid-request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "invalid-request", "action": "update-app" } } } },
+          "404": { "description": "not-offered, version-not-served or track-not-found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "examples": { "not-offered": { "value": { "service": "jellyscale", "reason": "not-offered", "action": "ask-operator" } }, "version-not-served": { "value": { "service": "jellyscale", "reason": "version-not-served", "action": "ask-operator" } }, "track-not-found": { "value": { "service": "jellyscale", "reason": "track-not-found", "action": "reload" } } } } } },
+          "410": { "description": "playback-ended", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "playback-ended", "action": "play-again" } } } },
+          "422": { "description": "track-unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "track-unavailable", "action": "choose-another" } } } },
+          "429": { "description": "too-busy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "too-busy", "action": "retry" } } } },
+          "503": { "description": "unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "unavailable", "action": "retry" } } }, "headers": { "Retry-After": { "schema": { "type": "integer" }, "description": "Sent when the wait will pass: ask again then." } } },
+          "500": { "description": "failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refusal" }, "example": { "service": "jellyscale", "reason": "failed", "action": "retry" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BitmapCueManifest": {
+        "type": "object",
+        "required": ["canvas", "windowMs", "windowCount", "complete", "readyWindows", "forced", "cues"],
+        "description": "The cues of one picture subtitle track and where their pictures are. An app ignores a field it doesn't know.",
+        "properties": {
+          "canvas": { "$ref": "#/components/schemas/BitmapCanvas" },
+          "windowMs": { "type": "integer", "description": "How long a window is, 300000: window n holds the cues that start from n times windowMs up to the next window's.", "example": 300000 },
+          "windowCount": { "type": "integer", "description": "How many windows the film has: its length over windowMs, rounded up. A film with no length has 0, with readyWindows [] and complete true.", "example": 2 },
+          "complete": { "type": "boolean", "description": "true when cues lists every cue of the track; false when it lists only those of readyWindows." },
+          "readyWindows": { "type": "array", "items": { "type": "integer" }, "description": "The windows whose cues are listed and whose packs the server answers at once: every window when complete. A window is added once its pack answers 200, and the next manifest lists its cues." },
+          "forced": { "type": "boolean", "description": "The film's forced flag for the whole track, independent of the flag on each cue: the server lists every cue whatever its flag." },
+          "cues": { "type": "array", "items": { "$ref": "#/components/schemas/BitmapCue" }, "description": "Earliest startMs first. [] for a track with no cue, and every window's pack is then an empty body." }
+        }
+      },
+      "BitmapCanvas": {
+        "type": "object",
+        "required": ["width", "height"],
+        "description": "The size in pixels that x, y, width and height are measured on, as the film's own subtitle track states it. The picture an app shows may be another size or shape (a 720x480 canvas is shown at 16:9): scale each axis on its own.",
+        "properties": {
+          "width": { "type": "integer", "example": 720 },
+          "height": { "type": "integer", "example": 480 }
+        }
+      },
+      "BitmapCue": {
+        "type": "object",
+        "required": ["startMs", "endMs", "window", "forced", "objects"],
+        "properties": {
+          "startMs": { "type": "integer", "description": "When the cue starts to show: 0 is fileStartMs." },
+          "endMs": { "type": "integer", "description": "The first millisecond it is not shown." },
+          "window": { "type": "integer", "description": "The window of its pack: startMs over windowMs, rounded down." },
+          "forced": { "type": "boolean", "description": "The film's forced flag for this cue, independent of the track's: a track that is not forced can hold a forced cue." },
+          "objects": { "type": "array", "items": { "$ref": "#/components/schemas/BitmapObject" }, "description": "The pictures drawn together, the first underneath; none for a cue that only clears the screen." }
+        }
+      },
+      "BitmapObject": {
+        "type": "object",
+        "required": ["x", "y", "width", "height", "off", "len"],
+        "description": "One picture: a PNG of 8 bits a channel, indexed with its transparency in a tRNS chunk, or RGBA. An app's decoder reads both.",
+        "properties": {
+          "x": { "type": "integer", "description": "Its left edge on the canvas." },
+          "y": { "type": "integer", "description": "Its top edge on the canvas." },
+          "width": { "type": "integer", "description": "Its width in pixels, as the PNG's." },
+          "height": { "type": "integer", "description": "Its height in pixels, as the PNG's." },
+          "off": { "type": "integer", "description": "Where its PNG starts in the pack of its cue's window, in bytes." },
+          "len": { "type": "integer", "description": "How many bytes its PNG is." }
+        }
+      }
+    }
+  }
+}
