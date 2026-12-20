@@ -356,7 +356,7 @@ func (device Device) playsOverHLS(track collection.Track) bool {
 // other reserves room of its own. join is the one wait shared by this Play
 // decision. onAdmit is given the candidate that won admission, so the playback's
 // plan and answer describe the spec actually reserved, not the one first offered.
-func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
+func (service *Service) reserve(ctx context.Context, who Who, converted *conversion, fromMs int64, playbackID string, hasFallback bool, onAdmit func(pgx.Tx, *conversion) error, join *joinBudget) (string, Refusal, cause, *admissionInputs, error) {
 	if converted.prepared {
 		// Every segment is stored: nothing is made, so nothing needs room or a reservation.
 		if err := pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return onAdmit(tx, converted) }); err != nil {
@@ -421,7 +421,11 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 		}
 		return admission.Delivery, "", cause{}, nil, nil
 	}
-	logAdmission(admission, service.Making.SegmentsURI)
+	if admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining && hasFallback {
+		slog.Info("no worker can hold a 10-bit HDR re-encode; trying fallback", "spec", candidate.made.Hash(), "cost", admission.Cost)
+	} else {
+		logAdmission(admission, service.Making.SegmentsURI)
+	}
 	refusal := admissionRefusal(admission)
 	return "", refusal, admissionWhy(admission), inputsOf(refusal, admission, candidate.made), nil
 }

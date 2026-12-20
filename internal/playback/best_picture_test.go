@@ -48,6 +48,15 @@ func reencodedCandidate(picture *media.Picture, width, height int) candidate {
 	return each
 }
 
+// reencodedHDRCandidate is a version whose picture is re-encoded to width and height in 10-bit HDR.
+func reencodedHDRCandidate(picture *media.Picture, codec, shown string, width, height int) candidate {
+	each := candidateOf(picture)
+	each.conversion = &conversion{reencoded: true, picture: PictureSent{
+		Codec: codec, Width: width, Height: height, HDR: picture.HDR(), Shown: shown,
+		FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
+	return each
+}
+
 // The version that delivers the best original picture plays first: the film's own
 // picture before a re-encode, then HDR before SDR as the player is shown it, then
 // the larger picture the player receives, then the file as it is before a
@@ -76,8 +85,12 @@ func TestBestPictureFirst(t *testing.T) {
 			[]candidate{playsAsItIs(sdr1080, "sdr"), playsAsItIs(hdr720, "hdr10")}, []int{1, 0}},
 		{"HDR copied before SDR as it is, though smaller",
 			[]candidate{playsAsItIs(sdr1080, "sdr"), copiedCandidate(hdr720)}, []int{1, 0}},
-		{"a re-encode of an HDR film is SDR",
+		{"a re-encode of an HDR film shown as SDR loses to a larger SDR re-encode",
 			[]candidate{reencodedCandidate(hdr720, 1280, 720), reencodedCandidate(sdr1080, 1920, 1080)}, []int{1, 0}},
+		{"a smaller 10-bit HDR re-encode outranks a larger SDR re-encode",
+			[]candidate{reencodedCandidate(sdr1080, 1920, 1080), reencodedHDRCandidate(hdr720, "av1", "hdr10", 1280, 720)}, []int{1, 0}},
+		{"a kept SDR picture still outranks a larger 10-bit HDR re-encode",
+			[]candidate{reencodedHDRCandidate(hdr720, "hevc", "hdr10", 1920, 1080), playsAsItIs(sdr720, "sdr")}, []int{1, 0}},
 		{"Dolby Vision whose base is SDR is shown as SDR",
 			[]candidate{copiedCandidate(dolbyVisionPicture(1280, 720, 8, 2)), playsAsItIs(sdr1080, "sdr")}, []int{1, 0}},
 		{"Dolby Vision stripped to its HDR10 base is HDR",

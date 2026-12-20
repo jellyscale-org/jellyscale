@@ -197,6 +197,8 @@ type candidate struct {
 	cause      cause   // Why it is refused, for the operator, when its reason alone doesn't say.
 	shown      string
 	conversion *conversion
+	fallbacks  []reencodeOption // Automatic re-encode fallbacks tried on MachinesTooSlow.
+	hdrTooSlow bool             // An automatic HDR keep for this candidate got MachinesTooSlow.
 	picks      trackPicks
 	rendition  *Rendition // The explicit rendition asked for, when one was.
 	webVTT     *int
@@ -325,18 +327,16 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 			if err != nil {
 				return nil, err
 			}
+			var fallbacks []reencodeOption
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, 0, false, sdrTarget)
+				converted, fallbacks, err = service.reencodeAutomatic(ctx, who, request.Device, version, each.copy, each.picks, 0)
 				if err != nil {
 					return nil, err
 				}
 			}
 			if converted != nil {
-				each.refusal, each.conversion = "", converted
-				if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
-					!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
-					each.refusal = TrackUnavailable
-				}
+				each.refusal, each.conversion, each.fallbacks = "", converted, fallbacks
+				applyReencodeAudio(request, &each)
 				each.offerWebVTT()
 			}
 		}
@@ -366,7 +366,7 @@ var MaxBitrateFloor = spec.CapFloor(convertedAudioBitrate)
 // device-cannot-play.
 func (service *Service) capped(ctx context.Context, who Who, request Request, each *candidate) error {
 	playsUncapped := each.refusal == ""
-	width, height, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
+	width, _, ok := spec.CapBox(request.MaxBitrate, convertedAudioBitrate)
 	if !ok {
 		each.shown, each.webVTT = "", nil
 		each.refusal, each.cause = DataCapNotMet, capTooLow
@@ -376,7 +376,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		return err
 	}
 	each.shown, each.webVTT = "", nil
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, request.MaxBitrate, false, sdrTarget)
+	converted, fallbacks, err := service.reencodeAutomatic(ctx, who, request.Device, each.version, each.copy, each.picks, request.MaxBitrate)
 	if err != nil {
 		return err
 	}
@@ -393,14 +393,29 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		each.refusal, each.cause = DataCapNotMet, capNotReencoded
 		return nil
 	}
-	each.refusal, each.conversion = "", converted
-	// A cap converts the sound, picked or not, to stereo AAC: a device that
-	// doesn't take it would get a stream it can't play.
-	if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
-		each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
-	}
+	each.refusal, each.conversion, each.fallbacks = "", converted, fallbacks
+	applyReencodeAudio(request, each)
 	each.offerWebVTT()
 	return nil
+}
+
+// applyReencodeAudio checks that the device plays the converted sound a
+// re-encode sends over HLS (stereo AAC under a data cap, or the converted
+// explicit audio pick uncapped).
+func applyReencodeAudio(request Request, each *candidate) {
+	converted := each.conversion
+	if request.MaxBitrate > 0 {
+		// A cap converts the sound, picked or not, to stereo AAC: a device that
+		// doesn't take it would get a stream it can't play.
+		if converted.sound.Codec != "" && !request.Device.playsOverHLS(collection.Track{Codec: "aac", Channels: convertedAudioChannels}) {
+			each.refusal, each.cause = TrackUnavailable, capSoundNotPlayed
+		}
+		return
+	}
+	if each.picks.audio.ID != "" && converted.made.AudioCopy == "" &&
+		!request.Device.playsOverHLS(collection.Track{Codec: converted.sound.Codec, Channels: converted.sound.Channels}) {
+		each.refusal = TrackUnavailable
+	}
 }
 
 func assess(request Request, version collection.Version, copies []collection.Copy) candidate {
@@ -607,7 +622,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		}
 		asked = &candidates[at]
 		if asked.refusal == "" {
-			started, delivery, ok, err := service.commitCandidate(ctx, &who, request, asked, nil, all, join)
+			started, delivery, ok, err := service.commitAsked(ctx, &who, request, asked, all, join)
 			if err != nil || ok {
 				return *asked, started, delivery, err
 			}
@@ -625,14 +640,27 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 	if asked != nil {
 		askedInfo = &Chosen{Asked: asked.version.ID, Because: asked.refusal}
 	}
-	// A version that ranks first but cannot start now, for want of a machine, gives way to the next.
-	for _, index := range bestPictureFirst(request.Device, candidates) {
-		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, &candidates[index], askedInfo, all, join)
-		if err != nil || ok {
-			return candidates[index], started, delivery, err
+	// A version that ranks first but cannot start now, for want of a machine,
+	// steps down to its next automatic fallback (re-ranked against every other
+	// version so another version's HDR keep still beats this version's SDR) or
+	// gives way to the next version.
+	for {
+		order := bestPictureFirst(request.Device, candidates)
+		if len(order) == 0 {
+			break
 		}
-		if ctx.Err() != nil && candidates[index].refusal == MachinesBusy {
+		each := &candidates[order[0]]
+		started, delivery, ok, err := service.commitCandidate(ctx, &who, request, each, askedInfo, all, join)
+		if err != nil || ok {
+			return *each, started, delivery, err
+		}
+		if ctx.Err() != nil && each.refusal == MachinesBusy {
 			return candidate{}, Started{}, "", MachinesBusy
+		}
+		if each.refusal == MachinesTooSlow && len(each.fallbacks) > 0 {
+			if _, err := service.advanceFallback(ctx, who, request, each); err != nil {
+				return candidate{}, Started{}, "", err
+			}
 		}
 	}
 	if asked != nil {
@@ -647,6 +675,57 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 		return candidate{}, Started{}, "", TrackNotFound
 	}
 	return candidate{}, Started{}, "", NotReady
+}
+
+// commitAsked tries an explicitly requested version through its own automatic
+// fallback chain (for example HDR to SDR on MachinesTooSlow) before giving way
+// to another version: a version asked for that can start plays whatever ranks
+// above it.
+func (service *Service) commitAsked(ctx context.Context, who *Who, request Request, asked *candidate, all *[]candidate, join *joinBudget) (Started, string, bool, error) {
+	for {
+		started, delivery, ok, err := service.commitCandidate(ctx, who, request, asked, nil, all, join)
+		if err != nil || ok {
+			return started, delivery, ok, err
+		}
+		if asked.refusal != MachinesTooSlow || len(asked.fallbacks) == 0 {
+			return Started{}, "", false, nil
+		}
+		advanced, err := service.advanceFallback(ctx, *who, request, asked)
+		if err != nil || !advanced {
+			return Started{}, "", false, err
+		}
+	}
+}
+
+// advanceFallback builds the next automatic re-encode option for each after
+// admission refused with MachinesTooSlow (NoWorkerHoldsIt && !Joining),
+// clearing each.refusal so ranking can re-weigh it.
+func (service *Service) advanceFallback(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
+	if each.conversion != nil && each.conversion.made.HDRReencode() {
+		each.hdrTooSlow = true
+	}
+	for len(each.fallbacks) > 0 {
+		next := each.fallbacks[0]
+		each.fallbacks = each.fallbacks[1:]
+		failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, request.Device, each.version.ID)
+		if err != nil {
+			return false, err
+		}
+		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
+			next.boxWidth, next.boxHeight, request.MaxBitrate, false, next.target, failures, each.hdrTooSlow)
+		if err != nil {
+			return false, err
+		}
+		if converted == nil {
+			continue
+		}
+		each.refusal, each.cause, each.inputs, each.conversion = "", cause{}, nil, converted
+		applyReencodeAudio(request, each)
+		if each.refusal == "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // personMoved says a playback was about to be written for the person its
@@ -768,7 +847,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		return started, "", err == nil, err
 	}
-	delivery, refusal, why, inputs, err := service.reserve(ctx, who, each.conversion, start, playbackID, insertPlayback, join)
+	delivery, refusal, why, inputs, err := service.reserve(ctx, who, each.conversion, start, playbackID, len(each.fallbacks) > 0, insertPlayback, join)
 	if err != nil {
 		return Started{}, "", false, err
 	}

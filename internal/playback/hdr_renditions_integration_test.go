@@ -65,8 +65,9 @@ func capVideo(codec string, profiles []string, maxLevel, maxW, maxH int, ranges 
 // Explicit 10-bit HDR rendition picks deliver real 10-bit HEVC/AV1 PQ/HLG
 // streams matching the published rendition id and rangePreservation, honour
 // the 4 bpp/s data-cap ceiling, write plan revision 4 (and reject revision 5
-// with WaitAgain), exclude 10-bit SDR and DV profile 5, and keep automatic
-// Play on H.264 SDR.
+// with WaitAgain), exclude 10-bit SDR and DV profile 5, and automatic Play
+// picks 10-bit HDR on capable devices while staying H.264 SDR on SDR-only
+// devices.
 func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"PQ Tide (2020).mp4":    hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
@@ -176,7 +177,9 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 		})
 	}
 
-	// Automatic Play (no renditionId) stays H.264 SDR with plan revision 2.
+	// Automatic Play (no renditionId) chooses 10-bit AV1 HDR10 on a device
+	// declaring both AV1 and HEVC HDR10 (plan revision 4), while an SDR-only
+	// device gets H.264 SDR (plan revision 2).
 	pqTitle := deploy.filmID("PQ Tide")
 	pqVersion := deploy.onlyVersion(pqTitle).ID
 	var auto struct {
@@ -190,14 +193,37 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	deploy.decode(deploy.play(deploy.credential, map[string]any{
 		"titleId": pqTitle, "versionId": pqVersion, "device": fullDevice,
 	}), http.StatusCreated, &auto)
-	if auto.Rendition["id"] != "re-encoded-640x360" || auto.How.Picture["codec"] != "h264" ||
-		auto.How.Picture["shown"] != "sdr" || auto.How.Picture["rangePreservation"] != "range-conversion" {
-		t.Errorf("automatic Play changed from H.264 SDR: rendition=%v picture=%v", auto.Rendition, auto.How.Picture)
+	if auto.Rendition["id"] != "re-encoded-av1-hdr10-640x360" || auto.How.Picture["codec"] != "av1" ||
+		auto.How.Picture["shown"] != "hdr10" || auto.How.Picture["rangePreservation"] != "full-preservation" {
+		t.Errorf("automatic Play on HDR device = rendition=%v picture=%v, want av1 hdr10 full-preservation", auto.Rendition, auto.How.Picture)
 	}
-	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 2 {
-		t.Errorf("SDR plan revision = %d, want 2", rev)
+	if slices.Contains(auto.How.Why, "standard-range") || slices.Contains(auto.How.Why, "rendition-chosen") {
+		t.Errorf("automatic HDR Play unexpected why: %v", auto.How.Why)
+	}
+	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 4 {
+		t.Errorf("automatic HDR plan revision = %d, want 4", rev)
 	}
 	deploy.end(deploy.credential, auto.ID)
+
+	sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+	var autoSDR struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": pqTitle, "versionId": pqVersion, "device": sdrOnly,
+	}), http.StatusCreated, &autoSDR)
+	if autoSDR.Rendition["id"] != "re-encoded-640x360" || autoSDR.How.Picture["codec"] != "h264" ||
+		autoSDR.How.Picture["shown"] != "sdr" || autoSDR.How.Picture["rangePreservation"] != "range-conversion" {
+		t.Errorf("automatic Play on SDR-only device = rendition=%v picture=%v", autoSDR.Rendition, autoSDR.How.Picture)
+	}
+	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, autoSDR.ID); rev != 2 {
+		t.Errorf("SDR plan revision = %d, want 2", rev)
+	}
+	deploy.end(deploy.credential, autoSDR.ID)
 
 	// Explicit AV1 HDR pick on an HEVC-only device refuses rendition-unavailable without substituting HEVC or SDR.
 	wantRefused(t, "AV1 HDR on HEVC-only device", deploy.play(deploy.credential, map[string]any{
@@ -559,4 +585,406 @@ func TestNewerNonReencodeSupersedesStaleReencodeAndAsIsReportKeepsReencodes(t *t
 		"titleId": titleID, "versionId": versionID, "device": asIsFailed,
 	}), http.StatusCreated, &got2)
 	deploy.end(dev2, got2.ID)
+}
+
+// Automatic Play delivers 10-bit HDR (preferring AV1 over HEVC at equal size)
+// for HDR10, HLG, HDR10+, DV 8.1, and DV 8.4, keeps 10-bit SDR and DV 8.2 on
+// H.264 SDR, refuses DV 5, cascades AV1 -> HEVC -> H.264 SDR across failure
+// memory, and cascades HEVC -> AV1 on NoWorkerHoldsIt before falling back to
+// H.264 SDR.
+func TestAutomaticHDRSelectionAndMultiCodecCascade(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"PQ Auto (2020).mp4":    hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+		"HLG Auto (2020).mp4":   hdrFixture(t, testenv.HDRFilm{Base: "hlg", Seconds: 4}),
+		"Plus Auto (2020).mp4":  hdrFixture(t, testenv.HDRFilm{Base: "pq", HDR10Plus: true, Seconds: 4}),
+		"DV81 Auto (2020).mp4":  hdrFixture(t, testenv.HDRFilm{Base: "pq", DVProfile: 8, DVCompat: 1, Seconds: 4}),
+		"DV84 Auto (2020).mp4":  hdrFixture(t, testenv.HDRFilm{Base: "hlg", DVProfile: 8, DVCompat: 4, Seconds: 4}),
+		"DV82 Auto (2020).mp4":  hdrFixture(t, testenv.HDRFilm{Base: "sdr", DVProfile: 8, DVCompat: 2, Seconds: 4}),
+		"SDR10 Auto (2020).mp4": hdr10BitSDR(t),
+		"DV5 Auto (2020).mp4":   hdrFixture(t, testenv.HDRFilm{Base: "pq", DVProfile: 5, DVCompat: 0, Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16}))
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+
+	fullDevice := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10", "hlg"),
+		capVideo("av1", []string{"main"}, 13, 1920, 1080, "hdr10", "hlg"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+
+	type autoAnswer struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+
+	for _, tc := range []struct {
+		title            string
+		wantRendition    string
+		wantCodec        string
+		wantShown        string
+		wantPreservation string
+		wantTransfer     string
+		probeMedia       bool
+	}{
+		{"PQ Auto", "re-encoded-av1-hdr10-640x360", "av1", "hdr10", "full-preservation", "smpte2084", true},
+		{"HLG Auto", "re-encoded-av1-hlg-640x360", "av1", "hlg", "full-preservation", "arib-std-b67", true},
+		{"Plus Auto", "re-encoded-av1-hdr10-640x360", "av1", "hdr10", "base-layer-preservation", "smpte2084", false},
+		{"DV81 Auto", "re-encoded-av1-hdr10-640x360", "av1", "hdr10", "base-layer-preservation", "smpte2084", false},
+		{"DV84 Auto", "re-encoded-av1-hlg-640x360", "av1", "hlg", "base-layer-preservation", "arib-std-b67", false},
+		{"DV82 Auto", "re-encoded-640x360", "h264", "sdr", "base-layer-preservation", "", false},
+		{"SDR10 Auto", "re-encoded-640x360", "h264", "sdr", "full-preservation", "", false},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			titleID := deploy.filmID(tc.title)
+			versionID := deploy.onlyVersion(titleID).ID
+			var got autoAnswer
+			deploy.decode(deploy.play(deploy.credential, map[string]any{
+				"titleId": titleID, "device": fullDevice,
+			}), http.StatusCreated, &got)
+			if got.Rendition["id"] != tc.wantRendition || got.How.Picture["codec"] != tc.wantCodec ||
+				got.How.Picture["shown"] != tc.wantShown || got.How.Picture["rangePreservation"] != tc.wantPreservation {
+				t.Errorf("got rendition=%v picture=%v, want %s %s %s %s",
+					got.Rendition["id"], got.How.Picture, tc.wantRendition, tc.wantCodec, tc.wantShown, tc.wantPreservation)
+			}
+			offered := playableRenditionMaps(t, deploy.playability(titleID, fullDevice).entry(t, versionID))
+			if len(offered) == 0 {
+				t.Fatal("playability returned no renditions")
+			}
+			same(t, "automatic Play matches first offered rendition", got.Rendition, asJSON(t, offered[0]))
+			if tc.probeMedia {
+				whole := deploy.whole(got.converted)
+				if media := probed(t, whole, "v:0", "stream=codec_name,pix_fmt,color_transfer"); media != tc.wantCodec+",yuv420p10le,"+tc.wantTransfer {
+					t.Errorf("probed stream = %q, want %s,yuv420p10le,%s", media, tc.wantCodec, tc.wantTransfer)
+				}
+			}
+			deploy.end(deploy.credential, got.ID)
+		})
+	}
+
+	// DV profile 5 is never re-encoded automatically.
+	wantRefused(t, "DV 5 automatic Play", deploy.play(deploy.credential, map[string]any{
+		"titleId": deploy.filmID("DV5 Auto"), "device": fullDevice,
+	}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+
+	// Multi-codec failure-memory cascade on automatic Play: AV1 fails -> HEVC
+	// HDR10 -> HEVC fails -> H.264 SDR -> SDR fails -> device-cannot-play.
+	pqTitle := deploy.filmID("PQ Auto")
+	pqVersion := deploy.onlyVersion(pqTitle).ID
+	cascadeCred := deploy.signIn()
+	bareFailed := with(fullDevice, "cannotPlay", []map[string]any{{"versionId": pqVersion, "trackId": nil, "picture": "re-encoded"}})
+
+	var step1 autoAnswer
+	deploy.decode(deploy.play(cascadeCred, map[string]any{"titleId": pqTitle, "device": fullDevice}), http.StatusCreated, &step1)
+	if step1.How.Picture["codec"] != "av1" || step1.How.Picture["shown"] != "hdr10" {
+		t.Fatalf("step 1 = %v, want av1 hdr10", step1.How.Picture)
+	}
+	deploy.report(cascadeCred, step1.ID, step1.StartMs)
+	deploy.end(cascadeCred, step1.ID)
+
+	var step2 autoAnswer
+	deploy.decode(deploy.play(cascadeCred, map[string]any{"titleId": pqTitle, "device": bareFailed}), http.StatusCreated, &step2)
+	if step2.How.Picture["codec"] != "hevc" || step2.How.Picture["shown"] != "hdr10" ||
+		step2.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
+		t.Fatalf("step 2 after AV1 failure = %v (%v), want hevc hdr10", step2.How.Picture, step2.Rendition)
+	}
+	deploy.report(cascadeCred, step2.ID, step2.StartMs)
+	deploy.end(cascadeCred, step2.ID)
+
+	var step3 autoAnswer
+	deploy.decode(deploy.play(cascadeCred, map[string]any{"titleId": pqTitle, "device": bareFailed}), http.StatusCreated, &step3)
+	if step3.How.Picture["codec"] != "h264" || step3.How.Picture["shown"] != "sdr" ||
+		step3.How.Picture["rangePreservation"] != "range-conversion" ||
+		step3.Rendition["id"] != "re-encoded-640x360" {
+		t.Fatalf("step 3 after AV1+HEVC failure = %v (%v), want h264 sdr", step3.How.Picture, step3.Rendition)
+	}
+	if slices.Contains(step3.How.Why, "machines-too-slow") {
+		t.Errorf("failure-memory SDR fallback unexpectedly included machines-too-slow: %v", step3.How.Why)
+	}
+	deploy.report(cascadeCred, step3.ID, step3.StartMs)
+	deploy.end(cascadeCred, step3.ID)
+
+	wantRefused(t, "step 4 after AV1+HEVC+SDR all failed", deploy.play(cascadeCred, map[string]any{
+		"titleId": pqTitle, "device": bareFailed,
+	}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+
+	// Multi-codec admission cascade: on a 3-core worker, HEVC 640x360 (4.2 cores)
+	// gets NoWorkerHoldsIt && !Joining and cascades to AV1 426x238 (1.8 cores)
+	// before falling back to H.264 SDR.
+	midDeploy := started(t, map[string][]byte{
+		"Mid Cascade (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 3, maxProcs: 8}))
+	midDeploy.sql("UPDATE readings SET keyframes = NULL")
+	hevcBiggerAV1Smaller := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 640, 360, "hdr10"),
+		capVideo("av1", []string{"main"}, 13, 426, 240, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 640, 360, "sdr"),
+	)
+	var mid autoAnswer
+	midDeploy.decode(midDeploy.play(midDeploy.credential, map[string]any{
+		"titleId": midDeploy.filmID("Mid Cascade"), "device": hevcBiggerAV1Smaller,
+	}), http.StatusCreated, &mid)
+	if mid.How.Picture["codec"] != "av1" || mid.How.Picture["shown"] != "hdr10" ||
+		mid.Rendition["id"] != "re-encoded-av1-hdr10-426x238" {
+		t.Errorf("3-core admission cascade = %v (%v), want av1 hdr10 426x238", mid.How.Picture, mid.Rendition)
+	}
+	if slices.Contains(mid.How.Why, "standard-range") || slices.Contains(mid.How.Why, "machines-too-slow") {
+		t.Errorf("HDR-to-HDR admission cascade unexpected why: %v", mid.How.Why)
+	}
+	midDeploy.end(midDeploy.credential, mid.ID)
+}
+
+// Prepared SDR vs live HDR and admission fallback boundaries:
+//   - An admitted live 10-bit HDR keep wins over a ready prepared SDR rendition
+//     without touching prepared_renditions.kept_at.
+//   - On NoWorkerHoldsIt && !Joining, automatic Play falls back to ready
+//     prepared SDR (or admitted live SDR) disclosing range-conversion and
+//     standard-range + machines-too-slow, while explicit HDR picks stay strict.
+//   - Joining workers and cluster-full MachinesBusy stay truthful (never
+//     silently downgraded to SDR).
+//   - Multi-version titles prefer another version's admitted HDR keep over
+//     downgrading the first version to SDR.
+func TestAutomaticHDRPreparedSDRAndAdmissionFallbackBoundaries(t *testing.T) {
+	hevcDevice := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	type playAnswer struct {
+		converted
+		VersionID string `json:"versionId"`
+		How       struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+
+	// 1. Ready prepared SDR + fast worker: live 10-bit HDR wins and does not touch kept_at.
+	fastPrep := started(t, map[string][]byte{
+		"Prep Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
+	fastPrep.waitForPrepared(1)
+	fastPrep.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
+	fastPrep.sql("UPDATE readings SET keyframes = NULL")
+
+	var liveWins playAnswer
+	fastPrep.decode(fastPrep.play(fastPrep.credential, map[string]any{
+		"titleId": fastPrep.filmID("Prep Auto"), "device": hevcDevice,
+	}), http.StatusCreated, &liveWins)
+	if liveWins.How.Picture["codec"] != "hevc" || liveWins.How.Picture["shown"] != "hdr10" ||
+		liveWins.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
+		t.Errorf("fast worker with ready prepared SDR got %v (%v), want live hevc hdr10", liveWins.How.Picture, liveWins.Rendition)
+	}
+	if fastPrep.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
+		t.Error("live automatic HDR win refreshed prepared SDR kept_at")
+	}
+	fastPrep.end(fastPrep.credential, liveWins.ID)
+
+	// 2. Ready prepared SDR + slow worker (2 cores < 4.2 HEVC HDR): automatic
+	// Play falls back to prepared SDR with standard-range + machines-too-slow,
+	// while explicit HDR pick stays strict machines-too-slow.
+	slowPrep := started(t, map[string][]byte{
+		"Slow Prep Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4, sweepEvery: 300 * time.Millisecond}), preparing)
+	slowPrep.waitForPrepared(1)
+	slowPrep.sql("UPDATE readings SET keyframes = NULL")
+	slowPrepTitle := slowPrep.filmID("Slow Prep Auto")
+	slowPrepVersion := slowPrep.onlyVersion(slowPrepTitle).ID
+
+	var prepFallback playAnswer
+	slowPrep.decode(slowPrep.play(slowPrep.credential, map[string]any{
+		"titleId": slowPrepTitle, "device": hevcDevice,
+	}), http.StatusCreated, &prepFallback)
+	if prepFallback.How.Picture["codec"] != "h264" || prepFallback.How.Picture["shown"] != "sdr" ||
+		prepFallback.How.Picture["rangePreservation"] != "range-conversion" ||
+		prepFallback.Rendition["id"] != "re-encoded-640x360" {
+		t.Errorf("slow worker prepared fallback = %v (%v), want h264 sdr", prepFallback.How.Picture, prepFallback.Rendition)
+	}
+	if !slices.Contains(prepFallback.How.Why, "standard-range") || !slices.Contains(prepFallback.How.Why, "machines-too-slow") {
+		t.Errorf("slow worker prepared fallback why = %v, want standard-range and machines-too-slow", prepFallback.How.Why)
+	}
+	if slowPrep.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, prepFallback.ID) != 1 {
+		t.Error("slow worker fallback did not serve the ready prepared SDR rendition")
+	}
+	slowPrep.end(slowPrep.credential, prepFallback.ID)
+
+	wantRefused(t, "explicit HDR pick stays strict on slow worker", slowPrep.play(slowPrep.credential, map[string]any{
+		"titleId": slowPrepTitle, "versionId": slowPrepVersion, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
+	}), http.StatusUnprocessableEntity, "machines-too-slow", "choose-another")
+
+	// 3. No prepared rendition + slow worker (2 cores): automatic Play falls
+	// back to admitted live SDR; adding a joining worker keeps machines-busy
+	// truthful instead of silently downgrading to SDR.
+	slowLive := started(t, map[string][]byte{
+		"Slow Live Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	slowLive.sql("UPDATE readings SET keyframes = NULL")
+	slowLiveTitle := slowLive.filmID("Slow Live Auto")
+
+	var liveFallback playAnswer
+	slowLive.decode(slowLive.play(slowLive.credential, map[string]any{
+		"titleId": slowLiveTitle, "device": hevcDevice,
+	}), http.StatusCreated, &liveFallback)
+	if liveFallback.How.Picture["codec"] != "h264" || liveFallback.How.Picture["shown"] != "sdr" ||
+		liveFallback.How.Picture["rangePreservation"] != "range-conversion" {
+		t.Errorf("slow worker live fallback = %v, want h264 sdr range-conversion", liveFallback.How.Picture)
+	}
+	if !slices.Contains(liveFallback.How.Why, "standard-range") || !slices.Contains(liveFallback.How.Why, "machines-too-slow") {
+		t.Errorf("slow worker live fallback why = %v, want standard-range and machines-too-slow", liveFallback.How.Why)
+	}
+	slowLive.end(slowLive.credential, liveFallback.ID)
+
+	// Joining worker: NoWorkerHoldsIt && Joining must answer 503 machines-busy, never downgrade to SDR.
+	slowLive.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', (SELECT max(output_version) FROM transcode_nodes))`)
+	joiningRes := slowLive.play(slowLive.credential, map[string]any{
+		"titleId": slowLiveTitle, "device": hevcDevice,
+	})
+	wantRefused(t, "joining worker stays truthful machines-busy", joiningRes, http.StatusServiceUnavailable, "machines-busy", "retry")
+	if joiningRes.header.Get("Retry-After") == "" {
+		t.Error("joining refusal missing Retry-After")
+	}
+
+	// 4. Cluster busy: 5-core worker can hold HEVC HDR (4.2 cores) when empty,
+	// but 2 cores occupied by an SDR playback leave 3 free (enough for live SDR
+	// 2.0, not HEVC HDR 4.2). Automatic Play must stay truthful machines-busy.
+	busyDeploy := started(t, map[string][]byte{
+		"Busy HDR (2020).mp4":  hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+		"Busy Fill (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 5, maxProcs: 8}))
+	busyDeploy.sql("UPDATE readings SET keyframes = NULL")
+	sdrOnly := hlsHDRDevice(capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"))
+	var occupying converted
+	busyDeploy.decode(busyDeploy.play(busyDeploy.credential, map[string]any{
+		"titleId": busyDeploy.filmID("Busy Fill"), "device": sdrOnly,
+	}), http.StatusCreated, &occupying)
+	// Hold the job in running state so its 2.0 cores stay reserved while we test.
+	busyDeploy.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done')`)
+
+	busyRes := busyDeploy.play(busyDeploy.signIn(), map[string]any{
+		"titleId": busyDeploy.filmID("Busy HDR"), "device": hevcDevice,
+	})
+	wantRefused(t, "busy cluster stays truthful machines-busy", busyRes, http.StatusServiceUnavailable, "machines-busy", "retry")
+	busyDeploy.end(busyDeploy.credential, occupying.ID)
+
+	// 5. Multi-version: Version 1 (4K HDR, HEVC 4.5 cores) + Version 2 (1080p
+	// HDR, HEVC 4.2 cores) on a 4.3-core worker picks Version 2 in 10-bit HDR
+	// rather than downgrading Version 1 to SDR.
+	multi := started(t, map[string][]byte{
+		"Dual HDR (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 4.3, maxProcs: 8}))
+	multi.put("Dual HDR (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+	multi.rescan()
+	multi.sql("UPDATE readings SET keyframes = NULL")
+	dualTitle := multi.filmID("Dual HDR")
+	v1080 := multi.versionOfHeight(dualTitle, 1080)
+
+	var multiGot playAnswer
+	multi.decode(multi.play(multi.credential, map[string]any{
+		"titleId": dualTitle, "device": hevcDevice,
+	}), http.StatusCreated, &multiGot)
+	if multiGot.VersionID != v1080 || multiGot.How.Picture["codec"] != "hevc" || multiGot.How.Picture["shown"] != "hdr10" {
+		t.Errorf("multi-version 4.3-core play = version %s picture %v, want 1080p version %s in hevc hdr10",
+			multiGot.VersionID, multiGot.How.Picture, v1080)
+	}
+	multi.end(multi.credential, multiGot.ID)
+}
+
+// Under a data cap, automatic Play evaluates HDR keeps at 4 bits/pixel/sec,
+// ranks a smaller 10-bit HDR keep above a larger SDR re-encode, does not run
+// the capped own-size prepared-SDR re-look against an HDR keep, and honours
+// expired (>7d) bare "re-encoded" reports with one bounded SDR fallback on
+// automatic Play.
+func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Cap Auto (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
+	deploy.waitForPrepared(1)
+	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
+	// Mark peak unmeasured so capped Play must re-encode rather than keep the file.
+	deploy.sql("UPDATE readings SET keyframes = NULL, peak_bps = NULL, video_peak_bps = NULL, init_bytes = NULL, peak_exact = NULL")
+
+	titleID := deploy.filmID("Cap Auto")
+	versionID := deploy.onlyVersion(titleID).ID
+
+	fullDevice := hlsHDRDevice(
+		capVideo("av1", []string{"main"}, 13, 1920, 1080, "hdr10"),
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	type capAnswer struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+
+	// 1,392,000 bps is the exact 640x360 HDR threshold (4 bpp/s + 192k + 25%);
+	// SDR would only fit 426x238. Automatic Play delivers 640x360 AV1 HDR10
+	// without touching the ready prepared SDR rendition.
+	var at360 capAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "maxBitrate": 1_392_000, "device": fullDevice,
+	}), http.StatusCreated, &at360)
+	if at360.Rendition["id"] != "re-encoded-av1-hdr10-640x360" || at360.How.Picture["codec"] != "av1" ||
+		at360.How.Picture["shown"] != "hdr10" || !slices.Contains(at360.How.Why, "data-cap") {
+		t.Errorf("capped 1,392,000 = %v %v why=%v, want av1 hdr10 640x360 with data-cap",
+			at360.Rendition, at360.How.Picture, at360.How.Why)
+	}
+	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 day'`) != 0 {
+		t.Error("capped automatic HDR touched prepared SDR kept_at")
+	}
+	deploy.end(deploy.credential, at360.ID)
+
+	// 1,391,999 bps drops HDR to the 426x238 box.
+	var at240 capAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "maxBitrate": 1_391_999, "device": fullDevice,
+	}), http.StatusCreated, &at240)
+	if at240.Rendition["id"] != "re-encoded-av1-hdr10-426x238" || at240.How.Picture["shown"] != "hdr10" {
+		t.Errorf("capped 1,391,999 = %v %v, want av1 hdr10 426x238", at240.Rendition, at240.How.Picture)
+	}
+	deploy.end(deploy.credential, at240.ID)
+
+	// Smaller 10-bit HDR keep (426x238) outranks larger SDR (640x360) under a 2 Mbps cap.
+	smallHDRBigSDR := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 426, 240, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 640, 360, "sdr"),
+	)
+	var smallerHDR capAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "maxBitrate": 2_000_000, "device": smallHDRBigSDR,
+	}), http.StatusCreated, &smallerHDR)
+	if smallerHDR.Rendition["id"] != "re-encoded-hevc-hdr10-426x238" || smallerHDR.How.Picture["shown"] != "hdr10" {
+		t.Errorf("smaller HDR vs larger SDR under cap = %v %v, want hevc hdr10 426x238", smallerHDR.Rendition, smallerHDR.How.Picture)
+	}
+	deploy.end(deploy.credential, smallerHDR.ID)
+
+	// Expired (>7d) bare picture="re-encoded" on automatic Play: fresh device
+	// with no 7-day rows withholds HDR keeps, permits ONE bounded SDR fallback
+	// (Plan.BoundedFallback == true), and failing it refuses the next automatic
+	// Play with device-cannot-play.
+	expiredCred := deploy.signIn()
+	bareFailed := with(fullDevice, "cannotPlay", []map[string]any{{"versionId": versionID, "trackId": nil, "picture": "re-encoded"}})
+	var bounded capAnswer
+	deploy.decode(deploy.play(expiredCred, map[string]any{
+		"titleId": titleID, "device": bareFailed,
+	}), http.StatusCreated, &bounded)
+	if bounded.Rendition["id"] != "re-encoded-640x360" || bounded.How.Picture["codec"] != "h264" ||
+		bounded.How.Picture["shown"] != "sdr" || bounded.How.Picture["rangePreservation"] != "range-conversion" {
+		t.Errorf("expired bare automatic Play = %v %v, want bounded h264 sdr fallback", bounded.Rendition, bounded.How.Picture)
+	}
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->>'boundedFallback')::boolean, false)`, bounded.ID) != 1 {
+		t.Error("expired bare automatic Play did not mark plan.boundedFallback = true")
+	}
+	deploy.report(expiredCred, bounded.ID, bounded.StartMs)
+	deploy.end(expiredCred, bounded.ID)
+
+	wantRefused(t, "automatic Play after bounded SDR fallback failed", deploy.play(expiredCred, map[string]any{
+		"titleId": titleID, "device": bareFailed,
+	}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 }
