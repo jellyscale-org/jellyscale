@@ -242,3 +242,68 @@ func TestAPrepareJobsFFmpegRunsAtTheLowestPriority(t *testing.T) {
 		t.Errorf("runs %s, want nice", cmd.Path)
 	}
 }
+
+// PreparedHDRSpecForAudio yields a 10-bit HDR prepared spec (capped at source
+// resolution and at most 3840x2160) only for PQ/HLG HDR sources (including
+// HDR10+ and compatible Dolby Vision), never for SDR (including 4K SDR or
+// 10-bit BT.709 SDR), DV profile 5, or unmeasured lengths.
+func TestPreparedHDRSpecCoversOnlyPQAndHLGSources(t *testing.T) {
+	uhdHLG := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "arib-std-b67"}
+	uhdScopePQ := media.Picture{Codec: "hevc", Width: 3840, Height: 1606, BitDepth: 10, Transfer: "smpte2084"}
+	sdr10 := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "bt709"}
+	dv81 := media.Picture{Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, Transfer: "smpte2084",
+		DolbyVision: &media.DolbyVision{Profile: 8, Compatibility: 1}}
+
+	for name, tc := range map[string]struct {
+		picture  media.Picture
+		measured bool
+		want     bool
+		wantW    int
+		wantH    int
+		wantHDR  string
+	}{
+		"4K PQ":             {uhdHDR, true, true, 3840, 2160, playback.PQ},
+		"4K HLG":            {uhdHLG, true, true, 3840, 2160, playback.HLG},
+		"4K scope PQ":       {uhdScopePQ, true, true, 3840, 1606, playback.PQ},
+		"1080p PQ":          {hdHDR, true, true, 1920, 1080, playback.PQ},
+		"DV 8.1 PQ":         {dv81, true, true, 3840, 2160, playback.PQ},
+		"4K SDR excluded":   {uhdSDR, true, false, 0, 0, ""},
+		"10-bit SDR":        {sdr10, true, false, 0, 0, ""},
+		"1080p SDR":         {hdSDR, true, false, 0, 0, ""},
+		"Dolby Vision only": {dvAlone, true, false, 0, 0, ""},
+		"length estimated":  {uhdHDR, false, false, 0, 0, ""},
+	} {
+		for _, codec := range []string{"av1", "hevc"} {
+			t.Run(name+"/"+codec, func(t *testing.T) {
+				made, ok := PreparedHDRSpec("0b7a1c2d-0000-4000-8000-000000000002", copyOf(tc.picture), tenMinutes, tc.measured, codec)
+				if ok != tc.want {
+					t.Fatalf("PreparedHDRSpec = %v, want %v (%+v)", ok, tc.want, made)
+				}
+				if !ok {
+					return
+				}
+				if !made.Prepared || !made.HDRReencode() || made.ToneMap != "" || made.Copy ||
+					made.VideoCodec != codec || made.HDR != tc.wantHDR ||
+					made.Width != tc.wantW || made.Height != tc.wantH ||
+					made.VideoBitrate != int64(tc.wantW)*int64(tc.wantH)*playback.HDRBitsPerPixel ||
+					made.LengthMs != 10*60*1000 {
+					t.Errorf("unexpected prepared HDR spec: %+v", made)
+				}
+				live := made
+				live.Prepared = false
+				if made.Hash() == live.Hash() {
+					t.Error("prepared HDR shares hash with live HDR")
+				}
+				if sdr, ok := PreparedSpec("0b7a1c2d-0000-4000-8000-000000000002", copyOf(tc.picture), tenMinutes, tc.measured); ok && sdr.Hash() == made.Hash() {
+					t.Error("prepared HDR shares hash with prepared SDR")
+				}
+				if made.Cost() <= live.Cost() {
+					t.Errorf("prepared HDR cost %v <= live %v", made.Cost(), live.Cost())
+				}
+			})
+		}
+	}
+	if _, ok := PreparedHDRSpec("v", copyOf(uhdHDR), tenMinutes, true, "h264"); ok {
+		t.Error("PreparedHDRSpec accepted h264 codec")
+	}
+}

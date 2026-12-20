@@ -19,9 +19,12 @@ const (
 	x265Extra = 2.4
 )
 
-// preparedCostFactor is what PreparedPreset at PreparedCRF costs over a live re-encode's veryfast at CRF 23 from the same
-// source: 1.23 from a 4K 10-bit HEVC source and up to 1.5 from 1080p (spikes/picture-quality, cost-crf20.csv), rounded
-// up for a 4K source, which is the only one prepared. A worker never needs more than all its cores for one (capacity.go).
+// preparedCostFactor is what a prepared preset/CRF costs over a live re-encode
+// of the same shape: 1.23 for x264 faster/CRF 20 from a 4K source (up to 1.5
+// from 1080p), ~1.10–1.28 for SVT-AV1 preset 8/CRF 28 at 4K (4.18–4.86 CPU-s/s
+// steady state vs 3.81 live at lp=2), and ~1.0–1.25 for x265 faster/CRF 23
+// (2.05 CPU-s/s at 1080p, 8.76 CPU-s/s at 4K). A worker never needs more than
+// all its cores for one (capacity.go).
 const preparedCostFactor = 1.25
 
 // What an AV1 fallback costs, with headroom above the CPU its single-process SVT-AV1 4.3.0 run used per second
@@ -84,31 +87,40 @@ func (s Spec) Cost() float64 {
 	if s.HDRReencode() {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
 		band := s.hdrBand()
+		var cost float64
 		switch s.VideoCodec {
 		case "hevc":
 			switch band {
 			case hdrBand4K, hdrBandUnsupported:
-				return hdrHEVCCost4KOut + extra
+				cost = hdrHEVCCost4KOut
 			case hdrBandQHD:
-				return hdrHEVCCostQHD + extra
+				cost = hdrHEVCCostQHD
 			default:
 				if fourK {
-					return hdrHEVCCost4K + extra
+					cost = hdrHEVCCost4K
+				} else {
+					cost = hdrHEVCCostHD
 				}
-				return hdrHEVCCostHD + extra
 			}
 		case "av1":
 			switch band {
 			case hdrBand4K, hdrBandUnsupported:
-				return hdrAV1Cost4KOut + extra
+				cost = hdrAV1Cost4KOut
 			case hdrBandQHD:
-				return hdrAV1CostQHD + extra
+				cost = hdrAV1CostQHD
 			default:
 				if fourK {
-					return hdrAV1Cost4K + extra
+					cost = hdrAV1Cost4K
+				} else {
+					cost = hdrAV1CostHD
 				}
-				return hdrAV1CostHD + extra
 			}
+		}
+		if cost > 0 {
+			if s.Prepared {
+				cost *= preparedCostFactor
+			}
+			return cost + extra
 		}
 	}
 	if s.Recode == "av1" {
@@ -256,6 +268,20 @@ const (
 	hdrAV14KToHDMemory  = fourKMemory
 	hdrAV1QHDMemory     = 23 * GiB / 10
 	hdrAV14KMemory      = 37 * GiB / 10
+	// Prepared 10-bit HDR memory classes (x265 faster CRF 23, SVT-AV1 preset 8
+	// CRF 28 with lp=2), holding >=22% headroom above measured 16-thread peak
+	// RSS on pinned FFmpeg 9.1:
+	// HEVC (flat vs clip length; 60s verified at 1080p and 4K, short-clip at 4K->1080p/1440p):
+	//   1080p src->1080p: 868 MiB (60s) -> 1.1 GiB (+30%); 4K->1080p: 1420 MiB (short clip) -> 1.9 GiB (+37%);
+	//   4K->1440p: 1914 MiB (short clip) -> 2.3 GiB (+23%); 4K->4K: 3032 MiB (60s) -> 3.6 GiB (+22%).
+	// AV1 (steady-state 60s–300s peaks; SVT-AV1 lookahead/TPL RSS grows past short clips until ~60s):
+	//   1080p src->1080p: 1467 MiB -> 1.8 GiB (+26%); 4K->1080p: 2160 MiB -> 2.6 GiB (+23%);
+	//   4K->1440p: 2669 MiB -> 3.2 GiB (+23%); 4K->4K: 4190 MiB -> 5.0 GiB (+22%).
+	preparedHDRHEVCHDMemory    = 11 * GiB / 10
+	preparedHDRAV1HDMemory     = 18 * GiB / 10
+	preparedHDRAV14KToHDMemory = 26 * GiB / 10
+	preparedHDRAV1QHDMemory    = 32 * GiB / 10
+	preparedHDRAV14KMemory     = 5 * GiB
 	// sdTo is the tallest source priced as SD: PAL's 576 lines. Anything taller, 720p included, is priced as 1080p.
 	sdTo = 576
 	// scratchSeconds is the film a job holds on disk at most: a job pauses at its 60 s lead, and a fragment or
@@ -282,7 +308,7 @@ func (s Spec) Price() (memory, scratch int64, err error) {
 	}
 	scratch = (s.VideoBitrate + s.AudioBitrate) / 8 * scratchSeconds
 	if s.VideoCodec != "" {
-		if !s.HDRReencode() || s.Prepared || (s.HDR != PQ && s.HDR != HLG) {
+		if !s.HDRReencode() || (s.HDR != PQ && s.HDR != HLG) {
 			return 0, 0, errors.New("this HDR re-encode shape is not priced")
 		}
 		if s.Height <= 0 {
@@ -304,17 +330,32 @@ func (s Spec) Price() (memory, scratch int64, err error) {
 				if fourKSource {
 					return hdrHEVC4KToHDMemory, scratch, nil
 				}
+				if s.Prepared {
+					return preparedHDRHEVCHDMemory, scratch, nil
+				}
 				return hdrHEVCHDMemory, scratch, nil
 			}
 		case "av1":
 			switch band {
 			case hdrBand4K:
+				if s.Prepared {
+					return preparedHDRAV14KMemory, scratch, nil
+				}
 				return hdrAV14KMemory, scratch, nil
 			case hdrBandQHD:
+				if s.Prepared {
+					return preparedHDRAV1QHDMemory, scratch, nil
+				}
 				return hdrAV1QHDMemory, scratch, nil
 			default:
 				if fourKSource {
+					if s.Prepared {
+						return preparedHDRAV14KToHDMemory, scratch, nil
+					}
 					return hdrAV14KToHDMemory, scratch, nil
+				}
+				if s.Prepared {
+					return preparedHDRAV1HDMemory, scratch, nil
 				}
 				return hdrAV1HDMemory, scratch, nil
 			}

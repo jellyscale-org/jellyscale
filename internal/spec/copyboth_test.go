@@ -20,7 +20,7 @@ func TestCopyOfBothIsItsOwnOutput(t *testing.T) {
 		}
 	}
 	// Pinned so only a deliberate output-version change alters it.
-	if got, want := videoOnly.Hash(), "0008b268ea728e027634af0529172d21"; got != want {
+	if got, want := videoOnly.Hash(), "68e066397e027af1ba629c3c7f1a7f1e"; got != want {
 		t.Errorf("a video copy's hash is %s, was %s", got, want)
 	}
 	ac3, eac3 := both, both

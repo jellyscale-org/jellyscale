@@ -134,8 +134,9 @@ func TestAudioCopyIsInTheHashAndOnlyThere(t *testing.T) {
 	// (the 10-bit fallback of an HDR copy) before it, 5
 	// changed it for copy fallback re-encodes (DOMAINS 45), 4 for one encoder
 	// thread and chunks (DOMAINS 58), and 3 for the restart cut (DOMAINS 24).
-	// 17 (a copy that keeps its Dolby Vision carries its configuration box) changed it last.
-	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "03c6f708dbd56ef77d6721f427020ffb"; got != want {
+	// 17 (a copy that keeps its Dolby Vision carries its configuration box) before it,
+	// 18 (prepared 10-bit HDR re-encodes with per-encoder prepared preset/CRF) changed it last.
+	if got, want := (Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1, AudioBitrate: 2, Width: 3, Height: 4}).Hash(), "4b32c3eaf82a01892e79c12b5793c8c2"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

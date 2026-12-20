@@ -37,6 +37,18 @@ var hdrOutputBoxes = []Box{
 	{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}, {960, 540}, {640, 360}, {426, 240},
 }
 
+// hdrCodecs is the canonical list of 10-bit HDR re-encode codecs, in
+// deterministic tie-break order (preferring AV1 before HEVC at equal pixel area).
+var hdrCodecs = []string{"av1", "hevc"}
+
+// HDRCodecs returns the supported 10-bit HDR re-encode codecs in canonical
+// tie-break order.
+func HDRCodecs() []string {
+	out := make([]string, len(hdrCodecs))
+	copy(out, hdrCodecs)
+	return out
+}
+
 func boxesFor(codec string) []Box {
 	if codec == "hevc" || codec == "av1" {
 		return hdrOutputBoxes
@@ -180,24 +192,36 @@ func LevelCodec(level int) string {
 
 // HEVCLevels is ITU-T H.265 Tables A.8 and A.9 for Main tier up to 4K:
 // general_level_idc (30 × level, as ffprobe and hvc1 L<idc> report it), maximum
-// picture size in luma samples, maximum sample rate, and Main-tier maximum
-// bitrate in kbit/s.
+// picture size in luma samples, maximum sample rate, Main-tier maximum bitrate
+// in kbit/s, and Main-tier maximum CPB size in kbit.
 var HEVCLevels = []struct {
 	Level       int
 	MaxPixels   int
 	MaxRate     int64
 	BitrateKbit int
+	MaxCPBKbit  int64
 }{
-	{30, 36_864, 552_960, 128},
-	{60, 122_880, 3_686_400, 1_500},
-	{63, 245_760, 7_372_800, 3_000},
-	{90, 552_960, 16_588_800, 6_000},
-	{93, 983_040, 33_177_600, 10_000},
-	{120, 2_228_224, 66_846_720, 12_000},
-	{123, 2_228_224, 133_693_440, 20_000},
-	{150, 8_912_896, 267_386_880, 25_000},
-	{153, 8_912_896, 534_773_760, 40_000},
-	{156, 8_912_896, 1_069_547_520, 60_000},
+	{30, 36_864, 552_960, 128, 350},
+	{60, 122_880, 3_686_400, 1_500, 1_500},
+	{63, 245_760, 7_372_800, 3_000, 3_000},
+	{90, 552_960, 16_588_800, 6_000, 6_000},
+	{93, 983_040, 33_177_600, 10_000, 10_000},
+	{120, 2_228_224, 66_846_720, 12_000, 12_000},
+	{123, 2_228_224, 133_693_440, 20_000, 20_000},
+	{150, 8_912_896, 267_386_880, 25_000, 25_000},
+	{153, 8_912_896, 534_773_760, 40_000, 40_000},
+	{156, 8_912_896, 1_069_547_520, 60_000, 60_000},
+}
+
+// HEVCMaxCPBKbit is the Main-tier MaxCPB in kbit for general_level_idc, or 0
+// when level is not in HEVCLevels.
+func HEVCMaxCPBKbit(level int) int64 {
+	for _, entry := range HEVCLevels {
+		if entry.Level == level {
+			return entry.MaxCPBKbit
+		}
+	}
+	return 0
 }
 
 // HEVCLevelFor is the lowest HEVC Main-tier general_level_idc whose picture

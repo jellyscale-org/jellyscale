@@ -67,11 +67,24 @@ func TestHDRLiveReencodeIsHashDistinctAndNonRecode(t *testing.T) {
 	}
 }
 
-// OutputVersion is at least 16 so workers from earlier releases never claim
-// above-1080p 10-bit HDR re-encode jobs with 1080p memory and pool assumptions.
+// OutputVersion is at least 18 so workers from earlier releases never claim
+// prepared 10-bit HDR re-encode jobs without per-encoder prepared settings.
 func TestOutputVersionIsRaisedForHDRReencode(t *testing.T) {
-	if OutputVersion < 16 {
-		t.Errorf("OutputVersion = %d, want >= 16", OutputVersion)
+	if OutputVersion < 18 {
+		t.Errorf("OutputVersion = %d, want >= 18", OutputVersion)
+	}
+}
+
+// HDRCodecs returns the canonical live-grid HDR codec list in deterministic
+// tie-break order without exposing internal slice storage.
+func TestHDRCodecsReturnsCanonicalOrderCopy(t *testing.T) {
+	got := HDRCodecs()
+	if len(got) != 2 || got[0] != "av1" || got[1] != "hevc" {
+		t.Fatalf("HDRCodecs() = %v, want [av1 hevc]", got)
+	}
+	got[0] = "mutated"
+	if again := HDRCodecs(); again[0] != "av1" {
+		t.Fatalf("mutating HDRCodecs() result corrupted package state: %v", again)
 	}
 }
 
@@ -79,32 +92,36 @@ func TestOutputVersionIsRaisedForHDRReencode(t *testing.T) {
 // 1080p24/30 at 4 bpp/s in Level 4.0 and 4K24/30/60 at 4 bpp/s in Level 5.1.
 func TestHEVCAndAV1MainTierLevelTables(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		w, h      int
-		fps       float64
-		bitrate   int64
-		wantHEVC  int
-		wantAV1   int
-		hevcCodec string
-		av1Codec  string
-		hevcFlag  string
-		av1Flag   string
+		name       string
+		w, h       int
+		fps        float64
+		bitrate    int64
+		wantHEVC   int
+		wantAV1    int
+		wantMaxCPB int64
+		hevcCodec  string
+		av1Codec   string
+		hevcFlag   string
+		av1Flag    string
 	}{
-		{"240p24", 426, 238, 24, 426 * 238 * 4, 60, 0, "hvc1.2.4.L60.B0", "av01.0.00M.10", "20", "2.0"},
-		{"360p24", 640, 360, 24, 640 * 360 * 4, 63, 1, "hvc1.2.4.L63.B0", "av01.0.01M.10", "21", "2.1"},
-		{"720p30", 1280, 720, 30, 1280 * 720 * 4, 93, 5, "hvc1.2.4.L93.B0", "av01.0.05M.10", "31", "3.1"},
-		{"1080p24", 1920, 1080, 24, 1920 * 1080 * 4, 120, 8, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
-		{"1080p30", 1920, 1080, 30, 1920 * 1080 * 4, 120, 8, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
-		{"1080p60", 1920, 1080, 60, 1920 * 1080 * 4, 123, 9, "hvc1.2.4.L123.B0", "av01.0.09M.10", "41", "4.1"},
-		{"4K24 at 4 bpp", 3840, 2160, 24, 3840 * 2160 * 4, 153, 13, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
-		{"4K60 at 4 bpp", 3840, 2160, 60, 3840 * 2160 * 4, 153, 13, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
-		{"4K24 at 25 Mbps", 3840, 2160, 24, 25_000_000, 150, 12, "hvc1.2.4.L150.B0", "av01.0.12M.10", "50", "5.0"},
-		{"4K60 at 49.77 Mbps", 3840, 2160, 60, 49_766_400, 156, 14, "hvc1.2.4.L156.B0", "av01.0.14M.10", "52", "5.2"},
+		{"240p24", 426, 238, 24, 426 * 238 * 4, 60, 0, 1_500, "hvc1.2.4.L60.B0", "av01.0.00M.10", "20", "2.0"},
+		{"360p24", 640, 360, 24, 640 * 360 * 4, 63, 1, 3_000, "hvc1.2.4.L63.B0", "av01.0.01M.10", "21", "2.1"},
+		{"720p30", 1280, 720, 30, 1280 * 720 * 4, 93, 5, 10_000, "hvc1.2.4.L93.B0", "av01.0.05M.10", "31", "3.1"},
+		{"1080p24", 1920, 1080, 24, 1920 * 1080 * 4, 120, 8, 12_000, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
+		{"1080p30", 1920, 1080, 30, 1920 * 1080 * 4, 120, 8, 12_000, "hvc1.2.4.L120.B0", "av01.0.08M.10", "40", "4.0"},
+		{"1080p60", 1920, 1080, 60, 1920 * 1080 * 4, 123, 9, 20_000, "hvc1.2.4.L123.B0", "av01.0.09M.10", "41", "4.1"},
+		{"4K24 at 4 bpp", 3840, 2160, 24, 3840 * 2160 * 4, 153, 13, 40_000, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
+		{"4K60 at 4 bpp", 3840, 2160, 60, 3840 * 2160 * 4, 153, 13, 40_000, "hvc1.2.4.L153.B0", "av01.0.13M.10", "51", "5.1"},
+		{"4K24 at 25 Mbps", 3840, 2160, 24, 25_000_000, 150, 12, 25_000, "hvc1.2.4.L150.B0", "av01.0.12M.10", "50", "5.0"},
+		{"4K60 at 49.77 Mbps", 3840, 2160, 60, 49_766_400, 156, 14, 60_000, "hvc1.2.4.L156.B0", "av01.0.14M.10", "52", "5.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hevc, ok := HEVCLevelFor(tc.w, tc.h, tc.fps, tc.bitrate)
 			if !ok || hevc != tc.wantHEVC {
 				t.Errorf("HEVCLevelFor = %d (%v), want %d", hevc, ok, tc.wantHEVC)
+			}
+			if got := HEVCMaxCPBKbit(hevc); got != tc.wantMaxCPB {
+				t.Errorf("HEVCMaxCPBKbit(%d) = %d, want %d", hevc, got, tc.wantMaxCPB)
 			}
 			if got := HEVCLevelCodec(hevc); got != tc.hevcCodec {
 				t.Errorf("HEVCLevelCodec = %q, want %q", got, tc.hevcCodec)
@@ -251,6 +268,55 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		})
 	}
 
+	// Prepared 10-bit HDR re-encodes apply the 1.25 prepared cost factor, carry
+	// steady-state >=22%-margin memory classes, stay hash-distinct from live HDR
+	// and prepared SDR, and survive JSON round-trip.
+	for _, tc := range []struct {
+		name       string
+		codec      string
+		transfer   string
+		srcHeight  int
+		outWidth   int
+		outHeight  int
+		wantCost   float64
+		wantMemory int64
+	}{
+		{"prepared hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1920, 1080, 5.25, 11 * GiB / 10},
+		{"prepared hevc PQ 4K->1080p", "hevc", PQ, 2160, 1920, 1080, 5.625, 19 * GiB / 10},
+		{"prepared hevc PQ 4K->1440p", "hevc", PQ, 2160, 2560, 1440, 10.25, 23 * GiB / 10},
+		{"prepared hevc PQ 4K->4K", "hevc", PQ, 2160, 3840, 2160, 20.0, 36 * GiB / 10},
+		{"prepared hevc HLG 4K->4K", "hevc", HLG, 2160, 3840, 2160, 20.0, 36 * GiB / 10},
+		{"prepared av1 PQ 1080p->1080p", "av1", PQ, 1080, 1920, 1080, 2.25, 18 * GiB / 10},
+		{"prepared av1 PQ 4K->1080p", "av1", PQ, 2160, 1920, 1080, 3.25, 26 * GiB / 10},
+		{"prepared av1 PQ 4K->1440p", "av1", PQ, 2160, 2560, 1440, 5.5, 32 * GiB / 10},
+		{"prepared av1 PQ 4K->4K", "av1", PQ, 2160, 3840, 2160, 7.5, 5 * GiB},
+		{"prepared av1 HLG 4K->4K", "av1", HLG, 2160, 3840, 2160, 7.5, 5 * GiB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := Spec{SourceHeight: tc.srcHeight, AudioBitrate: 192_000}.
+				FramedHDR(tc.outWidth, tc.outHeight, 120, "hevc", tc.codec, tc.transfer)
+			prep := live
+			prep.Prepared = true
+			if prep.Hash() == live.Hash() {
+				t.Error("prepared HDR shares hash with live HDR")
+			}
+			if !near(prep.Cost(), tc.wantCost) {
+				t.Errorf("Cost() = %v, want %v", prep.Cost(), tc.wantCost)
+			}
+			mem, scratch, err := prep.Price()
+			if err != nil {
+				t.Fatalf("Price() error = %v", err)
+			}
+			if mem != tc.wantMemory {
+				t.Errorf("memory = %d MiB, want %d MiB", mem/MiB, tc.wantMemory/MiB)
+			}
+			wantScratch := (prep.VideoBitrate + prep.AudioBitrate) / 8 * scratchSeconds
+			if scratch != wantScratch {
+				t.Errorf("scratch = %d, want %d", scratch, wantScratch)
+			}
+		})
+	}
+
 	// Outputs above 3840x2176 and unpriced shapes fail Price() so Reserve refuses JobNotPriced.
 	for _, tc := range []struct {
 		name string
@@ -260,12 +326,12 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 		{"av1 8K", Spec{SourceHeight: 4320, AudioBitrate: 192_000}.FramedHDR(7680, 4320, 14, "hevc", "av1", PQ)},
 		{"hevc above 2176 lines", Spec{SourceHeight: 2200, AudioBitrate: 192_000}.FramedHDR(3840, 2178, 153, "hevc", "hevc", PQ)},
 		{"av1 above 3840 width", Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(4096, 2160, 13, "hevc", "av1", PQ)},
-		{"zero height", Spec{SourceHeight: 2160, AudioBitrate: 192_000, VideoBitrate: 8_000_000, VideoCodec: "hevc", HDR: PQ}},
-		{"prepared HDR", func() Spec {
-			s := Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", PQ)
+		{"prepared HDR 8K", func() Spec {
+			s := Spec{SourceHeight: 4320, AudioBitrate: 192_000}.FramedHDR(7680, 4320, 14, "hevc", "av1", PQ)
 			s.Prepared = true
 			return s
 		}()},
+		{"zero height", Spec{SourceHeight: 2160, AudioBitrate: 192_000, VideoBitrate: 8_000_000, VideoCodec: "hevc", HDR: PQ}},
 		{"video codec without HDR", Spec{Width: 1920, Height: 1080, VideoBitrate: 8_000_000, VideoCodec: "hevc"}},
 		{"unknown video codec", Spec{SourceHeight: 1080, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "vp9", PQ)},
 		{"unknown HDR transfer", Spec{SourceHeight: 1080, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", "bt709")},

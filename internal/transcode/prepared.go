@@ -18,7 +18,7 @@ import (
 	playback "jellyscale/internal/spec"
 )
 
-// A prepared rendition is a 1080p SDR re-encode of a 4K or HDR version, made ahead of any viewer for a films location
+// A prepared rendition is a 1080p SDR or up-to-4K 10-bit HDR re-encode made ahead of any viewer for a films location
 // whose operator asked for it (location.<name>.prepare), and played at Play from its stored segments in place of a
 // re-encode made while the viewer waits (docs/engine/picture.md, "Prepared renditions"). It is an ordinary spec, with Prepared set: its
 // segments are kept under its hash and generation, like every other, and its row in prepared_renditions says how
@@ -79,6 +79,70 @@ func PreparedSpecForAudio(versionID string, found collection.Copy, lengthTicks i
 		return playback.Spec{}, false
 	}
 	made = made.Framed(width, height, level, picture.Codec)
+	made.LengthMs, made.Prepared = lengthTicks/10_000, true
+	return made, true
+}
+
+// PreparedHDRSpec is the 10-bit HDR prepared rendition a version's copy is
+// prepared as for its default sound in videoCodec ("av1" or "hevc"), capped at
+// the film's own resolution and at most 3840x2160. SDR sources (including
+// 10-bit BT.709 SDR) and Dolby Vision with compatibility 0 are never prepared
+// as HDR.
+func PreparedHDRSpec(versionID string, found collection.Copy, lengthTicks int64, measured bool, videoCodec string) (playback.Spec, bool) {
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	return PreparedHDRSpecForAudio(versionID, found, lengthTicks, measured, source.DefaultAudio(), videoCodec)
+}
+
+// PreparedHDRSpecForAudio is PreparedHDRSpec for the in-file audio track at
+// audioIndex, with stereo AAC sound (copied when already stereo AAC, converted
+// otherwise).
+func PreparedHDRSpecForAudio(versionID string, found collection.Copy, lengthTicks int64, measured bool, audioIndex int, videoCodec string) (playback.Spec, bool) {
+	picture := found.Reading.Picture
+	if picture == nil || !measured || lengthTicks <= 0 {
+		return playback.Spec{}, false
+	}
+	if videoCodec != "hevc" && videoCodec != "av1" {
+		return playback.Spec{}, false
+	}
+	if picture.DolbyVision != nil && picture.DolbyVision.Compatibility == 0 {
+		return playback.Spec{}, false
+	}
+	transfer := (playback.Source{Streams: []playback.Stream{picture.Stream()}}).ToneMap()
+	if transfer != playback.PQ && transfer != playback.HLG {
+		return playback.Spec{}, false
+	}
+	source := playback.Source{ID: compact(found.ID), ETag: found.Token, Container: found.Container, Size: found.Size,
+		Streams: found.Reading.Streams()}
+	if audioIndex >= 0 && !preparedAudioTrack(found, audioIndex) {
+		return playback.Spec{}, false
+	}
+	params := playback.Params{SourceID: source.ID, AudioIndex: audioIndex,
+		VideoBitrate: playback.Unlimited - preparedAudioBitrate, AudioBitrate: preparedAudioBitrate}
+	if track, ok := audioTrack(found, audioIndex); ok && track.Codec == "aac" && track.Channels <= 2 {
+		params.AudioCodecs, params.MaxAudioChannels = []string{track.Codec}, track.Channels
+	}
+	made, err := playback.NewSpec(compact(versionID), params, source)
+	if err != nil {
+		return playback.Spec{}, false
+	}
+	width, height := playback.FittedFor(videoCodec, picture.Width, picture.Height, picture.SampleAspectRatio, 0, 0)
+	if width < 2 || height < 2 {
+		return playback.Spec{}, false
+	}
+	fps := playback.FrameRateOf(picture.Stream())
+	bitrate := int64(width) * int64(height) * playback.HDRBitsPerPixel
+	var level int
+	var ok bool
+	if videoCodec == "hevc" {
+		level, ok = playback.HEVCLevelFor(width, height, fps, bitrate)
+	} else {
+		level, ok = playback.AV1LevelFor(width, height, fps, bitrate)
+	}
+	if !ok {
+		return playback.Spec{}, false
+	}
+	made = made.FramedHDR(width, height, level, picture.Codec, videoCodec, transfer)
 	made.LengthMs, made.Prepared = lengthTicks/10_000, true
 	return made, true
 }
@@ -177,18 +241,37 @@ func preparedCeiling(made playback.Spec) int64 {
 }
 
 // RoomForPrepared says whether the made store can hold one more rendition of made at its bitrate ceiling beside what
-// it holds now. The preparer asks before queueing one, at the same ceiling budget eviction uses. held is the bytes the
-// last sweep listed, for the operator's log.
+// it holds now. When a partial rendition of made already has segments recorded in the current generation, its own
+// already-made fraction is subtracted from the remaining ceiling so a preempted partial rendition can resume instead of
+// stalling budget_full against bytes it already occupies in sweeps.store_bytes, while a rendition whose full ceiling
+// exceeds budget never fits. held is the bytes the last sweep listed, for the operator's log.
 func RoomForPrepared(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, budget int64, made playback.Spec) (fits bool, held int64, err error) {
 	if budget <= 0 {
 		return false, 0, nil
 	}
-	if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0)`).Scan(&held); err != nil {
+	var madeSegs, totalSegs int
+	if err := q.QueryRow(ctx, `SELECT
+		COALESCE((SELECT store_bytes FROM sweeps WHERE name = 'segments'), 0),
+		COALESCE((SELECT made FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND ready_at IS NULL AND generation = `+currentGeneration("$1")+`), 0),
+		COALESCE((SELECT segments FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NULL AND ready_at IS NULL AND generation = `+currentGeneration("$1")+`), 0)`,
+		made.Hash()).Scan(&held, &madeSegs, &totalSegs); err != nil {
 		return false, 0, err
 	}
-	return held+preparedCeiling(made) <= budget, held, nil
+	ceiling := preparedCeiling(made)
+	if ceiling > budget {
+		return false, held, nil
+	}
+	remaining := ceiling
+	if madeSegs > 0 && totalSegs > 0 {
+		if madeSegs >= totalSegs {
+			remaining = 0
+		} else {
+			remaining = ceiling * int64(totalSegs-madeSegs) / int64(totalSegs)
+		}
+	}
+	return held+remaining <= budget, held, nil
 }
 
 // TrackPrepared records that Play is making this rendition on demand. It starts or refreshes an unready row's keep so
@@ -221,7 +304,8 @@ func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segme
 	if !job.Spec.Prepared {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	promoted := false
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", job.Hash); err != nil {
 			return err
 		}
@@ -279,17 +363,32 @@ func promotePrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, segme
 				evicted_at = NULL,
 				attempts = 0,
 				error = NULL`, job.Hash, job.Spec.Source, generation, segments)
+		if err == nil {
+			promoted = true
+		}
 		return err
 	})
+	if err == nil && promoted {
+		preparedOutcomes.WithLabelValues("ready").Inc()
+	}
+	return err
 }
 
 // recordPrepared moves the rendition on past segment n, which the job has stored and recorded, and marks it made
 // whole at its last segment. Only the next segment after those made without a gap counts.
 func recordPrepared(ctx context.Context, pool *pgxpool.Pool, job claimed, n int) error {
-	_, err := pool.Exec(ctx, `UPDATE prepared_renditions SET made = $3 + 1,
+	var ready bool
+	err := pool.QueryRow(ctx, `UPDATE prepared_renditions SET made = $3 + 1,
 			ready_at = CASE WHEN $3 + 1 >= segments THEN now() END,
 			kept_at = CASE WHEN $3 + 1 >= segments THEN now() ELSE kept_at END
-		WHERE spec_hash = $1 AND generation = $2 AND made = $3 AND evicted_at IS NULL`, job.Hash, job.Generation, n)
+		WHERE spec_hash = $1 AND generation = $2 AND made = $3 AND evicted_at IS NULL
+		RETURNING ready_at IS NOT NULL`, job.Hash, job.Generation, n).Scan(&ready)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err == nil && ready {
+		preparedOutcomes.WithLabelValues("ready").Inc()
+	}
 	return err
 }
 
@@ -303,8 +402,31 @@ func (w *Worker) preparationFailed(ctx context.Context, job claimed, reason stri
 		log.Error("counting a failed preparation failed", "error", err)
 		return
 	}
-	log.Warn("preparing a 1080p rendition failed; it is tried again on a later pass, until it has failed three times for this version of the file",
-		"attempts", attempts, "why", reason)
+	preparedOutcomes.WithLabelValues("failed").Inc()
+	log.Warn("preparing a rendition failed; it is tried again on a later pass, until it has failed three times for this version of the file",
+		"kind", preparedKind(job.Spec), "attempts", attempts, "why", reason)
+}
+
+func preparedKind(made playback.Spec) string {
+	if made.HDRReencode() {
+		return "4k-hdr"
+	}
+	return "1080p"
+}
+
+func prepareLocations(sdr, hdr []string) []string {
+	locations := make([]string, 0, len(sdr)+len(hdr))
+	for _, loc := range sdr {
+		if !slices.Contains(locations, loc) {
+			locations = append(locations, loc)
+		}
+	}
+	for _, loc := range hdr {
+		if !slices.Contains(locations, loc) {
+			locations = append(locations, loc)
+		}
+	}
+	return locations
 }
 
 // lowest runs a prepared rendition's ffmpeg at the lowest priority, as mediatool's Background does, so that it takes
@@ -325,7 +447,11 @@ func lowest(cmd *exec.Cmd) bool {
 // the made location's budget has room for all of it. It queues one at a time, and nothing while one waits for a
 // worker, so the queue is never the preparer's.
 func (w *Worker) prepare(ctx context.Context) error {
-	copies, err := collection.CopiesIn(ctx, w.Pool, w.Prepare)
+	locations := prepareLocations(w.Prepare, w.PrepareHDR)
+	if len(locations) == 0 {
+		return nil
+	}
+	copies, err := collection.CopiesIn(ctx, w.Pool, locations)
 	if err != nil {
 		return err
 	}
@@ -333,47 +459,71 @@ func (w *Worker) prepare(ctx context.Context) error {
 		found      collection.KeptCopy
 		hash       string
 		audioIndex int
+		hdrCodec   string // "" for 1080p SDR, or a codec from spec.HDRCodecs()
 	}
 	var candidates []candidate
 	// Never nil: ANY of a NULL array matches nothing, and the renditions of copies with no candidate left would stay.
-	hashes, sources := []string{}, []string{}
+	// validHashes includes every current-file prepared spec kind so switching prepare modes or promoting an on-demand
+	// rendition never prematurely marks a valid rendition stale, while a changed file's old hashes drop out at once.
+	dueHashes, dueBulk, validHashes, sources := []string{}, []bool{}, []string{}, []string{}
 	for _, found := range copies {
 		sources = append(sources, compact(found.ID))
+		wantSDR := slices.Contains(w.Prepare, found.Location)
+		wantHDR := slices.Contains(w.PrepareHDR, found.Location)
 		for _, audioIndex := range preparedAudioIndexes(found.Copy) {
 			// The hash holds no length, so any length finds it.
-			made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex)
-			if !ok {
-				continue
+			if made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex); ok {
+				h := made.Hash()
+				validHashes = append(validHashes, h)
+				if wantSDR {
+					candidates = append(candidates, candidate{found, h, audioIndex, ""})
+					dueHashes = append(dueHashes, h)
+					dueBulk = append(dueBulk, true)
+				}
 			}
-			candidates = append(candidates, candidate{found, made.Hash(), audioIndex})
-			hashes = append(hashes, made.Hash())
+			for _, codec := range playback.HDRCodecs() {
+				if made, ok := PreparedHDRSpecForAudio(found.VersionID, found.Copy, 1, true, audioIndex, codec); ok {
+					h := made.Hash()
+					validHashes = append(validHashes, h)
+					if wantHDR {
+						candidates = append(candidates, candidate{found, h, audioIndex, codec})
+						dueHashes = append(dueHashes, h)
+						dueBulk = append(dueBulk, false)
+					}
+				}
+			}
 		}
 	}
 	// A rendition of a file's earlier version is never selected again: drop any evicted tombstone at once and let the
 	// sweep remove any remaining segments and row.
 	if _, err := w.Pool.Exec(ctx, `DELETE FROM prepared_renditions
-		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NOT NULL`, sources, hashes); err != nil {
+		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NOT NULL`, sources, validHashes); err != nil {
 		return err
 	}
 	if _, err := w.Pool.Exec(ctx, `UPDATE prepared_renditions SET kept_at = '-infinity'
-		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NULL AND kept_at > '-infinity'`, sources, hashes); err != nil {
+		WHERE source_id = ANY($1) AND NOT spec_hash = ANY($2) AND evicted_at IS NULL AND kept_at > '-infinity'`, sources, validHashes); err != nil {
 		return err
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
 	if w.Budget <= 0 {
-		w.Log.Warn("1080p preparation is paused: made.budget is not set", "locations", w.Prepare)
+		w.Log.Warn("prepared rendition generation is paused: made.budget is not set", "locations", locations)
 		return nil
 	}
-	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[]) WITH ORDINALITY AS h(hash, at)
+	// Bulk targets ("1080p") proactively queue unwatched copies (p.spec_hash IS NULL) alongside interrupted or
+	// stale-generation rows. Demand-driven targets ("4k-hdr") never queue speculative copies with no viewer
+	// demand; they complete or refresh only renditions that already have a prepared_renditions row from real
+	// Play demand (interrupted, preempted, re-demanded after eviction, or generation-rolled) in whichever HDR
+	// codec the shared playback planner selected.
+	rows, err := w.Pool.Query(ctx, `SELECT h.hash FROM unnest($1::text[], $2::boolean[]) WITH ORDINALITY AS h(hash, bulk, at)
 		LEFT JOIN prepared_renditions p ON p.spec_hash = h.hash
-		WHERE (p.spec_hash IS NULL
-				OR (p.evicted_at IS NULL AND (p.generation <> `+currentGeneration("h.hash")+`
-					OR (p.ready_at IS NULL AND p.attempts < $2))))
+		WHERE ((h.bulk AND p.spec_hash IS NULL)
+				OR (p.spec_hash IS NOT NULL AND p.evicted_at IS NULL AND (p.generation <> `+currentGeneration("h.hash")+`
+					OR (p.ready_at IS NULL AND p.attempts < $3))))
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.spec_hash = h.hash AND `+live("j")+`)
 			AND NOT EXISTS (SELECT 1 FROM transcode_jobs q WHERE q.prepare AND q.state = 'queued' AND `+live("q")+`)
-		ORDER BY h.at`, hashes, preparedAttempts)
+		ORDER BY h.at`, dueHashes, dueBulk, preparedAttempts)
 	if err != nil {
 		return err
 	}
@@ -383,12 +533,19 @@ func (w *Worker) prepare(ctx context.Context) error {
 	}
 	for i, hash := range due {
 		at := slices.IndexFunc(candidates, func(each candidate) bool { return each.hash == hash })
-		found := candidates[at].found
+		cand := candidates[at]
+		found := cand.found
 		_, length, measured, _, err := collection.PictureLength(ctx, w.Pool, found.VersionID, found.Reading.Picture, found.LengthMs)
 		if err != nil {
 			return err
 		}
-		made, ok := PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, candidates[at].audioIndex)
+		var made playback.Spec
+		var ok bool
+		if cand.hdrCodec != "" {
+			made, ok = PreparedHDRSpecForAudio(found.VersionID, found.Copy, length, measured, cand.audioIndex, cand.hdrCodec)
+		} else {
+			made, ok = PreparedSpecForAudio(found.VersionID, found.Copy, length, measured, cand.audioIndex)
+		}
 		if !ok {
 			continue
 		}
@@ -427,8 +584,9 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 		return prepareWait, err
 	}
 	if !fits {
-		w.Log.Warn("a 1080p rendition is not prepared: the made location's budget has no room for it; renditions behind it wait until room frees",
-			"spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_waiting_behind", waitingBehind)
+		preparedOutcomes.WithLabelValues("budget_full").Inc()
+		w.Log.Warn("a rendition is not prepared: the made location's budget has no room for it; renditions behind it wait until room frees",
+			"kind", preparedKind(made), "spec", hash, "item", made.Item, "held_bytes", held, "rendition_bytes_at_most", preparedCeiling(made), "budget", w.Budget, "due_waiting_behind", waitingBehind)
 		return prepareWait, nil
 	}
 	priced, err := capOf(made)
@@ -443,6 +601,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 	queue, reserve := orDefault(w.QueueTimeout, queueTimeout), orDefault(w.ReserveTimeout, reserveTimeout)
 	var job int64
 	var start int
+	becameReady := false
 	outcome := prepareWait
 	err = pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('helpers', 0)), pg_advisory_xact_lock(hashtextextended($1, 0))", hash); err != nil {
@@ -476,6 +635,7 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 				WHERE spec_hash = $1 AND generation = $3 AND evicted_at IS NULL`, hash, segments, gen); err != nil {
 				return err
 			}
+			becameReady = true
 			outcome = prepareSkipped
 			return nil
 		default:
@@ -517,11 +677,27 @@ func (w *Worker) queuePrepared(ctx context.Context, made playback.Spec, waitingB
 		outcome = prepareQueued
 		return nil
 	})
-	if err != nil || outcome != prepareQueued {
+	if err != nil {
 		return outcome, err
 	}
+	if becameReady {
+		preparedOutcomes.WithLabelValues("ready").Inc()
+	}
+	if outcome == prepareWait {
+		preparedOutcomes.WithLabelValues("no_idle_worker").Inc()
+		w.Log.Info("a rendition is waiting to be prepared: no idle worker currently holds its memory, scratch, and idle slot",
+			"kind", preparedKind(made), "width", made.Width, "height", made.Height, "codec", made.VideoCodec,
+			"spec", hash, "item", made.Item, "memory_bytes", priced.Memory, "scratch_bytes", priced.Scratch,
+			"due_waiting_behind", waitingBehind)
+		return outcome, nil
+	}
+	if outcome != prepareQueued {
+		return outcome, nil
+	}
+	preparedOutcomes.WithLabelValues("queued").Inc()
 	Notify(ctx, w.Pool, jobHint)
-	w.Log.Info("a 1080p rendition was queued to be prepared", "job", job, "spec", hash, "item", made.Item,
+	w.Log.Info("a rendition was queued to be prepared", "kind", preparedKind(made), "width", made.Width, "height", made.Height,
+		"codec", made.VideoCodec, "job", job, "spec", hash, "item", made.Item,
 		"source", made.Source, "start", start, "segments", segments)
 	return prepareQueued, nil
 }

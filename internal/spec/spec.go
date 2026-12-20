@@ -17,7 +17,7 @@ import (
 // hash includes them: bump OutputVersion with any change to the ffmpeg
 // settings, and old segments simply stop being found.
 const (
-	OutputVersion  = 17
+	OutputVersion  = 18
 	SegmentSeconds = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
@@ -249,15 +249,20 @@ type Spec struct {
 	// Copied is the hash of the copy a fallback goes on from, whose stored segments a player is sent before the
 	// fallback's own. No part of the hash; "" in a fallback recorded before it was.
 	Copied string `json:",omitempty"`
-	// Prepared marks the 1080p SDR rendition made ahead of any viewer for a library that asked for it, encoded
-	// with PreparedPreset and PreparedCRF in place of a live re-encode's: the bytes differ, so it is part of the hash.
+	// Prepared marks a rendition made ahead of any viewer for a library that asked for it (1080p SDR or 10-bit
+	// HDR), encoded with the encoder's prepared preset and CRF in place of a live re-encode's: the bytes differ,
+	// so it is part of the hash.
 	Prepared bool `json:",omitempty"`
 }
 
-// PreparedPreset and PreparedCRF are the x264 preset and CRF of a prepared rendition, which no viewer waits on.
+// Per-encoder preset and CRF values for prepared renditions, which no viewer waits on.
 const (
-	PreparedPreset = "faster"
-	PreparedCRF    = "20"
+	PreparedPreset     = "faster"
+	PreparedCRF        = "20"
+	PreparedHEVCPreset = "faster"
+	PreparedHEVCCRF    = "23"
+	PreparedAV1Preset  = "8"
+	PreparedAV1CRF     = "28"
 )
 
 // NewSpec turns validated parameters into the output they ask for.
@@ -355,9 +360,10 @@ func (s Spec) FramedHDR(width, height, level int, sourceCodec, videoCodec, trans
 	s.VideoCodec, s.HDR, s.ToneMap = videoCodec, transfer, ""
 	// GPU decode is only proved for the x264 SDR / tone-mapped pipeline.
 	s.GPUDecode = ""
-	if budget := int64(width) * int64(height) * HDRBitsPerPixel; s.VideoBitrate <= 0 || s.VideoBitrate > budget {
-		s.VideoBitrate = budget
-	}
+	// Always size the bitrate ceiling from the framed HDR output's own pixels:
+	// NewSpec caps VideoBitrate to MaxHeight (1080p), which would otherwise
+	// under-cap 1440p and 4K HDR outputs.
+	s.VideoBitrate = int64(width) * int64(height) * HDRBitsPerPixel
 	return s
 }
 

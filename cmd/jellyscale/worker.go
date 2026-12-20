@@ -89,6 +89,9 @@ func runWorker(args []string) {
 	if worker.Prepare = cfg.Prepared(); len(worker.Prepare) > 0 {
 		slog.Info("4K and HDR films are prepared ahead as 1080p SDR renditions", "locations", worker.Prepare, "budget_mib", cfg.MadeBudget>>20)
 	}
+	if worker.PrepareHDR = cfg.PreparedHDR(); len(worker.PrepareHDR) > 0 {
+		slog.Info("HDR films are prepared ahead as 4K 10-bit HDR renditions", "locations", worker.PrepareHDR, "budget_mib", cfg.MadeBudget>>20)
+	}
 	enricher := &collection.Enricher{
 		Pool: pool, Made: opened[cfg.Made], MadeLocation: cfg.Made,
 		Key: config.TMDBKey(), Log: slog.Default(),

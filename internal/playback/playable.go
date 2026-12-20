@@ -76,7 +76,7 @@ func (device Device) reencodesPictureWithFailures(version collection.Version, fo
 		}
 	}
 	if shown, _, ok := hdrReencodeTarget(*picture); ok {
-		for _, codec := range []string{"hevc", "av1"} {
+		for _, codec := range spec.HDRCodecs() {
 			if !failures.withholds(codec, shown, hasHDR) {
 				if device.fitsAnyReencodeBox(*picture, codec, shown) {
 					return true

@@ -110,6 +110,20 @@ func goldenCases() []goldenCase {
 		cases = append(cases, goldenCase{name: src.name + "/embedded-image-cue-began-in-the-first-second/segment1", p: src.p1, spec: withSubtitle(base, 2), start: 1,
 			image: imageTrack(func(t float64) (float64, error) { return t - 5, nil })})
 	}
+	preparedSDR := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160, ToneMap: playback.PQ}.
+		Framed(1920, 1080, 40, "hevc")
+	preparedSDR.Prepared = true
+	preparedHEVC4K := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+		FramedHDR(3840, 2160, 153, "hevc", "hevc", playback.PQ)
+	preparedHEVC4K.Prepared = true
+	preparedAV14K := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+		FramedHDR(3840, 2160, 13, "hevc", "av1", playback.PQ)
+	preparedAV14K.Prepared = true
+	cases = append(cases,
+		goldenCase{name: "at0/prepared-x264/segment0", p: atZero, spec: preparedSDR, start: 0},
+		goldenCase{name: "at0/prepared-x265-4k-hdr/segment0", p: atZero, spec: preparedHEVC4K, start: 0},
+		goldenCase{name: "at0/prepared-svtav1-4k-hdr/segment0", p: atZero, spec: preparedAV14K, start: 0},
+	)
 	return cases
 }
 
@@ -118,7 +132,7 @@ func goldenRun(t *testing.T, c goldenCase) string {
 	t.Helper()
 	log := c.p.shim(t)
 	dir := t.TempDir()
-	cmd, err := callCommand(context.Background(), "/media/film.mkv", c.spec, c.start, dir, c.ass, c.image)
+	cmd, err := Command(context.Background(), "/media/film.mkv", c.spec, c.start, dir, c.ass, c.image, encoderFor(c.spec), gpuDecode{})
 	if err != nil {
 		return "error " + strings.ReplaceAll(err.Error(), dir, "<dir>") + "\n"
 	}

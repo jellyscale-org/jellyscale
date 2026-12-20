@@ -117,11 +117,14 @@ type Service struct {
 	// WorkerAlive replaces the check for a worker that can deliver a WebVTT
 	// link; nil uses transcode.WorkerAlive against Pool.
 	WorkerAlive func(context.Context) (bool, error)
-	// Prepare names the films locations whose renditions Play may make on demand when none is whole; empty means none
+	// Prepare names the films locations whose 1080p SDR renditions Play may make on demand when none is whole; empty means none
 	// is opted in. It is read from the same config the worker's preparer uses (cfg.Prepared), so an unready rendition
 	// asks for exactly the spec the preparer would make and is promoted into the same row; the shared made budget is
 	// enforced by the sweep and the background preparer, not at Play.
 	Prepare []string
+	// PrepareHDR names the films locations whose 10-bit HDR renditions (up to 4K) Play may make on demand when none
+	// is whole; empty means none is opted in (cfg.PreparedHDR).
+	PrepareHDR []string
 	// JoinWait bounds a wait for capacity known to be joining; zero uses
 	// joinWait. JoinTicks is the clock that wait polls on; nil uses a ticker at
 	// joinPoll.

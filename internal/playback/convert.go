@@ -425,11 +425,17 @@ func (service *Service) reserve(ctx context.Context, who Who, converted *convers
 	if err != nil {
 		return "", "", cause{}, nil, err
 	}
-	if fallsBackToLive(admission, candidate != converted) {
-		// No machine or pair can hold the prepared spec even empty: the slow-worker case. Capacity that is merely
-		// busy or joining is told truthfully instead of being silently downgraded. Stream the ordinary 1080p
-		// conversion and leave the 30-day rendition to the background preparer; its segments are never promoted.
-		slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidate.made.Hash(), "cost", admission.Cost)
+	if fallsBackToLive(admission, candidate != converted) ||
+		(candidate != converted && !admission.Joining && admission.Reason == spec.NoWorkerHasTheMemory && preparedNeedsMoreMemory(candidate.made, converted.made)) {
+		// No machine or pair can hold the prepared spec even empty: the slow-worker case (or a prepared HDR
+		// encoder preset that needs more memory than the live preset). Capacity that is merely busy or joining
+		// is told truthfully instead of being silently downgraded. Stream the ordinary live conversion and leave
+		// the 30-day rendition to the background preparer; its segments are never promoted.
+		if candidate.made.HDRReencode() {
+			slog.Info("no worker can hold a prepared HDR rendition; Play streams the ordinary live HDR conversion", "spec", candidate.made.Hash(), "cost", admission.Cost, "memory", admission.Memory)
+		} else {
+			slog.Info("no worker can hold a prepared rendition; Play streams the ordinary 1080p conversion", "spec", candidate.made.Hash(), "cost", admission.Cost)
+		}
 		candidate = converted
 		admission, err = service.admission(ctx, join, func() (transcode.Admission, error) { return ask(candidate) })
 		if err != nil {
@@ -469,6 +475,16 @@ func canStepDownAdmission(admission transcode.Admission) bool {
 // refusals stay truthful, and the published reason always comes from the attempt that wins.
 func fallsBackToLive(admission transcode.Admission, hasOnDemand bool) bool {
 	return hasOnDemand && admission.Reason == spec.NoWorkerHoldsIt && !admission.Joining
+}
+
+// preparedNeedsMoreMemory reports whether the prepared spec requires a higher
+// memory class than the live spec of the same picture, so an on-demand
+// prepared HDR job whose memory class exceeds every worker can still fall back
+// to the lighter live HDR conversion while keeping equal-memory refusals strict.
+func preparedNeedsMoreMemory(preparedSpec, liveSpec spec.Spec) bool {
+	preparedMem, _, pErr := preparedSpec.Price()
+	liveMem, _, lErr := liveSpec.Price()
+	return pErr == nil && lErr == nil && preparedMem > liveMem
 }
 
 // admissionWhy is why the operator's log says Making refused. A refusal the

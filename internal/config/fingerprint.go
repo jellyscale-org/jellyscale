@@ -37,11 +37,22 @@ func (cfg Config) Films() []Location {
 	return slices.DeleteFunc(slices.Clone(cfg.Locations), func(location Location) bool { return location.Name == cfg.Made })
 }
 
-// Prepared names the films locations whose 4K and HDR versions are prepared ahead as 1080p renditions.
+// Prepared names the films locations whose 4K and HDR versions are prepared ahead as 1080p SDR renditions.
 func (cfg Config) Prepared() []string {
 	var names []string
 	for _, location := range cfg.Films() {
-		if location.Prepare != "" {
+		if location.PreparesTarget("1080p") {
+			names = append(names, location.Name)
+		}
+	}
+	return names
+}
+
+// PreparedHDR names the films locations whose HDR versions are prepared ahead as 10-bit HDR renditions up to 4K.
+func (cfg Config) PreparedHDR() []string {
+	var names []string
+	for _, location := range cfg.Films() {
+		if location.PreparesTarget("4k-hdr") {
 			names = append(names, location.Name)
 		}
 	}

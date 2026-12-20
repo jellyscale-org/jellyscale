@@ -91,7 +91,7 @@ func runStream(args []string) {
 	go transcode.Register(context.Background(), pool, slog.Default(), replica, "stream", cfg.MadeFingerprint(), 0, transcode.LivenessHeartbeat())
 	jobs := &transcode.Jobs{Pool: pool, Segments: stores[cfg.Made], SegmentsURI: cfg.Made, Replica: replica, Hub: hub, Log: slog.Default(), StoreFailing: playback.StoreFailing}
 	dependencies.Playback = &playback.Service{Pool: pool, Silence: playback.Silence, Making: jobs, Log: slog.Default(),
-		Prepare: cfg.Prepared(), Hold: playback.Hold, StoreFailing: playback.StoreFailing}
+		Prepare: cfg.Prepared(), PrepareHDR: cfg.PreparedHDR(), Hold: playback.Hold, StoreFailing: playback.StoreFailing}
 	serveMetrics(context.Background(), cfg, pool, append(store.Collectors(), transcode.Collectors()...)...)
 
 	server.Ready()

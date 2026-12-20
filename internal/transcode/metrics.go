@@ -47,6 +47,9 @@ var (
 	fallBehindEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_fall_behind_total",
 		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine or store)."}, []string{"cause"})
+	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "jellyscale_prepared_outcomes_total",
+		Help: "Prepared rendition outcomes on this worker: queued, ready, failed or preempted (once per job or completion), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
 )
 
 // resultHelperLeft is the result of a helper stopped because no viewer is left for it.
@@ -58,7 +61,7 @@ var stallAfter = 5 * time.Second
 
 // Collectors are the event metrics of this package.
 func Collectors() []prometheus.Collector {
-	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds}
+	return []prometheus.Collector{jobsStarted, jobsEnded, reaped, extractions, segmentWait, segmentStalls, segmentRefused, copyFallbacks, conversionStalls, checkOpens, fallBehindEnds, preparedOutcomes}
 }
 
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
@@ -207,11 +210,12 @@ var (
 	queueDesc        = prometheus.NewDesc("jellyscale_transcode_queue_depth", "Transcode jobs waiting for a worker, in the whole cluster: every worker reports the same number, so take one, not a sum. Copies held back by their bound show here and hardly in queue_cores.", nil, nil)
 	gpuProfileDesc   = prometheus.NewDesc("jellyscale_worker_gpu_decode_profile", "1 for each VAAPI decode profile this worker found usable at start (h264, hevc, hevc10); none for a worker that found no usable render device. A profile that fails a job is no longer reported.", []string{"profile"}, nil)
 	// Budgets and what this worker's running jobs hold of them, in bytes.
-	memoryBudgetDesc  = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes, after subtracting the reserve its slotted jobs keep; 0 holds nothing.", nil, nil)
-	memoryBusyDesc    = prometheus.NewDesc("jellyscale_transcode_memory_busy_bytes", "Bytes of this worker's memory budget the jobs it runs hold. The same figure admission counts.", nil, nil)
-	scratchBudgetDesc = prometheus.NewDesc("jellyscale_transcode_scratch_budget_bytes", "This worker's scratch budget for transcodes, in bytes; 0 holds nothing.", nil, nil)
-	scratchBusyDesc   = prometheus.NewDesc("jellyscale_transcode_scratch_busy_bytes", "Bytes of this worker's scratch budget the jobs it runs hold. The same figure admission counts.", nil, nil)
-	storeBudgetDesc   = prometheus.NewDesc("jellyscale_transcode_store_budget_bytes", "The made location's configured storage budget, in bytes, the same on every worker: take one, not a sum; 0 when no budget is set.", nil, nil)
+	memoryBudgetDesc       = prometheus.NewDesc("jellyscale_transcode_memory_budget_bytes", "This worker's memory budget for transcodes, in bytes, after subtracting the reserve its slotted jobs keep; 0 holds nothing.", nil, nil)
+	memoryBusyDesc         = prometheus.NewDesc("jellyscale_transcode_memory_busy_bytes", "Bytes of this worker's memory budget the jobs it runs hold. The same figure admission counts.", nil, nil)
+	scratchBudgetDesc      = prometheus.NewDesc("jellyscale_transcode_scratch_budget_bytes", "This worker's scratch budget for transcodes, in bytes; 0 holds nothing.", nil, nil)
+	scratchBusyDesc        = prometheus.NewDesc("jellyscale_transcode_scratch_busy_bytes", "Bytes of this worker's scratch budget the jobs it runs hold. The same figure admission counts.", nil, nil)
+	storeBudgetDesc        = prometheus.NewDesc("jellyscale_transcode_store_budget_bytes", "The made location's configured storage budget, in bytes, the same on every worker: take one, not a sum; 0 when no budget is set.", nil, nil)
+	preparedRenditionsDesc = prometheus.NewDesc("jellyscale_prepared_renditions", "Prepared renditions in the cluster, by state (ready, in_progress, failed, evicted): every worker reports the same number, so take one, not a sum.", []string{"state"}, nil)
 )
 
 func (w *Worker) Describe(chan<- *prometheus.Desc) {}
@@ -280,6 +284,18 @@ func (w *Worker) Collect(ch chan<- prometheus.Metric) {
 	var storeBytes *int64
 	if err := w.Pool.QueryRow(ctx, "SELECT store_bytes FROM sweeps WHERE name = 'segments'").Scan(&storeBytes); err == nil && storeBytes != nil {
 		ch <- prometheus.MustNewConstMetric(storeBytesDesc, prometheus.GaugeValue, float64(*storeBytes))
+	}
+	var prepReady, prepInProgress, prepFailed, prepEvicted int64
+	if err := w.Pool.QueryRow(ctx, `SELECT
+			count(*) FILTER (WHERE ready_at IS NOT NULL AND evicted_at IS NULL),
+			count(*) FILTER (WHERE ready_at IS NULL AND evicted_at IS NULL AND attempts < $1),
+			count(*) FILTER (WHERE ready_at IS NULL AND evicted_at IS NULL AND attempts >= $1),
+			count(*) FILTER (WHERE evicted_at IS NOT NULL)
+		FROM prepared_renditions`, preparedAttempts).Scan(&prepReady, &prepInProgress, &prepFailed, &prepEvicted); err == nil {
+		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepReady), "ready")
+		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepInProgress), "in_progress")
+		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepFailed), "failed")
+		ch <- prometheus.MustNewConstMetric(preparedRenditionsDesc, prometheus.GaugeValue, float64(prepEvicted), "evicted")
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT cost::float8, CASE WHEN cost IS NULL THEN spec END FROM transcode_jobs WHERE state = 'queued'
 		AND NOT prepare

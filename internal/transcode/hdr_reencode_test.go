@@ -28,10 +28,10 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 		wantVBVMaxKbps int64
 		wantVBVBufKbps int64
 	}{
-		{"hevc PQ 1080p", "hevc", playback.PQ, 1920, 1080, 120, "40", 4, "", "", 8294, 16588},
-		{"hevc HLG 1080p", "hevc", playback.HLG, 1920, 1080, 120, "40", 4, "", "", 8294, 16588},
-		{"hevc PQ 1440p", "hevc", playback.PQ, 2560, 1440, 150, "50", 8, "", "", 14745, 29490},
-		{"hevc PQ 4K", "hevc", playback.PQ, 3840, 2160, 153, "51", 8, "", "", 33177, 66354},
+		{"hevc PQ 1080p", "hevc", playback.PQ, 1920, 1080, 120, "40", 4, "", "", 8294, 12000},
+		{"hevc HLG 1080p", "hevc", playback.HLG, 1920, 1080, 120, "40", 4, "", "", 8294, 12000},
+		{"hevc PQ 1440p", "hevc", playback.PQ, 2560, 1440, 150, "50", 8, "", "", 14745, 25000},
+		{"hevc PQ 4K", "hevc", playback.PQ, 3840, 2160, 153, "51", 8, "", "", 33177, 40000},
 		{"hevc PQ 4K scope 1440p box", "hevc", playback.PQ, 2560, 1070, 150, "50", 8, "", "", 10956, 21912},
 		{"av1 PQ 1080p", "av1", playback.PQ, 1920, 1080, 8, "4.0", 0, "8294400", "16588800", 0, 0},
 		{"av1 HLG 1080p", "av1", playback.HLG, 1920, 1080, 8, "4.0", 0, "8294400", "16588800", 0, 0},
@@ -104,26 +104,68 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 	}
 }
 
-// Prepared HDR live-grid re-encodes, subtitle burn-ins, and mismatched encoders
-// fail closed in Command instead of silently rewriting presets, CRFs, or filters.
-func TestPreparedHDRReencodeFailsClosedInCommand(t *testing.T) {
+// Prepared 10-bit HDR re-encodes apply each encoder's configured prepared
+// preset and CRF while keeping pools/lp, level pinning, rate ceilings, and
+// 10-bit side-data stripping unchanged; unconfigured prepared encoders,
+// subtitle burn-ins, and mismatched encoders fail closed in Command.
+func TestPreparedHDRReencodeCommandAndGuards(t *testing.T) {
 	// Install the probe shim so Command can build a full command if a guard is
 	// missing, ensuring every fail-closed check can genuinely fail.
 	atZero.shim(t)
-	hdrLevels := map[string]int{"hevc": 120, "av1": 8}
-	for _, codec := range []string{"hevc", "av1"} {
-		t.Run(codec, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		codec      string
+		transfer   string
+		width      int
+		height     int
+		level      int
+		wantPreset string
+		wantCRF    string
+		wantPools  int
+	}{
+		{"hevc PQ 4K prepared", "hevc", playback.PQ, 3840, 2160, 153, playback.PreparedHEVCPreset, playback.PreparedHEVCCRF, 8},
+		{"hevc HLG 1080p prepared", "hevc", playback.HLG, 1920, 1080, 120, playback.PreparedHEVCPreset, playback.PreparedHEVCCRF, 4},
+		{"av1 PQ 4K prepared", "av1", playback.PQ, 3840, 2160, 13, playback.PreparedAV1Preset, playback.PreparedAV1CRF, 0},
+		{"av1 HLG 1080p prepared", "av1", playback.HLG, 1920, 1080, 8, playback.PreparedAV1Preset, playback.PreparedAV1CRF, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
-				FramedHDR(1920, 1080, hdrLevels[codec], "hevc", codec, playback.PQ)
+				FramedHDR(tc.width, tc.height, tc.level, "hevc", tc.codec, tc.transfer)
 			s.Prepared = true
 			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, encoderFor(s), gpuDecode{})
-			if err == nil || cmd != nil || !strings.Contains(err.Error(), "prepared 10-bit HDR re-encode is not supported") {
-				t.Errorf("prepared %s HDR Command = (%v, %v), want prepared HDR error and nil cmd", codec, cmd, err)
+			if err != nil {
+				t.Fatalf("prepared %s HDR Command() error = %v", tc.codec, err)
+			}
+			if got := after(cmd.Args, "-preset", 0); got != tc.wantPreset {
+				t.Errorf("-preset = %q, want %q", got, tc.wantPreset)
+			}
+			if got := after(cmd.Args, "-crf", 0); got != tc.wantCRF {
+				t.Errorf("-crf = %q, want %q", got, tc.wantCRF)
+			}
+			if tc.codec == "hevc" {
+				params := after(cmd.Args, "-x265-params", 0)
+				if !strings.Contains(params, ":pools="+strconv.Itoa(tc.wantPools)+":") {
+					t.Errorf("-x265-params = %q, missing deterministic pools=%d", params, tc.wantPools)
+				}
+			} else {
+				if got := after(cmd.Args, "-svtav1-params", 0); got != "scd=0:lp=2:mbr-overshoot-pct=10" {
+					t.Errorf("-svtav1-params = %q, want scd=0:lp=2:mbr-overshoot-pct=10", got)
+				}
 			}
 		})
 	}
+	// An HDR encoder without configured prepared preset/CRF fails closed.
+	unconfigured := x265
+	unconfigured.preparedPreset, unconfigured.preparedCRF = "", ""
+	prepSpec := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+		FramedHDR(1920, 1080, 120, "hevc", "hevc", playback.PQ)
+	prepSpec.Prepared = true
+	if cmd, err := Command(context.Background(), "/media/film.mkv", prepSpec, 0, t.TempDir(), "", nil, unconfigured, gpuDecode{}); err == nil || cmd != nil || !strings.Contains(err.Error(), "prepared 10-bit HDR re-encode is not configured") {
+		t.Errorf("unconfigured prepared HDR Command = (%v, %v), want error and nil cmd", cmd, err)
+	}
 	// Burning subtitles (text ASS or image overlay) into a 10-bit HDR re-encode
 	// fails closed until 10-bit overlay is implemented.
+	hdrLevels := map[string]int{"hevc": 120, "av1": 8}
 	subIdx := 2
 	for _, codec := range []string{"hevc", "av1"} {
 		t.Run("subtitle-text/"+codec, func(t *testing.T) {
