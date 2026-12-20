@@ -163,11 +163,12 @@ func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bo
 const keepAheadWait = 15 * time.Second
 
 // keepAhead has a helper queued ahead of a viewer where what is made ends within
-// the lead of segment n (transcode.KeepAhead). It runs beside the ask, one at a time
-// for a stream of a playback: a segment found is sent when it is found, and never
-// held up, or turned into a wait, by the placement locks keep-ahead may wait on. A
-// helper not queued here is queued by a later ask, or the viewer's job is started by
-// the ask that finds the segment missing.
+// the lead of segment n (transcode.KeepAhead), or, where no worker has the room for
+// one and the viewer is inside the fall-behind window of the made film's end, the
+// viewer's own job. It runs beside the ask, one at a time for a stream of a playback:
+// a segment found is sent when it is found, and never held up, or turned into a wait,
+// by the placement locks keep-ahead may wait on. A job not queued here is queued by a
+// later ask, or the viewer's job is started by the ask that finds the segment missing.
 func (service *Service) keepAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
 	if n < 0 {
 		return // The init is no place in the film.
@@ -181,7 +182,7 @@ func (service *Service) keepAhead(ctx context.Context, stream PlanStream, genera
 		defer cancel()
 		defer service.keeping.Delete(key)
 		layout := spec.EncodedLayout(stream.LengthMs * ticksPerMs)
-		if err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, n); err != nil {
+		if err := service.Making.KeepAhead(ctx, stream.Spec, stream.Hash, generation, stream.OutputVersion, layout, viewer, n); err != nil {
 			slog.Warn("queueing a conversion ahead of a playback failed", "playback", viewer.PlaySessionID, "error", err)
 		}
 	}()

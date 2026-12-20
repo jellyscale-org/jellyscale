@@ -54,15 +54,16 @@ func (w *Worker) recordStoredRun(ctx context.Context, job claimed, log *slog.Log
 // takes no job of the viewer's and stops when no viewer is left. A viewer who asks
 // nothing starts nothing.
 //
-// shortcut: where no worker has the room for the helper, the viewer's job starts at the
-// ask for the missing piece, and a viewer within the fall-behind window of the made
-// film's end before that ask is judged as for any conversion that stands still; start the
-// viewer's job here once the viewer is that near, if full machines make that common.
+// Where no worker has the room for the helper and the film made ends within the
+// fall-behind window of n (keptSegments), the viewer's own job is queued at the first
+// segment instead (startAhead): it takes the room of any helper that keeps no viewer's
+// window, and it is running, or waiting for a worker, before the ask for the missing
+// piece comes, which a viewer with no film left to wait on cannot afford to start from.
 //
 // shortcut: a stored run no job stopped at is in no row, nor is one past the row of a
 // job that ended some other way, so the helper after it is queued by the ask for its
 // last piece and not a lead before; list the store here if that proves too late.
-func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, generation, version int, layout playback.Layout, n int) error {
+func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, generation, version int, layout playback.Layout, viewer Viewer, n int) error {
 	if n < 0 {
 		return nil
 	}
@@ -81,6 +82,29 @@ func (j *Jobs) KeepAhead(ctx context.Context, spec playback.Spec, hash string, g
 	}
 	desk := helperDesk{Pool: j.Pool, Log: j.log(), Replica: j.Replica, QueueTimeout: j.QueueTimeout, ReserveTimeout: j.ReserveTimeout,
 		Idle: defaultIdle, Chunk: defaultChunkSegments}
-	_, _, err = desk.try(ctx, claimed{Hash: hash, Spec: spec, OutputVersion: version}, first/defaultChunkSegments, first)
-	return err
+	_, noRoom, err := desk.try(ctx, claimed{Hash: hash, Spec: spec, OutputVersion: version}, first/defaultChunkSegments, first)
+	if err != nil || !noRoom || first-n >= keptSegments {
+		return err
+	}
+	return j.startAhead(ctx, spec, hash, version, viewer, first)
+}
+
+// startAhead queues the viewer's own job at segment first, which ensure joins if a job
+// covers it, so that the asks of one viewer queue one. What refuses the job (a viewer who
+// stopped, a failure the film remembers, no worker to be had) refuses the viewer's own
+// ask for the piece too, which says so and is judged by its playback.
+func (j *Jobs) startAhead(ctx context.Context, spec playback.Spec, hash string, version int, viewer Viewer, first int) error {
+	id, created, _, err := j.ensureVersion(ctx, spec, hash, version, viewer.PlaySessionID, first, first)
+	var failed FailedError
+	switch {
+	case errors.Is(err, ErrStopped), errors.Is(err, ErrNoWorker), errors.Is(err, ErrBusy), errors.Is(err, ErrOtherVersion), errors.As(err, &failed):
+		return nil
+	case err != nil:
+		return err
+	case created:
+		earlyStarts.Inc()
+		j.log().Info("a viewer's conversion job was queued before its ask: no worker had room for a helper and the film made was nearly out",
+			"job", id, "replica", j.Replica, "spec", hash, "item", spec.Item, "playback", viewer.PlaySessionID, "start", first)
+	}
+	return nil
 }

@@ -75,7 +75,7 @@ func (r *rig) keepAheadAt(t *testing.T, j *Jobs, psid string, generation, n int)
 	if err := j.Watch(ctx, r.viewer(psid), r.hash, n); err != nil {
 		t.Fatal(err)
 	}
-	return j.KeepAhead(ctx, r.spec, r.hash, generation, playback.OutputVersion, playback.EncodedLayout(90*ticksPerSecond), n)
+	return j.KeepAhead(ctx, r.spec, r.hash, generation, playback.OutputVersion, playback.EncodedLayout(90*ticksPerSecond), r.viewer(psid), n)
 }
 
 // otherRow is a row of another job of the rig's spec, from start to next.
@@ -215,7 +215,8 @@ func TestKeepAheadQueuesTheHelperPastAStoredRunOnceTheLeadReachesIt(t *testing.T
 	}
 }
 
-// Nothing is queued where nothing is missing within the lead, where a job already covers it, where no worker has the room, or for a viewer who is gone.
+// Nothing is queued where nothing is missing within the lead, where a job already covers it, where no worker has the room and the viewer is
+// far from the made film's end, or for a viewer who is gone.
 func TestKeepAheadQueuesNothingWhereNothingIsMissing(t *testing.T) {
 	// ahead is a rig whose stored pieces and made rows end at segment 22, with room for a helper on a worker.
 	ahead := func(t *testing.T) *rig {
@@ -236,7 +237,6 @@ func TestKeepAheadQueuesNothingWhereNothingIsMissing(t *testing.T) {
 			r.storedRun(t, 0, 22, 23)
 			r.exec(t, "UPDATE transcode_jobs SET next_segment = 23")
 		}},
-		{"no worker has the room", func(t *testing.T, r *rig) { r.exec(t, "DELETE FROM transcode_nodes") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := ahead(t)
@@ -249,6 +249,16 @@ func TestKeepAheadQueuesNothingWhereNothingIsMissing(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no worker has the room, and the made film ends beyond the window", func(t *testing.T) {
+		r := ahead(t)
+		r.exec(t, "DELETE FROM transcode_nodes")
+		if err := r.keepAhead(t, r.jobs(t), psid(0), 8); err != nil {
+			t.Fatal(err)
+		}
+		if starts, _ := r.queuedAt(t); len(starts) != 0 {
+			t.Errorf("a job was queued at %v", starts)
+		}
+	})
 	t.Run("the piece is stored in the generation the viewer reads", func(t *testing.T) {
 		r := ahead(t)
 		r.storedRun(t, 1, 22, 23)
@@ -263,11 +273,103 @@ func TestKeepAheadQueuesNothingWhereNothingIsMissing(t *testing.T) {
 		r := ahead(t)
 		r.exec(t, "INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, stopped) VALUES ($1, $2, $3, 'device', true)", psid(0), r.hash, r.user)
 		// A stopped viewer's ask is refused before it gets here; a request already in flight may not be.
-		if err := r.jobs(t).KeepAhead(context.Background(), r.spec, r.hash, 0, playback.OutputVersion, playback.EncodedLayout(90*ticksPerSecond), 20); err != nil {
+		if err := r.jobs(t).KeepAhead(context.Background(), r.spec, r.hash, 0, playback.OutputVersion, playback.EncodedLayout(90*ticksPerSecond), r.viewer(psid(0)), 20); err != nil {
 			t.Fatal(err)
 		}
 		if starts, _ := r.queuedAt(t); len(starts) != 0 {
 			t.Errorf("a job was queued at %v for a stopped viewer", starts)
+		}
+	})
+}
+
+// Where no worker has the room for the helper and the viewer is inside the fall-behind window (5 segments) of the made
+// film's end, the viewer's own job is queued there at once: the helper is not coming, and the ask for the missing piece
+// is too late to start the job a conversion needs a warm-up for. A viewer further from the end is left to the helper room
+// may yet come for, and room for the helper is always taken by the helper.
+//
+// Mutants the checks must fail: no start at all; a start whatever the viewer's distance; a start whether or not the helper
+// found room; a refusal returned and not left to the ask.
+func TestKeepAheadQueuesTheViewersJobWhereNoHelperHasRoomAndTheMadeFilmIsNearlyOut(t *testing.T) {
+	// ahead is a rig whose film is made to segment 22, on one worker that has the cores another play's job holds, or
+	// has them free.
+	ahead := func(t *testing.T, full bool) *rig {
+		r := newRig(t, nil)
+		other := r.costSpec(t, "sdr1080")
+		if full {
+			r.addNode(t, "a", other.Cost(), playback.OutputVersion)
+			r.addJob(t, other, "running", "a", false, time.Minute)
+		} else {
+			r.addNode(t, "a", r.spec.Cost(), playback.OutputVersion)
+		}
+		r.storedRun(t, 0, 0, 22)
+		done := r.addJob(t, r.spec, "done", "", false, time.Minute)
+		r.exec(t, "UPDATE transcode_jobs SET next_segment = 22, ended_at = now() WHERE id = $1", done)
+		return r
+	}
+	// viewersJobs counts the spec's queued jobs that are the viewer's own, at segment 22.
+	viewersJobs := func(t *testing.T, r *rig, session string) int {
+		return r.count(t, "SELECT count(*) FROM transcode_jobs WHERE spec_hash = $1 AND state = 'queued' AND NOT helper AND start_segment = 22 AND owner = $2", r.hash, session)
+	}
+	t.Run("the machines are full and the made film ends within the window", func(t *testing.T) {
+		r := ahead(t, true)
+		j := r.jobs(t)
+		for _, n := range []int{18, 19} { // The second ask finds the job the first queued, and queues no other.
+			if err := r.keepAhead(t, j, psid(0), n); err != nil {
+				t.Fatal(err)
+			}
+			if got := viewersJobs(t, r, psid(0)); got != 1 {
+				t.Fatalf("%d jobs of the viewer's own are queued at segment 22 after the ask for segment %d, want 1 (rows %+v)", got, n, r.rowsOf(t, r.hash))
+			}
+		}
+		if starts, helpers := r.queuedAt(t); len(starts) != 1 || helpers {
+			t.Errorf("the jobs queued start at %v (all helpers: %v), want the viewer's one", starts, helpers)
+		}
+	})
+	t.Run("the machines are full and the made film ends past the window", func(t *testing.T) {
+		r := ahead(t, true)
+		if err := r.keepAhead(t, r.jobs(t), psid(0), 17); err != nil {
+			t.Fatal(err)
+		}
+		if starts, _ := r.queuedAt(t); len(starts) != 0 {
+			t.Errorf("a job was queued at %v for a viewer with 5 segments made ahead, the window's edge", starts)
+		}
+	})
+	t.Run("a worker has the room, and the helper takes it", func(t *testing.T) {
+		r := ahead(t, false)
+		if err := r.keepAhead(t, r.jobs(t), psid(0), 20); err != nil {
+			t.Fatal(err)
+		}
+		starts, helpers := r.queuedAt(t)
+		if len(starts) != 1 || starts[0] != 22 || !helpers {
+			t.Fatalf("the jobs queued start at %v (all helpers: %v), want one helper at 22", starts, helpers)
+		}
+		if named := r.count(t, "SELECT count(*) FROM transcode_viewers WHERE job_id = $1", r.queued(t)[0].ID); named != 0 {
+			t.Errorf("the viewer's row names the helper: a stop of the viewer would take the spec's helper with it")
+		}
+	})
+	t.Run("the film's failure is remembered", func(t *testing.T) {
+		r := ahead(t, true)
+		failed := r.addJob(t, r.spec, "failed", "", false, time.Minute)
+		r.exec(t, "UPDATE transcode_jobs SET error = 'the file will not read', ended_at = now() WHERE id = $1", failed)
+		if err := r.keepAhead(t, r.jobs(t), psid(0), 20); err != nil {
+			t.Errorf("KeepAhead returned %v: the viewer's own ask is told of a failure the film remembers", err)
+		}
+		if starts, _ := r.queuedAt(t); len(starts) != 0 {
+			t.Errorf("a job was queued at %v beside a failure the film remembers", starts)
+		}
+	})
+	t.Run("the viewer is stopped, and another is not", func(t *testing.T) {
+		r := ahead(t, true)
+		j := r.jobs(t)
+		if err := j.Watch(context.Background(), r.viewer(psid(1)), r.hash, 20); err != nil {
+			t.Fatal(err)
+		}
+		r.exec(t, "INSERT INTO transcode_viewers (play_session_id, spec_hash, user_id, device_id, stopped) VALUES ($1, $2, $3, 'device', true)", psid(0), r.hash, r.user)
+		if err := j.KeepAhead(context.Background(), r.spec, r.hash, 0, playback.OutputVersion, playback.EncodedLayout(90*ticksPerSecond), r.viewer(psid(0)), 20); err != nil {
+			t.Errorf("KeepAhead returned %v for a viewer who stopped: its ask is refused where it is made", err)
+		}
+		if starts, _ := r.queuedAt(t); len(starts) != 0 {
+			t.Errorf("a job was queued at %v for a viewer who stopped", starts)
 		}
 	})
 }
