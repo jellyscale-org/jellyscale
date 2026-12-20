@@ -1,0 +1,135 @@
+package transcode
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	playback "jellyscale/internal/spec"
+)
+
+// Live-grid 10-bit HDR re-encodes emit pinned x265 and SVT-AV1 flags:
+// 10-bit pixel format last in -vf, dynamic HDR10+/DV side-data deletion, zero
+// tone-mapping or bt709 overrides, Main-tier level pinning, bounded encoder
+// pools/lp, and rate ceilings on both encoders.
+func TestHDRLiveReencodeCommandArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		codec    string
+		transfer string
+		level    int
+	}{
+		{"hevc PQ 1080p", "hevc", playback.PQ, 120},
+		{"hevc HLG 1080p", "hevc", playback.HLG, 120},
+		{"av1 PQ 1080p", "av1", playback.PQ, 8},
+		{"av1 HLG 1080p", "av1", playback.HLG, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atZero.shim(t)
+			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+				FramedHDR(1920, 1080, tc.level, "hevc", tc.codec, tc.transfer)
+			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, encoderFor(s), gpuDecode{})
+			if err != nil {
+				t.Fatalf("Command() error = %v", err)
+			}
+			joined := strings.Join(cmd.Args, " ")
+			for _, forbidden := range []string{"tonemap", "zscale", "gbrpf32le", "bt709", "libx264", "-x264-params", "rtc=1"} {
+				if strings.Contains(joined, forbidden) {
+					t.Errorf("HDR args unexpectedly contain %q: %s", forbidden, joined)
+				}
+			}
+			vf := after(cmd.Args, "-vf", 0)
+			if !strings.HasSuffix(vf, ",format=yuv420p10le") {
+				t.Errorf("-vf %q does not end with ,format=yuv420p10le", vf)
+			}
+			for _, strip := range []string{
+				"sidedata=mode=delete:type=DYNAMIC_HDR_PLUS",
+				"sidedata=mode=delete:type=DOVI_RPU_BUFFER",
+				"sidedata=mode=delete:type=DOVI_METADATA",
+			} {
+				if !strings.Contains(vf, strip) {
+					t.Errorf("-vf %q missing dynamic metadata strip %q", vf, strip)
+				}
+			}
+			if got := after(cmd.Args, "-dolbyvision", 0); got != "0" {
+				t.Errorf("-dolbyvision = %q, want 0", got)
+			}
+
+			switch tc.codec {
+			case "hevc":
+				wantRun := []string{"-c:v", "libx265", "-preset", "veryfast", "-tag:v", "hvc1", "-crf", "26", "-forced-idr", "1", "-dolbyvision", "0"}
+				if !containsRun(cmd.Args, wantRun) {
+					t.Errorf("x265 args missing %v in %v", wantRun, cmd.Args)
+				}
+				params := after(cmd.Args, "-x265-params", 0)
+				wantParams := "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000:vbv-maxrate=8294:vbv-bufsize=16588:level-idc=40:high-tier=0:pools=4:log-level=error"
+				if params != wantParams {
+					t.Errorf("-x265-params = %q, want %q", params, wantParams)
+				}
+			case "av1":
+				wantRun := []string{"-c:v", "libsvtav1", "-preset", "9", "-crf", "32", "-g", "100000", "-dolbyvision", "0"}
+				if !containsRun(cmd.Args, wantRun) {
+					t.Errorf("SVT-AV1 args missing %v in %v", wantRun, cmd.Args)
+				}
+				if got := after(cmd.Args, "-maxrate", 0); got != "8294400" {
+					t.Errorf("-maxrate = %q, want 8294400", got)
+				}
+				if got := after(cmd.Args, "-bufsize", 0); got != "16588800" {
+					t.Errorf("-bufsize = %q, want 16588800", got)
+				}
+				if got := after(cmd.Args, "-svtav1-params", 0); got != "scd=0:lp=2" {
+					t.Errorf("-svtav1-params = %q, want scd=0:lp=2", got)
+				}
+				if got := after(cmd.Args, "-level", 0); got != "4.0" {
+					t.Errorf("-level = %q, want 4.0", got)
+				}
+			}
+		})
+	}
+}
+
+// Prepared HDR live-grid re-encodes fail closed in Command instead of silently
+// rewriting presets or CRFs.
+func TestPreparedHDRReencodeFailsClosedInCommand(t *testing.T) {
+	for _, codec := range []string{"hevc", "av1"} {
+		t.Run(codec, func(t *testing.T) {
+			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+				FramedHDR(1920, 1080, 120, "hevc", codec, playback.PQ)
+			s.Prepared = true
+			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, encoderFor(s), gpuDecode{})
+			if err == nil || cmd != nil {
+				t.Errorf("prepared %s HDR Command = (%v, %v), want error and nil cmd", codec, cmd, err)
+			}
+		})
+	}
+	// Passing x264 for an HDR spec also fails closed.
+	s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160}.
+		FramedHDR(1920, 1080, 120, "hevc", "hevc", playback.PQ)
+	if cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, x264, gpuDecode{}); err == nil || cmd != nil {
+		t.Errorf("HDR spec with x264 encoder = (%v, %v), want error and nil cmd", cmd, err)
+	}
+}
+
+// x265 holds back 2 frames (bframes=2, closed GOP) and SVT-AV1 holds back 0
+// frames (pts == dts), so seamPlan computes the matching audio cut for each.
+func TestHDRLiveEncodersPinReorderFrames(t *testing.T) {
+	if x265.reorderFrames != 2 {
+		t.Errorf("x265.reorderFrames = %d, want 2", x265.reorderFrames)
+	}
+	if svtAV1.reorderFrames != 0 {
+		t.Errorf("svtAV1.reorderFrames = %d, want 0", svtAV1.reorderFrames)
+	}
+	_, x264AAC, x264Drop := seamPlan(x264, 0, ntsc, 20.02, -1024, false, 5)
+	_, x265AAC, x265Drop := seamPlan(x265, 0, ntsc, 20.02, -1024, false, 5)
+	_, _, av1Drop := seamPlan(svtAV1, 0, ntsc, 20.02, -1024, false, 5)
+	if seconds(x265AAC) != seconds(x264AAC) || x265Drop != x264Drop {
+		t.Errorf("x265 seamPlan (%s, %s) != x264 (%s, %s)", seconds(x265AAC), x265Drop, seconds(x264AAC), x264Drop)
+	}
+	if av1Drop == x264Drop {
+		t.Errorf("svtAV1 reorderFrames=0 produced same audio drop as reorderFrames=2: %s", av1Drop)
+	}
+	if !slices.Contains([]string{`noise=drop=lt(pts\,961536)`}, av1Drop) {
+		t.Errorf("svtAV1 drop = %s, want noise=drop=lt(pts\\,961536)", av1Drop)
+	}
+}

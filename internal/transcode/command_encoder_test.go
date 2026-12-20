@@ -176,18 +176,20 @@ func containsRun(args, run []string) bool {
 // surround, or AAC surround) instead of always stereo AAC: a worker of 12 would store stereo AAC
 // under the new hash and name it in the playlist as the declared codec,
 // 14 prepared renditions encoded with PreparedPreset and PreparedCRF under a prepared spec hash:
-// a worker of 13 would drop the Prepared field and store live-encoded segments under the prepared hash.
+// a worker of 13 would drop the Prepared field and store live-encoded segments under the prepared hash,
+// 15 live-grid 10-bit HDR re-encodes (x265 and SVT-AV1): a worker of 14 would drop VideoCodec and
+// store an 8-bit x264 SDR picture under the HDR hash.
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
-	if playback.OutputVersion != 14 {
-		t.Errorf("OutputVersion is %d, want 14", playback.OutputVersion)
+	if playback.OutputVersion != 15 {
+		t.Errorf("OutputVersion is %d, want 15", playback.OutputVersion)
 	}
 	plain := playback.Spec{Item: "i", Source: "s", ETag: "e", AudioIndex: 1, VideoBitrate: 1_500_000, AudioBitrate: 128_000, Width: 640, Height: 360}
-	if got, want := plain.Hash(), "676924e309771c0f73f2f53916e26497"; got != want {
+	if got, want := plain.Hash(), "2376dcb673199c7ad4beaebcfa75f2a0"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 	rich := withSubtitle(toneMap, 2)
 	rich.Item, rich.Source, rich.ETag, rich.AudioCopy = "i", "s", "e", "flac"
-	if got, want := rich.Hash(), "85308f19929de982d073616af4864234"; got != want {
+	if got, want := rich.Hash(), "57f8657003ed27b9af19f89b5373bb67"; got != want {
 		t.Errorf("hash %s, want %s", got, want)
 	}
 }

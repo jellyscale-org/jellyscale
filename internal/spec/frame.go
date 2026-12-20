@@ -1,8 +1,26 @@
 package spec
 
 import (
+	"fmt"
 	"math"
+	"strconv"
 )
+
+// Re-encode video bitrate ceilings in bits per pixel per second: 6 for 8-bit
+// H.264 SDR, 4 for 10-bit HEVC and AV1 HDR.
+const (
+	SDRBitsPerPixel = 6
+	HDRBitsPerPixel = 4
+)
+
+// BitsPerPixel is the bitrate ceiling per pixel per second for a re-encode of
+// codec: HDRBitsPerPixel for HEVC and AV1, SDRBitsPerPixel for H.264.
+func BitsPerPixel(codec string) int64 {
+	if codec == "hevc" || codec == "av1" {
+		return HDRBitsPerPixel
+	}
+	return SDRBitsPerPixel
+}
 
 // Box is one of the sizes a re-encode snaps to.
 type Box struct{ Width, Height int }
@@ -127,6 +145,133 @@ func LevelCodec(level int) string {
 	return "avc1.6400" + twoHex(level)
 }
 
+// HEVCLevels is ITU-T H.265 Tables A.8 and A.9 for Main tier up to 4K:
+// general_level_idc (30 × level, as ffprobe and hvc1 L<idc> report it), maximum
+// picture size in luma samples, maximum sample rate, and Main-tier maximum
+// bitrate in kbit/s.
+var HEVCLevels = []struct {
+	Level       int
+	MaxPixels   int
+	MaxRate     int64
+	BitrateKbit int
+}{
+	{30, 36_864, 552_960, 128},
+	{60, 122_880, 3_686_400, 1_500},
+	{63, 245_760, 7_372_800, 3_000},
+	{90, 552_960, 16_588_800, 6_000},
+	{93, 983_040, 33_177_600, 10_000},
+	{120, 2_228_224, 66_846_720, 12_000},
+	{123, 2_228_224, 133_693_440, 20_000},
+	{150, 8_912_896, 267_386_880, 25_000},
+	{153, 8_912_896, 534_773_760, 40_000},
+	{156, 8_912_896, 1_069_547_520, 60_000},
+}
+
+// HEVCLevelFor is the lowest HEVC Main-tier general_level_idc whose picture
+// size, dimensions, sample rate, and bitrate take the output, or false when
+// none does.
+func HEVCLevelFor(width, height int, frameRate float64, bitrate int64) (int, bool) {
+	if width < 2 || height < 2 || frameRate <= 0 {
+		return 0, false
+	}
+	pixels := width * height
+	sampleRate := int64(math.Ceil(float64(pixels) * frameRate))
+	kilobits := int((bitrate + 999) / 1000)
+	for _, level := range HEVCLevels {
+		maxDimSq := int64(level.MaxPixels) * 8
+		if pixels <= level.MaxPixels &&
+			int64(width)*int64(width) <= maxDimSq &&
+			int64(height)*int64(height) <= maxDimSq &&
+			sampleRate <= level.MaxRate &&
+			kilobits <= level.BitrateKbit {
+			return level.Level, true
+		}
+	}
+	return 0, false
+}
+
+// HEVCLevelCodec is the RFC 6381 name of an HEVC Main 10 Main-tier stream at
+// general_level_idc.
+func HEVCLevelCodec(level int) string {
+	return fmt.Sprintf("hvc1.2.4.L%d.B0", level)
+}
+
+// HEVCLevelFlag formats general_level_idc (e.g. 120 for 4.0) as x265's
+// level-idc parameter (e.g. "40").
+func HEVCLevelFlag(level int) string {
+	return strconv.Itoa(level / 3)
+}
+
+// AV1Levels is AV1 Annex A for Main profile, Main tier up to 4K: seq_level_idx
+// (as ffprobe and av01.0.<NN>M.10 report it), maximum picture size, maximum
+// horizontal and vertical dimensions, maximum display sample rate, and
+// Main-tier maximum bitrate in kbit/s.
+var AV1Levels = []struct {
+	Level       int
+	MaxPixels   int
+	MaxWidth    int
+	MaxHeight   int
+	MaxRate     int64
+	BitrateKbit int
+}{
+	{0, 147_456, 2048, 1152, 4_423_680, 1_500},
+	{1, 278_784, 2816, 1584, 8_363_520, 3_000},
+	{4, 665_856, 4352, 2448, 19_975_680, 6_000},
+	{5, 1_065_024, 5504, 3096, 31_950_720, 10_000},
+	{8, 2_359_296, 6144, 3456, 70_778_880, 12_000},
+	{9, 2_359_296, 6144, 3456, 141_557_760, 20_000},
+	{12, 8_912_896, 8192, 4352, 267_386_880, 30_000},
+	{13, 8_912_896, 8192, 4352, 534_773_760, 40_000},
+	{14, 8_912_896, 8192, 4352, 1_069_547_520, 60_000},
+}
+
+// AV1LevelFor is the lowest AV1 Main-tier seq_level_idx whose picture size,
+// dimensions, display rate, and bitrate take the output, or false when none
+// does.
+func AV1LevelFor(width, height int, frameRate float64, bitrate int64) (int, bool) {
+	if width < 2 || height < 2 || frameRate <= 0 {
+		return 0, false
+	}
+	pixels := width * height
+	displayRate := int64(math.Ceil(float64(pixels) * frameRate))
+	kilobits := int((bitrate + 999) / 1000)
+	for _, level := range AV1Levels {
+		if pixels <= level.MaxPixels &&
+			width <= level.MaxWidth &&
+			height <= level.MaxHeight &&
+			displayRate <= level.MaxRate &&
+			kilobits <= level.BitrateKbit {
+			return level.Level, true
+		}
+	}
+	return 0, false
+}
+
+// AV1LevelCodec is the RFC 6381 name of an AV1 Main 10-bit Main-tier stream at
+// seq_level_idx.
+func AV1LevelCodec(level int) string {
+	return fmt.Sprintf("av01.0.%02dM.10", level)
+}
+
+// AV1LevelFlag formats seq_level_idx (e.g. 8 for 4.0) as ffmpeg's -level flag
+// (e.g. "4.0"). Dotted values fail inside -svtav1-params, so callers pass this
+// to -level directly.
+func AV1LevelFlag(level int) string {
+	return fmt.Sprintf("%d.%d", 2+level/4, level%4)
+}
+
+// HDRLevelCodec is the RFC 6381 CODECS entry for a 10-bit Main-tier HDR
+// re-encode of codec at level.
+func HDRLevelCodec(codec string, level int) string {
+	switch codec {
+	case "hevc":
+		return HEVCLevelCodec(level)
+	case "av1":
+		return AV1LevelCodec(level)
+	}
+	return ""
+}
+
 // twoHex is a byte as two lowercase hexadecimal digits, for a level's idc.
 func twoHex(value int) string {
 	const digits = "0123456789abcdef"
@@ -147,7 +292,7 @@ const capHeadroomPercent = 25
 func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 	maxBitrate = min(maxBitrate, Unlimited) // Keeps the sum below from overflowing.
 	for _, box := range outputBoxes {
-		ceiling := int64(box.Width) * int64(box.Height) * 6
+		ceiling := int64(box.Width) * int64(box.Height) * SDRBitsPerPixel
 		if (ceiling+audioBitrate)*(100+capHeadroomPercent) <= maxBitrate*100 {
 			return box.Width, box.Height, true
 		}
@@ -159,7 +304,7 @@ func CapBox(maxBitrate, audioBitrate int64) (width, height int, ok bool) {
 // smallest box.
 func CapFloor(audioBitrate int64) int64 {
 	smallest := outputBoxes[len(outputBoxes)-1]
-	need := (int64(smallest.Width)*int64(smallest.Height)*6 + audioBitrate) * (100 + capHeadroomPercent)
+	need := (int64(smallest.Width)*int64(smallest.Height)*SDRBitsPerPixel + audioBitrate) * (100 + capHeadroomPercent)
 	return (need + 99) / 100
 }
 
@@ -176,5 +321,5 @@ func CapHolds(maxBitrate, rate int64) bool {
 // and not the cap's own keeps a cap from adding specs.
 func CapCeiling(maxBitrate, audioBitrate int64) (int64, bool) {
 	width, height, ok := CapBox(maxBitrate, audioBitrate)
-	return int64(width) * int64(height) * 6, ok
+	return int64(width) * int64(height) * SDRBitsPerPixel, ok
 }

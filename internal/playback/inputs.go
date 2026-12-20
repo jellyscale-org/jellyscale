@@ -36,6 +36,7 @@ type specSummary struct {
 	SubtitleBurnt       bool   `json:"subtitleBurnt,omitempty"`
 	Copy                bool   `json:"copy,omitempty"`
 	Recode              string `json:"recode,omitempty"`
+	VideoCodec          string `json:"videoCodec,omitempty"`
 	Prepared            bool   `json:"prepared,omitempty"`
 	Width               int    `json:"width"`
 	Height              int    `json:"height"`
@@ -59,7 +60,7 @@ func inputsOf(refusal Refusal, admission transcode.Admission, made spec.Spec) *a
 		Cost: admission.Cost, Workers: make([]workerCores, 0, len(admission.Machines)), SlowPair: admission.SlowPair,
 		Spec: specSummary{
 			Hash: made.Hash(), AudioIndex: made.AudioIndex, SubtitleBurnt: made.Subtitle != nil,
-			Copy: made.Copy, Recode: made.Recode, Prepared: made.Prepared, Width: made.Width, Height: made.Height,
+			Copy: made.Copy, Recode: made.Recode, VideoCodec: made.VideoCodec, Prepared: made.Prepared, Width: made.Width, Height: made.Height,
 			SourceCodec: made.SourceCodec, SourceHeight: made.SourceHeight, ToneMap: made.ToneMap, HDR: made.HDR,
 			AudioEncode: made.AudioEncode, AudioEncodeChannels: made.AudioEncodeChannels, GPUDecode: string(made.GPUDecode),
 		},

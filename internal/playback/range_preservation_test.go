@@ -139,8 +139,12 @@ func TestRenditionsSayWhatEachChoiceKeepsOfTheRange(t *testing.T) {
 					}
 				case "re-encoded":
 					reencodes++
-					if each.Picture.RangePreservation != test.reencoded {
-						t.Errorf("rendition %s re-encoded keeps %q, want %q", each.ID, each.Picture.RangePreservation, test.reencoded)
+					want := test.reencoded
+					if each.Picture.Shown != "sdr" {
+						want = test.asItIs
+					}
+					if each.Picture.RangePreservation != want {
+						t.Errorf("rendition %s re-encoded keeps %q, want %q", each.ID, each.Picture.RangePreservation, want)
 					}
 				}
 			}

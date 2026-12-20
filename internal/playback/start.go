@@ -122,8 +122,9 @@ type TrackSent struct {
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
 const (
-	avPlanRevision = 2
-	planRevision   = 3 // Adds a separately served WebVTT track.
+	avPlanRevision     = 2
+	webVTTPlanRevision = 3 // Adds a separately served WebVTT track.
+	planRevision       = 4 // Adds 10-bit HDR live-grid re-encode specs.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -322,7 +323,7 @@ func (service *Service) candidates(ctx context.Context, who Who, request Request
 				return nil, err
 			}
 			if converted == nil {
-				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, 0, false)
+				converted, err = service.reencodes(ctx, who, request.Device, version, each.copy, each.picks, 0, 0, 0, false, sdrTarget)
 				if err != nil {
 					return nil, err
 				}
@@ -372,7 +373,7 @@ func (service *Service) capped(ctx context.Context, who Who, request Request, ea
 		return err
 	}
 	each.shown, each.webVTT = "", nil
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, request.MaxBitrate, false)
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks, width, height, request.MaxBitrate, false, sdrTarget)
 	if err != nil {
 		return err
 	}
@@ -458,7 +459,11 @@ func (service *Service) withRendition(ctx context.Context, who Who, request Requ
 	if each.refusal != "" {
 		return nil
 	}
-	chosen := findRendition(renditionsFor(request.Device, each.version, each.copy), *request.RenditionID)
+	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, request.Device, each.version.ID)
+	if err != nil {
+		return err
+	}
+	chosen := findRendition(renditionsForWithFailures(request.Device, each.version, each.copy, failures), *request.RenditionID)
 	if chosen == nil {
 		each.refusal = RenditionUnavailable
 		return nil
@@ -508,17 +513,22 @@ func (service *Service) originalRendition(ctx context.Context, request Request, 
 	return nil
 }
 
-// reencodedRendition delivers the exact re-encoded box the chosen rendition
-// names, or refuses RenditionUnavailable without trying the film's own picture
-// or another box.
+// reencodedRendition delivers the exact re-encoded box, codec and shown range
+// the chosen rendition names, or refuses RenditionUnavailable without trying
+// the film's own picture or another rendition.
 func (service *Service) reencodedRendition(ctx context.Context, who Who, request Request, each *candidate) error {
 	chosen := each.rendition
+	target, ok := targetForRendition(*chosen, *each.copy.Reading.Picture)
+	if !ok {
+		each.refusal = RenditionUnavailable
+		return nil
+	}
 	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
-		chosen.box.Width, chosen.box.Height, 0, true)
+		chosen.box.Width, chosen.box.Height, 0, true, target)
 	if err != nil {
 		return err
 	}
-	if converted == nil || converted.picture.Width != chosen.Picture.Width || converted.picture.Height != chosen.Picture.Height {
+	if !matchesChosenRendition(converted, *chosen) {
 		each.refusal = RenditionUnavailable
 		return nil
 	}
@@ -549,16 +559,17 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 		each.refusal, each.cause = DataCapNotMet, capRenditionNotMet
 		return nil
 	}
-	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
-		chosen.box.Width, chosen.box.Height, request.MaxBitrate, true)
-	if err != nil {
-		return err
-	}
-	if converted == nil {
+	target, ok := targetForRendition(*chosen, *each.copy.Reading.Picture)
+	if !ok {
 		each.refusal = RenditionUnavailable
 		return nil
 	}
-	if converted.picture.Width != chosen.Picture.Width || converted.picture.Height != chosen.Picture.Height {
+	converted, err := service.reencodes(ctx, who, request.Device, each.version, each.copy, each.picks,
+		chosen.box.Width, chosen.box.Height, request.MaxBitrate, true, target)
+	if err != nil {
+		return err
+	}
+	if !matchesChosenRendition(converted, *chosen) {
 		each.refusal = RenditionUnavailable
 		return nil
 	}
@@ -568,6 +579,14 @@ func (service *Service) cappedRendition(ctx context.Context, who Who, request Re
 	}
 	each.offerWebVTT()
 	return nil
+}
+
+func matchesChosenRendition(converted *conversion, chosen Rendition) bool {
+	return converted != nil &&
+		converted.picture.Codec == chosen.Picture.Codec &&
+		converted.picture.Shown == chosen.Picture.Shown &&
+		converted.picture.Width == chosen.Picture.Width &&
+		converted.picture.Height == chosen.Picture.Height
 }
 
 // chooseAndStart picks the version that plays and records its playback (and,
@@ -857,11 +876,14 @@ func planOf(chosen candidate, started Started) Plan {
 	plan := Plan{Revision: avPlanRevision, Delivery: started.Delivery, Location: chosen.copy.Location, Key: chosen.copy.Key,
 		Token: chosen.copy.Token, Size: chosen.copy.Size, Extension: started.Extension, MimeType: started.MimeType}
 	if chosen.webVTT != nil {
-		plan.Revision, plan.CopyID, plan.WebVTT = planRevision, chosen.copy.ID, chosen.webVTT
+		plan.Revision, plan.CopyID, plan.WebVTT = webVTTPlanRevision, chosen.copy.ID, chosen.webVTT
 	}
 	converted := chosen.conversion
 	if converted == nil {
 		return plan
+	}
+	if converted.made.HDRReencode() {
+		plan.Revision = planRevision
 	}
 	plan.CopyID, plan.StartMs = chosen.copy.ID, started.StartMs
 	stream := PlanStream{Spec: converted.made, Hash: converted.made.Hash(), OutputVersion: spec.OutputVersion,

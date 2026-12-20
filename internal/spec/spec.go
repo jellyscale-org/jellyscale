@@ -17,7 +17,7 @@ import (
 // hash includes them: bump OutputVersion with any change to the ffmpeg
 // settings, and old segments simply stop being found.
 const (
-	OutputVersion  = 14
+	OutputVersion  = 15
 	SegmentSeconds = 4
 	// Family is the encoder family; fMP4 can't splice across families.
 	Family = "x264"
@@ -234,9 +234,14 @@ type Spec struct {
 	// cut from), so that the player goes on with the playlist it holds. It is no
 	// Copy: the picture is encoded, so the segments never share a hash with the copy's.
 	Recode string
-	// HDR is the transfer function (PQ or HLG) of an HDR copy's picture that its HEVC or AV1 fallback keeps: the encode is
-	// 10 bits with the copy's own tags and no tone mapping, so a decoder that took the copy for its range goes on
-	// in it. "" for every other fallback, which is 8 bits (and tone mapped, for H.264). It is never set with ToneMap.
+	// VideoCodec is the delivered video codec ("hevc" or "av1") of a live-grid 10-bit HDR re-encode,
+	// or "" for an H.264 re-encode, copy, or copy fallback. When set, HDR names the delivered transfer
+	// function (PQ or HLG), ToneMap is "", and Recode is "". It changes the output bytes and encoder
+	// family, so it joins the hash.
+	VideoCodec string `json:",omitempty"`
+	// HDR is the transfer function (PQ or HLG) kept at 10 bits with the source's own HDR tags and no
+	// tone mapping, either for an HEVC/AV1 fallback of an HDR copy (Recode != "") or for a live-grid
+	// 10-bit HDR re-encode (VideoCodec != ""). "" for every 8-bit encode. Never set with ToneMap.
 	HDR string
 	// Copied is the hash of the copy a fallback goes on from, whose stored segments a player is sent before the
 	// fallback's own. No part of the hash; "" in a fallback recorded before it was.
@@ -332,10 +337,48 @@ func (s Spec) Recoded(codec, toneMap string) Spec {
 // pixels.
 func (s Spec) Framed(width, height, level int, sourceCodec string) Spec {
 	s.Width, s.Height, s.Level, s.SourceCodec = width, height, level, sourceCodec
-	if budget := int64(width) * int64(height) * 6; s.VideoBitrate <= 0 || s.VideoBitrate > budget {
+	if budget := int64(width) * int64(height) * SDRBitsPerPixel; s.VideoBitrate <= 0 || s.VideoBitrate > budget {
 		s.VideoBitrate = budget
 	}
 	return s
+}
+
+// FramedHDR is the 10-bit HDR live-grid re-encode made for a device: its
+// picture at width×height in videoCodec ("hevc" or "av1"), keeping transfer
+// (PQ or HLG) with no tone mapping, signalled and named in CODECS at level,
+// from a picture of sourceCodec. Its bitrate ceiling uses HDRBitsPerPixel.
+func (s Spec) FramedHDR(width, height, level int, sourceCodec, videoCodec, transfer string) Spec {
+	s.Width, s.Height, s.Level, s.SourceCodec = width, height, level, sourceCodec
+	s.VideoCodec, s.HDR, s.ToneMap = videoCodec, transfer, ""
+	// GPU decode is only proved for the x264 SDR / tone-mapped pipeline.
+	s.GPUDecode = ""
+	if budget := int64(width) * int64(height) * HDRBitsPerPixel; s.VideoBitrate <= 0 || s.VideoBitrate > budget {
+		s.VideoBitrate = budget
+	}
+	return s
+}
+
+// HDRReencode reports whether the spec is a live-grid 10-bit HDR re-encode
+// (non-Copy, non-Recode, with a delivered HDR codec and transfer function).
+func (s Spec) HDRReencode() bool {
+	return !s.Copy && s.Recode == "" && s.VideoCodec != "" && s.HDR != ""
+}
+
+// encoderFamily is the encoder family segment of the spec hash. Existing specs
+// (VideoCodec == "") keep Family so their hash shape changes only by the
+// OutputVersion prefix; live-grid HDR specs carry their own encoder family so
+// two encoders never share segments.
+func (s Spec) encoderFamily() string {
+	switch s.VideoCodec {
+	case "":
+		return Family
+	case "hevc":
+		return "x265"
+	case "av1":
+		return "svtav1"
+	default:
+		return s.VideoCodec
+	}
 }
 
 // SoundBitrate is what the spec's sound takes of a viewer's data: nothing for a
@@ -355,13 +398,16 @@ func (s Spec) SoundBitrate() int64 {
 // Provisional says a job's price is a guess rather than a measurement, so a
 // sample of its speed must not teach a worker what it holds.
 func (s Spec) Provisional() bool {
+	if s.HDRReencode() {
+		return true
+	}
 	return s.SourceCodec != "" && s.SourceCodec != "h264" && s.SourceCodec != "hevc"
 }
 
 // Hash names the spec in the segment store.
 func (s Spec) Hash() string {
 	text := fmt.Sprintf("v%d|%s|%s|%s|a%d|vb%d|ab%d|%dx%d|seg%d|%s",
-		OutputVersion, s.Item, s.Source, s.ETag, s.AudioIndex, s.VideoBitrate, s.AudioBitrate, s.Width, s.Height, SegmentSeconds, Family)
+		OutputVersion, s.Item, s.Source, s.ETag, s.AudioIndex, s.VideoBitrate, s.AudioBitrate, s.Width, s.Height, SegmentSeconds, s.encoderFamily())
 	if s.Subtitle != nil {
 		text += fmt.Sprintf("|sub%d", *s.Subtitle)
 		// Only a track beside the film has one, so the hash of a track inside
@@ -379,7 +425,10 @@ func (s Spec) Hash() string {
 	if s.Recode != "" {
 		text += "|recode" + s.Recode
 	}
-	if s.Level > 0 {
+	if s.VideoCodec != "" {
+		text += "|vcodec" + s.VideoCodec
+	}
+	if s.Level > 0 || s.VideoCodec != "" {
 		text += fmt.Sprintf("|level%d", s.Level)
 	}
 	// Only an HDR source has one, so the hash of an SDR film is what it was.
@@ -496,7 +545,7 @@ func StreamInf(spec Spec, source Source) string {
 	rate := ""
 	if video, ok := source.video(); ok {
 		framerate := video.AverageFrameRate
-		if spec.Level > 0 {
+		if spec.Level > 0 || spec.HDRReencode() {
 			// A re-encode makes one frame for each frame in, so an interlaced
 			// picture's field rate is no part of what the player gets.
 			framerate = FrameRateOf(video)
@@ -506,11 +555,16 @@ func StreamInf(spec Spec, source Source) string {
 		}
 	}
 	codecs, audio, videoRange, supplemental := "avc1.640033", "mp4a.40.2", "SDR", ""
-	if spec.Copy {
+	switch {
+	case spec.HDRReencode():
+		codecs = HDRLevelCodec(spec.VideoCodec, spec.Level)
+		if r, ok := map[string]string{PQ: "PQ", HLG: "HLG"}[spec.HDR]; ok {
+			videoRange = r
+		}
+	case spec.Copy:
 		codecs = source.codecs()
 		videoRange, supplemental = source.copiedRange()
-	}
-	if spec.Level > 0 {
+	case spec.Level > 0:
 		codecs = LevelCodec(spec.Level)
 	}
 	if supplemental != "" {

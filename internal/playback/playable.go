@@ -55,18 +55,36 @@ func (device Device) playsConverted(version collection.Version, found collection
 }
 
 func (device Device) reencodesPicture(version collection.Version, found collection.Copy) bool {
+	return device.reencodesPictureWithFailures(version, found, defaultReencodeFailures(device, version.ID))
+}
+
+func (device Device) reencodesPictureWithFailures(version collection.Version, found collection.Copy, failures reencodeFailures) bool {
 	picture := found.Reading.Picture
 	if picture == nil || !slices.Contains(device.Delivery, "hls") {
 		return false
 	}
-	if compatibility(picture) == 0 || device.failedOnReencode(version.ID) {
+	if compatibility(picture) == 0 {
 		return false
 	}
 	if !reencodeLengthKnown(picture, version, found) {
 		return false
 	}
-	_, _, level := device.reencodeFrame(*picture, 0, 0)
-	return level != 0
+	hasHDR := device.hasHDRReencode(*picture)
+	if !failures.withholds("h264", "sdr", hasHDR) {
+		if device.fitsAnyReencodeBox(*picture, "h264", "sdr") {
+			return true
+		}
+	}
+	if shown, _, ok := hdrReencodeTarget(*picture); ok {
+		for _, codec := range []string{"hevc", "av1"} {
+			if !failures.withholds(codec, shown, hasHDR) {
+				if device.fitsAnyReencodeBox(*picture, codec, shown) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // reencodeLengthKnown mirrors collection.PictureLength: a measured picture end
@@ -81,9 +99,10 @@ func reencodeLengthKnown(picture *media.Picture, version collection.Version, fou
 
 // PlayableHere answers DevicePlayable and the version's renditions for each
 // version that has an answer. It reads only the title's present read copies
-// from Postgres and creates no playback, job, reservation, store read or
-// provider request.
-func (service *Service) PlayableHere(ctx context.Context, titleID string, versions []collection.Version, device Device) (map[string]Playable, error) {
+// from Postgres (plus this device's 7-day re-encode playbacks only when
+// cannotPlay names a version-level failure) and creates no playback, job,
+// reservation, store read or provider request.
+func (service *Service) PlayableHere(ctx context.Context, deviceID, titleID string, versions []collection.Version, device Device) (map[string]Playable, error) {
 	answers := map[string]Playable{}
 	if len(versions) == 0 || service.Pool == nil {
 		return answers, nil
@@ -98,9 +117,19 @@ func (service *Service) PlayableHere(ctx context.Context, titleID string, versio
 		return nil, err
 	}
 	for _, version := range versions {
-		if renditions, known := deviceRenditions(device, version, copies); known {
-			answers[version.ID] = Playable{Playable: len(renditions) > 0, Renditions: renditions}
+		if version.State != "read" {
+			continue
 		}
+		at := slices.IndexFunc(copies, func(found collection.Copy) bool { return found.VersionID == version.ID && !found.Held })
+		if at < 0 {
+			continue
+		}
+		failures, err := service.reencodeFailuresFor(ctx, deviceID, device, version.ID)
+		if err != nil {
+			return nil, err
+		}
+		renditions := renditionsForWithFailures(device, version, copies[at], failures)
+		answers[version.ID] = Playable{Playable: len(renditions) > 0, Renditions: renditions}
 	}
 	return answers, nil
 }

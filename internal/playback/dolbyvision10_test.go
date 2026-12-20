@@ -112,7 +112,7 @@ func TestADolbyVisionProfile10FilmIsOfferedAsItIsToADeviceThatListsProfile10OrTh
 		{"10.1 on a device that lists hdr10 and takes no H.264 re-encode", 1, device(hls, hdr10), "as-it-is hls hdr10"},
 		{"10.1 on a device that lists profile 8 and takes no H.264 re-encode", 1, device(hls, profile8), "as-it-is hls hdr10"},
 		{"10.1 on a device that lists hdr10 and plays the file", 1, device(fileAndHLS, hdr10), "as-it-is file hdr10"},
-		{"10.1 on a device that lists hdr10 and reported the copy failed", 1, failed(device(hls, hdr10, h264)), "re-encoded hls sdr"},
+		{"10.1 on a device that lists hdr10 and reported the copy failed", 1, failed(device(hls, hdr10, h264)), "re-encoded hls hdr10"},
 		{"10.1 on a device that lists hlg and takes an H.264 re-encode", 1, device(hls, hlg, h264), "re-encoded hls sdr"},
 		{"10.1 on a device that lists sdr and takes an H.264 re-encode", 1, device(hls, sdr, h264), "re-encoded hls sdr"},
 		{"10.1 on a device that lists hlg and takes no H.264 re-encode", 1, device(hls, hlg), ""},
