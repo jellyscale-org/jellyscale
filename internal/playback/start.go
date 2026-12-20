@@ -147,6 +147,9 @@ type Plan struct {
 	// Reencoded says the picture is an encode, not the film's own. The history
 	// rule of a device that failed on a re-encode reads it.
 	Reencoded bool `json:"reencoded,omitempty"`
+	// BoundedFallback marks the one bounded compatible SDR fallback allowed when
+	// a bare "re-encoded" failure report has no 7-day playback record remaining.
+	BoundedFallback bool `json:"boundedFallback,omitempty"`
 }
 
 // PlanStream is one stream of a converted playback, as decided at Play and
@@ -890,6 +893,7 @@ func planOf(chosen candidate, started Started) Plan {
 		ReadingID: converted.readingID, IndexDigest: converted.digest, StreamStartMs: converted.streamStartMs, Variant: converted.variant,
 		Reencoded: converted.reencoded, LengthMs: converted.lengthMs, Estimated: converted.estimated}
 	plan.Reencoded = converted.reencoded
+	plan.BoundedFallback = converted.boundedFallback
 	if converted.fallback != nil {
 		stream.Fallback = &PlanFallback{Spec: *converted.fallback, Hash: converted.fallback.Hash()}
 	}

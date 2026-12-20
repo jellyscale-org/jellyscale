@@ -78,8 +78,8 @@ func TestHDRLiveReencodeCommandArguments(t *testing.T) {
 				if got := after(cmd.Args, "-bufsize", 0); got != "16588800" {
 					t.Errorf("-bufsize = %q, want 16588800", got)
 				}
-				if got := after(cmd.Args, "-svtav1-params", 0); got != "scd=0:lp=2" {
-					t.Errorf("-svtav1-params = %q, want scd=0:lp=2", got)
+				if got := after(cmd.Args, "-svtav1-params", 0); got != "scd=0:lp=2:mbr-overshoot-pct=10" {
+					t.Errorf("-svtav1-params = %q, want scd=0:lp=2:mbr-overshoot-pct=10", got)
 				}
 				if got := after(cmd.Args, "-level", 0); got != "4.0" {
 					t.Errorf("-level = %q, want 4.0", got)
@@ -100,6 +100,17 @@ func TestPreparedHDRReencodeFailsClosedInCommand(t *testing.T) {
 			cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), "", nil, encoderFor(s), gpuDecode{})
 			if err == nil || cmd != nil {
 				t.Errorf("prepared %s HDR Command = (%v, %v), want error and nil cmd", codec, cmd, err)
+			}
+		})
+	}
+	// Burning subtitles into a 10-bit HDR re-encode fails closed until 10-bit overlay is implemented.
+	subIdx := 2
+	for _, codec := range []string{"hevc", "av1"} {
+		t.Run("subtitle/"+codec, func(t *testing.T) {
+			s := playback.Spec{AudioIndex: 1, AudioBitrate: 192_000, SourceHeight: 2160, Subtitle: &subIdx}.
+				FramedHDR(1920, 1080, 120, "hevc", codec, playback.PQ)
+			if cmd, err := Command(context.Background(), "/media/film.mkv", s, 0, t.TempDir(), sampleASS, nil, encoderFor(s), gpuDecode{}); err == nil || cmd != nil {
+				t.Errorf("subtitled %s HDR Command = (%v, %v), want error and nil cmd", codec, cmd, err)
 			}
 		})
 	}

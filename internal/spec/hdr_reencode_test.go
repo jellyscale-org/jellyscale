@@ -180,12 +180,12 @@ func TestHDRLiveReencodeCostAndPrice(t *testing.T) {
 	}{
 		{"hevc PQ 1080p->1080p", "hevc", PQ, 1080, 1080, 4.2, 1 * GiB},
 		{"hevc HLG 1080p->1080p", "hevc", HLG, 1080, 1080, 4.2, 1 * GiB},
-		{"hevc PQ 4K->1080p", "hevc", PQ, 2160, 1080, 4.5, 15 * GiB / 10},
-		{"hevc HLG 4K->1080p", "hevc", HLG, 2160, 1080, 4.5, 15 * GiB / 10},
+		{"hevc PQ 4K->1080p", "hevc", PQ, 2160, 1080, 4.5, 19 * GiB / 10},
+		{"hevc HLG 4K->1080p", "hevc", HLG, 2160, 1080, 4.5, 19 * GiB / 10},
 		{"av1 PQ 1080p->1080p", "av1", PQ, 1080, 1080, 1.8, 11 * GiB / 10},
 		{"av1 HLG 1080p->1080p", "av1", HLG, 1080, 1080, 1.8, 11 * GiB / 10},
-		{"av1 PQ 4K->1080p", "av1", PQ, 2160, 1080, 2.6, 14 * GiB / 10},
-		{"av1 HLG 4K->1080p", "av1", HLG, 2160, 1080, 2.6, 14 * GiB / 10},
+		{"av1 PQ 4K->1080p", "av1", PQ, 2160, 1080, 2.6, 19 * GiB / 10},
+		{"av1 HLG 4K->1080p", "av1", HLG, 2160, 1080, 2.6, 19 * GiB / 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := Spec{SourceHeight: tc.srcHeight, AudioBitrate: 192_000}.

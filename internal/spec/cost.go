@@ -194,12 +194,13 @@ const (
 	hdMemory    = 850 * MiB
 	fourKMemory = 19 * GiB / 10
 	// Memory classes for 10-bit HDR live-grid re-encodes up to 1080p with bounded
-	// encoder parallelism (x265 pools<=4, SVT-AV1 lp=2), matching measured peak
-	// RSS with margin.
+	// encoder parallelism (x265 pools=4, SVT-AV1 lp=2). On a 16-thread worker
+	// with realistic 4K PQ sources, pinned FFmpeg 9.1 peaked at 1585 MiB (HEVC)
+	// and 1599 MiB (AV1), so 4K-to-1080p uses fourKMemory (1.9 GiB, ~22% margin).
 	hdrHEVCHDMemory     = 1 * GiB
-	hdrHEVC4KToHDMemory = 15 * GiB / 10
+	hdrHEVC4KToHDMemory = fourKMemory
 	hdrAV1HDMemory      = 11 * GiB / 10
-	hdrAV14KToHDMemory  = 14 * GiB / 10
+	hdrAV14KToHDMemory  = fourKMemory
 	// sdTo is the tallest source priced as SD: PAL's 576 lines. Anything taller, 720p included, is priced as 1080p.
 	sdTo = 576
 	// scratchSeconds is the film a job holds on disk at most: a job pauses at its 60 s lead, and a fragment or

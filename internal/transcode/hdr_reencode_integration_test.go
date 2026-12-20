@@ -443,6 +443,98 @@ func TestHDRLiveReencodeRateCeilingBoundsEverySegment(t *testing.T) {
 	}
 }
 
+// Calm-then-burst 10-bit PQ content (grey alternating with heavy temporal
+// noise, matching data_cap_integration_test.go's mixedMotion and wantUnderCap)
+// must stay under the smallest admitted data cap (4 bpp/s + 192 kbps audio,
+// +25% CapHolds headroom) across every segment and every rolling 4 s window at
+// both 640x360 (1,392,000 bit/s) and 1920x1080 (10,608,000 bit/s).
+func TestHDRLiveReencodeMixedMotionStaysUnderSmallestAdmittedCap(t *testing.T) {
+	testenv.FFmpeg(t)
+	for _, shape := range []struct {
+		name          string
+		width, height int
+		capBitrate    int64
+	}{
+		{"640x360", 640, 360, 1_392_000},
+		{"1920x1080", 1920, 1080, 10_608_000},
+	} {
+		src := filepath.Join(t.TempDir(), "mixed_"+shape.name+".mp4")
+		run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+			"-f", "lavfi", "-i", fmt.Sprintf("color=c=gray:s=%dx%d:r=24:d=16,noise=alls=60:allf=t:all_seed=17:enable='gte(mod(t,7),4)'", shape.width, shape.height),
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=16",
+			"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+			"-c:v", "libx265", "-preset", "ultrafast", "-crf", "16", "-tag:v", "hvc1",
+			"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084",
+			"-c:a", "aac", src)
+
+		limit := shape.capBitrate * 4 / 8
+		for _, codec := range []string{"hevc", "av1"} {
+			t.Run(shape.name+"/"+codec, func(t *testing.T) {
+				s := hdrLiveSpec(shape.width, shape.height, 24, "hevc", codec, playback.PQ)
+				dir := runLiveHDR(t, src, s, 0)
+				initBytes := readFile(t, filepath.Join(dir, "init.mp4"))
+
+				type pkt struct {
+					at    float64
+					bytes int64
+				}
+				var packets []pkt
+				for idx := range 4 {
+					seg := readFile(t, filepath.Join(dir, fmt.Sprintf("%d.m4s", idx)))
+					delivered := int64(len(seg))
+					if idx == 0 {
+						delivered += int64(len(initBytes))
+					}
+					if delivered > limit {
+						t.Errorf("%s %s segment %d = %d B, over cap limit %d B (%.1f%%)",
+							shape.name, codec, idx, delivered, limit, 100*float64(delivered)/float64(limit))
+					}
+					joined := join(t, filepath.Join(dir, "init.mp4"), filepath.Join(dir, fmt.Sprintf("%d.m4s", idx)))
+					out := run(t, "ffprobe", "-v", "error", "-show_entries", "packet=dts_time,size", "-of", "csv=p=0", joined)
+					first := len(packets)
+					var payload int64
+					for _, line := range strings.Fields(out) {
+						atStr, szStr, _ := strings.Cut(line, ",")
+						at, errAt := strconv.ParseFloat(atStr, 64)
+						sz, errSz := strconv.ParseInt(szStr, 10, 64)
+						if errAt != nil || errSz != nil {
+							t.Fatalf("ffprobe packet line %q", line)
+						}
+						packets = append(packets, pkt{at, sz})
+						payload += sz
+					}
+					if first == len(packets) {
+						t.Fatalf("segment %d had no packets", idx)
+					}
+					packets[first].bytes += delivered - payload
+				}
+				// Sort by DTS and check every rolling 4 s window.
+				for i := 1; i < len(packets); i++ {
+					for j := i; j > 0 && packets[j].at < packets[j-1].at; j-- {
+						packets[j], packets[j-1] = packets[j-1], packets[j]
+					}
+				}
+				var most, window int64
+				end := 0
+				for start := range packets {
+					for end < len(packets) && packets[end].at < packets[start].at+4 {
+						window += packets[end].bytes
+						end++
+					}
+					if window > most {
+						most = window
+					}
+					window -= packets[start].bytes
+				}
+				if most > limit {
+					t.Errorf("%s %s worst 4 s window = %d B, over cap limit %d B (%.1f%%)",
+						shape.name, codec, most, limit, 100*float64(most)/float64(limit))
+				}
+			})
+		}
+	}
+}
+
 // Reserve refuses >1088-line HDR live specs with JobNotPriced and refuses
 // jobs when no worker runs at OutputVersion 15 (NoWorkerOfThisOutputVersion).
 func TestHDRLiveReencodeReserveRefusals(t *testing.T) {

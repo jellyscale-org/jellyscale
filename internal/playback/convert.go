@@ -206,10 +206,13 @@ type conversion struct {
 	// reencoded says the picture is an encode, not the film's own; its layout is
 	// the fixed grid over lengthMs.
 	reencoded bool
-	lengthMs  int64
-	estimated bool
-	picture   PictureSent
-	cause     string // Why a measured length was not available, for the operator.
+	// boundedFallback marks the one bounded SDR fallback allowed on an HDR-capable
+	// device after a bare "re-encoded" report has no 7-day playback record left.
+	boundedFallback bool
+	lengthMs        int64
+	estimated       bool
+	picture         PictureSent
+	cause           string // Why a measured length was not available, for the operator.
 	// prepared says the re-encode is a prepared rendition, made whole before Play: its segments are sent as they
 	// are stored, and no job is asked for.
 	prepared bool

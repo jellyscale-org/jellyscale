@@ -244,7 +244,9 @@ func (service *Service) reencodes(ctx context.Context, who Who, device Device, v
 		sound, hasSound = picks.sound(version)
 	}
 	converted := &conversion{made: made, variant: spec.StreamInf(made, source), readingID: version.ID,
-		streamStartMs: start / ticksPerMs, reencoded: true, lengthMs: made.LengthMs, estimated: estimated,
+		streamStartMs: start / ticksPerMs, reencoded: true,
+		boundedFallback: !target.hdr() && failures.withholdHDR && device.hasHDRReencode(*picture),
+		lengthMs:        made.LengthMs, estimated: estimated,
 		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID, prepared: prepared,
 		picture: PictureSent{Codec: target.codec, Width: width, Height: height, HDR: picture.HDR(), Shown: target.shown,
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
@@ -423,13 +425,14 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	if service.Pool == nil || deviceID == "" {
 		return defaultReencodeFailures(device, versionID), nil
 	}
-	rows, err := service.Pool.Query(ctx, `SELECT COALESCE(plan->'streams'->'p'->'spec'->>'VideoCodec', ''),
+	rows, err := service.Pool.Query(ctx, `SELECT COALESCE(plan->>'reencoded', 'false') = 'true',
+			COALESCE(plan->'streams'->'p'->'spec'->>'VideoCodec', ''),
 			COALESCE(plan->'streams'->'p'->'spec'->>'HDR', ''),
-			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000
+			COALESCE(reported_position_ms, position_ms, file_start_ms) > COALESCE((plan->>'startMs')::bigint, 0) + 10000,
+			COALESCE(plan->>'boundedFallback', 'false') = 'true'
 		FROM playbacks
 		WHERE device_id = $1::uuid AND version_id = $2::uuid
 			AND started_at > now() - interval '7 days'
-			AND COALESCE(plan->>'reencoded', 'false') = 'true'
 		ORDER BY started_at DESC, id DESC`, deviceID, versionID)
 	if err != nil {
 		return reencodeFailures{}, err
@@ -437,15 +440,28 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	defer rows.Close()
 
 	latestProgressed := map[string]bool{}
-	anyRow := false
+	anyReencodeRow := false
 	anyUnprogressed := false
+	sawBoundedFallback := false
 	for rows.Next() {
+		var reencoded, progressed, boundedFallback bool
 		var videoCodec, hdr string
-		var progressed bool
-		if err := rows.Scan(&videoCodec, &hdr, &progressed); err != nil {
+		if err := rows.Scan(&reencoded, &videoCodec, &hdr, &progressed, &boundedFallback); err != nil {
 			return reencodeFailures{}, err
 		}
-		anyRow = true
+		if !reencoded {
+			// Under a bare version-level cannotPlay (no picture="re-encoded"),
+			// a newer non-re-encode playback supersedes older unprogressed
+			// re-encode rows, matching main's latest-playback rule.
+			if !failedReencode {
+				break
+			}
+			continue
+		}
+		anyReencodeRow = true
+		if boundedFallback {
+			sawBoundedFallback = true
+		}
 		kind := reencodeKindFromSpec(videoCodec, hdr)
 		if _, seen := latestProgressed[kind]; !seen {
 			latestProgressed[kind] = progressed
@@ -457,10 +473,17 @@ func (service *Service) reencodeFailuresFor(ctx context.Context, deviceID string
 	if err := rows.Err(); err != nil {
 		return reencodeFailures{}, err
 	}
-	if failedReencode && !anyRow {
+	if failedReencode && !anyReencodeRow {
 		return reencodeFailures{withholdHDR: true}, nil
 	}
 	var failures reencodeFailures
+	if failedReencode && sawBoundedFallback {
+		// Once the one bounded SDR fallback was tried under an expired bare
+		// "re-encoded" report, withhold both HDR and SDR so failing the
+		// fallback never re-offers HDR or retries SDR.
+		failures.withholdHDR = true
+		failures.failed = map[string]bool{reencodeKind("h264", "sdr"): true}
+	}
 	for kind, progressed := range latestProgressed {
 		// A kind whose latest playback never progressed past 10 s is withheld.
 		// When the app explicitly sent picture="re-encoded" and every recorded

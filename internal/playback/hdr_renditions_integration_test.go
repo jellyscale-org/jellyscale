@@ -417,10 +417,20 @@ func TestHDRAndSDRFailureMemoryAreIsolatedPerPictureKind(t *testing.T) {
 	}), http.StatusCreated, &sdr3)
 	deploy.report(dev3, sdr3.ID, sdr3.StartMs)
 	deploy.end(dev3, sdr3.ID)
-	// Failing that bounded SDR fallback created fresh history preventing repeat SDR attempts.
+	// Failing that bounded SDR fallback created fresh history preventing repeat
+	// SDR attempts AND keeping HDR keeps withheld (never re-offering HDR).
 	if hasID(dev3, bareFailed, "re-encoded-640x360") {
 		t.Error("SDR still offered after bounded fallback failed")
 	}
+	if hasID(dev3, bareFailed, "re-encoded-hevc-hdr10-640x360") {
+		t.Error("HDR re-offered after bounded SDR fallback failed")
+	}
+	wantRefused(t, "HDR pick after bounded SDR fallback failed", deploy.play(dev3, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": bareFailed,
+	}), http.StatusUnprocessableEntity, "rendition-unavailable", "choose-another")
+	wantRefused(t, "automatic Play after bounded SDR fallback failed", deploy.play(dev3, map[string]any{
+		"titleId": titleID, "versionId": versionID, "device": bareFailed,
+	}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
 
 	// (e) Device 4 tests the per-kind 10 s progress history rule (cannotPlay without picture).
 	dev4 := deploy.signIn()
@@ -453,4 +463,70 @@ func TestHDRAndSDRFailureMemoryAreIsolatedPerPictureKind(t *testing.T) {
 	// Ensure no stray connections.
 	conn := servertest.Connect(t, deploy.db.Name)
 	defer conn.Close(context.Background())
+}
+
+// B2 & N6: A newer non-re-encode playback supersedes an older unprogressed
+// re-encode under a bare version-level cannotPlay (matching main), and
+// picture="as-it-is" on clean history leaves re-encodes untouched.
+func TestNewerNonReencodeSupersedesStaleReencodeAndAsIsReportKeepsReencodes(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Supersede Tide (2020).mp4": clip(t, ".mp4", "navy", 720),
+	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16}))
+
+	titleID := deploy.filmID("Supersede Tide")
+	versionID := deploy.onlyVersion(titleID).ID
+	browser := mp4Browser()
+
+	// Step 1: Start an explicit SDR re-encode and end it at 0 s (unprogressed).
+	var reenc converted
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-640x360", "device": browser,
+	}), http.StatusCreated, &reenc)
+	deploy.report(deploy.credential, reenc.ID, reenc.StartMs)
+	deploy.end(deploy.credential, reenc.ID)
+
+	// Step 2: Play the original file (a newer non-re-encode playback on the same device & version).
+	var orig struct {
+		ID       string `json:"id"`
+		Delivery string `json:"delivery"`
+	}
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "device": browser,
+	}), http.StatusCreated, &orig)
+	if orig.Delivery != "file" {
+		t.Fatalf("expected original file playback, got %q", orig.Delivery)
+	}
+	deploy.end(deploy.credential, orig.ID)
+
+	// Step 3 (B2): Report version-level cannotPlay with picture omitted on the same
+	// SDR-only device; the newer non-re-encode supersedes the stale unprogressed
+	// re-encode so automatic Play succeeds with a re-encode (201, matching main).
+	named := with(browser, "cannotPlay", []map[string]any{{"versionId": versionID, "trackId": nil}})
+	var retried converted
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "device": named,
+	}), http.StatusCreated, &retried)
+	deploy.end(deploy.credential, retried.ID)
+
+	// N6: Fresh device with clean history reporting picture="as-it-is" keeps re-encodes untouched.
+	dev2 := deploy.signIn()
+	asIsFailed := with(browser, "cannotPlay", []map[string]any{{"versionId": versionID, "trackId": nil, "picture": "as-it-is"}})
+	req, err := http.NewRequest(http.MethodPost, deploy.base+"/api/v1/titles/"+titleID+"/playability",
+		strings.NewReader(asJSON(t, map[string]any{"device": asIsFailed})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+dev2)
+	var body playabilityAnswer
+	deploy.decode(do(t, req), http.StatusOK, &body)
+	entry := body.entry(t, versionID)
+	if entry["playable"] != true {
+		t.Fatalf("playability with picture=as-it-is on clean history = %v, want playable", entry)
+	}
+	var got2 converted
+	deploy.decode(deploy.play(dev2, map[string]any{
+		"titleId": titleID, "versionId": versionID, "device": asIsFailed,
+	}), http.StatusCreated, &got2)
+	deploy.end(dev2, got2.ID)
 }

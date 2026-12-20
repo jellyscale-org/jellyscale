@@ -98,6 +98,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		if spec.Prepared {
 			return nil, errors.New("prepared 10-bit HDR re-encode is not supported")
 		}
+		if spec.Subtitle != nil {
+			return nil, errors.New("burning subtitles into a 10-bit HDR re-encode is not supported")
+		}
 		if spec.VideoCodec != "hevc" && spec.VideoCodec != "av1" {
 			return nil, fmt.Errorf("unsupported HDR video codec %q", spec.VideoCodec)
 		}
@@ -479,11 +482,13 @@ var x265 = encoder{
 }
 
 // svtAV1 is the 10-bit AV1 live-grid encoder. Preset 9 keeps TPL active so
-// -maxrate/-bufsize hold per-segment VBV without Non-RTC M10+ artifact warnings.
+// capped CRF (-maxrate/-bufsize) takes effect without Non-RTC M10+ artifact
+// warnings, and mbr-overshoot-pct=10 bounds calm-then-burst overshoot under
+// CapHolds (+25%) while keeping 1080p realistic PSNR/SSIM identical to default.
 var svtAV1 = encoder{
 	codec:         "av1",
 	videoArgs:     []string{"-c:v", "libsvtav1", "-preset", "9", "-crf", "32", "-g", "100000", "-dolbyvision", "0"},
-	params:        "scd=0:lp=2",
+	params:        "scd=0:lp=2:mbr-overshoot-pct=10",
 	reorderFrames: 0,
 }
 
