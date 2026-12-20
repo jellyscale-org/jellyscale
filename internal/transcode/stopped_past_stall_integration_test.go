@@ -66,6 +66,12 @@ func TestAWorkerStoppedPastItsLeaseAndTheStallLimitEndsItsJobCancelled(t *testin
 			if !found {
 				t.Fatal("no ffmpeg of the worker")
 			}
+			ffmpegPaused := false
+			t.Cleanup(func() {
+				if ffmpegPaused {
+					syscall.Kill(ffmpeg.Pid, syscall.SIGCONT) //nolint:errcheck
+				}
+			})
 			if c.pollFirst {
 				// Every Put now reads nothing and ends with its context: the next segment's upload is inside
 				// one when the worker is stopped.
@@ -80,17 +86,29 @@ func TestAWorkerStoppedPastItsLeaseAndTheStallLimitEndsItsJobCancelled(t *testin
 			worker.Process.Signal(syscall.SIGSTOP) //nolint:errcheck
 			if c.withFfmpeg {
 				syscall.Kill(ffmpeg.Pid, syscall.SIGSTOP) //nolint:errcheck
+				ffmpegPaused = true
 			}
 			// Nobody asks for anything meanwhile: no viewer waits on the job, and none takes it over.
 			time.Sleep(9 * time.Second)
 			if !c.pollFirst {
-				r.dropWaitingSegments(t, job, !c.withFfmpeg)
+				if !c.withFfmpeg {
+					// Pause ffmpeg before clearing completed segments so it cannot finish one
+					// from buffered input between removing *.m4s and the worker resuming.
+					syscall.Kill(ffmpeg.Pid, syscall.SIGSTOP) //nolint:errcheck
+					ffmpegPaused = true
+				}
+				r.dropWaitingSegments(t, job)
 			}
 			worker.Process.Signal(syscall.SIGCONT) //nolint:errcheck
 			if c.withFfmpeg {
 				syscall.Kill(ffmpeg.Pid, syscall.SIGCONT) //nolint:errcheck
+				ffmpegPaused = false
 			}
 			waitFor(t, "the job to end after the worker went on", 60*time.Second, func() bool { return r.jobState(t, job) != "running" })
+			if ffmpegPaused {
+				syscall.Kill(ffmpeg.Pid, syscall.SIGCONT) //nolint:errcheck
+				ffmpegPaused = false
+			}
 			waitFor(t, "the worker's ffmpeg to be gone", 20*time.Second, func() bool { return len(r.ffmpegProcesses()) == 0 })
 			reason := firstStopReason(t, log)
 			sawPoll := strings.Contains(reason, "upload failed")
@@ -130,17 +148,12 @@ func stallWorker(t *testing.T, r *rig, segments, slow string) (*exec.Cmd, *logBu
 }
 
 // dropWaitingSegments removes what ffmpeg has finished and the stopped worker has not stored: the files in the
-// job's scratch from the row's next_segment on, so that the worker has nothing to upload when it goes on. ffmpeg
-// writes through a temporary name and never makes a number it is past again. A worker alone has an ffmpeg that
-// ran meanwhile, so the next segment is there to be seen first.
-func (r *rig) dropWaitingSegments(t *testing.T, job int64, ffmpegRan bool) {
+// job's scratch from the row's next_segment on, so that the worker has nothing to upload when it goes on. It
+// never waits for ffmpeg while the worker is stopped: the worker serves ffmpeg's input over HTTP, so ffmpeg
+// stalls as soon as it drains the buffered socket data.
+func (r *rig) dropWaitingSegments(t *testing.T, job int64) {
 	t.Helper()
 	next := r.count(t, "SELECT next_segment FROM transcode_jobs WHERE id = $1", job)
-	if ffmpegRan {
-		waitFor(t, "ffmpeg to finish the next segment", 30*time.Second, func() bool {
-			return len(globOr(filepath.Join(r.scratch, "worker-*", "job-*", strconv.Itoa(next)+".m4s"))) > 0
-		})
-	}
 	for _, file := range globOr(filepath.Join(r.scratch, "worker-*", "job-*", "*.m4s")) {
 		if number, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(file), ".m4s")); err == nil && number >= next {
 			if err := os.Remove(file); err != nil {
