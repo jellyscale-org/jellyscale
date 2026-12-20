@@ -182,7 +182,9 @@ func containsRun(args, run []string) bool {
 // 16 above-1080p 10-bit HDR live-grid re-encodes (1440p and 4K, x265 pools=8 above 1080p): a worker of
 // 15 only priced and tuned live HDR up to 1080p,
 // 17 a copy that keeps its Dolby Vision carries the file's configuration box (dvcC or dvvC, and hvcE of a
-// profile 7 file): a worker of 16 would store a copy without it under the new hash.
+// profile 7 file): a worker of 16 would store a copy without it under the new hash,
+// 18 prepared 10-bit HDR re-encodes with per-encoder prepared preset and CRF settings: a worker of
+// 17 rejected prepared HDR specs in Price() and Command().
 func TestSpecHashesAndOutputVersionAreUnchanged(t *testing.T) {
 	if playback.OutputVersion != 17 {
 		t.Errorf("OutputVersion is %d, want 17", playback.OutputVersion)

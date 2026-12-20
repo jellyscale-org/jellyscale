@@ -23,8 +23,8 @@ type Location struct {
 	Bucket   string
 	Region   string
 	Prefix   string
-	// Prepare is "1080p" for a films location whose 4K and HDR versions are prepared ahead as 1080p SDR
-	// renditions, and "" (the default) for one that has none.
+	// Prepare is a comma-separated list of prepared rendition targets for a films location ("1080p",
+	// "4k-hdr", or both) and "" (the default) for one that prepares none.
 	Prepare string
 }
 
@@ -52,7 +52,7 @@ var locationAttributes = []struct {
 	{name: "bucket", kind: "s3", rule: "3 to 63 lowercase letters, digits, - or ., starting and ending with a letter or digit", valid: bucketName.MatchString},
 	{name: "region", kind: "s3", rule: "1 to 32 lowercase letters, digits or -", valid: regionName.MatchString},
 	{name: "prefix", kind: "s3", optional: true, rule: "parts joined by /, none empty, . or ..; no leading or trailing /", valid: validPrefix},
-	{name: "prepare", optional: true, rule: "1080p", valid: func(value string) bool { return value == "1080p" }},
+	{name: "prepare", optional: true, rule: "1080p, 4k-hdr, or both separated by a comma with no spaces", valid: validPrepare},
 }
 
 var (
@@ -66,6 +66,31 @@ func validFolder(value string) bool {
 }
 
 func validPrefix(value string) bool { return value != "." && fs.ValidPath(value) }
+
+// validPrepare accepts "1080p", "4k-hdr", or both separated by a comma with no
+// spaces and no duplicates.
+func validPrepare(value string) bool {
+	parts := strings.Split(value, ",")
+	if len(parts) == 0 || len(parts) > 2 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, part := range parts {
+		if (part != "1080p" && part != "4k-hdr") || seen[part] {
+			return false
+		}
+		seen[part] = true
+	}
+	return true
+}
+
+// PreparesTarget reports whether location opts in to preparing target ("1080p" or "4k-hdr").
+func (location Location) PreparesTarget(target string) bool {
+	if location.Prepare == "" {
+		return false
+	}
+	return slices.Contains(strings.Split(location.Prepare, ","), target)
+}
 
 func validEndpoint(value string) bool {
 	rest, secure := strings.CutPrefix(value, "https://")

@@ -40,9 +40,9 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 		if err := w.sweep(ctx, segments, assets); err != nil && ctx.Err() == nil {
 			w.Log.Error("transcode sweep failed", "error", err)
 		}
-		if len(w.Prepare) > 0 && w.claimSweep(ctx, "prepare", every) {
+		if (len(w.Prepare) > 0 || len(w.PrepareHDR) > 0) && w.claimSweep(ctx, "prepare", every) {
 			if err := w.prepare(ctx); err != nil && ctx.Err() == nil {
-				w.Log.Error("preparing 1080p renditions failed; the next pass tries again", "error", err)
+				w.Log.Error("preparing renditions failed; the next pass tries again", "error", err)
 			}
 		}
 		select {

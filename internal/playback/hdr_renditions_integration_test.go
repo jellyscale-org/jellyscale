@@ -248,10 +248,10 @@ func TestExplicitHDRRenditionDeliveryCapsRangeAndPlanRevision(t *testing.T) {
 	if cappedHDR.Rendition["id"] != "re-encoded-hevc-hdr10-640x360" {
 		t.Errorf("capped HDR rendition = %v", cappedHDR.Rendition)
 	}
-	// A stored plan at revision 6 (> planRevision 5) answers 503 WaitAgain on OpenLink.
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '6'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
+	// A stored plan at revision 7 (> planRevision 6) answers 503 WaitAgain on OpenLink.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '7'::jsonb) WHERE id = $1::uuid`, cappedHDR.ID)
 	if got := fetch(t, deploy.base, cappedHDR.Link, nil); got.status != http.StatusServiceUnavailable {
-		t.Errorf("fetching revision 6 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+		t.Errorf("fetching revision 7 plan = %d %s, want 503 WaitAgain", got.status, got.body)
 	}
 	deploy.end(deploy.credential, cappedHDR.ID)
 }
@@ -1203,9 +1203,9 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		!strings.Contains(string(master.body), "VIDEO-RANGE=PQ") || !strings.Contains(string(master.body), "RESOLUTION=3840x2160") {
 		t.Errorf("4K master playlist = %d %s", master.status, master.body)
 	}
-	big.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '6'::jsonb) WHERE id = $1::uuid`, auto4K.ID)
+	big.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '7'::jsonb) WHERE id = $1::uuid`, auto4K.ID)
 	if got := fetch(t, big.base, auto4K.Link, nil); got.status != http.StatusServiceUnavailable {
-		t.Errorf("fetching revision 6 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+		t.Errorf("fetching revision 7 plan = %d %s, want 503 WaitAgain", got.status, got.body)
 	}
 	big.end(big.credential, auto4K.ID)
 
@@ -1357,4 +1357,136 @@ func TestAbove1080pHDRStepDownExplicitPickAndPlanRevision(t *testing.T) {
 		t.Errorf("mixed cluster 1440p HDR plan revision = %d, want 5", rev)
 	}
 	mixed.end(mixed.credential, mixedGot.ID)
+}
+
+// Opting in via location.films.prepare = 4k-hdr prepares only HDR sources (never
+// 4K SDR), serves the ready 4K HDR prepared rendition without any live worker
+// for automatic Play, explicit renditionId picks, and maxBitrate caps that hold
+// its 4 bpp/s ceiling, writes plan revision 6 (rejecting revision 7 with 503
+// WaitAgain), refuses expired/evicted explicit picks truthfully without silent
+// substitution, and regenerates/clears the tombstone when played with a worker.
+func TestPrepared4KHDRServesOfflineExplicitCapExpiryAndPlanRevision6(t *testing.T) {
+	preparingHDR := func(deploy *rig) {
+		deploy.lines = append(deploy.lines, "location.films.prepare = 4k-hdr", "made.budget = 20480")
+	}
+	deploy := started(t, map[string][]byte{
+		"UHD Prep HDR (2020).mp4": hdr4k(t, "pq", 4),
+		"UHD Prep SDR (2020).mp4": uhd(t, "teal", 4, false),
+	}, withOptions(rigOptions{workerCores: 8, workerMemory: 8 << 30, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparingHDR)
+
+	// Only the 4K HDR film is prepared; the 4K SDR film is never prepared under 4k-hdr.
+	deploy.waitForPrepared(1)
+	if n := deploy.count(`SELECT count(*) FROM prepared_renditions`); n != 1 {
+		t.Fatalf("%d prepared_renditions rows, want 1 (4K HDR only, no 4K SDR)", n)
+	}
+
+	// Shut down the worker completely so every ready-prepared Play below proves
+	// offline-worker delivery with zero live jobs.
+	deploy.worker.Terminate()
+	deploy.waitForNoWorker()
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+	deploy.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
+
+	fourKDevice := hlsHDRDevice(
+		capVideo("av1", []string{"main"}, 14, 3840, 2160, "hdr10", "hlg"),
+		capVideo("hevc", []string{"main-10"}, 156, 3840, 2160, "hdr10", "hlg"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	type playAnswer struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+	titleID := deploy.filmID("UHD Prep HDR")
+	versionID := deploy.onlyVersion(titleID).ID
+
+	// 1. Automatic Play serves ready 4K AV1 HDR offline, writes revision 6, refreshes kept_at.
+	var auto playAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "device": fourKDevice,
+	}), http.StatusCreated, &auto)
+	if auto.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" ||
+		auto.How.Picture["codec"] != "av1" || auto.How.Picture["shown"] != "hdr10" ||
+		auto.How.Picture["width"] != float64(3840) || auto.How.Picture["height"] != float64(2160) ||
+		auto.How.Picture["rangePreservation"] != "full-preservation" {
+		t.Errorf("offline automatic 4K HDR Play = %v %v", auto.Rendition, auto.How.Picture)
+	}
+	if rev := deploy.count(`SELECT (plan->>'revision')::int FROM playbacks WHERE id = $1::uuid`, auto.ID); rev != 6 {
+		t.Errorf("prepared 4K HDR plan revision = %d, want 6", rev)
+	}
+	if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, auto.ID) != 1 {
+		t.Error("offline automatic 4K HDR Play did not use Prepared spec")
+	}
+	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '1 minute'`) != 1 {
+		t.Error("selecting ready 4K HDR prepared rendition did not refresh kept_at")
+	}
+	if n := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE NOT prepare`); n != 0 {
+		t.Errorf("offline prepared 4K HDR Play created %d live jobs", n)
+	}
+	whole := deploy.whole(auto.converted)
+	if got := probed(t, whole, "v:0", "stream=codec_name,width,height,pix_fmt,color_transfer"); got != "av1,3840,2160,yuv420p10le,smpte2084" {
+		t.Errorf("delivered prepared 4K HDR stream = %q, want av1,3840,2160,yuv420p10le,smpte2084", got)
+	}
+	// Revision 6 reads cleanly (just proved by deploy.whole); revision 7 answers 503 WaitAgain.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{revision}', '7'::jsonb) WHERE id = $1::uuid`, auto.ID)
+	if got := fetch(t, deploy.base, auto.Link, nil); got.status != http.StatusServiceUnavailable {
+		t.Errorf("fetching revision 7 plan = %d %s, want 503 WaitAgain", got.status, got.body)
+	}
+	deploy.end(deploy.credential, auto.ID)
+
+	// 2. Explicit renditionId pick serves ready 4K AV1 HDR offline; explicit unready HEVC pick
+	// refuses truthfully (cannot-convert-now) rather than silently swapping to AV1.
+	var picked playAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-av1-hdr10-3840x2160", "device": fourKDevice,
+	}), http.StatusCreated, &picked)
+	if picked.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" {
+		t.Errorf("explicit offline 4K AV1 pick = %v", picked.Rendition)
+	}
+	deploy.end(deploy.credential, picked.ID)
+
+	wantRefused(t, "explicit unready 4K HEVC pick stays truthful without silent swap", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-3840x2160", "device": fourKDevice,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	// 3. Data cap that holds the 4K HDR prepared ceiling (41,712,000 bps) serves ready 4K HDR offline;
+	// a cap below it refuses truthfully with no worker instead of ignoring the cap.
+	var cappedOK playAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "maxBitrate": 41_712_000, "device": fourKDevice,
+	}), http.StatusCreated, &cappedOK)
+	if cappedOK.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" {
+		t.Errorf("capped offline 4K HDR Play = %v, want re-encoded-av1-hdr10-3840x2160", cappedOK.Rendition)
+	}
+	deploy.end(deploy.credential, cappedOK.ID)
+
+	wantRefused(t, "cap below 4K HDR ceiling refuses offline with no worker", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "maxBitrate": 20_000_000, "device": fourKDevice,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	// 4. Expired / evicted 4K HDR prepared rendition: with no worker, explicit pick refuses
+	// truthfully rather than silently swapping; with a capable worker back, explicit pick
+	// regenerates the rendition and clears its evicted_at tombstone.
+	deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, made = 0, evicted_at = now(), kept_at = now() - interval '31 days'`)
+	wantRefused(t, "expired explicit 4K AV1 pick refuses truthfully offline", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-av1-hdr10-3840x2160", "device": fourKDevice,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	deploy.anotherWorker(workerOptions{cores: 8, memory: 8 << 30, maxProcs: 16})
+	var regen playAnswer
+	deploy.decode(deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-av1-hdr10-3840x2160", "device": fourKDevice,
+	}), http.StatusCreated, &regen)
+	if regen.Rendition["id"] != "re-encoded-av1-hdr10-3840x2160" ||
+		regen.How.Picture["codec"] != "av1" || regen.How.Picture["shown"] != "hdr10" {
+		t.Errorf("regenerated explicit 4K AV1 pick = %v %v", regen.Rendition, regen.How.Picture)
+	}
+	if deploy.count(`SELECT count(*) FROM prepared_renditions WHERE evicted_at IS NULL`) != 1 {
+		t.Error("playing an expired 4K HDR rendition did not clear its evicted_at tombstone")
+	}
+	_ = deploy.whole(regen.converted)
+	deploy.end(deploy.credential, regen.ID)
 }

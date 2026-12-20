@@ -257,6 +257,7 @@ func (deploy *rig) startAPIInProcess() string {
 		Making:       &transcode.Jobs{Pool: pool, SegmentsURI: cfg.Made, StoreFailing: storeFailing},
 		StoreFailing: storeFailing,
 		Prepare:      cfg.Prepared(),
+		PrepareHDR:   cfg.PreparedHDR(),
 		JoinWait:     deploy.opts.joinWait,
 		JoinTicks:    deploy.opts.joinTicks,
 		Log:          log,
@@ -357,6 +358,7 @@ func (deploy *rig) startStreamInProcess() string {
 		Hold:         segmentHold,
 		StoreFailing: storeFailing,
 		Prepare:      cfg.Prepared(),
+		PrepareHDR:   cfg.PreparedHDR(),
 		Log:          log,
 	}
 	server, err := contract.New(&contract.Dependencies{
@@ -455,6 +457,7 @@ func (deploy *rig) startWorkerInProcess(opts workerOptions, scanAtStart bool) *i
 		SweepEvery:    opts.sweepEvery,
 		Budget:        cfg.MadeBudget,
 		Prepare:       cfg.Prepared(),
+		PrepareHDR:    cfg.PreparedHDR(),
 		Media: func(name string) (store.Store, error) {
 			files, ok := stores[name]
 			if !ok {

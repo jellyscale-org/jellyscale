@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/db"
@@ -1169,5 +1171,192 @@ func TestStalledOnDemandPreparedJobDoesNotCountAsAFailure(t *testing.T) {
 	}
 	if n := r.count(t, "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND ready_at IS NOT NULL", made.Hash()); n != 0 {
 		t.Error("a stalled on-demand prepared job promoted its rendition")
+	}
+}
+
+// Opting a films location in via PrepareHDR prepares only PQ and HLG sources
+// as 10-bit HDR renditions (capped at source resolution and <=3840x2160,
+// Prepared=true), never 4K SDR or 1080p SDR, and enforces RoomForPrepared
+// strictly against made.budget.
+func TestPrepareHDROptInPreparesOnlyPQAndHLGAndRespectsBudget(t *testing.T) {
+	r := newRig(t, nil)
+	r.preparingNode(t)
+	uhdPQ := r.spec.Source
+	r.readAs(t, uhdPQ, uhdHDR)
+
+	uhdSDRSrc := uuid.NewString()
+	r.addFilm(t, uhdSDRSrc, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, uhdSDRSrc, uhdSDR)
+
+	hdHLGSrc := uuid.NewString()
+	r.addFilm(t, hdHLGSrc, filmVersion(t), media.Reading{}, nil)
+	r.readAs(t, hdHLGSrc, media.Picture{Codec: "hevc", Width: 1920, Height: 1080, BitDepth: 10, Transfer: playback.HLG})
+
+	location := r.location(t)
+	// Budget below the 4K HDR rendition ceiling prepares nothing and writes no row.
+	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('segments', 1000000)
+		ON CONFLICT (name) DO UPDATE SET store_bytes = EXCLUDED.store_bytes`)
+	w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{location}, Budget: 2_000_000}
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("4K HDR prepare job queued over budget: %v", jobs)
+	}
+	if n := r.count(t, "SELECT count(*) FROM prepared_renditions"); n != 0 {
+		t.Fatalf("%d prepared rows committed over budget", n)
+	}
+
+	// With enough budget, the 4K PQ film queues first, then the 1080p HLG film,
+	// while the 4K SDR film is never prepared.
+	w.Budget = 1 << 40
+	r.pass(t, w)
+	jobs := r.prepareJobs(t)
+	if len(jobs) != 1 {
+		t.Fatalf("prepare jobs after first HDR pass = %v, want 1", jobs)
+	}
+	var raw []byte
+	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var first playback.Spec
+	if err := json.Unmarshal(raw, &first); err != nil {
+		t.Fatal(err)
+	}
+	if !first.Prepared || !first.HDRReencode() || first.VideoCodec != PreparedHDRCodec ||
+		first.HDR != playback.PQ || first.Width != 3840 || first.Height != 2160 || first.Source != db.CompactID(uhdPQ) {
+		t.Errorf("first prepared HDR spec = %+v, want 4K PQ %s", first, PreparedHDRCodec)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+
+	r.pass(t, w)
+	next := r.prepareJobs(t)
+	if len(next) != 1 {
+		t.Fatalf("prepare jobs after second HDR pass = %v, want 1", next)
+	}
+	if err := r.pool.QueryRow(context.Background(), `SELECT spec FROM transcode_jobs WHERE prepare AND state = 'queued'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var second playback.Spec
+	if err := json.Unmarshal(raw, &second); err != nil {
+		t.Fatal(err)
+	}
+	if !second.Prepared || !second.HDRReencode() || second.HDR != playback.HLG ||
+		second.Width != 1920 || second.Height != 1080 || second.Source != db.CompactID(hdHLGSrc) {
+		t.Errorf("second prepared HDR spec = %+v, want 1080p HLG %s", second, PreparedHDRCodec)
+	}
+	r.exec(t, "UPDATE transcode_jobs SET state = 'done' WHERE prepare")
+	r.exec(t, "UPDATE prepared_renditions SET made = segments, ready_at = now()")
+
+	// 4K SDR source produces no prepared HDR job.
+	r.pass(t, w)
+	if left := r.prepareJobs(t); len(left) != 0 {
+		t.Errorf("4K SDR version was queued for PrepareHDR: %v", left)
+	}
+}
+
+// Idle-only admission and active-playback yield for 4K HDR prepared renditions
+// using fakeKernel and an explicit deterministic clock, plus Prometheus
+// scrape verification of store budget and prepared rendition states.
+func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil)
+	r.readAs(t, r.spec.Source, uhdHDR)
+
+	clock := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	kernel := &fakeKernel{cpus: 8, bound: boundCPUSet, probe: 1.0}
+	w := &Worker{
+		ID: "idle-hdr-worker", Pool: r.pool, Log: r.log, Kernel: kernel,
+		Segments: r.segments, Budget: 20 * playback.GiB,
+		MemoryBudget: 8 * playback.GiB, ScratchBudget: 64 * playback.GiB,
+		PrepareHDR: []string{r.location(t)},
+	}
+	cores, slots := w.registered()
+	memB, scratchB := w.budgets()
+	r.exec(t, `INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget)
+		VALUES ($1, 'worker', $2, $3, $2, now() + interval '1 hour', $4, $5, $6)`,
+		w.ID, cores, slots, playback.OutputVersion, memB, scratchB)
+
+	// 1. Busy with an active viewer job -> prepare queues nothing.
+	r.exec(t, `INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, state, worker, lease_expires_at, output_version, cost, memory, scratch)
+		VALUES ('active-play', '{}', 'viewer-1', 0, 0, 'running', $1, now() + interval '1 hour', $2, 1.4, $3, $4)`,
+		w.ID, playback.OutputVersion, int64(850)*playback.MiB, int64(200)*playback.MiB)
+	r.pass(t, w)
+	if jobs := r.prepareJobs(t); len(jobs) != 0 {
+		t.Fatalf("prepare queued 4K HDR job on busy worker: %v", jobs)
+	}
+
+	// 2. Active playback finishes -> idle worker admits and claims the 4K HDR prepare job;
+	// running the prepare job is provisional so capacity learning leaves the worker's cores untouched.
+	clock = clock.Add(time.Minute)
+	r.exec(t, "DELETE FROM transcode_jobs WHERE spec_hash = 'active-play'")
+	r.pass(t, w)
+	jobs := r.prepareJobs(t)
+	if len(jobs) != 1 {
+		t.Fatalf("idle worker queued %v, want 1 4K HDR prepare job", jobs)
+	}
+	claimedJob, ok, err := w.claim(ctx)
+	if err != nil || !ok || !claimedJob.Prepare || !claimedJob.Spec.HDRReencode() {
+		t.Fatalf("idle worker claim = (%+v, %v, %v), want 4K HDR prepare job", claimedJob, ok, err)
+	}
+	prog := w.track(claimedJob)
+	prog.now = func() time.Time { return clock }
+	prog.began, prog.firstAt = clock.Add(-time.Minute), clock.Add(-time.Minute)
+	prog.samples = []sample{{0, 0}, {5, 10}}
+	for i := range 5 {
+		w.sampleCapacity(ctx, clock.Add(time.Duration(i)*sampleEvery))
+	}
+	if afterCores, _ := w.registered(); afterCores != cores {
+		t.Errorf("4K HDR prepare job moved learned capacity from %v to %v", cores, afterCores)
+	}
+	w.untrack(claimedJob.ID)
+
+	// 3. New active playback arrives -> admission succeeds and preempts the running 4K HDR prepare job.
+	clock = clock.Add(10 * time.Second)
+	j := r.jobs(t)
+	admit, err := j.AdmitAt(ctx, r.spec, 0, r.user, "d-active")
+	if err != nil || admit.Reason != "" {
+		t.Fatalf("active playback refused beside 4K HDR prepare job: %+v (%v)", admit, err)
+	}
+	if _, _, err := j.ensure(ctx, r.spec, r.hash, psid(0), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state := r.state(t, claimedJob.ID); state != "cancelled" {
+		t.Errorf("4K HDR prepare job state after active playback = %q, want cancelled", state)
+	}
+
+	// 4. Operator visibility: Worker.Collect reports store budget and prepared_renditions states.
+	r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, evicted_at, attempts)
+		VALUES ('ready-hash', 's', 0, 2, 2, now(), NULL, 0),
+		       ('failed-hash', 's', 0, 2, 0, NULL, NULL, 3),
+		       ('evicted-hash', 's', 0, 2, 0, NULL, now(), 0)`)
+	ch := make(chan prometheus.Metric, 64)
+	w.Collect(ch)
+	close(ch)
+	gotStates := map[string]float64{}
+	var gotBudget float64
+	for m := range ch {
+		var pb dto.Metric
+		if err := m.Write(&pb); err != nil {
+			t.Fatal(err)
+		}
+		desc := m.Desc().String()
+		switch {
+		case strings.Contains(desc, "jellyscale_transcode_store_budget_bytes"):
+			gotBudget = pb.GetGauge().GetValue()
+		case strings.Contains(desc, "jellyscale_prepared_renditions"):
+			for _, lp := range pb.GetLabel() {
+				if lp.GetName() == "state" {
+					gotStates[lp.GetValue()] = pb.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	if gotBudget != float64(w.Budget) {
+		t.Errorf("jellyscale_transcode_store_budget_bytes = %v, want %v", gotBudget, float64(w.Budget))
+	}
+	for state, want := range map[string]float64{"ready": 1, "in_progress": 1, "failed": 1, "evicted": 1} {
+		if gotStates[state] != want {
+			t.Errorf("jellyscale_prepared_renditions{state=%q} = %v, want %v", state, gotStates[state], want)
+		}
 	}
 }

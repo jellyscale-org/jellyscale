@@ -84,31 +84,40 @@ func (s Spec) Cost() float64 {
 	if s.HDRReencode() {
 		fourK := max(s.SourceHeight, s.Height) > fourKFrom
 		band := s.hdrBand()
+		var cost float64
 		switch s.VideoCodec {
 		case "hevc":
 			switch band {
 			case hdrBand4K, hdrBandUnsupported:
-				return hdrHEVCCost4KOut + extra
+				cost = hdrHEVCCost4KOut
 			case hdrBandQHD:
-				return hdrHEVCCostQHD + extra
+				cost = hdrHEVCCostQHD
 			default:
 				if fourK {
-					return hdrHEVCCost4K + extra
+					cost = hdrHEVCCost4K
+				} else {
+					cost = hdrHEVCCostHD
 				}
-				return hdrHEVCCostHD + extra
 			}
 		case "av1":
 			switch band {
 			case hdrBand4K, hdrBandUnsupported:
-				return hdrAV1Cost4KOut + extra
+				cost = hdrAV1Cost4KOut
 			case hdrBandQHD:
-				return hdrAV1CostQHD + extra
+				cost = hdrAV1CostQHD
 			default:
 				if fourK {
-					return hdrAV1Cost4K + extra
+					cost = hdrAV1Cost4K
+				} else {
+					cost = hdrAV1CostHD
 				}
-				return hdrAV1CostHD + extra
 			}
+		}
+		if cost > 0 {
+			if s.Prepared {
+				cost *= preparedCostFactor
+			}
+			return cost + extra
 		}
 	}
 	if s.Recode == "av1" {
@@ -256,6 +265,17 @@ const (
 	hdrAV14KToHDMemory  = fourKMemory
 	hdrAV1QHDMemory     = 23 * GiB / 10
 	hdrAV14KMemory      = 37 * GiB / 10
+	// Prepared 10-bit HDR memory classes (x265 faster CRF 23, SVT-AV1 preset 8
+	// CRF 28 with lp=2), holding >=22% headroom above measured 16-thread peak
+	// RSS on pinned FFmpeg 9.1:
+	// HEVC 1080p src->1080p: 855 MiB -> 1.1 GiB (+32%); 4K->1080p: 1420 MiB -> 1.9 GiB (+37%);
+	// 4K->1440p: 1914 MiB -> 2.3 GiB (+23%); 4K->4K: 3002 MiB -> 3.6 GiB (+23%).
+	// AV1 1080p src->1080p: 953 MiB -> 1.2 GiB (+29%); 4K->1080p: 1514 MiB -> 1.9 GiB (+29%);
+	// 4K->1440p: 1975 MiB -> 2.4 GiB (+24%); 4K->4K: 3331 MiB -> 4.0 GiB (+23%).
+	preparedHDRHEVCHDMemory = 11 * GiB / 10
+	preparedHDRAV1HDMemory  = 12 * GiB / 10
+	preparedHDRAV1QHDMemory = 24 * GiB / 10
+	preparedHDRAV14KMemory  = 4 * GiB
 	// sdTo is the tallest source priced as SD: PAL's 576 lines. Anything taller, 720p included, is priced as 1080p.
 	sdTo = 576
 	// scratchSeconds is the film a job holds on disk at most: a job pauses at its 60 s lead, and a fragment or
@@ -282,7 +302,7 @@ func (s Spec) Price() (memory, scratch int64, err error) {
 	}
 	scratch = (s.VideoBitrate + s.AudioBitrate) / 8 * scratchSeconds
 	if s.VideoCodec != "" {
-		if !s.HDRReencode() || s.Prepared || (s.HDR != PQ && s.HDR != HLG) {
+		if !s.HDRReencode() || (s.HDR != PQ && s.HDR != HLG) {
 			return 0, 0, errors.New("this HDR re-encode shape is not priced")
 		}
 		if s.Height <= 0 {
@@ -304,17 +324,29 @@ func (s Spec) Price() (memory, scratch int64, err error) {
 				if fourKSource {
 					return hdrHEVC4KToHDMemory, scratch, nil
 				}
+				if s.Prepared {
+					return preparedHDRHEVCHDMemory, scratch, nil
+				}
 				return hdrHEVCHDMemory, scratch, nil
 			}
 		case "av1":
 			switch band {
 			case hdrBand4K:
+				if s.Prepared {
+					return preparedHDRAV14KMemory, scratch, nil
+				}
 				return hdrAV14KMemory, scratch, nil
 			case hdrBandQHD:
+				if s.Prepared {
+					return preparedHDRAV1QHDMemory, scratch, nil
+				}
 				return hdrAV1QHDMemory, scratch, nil
 			default:
 				if fourKSource {
 					return hdrAV14KToHDMemory, scratch, nil
+				}
+				if s.Prepared {
+					return preparedHDRAV1HDMemory, scratch, nil
 				}
 				return hdrAV1HDMemory, scratch, nil
 			}

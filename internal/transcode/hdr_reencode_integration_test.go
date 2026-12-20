@@ -458,6 +458,154 @@ func TestHDRLiveReencode4KRestartSpliceAndRateCeiling(t *testing.T) {
 	}
 }
 
+// Prepared 4K 10-bit HDR renditions (both SVT-AV1 and x265) pass 10-bit color,
+// Main-tier Level 5.1 signaling, static HDR10 metadata preservation (and none
+// added to HLG), HDR10+/DV dynamic metadata stripping, 0 ms restart splice,
+// and keep total stored bytes <= preparedCeiling under 4 bpp/s.
+func TestPrepared4KHDRMediaPropertiesLevelsSpliceAndCeiling(t *testing.T) {
+	testenv.FFmpeg(t)
+	pq4k := filepath.Join(t.TempDir(), "prepared_4k_pq.mp4")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=8,noise=alls=10:allf=t+u",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400",
+		"-c:a", "aac", "-b:a", "192k", pq4k)
+
+	hlg4k := filepath.Join(t.TempDir(), "prepared_4k_hlg.mp4")
+	run(t, "ffmpeg", "-nostdin", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=4",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p10le",
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+		"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=arib-std-b67",
+		"-c:a", "aac", "-b:a", "192k", hlg4k)
+
+	dv81 := filepath.Join(t.TempDir(), "prepared_dv81.mp4")
+	if err := testenv.MakeHDRFilm(dv81, testenv.HDRFilm{Base: "pq", DVProfile: 8, DVCompat: 1, Seconds: 4}); err != nil {
+		t.Fatalf("MakeHDRFilm(dv81): %v", err)
+	}
+	hdr10Plus := filepath.Join(t.TempDir(), "prepared_hdr10plus.mp4")
+	if err := testenv.MakeHDRFilm(hdr10Plus, testenv.HDRFilm{Base: "pq", HDR10Plus: true, Seconds: 4}); err != nil {
+		t.Fatalf("MakeHDRFilm(hdr10+): %v", err)
+	}
+
+	for _, codec := range []string{"av1", "hevc"} {
+		t.Run("4k-pq/"+codec, func(t *testing.T) {
+			s := hdrLiveSpec(3840, 2160, 24, "hevc", codec, playback.PQ)
+			s.Prepared = true
+			s.LengthMs = 8_000
+			whole := runLiveHDR(t, pq4k, s, 0)
+			resumed := runLiveHDR(t, pq4k, s, 1)
+
+			initBytes := readFile(t, filepath.Join(whole, "init.mp4"))
+			if !bytes.Equal(initBytes, readFile(t, filepath.Join(resumed, "init.mp4"))) {
+				t.Errorf("prepared 4K %s restart init.mp4 differs from run-from-start", codec)
+			}
+			// Check Main-tier Level 5.1 box signaling.
+			if codec == "hevc" {
+				hvcc, ok := findMP4BoxPayload(initBytes, "hvcC")
+				if !ok || len(hvcc) < 13 || (hvcc[1]>>5)&1 != 0 || hvcc[1]&0x1f != 2 || hvcc[12] != 153 {
+					t.Errorf("prepared 4K HEVC hvcC mismatch (ok=%v)", ok)
+				}
+			} else {
+				av1c, ok := findMP4BoxPayload(initBytes, "av1C")
+				if !ok || len(av1c) < 3 || (av1c[1]>>5)&0x7 != 0 || av1c[1]&0x1f != 13 || (av1c[2]>>7)&1 != 0 || (av1c[2]>>6)&1 != 1 {
+					t.Errorf("prepared 4K AV1 av1C mismatch (ok=%v)", ok)
+				}
+			}
+			// Check stored bytes <= preparedCeiling under 4 bpp/s.
+			var storedBytes int64
+			for _, name := range []string{"init.mp4", "0.m4s", "1.m4s"} {
+				info, err := os.Stat(filepath.Join(whole, name))
+				if err != nil {
+					t.Fatalf("missing %s: %v", name, err)
+				}
+				storedBytes += info.Size()
+			}
+			if ceiling := preparedCeiling(s); storedBytes > ceiling {
+				t.Errorf("prepared 4K %s stored bytes %d > preparedCeiling %d", codec, storedBytes, ceiling)
+			}
+			// Verify 10-bit PQ, static MDCV+CLL parity, and 0 ms restart splice.
+			wantSeg1 := join(t, filepath.Join(whole, "init.mp4"), filepath.Join(whole, "1.m4s"))
+			gotSeg1 := join(t, filepath.Join(resumed, "init.mp4"), filepath.Join(resumed, "1.m4s"))
+			compare(t, "prepared 4K restart seg 1 video",
+				times(t, wantSeg1, "v:0", "frame=pts_time"), times(t, gotSeg1, "v:0", "frame=pts_time"), 0.001)
+			meta := probeHDRFile(t, wantSeg1)
+			if len(meta.Streams) != 1 || len(meta.Frames) == 0 {
+				t.Fatalf("unexpected probe: %+v", meta)
+			}
+			st := meta.Streams[0]
+			if st.PixFmt != "yuv420p10le" || st.Width != 3840 || st.Height != 2160 ||
+				st.ColorTransfer != playback.PQ || st.ColorPrimaries != "bt2020" || st.ColorSpace != "bt2020nc" || st.ColorRange != "tv" {
+				t.Errorf("prepared 4K %s stream = %+v", codec, st)
+			}
+			sawMDCV, sawCLL := false, false
+			for _, sd := range meta.Frames[0].SideDataList {
+				switch sd.Type {
+				case "Mastering display metadata":
+					sawMDCV = true
+				case "Content light level metadata":
+					sawCLL = true
+					if sd.MaxContent != 1000 || sd.MaxAverage != 400 {
+						t.Errorf("prepared 4K %s CLL = (%d,%d), want (1000,400)", codec, sd.MaxContent, sd.MaxAverage)
+					}
+				}
+			}
+			if !sawMDCV || !sawCLL {
+				t.Errorf("prepared 4K %s missing static metadata: MDCV=%v CLL=%v", codec, sawMDCV, sawCLL)
+			}
+			spliced := join(t, filepath.Join(whole, "init.mp4"), filepath.Join(whole, "0.m4s"), filepath.Join(resumed, "1.m4s"))
+			if warnings := bytes.TrimSpace([]byte(run(t, "ffmpeg", "-nostdin", "-v", "warning", "-i", spliced, "-f", "null", "-"))); len(warnings) > 0 {
+				t.Errorf("prepared 4K %s spliced decoder warnings:\n%s", codec, warnings)
+			}
+		})
+
+		t.Run("4k-hlg/"+codec, func(t *testing.T) {
+			s := hdrLiveSpec(3840, 2160, 24, "hevc", codec, playback.HLG)
+			s.Prepared = true
+			s.LengthMs = 4_000
+			dir := runLiveHDR(t, hlg4k, s, 0)
+			joined := join(t, filepath.Join(dir, "init.mp4"), filepath.Join(dir, "0.m4s"))
+			meta := probeHDRFile(t, joined)
+			if len(meta.Streams) != 1 || meta.Streams[0].ColorTransfer != playback.HLG || meta.Streams[0].PixFmt != "yuv420p10le" {
+				t.Fatalf("prepared 4K HLG %s stream = %+v", codec, meta.Streams)
+			}
+			for _, sd := range meta.Frames[0].SideDataList {
+				if sd.Type == "Mastering display metadata" || sd.Type == "Content light level metadata" {
+					t.Errorf("prepared 4K HLG %s gained static metadata %q", codec, sd.Type)
+				}
+			}
+		})
+
+		for name, src := range map[string]string{"dv81": dv81, "hdr10plus": hdr10Plus} {
+			t.Run(name+"/"+codec, func(t *testing.T) {
+				s := hdrLiveSpec(640, 360, 24, "hevc", codec, playback.PQ)
+				s.Prepared = true
+				s.LengthMs = 4_000
+				dir := runLiveHDR(t, src, s, 0)
+				initBytes := readFile(t, filepath.Join(dir, "init.mp4"))
+				if bytes.Contains(initBytes, []byte("dvcC")) || bytes.Contains(initBytes, []byte("dvvC")) {
+					t.Errorf("prepared %s %s retained Dolby Vision box", name, codec)
+				}
+				joined := join(t, filepath.Join(dir, "init.mp4"), filepath.Join(dir, "0.m4s"))
+				meta := probeHDRFile(t, joined)
+				for _, sd := range meta.Streams[0].SideDataList {
+					if strings.Contains(sd.Type, "DOVI") || strings.Contains(sd.Type, "2094-40") {
+						t.Errorf("prepared %s %s stream retained dynamic metadata %q", name, codec, sd.Type)
+					}
+				}
+				for _, sd := range meta.Frames[0].SideDataList {
+					if strings.Contains(sd.Type, "DOVI") || strings.Contains(sd.Type, "Dolby Vision") || strings.Contains(sd.Type, "2094-40") {
+						t.Errorf("prepared %s %s frame retained dynamic metadata %q", name, codec, sd.Type)
+					}
+				}
+			})
+		}
+	}
+}
+
 // On a high-entropy 360p noisy stress fixture, every 4 s segment encoded with
 // our rate-ceiling flags stays inside the VBV leaky-bucket and CapHolds (+25%)
 // bounds, while removing the rate-ceiling flags exceeds those bounds (proving

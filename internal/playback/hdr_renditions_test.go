@@ -239,16 +239,23 @@ func TestExplicitHDRRenditionAnswerAndStrictRefusal(t *testing.T) {
 	}
 }
 
-// planOf writes plan revision 5 only for above-1080p live-grid 10-bit HDR
-// re-encode plans, revision 4 for <=1080p live-grid 10-bit HDR re-encode plans,
-// and keeps all other plans at revision 2 (or 3 with WebVTT).
-func TestPlanRevisionIsFiveOnlyForAbove1080pHDRReencodePlans(t *testing.T) {
+// planOf writes plan revision 6 only for prepared 10-bit HDR re-encode plans,
+// revision 5 for live above-1080p 10-bit HDR re-encode plans, revision 4 for
+// live <=1080p 10-bit HDR re-encode plans, and keeps all other plans (including
+// prepared SDR) at revision 2 (or 3 with WebVTT).
+func TestPlanRevisionBySpecKind(t *testing.T) {
 	version, found := ranged(spec.PQ, false, nil)
 	sdrSpec := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000, ToneMap: spec.PQ}.Framed(1920, 1080, 40, "hevc")
+	preparedSDR := sdrSpec
+	preparedSDR.Prepared = true
 	hdr1080 := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(1920, 1080, 120, "hevc", "hevc", spec.PQ)
 	hdr1440 := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(2560, 1440, 12, "hevc", "av1", spec.PQ)
 	hdrScope1440 := spec.Spec{SourceHeight: 1606, AudioBitrate: 192_000}.FramedHDR(2560, 1070, 12, "hevc", "av1", spec.PQ)
 	hdr4K := spec.Spec{SourceHeight: 2160, AudioBitrate: 192_000}.FramedHDR(3840, 2160, 13, "hevc", "av1", spec.PQ)
+	preparedHDR1080 := hdr1080
+	preparedHDR1080.Prepared = true
+	preparedHDR4K := hdr4K
+	preparedHDR4K.Prepared = true
 	subIdx := 2
 
 	filePlan := planOf(candidate{version: version, copy: found}, Started{Delivery: "file"})
@@ -259,9 +266,11 @@ func TestPlanRevisionIsFiveOnlyForAbove1080pHDRReencodePlans(t *testing.T) {
 	if webVTTPlan.Revision != 3 {
 		t.Errorf("webvtt plan revision = %d, want 3", webVTTPlan.Revision)
 	}
-	sdrPlan := planOf(candidate{version: version, copy: found, conversion: &conversion{made: sdrSpec, reencoded: true}}, Started{Delivery: "hls"})
-	if sdrPlan.Revision != 2 {
-		t.Errorf("SDR re-encode plan revision = %d, want 2", sdrPlan.Revision)
+	for name, s := range map[string]spec.Spec{"SDR": sdrSpec, "prepared SDR": preparedSDR} {
+		p := planOf(candidate{version: version, copy: found, conversion: &conversion{made: s, reencoded: true}}, Started{Delivery: "hls"})
+		if p.Revision != 2 {
+			t.Errorf("%s re-encode plan revision = %d, want 2", name, p.Revision)
+		}
 	}
 	hdrPlan := planOf(candidate{version: version, copy: found, conversion: &conversion{made: hdr1080, reencoded: true}}, Started{Delivery: "hls"})
 	if hdrPlan.Revision != 4 {
@@ -275,6 +284,12 @@ func TestPlanRevisionIsFiveOnlyForAbove1080pHDRReencodePlans(t *testing.T) {
 		p := planOf(candidate{version: version, copy: found, conversion: &conversion{made: s, reencoded: true}}, Started{Delivery: "hls"})
 		if p.Revision != 5 {
 			t.Errorf("%s HDR re-encode plan revision = %d, want 5", name, p.Revision)
+		}
+	}
+	for name, s := range map[string]spec.Spec{"prepared 1080p HDR": preparedHDR1080, "prepared 4K HDR": preparedHDR4K} {
+		p := planOf(candidate{version: version, copy: found, conversion: &conversion{made: s, reencoded: true, prepared: true}}, Started{Delivery: "hls"})
+		if p.Revision != 6 {
+			t.Errorf("%s plan revision = %d, want 6", name, p.Revision)
 		}
 	}
 }

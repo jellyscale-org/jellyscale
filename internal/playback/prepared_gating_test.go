@@ -43,11 +43,19 @@ func TestOnDemandPreparedIsOfferedOnlyForEligibleVersions(t *testing.T) {
 	live.Prepared = false
 	service := &Service{Prepare: []string{"films"}}
 
+	renditionHDR, ok := transcode.PreparedHDRSpec(version.ID, found, lengthTicks, true, "av1")
+	if !ok || renditionHDR.Hash() == "" {
+		t.Fatal("fixture has no prepared HDR spec")
+	}
+	liveHDR := renditionHDR
+	liveHDR.Prepared = false
+	serviceHDR := &Service{PrepareHDR: []string{"films"}}
+
 	for _, each := range []struct {
 		name string
 		run  func() (preparedOption, error)
 	}{
-		// The rendition is 1080 lines of up to 12.4 Mbit/s and 192 kbit/s of sound: 15.8 Mbit/s with a quarter's headroom.
+		// The 1080p SDR rendition is 12.44 Mbit/s + 192 kbit/s: 15.8 Mbit/s with a quarter's headroom.
 		{"data cap under the rendition's rate", func() (preparedOption, error) {
 			return service.prepared(nil, aacDevice(), version, found, trackPicks{}, &live, lengthTicks, true, 15_791_999)
 		}},
@@ -66,6 +74,26 @@ func TestOnDemandPreparedIsOfferedOnlyForEligibleVersions(t *testing.T) {
 			wrong := live
 			wrong.Width++
 			return service.prepared(nil, aacDevice(), version, found, trackPicks{}, &wrong, lengthTicks, true, 0)
+		}},
+		// The 4K HDR rendition is 33.1776 Mbit/s + 192 kbit/s = 33.3696 Mbit/s: 41.712 Mbit/s with 25% headroom.
+		{"HDR data cap under 4K HDR rendition's rate", func() (preparedOption, error) {
+			return serviceHDR.prepared(nil, aacDevice(), version, found, trackPicks{}, &liveHDR, lengthTicks, true, 41_711_999)
+		}},
+		{"HDR 4K SDR film is never prepared as HDR", func() (preparedOption, error) {
+			sdr4K, sdrCopy, ticks, _ := preparedCopy(2160, "")
+			return serviceHDR.prepared(nil, aacDevice(), sdr4K, sdrCopy, trackPicks{}, &liveHDR, ticks, true, 0)
+		}},
+		{"HDR step-down 1080p live spec does not hash to 4K HDR rendition", func() (preparedOption, error) {
+			down := liveHDR
+			down = down.FramedHDR(1920, 1080, 8, "hevc", "av1", spec.PQ)
+			return serviceHDR.prepared(nil, aacDevice(), version, found, trackPicks{}, &down, lengthTicks, true, 0)
+		}},
+		{"HDR device without stereo AAC", func() (preparedOption, error) {
+			return serviceHDR.prepared(nil, Device{Delivery: []string{"hls"}}, version, found, trackPicks{}, &liveHDR, lengthTicks, true, 0)
+		}},
+		{"HDR pick with no matching in-file track", func() (preparedOption, error) {
+			picks := trackPicks{audio: collection.Track{ID: "other", Kind: "audio"}, audioIndex: 2}
+			return serviceHDR.prepared(nil, aacDevice(), version, found, picks, &liveHDR, lengthTicks, true, 0)
 		}},
 	} {
 		t.Run(each.name, func(t *testing.T) {

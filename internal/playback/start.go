@@ -122,10 +122,11 @@ type TrackSent struct {
 // planRevision is the shape of the plans this build writes and reads. A plan
 // of a later shape is never read as this one.
 const (
-	avPlanRevision     = 2
-	webVTTPlanRevision = 3 // Adds a separately served WebVTT track.
-	hdrPlanRevision    = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
-	planRevision       = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
+	avPlanRevision         = 2
+	webVTTPlanRevision     = 3 // Adds a separately served WebVTT track.
+	hdrPlanRevision        = 4 // Adds 10-bit HDR live-grid re-encode specs up to 1080p.
+	hdrAboveHDPlanRevision = 5 // Adds above-1080p 10-bit HDR live-grid re-encode specs.
+	planRevision           = 6 // Adds prepared 10-bit HDR re-encode specs.
 )
 
 // Plan is what a playback's link may send: one copy, at the version of its file
@@ -663,7 +664,7 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 				return candidate{}, Started{}, "", err
 			}
 		} else if each.refusal != "" && len(each.fallbacks) > 0 {
-			if _, err := service.advancePreparedSDR(ctx, who, request, each); err != nil {
+			if _, err := service.advancePreparedReady(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
 		}
@@ -699,7 +700,7 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 		if asked.canStepDown() {
 			advanced, err = service.advanceFallback(ctx, *who, request, asked)
 		} else {
-			advanced, err = service.advancePreparedSDR(ctx, *who, request, asked)
+			advanced, err = service.advancePreparedReady(ctx, *who, request, asked)
 		}
 		if err != nil || !advanced {
 			return Started{}, "", false, err
@@ -707,39 +708,45 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 	}
 }
 
-// advancePreparedSDR checks for a ready whole prepared SDR rendition after a
-// non-MachinesTooSlow automatic HDR refusal (such as no worker running,
-// joining capacity, or busy cluster). It never starts a live or on-demand SDR
-// job, never emits machines-too-slow in how.why, and leaves each's refusal
-// untouched when no whole prepared SDR rendition is ready.
-func (service *Service) advancePreparedSDR(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
+// advancePreparedReady checks remaining automatic fallback options (in
+// preference order: ready prepared HDR first, then ready prepared SDR) after a
+// non-step-down automatic HDR refusal (such as no worker running, joining
+// capacity, or busy cluster). It serves only an already-whole prepared
+// rendition, never starts a live or on-demand job, never emits
+// machines-too-slow in how.why, and leaves each's refusal untouched when no
+// whole prepared rendition is ready.
+func (service *Service) advancePreparedReady(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
 	if each.conversion == nil || !each.conversion.made.HDRReencode() {
 		return false, nil
 	}
-	at := slices.IndexFunc(each.fallbacks, func(opt reencodeOption) bool { return !opt.target.hdr() })
-	if at < 0 {
-		each.fallbacks = nil
+	fallbacks := each.fallbacks
+	each.fallbacks = nil
+	if len(fallbacks) == 0 {
 		return false, nil
 	}
-	sdrOpt := each.fallbacks[at]
-	each.fallbacks = nil
 	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, request.Device, each.version.ID)
 	if err != nil {
 		return false, err
 	}
-	converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
-		sdrOpt.boxWidth, sdrOpt.boxHeight, request.MaxBitrate, false, sdrOpt.target, failures, false)
-	if err != nil || converted == nil || !converted.prepared {
-		return false, err
+	for _, opt := range fallbacks {
+		converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
+			opt.boxWidth, opt.boxHeight, request.MaxBitrate, false, opt.target, failures, false)
+		if err != nil {
+			return false, err
+		}
+		if converted == nil || !converted.prepared {
+			continue
+		}
+		probe := *each
+		probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
+		applyReencodeAudio(request, &probe)
+		if probe.refusal != "" {
+			continue
+		}
+		*each = probe
+		return true, nil
 	}
-	probe := *each
-	probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
-	applyReencodeAudio(request, &probe)
-	if probe.refusal != "" {
-		return false, nil
-	}
-	*each = probe
-	return true, nil
+	return false, nil
 }
 
 // canStepDown reports whether a candidate's admission refusal means no current
@@ -1018,9 +1025,12 @@ func planOf(chosen candidate, started Started) Plan {
 		return plan
 	}
 	if converted.made.HDRReencode() {
-		if converted.made.AboveHD() {
+		switch {
+		case converted.made.Prepared:
 			plan.Revision = planRevision
-		} else {
+		case converted.made.AboveHD():
+			plan.Revision = hdrAboveHDPlanRevision
+		default:
 			plan.Revision = hdrPlanRevision
 		}
 	}

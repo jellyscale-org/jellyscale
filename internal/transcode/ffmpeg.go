@@ -95,9 +95,6 @@ func audioEncodeArgs(found playback.Spec) []string {
 // frames before the cut, and draws the cue as a run from zero does (DOMAINS 51).
 func Command(ctx context.Context, input string, spec playback.Spec, start int, dir, ass string, image *playback.Stream, enc encoder, decode gpuDecode) (*exec.Cmd, error) {
 	if spec.HDRReencode() {
-		if spec.Prepared {
-			return nil, errors.New("prepared 10-bit HDR re-encode is not supported")
-		}
 		if spec.Subtitle != nil {
 			return nil, errors.New("burning subtitles into a 10-bit HDR re-encode is not supported")
 		}
@@ -109,6 +106,9 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		}
 		if enc.codec != spec.VideoCodec {
 			return nil, fmt.Errorf("HDR spec wants %s encoder, got %q", spec.VideoCodec, enc.codec)
+		}
+		if spec.Prepared && (enc.preparedPreset == "" || enc.preparedCRF == "") {
+			return nil, fmt.Errorf("prepared 10-bit HDR re-encode is not configured for %q", enc.codec)
 		}
 	}
 	seek := float64(start * playback.SegmentSeconds)
@@ -299,13 +299,21 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		vbKbps := spec.VideoBitrate / 1000
 		params := fmt.Sprintf("%s:vbv-maxrate=%d:vbv-bufsize=%d:level-idc=%s:high-tier=0:pools=%d:log-level=error",
 			enc.params, vbKbps, 2*vbKbps, playback.HEVCLevelFlag(spec.Level), x265PoolsFor(spec))
-		args = append(args, enc.videoArgs...)
+		videoArgs := enc.videoArgs
+		if spec.Prepared {
+			videoArgs = withFlag(withFlag(videoArgs, "-preset", enc.preparedPreset), "-crf", enc.preparedCRF)
+		}
+		args = append(args, videoArgs...)
 		args = append(args,
 			"-x265-params", params,
 			"-force_key_frames", keyframesAt(start, framesBefore, frameDuration),
 		)
 	case "av1":
-		args = append(args, enc.videoArgs...)
+		videoArgs := enc.videoArgs
+		if spec.Prepared {
+			videoArgs = withFlag(withFlag(videoArgs, "-preset", enc.preparedPreset), "-crf", enc.preparedCRF)
+		}
+		args = append(args, videoArgs...)
 		args = append(args,
 			"-maxrate", vb, "-bufsize", strconv.FormatInt(2*spec.VideoBitrate, 10),
 			"-svtav1-params", enc.params,
@@ -316,7 +324,7 @@ func Command(ctx context.Context, input string, spec playback.Spec, start int, d
 		videoArgs, crf := videoArgsAtLevel(enc.videoArgs, spec.Level), "23"
 		if spec.Prepared {
 			// No viewer waits on a prepared rendition, so it takes the slower preset and lower CRF its picture was measured at.
-			videoArgs, crf = withPreset(videoArgs, playback.PreparedPreset), playback.PreparedCRF
+			videoArgs, crf = withFlag(videoArgs, "-preset", enc.preparedPreset), enc.preparedCRF
 		}
 		args = append(args, videoArgs...)
 		args = append(args,
@@ -383,11 +391,11 @@ func keyframesAt(start int, framesBefore int64, frameDuration float64) string {
 	return fmt.Sprintf("expr:eq(n,0)+gte((round(t/%s)+%d)*%s,(n_forced+%d)*%d)", frame, framesBefore, frame, start, playback.SegmentSeconds)
 }
 
-// withPreset is the encoder's arguments with its preset replaced.
-func withPreset(args []string, preset string) []string {
+// withFlag returns args with the value following flag replaced.
+func withFlag(args []string, flag, value string) []string {
 	out := slices.Clone(args)
-	if at := slices.Index(out, "-preset"); at >= 0 && at+1 < len(out) {
-		out[at+1] = preset
+	if at := slices.Index(out, flag); at >= 0 && at+1 < len(out) {
+		out[at+1] = value
 	}
 	return out
 }
@@ -451,13 +459,16 @@ func audioGrid(ctx context.Context, input string, spec playback.Spec, before ...
 	return 0, errors.New("finding where the audio's packets fall: ffmpeg made no packet")
 }
 
-// encoder is what belongs to the video encoder: its ffmpeg arguments, and how
-// many frames it holds back before a keyframe, which is tied to its B-frames.
+// encoder is what belongs to the video encoder: its ffmpeg arguments, its
+// prepared preset and CRF (when configured), and how many frames it holds back
+// before a keyframe, which is tied to its B-frames.
 type encoder struct {
-	codec         string   // "" for x264, "hevc" for x265, "av1" for SVT-AV1
-	videoArgs     []string // From -c:v through the fixed encoder flags
-	params        string   // Encoder-specific parameter string (-x264-params, -x265-params base, or -svtav1-params)
-	reorderFrames int
+	codec          string   // "" for x264, "hevc" for x265, "av1" for SVT-AV1
+	videoArgs      []string // From -c:v through the fixed encoder flags
+	params         string   // Encoder-specific parameter string (-x264-params, -x265-params base, or -svtav1-params)
+	preparedPreset string   // Preset used when spec.Prepared is set
+	preparedCRF    string   // CRF used when spec.Prepared is set
+	reorderFrames  int
 }
 
 // Bounded encoder parallelism for 10-bit HDR re-encodes, fixed by spec geometry
@@ -478,18 +489,22 @@ func x265PoolsFor(spec playback.Spec) int {
 // x264's keyint is far off: every keyframe is a cut (Command), so x264 must add none of its own, as it would after 250
 // frames in a segment of a film over 62.5 fps.
 var x264 = encoder{
-	videoArgs:     []string{"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "51"},
-	params:        "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
-	reorderFrames: 2,
+	videoArgs:      []string{"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "51"},
+	params:         "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
+	preparedPreset: playback.PreparedPreset,
+	preparedCRF:    playback.PreparedCRF,
+	reorderFrames:  2,
 }
 
 // x265 is the 10-bit HEVC live-grid encoder. high-tier=0 and level-idc are
 // appended per spec in Command because x265 otherwise defaults to High tier.
 var x265 = encoder{
-	codec:         "hevc",
-	videoArgs:     []string{"-c:v", "libx265", "-preset", "veryfast", "-tag:v", "hvc1", "-crf", "26", "-forced-idr", "1", "-dolbyvision", "0"},
-	params:        "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
-	reorderFrames: 2,
+	codec:          "hevc",
+	videoArgs:      []string{"-c:v", "libx265", "-preset", "veryfast", "-tag:v", "hvc1", "-crf", "26", "-forced-idr", "1", "-dolbyvision", "0"},
+	params:         "bframes=2:b-adapt=0:open-gop=0:scenecut=0:keyint=100000",
+	preparedPreset: playback.PreparedHEVCPreset,
+	preparedCRF:    playback.PreparedHEVCCRF,
+	reorderFrames:  2,
 }
 
 // svtAV1 is the 10-bit AV1 live-grid encoder. Preset 9 keeps TPL active so
@@ -497,10 +512,12 @@ var x265 = encoder{
 // warnings, and mbr-overshoot-pct=10 bounds calm-then-burst overshoot under
 // CapHolds (+25%) while keeping 1080p realistic PSNR/SSIM identical to default.
 var svtAV1 = encoder{
-	codec:         "av1",
-	videoArgs:     []string{"-c:v", "libsvtav1", "-preset", "9", "-crf", "32", "-g", "100000", "-dolbyvision", "0"},
-	params:        "scd=0:lp=2:mbr-overshoot-pct=10",
-	reorderFrames: 0,
+	codec:          "av1",
+	videoArgs:      []string{"-c:v", "libsvtav1", "-preset", "9", "-crf", "32", "-g", "100000", "-dolbyvision", "0"},
+	params:         "scd=0:lp=2:mbr-overshoot-pct=10",
+	preparedPreset: playback.PreparedAV1Preset,
+	preparedCRF:    playback.PreparedAV1CRF,
+	reorderFrames:  0,
 }
 
 // encoderFor selects the live-grid encoder matching spec.

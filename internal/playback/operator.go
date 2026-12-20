@@ -65,7 +65,7 @@ func admissionCause(reason string) cause {
 	case spec.NoWorkerWithFreeScratch:
 		return cause{"workers_scratch_busy", "every worker's scratch space is taken by the conversions it runs", "add a worker, or give one more free space in its scratch folder"}
 	case spec.NoWorkerHasTheMemory:
-		return cause{"no_worker_has_memory", "no worker's memory budget holds the conversion, even with nothing else on it", "give a worker a larger memory limit (a 4K-to-1080p conversion needs 1.9 GiB, 1440p HDR 2.3 GiB, and 4K HDR up to 3.7 GiB beside 800 MiB the worker keeps)"}
+		return cause{"no_worker_has_memory", "no worker's memory budget holds the conversion, even with nothing else on it", "give a worker a larger memory limit (a 4K-to-1080p conversion needs 1.9 GiB, 1440p HDR 2.3 GiB, and 4K HDR up to 3.7 GiB live or 4.0 GiB prepared beside 800 MiB the worker keeps)"}
 	case spec.NoWorkerHasTheScratch:
 		return cause{"no_worker_has_scratch", "no worker's scratch space holds the conversion, even with nothing else on it", "give a worker more free space in its scratch folder"}
 	case spec.JobNotPriced:

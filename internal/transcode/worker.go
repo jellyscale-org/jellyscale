@@ -99,6 +99,9 @@ type Worker struct {
 	// Prepare names the films locations whose 4K and HDR versions are prepared ahead as 1080p SDR renditions
 	// (prepared.go); none by default.
 	Prepare []string
+	// PrepareHDR names the films locations whose HDR versions are prepared ahead as 10-bit HDR renditions up to
+	// 4K (prepared.go); none by default.
+	PrepareHDR []string
 	// Budget is the most bytes the transcode store may hold, and 0 is no budget
 	// (sweep.go). SweepEvery is the sweep period; zero is a minute.
 	Budget     int64
@@ -634,11 +637,17 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	case left:
 		// Its row was written cancelled before its ffmpeg was ended, and what it stored stays.
 		state, result = "cancelled", resultHelperLeft
+		if job.Prepare {
+			preparedOutcomes.WithLabelValues("preempted").Inc()
+		}
 		log.Info("transcode ended", "reason", resultHelperLeft, "elapsed", time.Since(began).Round(time.Millisecond))
 	case starved:
 		// A prepared rendition runs at the lowest priority, so the viewers' jobs beside it may take every core it
 		// had: a stall is no evidence of the film or the machine. What it stored stays, and the next pass goes on.
 		state, reason, result = "cancelled", "the viewers' jobs beside it took its cores", "interrupted"
+		if job.Prepare {
+			preparedOutcomes.WithLabelValues("preempted").Inc()
+		}
 		log.Info("transcode interrupted", "reason", reason)
 	case err == nil:
 		result = "done"
