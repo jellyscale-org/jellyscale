@@ -746,7 +746,9 @@ func fragmentCommand(ctx context.Context, input string, spec playback.Spec, code
 	if drop != "" {
 		args = append(args, "-bsf:a", drop)
 	}
-	return mediatool.Command(ctx, "ffmpeg", append(args, fragmentOutput(dir)...)...), nil
+	// Whatever Dolby Vision the file's picture has stays in a copy unless it is stripped; a re-encode has none.
+	keepsDolbyVision := !recode && !spec.StripDolbyVision && (codec == "hevc" || codec == "av1")
+	return mediatool.Command(ctx, "ffmpeg", append(args, fragmentOutput(dir, keepsDolbyVision)...)...), nil
 }
 
 // recodeReorder is how many frames recodeArgs' encoders hold back before a keyframe:
@@ -771,14 +773,22 @@ func fallbackSoundCut(codec string, video, frame, sent float64) float64 {
 }
 
 // fragmentOutput is the muxer's end of the command that writes fragments, g0.m4s, g1.m4s ... with init.mp4.
-func fragmentOutput(dir string) []string {
+// keepsDolbyVision says the stream is a copy that still has the file's Dolby Vision layers, if the file has any.
+func fragmentOutput(dir string, keepsDolbyVision bool) []string {
+	options := "use_editlist=0:avoid_negative_ts=disabled:movflags=+frag_discont+skip_sidx"
+	if keepsDolbyVision {
+		// The MP4 muxer writes the dvcC or dvvC box of a Dolby Vision picture (and hvcE, of a profile 7 one) only
+		// under strict=unofficial, and without a word at -v error. Only the muxer is given it: -strict on the
+		// output reaches the encoders as well, and a re-encode must never carry the box (Command says why).
+		options += ":strict=unofficial"
+	}
 	return []string{
 		"-output_ts_offset", strconv.Itoa(tsOffset),
 		// Every keyframe is a cut: the segment length is so short that the muxer
 		// is always past it.
 		"-f", "hls", "-hls_time", "0.001", "-hls_list_size", "0",
 		"-hls_segment_type", "fmp4", "-hls_flags", "temp_file", "-hls_fmp4_init_filename", "init.mp4",
-		"-hls_segment_options", "use_editlist=0:avoid_negative_ts=disabled:movflags=+frag_discont+skip_sidx",
+		"-hls_segment_options", options,
 		"-hls_segment_filename", filepath.Join(dir, "g%d.m4s"), filepath.Join(dir, "index.m3u8"),
 	}
 }
