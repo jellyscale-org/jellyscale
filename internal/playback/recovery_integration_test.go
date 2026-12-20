@@ -160,3 +160,42 @@ func TestAReEncodeFallingBehindWhileItsPlaybackWaitsOutAnIncidentIsNotEnded(t *t
 		t.Errorf("the playback ended, or kept the checkpoint of its spent film, while it waited out an incident")
 	}
 }
+
+// A job whose ffmpeg stands still for its worker's stall limit is ended for no fault of the film's, and the viewer who
+// waited is given a fresh job that makes the piece: the player is told to ask again while it waits, its reports are
+// taken, and the playback lives at its place. The film is copied, so nothing says the stall is the film's, and no
+// fall behind judges the wait; a re-encode that stalls is the job layer's to prove, where the evidence is its own.
+// Seam: ffmpeg is stopped with a signal, as a hung machine's is, once it has made a piece, and is paced at real time
+// so that no more is made before it is; the stall limit is the worker's own.
+func TestAPlaybackWhoseJobStoodStillOnceIsGivenThePieceByAFreshJob(t *testing.T) {
+	deploy := started(t, map[string][]byte{"Long Tide (2004).mkv": surround(t, ".mkv", "maroon", 150)},
+		withOptions(rigOptions{workerCores: 2, maxProcs: 4, ffmpegRate: "1"}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Long Tide"), "device": mp4Browser()})
+	names := deploy.segmentNames(playing)
+	deploy.waitForSegments(playing, names, 1) // The init segment and the first piece; the second is seconds off at real time.
+	deploy.stillLive(playing.ID, 0)
+	deploy.stopMaking()
+
+	// The player asks for the piece after the last it was given, and asks again as it is told to. Each ask is held,
+	// and its viewer reports as a player does while it waits.
+	var got answer
+	for deadline := time.Now().Add(hangBound); ; {
+		got = fetch(t, deploy.base, playing.in(names[2]), nil)
+		if got.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			break
+		}
+		deploy.stillLive(playing.ID, 0)
+	}
+	if got.status != http.StatusOK {
+		t.Fatalf("the piece after a job stood still: %d %s, want it made by a fresh job", got.status, got.body)
+	}
+	if got := deploy.report(deploy.credential, playing.ID, 4000); got.status != http.StatusNoContent {
+		t.Errorf("the report after the piece was made: %d %s", got.status, got.body)
+	}
+	if kept := deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND ended_at IS NULL AND position_ms = 4000`, playing.ID); kept != 1 {
+		t.Errorf("the playback ended, or lost its place, while its job stood still")
+	}
+	if ended := deploy.count(`SELECT count(*) FROM transcode_jobs WHERE state = 'failed' AND fault = 'worker' AND again`); ended != 1 {
+		t.Errorf("%d jobs ended for the worker's fault, want the one that stood still", ended)
+	}
+}
