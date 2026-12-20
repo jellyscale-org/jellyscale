@@ -8,7 +8,7 @@ import (
 
 // checkPickExamples refuses an answer example that confirms a track pick without
 // a way to play it: apps are built from the examples, and a confirmed pick always
-// has its place in the file, is the stream's sound, or has a WebVTT link.
+// has its place in the file, is the stream's sound, or has a WebVTT or bitmap-cues link.
 func checkPickExamples(document map[string]any, routes []route) error {
 	paths, _ := document["paths"].(map[string]any)
 	for _, item := range routes {
@@ -55,15 +55,15 @@ func checkPicks(value any) error {
 	if answer.SelectedAudio != "" && !slices.ContainsFunc(answer.Audio, playable(answer.SelectedAudio, "in-stream")) {
 		return fmt.Errorf("selectedAudioTrackId %s has no in-file entry with its fileOrder, nor an in-stream one", answer.SelectedAudio)
 	}
-	if answer.SelectedSubtitle != "" && !slices.ContainsFunc(answer.Subtitles, playable(answer.SelectedSubtitle, "webvtt")) {
-		return fmt.Errorf("selectedSubtitleTrackId %s has no in-file entry with its fileOrder, nor a webvtt one with its link", answer.SelectedSubtitle)
+	if answer.SelectedSubtitle != "" && !slices.ContainsFunc(answer.Subtitles, playable(answer.SelectedSubtitle, "webvtt", "bitmap-cues")) {
+		return fmt.Errorf("selectedSubtitleTrackId %s has no in-file entry with its fileOrder, nor a webvtt or bitmap-cues one with its link", answer.SelectedSubtitle)
 	}
 	return nil
 }
 
 // playable is whether a track entry is the pick's and plays: in the file at its
-// place, or delivered the other way its kind has (a WebVTT one at its link).
-func playable(id, other string) func(trackAsked) bool {
+// place, or delivered another way its kind has (a subtitle at its link).
+func playable(id string, other ...string) func(trackAsked) bool {
 	return func(track trackAsked) bool {
 		if track.TrackID != id {
 			return false
@@ -71,6 +71,6 @@ func playable(id, other string) func(trackAsked) bool {
 		if track.Delivery == "in-file" {
 			return track.FileOrder != nil
 		}
-		return track.Delivery == other && (other != "webvtt" || track.Link != "")
+		return slices.Contains(other, track.Delivery) && (track.Delivery == "in-stream" || track.Link != "")
 	}
 }

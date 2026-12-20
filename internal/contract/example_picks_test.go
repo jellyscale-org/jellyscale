@@ -42,6 +42,24 @@ func TestJoinRefusesAnExampleThatConfirmsAPickItCannotDeliver(t *testing.T) {
 	}
 }
 
+// A subtitle delivered as bitmap cues plays from its link, as a WebVTT one does, so
+// an answer that confirms one gives the link and an answer that leaves it out is refused.
+func TestAConfirmedBitmapCueSubtitleNeedsItsLink(t *testing.T) {
+	answer := func(link string) map[string]any {
+		track := map[string]any{"trackId": "film.2", "delivery": "bitmap-cues", "fileOrder": nil, "reason": nil}
+		if link != "" {
+			track["link"] = link
+		}
+		return map[string]any{"selectedSubtitleTrackId": "film.2", "subtitles": []any{track}}
+	}
+	if err := checkPicks(answer("/api/stream/v1/playbacks/link/subtitles/film.2/bitmap/manifest.json")); err != nil {
+		t.Errorf("a confirmed bitmap-cues subtitle with its link was refused: %v", err)
+	}
+	if err := checkPicks(answer("")); err == nil {
+		t.Error("a confirmed bitmap-cues subtitle without its link passed")
+	}
+}
+
 // withAnswerExample is the published fragments with the first track of list in
 // startPlayback's answer example changed.
 func withAnswerExample(t *testing.T, published fstest.MapFS, example, list string, change func(map[string]any)) fstest.MapFS {
