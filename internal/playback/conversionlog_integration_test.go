@@ -373,15 +373,70 @@ func TestARecoveredConversionClearsTheNoticeAndDoesNotEnd(t *testing.T) {
 	}
 }
 
+// A report that finds a conversion two pieces short of real time warns, unless
+// film is stored just past its made frontier, as the other worker of a shared pair
+// leaves it: the frontier steps over that film where its own reaches it, so such a
+// report with film made ahead warns only once the conversion is over the slack an
+// end takes behind. The
+// worker is gone and the span is aged in its row to a minute with 50 s of film made
+// over it, so a report finds it 10 s short, and 14 s short with 46 s made. The
+// other worker's film is a row of a helper that made two pieces, two segments past
+// the made frontier.
+func TestAConversionWhoseMadeFrontierWillStepIsWarnedOnlyOverTheSlack(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Stepped Tide (2004).mp4": sdr360(t, "plum", 120),
+	}, withOptions(rigOptions{workerCores: 2, maxProcs: 4}))
+	playing := deploy.playedConverted(map[string]any{"titleId": deploy.filmID("Stepped Tide"), "device": mp4Browser()})
+	position := deploy.stoppedWithAhead(playing, 25_000)
+	made := deploy.madeMsOf(playing.ID)
+	// shortBy ages the span in the row to a minute old with the film it made, so a
+	// report finds the conversion shortBy behind real time, with no warning marked.
+	shortBy := func(ms int64) {
+		deploy.t.Helper()
+		deploy.sql(`UPDATE playbacks SET made_ms = $2, made_at = now() - interval '1 minute',
+			recovery_ms = NULL, recovery_at = NULL, spent_ms = NULL, spent_at = NULL,
+			behind_warned_at = NULL, behind_flagged_at = NULL WHERE id = $1::uuid`, playing.ID, made-(60_000-ms))
+	}
+	notice := func(what string) string {
+		deploy.t.Helper()
+		got := deploy.report(deploy.credential, playing.ID, position)
+		if got.status != http.StatusNoContent {
+			deploy.t.Fatalf("%s: %d %s", what, got.status, got.body)
+		}
+		return endsSoon(got)
+	}
+
+	deploy.sql(`INSERT INTO transcode_jobs (spec_hash, spec, owner, start_segment, next_segment, helper, state, ended_at, output_version, generation)
+		SELECT spec_hash, spec, 'pair', next_segment + 2, next_segment + 4, true, 'done', now(), output_version, generation FROM transcode_jobs ORDER BY id LIMIT 1`)
+	shortBy(10_000)
+	if got := notice("report 10 s short with film stored past the made frontier"); got != "" {
+		t.Fatalf("report 10 s short with film stored past the made frontier: Jellyscale-Ends-Soon %q, want none", got)
+	}
+	shortBy(14_000)
+	if got := notice("report 14 s short with film stored past the made frontier"); got != "conversion-stopped" {
+		t.Fatalf("report 14 s short with film stored past the made frontier: Jellyscale-Ends-Soon %q, want conversion-stopped", got)
+	}
+
+	deploy.sql(`DELETE FROM transcode_jobs WHERE owner = 'pair'`)
+	shortBy(10_000)
+	if got := notice("report 10 s short with no film stored past the made frontier"); got != "conversion-stopped" {
+		t.Fatalf("report 10 s short with no film stored past the made frontier: Jellyscale-Ends-Soon %q, want conversion-stopped", got)
+	}
+	if got := deploy.countLog(fallingBehind); got != 2 {
+		t.Errorf("falling-behind warnings = %d, want 2: the stepped report over the slack and the one with no film past the frontier", got)
+	}
+}
+
 // A viewer who pauses or seeks is not warned that a conversion cannot keep up, and a
 // warning that stood is forgotten. A paused report, and one that finds the viewer
 // moved by more than the window, judges no span: it starts the span afresh at the
 // frontier made, so the next report of it is judged only once it is as old as the
-// window. A viewer who seeks by less than the window, within the film made, is
-// warned of nothing by a conversion that kept up. The worker is gone and the span
-// is aged in its row, so a report that judges it finds a minute with nothing made:
-// the report that plays on warns, which shows the others are not warned for lack of
-// anything to warn of.
+// window. A viewer who seeks back within the window to film nobody made, so that
+// the frontier found is below where the span began, starts it afresh too. A viewer
+// who seeks by less than the window, within the film made, is warned of nothing by
+// a conversion that kept up. The worker is gone and the span is aged in its row, so
+// a report that judges it finds a minute with nothing made: the report that plays
+// on warns, which shows the others are not warned for lack of anything to warn of.
 func TestAViewerWhoPausesOrSeeksIsNotWarnedOfAStalledConversion(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Paused Tide (2004).mp4": sdr360(t, "teal", 120),
@@ -422,6 +477,9 @@ func TestAViewerWhoPausesOrSeeksIsNotWarnedOfAStalledConversion(t *testing.T) {
 
 	span(made - 60_000)
 	notNoticed("report that seeks 15 s on within the film made, over a span that kept up", deploy.report(deploy.credential, playing.ID, position+15_000))
+	// A seek back within the window to film nobody made finds a frontier below where the span began.
+	span(made + 8_000)
+	notNoticed("report whose made frontier is below where the span began", deploy.report(deploy.credential, playing.ID, position+15_000))
 	span(made)
 	notNoticed("report that seeks 30 s on over a stalled span", deploy.report(deploy.credential, playing.ID, position+45_000))
 	if got := deploy.countLog(fallingBehind); got != 1 {

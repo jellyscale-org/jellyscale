@@ -3,8 +3,6 @@ package playback
 import (
 	"testing"
 	"time"
-
-	"jellyscale/internal/spec"
 )
 
 // A warning stands once two pieces of film are lost to real time over a judged
@@ -38,6 +36,41 @@ func TestAWarningStandsFromTwoLostPiecesAndClearsBelowOne(t *testing.T) {
 	}
 }
 
+// Where film is stored just past the made frontier, which steps over it where its
+// own film reaches it, the frontier reads short of real time by as much as two
+// workers that together hold it fall behind between two steps. A report that finds
+// it so warns only past the slack an end takes, or where the film ahead is spent
+// by the next report and the end is then forecast, so a warning is never later than
+// the report before an end, and holds once raised as any does.
+func TestAWarningOfFilmMadeInStepsWaitsForTheSlackOrTheForecastOfAnEnd(t *testing.T) {
+	const ample = 40_000 // Film ahead that outlasts the next report.
+	for _, each := range []struct {
+		name                           string
+		aheadMs, acrossMs, shortfallMs int64
+		warned                         bool
+		stands                         bool
+	}{
+		{"two pieces lost", ample, 12_000, 2 * pieceMs, false, false},
+		{"at the slack", ample, 12_000, madeSlackMs, false, false},
+		{"over the slack", ample, 12_000, madeSlackMs + 1, false, true},
+		{"a warning holds at the slack", ample, 12_000, madeSlackMs, true, true},
+		{"a warning holds at a piece", ample, 12_000, pieceMs, true, true},
+		{"a warning clears under a piece", ample, 12_000, pieceMs - 1, true, false},
+		{"film ahead spent by the next report, the end forecast", 2_000, 20_000, 10_000, false, true},
+		{"film ahead spent by the next report, the end not forecast", 2_000, 24_000, 6_000, false, false},
+		{"the end forecast, film ahead outlasting the next report", ample, 20_000, 10_000, false, false},
+	} {
+		sample := madeSample{spanned: true, stepped: true, aheadMs: each.aheadMs, acrossMs: each.acrossMs, shortfallMs: each.shortfallMs}
+		if got := sample.warns(each.warned); got != each.stands {
+			t.Errorf("%s: a warning stands %v, want %v", each.name, got, each.stands)
+		}
+	}
+	over := madeSample{spanned: true, stepped: true, aheadMs: 2_000, lostMs: pieceMs, shortfallMs: madeSlackMs + 1}
+	if !over.fell() || !over.warns(false) {
+		t.Errorf("a stepped report over the slack with its film spent ends %v and warns %v, want it to warn when it ends", over.fell(), over.warns(false))
+	}
+}
+
 // An end needs a report that found the film spent before it: the film ahead
 // spent, a whole piece lost since, and production over the slack short. Without
 // all three a viewer plays on.
@@ -61,22 +94,73 @@ func TestAnEndNeedsAnEarlierReportThatFoundTheFilmSpent(t *testing.T) {
 	}
 }
 
+// A report judges the span its row keeps unless it begins one afresh: the first
+// report, a pause, a seek by more than the window, and a made frontier below the
+// one the span began at. A viewer who seeks back within the window into film that
+// was never made reads a frontier below the span's anchor, so what was made since
+// would count as less than none and the whole way back as film lost.
+func TestAReportBeginsASpanAfreshWhenTheViewerMovedOrTheFilmMadeFellBack(t *testing.T) {
+	row := &span{since: anchor{madeMs: 60_000}}
+	for _, each := range []struct {
+		name    string
+		row     *span
+		paused  bool
+		movedMs int64
+		madeMs  int64
+		starts  bool
+	}{
+		{"the first report", nil, false, 0, 60_000, true},
+		{"a report that plays on", row, false, 10_000, 70_000, false},
+		{"a report of a viewer who paused", row, true, 0, 70_000, true},
+		{"a seek of the window", row, false, fallBehindWindow.Milliseconds(), 70_000, false},
+		{"a seek by more than the window", row, false, fallBehindWindow.Milliseconds() + 1, 70_000, true},
+		{"a frontier where the span began", row, false, 0, 60_000, false},
+		{"a seek back within the window into film not made", row, false, 15_000, 45_000, true},
+		{"a frontier a piece below where the span began", row, false, 0, 56_000, true},
+	} {
+		sample := madeSample{madeMs: each.madeMs}
+		if got := sample.starts(each.row, each.paused, each.movedMs); got != each.starts {
+			t.Errorf("%s: begins a span afresh %v, want %v", each.name, got, each.starts)
+		}
+	}
+}
+
 // timeline is a conversion and the viewer it feeds, on a virtual clock in
 // milliseconds. Nothing in it reads the time, so every run is the same.
 type timeline struct {
 	rate   float64    // Film made per second of clock while the conversion makes film.
 	leadMs int64      // Film made before the clock starts.
 	dips   [][2]int64 // Where the conversion makes nothing: the clock it stops at, and for how long.
+	// chunkMs, when set, makes the conversion a shared pair: two makers each at rate,
+	// one on a chunk of this many ms and the other on the chunk after it. The made
+	// frontier follows the first, then jumps a chunk where the first ends and meets
+	// the second's.
+	chunkMs int64
 }
 
-// madeAt is the film made by the clock: whole pieces, as the made location holds them.
-func (line timeline) madeAt(clock int64) int64 {
+// madeBy is the film one maker has made by the clock, in the chunks it has
+// started: the time it spent making, at its rate.
+func (line timeline) madeBy(clock int64) int64 {
 	making := clock
 	for _, dip := range line.dips {
 		making -= min(max(clock-dip[0], 0), dip[1])
 	}
-	piece := int64(spec.SegmentSeconds * 1000)
-	return line.leadMs + int64(float64(making)*line.rate)/piece*piece
+	return int64(float64(making) * line.rate)
+}
+
+// madeAt is the film made by the clock: whole pieces, as the made location holds them.
+func (line timeline) madeAt(clock int64) int64 {
+	made := line.madeBy(clock)
+	if line.chunkMs > 0 {
+		made += made / line.chunkMs * line.chunkMs
+	}
+	return line.leadMs + made/pieceMs*pieceMs
+}
+
+// steppedAt says the second maker's film is stored past the frontier at the clock:
+// it has made a piece of its chunk, and the frontier is yet to reach it.
+func (line timeline) steppedAt(clock int64) bool {
+	return line.chunkMs > 0 && line.madeBy(clock)%line.chunkMs >= pieceMs
 }
 
 // shifted is the timeline with every dip starting later by phase ms, so a dip
@@ -146,7 +230,7 @@ func (line timeline) play() played {
 			continue
 		}
 		at := time.Duration(clock) * time.Millisecond
-		sample := madeSample{valid: true, madeMs: made, at: epoch.Add(at), aheadMs: made - position}
+		sample := madeSample{valid: true, madeMs: made, at: epoch.Add(at), aheadMs: made - position, stepped: line.steppedAt(clock)}
 		if row == nil {
 			sample.restart()
 			row = &sample.span
@@ -261,6 +345,45 @@ func TestAConversionBelowRealTimeIsWarnedWithinAFewReports(t *testing.T) {
 				if out.warnedAt == 0 || out.warnedAt > ReportEvery+each.within {
 					t.Errorf("%.2fx with %d ms made ahead, starting %d ms late: first warned at %v, want within %v of the first report",
 						each.rate, lead, start, out.warnedAt, each.within)
+				}
+			}
+		}
+	}
+}
+
+// Two workers that each make film under real time and together over it make the
+// film in steps: the frontier climbs at the rate of the worker whose chunk it is
+// in, and jumps over the other's film where it reaches it. Between two steps it
+// reads as short of real time as a conversion that cannot hold it would, and by
+// more as each worker makes less, so a stepped report warns only over the slack
+// an end takes. At 0.6x to 0.78x each, no report warns, wherever they fall among
+// the steps and whatever film was made ahead. A pair under about 0.6x each can be
+// warned though together it holds real time.
+func TestASharedPairThatHoldsRealTimeIsNotWarned(t *testing.T) {
+	for _, rate := range []float64{0.6, 0.65, 0.7, 0.78} { // Each worker's, so 1.2x to 1.56x together.
+		for _, lead := range []int64{0, 10_000, 40_000} {
+			for start := int64(0); start < ReportEvery.Milliseconds(); start += 1_000 {
+				out := timeline{rate: rate, leadMs: lead, chunkMs: 16_000, dips: [][2]int64{{0, start}}}.play()
+				if out.warnings != 0 || out.endedAt != 0 {
+					t.Errorf("a pair at %.2fx each with %d ms made ahead, starting %d ms late: %d warnings and ended at %v, want neither",
+						rate, lead, start, out.warnings, out.endedAt)
+				}
+			}
+		}
+	}
+}
+
+// A pair that together makes less than real time is warned before its end,
+// whatever film was made ahead: past the slack an end takes while film is made
+// ahead, and at the report before the end where the film ahead is nearly spent.
+func TestASharedPairThatFallsBehindRealTimeIsWarned(t *testing.T) {
+	for _, rate := range []float64{0.3, 0.4} { // Each worker's, so 0.6x and 0.8x together.
+		for _, lead := range []int64{0, 10_000, 40_000} {
+			for start := int64(0); start < ReportEvery.Milliseconds(); start += 1_000 {
+				out := timeline{rate: rate, leadMs: lead, chunkMs: 16_000, dips: [][2]int64{{0, start}}}.play()
+				if out.warnedAt == 0 || out.endedAt != 0 && out.warnedAt >= out.endedAt {
+					t.Errorf("a pair at %.2fx each with %d ms made ahead, starting %d ms late: first warned at %v and ended at %v, want a warning before any end",
+						rate, lead, start, out.warnedAt, out.endedAt)
 				}
 			}
 		}
