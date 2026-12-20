@@ -1,8 +1,15 @@
 package playback
 
 import (
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+
+	"jellyscale/internal/metrics"
 )
 
 // clockAt is the clock in seconds of a playback that began at a fixed instant.
@@ -185,5 +192,91 @@ func TestAHealthyStretchOnACleanPlaybackResetsNothing(t *testing.T) {
 	row, resets := playedOn(incident{}, 10, 20, 30, 40, 50, 60, 70)
 	if len(resets) != 0 || row.used != 0 {
 		t.Errorf("resets at %v, left %+v", resets, row)
+	}
+}
+
+// spentSeconds is what the histogram has observed under the event, in count and seconds.
+func spentSeconds(t *testing.T, event recoveryEvent) (count uint64, seconds float64) {
+	t.Helper()
+	var m dto.Metric
+	if err := recoverySpent.WithLabelValues(string(event)).(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
+}
+
+// What becomes of an incident is counted under its event and the closed cause
+// vocabulary, the budget it had spent is measured when it ends, and each event is
+// one line naming the playback, the cause and the budget: for the operator, and
+// for no one else, so no title, viewer or playback is ever a label.
+func TestRecoveryEventsAreCountedLoggedAndTheBudgetSpentMeasured(t *testing.T) {
+	const playbackID = "10000000-0000-4000-8000-000000000002"
+	service := &Service{}
+	startedBefore := counterValue(t, recoveries.WithLabelValues("started", noWorkerTook.code))
+	exhaustedBefore := counterValue(t, recoveries.WithLabelValues("exhausted", storeKeptFailing.code))
+	resetBefore := counterValue(t, recoveries.WithLabelValues("reset", "none"))
+	otherBefore := counterValue(t, recoveries.WithLabelValues("started", "other"))
+	exhaustedCount, exhaustedSum := spentSeconds(t, recoveryExhausted)
+	resetCount, resetSum := spentSeconds(t, recoveryReset)
+	startedCount, _ := spentSeconds(t, recoveryStarted)
+
+	lines := logged(t, func() {
+		service.recordRecovery(recoveryStarted, playbackID, noWorkerTook, 6*time.Second)
+		service.recordRecovery(recoveryExhausted, playbackID, storeKeptFailing, 21*time.Second)
+		service.recordRecovery(recoveryReset, playbackID, cause{}, 12*time.Second)
+		service.recordRecovery(recoveryStarted, playbackID, cause{code: "dynamic-value-7f3a9c2b"}, 0)
+	})
+
+	for _, each := range []struct {
+		event, cause string
+		before       float64
+	}{
+		{"started", noWorkerTook.code, startedBefore},
+		{"exhausted", storeKeptFailing.code, exhaustedBefore},
+		{"reset", "none", resetBefore},
+		{"started", "other", otherBefore},
+	} {
+		if got := counterValue(t, recoveries.WithLabelValues(each.event, each.cause)) - each.before; got != 1 {
+			t.Errorf("%s under %s added %v, want 1", each.event, each.cause, got)
+		}
+	}
+	if count, sum := spentSeconds(t, recoveryExhausted); count-exhaustedCount != 1 || sum-exhaustedSum != 21 {
+		t.Errorf("an exhausted incident observed %d in %vs, want 1 in 21s", count-exhaustedCount, sum-exhaustedSum)
+	}
+	if count, sum := spentSeconds(t, recoveryReset); count-resetCount != 1 || sum-resetSum != 12 {
+		t.Errorf("a forgiven incident observed %d in %vs, want 1 in 12s", count-resetCount, sum-resetSum)
+	}
+	if count, _ := spentSeconds(t, recoveryStarted); count != startedCount {
+		t.Errorf("a started incident observed its budget, which only an end knows")
+	}
+
+	if len(lines) != 4 {
+		t.Fatalf("%d lines logged, want one per event: %v", len(lines), lines)
+	}
+	for at, want := range []struct {
+		event, cause string
+		used         float64
+	}{{"started", noWorkerTook.why, 6}, {"exhausted", storeKeptFailing.why, 21}, {"reset", "", 12}} {
+		line := lines[at]
+		if line["event"] != want.event || line["playback"] != playbackID || line["used_s"] != want.used || line["budget_s"] != RecoveryBudget.Seconds() {
+			t.Errorf("line %d is %v, want %s of %s that spent %vs of %vs", at, line, want.event, playbackID, want.used, RecoveryBudget.Seconds())
+		}
+		if got, _ := line["cause"].(string); got != want.cause {
+			t.Errorf("line %d names cause %q, want %q", at, got, want.cause)
+		}
+	}
+
+	recorder := httptest.NewRecorder()
+	metrics.Handler(Collectors(nil, Silence)...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	body := recorder.Body.String()
+	for _, name := range []string{"jellyscale_playback_recoveries_total", "jellyscale_playback_recovery_spent_seconds"} {
+		if !strings.Contains(body, name) {
+			t.Errorf("/metrics does not serve %s", name)
+		}
+	}
+	for _, forbidden := range []string{playbackID, "dynamic-value-7f3a9c2b"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("/metrics carries %q", forbidden)
+		}
 	}
 }

@@ -122,6 +122,37 @@ func (i incident) columns() incidentColumns {
 	return c
 }
 
+// recoveryEvent is what became of a playback's incident.
+type recoveryEvent string
+
+const (
+	recoveryStarted   recoveryEvent = "started"   // A refused ask began an incident.
+	recoveryExhausted recoveryEvent = "exhausted" // The budget was spent and the playback ended.
+	recoveryReset     recoveryEvent = "reset"     // Healthy playback forgave the incident.
+)
+
+// recordRecovery tells the operator what became of a playback's incident, in the
+// log and the counters: why it began or ended, and the budget it had spent, which
+// an end also measures. A reset has no cause.
+func (service *Service) recordRecovery(event recoveryEvent, playbackID string, why cause, used time.Duration) {
+	label := "none"
+	if event != recoveryReset {
+		label = causeLabel(why)
+	}
+	recoveries.WithLabelValues(string(event), label).Inc()
+	attrs := []any{"event", string(event), "playback", playbackID, "used_s", used.Seconds(), "budget_s", service.recovery().Seconds()}
+	switch event {
+	case recoveryStarted:
+		service.log().Warn("a playback's ask was refused; it waits and asks again within its recovery budget", append(attrs, "cause", why.why, "fix", why.fix)...)
+	case recoveryExhausted:
+		recoverySpent.WithLabelValues(string(event)).Observe(used.Seconds())
+		service.log().Warn("a playback's recovery budget is spent; it ends at the viewer's position", append(attrs, "cause", why.why, "fix", why.fix)...)
+	case recoveryReset:
+		recoverySpent.WithLabelValues(string(event)).Observe(used.Seconds())
+		service.log().Info("a playback played on healthily; its recovery budget is whole again", attrs...)
+	}
+}
+
 // recovery is the budget a playback's refused asks may spend.
 func (service *Service) recovery() time.Duration {
 	if service.Recovery > 0 {
@@ -149,14 +180,20 @@ type segmentAsk struct {
 // the budget spent ends the playback at the viewer's place, for why, after
 // beforeStop has said so.
 func (service *Service) waitOut(ctx context.Context, link Link, ask segmentAsk, why cause, beforeStop func()) error {
-	_, _, spent, err := service.charge(ctx, link.PlaybackID, min(time.Since(ask.begin), service.hold()), why == storeKeptFailing)
+	row, began, spent, err := service.charge(ctx, link.PlaybackID, min(time.Since(ask.begin), service.hold()), why == storeKeptFailing)
 	if err != nil {
 		// Nothing says what the viewer has waited, so the wait goes on: a playback is not ended on a guess.
 		slog.Warn("charging a refused ask to its playback's recovery failed", "playback", link.PlaybackID, "error", err)
 		return WaitAgain
 	}
+	if began {
+		service.recordRecovery(recoveryStarted, link.PlaybackID, why, row.used)
+	}
 	if spent {
-		return service.endWith(ctx, link, ConversionStopped, why, beforeStop)
+		return service.endWith(ctx, link, ConversionStopped, why, func() {
+			service.recordRecovery(recoveryExhausted, link.PlaybackID, why, row.used)
+			beforeStop()
+		})
 	}
 	select {
 	case <-ask.expired:

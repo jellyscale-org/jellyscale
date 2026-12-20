@@ -70,6 +70,9 @@ func (service *Service) Report(ctx context.Context, deviceID, playbackID string,
 		}
 	}
 	countReport(out)
+	if out.forgiven != nil {
+		service.recordRecovery(recoveryReset, playbackID, cause{}, *out.forgiven)
+	}
 	service.emitBehind(out.behind)
 	if out.ended != nil {
 		service.emitFallBehind(out.notice)
@@ -105,7 +108,8 @@ type reportOutcome struct {
 	behind    *behindNotice
 	endsSoon  Refusal
 	hold      *madeSample
-	sample    madeSample // What the report judged of a re-encode, for the operator's figures.
+	sample    madeSample     // What the report judged of a re-encode, for the operator's figures.
+	forgiven  *time.Duration // The budget an incident had spent, when this report forgave it.
 }
 
 // report is one of Report's short transactions. The device lock comes before
@@ -137,15 +141,18 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	var plan []byte
 	var spanBefore spanColumns
 	var behindWarned *time.Time
-	var held bool
+	var held, wasPaused bool
+	var reportedAt time.Time
+	var incidentBefore incidentColumns
 	err := tx.QueryRow(ctx, `SELECT profile_id::text, title_id::text, version_id::text, file_start_ms,
 			COALESCE(position_ms, file_start_ms), COALESCE(reported_position_ms, position_ms, file_start_ms),
 			length_ms, moved_at = started_at, `+liveAtSQL(4, 3)+`, $4::timestamptz, plan,
 			made_ms, made_at, recovery_ms, recovery_at, spent_ms, spent_at, behind_warned_at,
-			COALESCE(held_at > reported_at, false)
+			COALESCE(held_at > reported_at, false), reported_at, paused, incident_used_ms, incident_at, healthy_since
 		FROM playbacks WHERE id = $1::uuid AND device_id = $2::uuid FOR UPDATE`,
 		playbackID, deviceID, service.silenceMs(), clock).Scan(&move.ProfileID, &move.TitleID, &versionID, &fileStart, &lastMoved, &lastReported, &length, &neverMoved, &wasLive, &clock, &plan,
-		&spanBefore.madeMs, &spanBefore.madeAt, &spanBefore.recoveryMs, &spanBefore.recoveryAt, &spanBefore.spentMs, &spanBefore.spentAt, &behindWarned, &held)
+		&spanBefore.madeMs, &spanBefore.madeAt, &spanBefore.recoveryMs, &spanBefore.recoveryAt, &spanBefore.spentMs, &spanBefore.spentAt, &behindWarned, &held,
+		&reportedAt, &wasPaused, &incidentBefore.usedMs, &incidentBefore.at, &incidentBefore.healthy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.refusal = Ended
 		return out, nil
@@ -187,8 +194,12 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 
 	var sample madeSample
 	var nearing, fellBehind bool
+	incidentNow := incidentBefore.incident()
 	if wasLive {
-		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused, clock, spanBefore.span())
+		// A playback that waits out an incident is judged as a paused one: film that
+		// is not made while no machine answers is the incident's, and the budget, not
+		// the fall behind, says how long it is waited for.
+		sample, fellBehind = service.fallBehind(ctx, tx, plan, positionMs, lastReported, paused || incidentNow.open(clock, service.gap()), clock, spanBefore.span())
 		sample.held = held
 		switch {
 		case fellBehind && decision == joinCheck:
@@ -206,11 +217,23 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		out.behind = service.fallingBehind(ctx, tx, playbackID, sample, behindWarned)
 		nearing = sample.warns(behindWarned != nil)
 		out.sample = sample
+
+		spent := incidentNow.used
+		var forgiven bool
+		incidentNow, forgiven = incidentNow.reported(clock, reportInterval{
+			elapsed: clock.Sub(reportedAt),
+			advance: time.Duration(positionMs-lastReported) * time.Millisecond,
+			paused:  wasPaused || paused,
+		})
+		if forgiven {
+			out.forgiven = &spent
+		}
 	}
 
 	var live bool
 	var because string
 	written := sample.span.columns()
+	incidentWritten := incidentNow.columns()
 	// moved_at is taken at the row write, after the row lock: a move that
 	// waited for the row is newer than one another device made meanwhile.
 	err = tx.QueryRow(ctx, `UPDATE playbacks SET
@@ -225,6 +248,9 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 			recovery_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $12 ELSE recovery_at END,
 			spent_ms = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $13 ELSE spent_ms END,
 			spent_at = CASE WHEN `+liveAtSQL(9, 8)+` AND $6 THEN $14 ELSE spent_at END,
+			incident_used_ms = CASE WHEN `+liveAtSQL(9, 8)+` THEN $15::bigint ELSE incident_used_ms END,
+			incident_at = CASE WHEN `+liveAtSQL(9, 8)+` THEN $16::timestamptz ELSE incident_at END,
+			healthy_since = CASE WHEN `+liveAtSQL(9, 8)+` THEN $17::timestamptz ELSE healthy_since END,
 			ended_because = CASE WHEN `+liveAtSQL(9, 8)+` AND $7 THEN '`+string(ConversionStopped)+`'
 				WHEN `+liveAtSQL(9, 8)+` THEN NULL
 				WHEN ended_at IS NULL THEN 'silent' ELSE ended_because END,
@@ -234,7 +260,8 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 		WHERE id = $1::uuid
 		RETURNING ended_at IS NULL, COALESCE(ended_because, ''), moved_at`,
 		playbackID, positionMs, moved, written.madeMs, written.madeAt, sample.write, fellBehind, service.silenceMs(), clock, paused,
-		written.recoveryMs, written.recoveryAt, written.spentMs, written.spentAt).Scan(&live, &because, &move.At)
+		written.recoveryMs, written.recoveryAt, written.spentMs, written.spentAt,
+		incidentWritten.usedMs, incidentWritten.at, incidentWritten.healthy).Scan(&live, &because, &move.At)
 	if err != nil {
 		return out, err
 	}
