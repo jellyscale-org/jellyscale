@@ -661,6 +661,10 @@ func (service *Service) chooseAndStart(ctx context.Context, who Who, request Req
 			if _, err := service.advanceFallback(ctx, who, request, each); err != nil {
 				return candidate{}, Started{}, "", err
 			}
+		} else if each.refusal != "" && len(each.fallbacks) > 0 {
+			if _, err := service.advancePreparedSDR(ctx, who, request, each); err != nil {
+				return candidate{}, Started{}, "", err
+			}
 		}
 	}
 	if asked != nil {
@@ -687,14 +691,54 @@ func (service *Service) commitAsked(ctx context.Context, who *Who, request Reque
 		if err != nil || ok {
 			return started, delivery, ok, err
 		}
-		if asked.refusal != MachinesTooSlow || len(asked.fallbacks) == 0 {
+		if len(asked.fallbacks) == 0 || (ctx.Err() != nil && asked.refusal == MachinesBusy) {
 			return Started{}, "", false, nil
 		}
-		advanced, err := service.advanceFallback(ctx, *who, request, asked)
+		var advanced bool
+		if asked.refusal == MachinesTooSlow {
+			advanced, err = service.advanceFallback(ctx, *who, request, asked)
+		} else {
+			advanced, err = service.advancePreparedSDR(ctx, *who, request, asked)
+		}
 		if err != nil || !advanced {
 			return Started{}, "", false, err
 		}
 	}
+}
+
+// advancePreparedSDR checks for a ready whole prepared SDR rendition after a
+// non-MachinesTooSlow automatic HDR refusal (such as no worker running,
+// joining capacity, or busy cluster). It never starts a live or on-demand SDR
+// job, never emits machines-too-slow in how.why, and leaves each's refusal
+// untouched when no whole prepared SDR rendition is ready.
+func (service *Service) advancePreparedSDR(ctx context.Context, who Who, request Request, each *candidate) (bool, error) {
+	if each.conversion == nil || !each.conversion.made.HDRReencode() {
+		return false, nil
+	}
+	at := slices.IndexFunc(each.fallbacks, func(opt reencodeOption) bool { return !opt.target.hdr() })
+	if at < 0 {
+		each.fallbacks = nil
+		return false, nil
+	}
+	sdrOpt := each.fallbacks[at]
+	each.fallbacks = nil
+	failures, err := service.reencodeFailuresFor(ctx, who.DeviceID, request.Device, each.version.ID)
+	if err != nil {
+		return false, err
+	}
+	converted, err := service.reencodesWithFailures(ctx, request.Device, each.version, each.copy, each.picks,
+		sdrOpt.boxWidth, sdrOpt.boxHeight, request.MaxBitrate, false, sdrOpt.target, failures, false)
+	if err != nil || converted == nil || !converted.prepared {
+		return false, err
+	}
+	probe := *each
+	probe.refusal, probe.cause, probe.inputs, probe.conversion = "", cause{}, nil, converted
+	applyReencodeAudio(request, &probe)
+	if probe.refusal != "" {
+		return false, nil
+	}
+	*each = probe
+	return true, nil
 }
 
 // advanceFallback builds the next automatic re-encode option for each after

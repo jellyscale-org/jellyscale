@@ -21,14 +21,13 @@ type reencodeTarget struct {
 }
 
 // reencodeOption is one automatic re-encode choice with its cap box and fitted
-// output frame, ordered best-first for a device and film.
+// output size, ordered best-first for a device and film.
 type reencodeOption struct {
 	target    reencodeTarget
 	boxWidth  int
 	boxHeight int
 	width     int
 	height    int
-	level     int
 }
 
 var sdrTarget = reencodeTarget{codec: "h264", shown: "sdr"}
@@ -161,7 +160,7 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 					continue
 				}
 			}
-			width, height, level, fits := device.reencodeFrameFor(picture, capW, capH, codec, shown)
+			width, height, _, fits := device.reencodeFrameFor(picture, capW, capH, codec, shown)
 			if !fits {
 				continue
 			}
@@ -174,7 +173,6 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 				boxHeight: capH,
 				width:     width,
 				height:    height,
-				level:     level,
 			})
 		}
 		slices.SortStableFunc(options, func(left, right reencodeOption) int {
@@ -188,14 +186,13 @@ func automaticReencodeOptions(device Device, picture media.Picture, maxBitrate i
 			capW, capH, fitsCap = spec.CapBox(maxBitrate, convertedAudioBitrate)
 		}
 		if fitsCap {
-			if width, height, level, fits := device.reencodeFrameFor(picture, capW, capH, "h264", "sdr"); fits {
+			if width, height, _, fits := device.reencodeFrameFor(picture, capW, capH, "h264", "sdr"); fits {
 				options = append(options, reencodeOption{
 					target:    sdrTarget,
 					boxWidth:  capW,
 					boxHeight: capH,
 					width:     width,
 					height:    height,
-					level:     level,
 				})
 			}
 		}
@@ -361,7 +358,8 @@ func (service *Service) reencodesWithFailures(ctx context.Context, device Device
 		streamStartMs: start / ticksPerMs, reencoded: true,
 		boundedFallback: !target.hdr() && failures.withholdHDR && device.hasHDRReencode(*picture),
 		lengthMs:        made.LengthMs, estimated: estimated,
-		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID, prepared: prepared,
+		layout: spec.EncodedLayout(lengthTicks), firstKeyframe: start, why: []string{}, soundID: sound.ID,
+		prepared: prepared, preparedHash: option.preparedHash,
 		picture: PictureSent{Codec: target.codec, Width: width, Height: height, HDR: picture.HDR(), Shown: target.shown,
 			FilmCodec: picture.Codec, FilmWidth: picture.Width, FilmHeight: picture.Height}}
 	switch {
@@ -462,9 +460,10 @@ func soundWhy(why []string, silent bool, sound collection.Track, audioCopy strin
 // preparedOption is how a version's prepared rendition plays: a whole current one selected, an eligible but unready
 // one Play makes on demand while the viewer watches, or neither.
 type preparedOption struct {
-	whole    bool
-	onDemand spec.Spec
-	offered  bool
+	whole        bool
+	onDemand     spec.Spec
+	offered      bool
+	preparedHash string
 }
 
 // prepared puts the version's prepared rendition in place of the re-encode made, when the picture, source and
@@ -513,11 +512,12 @@ func (service *Service) prepared(ctx context.Context, device Device, version col
 	if asked.Hash() != rendition.Hash() {
 		return option, nil
 	}
-	selected, err := transcode.SelectPrepared(ctx, service.Pool, rendition.Hash())
+	option.preparedHash = rendition.Hash()
+	whole, err := transcode.PreparedWhole(ctx, service.Pool, rendition.Hash())
 	if err != nil {
 		return option, err
 	}
-	if selected {
+	if whole {
 		*made = rendition
 		option.whole = true
 		return option, nil

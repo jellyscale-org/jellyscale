@@ -121,23 +121,43 @@ func compact(id string) string { return strings.ReplaceAll(strings.ToLower(id), 
 func SelectPrepared(ctx context.Context, pool *pgxpool.Pool, hash string) (bool, error) {
 	kept := false
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
+		var err error
+		kept, err = SelectPreparedIn(ctx, tx, hash)
+		if err != nil || kept {
 			return err
 		}
-		err := tx.QueryRow(ctx, `UPDATE prepared_renditions SET kept_at = now()
-			WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+` RETURNING true`, hash).Scan(&kept)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE prepared_renditions
-			SET evicted_at = NULL, kept_at = now(), attempts = 0, error = NULL
-			WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash)
-		return err
+		return DemandPreparedIn(ctx, tx, hash)
 	})
 	return kept, err
+}
+
+// SelectPreparedIn checks inside tx whether the rendition of hash is made whole
+// in its current generation, refreshing kept_at under the spec's shared lock so
+// a concurrent sweep cannot evict it before the playback commits.
+func SelectPreparedIn(ctx context.Context, tx pgx.Tx, hash string) (bool, error) {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
+		return false, err
+	}
+	kept := false
+	err := tx.QueryRow(ctx, `UPDATE prepared_renditions SET kept_at = now()
+		WHERE spec_hash = $1 AND ready_at IS NOT NULL AND evicted_at IS NULL AND generation = `+currentGeneration("$1")+` RETURNING true`, hash).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return kept, err
+}
+
+// DemandPreparedIn clears a 30-day expiry or budget-eviction tombstone inside
+// tx on genuine Play demand so the preparer remakes the rendition on an idle
+// pass, leaving non-evicted rows untouched.
+func DemandPreparedIn(ctx context.Context, tx pgx.Tx, hash string) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", hash); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE prepared_renditions
+		SET evicted_at = NULL, kept_at = now(), attempts = 0, error = NULL
+		WHERE spec_hash = $1 AND evicted_at IS NOT NULL`, hash)
+	return err
 }
 
 // PreparedWhole says whether the rendition of the hash is still made whole in its spec's current generation: false

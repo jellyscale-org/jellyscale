@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"jellyscale/internal/spec"
 	"jellyscale/internal/testenv"
 	"jellyscale/internal/testenv/servertest"
 )
@@ -987,4 +988,160 @@ func TestAutomaticHDRDataCapsAndExpiredBoundedFallback(t *testing.T) {
 	wantRefused(t, "automatic Play after bounded SDR fallback failed", deploy.play(expiredCred, map[string]any{
 		"titleId": titleID, "device": bareFailed,
 	}), http.StatusUnprocessableEntity, "device-cannot-play", "choose-another")
+}
+
+// When a ready whole prepared SDR rendition exists, an HDR-capable device still
+// plays it without needing a worker whenever live 10-bit HDR admission is
+// refused for no-worker, joining, or busy cluster (without emitting
+// machines-too-slow in how.why), while explicit HDR picks stay strict and
+// unready/non-prepared titles keep 503 refusals truthful.
+func TestAutomaticHDRServesReadyPreparedSDROnNoWorkerJoiningAndBusy(t *testing.T) {
+	hevcDevice := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	sdrDevice := hlsHDRDevice(
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	type playAnswer struct {
+		converted
+		How struct {
+			Picture map[string]any `json:"picture"`
+			Why     []string       `json:"why"`
+		} `json:"how"`
+		Rendition map[string]any `json:"rendition"`
+	}
+	assertWholePreparedSDR := func(t *testing.T, deploy *rig, titleID string, device map[string]any, label string) {
+		t.Helper()
+		var got playAnswer
+		deploy.decode(deploy.play(deploy.credential, map[string]any{
+			"titleId": titleID, "device": device,
+		}), http.StatusCreated, &got)
+		if got.How.Picture["codec"] != "h264" || got.How.Picture["shown"] != "sdr" ||
+			got.How.Picture["rangePreservation"] != "range-conversion" ||
+			got.Rendition["id"] != "re-encoded-640x360" {
+			t.Errorf("%s: got picture=%v rendition=%v, want h264 sdr range-conversion re-encoded-640x360",
+				label, got.How.Picture, got.Rendition)
+		}
+		if !slices.Contains(got.How.Why, "standard-range") {
+			t.Errorf("%s: why=%v missing standard-range", label, got.How.Why)
+		}
+		if slices.Contains(got.How.Why, "machines-too-slow") {
+			t.Errorf("%s: why=%v must not include machines-too-slow on non-too-slow refusal", label, got.How.Why)
+		}
+		if deploy.count(`SELECT count(*) FROM playbacks WHERE id = $1::uuid AND COALESCE((plan->'streams'->'p'->'spec'->>'Prepared')::boolean, false)`, got.ID) != 1 {
+			t.Errorf("%s: playback did not select the ready prepared SDR rendition", label)
+		}
+		deploy.end(deploy.credential, got.ID)
+	}
+
+	// (a) No worker running + (b) joining worker: ready prepared SDR plays for
+	// both SDR-only and HDR-capable devices; explicit HDR pick still refuses 503.
+	deploy := started(t, map[string][]byte{
+		"Stored HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+	}, withOptions(rigOptions{workerCores: 8, maxProcs: 16, sweepEvery: 300 * time.Millisecond}), preparing)
+	deploy.waitForPrepared(1)
+	deploy.sql("UPDATE readings SET keyframes = NULL")
+	titleID := deploy.filmID("Stored HDR")
+	versionID := deploy.onlyVersion(titleID).ID
+
+	deploy.worker.Terminate()
+	deploy.waitForNoWorker()
+
+	assertWholePreparedSDR(t, deploy, titleID, sdrDevice, "no-worker SDR device")
+	assertWholePreparedSDR(t, deploy, titleID, hevcDevice, "no-worker HDR device")
+	wantRefused(t, "explicit HDR pick with no worker", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
+	}), http.StatusServiceUnavailable, "cannot-convert-now", "ask-operator")
+
+	// Insert a joining worker (cores = 0): HDR-capable device still serves the
+	// ready prepared SDR rendition rather than 503 machines-busy, while an
+	// explicit HDR pick stays 503 machines-busy.
+	deploy.sql(`INSERT INTO transcode_nodes (memory_budget, scratch_budget, id, roles, store, output_version)
+		VALUES (1099511627776, 1099511627776, 'joining', 'worker', '', $1)`, spec.OutputVersion)
+	assertWholePreparedSDR(t, deploy, titleID, sdrDevice, "joining SDR device")
+	assertWholePreparedSDR(t, deploy, titleID, hevcDevice, "joining HDR device")
+	wantRefused(t, "explicit HDR pick while joining", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "versionId": versionID, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
+	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+
+	// Once the ready prepared rendition is gone, joining refuses 503 machines-busy truthfully.
+	deploy.sql("DELETE FROM prepared_renditions")
+	wantRefused(t, "unprepared HDR device while joining", deploy.play(deploy.credential, map[string]any{
+		"titleId": titleID, "device": hevcDevice,
+	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+
+	// (c) Cluster busy (5-core worker with 1.4 cores occupied -> 3.6 free < 4.2 HEVC HDR):
+	// ready prepared SDR serves on HDR-capable device without machines-too-slow;
+	// explicit HDR pick and unprepared title still refuse 503 machines-busy.
+	busyPrep := started(t, map[string][]byte{
+		"Busy Prep HDR (2020).mp4": hdrFixture(t, testenv.HDRFilm{Base: "pq", Seconds: 4}),
+		"Busy Fill SDR (2020).mp4": clip(t, ".mp4", "navy", 720),
+	}, withOptions(rigOptions{workerCores: 5, maxProcs: 8, sweepEvery: 300 * time.Millisecond}), preparing)
+	busyPrep.waitForPrepared(1)
+	busyPrep.sql("UPDATE readings SET keyframes = NULL")
+	busyTitle := busyPrep.filmID("Busy Prep HDR")
+	busyVersion := busyPrep.onlyVersion(busyTitle).ID
+	fillTitle := busyPrep.filmID("Busy Fill SDR")
+
+	var occupying converted
+	busyPrep.decode(busyPrep.play(busyPrep.credential, map[string]any{
+		"titleId": fillTitle, "device": sdrDevice,
+	}), http.StatusCreated, &occupying)
+	busyPrep.sql(`UPDATE transcode_jobs SET state = 'running', lease_expires_at = now() + interval '1 minute' WHERE state IN ('queued','running','done') AND NOT prepare`)
+
+	assertWholePreparedSDR(t, busyPrep, busyTitle, hevcDevice, "busy-cluster HDR device with ready prepared SDR")
+	wantRefused(t, "explicit HDR pick on busy cluster", busyPrep.play(busyPrep.signIn(), map[string]any{
+		"titleId": busyTitle, "versionId": busyVersion, "renditionId": "re-encoded-hevc-hdr10-640x360", "device": hevcDevice,
+	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+
+	// Delete ready prepared row on busyTitle: now busy cluster refuses 503 machines-busy truthfully.
+	busyPrep.sql("DELETE FROM prepared_renditions")
+	wantRefused(t, "unprepared HDR device on busy cluster", busyPrep.play(busyPrep.signIn(), map[string]any{
+		"titleId": busyTitle, "device": hevcDevice,
+	}), http.StatusServiceUnavailable, "machines-busy", "retry")
+	busyPrep.end(busyPrep.credential, occupying.ID)
+}
+
+// On a multi-version HDR title where both versions have 20-day-old prepared SDR
+// renditions, falling back from 4K HDR (MachinesTooSlow) to a 4K prepared SDR
+// candidate that then loses ranking to 1080p HDR must NOT refresh the unplayed
+// 4K version's prepared_renditions.kept_at.
+func TestAbandonedPreparedSDRFallbackDoesNotRefreshKeptAt(t *testing.T) {
+	hevcDevice := hlsHDRDevice(
+		capVideo("hevc", []string{"main-10"}, 153, 1920, 1080, "hdr10"),
+		capVideo("h264", []string{"high"}, 52, 1920, 1080, "sdr"),
+	)
+	multi := started(t, map[string][]byte{
+		"Kept Dual (2020) - 4k.mp4": hdr4k(t, "pq", 2),
+	}, withOptions(rigOptions{workerCores: 4.3, maxProcs: 8, sweepEvery: 300 * time.Millisecond}), preparing)
+	multi.put("Kept Dual (2020) - 1080p.mp4", hdr1080(t, "navy", 2))
+	multi.rescan()
+	multi.waitForPrepared(2)
+
+	// Backdate both prepared SDR renditions by 20 days.
+	multi.sql("UPDATE prepared_renditions SET kept_at = now() - interval '20 days'")
+	multi.sql("UPDATE readings SET keyframes = NULL")
+
+	titleID := multi.filmID("Kept Dual")
+	v1080 := multi.versionOfHeight(titleID, 1080)
+
+	var got struct {
+		converted
+		VersionID string `json:"versionId"`
+		How       struct {
+			Picture map[string]any `json:"picture"`
+		} `json:"how"`
+	}
+	multi.decode(multi.play(multi.credential, map[string]any{
+		"titleId": titleID, "device": hevcDevice,
+	}), http.StatusCreated, &got)
+	if got.VersionID != v1080 || got.How.Picture["codec"] != "hevc" || got.How.Picture["shown"] != "hdr10" {
+		t.Fatalf("multi-version play = version %s picture %v, want 1080p version %s in hevc hdr10",
+			got.VersionID, got.How.Picture, v1080)
+	}
+	if refreshed := multi.count(`SELECT count(*) FROM prepared_renditions WHERE kept_at > now() - interval '19 days'`); refreshed != 0 {
+		t.Errorf("%d prepared SDR rendition(s) had kept_at refreshed even though live 1080p HDR won", refreshed)
+	}
+	multi.end(multi.credential, got.ID)
 }
