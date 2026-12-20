@@ -42,9 +42,6 @@ type Posix struct {
 	slots    chan struct{}
 	// pause waits out the time before a read is made again; a timer when nil.
 	pause func(ctx context.Context, wait time.Duration)
-	// beforeRangeRecheck, when non-nil, runs between ReadRanges preads and the
-	// post-read identity/ETag recheck.
-	beforeRangeRecheck func()
 }
 
 // NewPosix returns a Store of the folder at root.

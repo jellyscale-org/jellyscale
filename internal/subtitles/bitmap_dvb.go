@@ -46,6 +46,7 @@ type dvbCLUT struct {
 }
 
 type dvbDecoder struct {
+	decodeBudget
 	hasCompPage bool
 	compPageID  uint16
 	ancPageID   uint16
@@ -68,15 +69,16 @@ type dvbDecoder struct {
 }
 
 // decodeDVBPackets decodes ETSI EN 300 743 DVB subtitle packets.
-func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas) ([]DecodedCue, BitmapCanvas) {
+func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
 	canvas := fallbackCanvas
 	if canvas.Width <= 0 || canvas.Height <= 0 {
 		canvas = BitmapCanvas{Width: 720, Height: 576}
 	}
 	dec := &dvbDecoder{
-		canvas:  canvas,
-		cluts:   make(map[uint8]*dvbCLUT),
-		regions: make(map[uint8]*dvbRegion),
+		decodeBudget: budget,
+		canvas:       canvas,
+		cluts:        make(map[uint8]*dvbCLUT),
+		regions:      make(map[uint8]*dvbRegion),
 	}
 	if len(codecPrivate) >= 4 {
 		dec.hasCompPage = true
@@ -88,14 +90,19 @@ func decodeDVBPackets(contextPackets, windowPackets []library.ImagePacket, codec
 		dec.ancPageID = dec.compPageID
 	}
 
+	defer dec.warnDrops("dvb")
 	for _, pkt := range contextPackets {
-		dec.feedPacket(pkt, false)
+		if err := dec.feedPacket(pkt, false); err != nil {
+			return nil, BitmapCanvas{}, err
+		}
 	}
 	for _, pkt := range windowPackets {
-		dec.feedPacket(pkt, true)
+		if err := dec.feedPacket(pkt, true); err != nil {
+			return nil, BitmapCanvas{}, err
+		}
 	}
 	dec.finish(nextPtsMs, filmEndFileMs)
-	return dec.cues, dec.canvas
+	return dec.cues, dec.canvas, nil
 }
 
 func (d *dvbDecoder) acceptsPage(pageID uint16, segType byte) bool {
@@ -109,7 +116,7 @@ func (d *dvbDecoder) acceptsPage(pageID uint16, segType byte) bool {
 	return pageID == d.ancPageID && (segType == dvbSegCDS || segType == dvbSegODS)
 }
 
-func (d *dvbDecoder) feedPacket(pkt library.ImagePacket, emit bool) {
+func (d *dvbDecoder) feedPacket(pkt library.ImagePacket, emit bool) error {
 	b := pkt.Data
 	if len(b) >= 2 && b[0] == 0x20 && b[1] == 0x00 {
 		b = b[2:]
@@ -147,15 +154,18 @@ func (d *dvbDecoder) feedPacket(pkt library.ImagePacket, emit bool) {
 			d.parseODS(payload)
 		case dvbSegEDS:
 			if d.hasPCS {
-				d.commitDisplaySet(pkt.PtsMs, pkt.DurationMs, emit)
 				d.hasPCS = false
+				if err := d.commitDisplaySet(pkt.PtsMs, pkt.DurationMs, emit); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	if d.hasPCS {
-		d.commitDisplaySet(pkt.PtsMs, pkt.DurationMs, emit)
 		d.hasPCS = false
+		return d.commitDisplaySet(pkt.PtsMs, pkt.DurationMs, emit)
 	}
+	return nil
 }
 
 func (d *dvbDecoder) parseDDS(p []byte) {
@@ -222,6 +232,7 @@ func (d *dvbDecoder) parseRCS(p []byte) {
 	bg2 := (p[9] >> 2) & 0x03
 
 	if !validBitmapDims(w, h) {
+		d.dropped++
 		d.dropRegion(regID)
 		return
 	}
@@ -230,6 +241,7 @@ func (d *dvbDecoder) parseRCS(p []byte) {
 	switch {
 	case reg == nil:
 		if len(d.regions) >= maxDVBLiveRegions || d.liveBytes+pixLen > maxDVBDecoderBytes {
+			d.dropped++
 			return
 		}
 		reg = &dvbRegion{
@@ -242,6 +254,7 @@ func (d *dvbDecoder) parseRCS(p []byte) {
 		d.liveBytes += pixLen
 	case reg.w != w || reg.h != h:
 		if d.liveBytes-len(reg.pix)+pixLen > maxDVBDecoderBytes {
+			d.dropped++
 			d.dropRegion(regID)
 			return
 		}
@@ -682,7 +695,7 @@ func drawDVBField(reg *dvbRegion, startX, startY int, data []byte, nonModifying 
 	}
 }
 
-func (d *dvbDecoder) commitDisplaySet(ptsMs, durMs int64, emit bool) {
+func (d *dvbDecoder) commitDisplaySet(ptsMs, durMs int64, emit bool) error {
 	if d.openCue != nil {
 		if d.openEmit {
 			endMs := ptsMs
@@ -700,7 +713,7 @@ func (d *dvbDecoder) commitDisplaySet(ptsMs, durMs int64, emit bool) {
 	}
 
 	if !emit || len(d.pageRegions) == 0 {
-		return
+		return nil
 	}
 	var decoded []DecodedObject
 	for _, pr := range d.pageRegions {
@@ -733,12 +746,16 @@ func (d *dvbDecoder) commitDisplaySet(ptsMs, durMs int64, emit bool) {
 			Rect:    image.Rect(0, 0, reg.w, reg.h),
 			Palette: pal,
 		}
-		if cropped, ok := cropTransparent(d.winX+pr.x, d.winY+pr.y, img, d.canvas); ok {
+		cropped, err := d.cropTransparent(d.winX+pr.x, d.winY+pr.y, img, d.canvas)
+		if err != nil {
+			return err
+		}
+		if cropped.Image != nil {
 			decoded = append(decoded, cropped)
 		}
 	}
 	if len(decoded) == 0 {
-		return
+		return nil
 	}
 	var maxEnd int64
 	if durMs > 0 {
@@ -752,6 +769,7 @@ func (d *dvbDecoder) commitDisplaySet(ptsMs, durMs int64, emit bool) {
 	}
 	d.openMaxEndMs = maxEnd
 	d.openEmit = true
+	return nil
 }
 
 func (d *dvbDecoder) finish(nextPtsMs, filmEndFileMs int64) {

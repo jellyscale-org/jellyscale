@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
-	"log/slog"
 	"strconv"
 	"strings"
 
@@ -94,28 +93,32 @@ func parseVobSubCodecPrivate(codecPrivate []byte, fallback BitmapCanvas) (Bitmap
 // decodeVobSubPackets decodes Matroska S_VOBSUB SPU packets using CodecPrivate
 // palette/size, DCSQ control commands, interlaced 2-bit RLE, BlockDuration
 // fallback, and tight transparent cropping.
-func decodeVobSubPackets(packets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, log *slog.Logger) ([]DecodedCue, BitmapCanvas) {
+func decodeVobSubPackets(packets []library.ImagePacket, codecPrivate []byte, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
 	canvas, pal16 := parseVobSubCodecPrivate(codecPrivate, fallbackCanvas)
 	if len(packets) == 0 {
-		return nil, canvas
+		return nil, canvas, nil
 	}
-	cues := make([]DecodedCue, 0, len(packets))
+	var cues []DecodedCue
 	for i, pkt := range packets {
 		next := nextPtsMs
 		if i+1 < len(packets) {
 			next = packets[i+1].PtsMs
 		}
-		if cue, ok := decodeVobSubPacket(pkt, pal16, canvas, next, filmEndFileMs, log); ok {
+		cue, err := decodeVobSubPacket(pkt, pal16, canvas, next, filmEndFileMs, &budget)
+		if err != nil {
+			return nil, BitmapCanvas{}, err
+		}
+		if len(cue.Objects) > 0 {
 			cues = append(cues, cue)
 		}
 	}
-	return cues, canvas
+	return cues, canvas, nil
 }
 
-func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas BitmapCanvas, nextPtsMs, filmEndFileMs int64, log *slog.Logger) (DecodedCue, bool) {
+func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas BitmapCanvas, nextPtsMs, filmEndFileMs int64, budget *decodeBudget) (DecodedCue, error) {
 	data := pkt.Data
 	if len(data) < 4 {
-		return DecodedCue{}, false
+		return DecodedCue{}, nil
 	}
 	spuSize := int(binary.BigEndian.Uint16(data[0:2]))
 	ctrlOff := int(binary.BigEndian.Uint16(data[2:4]))
@@ -123,7 +126,7 @@ func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas B
 		data = data[:spuSize]
 	}
 	if ctrlOff < 4 || ctrlOff+4 > len(data) {
-		return DecodedCue{}, false
+		return DecodedCue{}, nil
 	}
 
 	var (
@@ -237,12 +240,12 @@ func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas B
 	}
 
 	if !hasArea || !hasFields {
-		return DecodedCue{}, false
+		return DecodedCue{}, nil
 	}
 	w := x2 - x1 + 1
 	h := y2 - y1 + 1
 	if !validBitmapDims(w, h) {
-		return DecodedCue{}, false
+		return DecodedCue{}, nil
 	}
 
 	pal4 := make(color.Palette, 4)
@@ -265,13 +268,13 @@ func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas B
 		Rect:    image.Rect(0, 0, w, h),
 		Palette: pal4,
 	}
-	cropped, ok := cropTransparent(x1, y1, img, canvas)
-	if !ok {
-		return DecodedCue{}, false
+	cropped, err := budget.cropTransparent(x1, y1, img, canvas)
+	if err != nil || cropped.Image == nil {
+		return DecodedCue{}, err
 	}
 
-	if startDelayMs > maxVobSubStartDelayMs && log != nil {
-		log.Warn("vobsub start delay exceeds window lookback", "ptsMs", pkt.PtsMs, "startDelayMs", startDelayMs, "maxStartDelayMs", maxVobSubStartDelayMs)
+	if startDelayMs > maxVobSubStartDelayMs && budget.logger != nil {
+		budget.logger.Warn("vobsub start delay exceeds window lookback", "ptsMs", pkt.PtsMs, "startDelayMs", startDelayMs, "maxStartDelayMs", maxVobSubStartDelayMs)
 	}
 	startMs := pkt.PtsMs + startDelayMs
 	var endMs int64
@@ -288,7 +291,7 @@ func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas B
 		endMs = startMs + defaultMaxCueDurationMs
 	}
 	if endMs <= startMs {
-		return DecodedCue{}, false
+		return DecodedCue{}, nil
 	}
 
 	return DecodedCue{
@@ -296,7 +299,7 @@ func decodeVobSubPacket(pkt library.ImagePacket, pal16 [16]color.NRGBA, canvas B
 		EndMs:   endMs,
 		Forced:  forced,
 		Objects: []DecodedObject{cropped},
-	}, true
+	}, nil
 }
 
 type nibbleReader struct {

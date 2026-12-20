@@ -243,7 +243,8 @@ func (t ImageTrack) ReadImageWindow(ctx context.Context, s store.Store, object s
 		return ImagePacketWindow{NextPtsMs: nextPts}, nil
 	}
 
-	packets, err := t.readPointsRange(ctx, s, object, t.Points[lo:hi])
+	budget := windowReadBudget(mkvMaxWindowReadBytes)
+	packets, err := t.readPointsRange(ctx, s, object, t.Points[lo:hi], &budget)
 	if err != nil {
 		return ImagePacketWindow{}, err
 	}
@@ -253,7 +254,7 @@ func (t ImageTrack) ReadImageWindow(ctx context.Context, s store.Store, object s
 	var ctxPackets []ImagePacket
 	if lo > 0 && (t.Codec == "pgs" || t.Codec == "dvb") {
 		if _, starts := t.classify(packetBlock{prefix: packets[0].Data, duration: packets[0].DurationMs * ticksPerMs}, 0); !starts {
-			ctxPackets, err = t.readLookbackContext(ctx, s, object, lo)
+			ctxPackets, err = t.readLookbackContext(ctx, s, object, lo, &budget)
 			if err != nil {
 				return ImagePacketWindow{}, err
 			}
@@ -279,7 +280,7 @@ func (t ImageTrack) StartsDisplaySet(pkt ImagePacket) bool {
 // order. If no epoch start is found within MaxImageLookbackPackets while earlier
 // packets still precede the bound, it returns ErrLookbackLimit rather than
 // silently dropping leading objects.
-func (t ImageTrack) readLookbackContext(ctx context.Context, s store.Store, object store.Object, lo int) ([]ImagePacket, error) {
+func (t ImageTrack) readLookbackContext(ctx context.Context, s store.Store, object store.Object, lo int, budget *windowReadBudget) ([]ImagePacket, error) {
 	first := max(0, lo-MaxImageLookbackPackets)
 	// Walk backward one small batch at a time starting from the immediate predecessor.
 	// Most PGS/DVB continuations reference only 1-2 preceding display sets.
@@ -287,7 +288,7 @@ func (t ImageTrack) readLookbackContext(ctx context.Context, s store.Store, obje
 	var collected []ImagePacket
 	for cur := lo; cur > first; {
 		batchLo := max(first, cur-step)
-		batch, err := t.readPointsRange(ctx, s, object, t.Points[batchLo:cur])
+		batch, err := t.readPointsRange(ctx, s, object, t.Points[batchLo:cur], budget)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +309,7 @@ func (t ImageTrack) readLookbackContext(ctx context.Context, s store.Store, obje
 
 // readPointsRange reads and decodes the exact Matroska blocks for points using
 // at most two coalesced, ETag-pinned ranged-read passes.
-func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object store.Object, points [][4]int64) ([]ImagePacket, error) {
+func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object store.Object, points [][4]int64, budget *windowReadBudget) ([]ImagePacket, error) {
 	if len(points) == 0 {
 		return nil, nil
 	}
@@ -348,12 +349,7 @@ func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object s
 		}
 	}
 
-	plannedPass1 := joinMKVRanges(want)
-	pass1Bytes := plannedRangeBytes(plannedPass1)
-	if pass1Bytes > mkvMaxWindowReadBytes {
-		return nil, fmt.Errorf("%w: window pass 1 requires %d bytes (limit %d)", ErrBlockTooLarge, pass1Bytes, mkvMaxWindowReadBytes)
-	}
-	pass1, err := readMKVRanges(ctx, s, object.Key, object.ETag, plannedPass1)
+	pass1, err := budget.read(ctx, s, object, want)
 	if err != nil {
 		return nil, err
 	}
@@ -410,12 +406,7 @@ func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object s
 
 	var pass2 []mkvRangeData
 	if len(pass2Want) > 0 {
-		plannedPass2 := joinMKVRanges(pass2Want)
-		totalBytes := pass1Bytes + plannedRangeBytes(plannedPass2)
-		if totalBytes > mkvMaxWindowReadBytes {
-			return nil, fmt.Errorf("%w: window requires %d bytes (limit %d)", ErrBlockTooLarge, totalBytes, mkvMaxWindowReadBytes)
-		}
-		pass2, err = readMKVRanges(ctx, s, object.Key, object.ETag, plannedPass2)
+		pass2, err = budget.read(ctx, s, object, pass2Want)
 		if err != nil {
 			return nil, err
 		}
@@ -443,6 +434,19 @@ func (t ImageTrack) readPointsRange(ctx context.Context, s store.Store, object s
 		out[i] = pkt
 	}
 	return out, nil
+}
+
+// Both block passes and every lookback batch draw from one window allowance.
+type windowReadBudget int64
+
+func (b *windowReadBudget) read(ctx context.Context, s store.Store, object store.Object, want []store.ByteRange) ([]mkvRangeData, error) {
+	planned := joinMKVRanges(want)
+	size := plannedRangeBytes(planned)
+	if size > int64(*b) {
+		return nil, fmt.Errorf("%w: window needs %d bytes with %d remaining", ErrBlockTooLarge, size, *b)
+	}
+	*b -= windowReadBudget(size)
+	return readMKVRanges(ctx, s, object.Key, object.ETag, planned)
 }
 
 func plannedRangeBytes(planned []store.ByteRange) int64 {

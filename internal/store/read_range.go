@@ -38,7 +38,11 @@ func (location *Posix) ReadRange(ctx context.Context, key string, from, length i
 // 8 concurrent reads), and rechecks the file's identity and version before
 // returning, so reading hundreds or thousands of sparse ranges avoids repeated
 // open/close cycles while still catching concurrent modification or replacement.
-func (location *Posix) ReadRanges(ctx context.Context, key string, ranges []ByteRange, version string) (results [][]byte, err error) {
+func (location *Posix) ReadRanges(ctx context.Context, key string, ranges []ByteRange, version string) ([][]byte, error) {
+	return location.readRanges(ctx, key, ranges, version, (*os.File).Stat)
+}
+
+func (location *Posix) readRanges(ctx context.Context, key string, ranges []ByteRange, version string, stat func(*os.File) (os.FileInfo, error)) (results [][]byte, err error) {
 	defer func() { countRequest(location.Name, "get", err) }()
 	if !validKey(key) {
 		return nil, location.fail(location.badKey())
@@ -101,15 +105,11 @@ func (location *Posix) ReadRanges(ctx context.Context, key string, ranges []Byte
 		return nil, err
 	}
 
-	if location.beforeRangeRecheck != nil {
-		location.beforeRangeRecheck()
-	}
-
 	// Recheck both the open descriptor (in-place overwrite) and the path
 	// (atomic replacement or removal) against the version observed at open.
 	wantETag := opened.object.ETag
 	_, err = readRoot(ctx, location, func(root *os.Root) (struct{}, error) {
-		currentFD, statErr := opened.file.Stat()
+		currentFD, statErr := stat(opened.file)
 		if statErr != nil {
 			return struct{}{}, statErr
 		}

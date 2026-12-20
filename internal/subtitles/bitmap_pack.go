@@ -25,16 +25,16 @@ import (
 var ErrStoredImagesUnavailable = errors.New("stored image tracks are not available")
 
 // ImageTrackOptions configures shared image subtitle decoding. Zero values use
-// production defaults (cue clock starts at 0, discard logger, and reading
-// already-stored image track assets without running ffmpeg in-process).
+// production defaults. The cue clock starts at 0 and extraction reads existing
+// image track assets without running ffmpeg in-process.
 type ImageTrackOptions struct {
 	// FileStartMs is subtracted from file-clock packet timestamps so decoded
 	// cues are emitted on the cue clock (0 = fileStartMs).
 	FileStartMs int64
 	// LengthMs is the film's length in milliseconds on the cue clock.
 	LengthMs int64
-	// Logger receives extraction warnings (for example, VobSub start delays
-	// exceeding the window lookback).
+	// Logger receives decoder warnings. When nil, live-state drops are
+	// reported to the default logger.
 	Logger *slog.Logger
 	// EnsureImages coordinates populating ImageKey assets via the cluster's
 	// images job when a cue-less film's stored track is not yet in assets.
@@ -190,7 +190,13 @@ func canonicalImageCodec(codec string) string {
 
 // DecodeWindow decodes every cue whose start lies in [startMs, endMs) on the
 // cue clock (0 = fileStartMs). When endMs <= 0, decodes through the end of the track.
+// More than MaxWindowDecodedBytes of cropped pixels returns ErrDecodedBudgetExceeded
+// and no cues.
 func (r *ImageTrackReader) DecodeWindow(ctx context.Context, startMs, endMs int64) (DecodedWindow, error) {
+	return r.decode(ctx, startMs, endMs, MaxWindowDecodedBytes)
+}
+
+func (r *ImageTrackReader) decode(ctx context.Context, startMs, endMs int64, limit int) (DecodedWindow, error) {
 	fileWinStart := int64(0)
 	if startMs > 0 {
 		fileWinStart = startMs + r.fileStartMs
@@ -221,19 +227,23 @@ func (r *ImageTrackReader) DecodeWindow(ctx context.Context, startMs, endMs int6
 		return DecodedWindow{}, err
 	}
 
+	budget := decodeBudget{remaining: limit, logger: r.logger}
 	var rawCues []DecodedCue
 	var canvas BitmapCanvas
 	switch r.track.Codec {
 	case "pgs":
-		rawCues, canvas = decodePGSPackets(pktWin.Context, pktWin.Packets, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas)
+		rawCues, canvas, err = decodePGSPackets(pktWin.Context, pktWin.Packets, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
 	case "vobsub":
-		rawCues, canvas = decodeVobSubPackets(pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, r.logger)
+		rawCues, canvas, err = decodeVobSubPackets(pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
 	case "dvb":
-		rawCues, canvas = decodeDVBPackets(pktWin.Context, pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas)
+		rawCues, canvas, err = decodeDVBPackets(pktWin.Context, pktWin.Packets, r.track.CodecPrivate, pktWin.NextPtsMs, filmEndFileMs, r.fallbackCanvas, budget)
 	default:
 		return DecodedWindow{}, fmt.Errorf("%w: unsupported image subtitle codec %q", library.ErrUnknownPicture, r.track.Codec)
 	}
 
+	if err != nil {
+		return DecodedWindow{}, err
+	}
 	if canvas.Width <= 0 || canvas.Height <= 0 {
 		canvas = defaultCanvasForCodec(r.track.Codec)
 	}
@@ -246,8 +256,10 @@ func (r *ImageTrackReader) DecodeWindow(ctx context.Context, startMs, endMs int6
 }
 
 // DecodeAll decodes every cue of the track on the cue clock (0 = fileStartMs).
+// More than MaxTrackDecodedBytes of cropped pixels returns ErrDecodedBudgetExceeded
+// and no cues.
 func (r *ImageTrackReader) DecodeAll(ctx context.Context) (DecodedWindow, error) {
-	return r.DecodeWindow(ctx, 0, 0)
+	return r.decode(ctx, 0, 0, MaxTrackDecodedBytes)
 }
 
 // DecodeImageTrack opens streamIndex and decodes cues in [startMs, endMs) on
@@ -256,6 +268,9 @@ func DecodeImageTrack(ctx context.Context, films, assets store.Store, src media.
 	reader, err := OpenImageTrack(ctx, films, assets, src, cues, streamIndex, opts)
 	if err != nil {
 		return DecodedWindow{}, err
+	}
+	if startMs == 0 && endMs <= 0 {
+		return reader.DecodeAll(ctx)
 	}
 	return reader.DecodeWindow(ctx, startMs, endMs)
 }

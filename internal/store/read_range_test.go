@@ -118,13 +118,14 @@ func TestPosixReadRangesRecheckDetectsConcurrentReplacementAndOverwrite(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		st.beforeRangeRecheck = func() {
+		stat := func(file *os.File) (os.FileInfo, error) {
 			// Replace via atomic Put (new inode + new content).
 			if err := st.Put(ctx, key, bytes.NewReader(bytes.Repeat([]byte("B"), 4096))); err != nil {
-				t.Errorf("concurrent Put: %v", err)
+				return nil, err
 			}
+			return file.Stat()
 		}
-		if _, err := st.ReadRanges(ctx, key, []ByteRange{{0, 16}, {1024, 16}}, obj.ETag); !errors.Is(err, ErrChanged) {
+		if _, err := st.readRanges(ctx, key, []ByteRange{{0, 16}, {1024, 16}}, obj.ETag, stat); !errors.Is(err, ErrChanged) {
 			t.Fatalf("atomic replacement after preads err = %v, want ErrChanged", err)
 		}
 	})
@@ -141,25 +142,24 @@ func TestPosixReadRangesRecheckDetectsConcurrentReplacementAndOverwrite(t *testi
 			t.Fatal(err)
 		}
 		fullPath := filepath.Join(dir, key)
-		st.beforeRangeRecheck = func() {
+		stat := func(file *os.File) (os.FileInfo, error) {
 			// Overwrite the same inode in place and advance mtime so ETag changes deterministically.
 			f, err := os.OpenFile(fullPath, os.O_WRONLY, 0)
 			if err != nil {
-				t.Errorf("open for in-place overwrite: %v", err)
-				return
+				return nil, err
 			}
 			_, werr := f.WriteAt([]byte("ZZZZ"), 0)
 			cerr := f.Close()
 			if werr != nil || cerr != nil {
-				t.Errorf("in-place overwrite: %v / %v", werr, cerr)
-				return
+				return nil, errors.Join(werr, cerr)
 			}
 			later := time.Now().Add(2 * time.Second)
 			if err := os.Chtimes(fullPath, later, later); err != nil {
-				t.Errorf("chtimes: %v", err)
+				return nil, err
 			}
+			return file.Stat()
 		}
-		if _, err := st.ReadRanges(ctx, key, []ByteRange{{0, 16}, {1024, 16}}, obj.ETag); !errors.Is(err, ErrChanged) {
+		if _, err := st.readRanges(ctx, key, []ByteRange{{0, 16}, {1024, 16}}, obj.ETag, stat); !errors.Is(err, ErrChanged) {
 			t.Fatalf("in-place overwrite after preads err = %v, want ErrChanged", err)
 		}
 	})

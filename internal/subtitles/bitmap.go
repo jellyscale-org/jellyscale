@@ -1,8 +1,10 @@
 package subtitles
 
 import (
+	"errors"
 	"image"
 	"image/color"
+	"log/slog"
 	"math"
 	"strconv"
 
@@ -17,6 +19,14 @@ const (
 	// protect workers against malformed pixel-bomb streams.
 	MaxBitmapSide = 4096
 	MaxBitmapArea = 2_073_600 // 1920 * 1080
+
+	// MaxWindowDecodedBytes and MaxTrackDecodedBytes cap cropped pixel output.
+	// Allow headroom over dense five-minute windows (~2–16 MiB) and a 2.7-hour
+	// 4K PGS track (~64 MiB). Four subtitle slots can thus hold 256 or 512 MiB
+	// of pixels out of the worker's shared 800 MiB reserve. Decoder state,
+	// packets, palettes and other slotted jobs also draw on that reserve.
+	MaxWindowDecodedBytes = 64 << 20
+	MaxTrackDecodedBytes  = 128 << 20
 
 	// defaultMaxCueDurationMs caps an unterminated trailing cue when the film's
 	// length is unknown and no clearing display set follows.
@@ -122,17 +132,38 @@ func validBitmapDims(w, h int) bool {
 	return w > 0 && h > 0 && w <= MaxBitmapSide && h <= MaxBitmapSide && int64(w)*int64(h) <= MaxBitmapArea
 }
 
+// ErrDecodedBudgetExceeded means the entire decode was discarded because
+// its cropped pixel buffers would exceed the per-call limit.
+var ErrDecodedBudgetExceeded = errors.New("decoded subtitle pixels exceed byte budget")
+
+type decodeBudget struct {
+	remaining int
+	dropped   int
+	logger    *slog.Logger
+}
+
+func (b *decodeBudget) warnDrops(codec string) {
+	if b.dropped == 0 {
+		return
+	}
+	log := b.logger
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Warn("subtitle decoder dropped objects exceeding live state limits", "codec", codec, "dropped", b.dropped)
+}
+
 // cropTransparent clamps an object to canvas (when canvas dimensions are > 0),
 // trims fully transparent borders, and compacts its palette into a canonical
-// 8-bit indexed color.NRGBA palette. Returns ok=false if no visible pixel remains.
-func cropTransparent(x, y int, src *image.Paletted, canvas BitmapCanvas) (DecodedObject, bool) {
+// 8-bit indexed color.NRGBA palette. Returns a nil image if no visible pixel remains.
+func (b *decodeBudget) cropTransparent(x, y int, src *image.Paletted, canvas BitmapCanvas) (DecodedObject, error) {
 	if src == nil || len(src.Palette) == 0 {
-		return DecodedObject{}, false
+		return DecodedObject{}, nil
 	}
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
 	if w <= 0 || h <= 0 {
-		return DecodedObject{}, false
+		return DecodedObject{}, nil
 	}
 
 	// Clamp source region to canvas bounds when canvas is known.
@@ -151,7 +182,7 @@ func cropTransparent(x, y int, src *image.Paletted, canvas BitmapCanvas) (Decode
 			maxY = canvas.Height - y
 		}
 		if minX >= maxX || minY >= maxY {
-			return DecodedObject{}, false
+			return DecodedObject{}, nil
 		}
 	}
 
@@ -189,10 +220,17 @@ func cropTransparent(x, y int, src *image.Paletted, canvas BitmapCanvas) (Decode
 		}
 	}
 	if bottom < top || right < left {
-		return DecodedObject{}, false
+		return DecodedObject{}, nil
 	}
 
 	cw, ch := right-left+1, bottom-top+1
+	// A palette index takes one byte. Charge every reference, including
+	// repeated compositions and palette-only updates, before allocating.
+	if cw*ch > b.remaining {
+		return DecodedObject{}, ErrDecodedBudgetExceeded
+	}
+	b.remaining -= cw * ch
+
 	// Collect distinct colors used in the cropped rectangle, placing any
 	// transparent pixel at index 0, then semi-transparent, then opaque colors
 	// so PNG tRNS chunks stay minimal.
@@ -254,7 +292,7 @@ func cropTransparent(x, y int, src *image.Paletted, canvas BitmapCanvas) (Decode
 		X:     x + left,
 		Y:     y + top,
 		Image: dst,
-	}, true
+	}, nil
 }
 
 // ycbcrToNRGBA converts limited-range YCbCr (BT.709 for HD, BT.601 for SD) +

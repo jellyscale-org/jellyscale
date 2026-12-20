@@ -402,7 +402,10 @@ func verifyBitmapManifestAndPacks(t *testing.T, rawManifest []byte, packs map[in
 				t.Fatalf("cue %d object %d reads %d+%d of a %d-byte pack", index, pos, obj.Off, obj.Len, len(pack))
 			}
 			pngBytes := pack[obj.Off : obj.Off+obj.Len]
-			if len(pngBytes) < 26 || pngBytes[24] != 8 || pngBytes[25] != 3 {
+			if len(pngBytes) < 26 {
+				t.Fatalf("cue %d object %d has truncated PNG header (%d bytes)", index, pos, len(pngBytes))
+			}
+			if pngBytes[24] != 8 || pngBytes[25] != 3 {
 				t.Errorf("cue %d object %d PNG header bitDepth=%d colorType=%d, want 8 and 3", index, pos, pngBytes[24], pngBytes[25])
 			}
 			cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))

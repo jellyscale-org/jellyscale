@@ -41,6 +41,7 @@ type pgsObject struct {
 }
 
 type pgsDecoder struct {
+	decodeBudget
 	canvas    BitmapCanvas
 	palettes  map[uint8]color.Palette
 	objects   map[uint16]*pgsObject
@@ -69,27 +70,33 @@ func (d *pgsDecoder) dropObject(id uint16) {
 // decodePGSPackets decodes Matroska (or .sup) PGS packets in a window.
 // contextPackets warm the decoder's epoch state without emitting cues.
 // nextPtsMs is the timestamp of the next display set after windowPackets (-1 if none).
-func decodePGSPackets(contextPackets, windowPackets []library.ImagePacket, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas) ([]DecodedCue, BitmapCanvas) {
+func decodePGSPackets(contextPackets, windowPackets []library.ImagePacket, nextPtsMs, filmEndFileMs int64, fallbackCanvas BitmapCanvas, budget decodeBudget) ([]DecodedCue, BitmapCanvas, error) {
 	dec := &pgsDecoder{
+		decodeBudget: budget,
 		palettes:     make(map[uint8]color.Palette),
 		objects:      make(map[uint16]*pgsObject),
 		defaultTrack: fallbackCanvas,
 	}
+	defer dec.warnDrops("pgs")
 	for _, pkt := range contextPackets {
-		dec.feedPacket(pkt, false)
+		if err := dec.feedPacket(pkt, false); err != nil {
+			return nil, BitmapCanvas{}, err
+		}
 	}
 	for _, pkt := range windowPackets {
-		dec.feedPacket(pkt, true)
+		if err := dec.feedPacket(pkt, true); err != nil {
+			return nil, BitmapCanvas{}, err
+		}
 	}
 	dec.finish(nextPtsMs, filmEndFileMs)
 	canvas := dec.canvas
 	if canvas.Width <= 0 || canvas.Height <= 0 {
 		canvas = fallbackCanvas
 	}
-	return dec.cues, canvas
+	return dec.cues, canvas, nil
 }
 
-func (d *pgsDecoder) feedPacket(pkt library.ImagePacket, emit bool) {
+func (d *pgsDecoder) feedPacket(pkt library.ImagePacket, emit bool) error {
 	d.hasPCS = false
 	d.palUpdateOnly = false
 	d.comp = nil
@@ -119,16 +126,19 @@ func (d *pgsDecoder) feedPacket(pkt library.ImagePacket, emit bool) {
 			// Window rectangles are informational; object positions are canvas-relative.
 		case pgsSegEND:
 			if d.hasPCS {
-				d.commitDisplaySet(pkt.PtsMs, emit)
 				d.hasPCS = false
+				if err := d.commitDisplaySet(pkt.PtsMs, emit); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	// Handle Matroska blocks that omit trailing 0x80 END segment.
 	if d.hasPCS {
-		d.commitDisplaySet(pkt.PtsMs, emit)
 		d.hasPCS = false
+		return d.commitDisplaySet(pkt.PtsMs, emit)
 	}
+	return nil
 }
 
 func isPGSSegment(t byte) bool {
@@ -232,15 +242,21 @@ func (d *pgsDecoder) parseODS(p []byte) {
 		w := int(binary.BigEndian.Uint16(p[7:9]))
 		h := int(binary.BigEndian.Uint16(p[9:11]))
 		d.dropObject(objID)
-		if !validBitmapDims(w, h) || dataLen < 4 || dataLen > maxPGSObjectBytes {
+		if dataLen < 4 {
+			return
+		}
+		if !validBitmapDims(w, h) || dataLen > maxPGSObjectBytes {
+			d.dropped++
 			return
 		}
 		if len(d.objects) >= maxPGSLiveObjects {
+			d.dropped++
 			return
 		}
 		rleExpected := dataLen - 4
 		chunk := p[11:]
 		if len(chunk) > maxPGSObjectBytes || d.liveBytes+len(chunk) > maxPGSDecoderBytes {
+			d.dropped++
 			return
 		}
 		// Allocate only the bytes actually received; grow incrementally on
@@ -262,6 +278,7 @@ func (d *pgsDecoder) parseODS(p []byte) {
 		}
 		chunk := p[4:]
 		if len(obj.rleBuf)+len(chunk) > maxPGSObjectBytes || d.liveBytes+len(chunk) > maxPGSDecoderBytes {
+			d.dropped++
 			d.dropObject(objID)
 			return
 		}
@@ -273,6 +290,7 @@ func (d *pgsDecoder) parseODS(p []byte) {
 		rleLen := len(obj.rleBuf)
 		pixLen := obj.w * obj.h
 		if d.liveBytes-rleLen+pixLen > maxPGSDecoderBytes {
+			d.dropped++
 			d.dropObject(objID)
 			return
 		}
@@ -351,7 +369,7 @@ func decodePGSRLE(rle []byte, w, h int) []byte {
 	return pix
 }
 
-func (d *pgsDecoder) commitDisplaySet(ptsMs int64, emit bool) {
+func (d *pgsDecoder) commitDisplaySet(ptsMs int64, emit bool) error {
 	// Close any open cue at the exact start of this display set (handles both
 	// clear display sets and back-to-back cues with no intervening clear).
 	if d.openCue != nil {
@@ -364,11 +382,11 @@ func (d *pgsDecoder) commitDisplaySet(ptsMs int64, emit bool) {
 	}
 
 	if !emit || len(d.comp) == 0 {
-		return
+		return nil
 	}
 	pal := d.palettes[d.paletteID]
 	if pal == nil {
-		return
+		return nil
 	}
 
 	canvas := d.canvas
@@ -397,20 +415,18 @@ func (d *pgsDecoder) commitDisplaySet(ptsMs int64, emit bool) {
 			if cropRect.Empty() {
 				continue
 			}
-			sub := image.NewPaletted(image.Rect(0, 0, cropRect.Dx(), cropRect.Dy()), pal)
-			for row := range cropRect.Dy() {
-				srcOff := (cropRect.Min.Y+row)*img.Stride + cropRect.Min.X
-				dstOff := row * sub.Stride
-				copy(sub.Pix[dstOff:dstOff+cropRect.Dx()], img.Pix[srcOff:srcOff+cropRect.Dx()])
-			}
-			img = sub
+			img = img.SubImage(cropRect).(*image.Paletted)
 		}
-		if cropped, ok := cropTransparent(ref.x, ref.y, img, canvas); ok {
+		cropped, err := d.cropTransparent(ref.x, ref.y, img, canvas)
+		if err != nil {
+			return err
+		}
+		if cropped.Image != nil {
 			decoded = append(decoded, cropped)
 		}
 	}
 	if len(decoded) == 0 {
-		return
+		return nil
 	}
 	d.openCue = &DecodedCue{
 		StartMs: ptsMs,
@@ -418,6 +434,7 @@ func (d *pgsDecoder) commitDisplaySet(ptsMs int64, emit bool) {
 		Objects: decoded,
 	}
 	d.openEmit = true
+	return nil
 }
 
 func (d *pgsDecoder) finish(nextPtsMs, filmEndFileMs int64) {
