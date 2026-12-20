@@ -1,0 +1,13 @@
+{
+  "canvas": {"width":720,"height":480},
+  "windowMs": 300000,
+  "windowCount": 2,
+  "complete": false,
+  "readyWindows": [0],
+  "forced": true,
+  "cues": [
+    {"startMs":1000,"endMs":3500,"window":0,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":0,"len":377}]},
+    {"startMs":20000,"endMs":23000,"window":0,"forced":true,"objects":[{"x":287,"y":30,"width":146,"height":34,"off":377,"len":392}]},
+    {"startMs":150000,"endMs":152500,"window":0,"forced":true,"objects":[{"x":287,"y":406,"width":146,"height":34,"off":769,"len":406}]}
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "id": "0b6f3c1e-2d4a-4e8b-9c7d-5a1f2e3d4c5b",
+  "titleId": "5eb97db7-0e14-4f7e-a883-38f7173f875f",
+  "versionId": "7d2a4f10-5c3e-4b9a-8f61-0e2d3c4b5a69",
+  "chosen": null,
+  "delivery": "file",
+  "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/film.mp4",
+  "mimeType": "video/mp4",
+  "lengthMs": 600000,
+  "fileStartMs": 7500,
+  "startMs": 127500,
+  "selectedSubtitleTrackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
+  "rendition": {
+    "id": "original",
+    "delivery": "file",
+    "picture": {
+      "sent": "as-it-is",
+      "codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "hdr": "hdr10-plus",
+      "shown": "hdr10",
+      "rangePreservation": "base-layer-preservation"
+    }
+  },
+  "how": {
+    "as": "as-it-is",
+    "picture": {
+      "sent": "as-it-is",
+      "codec": "hevc",
+      "width": 3840,
+      "height": 2160,
+      "hdr": "hdr10-plus",
+      "shown": "hdr10",
+      "rangePreservation": "base-layer-preservation"
+    },
+    "sound": {
+      "sent": "as-it-is"
+    },
+    "container": {
+      "sent": "as-it-is"
+    },
+    "why": []
+  },
+  "audio": [
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.1",
+      "delivery": "in-file",
+      "fileOrder": 0,
+      "reason": null
+    },
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.2",
+      "delivery": "in-file",
+      "fileOrder": 1,
+      "reason": null
+    }
+  ],
+  "subtitles": [
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.3",
+      "delivery": "in-file",
+      "fileOrder": 0,
+      "reason": null
+    },
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4",
+      "delivery": "bitmap-cues",
+      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/manifest.json",
+      "fileOrder": null,
+      "reason": null
+    },
+    {
+      "trackId": "b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.5",
+      "delivery": "bitmap-cues",
+      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.5/bitmap/manifest.json",
+      "fileOrder": null,
+      "reason": null
+    },
+    {
+      "trackId": "e2f4a6c8-1b3d-4f59-8a7c-9d0e1f2a3b4c.0",
+      "delivery": "webvtt",
+      "link": "/api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/selected.vtt",
+      "fileOrder": null,
+      "reason": null
+    }
+  ],
+  "reportEveryMs": 10000,
+  "endsAfterSilenceMs": 120000
+}

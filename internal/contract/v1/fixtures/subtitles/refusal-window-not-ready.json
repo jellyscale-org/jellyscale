@@ -1,0 +1,14 @@
+{
+  "operation": "getPlaybackBitmapWindow",
+  "request": "GET /api/stream/v1/playbacks/q3J8vX0bF2kT9mN4wZ7cH1sL6pR5yE8uA0dG3jK2nB4/subtitles/b6c1d9a2-4e8f-4a37-9b25-7c0d1e2f3a45.4/bitmap/windows/1.pack",
+  "status": 503,
+  "headers": {
+    "Retry-After": "1"
+  },
+  "body": {
+    "service": "jellyscale",
+    "reason": "unavailable",
+    "action": "retry"
+  },
+  "app": "The server has started reading this window because it was asked for. Show no cue from it yet, ask again after one second, and read the manifest again once the pack arrives."
+}

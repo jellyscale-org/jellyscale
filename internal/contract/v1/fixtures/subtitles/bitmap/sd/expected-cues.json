@@ -1,0 +1,25 @@
+{
+  "objects": [
+    {"cue":0,"object":0,"width":146,"height":34,"opaquePixels":3636,"pixelsSha256":"5502a5058bfcc9dad9d6e9cd40ad852a8c03ec9b913a0a598b93708c6ab10751"},
+    {"cue":1,"object":0,"width":146,"height":34,"opaquePixels":3336,"pixelsSha256":"d6c8b25d7db4feee58db897a69ba58c1ce3225af059d69dceab4a42651331353"},
+    {"cue":2,"object":0,"width":146,"height":34,"opaquePixels":3576,"pixelsSha256":"e9be8a89c69483d67f7efd8ea5901d8e4d2d7b02a331f2018c3d487c502ab86c"},
+    {"cue":3,"object":0,"width":146,"height":34,"opaquePixels":3584,"pixelsSha256":"11dfff3bdfe15f4ca0805464238bcac2d935077ffdb7af9f5d4c8a94a39ba9f1"},
+    {"cue":4,"object":0,"width":146,"height":34,"opaquePixels":3444,"pixelsSha256":"2ac7dd6aea252cc6a79020b8d50471287255dc373a32ca310df93dd2512175b5"}
+  ],
+  "probes": [
+    {"why":"nothing before the first cue","cueClockMs":0,"shows":[]},
+    {"why":"the first cue","cueClockMs":1000,"shows":[0]},
+    {"why":"the first cue's last millisecond","cueClockMs":3499,"shows":[0]},
+    {"why":"endMs is not shown","cueClockMs":3500,"shows":[]},
+    {"why":"a cue at the top","cueClockMs":22999,"shows":[1]},
+    {"why":"the last millisecond of window 0","cueClockMs":299999,"shows":[]},
+    {"why":"a cue that starts exactly where window 1 starts","cueClockMs":300000,"shows":[3]},
+    {"why":"a cue near the end of the film","cueClockMs":582999,"shows":[4]},
+    {"why":"after the last cue","cueClockMs":583000,"shows":[]}
+  ],
+  "scaling": [
+    {"picture":{"width":1920,"height":1080},"sx":2.6666666667,"sy":2.25},
+    {"picture":{"width":1280,"height":720},"sx":1.7777777778,"sy":1.5},
+    {"picture":{"width":720,"height":480},"sx":1,"sy":1}
+  ]
+}

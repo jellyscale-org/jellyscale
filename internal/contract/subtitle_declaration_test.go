@@ -98,33 +98,35 @@ func TestSubtitleDeclarationIsNotAdvertisedUntilServed(t *testing.T) {
 // resolves through the request body to the published DeviceStatement field, and a
 // misspelling of it does not.
 func TestListingTheSubtitleDeclarationOpensTheGate(t *testing.T) {
-	gated := func(field string) (*joined, error) {
-		source := fragmentsForTest(t)
-		data, err := fs.ReadFile(fragments, "v1/playback.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var document map[string]any
-		if err := json.Unmarshal(data, &document); err != nil {
-			t.Fatal(err)
-		}
-		start := document["paths"].(map[string]any)["/api/{version}/playbacks"].(map[string]any)["post"].(map[string]any)
-		start["x-optional-fields"] = append(start["x-optional-fields"].([]any), field)
-		if data, err = json.Marshal(document); err != nil {
-			t.Fatal(err)
-		}
-		source["v1/playback.json"] = &fstest.MapFile{Data: data}
-		return join(source)
-	}
-
-	opened, err := gated("device.subtitles")
+	opened, err := join(withStartPlaybackField(t, fragmentsForTest(t), "device.subtitles"))
 	if err != nil {
 		t.Fatalf("listing device.subtitles does not join: %v", err)
 	}
 	if fields := opened.optionalFields["startPlayback"]; !slices.Contains(fields, "device.subtitles") {
 		t.Errorf("startPlayback's optional fields = %v, want device.subtitles", fields)
 	}
-	if _, err := gated("device.subtitle"); err == nil {
+	if _, err := join(withStartPlaybackField(t, fragmentsForTest(t), "device.subtitle")); err == nil {
 		t.Error("a misspelled optional field joined")
 	}
+}
+
+// withStartPlaybackField is source with the published playback fragment listing
+// one more optional field for startPlayback.
+func withStartPlaybackField(t *testing.T, source fstest.MapFS, field string) fstest.MapFS {
+	t.Helper()
+	data, err := fs.ReadFile(fragments, "v1/playback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	start := document["paths"].(map[string]any)["/api/{version}/playbacks"].(map[string]any)["post"].(map[string]any)
+	start["x-optional-fields"] = append(start["x-optional-fields"].([]any), field)
+	if data, err = json.Marshal(document); err != nil {
+		t.Fatal(err)
+	}
+	source["v1/playback.json"] = &fstest.MapFile{Data: data}
+	return source
 }
